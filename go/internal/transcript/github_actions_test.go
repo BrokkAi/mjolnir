@@ -112,7 +112,11 @@ func TestCreatesCommentsAndReviewsFromShellCommands(t *testing.T) {
 		"gh api -X POST repos/o/r/issues",
 		"curl -d '{}' https://api.github.com/repos/o/r/pulls",
 	} {
-		got := githubActionsRun(command, map[string]any{"output": "https://github.com/O/R/pull/12"})
+		path := "pull"
+		if strings.Contains(command, "issue create") || strings.HasSuffix(command, "/issues") {
+			path = "issues"
+		}
+		got := githubActionsRun(command, map[string]any{"output": "https://github.com/O/R/" + path + "/12"})
 		githubExpectActions(t, command, got, githubAction(GithubActionKindCreate, "o", "r", 12, nil))
 	}
 	for _, command := range []string{
@@ -222,13 +226,50 @@ func TestArgvTerminalExitAndCompoundDeduplication(t *testing.T) {
 	}
 	result := githubActionsRun("gh pr comment 8 -R o/r; gh pr create -R o/r",
 		map[string]any{"output": "https://github.com/o/r/pull/8#issuecomment-22"})
-	githubExpectActions(t, "compound", result, githubAction(GithubActionKindCreate, "o", "r", 8, nil))
+	githubExpectActions(t, "compound", result, githubAction(GithubActionKindComment, "o", "r", 8, githubID(22)))
 	read := githubActionsCall("test", "mcp", acp.ToolCallStatusCompleted, nil,
 		map[string]any{"url": "https://github.com/o/r/issues/8"})
 	readName := "github__get_issue"
 	read.Name = &readName
 	if got := ExtractGithubToolActions(read, nil, nil); !reflect.DeepEqual(got, ToolGithubActions{}) {
 		t.Fatalf("read-only MCP: %+v", got)
+	}
+}
+
+// Hard-won: compound commands can fail after a confirmed GitHub write.
+func TestCompoundReceiptsAndInferredRepositories(t *testing.T) {
+	githubExpectActions(t, "comment then create",
+		githubActionsRun("gh pr comment 8 -R o/r && gh pr create -R o/r",
+			map[string]any{"output": "https://github.com/o/r/pull/8#issuecomment-22\nhttps://github.com/o/r/pull/9"}),
+		githubAction(GithubActionKindComment, "o", "r", 8, githubID(22)),
+		githubAction(GithubActionKindCreate, "o", "r", 9, nil))
+	githubExpectActions(t, "other checkout",
+		githubActionsRun("cd /other && gh issue comment 42 -b hi",
+			map[string]any{"output": "https://github.com/other/repo/issues/42#issuecomment-77"}),
+		githubAction(GithubActionKindComment, "other", "repo", 42, githubID(77)))
+	for _, entry := range []struct {
+		command  string
+		output   string
+		expected DetectedGithubAction
+	}{
+		{"gh pr comment 8 -R o/r -b hi && false", "https://github.com/o/r/pull/8#issuecomment-22",
+			githubAction(GithubActionKindComment, "o", "r", 8, githubID(22))},
+		{"gh pr create -R o/r && cargo test", "https://github.com/o/r/pull/42\ntest failed",
+			githubAction(GithubActionKindCreate, "o", "r", 42, nil)},
+	} {
+		call := githubActionsCall("test", "shell", acp.ToolCallStatusFailed, map[string]any{"command": entry.command}, nil)
+		exitCode := uint32(1)
+		terminal := core.TerminalOutputRecord{
+			TerminalID: "test", Output: core.NewPackedText(entry.output), Truncated: false, ExitCode: &exitCode, Signal: nil,
+		}
+		githubExpectActions(t, entry.command, ExtractGithubToolActions(call, []core.TerminalOutputRecord{terminal}, nil), entry.expected)
+	}
+	for _, output := range []string{"", "HTTP 403"} {
+		call := githubActionsCall("test", "shell", acp.ToolCallStatusFailed,
+			map[string]any{"command": "gh pr comment 8 -R o/r"}, map[string]any{"output": output})
+		if got := ExtractGithubToolActions(call, nil, nil); len(got.Actions) != 0 {
+			t.Fatalf("%q: actions %+v", output, got.Actions)
+		}
 	}
 }
 
@@ -253,7 +294,7 @@ func TestFailuresReadOnlyAndOpaqueOutputs(t *testing.T) {
 	if want := []OpaqueGithubURLCandidate{{Owner: "o", Repo: "r", Number: 5}}; !reflect.DeepEqual(got.OpaqueCandidates, want) {
 		t.Fatalf("opaque candidates %+v", got.OpaqueCandidates)
 	}
-	for _, status := range []acp.ToolCallStatus{acp.ToolCallStatusPending, acp.ToolCallStatusInProgress, acp.ToolCallStatusFailed} {
+	for _, status := range []acp.ToolCallStatus{acp.ToolCallStatusPending, acp.ToolCallStatusInProgress} {
 		call := githubActionsCall("test", "shell", status, map[string]any{"command": "gh pr create"}, url)
 		if got := ExtractGithubToolActions(call, nil, nil); !reflect.DeepEqual(got, ToolGithubActions{}) {
 			t.Fatalf("%s: %+v", status, got)

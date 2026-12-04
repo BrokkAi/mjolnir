@@ -176,6 +176,15 @@ func bufferUnordered[T, R any](items []T, limit int, work func(T) R) []R {
 func pollCycle(ctx context.Context, host GithubWatchHost, snapshot GithubWatchSnapshot) error {
 	config, state := snapshot.Config, &snapshot.State
 	repos := sessionsByGithubRepo(state)
+	activeWorkersByOwner := map[string][]string{}
+	for actor := range state.Sessions.Values() {
+		if !actor.State.HasLiveWorker() {
+			continue
+		}
+		if owner, ok := resolveSubscriptionOwner(state, actor.ID); ok && owner.ID != actor.ID {
+			activeWorkersByOwner[owner.ID] = append(activeWorkersByOwner[owner.ID], actor.ID)
+		}
+	}
 	control := newPollControl(host.GithubEventsEnabled)
 	// Each stage completes before the next so a tool can see the feed acquired above.
 	keys := slices.SortedFunc(maps.Keys(repos), compareOwnerRepo)
@@ -287,7 +296,7 @@ func pollCycle(ctx context.Context, host GithubWatchHost, snapshot GithubWatchSn
 				}
 			}
 		}
-		return pollRepositoryTimelines(ctx, owner, repo, api)
+		return pollRepositoryTimelines(ctx, owner, repo, api, activeWorkersByOwner)
 	})
 	for _, err := range timelines {
 		if err != nil {
@@ -776,7 +785,10 @@ func acquireRepository(ctx context.Context, owner, repo, from string, until *str
 	return nil
 }
 
-func pollRepositoryTimelines(ctx context.Context, owner, repo string, api *githubAPI) error {
+// pollRepositoryTimelines reads the timelines of the repository's watched
+// items. activeWorkersByOwner is each subscriber's live workers; it is only
+// read.
+func pollRepositoryTimelines(ctx context.Context, owner, repo string, api *githubAPI, activeWorkersByOwner map[string][]string) error {
 	watches, err := blockingDB(func() ([]store.GithubItemWatch, error) {
 		return store.LoadGithubWatches(owner, repo)
 	})
@@ -797,7 +809,7 @@ func pollRepositoryTimelines(ctx context.Context, owner, repo string, api *githu
 			continue
 		}
 		number := watch.Number
-		if err := pollItemTimeline(ctx, watch, api); err != nil {
+		if err := pollItemTimeline(ctx, watch, api, activeWorkersByOwner); err != nil {
 			if isGithubEventsDisabled(err) {
 				return err
 			}
@@ -819,7 +831,7 @@ type fetchedActivity struct {
 	processedAt string
 }
 
-func pollItemTimeline(ctx context.Context, watch store.GithubItemWatch, api *githubAPI) error {
+func pollItemTimeline(ctx context.Context, watch store.GithubItemWatch, api *githubAPI, activeWorkersByOwner map[string][]string) error {
 	fetch := func() (fetchedActivity, error) {
 		entries, processedAt, err := api.arrayPagesObserved(ctx,
 			fmt.Sprintf("repos/%s/%s/issues/%d/timeline", watch.Owner, watch.Repo, watch.Number), nil)
@@ -879,7 +891,7 @@ func pollItemTimeline(ctx context.Context, watch store.GithubItemWatch, api *git
 			ReviewCommentsAt: mapped.reviewCommentsAt,
 			ReviewCommentsID: mapped.reviewCommentsID,
 			ProcessedAt:      fetched.processedAt,
-		}, mapped.events, login)
+		}, mapped.events, login, maps.Clone(activeWorkersByOwner))
 	})
 	return err
 }

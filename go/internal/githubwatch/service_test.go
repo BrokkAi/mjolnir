@@ -605,7 +605,7 @@ func checkReconciliationCheckpointRecovery(t *testing.T, scenario reconciliation
 	seen := seenItems(t)
 	assertEqual(t, len(seen), prefixCount+400)
 	assertTrue(t, !hasItem201(seen))
-	mustNil(t, pollRepositoryTimelines(ctx, "acme", "repo", api))
+	mustNil(t, pollRepositoryTimelines(ctx, "acme", "repo", api, map[string][]string{}))
 	fake.mu.Lock()
 	timelineRequests := len(fake.timelineRequests)
 	fake.mu.Unlock()
@@ -647,7 +647,7 @@ func checkReconciliationCheckpointRecovery(t *testing.T, scenario reconciliation
 	assertTrue(t, reconciledOK == expectedOK && reconciledMs == expectedMs,
 		"reconciled through ", reconciled.ReconciledThrough, ", want ", expectedThrough)
 	assertTrue(t, !timestampPrecedes(core.FormatChronoRFC3339(readAt.Add(-time.Hour)), reconciled.ReconciledThrough))
-	mustNil(t, pollRepositoryTimelines(ctx, "acme", "repo", api))
+	mustNil(t, pollRepositoryTimelines(ctx, "acme", "repo", api, map[string][]string{}))
 	events := pendingMailboxEvents(t, 100)
 	assertEqual(t, len(events), 1)
 	assertTrue(t, strings.Contains(events[0].EventKey, "#201:comment:201"), events[0].EventKey)
@@ -809,12 +809,17 @@ func TestWorkerActionsRegisterOwnerOnExistingAndCreatedItems(t *testing.T) {
 		{"worker-pr-comment", "gh pr comment 16 -R acme/repo --body hello", 16, store.GithubSubscriptionRoleParticipant, false},
 	} {
 		actor := saveTestSession(t, entry.actorID)
+		pullRequest := strings.HasPrefix(entry.command, "gh pr ")
+		path := "issues"
+		if pullRequest {
+			path = "pull"
+		}
 		output := ""
 		if entry.hasOutput {
-			output = fmt.Sprintf("https://github.com/acme/repo/issues/%d", entry.number)
+			output = fmt.Sprintf("https://github.com/acme/repo/%s/%d", path, entry.number)
 		}
 		saveTool(t, entry.actorID, entry.command, output, "completed")
-		item := seenGithubItem(t, entry.number, "item", "2025-12-01T00:00:00Z", false)
+		item := seenGithubItem(t, entry.number, "item", "2025-12-01T00:00:00Z", pullRequest)
 		mustNil(t, store.UpsertGithubSeenItem("acme", "repo", item))
 		mustNil(t, scanTestActor(host, core.DefaultGithubWatchConfig(), alwaysEnabledPollControl(), &actor, &owner))
 		subscribers := githubSubscriptions(t, int64(entry.number))
@@ -873,6 +878,61 @@ func TestUnsettledToolIsRetriedAfterItSettles(t *testing.T) {
 	saveTool(t, session.ID, command, url, "completed")
 	mustNil(t, scanTestActor(host, core.DefaultGithubWatchConfig(), alwaysEnabledPollControl(), &session, &session))
 	assertEqual(t, len(githubSubscriptions(t, 10)), 1)
+}
+
+// Hard-won: a worker's unsettled tool can post before its owner is notified.
+func TestUnsettledWorkerDefersOnlyPossibleEchoUntilNextPoll(t *testing.T) {
+	if !runIsolatedChild(t) {
+		return
+	}
+	installIsolatedTestWriter(t)
+	owner := saveTestSession(t, "owner")
+	worker := store.TestSession("worker", "project")
+	worker.State = core.SessionStateRunning
+	mustNil(t, store.SaveSession(&worker))
+	item := seenGithubItem(t, 10, "item", "2025-12-01T00:00:00Z", true)
+	item.UpdatedAt = "2026-01-01T00:00:03Z"
+	mustNil(t, store.UpsertGithubSeenItem("acme", "repo", item))
+	must(store.CommitGithubWatchRegistration(registration("acme", "repo", &owner, 0, item, store.GithubSubscriptionRoleCreator, item.CreatedAt, nil)))
+	command := "gh pr comment 10 -R acme/repo --body hello"
+	saveTool(t, worker.ID, command, "", "in_progress")
+	fake := newFakeGithub(t)
+	fake.mu.Lock()
+	fake.timelines[10] = []map[string]any{
+		{"event": "commented", "id": 555, "created_at": "2026-01-01T00:00:02Z", "user": map[string]any{"login": "watcher-bot"}, "body": "own"},
+		{"event": "commented", "id": 556, "created_at": "2026-01-01T00:00:03Z", "user": map[string]any{"login": "alice"}, "body": "reply"},
+	}
+	fake.mu.Unlock()
+	api, server := startFakeGithub(t, fake)
+	defer server.Close()
+	config := core.DefaultGithubWatchConfig()
+	config.APIBase = api.base
+	state := core.NewStateState()
+	state.Sessions.Insert(owner.ID, owner)
+	state.Sessions.Insert(worker.ID, worker)
+	var metadata core.SubagentMetadata
+	mustNil(t, json.Unmarshal(must(json.Marshal(map[string]any{
+		"kind": "worker", "child_session_id": worker.ID, "parent_session_id": owner.ID,
+		"task_name": "task", "profile_id": "profile", "working_directory": "/tmp",
+		"request_key": "worker", "created_at": "2026-01-01T00:00:00Z", "supervisor": false,
+	})), &metadata))
+	state.Subagents.Insert(worker.ID, metadata)
+	snapshot := GithubWatchSnapshot{Enabled: true, Config: config, State: state}
+	before := must(store.LoadGithubWatches("acme", "repo"))[0]
+	mustNil(t, pollCycle(context.Background(), testHost{}, snapshot))
+	rows := pendingMailboxEvents(t, 100)
+	assertEqual(t, len(rows), 1)
+	assertTrue(t, strings.Contains(rows[0].EventKey, "comment:556"), rows[0].EventKey)
+	after := must(store.LoadGithubWatches("acme", "repo"))[0]
+	assertEqual(t, after.TimelineAt, before.TimelineAt)
+	assertEqual(t, after.ProcessedAt, before.ProcessedAt)
+	saveToolAt(t, worker.ID, command, "https://github.com/acme/repo/pull/10#issuecomment-555", "completed", 1_767_225_604_000)
+	mustNil(t, pollCycle(context.Background(), testHost{}, snapshot))
+	rows = pendingMailboxEvents(t, 100)
+	assertEqual(t, len(rows), 1)
+	assertTrue(t, strings.Contains(rows[0].EventKey, "comment:556"), rows[0].EventKey)
+	after = must(store.LoadGithubWatches("acme", "repo"))[0]
+	assertTrue(t, after.TimelineAt != before.TimelineAt, "the settled tool lets the cursor advance")
 }
 
 func withProjectRepo(session *core.SessionRecord, owner, repo string) {
@@ -959,7 +1019,7 @@ func TestSubscriberReceivesOtherOwnersExactActionDuringOwnTurn(t *testing.T) {
 	fake.mu.Unlock()
 	api, server := startFakeGithub(t, fake)
 	defer server.Close()
-	mustNil(t, pollRepositoryTimelines(context.Background(), "acme", "repo", api))
+	mustNil(t, pollRepositoryTimelines(context.Background(), "acme", "repo", api, map[string][]string{}))
 	rows := pendingMailboxEvents(t, 100)
 	assertTrue(t, !slices.ContainsFunc(rows, func(r store.MailboxOutboxEntry) bool {
 		return r.TargetSessionID == a.ID && strings.Contains(r.EventKey, "comment:301")
@@ -1003,7 +1063,7 @@ func TestLongCommentKeepsReplyAndSameIDReview(t *testing.T) {
 	fake.mu.Unlock()
 	api, server := startFakeGithub(t, fake)
 	defer server.Close()
-	mustNil(t, pollRepositoryTimelines(context.Background(), "acme", "repo", api))
+	mustNil(t, pollRepositoryTimelines(context.Background(), "acme", "repo", api, map[string][]string{}))
 	rows := pendingMailboxEvents(t, 100)
 	hasKey := func(part string) bool {
 		return slices.ContainsFunc(rows, func(r store.MailboxOutboxEntry) bool { return strings.Contains(r.EventKey, part) })
@@ -1088,7 +1148,7 @@ func TestMissingItemDoesNotWedgeScanAndGoneTimelineDoesNotFail(t *testing.T) {
 	fake.mu.Lock()
 	fake.gone[78] = true
 	fake.mu.Unlock()
-	mustNil(t, pollRepositoryTimelines(context.Background(), "acme", "repo", api))
+	mustNil(t, pollRepositoryTimelines(context.Background(), "acme", "repo", api, map[string][]string{}))
 	assertEqual(t, len(pendingMailboxEvents(t, 100)), 0)
 }
 
@@ -1125,7 +1185,7 @@ func TestOwnActivityWithoutExactActionUsesTurnWindow(t *testing.T) {
 	fake.mu.Unlock()
 	api, server := startFakeGithub(t, fake)
 	defer server.Close()
-	mustNil(t, pollRepositoryTimelines(context.Background(), "acme", "repo", api))
+	mustNil(t, pollRepositoryTimelines(context.Background(), "acme", "repo", api, map[string][]string{}))
 	assertEqual(t, len(pendingMailboxEvents(t, 100)), 0)
 }
 
@@ -1147,7 +1207,7 @@ func TestCloseAtMergeTimeIsReportedAsMerge(t *testing.T) {
 	fake.mu.Unlock()
 	api, server := startFakeGithub(t, fake)
 	defer server.Close()
-	mustNil(t, pollRepositoryTimelines(context.Background(), "acme", "repo", api))
+	mustNil(t, pollRepositoryTimelines(context.Background(), "acme", "repo", api, map[string][]string{}))
 	rows := pendingMailboxEvents(t, 100)
 	event := decodeMailboxEvent(t, rows[0].EventJSON)
 	lifecycle, ok := event.Body.(core.MailboxEventBodyGithubPullRequestLifecycle)

@@ -794,12 +794,27 @@ func githubEarlier(a, b string) bool {
 	return a < b
 }
 
+// minUnsettledWorkerTool is when the worker's earliest unsettled tool
+// started. The context boundary excludes tools from an earlier cleared
+// conversation.
+func minUnsettledWorkerTool(tx Queryer, workerID string) (*int64, error) {
+	after, err := lastMaterializedContextBoundary(tx, workerID)
+	if err != nil {
+		return nil, err
+	}
+	var started *int64
+	err = tx.QueryRow("SELECT MIN(created_at_ms) FROM materialized_transcript_items WHERE session_id=?1 AND item_kind='tool' AND settled=0 AND (?2 IS NULL OR position>?2)",
+		workerID, after).Scan(&started)
+	return started, err
+}
+
 // CommitGithubTimeline commits an item's events and progress in one
 // transaction, which decides who is told; false when nobody is subscribed and
-// the watch was removed.
-func CommitGithubTimeline(watch GithubItemWatch, progress GithubItemProgress, events []MappedGithubEvent, credentialLogin *string) (bool, error) {
+// the watch was removed. activeWorkersByOwner is each subscriber's live
+// workers.
+func CommitGithubTimeline(watch GithubItemWatch, progress GithubItemProgress, events []MappedGithubEvent, credentialLogin *string, activeWorkersByOwner map[string][]string) (bool, error) {
 	result, err := submitDatabaseWrite("commit_github_timeline", func(c *Connection) (githubTimelineOutcome, error) {
-		return commitGithubTimelineWith(c, watch, progress, events, credentialLogin)
+		return commitGithubTimelineWith(c, watch, progress, events, credentialLogin, activeWorkersByOwner)
 	})
 	if err != nil {
 		return false, err
@@ -814,7 +829,7 @@ func CommitGithubTimeline(watch GithubItemWatch, progress GithubItemProgress, ev
 // whether it enqueued an event.
 type githubTimelineOutcome struct{ committed, enqueued bool }
 
-func commitGithubTimelineWith(c *Connection, watch GithubItemWatch, progress GithubItemProgress, events []MappedGithubEvent, credentialLogin *string) (githubTimelineOutcome, error) {
+func commitGithubTimelineWith(c *Connection, watch GithubItemWatch, progress GithubItemProgress, events []MappedGithubEvent, credentialLogin *string, activeWorkersByOwner map[string][]string) (githubTimelineOutcome, error) {
 	type outcome = githubTimelineOutcome
 	tx, err := c.Begin()
 	if err != nil {
@@ -855,6 +870,8 @@ func commitGithubTimelineWith(c *Connection, watch GithubItemWatch, progress Git
 	}
 	windows := turnWindows{}
 	enqueued := false
+	deferred := false
+	unsettledByWorker := map[string]*int64{}
 	for _, event := range events {
 		attributed := map[string]struct{}{}
 		for _, a := range actions {
@@ -878,9 +895,28 @@ func commitGithubTimelineWith(c *Connection, watch GithubItemWatch, progress Git
 				}
 			}
 		}
+	subscriber:
 		for _, sub := range subscribers {
 			if githubEarlier(event.Timestamp, sub.subscribedAt) {
 				continue
+			}
+			if len(attributed) == 0 && credentialLogin != nil && event.Author != nil &&
+				githubASCIIEqualFold(*credentialLogin, *event.Author) {
+				if at, ok := core.ParseChronoRFC3339(event.Timestamp); ok {
+					for _, worker := range activeWorkersByOwner[sub.session] {
+						if _, ok := unsettledByWorker[worker]; !ok {
+							started, err := minUnsettledWorkerTool(tx, worker)
+							if err != nil {
+								return outcome{}, err
+							}
+							unsettledByWorker[worker] = started
+						}
+						if started := unsettledByWorker[worker]; started != nil && *started <= core.SaturatingAddInt64(at.UnixMilli(), 1000) {
+							deferred = true
+							continue subscriber
+						}
+					}
+				}
 			}
 			var skip bool
 			if len(attributed) == 0 {
@@ -918,10 +954,12 @@ func commitGithubTimelineWith(c *Connection, watch GithubItemWatch, progress Git
 			enqueued = enqueued || stored
 		}
 	}
-	if _, err := tx.Exec("UPDATE github_watch_items SET timeline_at=?4,timeline_id=?5,review_comments_at=?6,review_comments_id=?7,processed_at=?8 WHERE owner=?1 AND repo=?2 AND number=?3 AND timeline_at=?9 AND timeline_id=?10 AND review_comments_at=?11 AND review_comments_id=?12 AND processed_at=?13",
-		watch.Owner, watch.Repo, watch.Number, progress.TimelineAt, progress.TimelineID, progress.ReviewCommentsAt, progress.ReviewCommentsID, progress.ProcessedAt,
-		watch.TimelineAt, watch.TimelineID, watch.ReviewCommentsAt, watch.ReviewCommentsID, watch.ProcessedAt); err != nil {
-		return outcome{}, err
+	if !deferred {
+		if _, err := tx.Exec("UPDATE github_watch_items SET timeline_at=?4,timeline_id=?5,review_comments_at=?6,review_comments_id=?7,processed_at=?8 WHERE owner=?1 AND repo=?2 AND number=?3 AND timeline_at=?9 AND timeline_id=?10 AND review_comments_at=?11 AND review_comments_id=?12 AND processed_at=?13",
+			watch.Owner, watch.Repo, watch.Number, progress.TimelineAt, progress.TimelineID, progress.ReviewCommentsAt, progress.ReviewCommentsID, progress.ProcessedAt,
+			watch.TimelineAt, watch.TimelineID, watch.ReviewCommentsAt, watch.ReviewCommentsID, watch.ProcessedAt); err != nil {
+			return outcome{}, err
+		}
 	}
 	if err := tx.Commit(); err != nil {
 		return outcome{}, err

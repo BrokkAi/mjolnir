@@ -82,7 +82,7 @@ func TestSelfActionExactIDIsScopedToEventKind(t *testing.T) {
 			Lifecycle:       entry.kind == nil,
 		})
 	}
-	outcome, err := commitGithubTimelineWith(connection, watch, progress, events, nil)
+	outcome, err := commitGithubTimelineWith(connection, watch, progress, events, nil, map[string][]string{})
 	if err != nil || outcome != (githubTimelineOutcome{committed: true, enqueued: true}) {
 		t.Fatalf("timeline outcome %+v, %v", outcome, err)
 	}

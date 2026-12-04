@@ -67,10 +67,20 @@ type githubEvent struct {
 	id   int64
 }
 
-// githubURL is one URL's item and the comment or review it anchors.
+// githubURL is one URL's item, the comment or review it anchors and the
+// kind of item its path names (Rust's Url).
 type githubURL struct {
-	item  githubItem
-	event *githubEvent
+	item     githubItem
+	event    *githubEvent
+	itemKind core.GithubItemKind
+}
+
+// githubTarget is the item a command names: explicit when its repository
+// was given, inferred when it is the session checkout's guess (Rust's
+// Target::Explicit and Target::InferredRepo).
+type githubTarget struct {
+	item     githubItem
+	explicit bool
 }
 
 func githubActionsRepo(text string) (githubRepo, bool) {
@@ -100,9 +110,14 @@ func githubActionsURLs(text string) []githubURL {
 		case core.GithubURLAnchorReviewComment:
 			event = &githubEvent{core.GithubEventKindReviewComment, anchor.ID}
 		}
+		itemKind := core.GithubItemKindPullRequest
+		if strings.Contains(asciiLower(found.Reference.Text), "/issues/") {
+			itemKind = core.GithubItemKindIssue
+		}
 		urls = append(urls, githubURL{
-			item:  githubActionsItem(*found.Reference.Owner, *found.Reference.Repo, found.Reference.Number),
-			event: event,
+			item:     githubActionsItem(*found.Reference.Owner, *found.Reference.Repo, found.Reference.Number),
+			event:    event,
+			itemKind: itemKind,
 		})
 	}
 	return urls
@@ -407,7 +422,9 @@ func githubExplicitNonReadMethod(args []string) bool {
 	return false
 }
 
-func githubSelectRepo(args []string, envRepo *githubRepo, fallback *githubRepo) *githubRepo {
+// githubSelectRepo is the repository a gh command acts on, and whether the
+// command chose it (a flag or GH_REPO) rather than the session's default.
+func githubSelectRepo(args []string, envRepo *githubRepo, fallback *githubRepo) (*githubRepo, bool) {
 	parse := func(text string) *githubRepo {
 		if repo, ok := githubActionsRepo(text); ok {
 			return &repo
@@ -417,37 +434,38 @@ func githubSelectRepo(args []string, envRepo *githubRepo, fallback *githubRepo) 
 	for index, arg := range args {
 		if arg == "-R" || arg == "--repo" {
 			if index+1 < len(args) {
-				return parse(args[index+1])
+				return parse(args[index+1]), true
 			}
-			return nil
+			return nil, true
 		}
 		if value, ok := strings.CutPrefix(arg, "--repo="); ok {
-			return parse(value)
+			return parse(value), true
 		}
 		if value, ok := strings.CutPrefix(arg, "-R"); ok && value != "" {
-			return parse(value)
+			return parse(value), true
 		}
 	}
 	if envRepo != nil {
-		return envRepo
+		return envRepo, true
 	}
 	if fallback != nil {
 		copied := *fallback
-		return &copied
+		return &copied, false
 	}
-	return nil
+	return nil, false
 }
 
 // githubEndpoint is a REST endpoint's action, the item it targets, its
 // repository and the kind of event it writes (Rust's EndpointTarget).
 type githubEndpoint struct {
-	kind   GithubActionKind
-	target *githubItem
-	repo   *githubRepo
-	event  *core.GithubEventKind
+	kind     GithubActionKind
+	target   *githubTarget
+	repo     *githubRepo
+	event    *core.GithubEventKind
+	expected *core.GithubItemKind
 }
 
-func githubEndpointOf(args []string, fallback *githubRepo) (githubEndpoint, bool) {
+func githubEndpointOf(args []string, fallback *githubRepo, fallbackExplicit bool) (githubEndpoint, bool) {
 	for _, arg := range args {
 		path := strings.TrimPrefix(arg, "https://api.github.com/")
 		path = strings.TrimLeft(path, "/")
@@ -469,14 +487,18 @@ func githubEndpointOf(args []string, fallback *githubRepo) (githubEndpoint, bool
 			resolved = &repo
 		}
 		if len(parts) == 4 {
-			return githubEndpoint{kind: GithubActionKindCreate, repo: resolved}, true
+			expected := core.GithubItemKindPullRequest
+			if parts[3] == "issues" {
+				expected = core.GithubItemKindIssue
+			}
+			return githubEndpoint{kind: GithubActionKindCreate, repo: resolved, expected: &expected}, true
 		}
 		if len(parts) >= 6 && (parts[5] == "comments" || parts[5] == "reviews") {
-			var target *githubItem
+			var item *githubItem
 			if resolved != nil {
 				if number, ok := githubParseU64(parts[4]); ok {
-					item := githubActionsItem(resolved.owner, resolved.repo, number)
-					target = &item
+					found := githubActionsItem(resolved.owner, resolved.repo, number)
+					item = &found
 				}
 			}
 			var event core.GithubEventKind
@@ -489,6 +511,11 @@ func githubEndpointOf(args []string, fallback *githubRepo) (githubEndpoint, bool
 				event = core.GithubEventKindReview
 			default:
 				continue
+			}
+			explicit := !(placeholder(parts[1]) || placeholder(parts[2])) || fallbackExplicit
+			var target *githubTarget
+			if item != nil {
+				target = &githubTarget{item: *item, explicit: explicit}
 			}
 			return githubEndpoint{kind: GithubActionKindComment, target: target, repo: resolved, event: &event}, true
 		}
@@ -610,18 +637,36 @@ func githubMCPRead(name string) bool {
 }
 
 type githubScan struct {
-	outputURLs []githubURL
-	output     any
-	hasOutput  bool
-	texts      []string
-	fallback   *githubRepo
-	result     ToolGithubActions
-	opaque     bool
+	outputURLs             []githubURL
+	output                 any
+	hasOutput              bool
+	texts                  []string
+	fallback               *githubRepo
+	result                 ToolGithubActions
+	opaque                 bool
+	failed                 bool
+	phase                  GithubActionKind
+	explicitCommentTargets []githubItem
 }
 
-func (s *githubScan) record(kind GithubActionKind, target *githubItem, fallbackRepo *githubRepo, defaultEventKind *core.GithubEventKind) {
-	authoritative := githubOutputAuthoritativeURLs(s.output, s.hasOutput, s.texts)
-	standalone := githubOutputStandaloneURLs(s.texts)
+func (s *githubScan) record(kind GithubActionKind, target *githubTarget, fallbackRepo *githubRepo, defaultEventKind *core.GithubEventKind, expectedItemKind *core.GithubItemKind) {
+	if kind != s.phase {
+		return
+	}
+	if target != nil && target.explicit && kind == GithubActionKindComment {
+		s.explicitCommentTargets = append(s.explicitCommentTargets, target.item)
+	}
+	valid := func(url githubURL) bool {
+		if kind != GithubActionKindCreate {
+			return true
+		}
+		return url.event == nil &&
+			(expectedItemKind == nil || *expectedItemKind == url.itemKind) &&
+			!slices.Contains(s.explicitCommentTargets, url.item)
+	}
+	auth := slices.DeleteFunc(githubOutputAuthoritativeURLs(s.output, s.hasOutput, s.texts), func(url githubURL) bool { return !valid(url) })
+	standalone := slices.DeleteFunc(githubOutputStandaloneURLs(s.texts), func(url githubURL) bool { return !valid(url) })
+	both := slices.Concat(auth, standalone)
 	var fallbackEvent *githubEvent
 	if defaultEventKind != nil {
 		if id, ok := githubOutputField(s.output, s.hasOutput, s.texts, "id", githubJSONI64); ok {
@@ -632,32 +677,77 @@ func (s *githubScan) record(kind GithubActionKind, target *githubItem, fallbackR
 		if kind != GithubActionKindComment {
 			return nil
 		}
-		for _, url := range slices.Concat(authoritative, standalone) {
+		for _, url := range both {
 			if url.item == target && url.event != nil {
 				return url.event
 			}
 		}
 		return fallbackEvent
 	}
-	if target != nil {
-		githubActionsAdd(&s.result, *target, kind, eventFor(*target))
-		return
-	}
-	if len(authoritative) > 0 {
-		for _, url := range authoritative {
-			githubActionsAdd(&s.result, url.item, kind, eventFor(url.item))
+	confirmed := func(target githubItem) bool {
+		if kind == GithubActionKindCreate {
+			return slices.ContainsFunc(both, func(url githubURL) bool { return url.item == target })
 		}
-		return
+		return slices.ContainsFunc(both, func(url githubURL) bool { return url.item == target && url.event != nil }) ||
+			(fallbackEvent != nil && slices.ContainsFunc(auth, func(url githubURL) bool { return url.item == target }))
 	}
-	if fallbackRepo != nil {
-		if number, ok := githubOutputField(s.output, s.hasOutput, s.texts, "number", githubJSONU64); ok {
+	var targets []githubItem
+	switch {
+	case target != nil && target.explicit:
+		targets = append(targets, target.item)
+	case target != nil:
+		guessed := target.item
+		var matching []githubURL
+		for _, url := range both {
+			if url.item.number == guessed.number {
+				matching = append(matching, url)
+			}
+		}
+		found := -1
+		if kind == GithubActionKindComment {
+			found = slices.IndexFunc(matching, func(url githubURL) bool { return url.event != nil })
+		}
+		if found < 0 && len(matching) > 0 {
+			found = 0
+		}
+		if found >= 0 {
+			targets = append(targets, matching[found].item)
+		} else {
+			targets = append(targets, guessed)
+		}
+	case len(auth) > 0:
+		for _, url := range auth {
+			targets = append(targets, url.item)
+		}
+	default:
+		var number uint64
+		hasNumber := false
+		if !s.failed && fallbackRepo != nil {
+			number, hasNumber = githubOutputField(s.output, s.hasOutput, s.texts, "number", githubJSONU64)
+		}
+		if hasNumber {
 			item := githubItem{fallbackRepo.owner, fallbackRepo.repo, number}
-			githubActionsAdd(&s.result, item, kind, eventFor(item))
-			return
+			if kind != GithubActionKindCreate || !slices.Contains(s.explicitCommentTargets, item) {
+				targets = append(targets, item)
+			}
+		} else {
+			for _, url := range standalone {
+				targets = append(targets, url.item)
+			}
 		}
 	}
-	for _, url := range standalone {
-		githubActionsAdd(&s.result, url.item, kind, eventFor(url.item))
+	for _, target := range targets {
+		if s.failed && !confirmed(target) {
+			continue
+		}
+		if kind == GithubActionKindCreate && !confirmed(target) &&
+			slices.ContainsFunc(s.result.Actions, func(action DetectedGithubAction) bool {
+				return action.Owner == target.owner && action.Repo == target.repo &&
+					action.Number == target.number && action.Kind == GithubActionKindComment
+			}) {
+			continue
+		}
+		githubActionsAdd(&s.result, target, kind, eventFor(target))
 	}
 }
 
@@ -716,8 +806,8 @@ func (s *githubScan) command(words []string, inherited *githubRepo) {
 			s.opaque = s.opaque || githubExplicitNonReadMethod(args)
 			return
 		}
-		if endpoint, ok := githubEndpointOf(args, s.fallback); ok {
-			s.record(endpoint.kind, endpoint.target, endpoint.repo, endpoint.event)
+		if endpoint, ok := githubEndpointOf(args, s.fallback, false); ok {
+			s.record(endpoint.kind, endpoint.target, endpoint.repo, endpoint.event, endpoint.expected)
 		} else {
 			s.opaque = true
 		}
@@ -727,7 +817,7 @@ func (s *githubScan) command(words []string, inherited *githubRepo) {
 }
 
 func (s *githubScan) gh(args []string, env *githubRepo) {
-	selected := githubSelectRepo(args, env, s.fallback)
+	selected, selectedExplicit := githubSelectRepo(args, env, s.fallback)
 	first, second := "", ""
 	if len(args) > 0 {
 		first = args[0]
@@ -746,7 +836,7 @@ func (s *githubScan) gh(args []string, env *githubRepo) {
 		if second == "create" {
 			kind = GithubActionKindCreate
 		}
-		var target *githubItem
+		var target *githubTarget
 		for j := 2; j < len(args); {
 			arg := args[j]
 			if strings.HasPrefix(arg, "-") {
@@ -761,11 +851,9 @@ func (s *githubScan) gh(args []string, env *githubRepo) {
 				continue
 			}
 			if urls := githubActionsURLs(arg); len(urls) > 0 {
-				item := urls[0].item
-				target = &item
+				target = &githubTarget{item: urls[0].item, explicit: true}
 			} else if number, ok := githubParseU64(arg); ok && selected != nil {
-				item := githubActionsItem(selected.owner, selected.repo, number)
-				target = &item
+				target = &githubTarget{item: githubActionsItem(selected.owner, selected.repo, number), explicit: selectedExplicit}
 			}
 			if target != nil {
 				break
@@ -784,7 +872,15 @@ func (s *githubScan) gh(args []string, env *githubRepo) {
 			eventKind := core.GithubEventKindReview
 			event = &eventKind
 		}
-		s.record(kind, target, selected, event)
+		var expected *core.GithubItemKind
+		if kind == GithubActionKindCreate {
+			itemKind := core.GithubItemKindIssue
+			if first == "pr" {
+				itemKind = core.GithubItemKindPullRequest
+			}
+			expected = &itemKind
+		}
+		s.record(kind, target, selected, event, expected)
 		return
 	}
 	if first == "api" {
@@ -797,28 +893,40 @@ func (s *githubScan) gh(args []string, env *githubRepo) {
 		})
 		if graph {
 			joined := strings.Join(args, " ")
+			var kind GithubActionKind
 			switch {
 			case strings.Contains(joined, "createIssue") || strings.Contains(joined, "createPullRequest"):
-				s.record(GithubActionKindCreate, nil, selected, nil)
+				kind = GithubActionKindCreate
 			case strings.Contains(joined, "addComment") || strings.Contains(joined, "addPullRequestReview"):
-				var event *core.GithubEventKind
-				switch {
-				case strings.Contains(joined, "addPullRequestReviewThreadReply"):
-					eventKind := core.GithubEventKindReviewComment
-					event = &eventKind
-				case strings.Contains(joined, "addPullRequestReview"):
-					eventKind := core.GithubEventKindReview
-					event = &eventKind
-				case strings.Contains(joined, "addComment"):
-					eventKind := core.GithubEventKindComment
-					event = &eventKind
-				}
-				s.record(GithubActionKindComment, nil, selected, event)
+				kind = GithubActionKindComment
 			default:
 				s.opaque = true
+				return
 			}
-		} else if endpoint, ok := githubEndpointOf(args, selected); ok {
-			s.record(endpoint.kind, endpoint.target, endpoint.repo, endpoint.event)
+			var event *core.GithubEventKind
+			switch {
+			case strings.Contains(joined, "addPullRequestReviewThreadReply"):
+				eventKind := core.GithubEventKindReviewComment
+				event = &eventKind
+			case strings.Contains(joined, "addPullRequestReview"):
+				eventKind := core.GithubEventKindReview
+				event = &eventKind
+			case strings.Contains(joined, "addComment"):
+				eventKind := core.GithubEventKindComment
+				event = &eventKind
+			}
+			var expected *core.GithubItemKind
+			switch {
+			case strings.Contains(joined, "createPullRequest"):
+				itemKind := core.GithubItemKindPullRequest
+				expected = &itemKind
+			case strings.Contains(joined, "createIssue"):
+				itemKind := core.GithubItemKindIssue
+				expected = &itemKind
+			}
+			s.record(kind, nil, selected, event, expected)
+		} else if endpoint, ok := githubEndpointOf(args, selected, selectedExplicit); ok {
+			s.record(endpoint.kind, endpoint.target, endpoint.repo, endpoint.event, endpoint.expected)
 		} else {
 			s.opaque = true
 		}
@@ -844,10 +952,8 @@ func (s *githubScan) gh(args []string, env *githubRepo) {
 // ExtractGithubToolActions is the GitHub writes a completed tool call made;
 // defaultRepo is the session's repository, nil when unknown.
 func ExtractGithubToolActions(call *acp.ToolCall, terminalOutputs []core.TerminalOutputRecord, defaultRepo *[2]string) ToolGithubActions {
-	if toolCallStatus(call) != acp.ToolCallStatusCompleted ||
-		slices.ContainsFunc(terminalOutputs, func(record core.TerminalOutputRecord) bool {
-			return record.ExitCode != nil && *record.ExitCode != 0
-		}) {
+	status := toolCallStatus(call)
+	if status != acp.ToolCallStatusCompleted && status != acp.ToolCallStatusFailed {
 		return ToolGithubActions{}
 	}
 	output, hasOutput := githubJSONValue(call.RawOutput)
@@ -872,6 +978,11 @@ func ExtractGithubToolActions(call *acp.ToolCall, terminalOutputs []core.Termina
 		output:     output,
 		hasOutput:  hasOutput,
 		texts:      texts,
+		failed: status == acp.ToolCallStatusFailed ||
+			slices.ContainsFunc(terminalOutputs, func(record core.TerminalOutputRecord) bool {
+				return record.ExitCode != nil && *record.ExitCode != 0
+			}),
+		phase: GithubActionKindComment,
 	}
 	if defaultRepo != nil {
 		scan.fallback = &githubRepo{asciiLower(defaultRepo[0]), asciiLower(defaultRepo[1])}
@@ -881,30 +992,50 @@ func ExtractGithubToolActions(call *acp.ToolCall, terminalOutputs []core.Termina
 		toolName = *call.Name
 	}
 	input, hasInput := githubJSONValue(call.RawInput)
-	kind, isMCP := githubMCPKind(toolName)
-	if !isMCP {
-		kind, isMCP = githubMCPKind(call.Title)
-	}
-	if isMCP {
-		repo := githubInputRepo(input, hasInput)
-		if repo == nil && scan.fallback != nil {
-			copied := *scan.fallback
-			repo = &copied
+	for _, phase := range []GithubActionKind{GithubActionKindComment, GithubActionKindCreate} {
+		scan.phase = phase
+		name := toolName
+		kind, isMCP := githubMCPKind(toolName)
+		if !isMCP {
+			name = call.Title
+			kind, isMCP = githubMCPKind(call.Title)
 		}
-		var event *core.GithubEventKind
-		if eventKind, ok := githubMCPEventKind(toolName); ok {
-			event = &eventKind
-		} else if eventKind, ok := githubMCPEventKind(call.Title); ok {
-			event = &eventKind
-		}
-		scan.record(kind, githubInputTarget(input, hasInput), repo, event)
-	} else if !githubMCPRead(toolName) {
-		commands := githubInputCommands(call)
-		if len(commands) == 0 {
-			scan.opaque = true
-		}
-		for _, command := range commands {
-			scan.command(command, nil)
+		if isMCP {
+			var expected *core.GithubItemKind
+			switch githubLastSegment(name) {
+			case "create_issue":
+				itemKind := core.GithubItemKindIssue
+				expected = &itemKind
+			case "create_pull_request":
+				itemKind := core.GithubItemKindPullRequest
+				expected = &itemKind
+			}
+			var target *githubTarget
+			if kind == GithubActionKindComment {
+				if item := githubInputTarget(input, hasInput); item != nil {
+					target = &githubTarget{item: *item, explicit: true}
+				}
+			}
+			repo := githubInputRepo(input, hasInput)
+			if repo == nil && scan.fallback != nil {
+				copied := *scan.fallback
+				repo = &copied
+			}
+			var event *core.GithubEventKind
+			if eventKind, ok := githubMCPEventKind(toolName); ok {
+				event = &eventKind
+			} else if eventKind, ok := githubMCPEventKind(call.Title); ok {
+				event = &eventKind
+			}
+			scan.record(kind, target, repo, event, expected)
+		} else if !githubMCPRead(toolName) {
+			commands := githubInputCommands(call)
+			if len(commands) == 0 {
+				scan.opaque = true
+			}
+			for _, command := range commands {
+				scan.command(command, nil)
+			}
 		}
 	}
 	if scan.opaque {
