@@ -1708,9 +1708,18 @@ func statePathStripPrefix(path, base string) ([]string, bool) {
 	return parts[len(prefix):], true
 }
 
-// PathComponents is a path's components as Rust's Path::components yields
-// them: the root as "/", "." dropped, ".." kept.
-func PathComponents(path string) []string { return statePathComponents(path) }
+// PathComponents is the text of each of a path's components as Rust's
+// Path::components yields them (pathComponents): on Windows a drive or UNC
+// prefix first, then the root separator, a leading "." of a relative path,
+// ".." and the normal names.
+func PathComponents(path string) []string {
+	components := pathComponents(path)
+	texts := make([]string, 0, len(components))
+	for _, component := range components {
+		texts = append(texts, component.text)
+	}
+	return texts
+}
 
 // PathEqual is Rust's Path equality: the same components.
 func PathEqual(a, b string) bool { return statePathEqual(a, b) }

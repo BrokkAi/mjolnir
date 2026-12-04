@@ -475,7 +475,7 @@ func unixNotifyOne(signal chan struct{}) {
 
 // projectMemoryResponse answers a project memory request; nil when ctx
 // cancelled it before it was admitted (the connection went away).
-func projectMemoryResponse(ctx context.Context, envelope core.RelayRequestEnvelope, endpoint *projectMemoryEndpoint, transfer *connectionProjectMemoryTransfer) *core.RelayResponseEnvelope {
+func projectMemoryResponse(ctx context.Context, envelope core.RelayRequestEnvelope, endpoint *projectMemoryEndpoint, transfer *connectionProjectMemoryTransfer, sessionID string, tools *core.ToolsInFlight) *core.RelayResponseEnvelope {
 	var body core.RelayResponseBody
 	if endpoint.config == nil {
 		body = core.RelayResponseBodyError{Error: core.RelayProtocolError{
@@ -494,7 +494,10 @@ func projectMemoryResponse(ctx context.Context, envelope core.RelayRequestEnvelo
 		case core.RelayRequestInstallProjectMemorySnapshot, core.RelayRequestReplaceProjectMemoryTree:
 			mutatesMemory = true
 		case core.RelayRequestProjectMemoryTransfer:
-			_, mutatesMemory = request.Action.(core.ProjectMemoryTransferActionCommitUpload)
+			switch request.Action.(type) {
+			case core.ProjectMemoryTransferActionCommitUpload, core.ProjectMemoryTransferActionBeginTurnSnapshot:
+				mutatesMemory = true
+			}
 		}
 		unixNotifyOne(endpoint.ioRequested)
 		ioBlock := endpoint.ioBlock
@@ -520,13 +523,14 @@ func projectMemoryResponse(ctx context.Context, envelope core.RelayRequestEnvelo
 			var payload core.RelayResponsePayload
 			var err error
 			if transferRequest, ok := request.(core.RelayRequestProjectMemoryTransfer); ok {
-				payload, err = applyProjectMemoryTransferRequest(memory, &connectionTransfer, transferRequest.Action, requestID, protocolVersion)
+				payload, err = applyProjectMemoryTransferRequest(memory, &connectionTransfer, transferRequest.Action, requestID, protocolVersion, tools)
 			} else {
 				payload, err = applyProjectMemoryRequest(memory, request)
 			}
 			if err != nil {
 				slog.Warn("project-memory request failed",
 					"error", err.Error(),
+					"session_id", sessionID,
 					"project_key", memory.ProjectKey,
 					"operation", core.RelayRequestMethodName(request))
 			}
@@ -604,11 +608,50 @@ func (t *connectionProjectMemoryTransfer) allocateID() (uint64, error) {
 	return t.nextTransferID, nil
 }
 
-func applyProjectMemoryTransferRequest(memory *core.ProjectMemoryLaunchConfig, transfer *connectionProjectMemoryTransfer, action core.ProjectMemoryTransferAction, requestID string, protocolVersion uint32) (core.RelayResponsePayload, error) {
+func applyProjectMemoryTransferRequest(memory *core.ProjectMemoryLaunchConfig, transfer *connectionProjectMemoryTransfer, action core.ProjectMemoryTransferAction, requestID string, protocolVersion uint32, tools *core.ToolsInFlight) (core.RelayResponsePayload, error) {
 	transferPayload := func(result core.ProjectMemoryTransferResult) core.RelayResponsePayload {
 		return core.RelayResponsePayloadProjectMemoryTransfer{Result: result}
 	}
 	switch action := action.(type) {
+	case core.ProjectMemoryTransferActionBeginTurnSnapshot:
+		if transfer.active != nil {
+			return nil, errors.New("this connection already owns a project-memory transfer; abort it first")
+		}
+		if !tools.IsEmpty() {
+			return transferPayload(core.ProjectMemoryTransferResultBusy{}), nil
+		}
+		snapshot, err := projectMemorySnapshot(memory, action.Absorbed, action.HeadVersion)
+		if err != nil {
+			return nil, err
+		}
+		if snapshot == nil {
+			return transferPayload(core.ProjectMemoryTransferResultInSync{}), nil
+		}
+		base, err := core.ProjectMemoryWireTreeEncode(snapshot.base, protocolVersion)
+		if err != nil {
+			return nil, err
+		}
+		tree, err := core.ProjectMemoryWireTreeEncode(snapshot.tree, protocolVersion)
+		if err != nil {
+			return nil, err
+		}
+		encoded, err := core.SerdeJSON(core.ProjectMemoryTurnSnapshot{Base: base, ID: snapshot.id, Tree: tree})
+		if err != nil {
+			return nil, err
+		}
+		totalBytes := uint64(len(encoded))
+		transferID, err := transfer.allocateID()
+		if err != nil {
+			return nil, err
+		}
+		transfer.active = &activeProjectMemoryTransferDownload{
+			transferID: transferID,
+			download:   core.NewFrozenSnapshotDownload(encoded),
+		}
+		return transferPayload(core.ProjectMemoryTransferResultSnapshotStarted{
+			TransferID: transferID,
+			TotalBytes: totalBytes,
+		}), nil
 	case core.ProjectMemoryTransferActionBeginSnapshot:
 		if transfer.active != nil {
 			return nil, errors.New("this connection already owns a project-memory transfer; abort it first")
@@ -733,6 +776,16 @@ func applyProjectMemoryTransferRequest(memory *core.ProjectMemoryLaunchConfig, t
 			return nil, fmt.Errorf("parse uploaded project-memory tree: %w", err)
 		}
 		switch kind := upload.kind.(type) {
+		case core.ProjectMemoryUploadKindDeliver:
+			decoded, err := core.ProjectMemoryWireTreeDecode(tree)
+			if err != nil {
+				return nil, err
+			}
+			outcome, err := projectMemoryDeliver(memory, kind.ID, decoded, kind.Version, tools)
+			if err != nil {
+				return nil, err
+			}
+			return transferPayload(core.ProjectMemoryTransferResultDelivered{Outcome: outcome}), nil
 		case core.ProjectMemoryUploadKindReplaceTree:
 			payload, err := applyProjectMemoryRequest(memory, core.RelayRequestReplaceProjectMemoryTree{
 				ExpectedReplica: kind.ExpectedReplica,

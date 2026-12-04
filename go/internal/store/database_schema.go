@@ -79,8 +79,8 @@ const (
 )
 
 // OpenConnection is rusqlite's Connection::open: path read-write, created
-// when missing, with SQLite's defaults (deferred transactions, no busy
-// timeout).
+// when missing, with the defaults of Rust's bundled SQLite (deferred
+// transactions, no busy timeout, foreign keys enforced).
 func OpenConnection(path string) (*Connection, error) {
 	return openConnectionWith(path, "mode=rwc")
 }
@@ -89,9 +89,12 @@ func OpenConnection(path string) (*Connection, error) {
 // SQLite URI parameters (mode=ro, mode=rwc). Every connection is opened with
 // modernc.org/sqlite's `_txlock=immediate`, under which a transaction begun
 // with sql.TxOptions{ReadOnly: true} still issues a plain BEGIN, so Begin
-// and BeginWith choose the behaviour per transaction as rusqlite does.
+// and BeginWith choose the behaviour per transaction as rusqlite does. Every
+// connection enforces foreign keys from the start: Rust's bundled SQLite is
+// compiled with SQLITE_DEFAULT_FOREIGN_KEYS=1 (libsqlite3-sys 0.40.0
+// build.rs:171), so every rusqlite connection does.
 func openConnectionWith(path string, query string) (*Connection, error) {
-	db, err := sql.Open("sqlite", sqliteURI(path, query+"&_txlock=immediate"))
+	db, err := sql.Open("sqlite", sqliteURI(path, query+"&_txlock=immediate&_pragma=foreign_keys(1)"))
 	if err != nil {
 		return nil, err
 	}
@@ -4797,6 +4800,35 @@ func migrateSchema(connection *Connection, sessionsRoot *string) error {
              INSERT INTO schema_migrations(version, applied_at)
                  VALUES (164, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
              PRAGMA user_version=164;`); err != nil {
+				return err
+			}
+			return transaction.Commit()
+		}(); err != nil {
+			return err
+		}
+	}
+	// Revision 165 is breaking: the report triggers that mirrored a child's
+	// recorded report directory into its environment are removed. An older
+	// writer would record the child's directory but, with no trigger, stop
+	// recording the environment's obligation to capture and remove it, so its
+	// writes would silently lose data the next writer reads.
+	if version < 165 {
+		if err := func() error {
+			transaction, err := connection.BeginWith(TransactionImmediate)
+			if err != nil {
+				return err
+			}
+			defer transaction.Rollback()
+			// The existing ledger rows name the environment that was bound
+			// when each report directory was written. Re-deriving them from
+			// today's bindings would move an old path into a new environment
+			// whose target never held it.
+			if _, err := transaction.Exec(`DROP TRIGGER IF EXISTS environment_report_registered;
+             DROP TRIGGER IF EXISTS environment_report_updated;
+             UPDATE schema_compatibility SET minimum_compatible_version = 165 WHERE singleton = 1;
+             INSERT INTO schema_migrations(version, applied_at)
+                 VALUES (165, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
+             PRAGMA user_version=165;`); err != nil {
 				return err
 			}
 			return transaction.Commit()

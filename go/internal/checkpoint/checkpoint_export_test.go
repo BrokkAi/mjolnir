@@ -695,6 +695,12 @@ func TestCheckpointCollectsTheConfiguredMemoryReplicaForNonClaudeHarnesses(t *te
 	memoryRoot := filepath.Join(spec.HarnessHome, "projects/replica/memory")
 	checkpointMkdirAll(t, memoryRoot)
 	checkpointWriteFile(t, filepath.Join(memoryRoot, "MEMORY.md"), []byte("remember this"))
+	baseline := filepath.Join(spec.HarnessHome, "projects/replica/.hel-memory-baseline")
+	checkpointMkdirAll(t, filepath.Join(baseline, "nested"))
+	baselineBody := strings.Repeat("baseline before unsynced edit\n", 4096)
+	checkpointWriteFile(t, filepath.Join(baseline, "nested/note.md"), []byte(baselineBody))
+	record := `{"base":{"files":{}},"base_version":null,"handout":null,"incoming":null}`
+	checkpointWriteFile(t, filepath.Join(baseline, ".hel-memory-record.json"), []byte(record))
 	native := checkpointTestNative
 	launch := core.WorkerLaunchConfig{
 		CPUAccounting:         core.CpuAccountingModeProcessTree,
@@ -732,6 +738,133 @@ func TestCheckpointCollectsTheConfiguredMemoryReplicaForNonClaudeHarnesses(t *te
 			string(artifactBytes(t, &artifact)) == "remember this"
 	}) {
 		t.Fatalf("artifacts = %v", artifactPaths(artifacts))
+	}
+	checkpointMust(ExportCheckpoint(&spec))(t)
+	readText := func(path string) string { return string(checkpointReadFile(t, path)) }
+	restored := filepath.Join(temp, "restored-home")
+	checkpointNoError(t, RestoreCheckpoint(&CheckpointRestoreSpec{
+		ReportRoot:            nil,
+		ArchivePath:           spec.OutputPath,
+		WorkspaceRoot:         spec.WorkspaceRoot,
+		RelayRoot:             filepath.Join(temp, "restored-relay"),
+		HarnessHome:           restored,
+		RestoreRepositories:   false,
+		RestoreNative:         true,
+		QueuePolicy:           QueueRestorePolicyRestore,
+		PrimaryRepositoryRoot: nil,
+	}, SystemGit{}))
+	if got := readText(filepath.Join(restored, "projects/replica/.hel-memory-baseline/nested/note.md")); got != baselineBody {
+		t.Fatalf("restored baseline %q", got)
+	}
+	if got := readText(filepath.Join(restored, "projects/replica/memory/MEMORY.md")); got != "remember this" {
+		t.Fatalf("restored replica %q", got)
+	}
+	// A cross-harness resume discards native history, but memory still belongs
+	// to the session and must come from the archived replica and baseline.
+	crossHome := filepath.Join(temp, "cross-harness-home")
+	crossRelay := filepath.Join(temp, "cross-harness-relay")
+	checkpointMkdirAll(t, crossRelay)
+	crossLaunch := checkpointMust(core.WorkerLaunchConfigRead(filepath.Join(spec.RelayRoot, "launch.json")))(t)
+	crossLaunch.ProjectMemory.Root = filepath.Join(crossHome, "projects/replica/memory")
+	crossLaunch.ProjectMemory.BaselineRoot = filepath.Join(crossHome, "projects/replica/.hel-memory-baseline")
+	checkpointNoError(t, crossLaunch.Write(filepath.Join(crossRelay, "launch.json")))
+	checkpointNoError(t, RestoreCheckpoint(&CheckpointRestoreSpec{
+		ReportRoot:            nil,
+		ArchivePath:           spec.OutputPath,
+		WorkspaceRoot:         spec.WorkspaceRoot,
+		RelayRoot:             crossRelay,
+		HarnessHome:           crossHome,
+		RestoreRepositories:   false,
+		RestoreNative:         false,
+		QueuePolicy:           QueueRestorePolicyRestore,
+		PrimaryRepositoryRoot: nil,
+	}, SystemGit{}))
+	if got := readText(filepath.Join(crossHome, "projects/replica/memory/MEMORY.md")); got != "remember this" {
+		t.Fatalf("cross-harness replica %q", got)
+	}
+	if got := readText(filepath.Join(crossHome, "projects/replica/.hel-memory-baseline/nested/note.md")); got != baselineBody {
+		t.Fatalf("cross-harness baseline %q", got)
+	}
+	if got := readText(filepath.Join(crossHome, "projects/replica/.hel-memory-baseline/.hel-memory-record.json")); got != record {
+		t.Fatalf("cross-harness record %q", got)
+	}
+
+	// Claude remaps project directories for native history. The private memory
+	// slug must remain stable instead of being remapped to the workspace slug.
+	spec.Session.HarnessKind = core.HarnessKindClaude
+	transcript := filepath.Join(spec.HarnessHome, "projects/old/"+checkpointTestNative+".jsonl")
+	checkpointMkdirAll(t, filepath.Dir(transcript))
+	checkpointWriteFile(t, transcript, []byte("transcript"))
+	spec.OutputPath = filepath.Join(spec.RelayRoot, "claude-memory.zip")
+	checkpointMust(ExportCheckpoint(&spec))(t)
+	claudeHome := filepath.Join(temp, "claude-restored-home")
+	claudeRelay := filepath.Join(temp, "claude-restored-relay")
+	checkpointMkdirAll(t, claudeRelay)
+	claudeLaunch := checkpointMust(core.WorkerLaunchConfigRead(filepath.Join(spec.RelayRoot, "launch.json")))(t)
+	claudeLaunch.ProjectMemory.Root = filepath.Join(claudeHome, "projects/replica/memory")
+	claudeLaunch.ProjectMemory.BaselineRoot = filepath.Join(claudeHome, "projects/replica/.hel-memory-baseline")
+	checkpointNoError(t, claudeLaunch.Write(filepath.Join(claudeRelay, "launch.json")))
+	checkpointNoError(t, RestoreCheckpoint(&CheckpointRestoreSpec{
+		ReportRoot:            nil,
+		ArchivePath:           spec.OutputPath,
+		WorkspaceRoot:         spec.WorkspaceRoot,
+		RelayRoot:             claudeRelay,
+		HarnessHome:           claudeHome,
+		RestoreRepositories:   false,
+		RestoreNative:         true,
+		QueuePolicy:           QueueRestorePolicyRestore,
+		PrimaryRepositoryRoot: nil,
+	}, SystemGit{}))
+	if got := readText(filepath.Join(claudeHome, "projects/replica/memory/MEMORY.md")); got != "remember this" {
+		t.Fatalf("Claude replica %q", got)
+	}
+	if got := readText(filepath.Join(claudeHome, "projects/replica/.hel-memory-baseline/nested/note.md")); got != baselineBody {
+		t.Fatalf("Claude baseline %q", got)
+	}
+	spec.Session.HarnessKind = core.HarnessKindCodex
+
+	// The archive has only file entries. Empty roots must survive as roots,
+	// including an empty replica that represents a deletion of the last note.
+	for _, emptyReplica := range []bool{true, false} {
+		replica := filepath.Join(spec.HarnessHome, "projects/replica/memory")
+		for _, root := range []string{replica, baseline} {
+			checkpointNoError(t, os.RemoveAll(root))
+			checkpointMkdirAll(t, root)
+		}
+		nonempty := replica
+		if emptyReplica {
+			nonempty = baseline
+		}
+		checkpointWriteFile(t, filepath.Join(nonempty, "note.md"), []byte(baselineBody))
+		spec.OutputPath = filepath.Join(spec.RelayRoot, fmt.Sprintf("empty-%t.zip", emptyReplica))
+		checkpointMust(ExportCheckpoint(&spec))(t)
+		home := filepath.Join(temp, fmt.Sprintf("restored-%t", emptyReplica))
+		checkpointNoError(t, RestoreCheckpoint(&CheckpointRestoreSpec{
+			ReportRoot:            nil,
+			ArchivePath:           spec.OutputPath,
+			WorkspaceRoot:         spec.WorkspaceRoot,
+			RelayRoot:             filepath.Join(temp, fmt.Sprintf("relay-%t", emptyReplica)),
+			HarnessHome:           home,
+			RestoreRepositories:   false,
+			RestoreNative:         true,
+			QueuePolicy:           QueueRestorePolicyRestore,
+			PrimaryRepositoryRoot: nil,
+		}, SystemGit{}))
+		restoredReplica := filepath.Join(home, "projects/replica/memory")
+		restoredBaseline := filepath.Join(home, "projects/replica/.hel-memory-baseline")
+		if !checkpointIsDir(restoredReplica) || !checkpointIsDir(restoredBaseline) {
+			t.Fatalf("empty replica %t: a root did not survive", emptyReplica)
+		}
+		replicaStore := core.NewProjectMemoryStore(restoredReplica)
+		replicaTree := checkpointMust(replicaStore.Snapshot())(t)
+		baselineStore := core.NewProjectMemoryStore(restoredBaseline)
+		baselineTree := checkpointMust(baselineStore.Snapshot())(t)
+		if replicaTree.IsEmpty() != emptyReplica {
+			t.Fatalf("empty replica %t: replica empty %t", emptyReplica, replicaTree.IsEmpty())
+		}
+		if baselineTree.IsEmpty() != !emptyReplica {
+			t.Fatalf("empty replica %t: baseline empty %t", emptyReplica, baselineTree.IsEmpty())
+		}
 	}
 }
 

@@ -386,8 +386,76 @@ func TestAcceptedMailCrossesACheckpointIntoTheRestoredRelayExactlyOnce(t *testin
 	if got, want := checkpointTestsJSON(t, paged.Mailbox), checkpointTestsJSON(t, mailbox); got != want {
 		t.Fatalf("paged mailbox = %s, want %s", got, want)
 	}
-	// Mail accepted after the cut moves the relay past it, as it would refuse
-	// a Close there; the cut's mail can no longer be read.
+	// Mail submitted after the cut is refused until the barrier ends. The
+	// daemon's outbox retries it, so the cut keeps the mail it had and a Close
+	// still matches it.
+	refusedMail := source.Handle(relayRequest("deliver-late", core.RelayRequestSubmit{
+		CommandID: "deliver-late",
+		Command:   deliver(checkpointTestsParentMail("late", false)),
+	}))
+	mailFailure, isError := refusedMail.Body.(core.RelayResponseBodyError)
+	if !isError {
+		t.Fatal("the relay accepted mail after its checkpoint cut")
+	}
+	if mailFailure.Error.Code != core.RelayErrorCodeInvalidState {
+		t.Fatalf("code = %s", mailFailure.Error.Code)
+	}
+	if !mailFailure.Error.Retryable {
+		t.Fatal("the refusal of mail after the cut is not retryable")
+	}
+	heldResponse := readAtCut(source)
+	var held struct {
+		Type string `json:"type"`
+		Data struct {
+			Mailbox core.CanonicalMailbox `json:"mailbox"`
+		} `json:"data"`
+	}
+	if string(heldResponse["result"]) != `"ok"` || json.Unmarshal(heldResponse["payload"], &held) != nil || held.Type != "checkpoint_mailbox" {
+		t.Fatalf("mail submitted after the cut moved it: %s", heldResponse)
+	}
+	if got, want := checkpointTestsJSON(t, held.Data.Mailbox.PendingEvents), checkpointTestsJSON(t, pending); got != want {
+		t.Fatalf("held pending = %s, want %s", got, want)
+	}
+	// Another observation can also move the journal while the barrier stays
+	// active. The ready cut is now stale, so both cut-bound reads must refuse
+	// it; otherwise a Close could seal a cut the relay has already passed.
+	asked, err := source.RecordObservation(core.RelayObservationElicitationRequested{Request: core.ElicitationRequest{
+		ID:             "question-after-cut",
+		Message:        "May I continue?",
+		Title:          nil,
+		Description:    nil,
+		Fields:         []core.ElicitationField{},
+		ToolPermission: nil,
+	}})
+	checkpointTestsMust(t, err)
+	if asked <= cut.Ordinal {
+		t.Fatalf("asked at %d, cut %d", asked, cut.Ordinal)
+	}
+	stale := source.OperationalState()
+	if stale.CheckpointBarrier == nil || *stale.CheckpointBarrier != "suspend-barrier" {
+		t.Fatalf("barrier = %v", stale.CheckpointBarrier)
+	}
+	if stale.CheckpointReady == nil || !reflect.DeepEqual(*stale.CheckpointReady, cut) {
+		t.Fatalf("checkpoint ready = %#v, want %#v", stale.CheckpointReady, cut)
+	}
+	staleRead := readAtCut(source)
+	var staleFailure core.RelayProtocolError
+	if string(staleRead["result"]) != `"error"` || json.Unmarshal(staleRead["error"], &staleFailure) != nil {
+		t.Fatalf("the relay reported mail for a cut it has moved past: %s", staleRead)
+	}
+	if staleFailure.Code != core.RelayErrorCodeInvalidState {
+		t.Fatalf("code = %s", staleFailure.Code)
+	}
+	stalePage, isError := readPageAtCut(source).(core.RelayResponseBodyError)
+	if !isError {
+		t.Fatal("the relay paged mail for a cut it has moved past")
+	}
+	if stalePage.Error.Code != core.RelayErrorCodeInvalidState {
+		t.Fatalf("code = %s", stalePage.Error.Code)
+	}
+	// Releasing the barrier lets the outbox's retry in. The cut is still
+	// past, so neither read serves it; the barrier check now refuses first.
+	submitRelease(source, "release-late-mail", "suspend-barrier")
 	submitRelay(source, "deliver-late", deliver(checkpointTestsParentMail("late", false)))
 	refused := readAtCut(source)
 	var failure core.RelayProtocolError

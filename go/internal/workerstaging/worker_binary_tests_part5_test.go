@@ -1016,7 +1016,7 @@ func TestGoldenSessionInstructionsAreAppendedOnceToEachFreshNativeStage(t *testi
 			// A sync after the copy must not change the snapshot described
 			// in instructions.
 			writeFixture(t, memory, []byte("newer index with a note absent from the staged copy"))
-			index, ok, err := StagedMemoryIndex(launch.ProjectMemory, launch.HarnessHome, stage)
+			index, ok, err := StagedMemoryIndex(filepath.Join(stage, "memory"))
 			if err != nil {
 				t.Fatal(err)
 			}

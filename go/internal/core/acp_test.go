@@ -165,3 +165,70 @@ func TestMaintenanceParserMatchesWholeCommandNames(t *testing.T) {
 		t.Fatal("please /clear matched")
 	}
 }
+
+// effectiveConfigOption is a select option as Rust's test decodes it from
+// JSON: id and name, the current value and the choices.
+func effectiveConfigOption(t *testing.T, id, current string, choices ...string) schema.SessionConfigOption {
+	t.Helper()
+	options := make([]map[string]string, 0, len(choices))
+	for _, value := range choices {
+		options = append(options, map[string]string{"value": value, "name": value})
+	}
+	data, err := json.Marshal(map[string]any{"id": id, "name": id, "type": "select", "currentValue": current, "options": options})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var option schema.SessionConfigOption
+	if err := json.Unmarshal(data, &option); err != nil {
+		t.Fatal(err)
+	}
+	return option
+}
+
+// Hard-won: live facts dropped defaults and exposed transcript IDs instead of picker aliases.
+func TestEffectiveSelectorsReconcileLiveCatalogueAndAcceptedOverrides(t *testing.T) {
+	mode := map[string]string{"mode": "agent"}
+	accepted := map[string]string{"model": "opus", "reasoning_effort": "high"}
+	effort := effectiveConfigOption(t, "reasoning_effort", "medium", "medium", "high")
+	thoughtLevel := schema.SessionConfigOptionCategoryThoughtLevel
+	effort.Category = &thoughtLevel
+	text := func(value string) *string { return &value }
+	cases := []struct {
+		values  map[string]string
+		options []schema.SessionConfigOption
+		model   *string
+		effort  *string
+	}{
+		{mode, []schema.SessionConfigOption{effectiveConfigOption(t, "model", "default", "default"), effort}, text("default"), text("medium")},
+		{accepted, []schema.SessionConfigOption{effectiveConfigOption(t, "model", "claude-opus-4-6", "opus"), effort}, text("opus"), text("medium")},
+		{accepted, []schema.SessionConfigOption{effectiveConfigOption(t, "model", "replacement", "replacement"), effort}, text("replacement"), text("medium")},
+		{accepted, []schema.SessionConfigOption{
+			effectiveConfigOption(t, "model", " ", "opus"),
+			effectiveConfigOption(t, "reasoning_effort", " ", "high"),
+		}, text("opus"), text("high")},
+		{map[string]string{"model": "opus", "effort": "high"}, []schema.SessionConfigOption{}, text("opus"), text("high")},
+		{map[string]string{"model": " ", "effort": " "}, []schema.SessionConfigOption{}, nil, nil},
+	}
+	same := func(got, want *string) bool {
+		return (got == nil) == (want == nil) && (got == nil || *got == *want)
+	}
+	optional := func(value string, ok bool) *string {
+		if !ok {
+			return nil
+		}
+		return &value
+	}
+	for index, test := range cases {
+		effective := EffectiveSessionConfigFromOperational(test.values, test.options)
+		if !same(effective.Model, test.model) || !same(effective.Effort, test.effort) {
+			t.Fatalf("case %d: effective = %v / %v", index, effective.Model, effective.Effort)
+		}
+		facts := AcpSessionFactsFromOperational(HarnessKindClaude, test.values, test.options, nil)
+		if got := optional(facts.CurrentModel()); !same(got, test.model) {
+			t.Fatalf("case %d: facts model = %v", index, got)
+		}
+		if got := optional(facts.CurrentEffort()); !same(got, test.effort) {
+			t.Fatalf("case %d: facts effort = %v", index, got)
+		}
+	}
+}

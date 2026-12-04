@@ -268,7 +268,12 @@ const (
 	// 97 pages the whole checkpoint mailbox, queued wake prompts included,
 	// from one serialization of the cut.
 	RelayCheckpointMailboxPagesProtocol uint32 = 97
-	RelayProtocolVersion                uint32 = RelayCheckpointMailboxPagesProtocol
+	// 98 installs the project-memory seed in the worker on launch and
+	// reload.
+	RelayProjectMemorySeedProtocol uint32 = 98
+	// 99 adds interruption-safe project-memory snapshots and delivery.
+	RelayProjectMemoryTurnSyncProtocol uint32 = 99
+	RelayProtocolVersion               uint32 = RelayProjectMemoryTurnSyncProtocol
 	// Connection-only worker CPU measurements.
 	RelayCpuUsageProtocol uint32 = 29
 

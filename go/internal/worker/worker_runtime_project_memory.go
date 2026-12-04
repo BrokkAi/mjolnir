@@ -1,0 +1,444 @@
+// Port of mj-worker/src/worker_runtime/project_memory.rs. Rust builds the
+// module on Unix only; its callers run it only there.
+
+package worker
+
+import (
+	"crypto/rand"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"log/slog"
+	"maps"
+	"os"
+	"path/filepath"
+
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+)
+
+const projectMemoryRecordFile = ".hel-memory-record.json"
+
+func retainMemoryDocuments(tree *core.ProjectMemorySnapshot) {
+	maps.DeleteFunc(tree.Files, func(_ string, content string) bool { return !core.IsMemoryDocument(content) })
+}
+
+func snapshotMemoryDocuments(root string) (core.ProjectMemorySnapshot, error) {
+	store := core.NewProjectMemoryStore(root)
+	tree, err := store.Snapshot()
+	if err != nil {
+		return core.ProjectMemorySnapshot{}, err
+	}
+	retainMemoryDocuments(&tree)
+	return tree, nil
+}
+
+// memoryHandout is the tree last handed to the daemon, by snapshot id.
+type memoryHandout struct {
+	ID   string                     `json:"id"`
+	Tree core.ProjectMemorySnapshot `json:"tree"`
+}
+
+func (h *memoryHandout) UnmarshalJSON(data []byte) error {
+	type plain memoryHandout
+	return core.SerdeDecodeStruct(data, (*plain)(h), false)
+}
+
+// memoryRecord is the worker's durable project-memory record: the base the
+// replica was last synchronized from, the handout awaiting delivery, and a
+// delivery not yet rendered into the replica.
+type memoryRecord struct {
+	Base        core.ProjectMemorySnapshot  `json:"base"`
+	BaseVersion *core.TreeVersion           `json:"base_version"`
+	Handout     *memoryHandout              `json:"handout"`
+	Incoming    *core.ProjectMemorySnapshot `json:"incoming"`
+}
+
+func (r *memoryRecord) UnmarshalJSON(data []byte) error {
+	type plain memoryRecord
+	return core.SerdeDecodeStruct(data, (*plain)(r), false)
+}
+
+func loadMemoryRecord(memory *core.ProjectMemoryLaunchConfig) (memoryRecord, error) {
+	path := filepath.Join(memory.BaselineRoot, projectMemoryRecordFile)
+	data, err := os.ReadFile(path)
+	switch {
+	case err == nil:
+		var record memoryRecord
+		if err := json.Unmarshal(data, &record); err != nil {
+			return memoryRecord{}, fmt.Errorf("decode project memory record: %w", err)
+		}
+		retainMemoryDocuments(&record.Base)
+		if record.Handout != nil {
+			retainMemoryDocuments(&record.Handout.Tree)
+		}
+		if record.Incoming != nil {
+			retainMemoryDocuments(record.Incoming)
+		}
+		return record, nil
+	case errors.Is(err, fs.ErrNotExist):
+		base, err := snapshotMemoryDocuments(memory.BaselineRoot)
+		if err != nil {
+			return memoryRecord{}, err
+		}
+		record := memoryRecord{Base: base}
+		if err := record.save(memory); err != nil {
+			return memoryRecord{}, err
+		}
+		return record, nil
+	default:
+		return memoryRecord{}, fmt.Errorf("read project memory record: %w", err)
+	}
+}
+
+// prepareSave writes the record to a temporary file beside it and returns
+// the file's path; persistRecord publishes it.
+func (r *memoryRecord) prepareSave(memory *core.ProjectMemoryLaunchConfig) (string, error) {
+	if err := os.MkdirAll(memory.BaselineRoot, 0o777); err != nil {
+		return "", err
+	}
+	temporary, err := os.CreateTemp(memory.BaselineRoot, ".tmp")
+	if err != nil {
+		return "", err
+	}
+	encoded, err := core.SerdeJSON(r)
+	if err == nil {
+		_, err = temporary.Write(encoded)
+	}
+	if err == nil {
+		if err = temporary.Sync(); err != nil {
+			err = fmt.Errorf("sync project memory record: %w", err)
+		}
+	}
+	if closeErr := temporary.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		os.Remove(temporary.Name())
+		return "", err
+	}
+	return temporary.Name(), nil
+}
+
+func (r *memoryRecord) save(memory *core.ProjectMemoryLaunchConfig) error {
+	temporary, err := r.prepareSave(memory)
+	if err != nil {
+		return err
+	}
+	return persistRecord(temporary, memory)
+}
+
+// persistRecord renames a prepared record over the record file; the
+// temporary file is removed when that fails.
+func persistRecord(temporary string, memory *core.ProjectMemoryLaunchConfig) error {
+	if err := os.Rename(temporary, filepath.Join(memory.BaselineRoot, projectMemoryRecordFile)); err != nil {
+		os.Remove(temporary)
+		return err
+	}
+	return core.SyncDirectory(memory.BaselineRoot)
+}
+
+func (r *memoryRecord) finishIncoming(memory *core.ProjectMemoryLaunchConfig) error {
+	if r.Incoming == nil {
+		return nil
+	}
+	tree := core.ProjectMemorySnapshot{Files: maps.Clone(r.Incoming.Files)}
+	if r.Handout == nil {
+		return errors.New("pending project-memory delivery has no handout")
+	}
+	handout, err := core.PrepareMemoryTree(&r.Handout.Tree)
+	if err != nil {
+		return err
+	}
+	incoming, err := core.PrepareMemoryTree(&tree)
+	if err != nil {
+		return err
+	}
+	store := core.NewProjectMemoryStore(memory.Root)
+	applied, err := store.ApplyDelivery(&handout, &incoming, core.MemoryApplyModePreserveEdits)
+	if err != nil {
+		return err
+	}
+	base, err := verifiedMemoryBase(memory, &tree, applied)
+	if err != nil {
+		return err
+	}
+	r.Base = base
+	r.BaseVersion = nil
+	r.Handout = nil
+	r.Incoming = nil
+	return r.save(memory)
+}
+
+// memoryTurnSnapshot is a turn snapshot: the base, the handout's id and its
+// tree.
+type memoryTurnSnapshot struct {
+	base core.ProjectMemorySnapshot
+	id   string
+	tree core.ProjectMemorySnapshot
+}
+
+// projectMemorySnapshot hands the replica to the daemon for a turn sync; nil
+// when the replica and its base are in sync with headVersion. absorbed is
+// the handout the daemon last acknowledged, nil for none.
+func projectMemorySnapshot(memory *core.ProjectMemoryLaunchConfig, absorbed *string, headVersion core.TreeVersion) (*memoryTurnSnapshot, error) {
+	record, err := loadMemoryRecord(memory)
+	if err != nil {
+		return nil, err
+	}
+	if err := record.finishIncoming(memory); err != nil {
+		return nil, err
+	}
+	if record.Handout != nil && absorbed != nil && record.Handout.ID == *absorbed {
+		record.Base = record.Handout.Tree
+		record.Handout = nil
+		record.BaseVersion = nil
+		if err := record.save(memory); err != nil {
+			return nil, err
+		}
+	}
+	if handout := record.Handout; handout != nil && !maps.Equal(handout.Tree.Files, record.Base.Files) {
+		return &memoryTurnSnapshot{
+			base: record.Base,
+			id:   handout.ID,
+			tree: core.ProjectMemorySnapshot{Files: maps.Clone(handout.Tree.Files)},
+		}, nil
+	}
+	replica, err := snapshotMemoryDocuments(memory.Root)
+	if err != nil {
+		return nil, err
+	}
+	if maps.Equal(replica.Files, record.Base.Files) && record.BaseVersion != nil && *record.BaseVersion == headVersion {
+		return nil, nil
+	}
+	var nonce [16]byte
+	if _, err := rand.Read(nonce[:]); err != nil {
+		return nil, fmt.Errorf("generate project memory snapshot id: %w", err)
+	}
+	id := core.LowerHex(nonce[:])
+	record.Handout = &memoryHandout{ID: id, Tree: core.ProjectMemorySnapshot{Files: maps.Clone(replica.Files)}}
+	if err := record.save(memory); err != nil {
+		return nil, err
+	}
+	return &memoryTurnSnapshot{base: record.Base, id: id, tree: replica}, nil
+}
+
+// projectMemoryDeliver renders the daemon's merged tree into the replica when
+// the replica still holds the handout id named and no tool call is in
+// flight.
+func projectMemoryDeliver(memory *core.ProjectMemoryLaunchConfig, id string, tree core.ProjectMemorySnapshot, version core.TreeVersion, tools *core.ToolsInFlight) (core.ProjectMemoryDeliveryOutcome, error) {
+	return projectMemoryDeliverWithApply(memory, id, tree, version, tools, func(root string, handout, incoming *core.PreparedMemoryTree) (core.MemoryApplyResult, error) {
+		store := core.NewProjectMemoryStore(root)
+		return store.ApplyDelivery(handout, incoming, core.MemoryApplyModeDelivery)
+	})
+}
+
+func projectMemoryDeliverWithApply(memory *core.ProjectMemoryLaunchConfig, id string, tree core.ProjectMemorySnapshot, version core.TreeVersion, tools *core.ToolsInFlight, apply func(string, *core.PreparedMemoryTree, *core.PreparedMemoryTree) (core.MemoryApplyResult, error)) (core.ProjectMemoryDeliveryOutcome, error) {
+	prepared, err := core.PrepareMemoryTree(&tree)
+	if err != nil {
+		return "", err
+	}
+	record, err := loadMemoryRecord(memory)
+	if err != nil {
+		return "", err
+	}
+	if !tools.IsEmpty() {
+		return core.ProjectMemoryDeliveryOutcomeBusy, nil
+	}
+	if err := record.finishIncoming(memory); err != nil {
+		return "", err
+	}
+	handout := record.Handout
+	if handout == nil || handout.ID != id {
+		return core.ProjectMemoryDeliveryOutcomeStale, nil
+	}
+	handoutTree := handout.Tree
+	preparedHandout, err := core.PrepareMemoryTree(&handoutTree)
+	if err != nil {
+		return "", err
+	}
+	record.Incoming = &core.ProjectMemorySnapshot{Files: maps.Clone(tree.Files)}
+	pending, err := record.prepareSave(memory)
+	if err != nil {
+		return "", err
+	}
+	if !tools.IsEmpty() {
+		os.Remove(pending)
+		return core.ProjectMemoryDeliveryOutcomeBusy, nil
+	}
+	replica, err := snapshotMemoryDocuments(memory.Root)
+	if err != nil {
+		os.Remove(pending)
+		return "", err
+	}
+	if !maps.Equal(replica.Files, handoutTree.Files) {
+		os.Remove(pending)
+		record.Base = handoutTree
+		record.BaseVersion = nil
+		record.Handout = nil
+		record.Incoming = nil
+		if err := record.save(memory); err != nil {
+			return "", err
+		}
+		return core.ProjectMemoryDeliveryOutcomeDirty, nil
+	}
+	if err := persistRecord(pending, memory); err != nil {
+		return "", err
+	}
+	applied, err := apply(memory.Root, &preparedHandout, &prepared)
+	if err != nil {
+		return "", err
+	}
+	base, err := verifiedMemoryBase(memory, &tree, applied)
+	if err != nil {
+		return "", err
+	}
+	record.BaseVersion = nil
+	if maps.Equal(base.Files, tree.Files) {
+		record.BaseVersion = &version
+	}
+	record.Base = base
+	record.Handout = nil
+	record.Incoming = nil
+	if err := record.save(memory); err != nil {
+		return "", err
+	}
+	return core.ProjectMemoryDeliveryOutcomeDelivered, nil
+}
+
+// verifiedMemoryBase is the applied base with every incoming path set to
+// what the replica's snapshot sees, except the agent edits the apply
+// preserved.
+func verifiedMemoryBase(memory *core.ProjectMemoryLaunchConfig, incoming *core.ProjectMemorySnapshot, applied core.MemoryApplyResult) (core.ProjectMemorySnapshot, error) {
+	replica, err := snapshotMemoryDocuments(memory.Root)
+	if err != nil {
+		return core.ProjectMemorySnapshot{}, err
+	}
+	for path := range incoming.Files {
+		// A deliberately preserved agent edit keeps the handout as its common
+		// three-way base. Every other incoming path uses the snapshot-visible
+		// value, so aliases, obstructions and other surprises cannot look like
+		// a deletion or claim that an incoming note was written when it
+		// wasn't.
+		if _, preserved := applied.PreservedEdits[path]; preserved {
+			continue
+		}
+		if content, ok := replica.Files[path]; ok {
+			applied.Base.Files[path] = content
+		} else {
+			delete(applied.Base.Files, path)
+		}
+	}
+	return applied.Base, nil
+}
+
+// ensureProjectMemoryReplica seeds an absent replica and baseline. The
+// worker is the only seeder; a retained or restored replica always wins.
+func ensureProjectMemoryReplica(memory *core.ProjectMemoryLaunchConfig) error {
+	seed := core.ProjectMemorySeedRoot(memory.BaselineRoot)
+	if !projectMemoryPathExists(memory.Root) {
+		parent := filepath.Dir(memory.Root)
+		if parent == memory.Root {
+			return errors.New("project memory root has no parent")
+		}
+		if err := os.MkdirAll(parent, 0o777); err != nil {
+			return err
+		}
+		temporary, err := os.MkdirTemp(parent, ".tmp")
+		if err != nil {
+			return err
+		}
+		defer os.RemoveAll(temporary)
+		if info, err := os.Stat(seed); err == nil && info.IsDir() {
+			if projectMemoryPathExists(memory.BaselineRoot) {
+				if err := os.RemoveAll(memory.BaselineRoot); err != nil {
+					return err
+				}
+			}
+			baseline, err := os.MkdirTemp(parent, ".tmp")
+			if err != nil {
+				return err
+			}
+			defer os.RemoveAll(baseline)
+			if err := copyReloadOverlay(seed, temporary); err != nil {
+				return err
+			}
+			if err := copyReloadOverlay(seed, baseline); err != nil {
+				return err
+			}
+			if err := os.Rename(baseline, memory.BaselineRoot); err != nil {
+				return err
+			}
+		} else {
+			record, err := loadMemoryRecord(memory)
+			if err != nil {
+				return err
+			}
+			if err := core.RenderMemoryTree(temporary, &record.Base, false); err != nil {
+				return err
+			}
+		}
+		if err := os.Rename(temporary, memory.Root); err != nil {
+			return err
+		}
+	} else if !projectMemoryPathExists(memory.BaselineRoot) {
+		parent := filepath.Dir(memory.BaselineRoot)
+		if parent == memory.BaselineRoot {
+			return errors.New("project memory baseline has no parent")
+		}
+		if err := os.MkdirAll(parent, 0o777); err != nil {
+			return err
+		}
+		baseline, err := os.MkdirTemp(parent, ".tmp")
+		if err != nil {
+			return err
+		}
+		defer os.RemoveAll(baseline)
+		tree, err := snapshotMemoryDocuments(memory.Root)
+		if err != nil {
+			return err
+		}
+		if err := core.RenderMemoryTree(baseline, &tree, false); err != nil {
+			return err
+		}
+		if err := os.Rename(baseline, memory.BaselineRoot); err != nil {
+			return err
+		}
+	}
+	if projectMemoryPathExists(seed) {
+		if err := os.RemoveAll(seed); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// projectMemoryPathExists is Rust's Path::exists: the path resolves, and an
+// error reading it counts as absent.
+func projectMemoryPathExists(path string) bool {
+	_, err := os.Stat(path)
+	return err == nil
+}
+
+// prepareProjectMemory prepares the replica for startup; a failed recovery
+// is retried by a snapshot.
+func prepareProjectMemory(memory *core.ProjectMemoryLaunchConfig, sessionID string) error {
+	if err := ensureProjectMemoryReplica(memory); err != nil {
+		return err
+	}
+	if err := recoverProjectMemory(memory); err != nil {
+		slog.Error("project-memory recovery failed; will retry on snapshot",
+			"session_id", sessionID, "error", err.Error())
+	}
+	return nil
+}
+
+// recoverProjectMemory recovers a pending delivery before the worker accepts
+// any requests.
+func recoverProjectMemory(memory *core.ProjectMemoryLaunchConfig) error {
+	record, err := loadMemoryRecord(memory)
+	if err != nil {
+		return err
+	}
+	return record.finishIncoming(memory)
+}

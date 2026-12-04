@@ -124,10 +124,20 @@ func TestRelayWireWritesEmptyCollectionsAsSerdeDoes(t *testing.T) {
 	// The variants of each sealed interface, so the walk follows a field
 	// that holds one.
 	variants := map[reflect.Type][]reflect.Type{}
+	// Variants whose body serde requires: a null body is refused, as serde
+	// refuses it, so they are decoded from a valid body.
+	bodies := map[string]string{
+		"checkpoint_mailbox_page": `{"page":"","next_offset":null}`,
+		"checkpoint_quota_input":  `{"page":"","next_offset":null}`,
+	}
 	for _, registry := range registries {
 		decoders := reflect.ValueOf(registry).MapRange()
 		for decoders.Next() {
-			results := decoders.Value().Call([]reflect.Value{reflect.ValueOf(json.RawMessage("null"))})
+			body := "null"
+			if valid, ok := bodies[decoders.Key().String()]; ok {
+				body = valid
+			}
+			results := decoders.Value().Call([]reflect.Value{reflect.ValueOf(json.RawMessage(body))})
 			if !results[1].IsNil() {
 				t.Fatalf("variant %v: %v", decoders.Key(), results[1])
 			}

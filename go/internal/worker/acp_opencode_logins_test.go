@@ -264,10 +264,13 @@ func TestReloadCommitOverlaySwitchesDatabaseLoginWithoutLosingSessions(t *testin
 	if err := os.WriteFile(staged, encoded, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"launch.json", "ownership.json"} {
-		if err := os.WriteFile(filepath.Join(candidate, name), []byte("destination"), 0o644); err != nil {
-			t.Fatal(err)
-		}
+	launch := launchConfig(home)
+	launch.Harness = core.HarnessKindOpenCode
+	if err := launch.Write(filepath.Join(candidate, "launch.json")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(candidate, "ownership.json"), []byte("destination"), 0o644); err != nil {
+		t.Fatal(err)
 	}
 	manifest, err := json.Marshal(core.ReloadCandidateManifest{
 		OperationID:       "move",

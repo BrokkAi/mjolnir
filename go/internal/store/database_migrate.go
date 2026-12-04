@@ -362,8 +362,8 @@ func InspectMigrationInventory(connection Queryer) (StoreMigrationInventory, err
 // migrateIsSingleNormalComponent is whether a path's components are exactly
 // one normal name, as a managed checkpoint's archive path is.
 func migrateIsSingleNormalComponent(path string) bool {
-	components := core.PathComponents(path)
-	return len(components) == 1 && components[0] != "/" && components[0] != "." && components[0] != ".."
+	_, ok := core.HostPathSingleNormal(path)
+	return ok
 }
 
 func recordTemplateKind(inventory *StoreMigrationInventory, id, kind string) {
@@ -629,7 +629,7 @@ func inspectMigrationPreconditionsIn(connection Queryer, oldDataRoot string, ext
 	}); err != nil {
 		return result, err
 	}
-	if err := migrateQueryRows(connection, "SELECT environment_id,phase FROM environments WHERE phase NOT IN ('active','reclaimed') ORDER BY environment_id", nil, func(scan func(...any) error) error {
+	if err := migrateQueryRows(connection, "SELECT environment_id,phase FROM environments WHERE phase NOT IN ('active','reclaimed','retiring') ORDER BY environment_id", nil, func(scan func(...any) error) error {
 		var id, phase string
 		if err := scan(&id, &phase); err != nil {
 			return err

@@ -1247,6 +1247,11 @@ func RunDaemonOwned(ctx context.Context, owner *WorkerRootOwner, config core.Wor
 	// records queued until then are written before the daemon returns, and
 	// a task that outlives it can write none.
 	defer durableRelay.Shutdown()
+	if config.ProjectMemory != nil {
+		if err := prepareProjectMemory(config.ProjectMemory, config.SessionID); err != nil {
+			return err
+		}
+	}
 	if operationID := config.AcceptedReloadOperationID; operationID != nil {
 		if err := durableRelay.reconcileCommittedReload(*operationID); err != nil {
 			return err
@@ -3665,8 +3670,11 @@ func serveClientWithSharedCredentials(ctx context.Context, stream *net.UnixConn,
 				operation := core.RelayRequestMethodName(envelope.Request)
 				memoryCtx, cancelMemory := context.WithCancel(ctx)
 				responses := make(chan *core.RelayResponseEnvelope, 1)
+				guard := relay.Lock()
+				tools := guard.ToolsInFlight()
+				guard.Unlock()
 				go func() {
-					responses <- projectMemoryResponse(memoryCtx, envelope, &projectMemory, &transfer)
+					responses <- projectMemoryResponse(memoryCtx, envelope, &projectMemory, &transfer, sessionID, tools)
 				}()
 				// The relay protocol is strictly request-then-response per
 				// connection.

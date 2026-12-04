@@ -445,6 +445,19 @@ type commandSpecWire struct {
 	KeepStdinOpen   bool               `json:"keep_stdin_open,omitempty"`
 }
 
+// Equal is CommandSpec's derived PartialEq: every field equal, the stream
+// reply and the observer only when they are the same one.
+func (c CommandSpec) Equal(other CommandSpec) bool {
+	// A copied spec shares both pointers, as a cloned Rust spec shares the
+	// Arc that Arc::ptr_eq compares.
+	if c.observer != other.observer || c.streamReply != other.streamReply {
+		return false
+	}
+	c.observer, other.observer = nil, nil
+	c.streamReply, other.streamReply = nil, nil
+	return ValueEqual(c, other)
+}
+
 // MarshalJSON writes the persisted fields only, as serde does.
 func (c CommandSpec) MarshalJSON() ([]byte, error) {
 	wire := commandSpecWire{

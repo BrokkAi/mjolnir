@@ -503,11 +503,6 @@ func relayErrorDisplay(err error) string {
 	return err.Error()
 }
 
-// checkpointNativeUsePage is the native-use answer at a checkpoint cut, with
-// the page of pending context that starts at offset: the whole rest when its
-// response fits one relay frame, otherwise the longest prefix ending at a
-// character boundary that does, with the offset of the next page. failure is
-// the protocol error to answer instead.
 // checkpointQuotaInputPage is one page of the quota-interrupted input at
 // the checkpoint cut, serialized as UTF-8 JSON, starting at offset: the
 // longest page whose response fits one relay frame.
@@ -575,6 +570,11 @@ func (r *DurableRelay) checkpointQuotaInputPage(envelope *core.RelayRequestEnvel
 	return page(best), nil, nil
 }
 
+// checkpointNativeUsePage is the native-use answer at a checkpoint cut, with
+// the page of pending context that starts at offset: the whole rest when its
+// response fits one relay frame, otherwise the longest prefix ending at a
+// character boundary that does, with the offset of the next page. failure is
+// the protocol error to answer instead.
 func checkpointNativeUsePage(envelope *core.RelayRequestEnvelope, requested *uint64, evidence *core.NativeSessionUseEvidence, pendingContext *string) (core.RelayResponsePayloadCheckpointNativeUse, core.RelayResponseBody, error) {
 	var text *string
 	if envelope.ProtocolVersion >= core.RelayCheckpointPromptContextProtocol {

@@ -89,6 +89,18 @@ func ExtractSSHIdentityArgPaths(args []string) []string {
 	return paths
 }
 
+// ExtractSSHKnownHostsArgPaths extracts known-hosts paths from the SSH
+// argument forms this module relocates.
+func ExtractSSHKnownHostsArgPaths(args []string) []string {
+	var paths []string
+	forEachSSHPath(append([]string{}, args...), func(path *string, identity bool) {
+		if !identity {
+			paths = append(paths, *path)
+		}
+	})
+	return paths
+}
+
 // RelocateEc2SSHArgs relocates the files ssh arguments name under the old
 // configuration's `ec2` directory.
 func RelocateEc2SSHArgs(args []string, oldConfig, newConfig string) {
@@ -109,14 +121,6 @@ func RelocateSSHArgs(args []string, oldConfig, newConfig, oldHome, newHome strin
 		}
 	})
 }
-
-// PathParent is Rust's Path::parent; false for a path that ends in its root
-// or prefix, or is empty.
-func PathParent(path string) (string, bool) { return pathParent(path) }
-
-// PathFileName is Rust's Path::file_name; false when the last component is
-// not a normal name.
-func PathFileName(path string) (string, bool) { return pathFileName(path) }
 
 // PathPush is Rust's PathBuf::push (and Path::join) on this machine.
 func PathPush(base, part string) string { return rustPathPush(base, part) }

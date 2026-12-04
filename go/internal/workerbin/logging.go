@@ -565,7 +565,7 @@ const mjolnirPackagePrefix = "github.com/BrokkAi/mjolnir/go/"
 var goPackageCrates = map[string]string{
 	"cmd/mj":                    "mj",
 	"cmd/mj-worker":             "mj_worker",
-	"cmd/voice-worker":          "voice_worker",
+	"cmd/voice-worker":          "mj_voice_worker",
 	"cmd/jev_evidence_probe":    "jev_evidence_probe",
 	"cmd/summary_probe":         "summary_probe",
 	"internal/accounts":         "mj_accounts",

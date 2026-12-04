@@ -641,6 +641,12 @@ func collectNativeTree(harness core.HarnessKind, home string, path string, sessi
 	inside := insideSession || (hasName && (fileName == sessionID ||
 		(harness == core.HarnessKindKimi && fileName == "session_"+sessionID)))
 	if info.IsDir() {
+		if harness == core.HarnessKindAntigravity {
+			if relative, ok := checkpointStripPrefix(path, home); ok &&
+				checkpointPathEqual(relative, antigravityScratch(sessionID)) {
+				return nil
+			}
+		}
 		entries, err := os.ReadDir(path)
 		if err != nil {
 			return err
@@ -769,13 +775,22 @@ const (
 // conversation database, and everything under its `brain` directory (the
 // full text of long tool output, which the conversation points the model
 // at, and agy's artifacts). Never the login, the logs, the indexes shared by
-// all conversations, or another conversation's files. The database's `-wal`
-// and `-shm` files are not selected: the snapshot taken of the database
-// already holds their pages.
+// all conversations, or another conversation's files. The walk never enters
+// the conversation's antigravityScratch directory. The database's `-wal` and
+// `-shm` files are not selected: the snapshot taken of the database already
+// holds their pages.
 func isAntigravityNativeArtifact(relativePath string, sessionID string) bool {
 	return checkpointPathEqual(relativePath, core.Join(antigravityConversations, sessionID+".db")) ||
 		checkpointPathEqual(relativePath, core.Join(antigravityConversations, sessionID+".pb")) ||
 		checkpointPathStartsWith(relativePath, core.Join(antigravityBrain, sessionID))
+}
+
+// antigravityScratch is the agent's own working directory inside a
+// conversation's `brain`, kept out of checkpoints like `/tmp`, so
+// collectNativeTree does not descend into it. Agents fill it with throwaway
+// copies: one held 101 copies of a project tree, 260,000 files in 11 GB.
+func antigravityScratch(sessionID string) string {
+	return core.Join(core.Join(antigravityBrain, sessionID), "scratch")
 }
 
 func isAntigravityLegacyConversation(path string) bool {

@@ -1196,6 +1196,18 @@ func (r *DurableRelay) submitCommandInner(commandID string, command core.RelayCo
 			return invalidState("the checkpoint barrier is already admitted")
 		}
 	}
+	// Mail changes what the agent sees, so it cannot slide into a cut that is
+	// already being captured. The daemon's durable outbox owns the event and
+	// retries this same command after the barrier ends, or after a close
+	// resumes the session: the cut stays exactly what the barrier made, and
+	// the agent still receives the message once. This is the one serialized
+	// decision point for mailbox delivery and checkpoint cuts; a checkpoint's
+	// own project-memory notice is enqueued while its barrier is admitted and
+	// must be deferred by this refusal.
+	if _, mail := command.(core.RelayCommandDeliverMailboxEvent); mail && r.snapshot.CheckpointBarrier != nil {
+		return nil, relayProtocolRefusal(core.RelayErrorCodeInvalidState,
+			"the checkpoint barrier is already admitted; deliver mailbox events after it", true), nil
+	}
 	refusal := r.snapshot.ValidateNotificationCommand(command)
 	if refusal == nil {
 		refusal = r.validateTurnControl(command)

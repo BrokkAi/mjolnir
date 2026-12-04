@@ -16,6 +16,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -771,7 +772,10 @@ func reloadCommitFixture(t *testing.T, root string) core.PendingInPlaceReload {
 	reloadCommitWrite(t, filepath.Join(home, "config.toml"), "source")
 	reloadCommitWrite(t, filepath.Join(candidate, "profile/config.toml"), "destination")
 	reloadCommitWrite(t, filepath.Join(candidate, "profile/skills/user/SKILL.md"), "new skill")
-	reloadCommitWrite(t, filepath.Join(candidate, "launch.json"), "destination launch")
+	launch := launchConfig(home)
+	if err := launch.Write(filepath.Join(candidate, "launch.json")); err != nil {
+		t.Fatal(err)
+	}
 	reloadCommitWrite(t, filepath.Join(candidate, "ownership.json"), "destination ownership")
 	reloadCommitWrite(t, filepath.Join(root, "shared-auth"), "shared login")
 	manifest := core.ReloadCandidateManifest{
@@ -802,6 +806,133 @@ func reloadCommitFixture(t *testing.T, root string) core.PendingInPlaceReload {
 		ExpectedStoreID: "store",
 		CandidateID:     "candidate",
 		GitSetupName:    &gitSetupName,
+	}
+}
+
+// Hard-won: 075843136: in-place Move restaged canonical memory over unsynced replica edits
+func TestReloadCommitPreservesUnsyncedProjectMemoryEditAndDeletion(t *testing.T) {
+	root := t.TempDir()
+	pending := reloadCommitFixture(t, root)
+	home := filepath.Join(root, "home")
+	candidate := filepath.Join(root, "reload-candidates/candidate")
+	replica := filepath.Join(home, "projects/replica/memory")
+	baseline := filepath.Join(home, "projects/replica/.hel-memory-baseline")
+	seed := core.ProjectMemorySeedRoot(baseline)
+	for _, path := range []string{replica, baseline, seed} {
+		if err := os.MkdirAll(path, 0o777); err != nil {
+			t.Fatal(err)
+		}
+	}
+	old := strings.Repeat("canonical memory before local edits\n", 4096)
+	edited := strings.Repeat("local unsynced changes survive\n", 4096)
+	for _, path := range []string{baseline, seed} {
+		reloadCommitWrite(t, filepath.Join(path, "note.md"), old)
+		reloadCommitWrite(t, filepath.Join(path, "deleted.md"), "deleted locally")
+	}
+	reloadCommitWrite(t, filepath.Join(replica, "note.md"), edited)
+	launch := launchConfig(home)
+	launch.ProjectMemory = &core.ProjectMemoryLaunchConfig{
+		HistorySocket:   nil,
+		ProjectKey:      "key",
+		Root:            replica,
+		BaselineRoot:    baseline,
+		RepositoryRoots: map[string]string{},
+	}
+	if err := launch.Write(filepath.Join(candidate, "launch.json")); err != nil {
+		t.Fatal(err)
+	}
+	if err := commitPendingReload(root, &pending); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := applyCommittedReload(root, &pending); err != nil {
+		t.Fatal(err)
+	}
+	if got := reloadCommitRead(t, filepath.Join(replica, "note.md")); got != edited {
+		t.Fatalf("replica note %q", got)
+	}
+	if _, err := os.Stat(filepath.Join(replica, "deleted.md")); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("the locally deleted note came back: %v", err)
+	}
+	if got := reloadCommitRead(t, filepath.Join(baseline, "note.md")); got != old {
+		t.Fatalf("baseline note %q", got)
+	}
+	if got := reloadCommitRead(t, filepath.Join(baseline, "deleted.md")); got != "deleted locally" {
+		t.Fatalf("baseline deleted note %q", got)
+	}
+	if _, err := os.Stat(seed); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("the seed survived: %v", err)
+	}
+}
+
+// Hard-won: #1712: a committed in-place Move was reported failed, and its
+// session put in Error, because removing the consumed candidate returned
+// ENOTEMPTY after the destination profile and launch were already published.
+func TestCommittedReloadSurvivesACandidateThatCannotBeRemoved(t *testing.T) {
+	root := t.TempDir()
+	pending := reloadCommitFixture(t, root)
+	if err := commitPendingReload(root, &pending); err != nil {
+		t.Fatal(err)
+	}
+	candidate := filepath.Join(root, core.ReloadCandidatesDir, pending.CandidateID)
+	removed, err := applyCommittedReloadWith(root, &pending, func(string) error { return syscall.ENOTEMPTY })
+	if err != nil {
+		t.Fatalf("a garbage candidate must not unsettle the committed reload: %v", err)
+	}
+	if removed.CandidateID != pending.CandidateID {
+		t.Fatalf("candidate = %s", removed.CandidateID)
+	}
+	if info, err := os.Stat(candidate); err != nil || !info.IsDir() {
+		t.Fatalf("a failed cleanup leaves the candidate for the next worker start: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(root, core.PendingReloadFile)); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("the write-ahead record survived: %v", err)
+	}
+	if got, want := reloadCommitRead(t, filepath.Join(root, "launch.json")), reloadCommitRead(t, filepath.Join(candidate, "launch.json")); got != want {
+		t.Fatalf("launch.json = %q, want %q", got, want)
+	}
+	if got := reloadCommitRead(t, filepath.Join(root, "home/config.toml")); got != "destination" {
+		t.Fatalf("config.toml = %q", got)
+	}
+	// The next worker start sweeps the leftover and serves the committed
+	// launch instead of failing startup.
+	operation, err := RollForwardPendingReloadIfAny(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if operation != nil {
+		t.Fatalf("rolled forward %s", *operation)
+	}
+	if _, err := os.Stat(candidate); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("the candidate survived the sweep: %v", err)
+	}
+}
+
+// Hard-won: #1712: a leftover reload candidate that would not delete made
+// worker startup report "recover committed harness reload: Directory not
+// empty", so a session whose profile switch had committed could not start.
+func TestAnAbandonedCandidateThatWillNotDeleteDoesNotFailWorkerStart(t *testing.T) {
+	root := t.TempDir()
+	candidates := filepath.Join(root, core.ReloadCandidatesDir)
+	for _, directory := range []string{"stuck", "sweepable"} {
+		if err := os.MkdirAll(filepath.Join(candidates, directory), 0o777); err != nil {
+			t.Fatal(err)
+		}
+	}
+	reloadCommitWrite(t, filepath.Join(candidates, "stuck/keep"), "keep")
+	reloadCommitWrite(t, filepath.Join(candidates, "sweepable/old"), "old")
+	if err := sweepAbandonedCandidatesWith(root, func(path string) error {
+		if filepath.Base(path) == "stuck" {
+			return syscall.ENOTEMPTY
+		}
+		return reloadRemove(path)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(candidates, "stuck")); err != nil {
+		t.Fatalf("stuck was removed: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(candidates, "sweepable")); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("sweepable survived: %v", err)
 	}
 }
 
@@ -990,6 +1121,7 @@ func TestReloadCommitRollsForwardBeforeOverlayAfterPartialOverlayAndAfterLaunchP
 	for cut := range 3 {
 		root := t.TempDir()
 		pending := reloadCommitFixture(t, root)
+		expectedLaunch := reloadCommitRead(t, filepath.Join(root, "reload-candidates/candidate/launch.json"))
 		if err := os.MkdirAll(filepath.Join(root, "reload-candidates/orphan"), 0o777); err != nil {
 			t.Fatal(err)
 		}
@@ -1020,7 +1152,7 @@ func TestReloadCommitRollsForwardBeforeOverlayAfterPartialOverlayAndAfterLaunchP
 			"home/history.jsonl":         "native history",
 			"home/skills/.system/native": "native skill",
 			"home/auth.json":             "shared login",
-			"launch.json":                "destination launch",
+			"launch.json":                expectedLaunch,
 			"ownership.json":             "destination ownership",
 			"current-git-setup":          "harness-git-candidate",
 		} {

@@ -157,6 +157,52 @@ func TestProbingStoppingAndClosingARootWithAnOldWorkerRunTheRootsControlWorker(t
 	}
 }
 
+// A fresh bare target can arrive before its worker root exists. Staging the
+// control worker there must create the root, because the daemon's staging
+// fallback is what makes an absent `hel` recoverable.
+func TestInstallingAWorkerBinaryCreatesAMissingWorkerRoot(t *testing.T) {
+	const child = "MJ_MISSING_WORKER_ROOT_INSTALL_CHILD"
+	const session = "1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a"
+	if _, ok := os.LookupEnv(child); !ok {
+		directory := t.TempDir()
+		current := filepath.Join(directory, "current-worker")
+		writeStampedWorkerScript(t, current, fmt.Sprintf(
+			"#!/bin/sh\ncase \"$2\" in build-id) echo %s ;; esac\nexit 0\n", core.WorkerBuildID()))
+		targets.NewIsolatedTest(targets.TestName(testsModule, "TestInstallingAWorkerBinaryCreatesAMissingWorkerRoot")).
+			Env(child, "1").
+			Env("MJ_WORKER_BINARY", current).
+			IsolatedStore(directory).
+			Run()
+		return
+	}
+	directory := t.TempDir()
+	root := filepath.Join(directory, "absent parents", session)
+	if fixtureExists(root) {
+		t.Fatal("the fixture must not create the worker root")
+	}
+	locator := core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalBare, WorkerRoot: root}
+	worker, err := WorkerInstallForTarget(&locator, core.ProcessExecutor{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := InstallWorkerBinary(core.ProcessExecutor{}, &locator, session, worker, targets.ControlWorkerName); err != nil {
+		t.Fatal(err)
+	}
+	control := targets.ControlWorkerPath(root)
+	if !isFile(control) {
+		t.Fatal("the control worker was not staged into a created worker root")
+	}
+	if err := InstallWorkerBinary(core.ProcessExecutor{}, &locator, session, worker, "hel"); err != nil {
+		t.Fatal(err)
+	}
+	if !isFile(filepath.Join(root, "hel")) {
+		t.Fatal("hel was not installed")
+	}
+	if fixtureExists(control) {
+		t.Fatal("installing hel removes the now-redundant staged control worker")
+	}
+}
+
 // A plan that embeds the control worker installs it when it runs, so a
 // cleanup with no earlier probe or stop (a failed provisioning) still works.
 func TestAClosePlanStagesTheControlWorkerItselfOnAFreshBareTarget(t *testing.T) {
