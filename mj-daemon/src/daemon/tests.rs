@@ -3648,6 +3648,8 @@ async fn deferred_cleanup_inside_archive_yields_handoff_without_destroying_sessi
     let Some((root, _)) = deferred_cleanup_test(NAME, &["archive"]) else {
         return;
     };
+    let log = mj_controller::test_log::CapturedLog::default();
+    tracing::subscriber::set_global_default(log.clone()).unwrap();
     let _writer = mj_controller::database::install_isolated_test_writer();
     let id = DEFERRED_CLEANUP_TEST_SESSION;
     let (state, mut upgrades) = start_deferred_cleanup_test(&root);
@@ -3717,6 +3719,15 @@ async fn deferred_cleanup_inside_archive_yields_handoff_without_destroying_sessi
         .expect("shutdown must interrupt archive's retained storage cleanup")
         .unwrap();
     assert_eq!(archive.await.unwrap(), 0);
+    let warnings = log.at_or_above(tracing::Level::WARN);
+    assert!(
+        !warnings
+            .iter()
+            .any(|line| line.contains("could not archive a stopped session")
+                || line.contains("could not record failed session action")),
+        "{warnings:?}"
+    );
+    assert!(notice_texts(&state).is_empty());
     assert!(
         pids.iter()
             .all(|&pid| !mj_client::daemon::process_is_alive(pid))
@@ -19546,6 +19557,8 @@ async fn archive_handoff_after_child_teardown_preserves_parent_for_retry() {
         .run();
         return;
     }
+    let log = mj_controller::test_log::CapturedLog::default();
+    tracing::subscriber::set_global_default(log.clone()).unwrap();
     let _writer = mj_controller::database::install_isolated_test_writer();
     let workspace = mj_controller::database::create_workspace("Archive handoff").unwrap();
     let parent_id = "11111111111111111111111111111111";
@@ -19605,6 +19618,19 @@ async fn archive_handoff_after_child_teardown_preserves_parent_for_retry() {
             .unwrap()
             .is_err()
     );
+    assert!(log.at(tracing::Level::INFO).iter().any(|line| {
+        line.contains("lifecycle operation yielded to the replacement daemon")
+            && line.contains(parent_id)
+    }));
+    let warnings = log.at_or_above(tracing::Level::WARN);
+    assert!(
+        !warnings
+            .iter()
+            .any(|line| line.contains("lifecycle operation failed")
+                || line.contains("could not record failed session action")),
+        "{warnings:?}"
+    );
+    assert!(notice_texts(&state).is_empty());
     std::fs::write(hooks.join("archive_children_stopped.continue"), "").unwrap();
     assert!(
         mj_controller::database::read_durable_session_record(parent_id)

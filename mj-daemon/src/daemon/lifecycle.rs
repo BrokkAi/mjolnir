@@ -926,6 +926,7 @@ impl RuntimeState {
                             | LifecycleKind::UpgradeContainer
                             | LifecycleKind::Create
                             | LifecycleKind::Cleanup
+                            | LifecycleKind::ArchiveStopped
                     ) && state
                         .owner()
                         .lifecycle
@@ -935,6 +936,16 @@ impl RuntimeState {
                         // The replacement owns the retained locator. This is
                         // neither a teardown failure nor a caller refusal.
                         result = Ok(DaemonLifecycleResult::Done);
+                    }
+                    if handed_off_lifecycle
+                        && kind == LifecycleKind::ArchiveStopped
+                        && result.is_err()
+                    {
+                        let yield_reason = anyhow::Error::new(
+                            Refusal::precondition("archive yielded to daemon handoff")
+                                .with_code(super::resume::ARCHIVE_HANDOFF_REFUSAL),
+                        );
+                        result = Err(LifecycleFailure::of(&yield_reason));
                     }
                     if let Err(error) = state.reload_controller().await {
                         let reload_error = format!(

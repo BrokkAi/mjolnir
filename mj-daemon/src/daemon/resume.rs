@@ -1,5 +1,7 @@
 use super::*;
 
+pub(super) const ARCHIVE_HANDOFF_REFUSAL: &str = "archive_handoff_yield";
+
 impl RuntimeState {
     /// One selection for both archive execution and its reclaimable preview.
     pub(super) fn archive_selection(
@@ -749,6 +751,13 @@ impl RuntimeState {
                         child,
                         "archived a stopped session; top-level conversations are retained in session history"
                     );
+                }
+                Err(error)
+                    if mj_core::refusal::Refusal::of(&error)
+                        .is_some_and(|refusal| refusal.code() == Some(ARCHIVE_HANDOFF_REFUSAL)) =>
+                {
+                    tracing::debug!(%session_id, "archive yielded to daemon handoff");
+                    break;
                 }
                 Err(error) => {
                     let record = self
