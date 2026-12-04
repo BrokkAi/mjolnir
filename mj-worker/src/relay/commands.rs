@@ -3366,14 +3366,20 @@ impl DurableRelay {
 
     /// The interruption event transfers this payload to recovery atomically.
     fn restart_continuation_for(&self, command_id: &str) -> Option<String> {
-        let dispatch = &self.snapshot.dispatches[command_id];
-        if dispatch.command.kind() != RelayCommandKind::Prompt
-            || dispatch.state != RelayDispatchState::InFlight
-            || self.snapshot.cancelling_prompt_id.as_deref() == Some(command_id)
-        {
-            return None;
-        }
-        Some(self.snapshot.restart_continuation_id(command_id))
+        use mj_core::relay::dispatch_machine::{
+            DispatchEffect, DispatchEvent, DispatchMachine, step,
+        };
+        let mut machine = DispatchMachine::borrowed(&self.snapshot);
+        let mut effects = step(
+            &mut machine,
+            DispatchEvent::RestartContinuation {
+                command_id: command_id.to_owned(),
+            },
+        );
+        let Some(DispatchEffect::Continuation(continuation)) = effects.pop() else {
+            unreachable!("restart decision must return a continuation");
+        };
+        continuation
     }
 
     pub fn record_checkpoint_ready(&mut self, command_id: &str) -> Result<u64> {

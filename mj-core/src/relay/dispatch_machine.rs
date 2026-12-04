@@ -32,11 +32,15 @@ pub enum DispatchEvent {
         command: RelayCommand,
     },
     ClaimReady(Vec<ClaimedRelayCommand>),
+    RestartContinuation {
+        command_id: String,
+    },
     Committed(bool),
 }
 
 pub enum DispatchEffect {
     Reply(anyhow::Result<SubmitResult>),
+    Continuation(Option<String>),
     Persist(RelaySnapshot),
     SendToHarness(Vec<ClaimedRelayCommand>),
 }
@@ -50,6 +54,15 @@ pub enum SubmitResult {
 pub fn step(machine: &mut DispatchMachine<'_>, event: DispatchEvent) -> Vec<DispatchEffect> {
     debug_assert!(machine.pending.is_none() || matches!(event, DispatchEvent::Committed(_)));
     match event {
+        DispatchEvent::RestartContinuation { command_id } => {
+            let snapshot = &machine.committed;
+            let dispatch = &snapshot.dispatches[&command_id];
+            let continuation = (dispatch.command.kind() == super::RelayCommandKind::Prompt
+                && dispatch.state == RelayDispatchState::InFlight
+                && snapshot.cancelling_prompt_id.as_deref() != Some(&command_id))
+            .then(|| snapshot.restart_continuation_id(&command_id));
+            vec![DispatchEffect::Continuation(continuation)]
+        }
         DispatchEvent::Submit {
             command_id,
             command,
