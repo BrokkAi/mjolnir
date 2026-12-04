@@ -2226,9 +2226,157 @@ fn unreadable_outbox_attach_reports_a_recovery_cursor() {
         }
         assert!(relay.db.recent_outbox_events(4).is_err(), "{corruption}");
         drop(relay);
+        // Startup validates outbox rows without letting a damaged warm-cache
+        // row strand an intact committed snapshot: reopen succeeds with an
+        // empty hot-event cache and Attach still reports the recovery cursor.
+        let mut reopened =
+            super::super::DurableRelay::open(root.path(), "corrupt-test", "test").unwrap();
         assert!(
-            super::super::DurableRelay::open(root.path(), "corrupt-test", "test").is_err(),
-            "{corruption}"
+            reopened.hot_events.is_empty(),
+            "corrupt outbox rows must never warm turn context: {corruption}"
+        );
+        let reopened_attach = reopened.handle(request);
+        assert!(
+            matches!(
+                reopened_attach.body,
+                RelayResponseBody::Error { error }
+                    if error.code == RelayErrorCode::Desynchronized
+                        && matches!(
+                            error.detail,
+                            Some(RelayErrorDetail::Desynchronized {
+                                earliest_available,
+                                ref earliest_digest,
+                                ..
+                            }) if earliest_available == expected.ordinal
+                                && earliest_digest == &expected.digest
+                        )
+            ),
+            "reopened attach must still offer recovery cursor: {corruption}"
         );
     }
+}
+
+#[test]
+fn legacy_import_opens_past_damaged_historical_sealed_segment_and_attach_recovers() {
+    use mj_core::relay::{
+        RELAY_ACTIVE_SEGMENT, RELAY_EVENT_FORMAT_V1, RELAY_EVENT_GENESIS_DIGEST, RELAY_JOURNAL_DIR,
+        RELAY_PROTOCOL_VERSION, RELAY_STATE_FILE, RelayErrorCode, RelayErrorDetail, RelayEvent,
+        RelayObservation, RelayRequest, RelayRequestEnvelope, RelayResponseBody,
+        RelayResponsePayload, apply_relay_event, relay_event_digest,
+    };
+    let root = tempfile::tempdir().unwrap();
+    let mut snap = RelaySnapshot::new("damaged-sealed".into());
+    let mut events = Vec::new();
+    for i in 1..=6u64 {
+        let mut ev = RelayEvent {
+            ordinal: i,
+            format: RELAY_EVENT_FORMAT_V1,
+            previous_digest: snap.latest_digest.clone(),
+            digest: String::new(),
+            recorded_at_ms: i as i64,
+            command_id: None,
+            observation: RelayObservation::Warning {
+                message: format!("event-{i}"),
+            },
+        };
+        ev.digest = relay_event_digest(&ev).unwrap();
+        apply_relay_event(&mut snap, &ev).unwrap();
+        events.push(ev);
+    }
+    // Snapshot covers ordinals 1..=5; ordinal 6 is an unpersisted crash tail.
+    let mut persisted_snap = RelaySnapshot::new("damaged-sealed".into());
+    for ev in &events[..5] {
+        apply_relay_event(&mut persisted_snap, ev).unwrap();
+    }
+    let journal = root.path().join(RELAY_JOURNAL_DIR);
+    std::fs::create_dir_all(&journal).unwrap();
+    // Corrupt sealed segment 1..=2 entirely before the snapshot frontier.
+    std::fs::write(
+        journal.join("segment-00000000000000000001-00000000000000000002.jsonl.gz"),
+        b"not a gzip stream",
+    )
+    .unwrap();
+    // Intact sealed segment 3..=4 before the snapshot frontier.
+    {
+        use std::io::Write as _;
+        let mut enc = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        for ev in &events[2..4] {
+            writeln!(enc, "{}", serde_json::to_string(ev).unwrap()).unwrap();
+        }
+        std::fs::write(
+            journal.join("segment-00000000000000000003-00000000000000000004.jsonl.gz"),
+            enc.finish().unwrap(),
+        )
+        .unwrap();
+    }
+    // Active segment holds ordinal 5 (boundary) + ordinal 6 (unpersisted crash tail).
+    std::fs::write(
+        journal.join(RELAY_ACTIVE_SEGMENT),
+        format!(
+            "{}\n{}\n",
+            serde_json::to_string(&events[4]).unwrap(),
+            serde_json::to_string(&events[5]).unwrap(),
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        root.path().join(RELAY_STATE_FILE),
+        serde_json::to_vec(&persisted_snap).unwrap(),
+    )
+    .unwrap();
+
+    // Opening must migrate cleanly, replay crash tail 6, and serve operational state.
+    let mut relay =
+        super::super::DurableRelay::open(root.path(), "damaged-sealed", "1.0.0").unwrap();
+    assert_eq!(relay.latest_ordinal(), 6);
+    assert_eq!(relay.latest_digest(), events[5].digest);
+
+    // Attach from genesis reports Desynchronized pointing to the first readable
+    // event after the corrupt sealed segment (ordinal 3).
+    let response = relay.handle(RelayRequestEnvelope {
+        request_id: "attach-corrupt".into(),
+        protocol_version: RELAY_PROTOCOL_VERSION,
+        request: RelayRequest::Attach {
+            after_ordinal: 0,
+            after_digest: RELAY_EVENT_GENESIS_DIGEST.into(),
+            known_state_digest: None,
+        },
+    });
+    let RelayResponseBody::Error { error } = response.body else {
+        panic!("expected Desynchronized, got {response:?}");
+    };
+    assert_eq!(error.code, RelayErrorCode::Desynchronized);
+    let Some(RelayErrorDetail::Desynchronized {
+        earliest_available,
+        earliest_digest,
+        latest,
+        ..
+    }) = error.detail
+    else {
+        panic!("expected Desynchronized detail: {error:?}");
+    };
+    assert_eq!(earliest_available, 3);
+    assert_eq!(earliest_digest, events[2].digest);
+    assert_eq!(latest, 6);
+
+    // Re-attaching at the recovery cursor delivers events 4, 5, and 6 cleanly.
+    let recovered = relay.handle(RelayRequestEnvelope {
+        request_id: "attach-recover".into(),
+        protocol_version: RELAY_PROTOCOL_VERSION,
+        request: RelayRequest::Attach {
+            after_ordinal: earliest_available,
+            after_digest: earliest_digest,
+            known_state_digest: None,
+        },
+    });
+    let RelayResponseBody::Ok {
+        payload: RelayResponsePayload::Attached {
+            events: replayed, ..
+        },
+    } = recovered.body
+    else {
+        panic!("expected recovered Attach payload, got {recovered:?}");
+    };
+    let ordinals: Vec<u64> = replayed.iter().map(|e| e.ordinal).collect();
+    assert_eq!(ordinals, vec![4, 5, 6]);
 }

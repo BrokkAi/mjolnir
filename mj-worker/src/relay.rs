@@ -962,7 +962,17 @@ impl DurableRelay {
         mj_core::config::create_owner_only_directory(&root)
             .with_context(|| format!("create relay state directory {}", root.display()))?;
         let (db, mut snapshot) = db::RelayDb::open_or_migrate(&root, &session_id)?;
-        let hot_events: VecDeque<_> = db.recent_outbox_events(RELAY_HOT_EVENT_CAPACITY)?.into();
+        let hot_events: VecDeque<_> = match db.recent_outbox_events(RELAY_HOT_EVENT_CAPACITY) {
+            Ok(events) => events.into(),
+            Err(error) => {
+                tracing::warn!(
+                    session_id = %session_id,
+                    error = %format!("{error:#}"),
+                    "could not warm relay hot events from outbox; starting with empty turn-context cache"
+                );
+                VecDeque::new()
+            }
+        };
 
         // Startup pins live until destroy. Upgrade from the lifetime prompt
         // watermark, which /clear never resets: startup's final brief is the

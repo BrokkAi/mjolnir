@@ -312,30 +312,141 @@ fn read_legacy(
         .max()
         .unwrap_or(retained_through)
         .max(retained_through);
+    anyhow::ensure!(
+        last >= original_ordinal,
+        "snapshot frontier ahead of journal"
+    );
     let mut recovered_questions = BTreeMap::new();
-    let (ordinal, _) =
-        walk_journal_range(&files, retained_through, &retained_digest, last, |event| {
-            if event.ordinal == original_ordinal {
+    // Phase A: pre-snapshot retained history (retained_through..=original_ordinal).
+    // Sealed segments strictly at or before the intact snapshot may be damaged
+    // without blocking startup; skip unreadable sealed segments so Attach can
+    // resynchronize past the gap to newer readable history.
+    let mut cursor = retained_through;
+    let mut prev_valid: Option<(u64, String)> = Some((retained_through, retained_digest.clone()));
+    while cursor < original_ordinal {
+        let wanted = cursor
+            .checked_add(1)
+            .context("relay event ordinal exhausted")?;
+        let (path, first, end) = files
+            .iter()
+            .filter(|(_, first, end)| *first <= wanted && *end >= wanted)
+            .max_by_key(|(path, _, end)| {
+                (
+                    *end,
+                    usize::from(path.file_name().is_some_and(|n| n == RELAY_ACTIVE_SEGMENT)),
+                )
+            })
+            .context("relay journal gap")?;
+        let is_sealed_historical = !path.file_name().is_some_and(|n| n == RELAY_ACTIVE_SEGMENT)
+            && *end <= original_ordinal;
+        let span_end = (*end).min(original_ordinal);
+        let read_span = (|| -> Result<Vec<RelayEvent>> {
+            let boundary = cursor;
+            let mut boundary_verified = *first == wanted || prev_valid.is_none();
+            let mut expected = prev_valid.clone();
+            let mut collected = Vec::new();
+            visit_relay_journal_file(path, JournalReadMode::Strict, |event, _| {
+                if event.ordinal < boundary {
+                    return Ok(ControlFlow::Continue(()));
+                }
+                if event.ordinal == boundary {
+                    if let Some((_, expected_digest)) = &expected {
+                        anyhow::ensure!(
+                            event.digest == *expected_digest,
+                            "overlapping journal boundary conflicts"
+                        );
+                    }
+                    boundary_verified = true;
+                    return Ok(ControlFlow::Continue(()));
+                }
+                if event.ordinal > original_ordinal {
+                    return Ok(ControlFlow::Break(()));
+                }
                 anyhow::ensure!(
-                    event.digest == snapshot.latest_digest,
-                    "snapshot frontier digest conflicts"
+                    boundary_verified,
+                    "overlapping journal is missing its boundary"
                 );
+                if let Some((prev_ord, prev_digest)) = &expected {
+                    validate_relay_event(*prev_ord, prev_digest, &event)?;
+                } else {
+                    validate_relay_event_self(&event)?;
+                }
+                expected = Some((event.ordinal, event.digest.clone()));
+                collected.push(event);
+                if collected.last().is_some_and(|e| e.ordinal >= span_end) {
+                    return Ok(ControlFlow::Break(()));
+                }
+                Ok(ControlFlow::Continue(()))
+            })?;
+            anyhow::ensure!(
+                collected.last().map(|e| e.ordinal) == Some(span_end),
+                "relay journal ended before its declared frontier"
+            );
+            Ok(collected)
+        })();
+        match read_span {
+            Ok(events) => {
+                for event in events {
+                    if event.ordinal == original_ordinal {
+                        anyhow::ensure!(
+                            event.digest == snapshot.latest_digest,
+                            "snapshot frontier digest conflicts"
+                        );
+                    }
+                    if !initial_missing_questions.is_empty()
+                        && let RelayObservation::ElicitationRequested { request } =
+                            &event.observation
+                        && initial_missing_questions.contains(&request.id)
+                    {
+                        recovered_questions.insert(request.id.clone(), request.clone());
+                    }
+                    tx.execute(
+                        "INSERT OR IGNORE INTO outbox_events VALUES(?1,?2,?3,?4,?5,?6,?7)",
+                        params![
+                            event.ordinal,
+                            event.format,
+                            event.previous_digest,
+                            event.digest,
+                            event.recorded_at_ms,
+                            event.command_id,
+                            serde_json::to_vec(&event)?
+                        ],
+                    )?;
+                    prev_valid = Some((event.ordinal, event.digest));
+                }
             }
+            Err(error) if is_sealed_historical => {
+                tracing::warn!(
+                    session_id = %snapshot.session_id,
+                    path = %path.display(),
+                    first = *first,
+                    end = *end,
+                    error = %format!("{error:#}"),
+                    "skipping unreadable historical sealed relay segment during SQLite migration"
+                );
+                prev_valid = None;
+            }
+            Err(error) => return Err(error),
+        }
+        cursor = span_end;
+    }
+    // Phase B: unpersisted crash tail (> original_ordinal) must replay strictly.
+    if last > original_ordinal {
+        let latest_digest = snapshot.latest_digest.clone();
+        walk_journal_range(&files, original_ordinal, &latest_digest, last, |event| {
             if !initial_missing_questions.is_empty()
                 && let RelayObservation::ElicitationRequested { request } = &event.observation
                 && initial_missing_questions.contains(&request.id)
             {
                 recovered_questions.insert(request.id.clone(), request.clone());
             }
-            if event.ordinal > original_ordinal {
-                if observation_changes_state(&event.observation)
-                    || matches!(event.observation, RelayObservation::SessionUpdate { .. })
-                {
-                    snapshot.idle_since_ms = None;
-                    snapshot.activity_was_idle = None;
-                }
-                apply_relay_event(&mut snapshot, &event)?;
+            if observation_changes_state(&event.observation)
+                || matches!(event.observation, RelayObservation::SessionUpdate { .. })
+            {
+                snapshot.idle_since_ms = None;
+                snapshot.activity_was_idle = None;
             }
+            apply_relay_event(&mut snapshot, &event)?;
             tx.execute(
                 "INSERT INTO outbox_events VALUES(?1,?2,?3,?4,?5,?6,?7)",
                 params![
@@ -350,10 +461,7 @@ fn read_legacy(
             )?;
             Ok(())
         })?;
-    anyhow::ensure!(
-        ordinal >= original_ordinal,
-        "snapshot frontier ahead of journal"
-    );
+    }
     migrate_legacy_retry_assessment(&mut snapshot);
     // Recover pre-v28 native-use evidence and legacy pending questions before
     // cleanup removes the sealed journal segments they depend on.
