@@ -18,7 +18,7 @@ action: MoveSession { subagents: None, oracle: None, oracle_choice: None, consen
 │                           │                                                                                  │                           │
 │                           │ Source host is gone. Resume will restore from the live checkpoint taken at       │                           │
 │                           │ 2026-12-04T12:00:00Z; later work is not included. Run `mj resume session-1       │                           │
-│                           │ --target podman`.                                                                │                           │
+│                           │ --target <target>` with a target other than podman.                              │                           │
 │                           │                                                                                  │                           │
 │                           │ Press Retry to check the destination again.                                      │                           │
 │                           │                                                                                  │                           │

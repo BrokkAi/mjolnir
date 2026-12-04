@@ -247,7 +247,8 @@ impl RuntimeState {
                         } else {
                             None
                         };
-                        if attached && session.as_ref().is_some_and(|session| session.state == SessionState::Running) {
+                        if session.as_ref().is_some_and(|session| session.state == SessionState::Running
+                            && (attached || !mj_controller::controller::environment::recorded_placement_is_remote(session.target.as_deref()))) {
                             accepted.send_replace(Some(Ok(())));
                             state.resume_owned_children(&session_id, &control).await?;
                             return Ok(DaemonLifecycleResult::Done);

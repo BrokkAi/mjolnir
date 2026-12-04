@@ -2381,11 +2381,10 @@ impl Controller {
         .await
     }
 
-    /// Retire the store fence of an in-place Move whose environment a full
-    /// restore just replaced. A fresh target cannot carry the old worker's
-    /// hold, so the record must not keep blocking retries, credential sync, or
-    /// the migration preflight.
-    pub(in crate::controller) fn retire_dead_in_place_move_after_full_restore(
+    /// Retire the store fence of an in-place Move whose environment is gone
+    /// or has been replaced by a full restore. A fresh target cannot carry the
+    /// old worker's hold.
+    pub(in crate::controller) fn retire_dead_in_place_move(
         &mut self,
         session_id: &str,
         reason: &str,
@@ -2399,9 +2398,9 @@ impl Controller {
         }
         operation.in_place_state.abort_fence();
         crate::database::clear_pending_retired_login(session_id, &operation.operation_id)?;
-        if operation.phase == MovePhase::DispatchReleased {
-            // Dispatch release already committed on the destination that is
-            // gone; the Move completed rather than being cancelled.
+        if operation.phase == MovePhase::DispatchReleased || operation.queue_admission_started {
+            // Once queue admission began, resolving the lost destination must
+            // not make that queue eligible for another Move retry.
             operation.phase = MovePhase::Completed;
             operation.error = None;
         } else {
@@ -2436,6 +2435,19 @@ impl Controller {
         let sync_exclusion = slot.checkpoint().await;
         let transferring_workspace = move_operation.is_some();
         if let Some(operation) = crate::database::load_move_operation(session_id)? {
+            if !transferring_workspace && operation.in_place && operation.holds_source_environment()
+                && self.state.sessions.get(session_id).is_some_and(|session| {
+                    loss.as_ref().is_some_and(|loss| loss.still_matches(session, &self.config))
+                        && operation.source_target.as_ref() == session.target.as_deref()
+                })
+            {
+                self.retire_dead_in_place_move(
+                    session_id,
+                    "Resume confirmed the source target is gone, so its in-place Move was cancelled.",
+                )?;
+            }
+            let operation = crate::database::load_move_operation(session_id)?
+                .context("Move operation disappeared during Resume")?;
             ensure!(
                 transferring_workspace || !operation.holds_source_environment(),
                 "a profile switch retains this environment; retry Move instead of recreating it with Resume"
@@ -2535,7 +2547,7 @@ impl Controller {
                         if !crate::database::save_lost_if_no_checkpoint(record)? {
                             *record = previous.clone();
                         } else {
-                            self.retire_dead_in_place_move_after_full_restore(
+                            self.retire_dead_in_place_move(
                                 session_id,
                                 "The target is confirmed absent and this session has no checkpoint, so its in-place Move was cancelled.",
                             )?;
@@ -3487,7 +3499,7 @@ impl Controller {
                 }
                 // A full restore recreated the environment on a fresh target;
                 // any in-place Move that named the old worker is dead.
-                self.retire_dead_in_place_move_after_full_restore(
+                self.retire_dead_in_place_move(
                     session_id,
                     "Resume restored the session from its recovery copy, so its in-place Move was cancelled.",
                 )?;

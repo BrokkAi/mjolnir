@@ -790,11 +790,12 @@ pub(super) fn retire_inactive_environments(
     loss: Option<&ConfirmedTargetLoss>,
 ) -> Result<Option<std::path::PathBuf>> {
     let mut retained = None;
+    let mut errors = Vec::new();
     for environment in database::worker_environments(&session.id)?
         .into_iter()
         .filter(|environment| environment.owner_session_id == session.id)
     {
-        if let Some(path) = retire_owned_environment_with_loss(
+        match retire_owned_environment_with_loss(
             environment,
             config,
             executor,
@@ -802,10 +803,13 @@ pub(super) fn retire_inactive_environments(
             checkout,
             super::worktree::CloneRetirementPrerequisite::None,
             loss,
-        )? {
-            retained = Some(path);
+        ) {
+            Ok(Some(path)) => retained = Some(path),
+            Ok(None) => {}
+            Err(error) => errors.push(format!("{error:#}")),
         }
     }
+    ensure!(errors.is_empty(), "{}", errors.join("; "));
     Ok(retained)
 }
 

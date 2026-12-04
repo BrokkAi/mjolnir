@@ -1820,6 +1820,7 @@ mod admission_tests {
         );
         session.project_directory = Some(repository.path().to_path_buf());
         session.machine_id = Some(mj_core::config::MachineId::new("removed").unwrap());
+        session.target_template_id = "removed".into();
         session.target = Some(Box::new(TargetLocator::SshBare {
             host: "removed.example.test".into(),
             workspace: "/missing/recovery-move".into(),
@@ -1919,6 +1920,17 @@ mod admission_tests {
         };
         let prepared = state.prepare_move_session(selection.clone()).await.unwrap();
         let hint = prepared.recovery_hint().unwrap();
+        let mut profile_only = prepared.clone();
+        profile_only.selection.target_template_id = None;
+        let profile_hint = profile_only.recovery_hint().unwrap();
+        assert!(profile_hint.contains("--target <target>"), "{profile_hint}");
+        assert!(
+            profile_hint.contains(&format!(
+                "other than {}",
+                profile_only.source_target_template_id
+            )),
+            "{profile_hint}"
+        );
         assert!(hint.contains("live checkpoint"), "{hint}");
         assert!(
             hint.contains("mj resume recovery-move --target local"),
@@ -1960,6 +1972,71 @@ mod admission_tests {
         assert!(
             prepared.queued_commands.is_empty(),
             "legacy archive queue must replace current queued work"
+        );
+        let operation = mj_core::state::MoveOperation {
+            quota_stop_reason: None,
+            quota_continuation: None,
+            prepared_destination: None,
+            accepted_preparation: None,
+            acknowledge_interruption: false,
+            transfer_route: None,
+            consent: Default::default(),
+            skip_keep_paths: Vec::new(),
+            granted_keys: Vec::new(),
+            granted_ec2_rules: Vec::new(),
+            in_place_continuation_command_id: None,
+            in_place_state: mj_core::state::InPlaceMoveState::Unfenced,
+            deferred_environment_changes: Vec::new(),
+            source_snapshot: None,
+            source_checkpoint_only: false,
+            in_place: true,
+            operation_id: "lost-move".into(),
+            selection: prepared.selection.clone(),
+            source_profile_id: source.last_profile.clone(),
+            source_target_template_id: source.target_template_id.clone(),
+            source_target: source.target.clone().map(|target| *target),
+            source_native_session_id: None,
+            inherited_resource_allocation: None,
+            inherited_additional_mounts: Vec::new(),
+            source_additional_mounts: Vec::new(),
+            source_resource_allocation: None,
+            destination_target: None,
+            destination_native_session_id: None,
+            destination_store_id: None,
+            configuration_fingerprint: String::new(),
+            checkpoint: source.checkpoint.as_deref().cloned(),
+            recovery_session: Some(source.clone()),
+            queue: mj_core::state::ResumeQueueDisposition::Discard,
+            phase: mj_core::state::MovePhase::Failed,
+            queue_admission_started: false,
+            queue_admission_finished: false,
+            cancellation_requested: false,
+            created_at: source.created_at.clone(),
+            updated_at: source.updated_at.clone(),
+            error: None,
+        };
+        mj_controller::database::save_move_operation(&operation).unwrap();
+        assert!(operation.holds_source_environment());
+        // The missing repository can make provisioning fail, but Resume must
+        // get past the retained Move guard and release the dead worker fence.
+        let result = state
+            .resume_session(mj_client::daemon::ResumeSessionRequest {
+                session_id: session.id.clone(),
+                workspace_id: session.workspace_id.clone(),
+                profile_id: "other".into(),
+                target_template_id: "local".into(),
+                additional_mounts: None,
+                resource_allocation: None,
+                discard_queue: false,
+                repository_preflight: None,
+            })
+            .await;
+        let resolved = mj_controller::database::load_move_operation(&session.id)
+            .unwrap()
+            .unwrap();
+        assert!(
+            !resolved.holds_source_environment(),
+            "Resume did not settle Move: {result:?}"
         );
     }
 

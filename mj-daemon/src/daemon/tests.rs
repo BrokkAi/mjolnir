@@ -2043,6 +2043,37 @@ async fn attached_child_prevents_owner_target_loss() {
 
 #[cfg(unix)]
 #[tokio::test]
+async fn running_local_resume_succeeds_while_worker_reconnects() {
+    const NAME: &str = "running_local_resume_succeeds_while_worker_reconnects";
+    if !in_isolated_parked_test(NAME) {
+        return;
+    }
+    let _writer = mj_controller::database::install_isolated_test_writer();
+    let workspace = mj_controller::database::create_workspace("Reconnecting local").unwrap();
+    let session = runtime_test_session(
+        "11111111111111111111111111111111",
+        &workspace.id,
+        SessionState::Running,
+    );
+    mj_controller::database::save_session(&session).unwrap();
+    let (state, _manager, _upgrades) = store_runtime_with_manager(&["other-session"]).await;
+    state
+        .resume_session(ResumeSessionRequest {
+            session_id: session.id,
+            workspace_id: workspace.id,
+            profile_id: "missing-profile".into(),
+            target_template_id: "missing-target".into(),
+            additional_mounts: None,
+            resource_allocation: None,
+            discard_queue: false,
+            repository_preflight: None,
+        })
+        .await
+        .unwrap();
+}
+
+#[cfg(unix)]
+#[tokio::test]
 async fn disconnected_local_resume_does_not_return_early() {
     const NAME: &str = "disconnected_local_resume_does_not_return_early";
     if !in_isolated_parked_test(NAME) {

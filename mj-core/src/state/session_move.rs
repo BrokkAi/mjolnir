@@ -364,14 +364,19 @@ impl MovePreparation {
         } else {
             "checkpoint archive"
         };
-        let target = self
-            .selection
-            .target_template_id
-            .as_deref()
-            .unwrap_or(&self.source_target_template_id);
+        let destination = match self.selection.target_template_id.as_deref() {
+            Some(target) if target != self.source_target_template_id => format!(
+                "Run `mj resume {} --target {target}`.",
+                self.selection.session_id
+            ),
+            _ => format!(
+                "Run `mj resume {} --target <target>` with a target other than {}.",
+                self.selection.session_id, self.source_target_template_id
+            ),
+        };
         Some(format!(
-            "Source host is gone. Resume will restore from the {kind} taken at {}; later work is not included. Run `mj resume {} --target {target}`.",
-            recovery.created_at, self.selection.session_id
+            "Source host is gone. Resume will restore from the {kind} taken at {}; later work is not included. {destination}",
+            recovery.created_at
         ))
     }
 }
