@@ -580,24 +580,49 @@ func commandSource(raw json.RawMessage) toolSummarySource {
 	return nil
 }
 
+// executableBasename is the name an executable path ends in. A path with a
+// `/` is POSIX, where a backslash is an ordinary character; otherwise a
+// backslash that is not followed by whitespace (which would be an escaped
+// space) makes it a Windows path.
 func executableBasename(executable string) string {
-	trimmed := strings.TrimRight(executable, `/\`)
-	name := trimmed
-	if index := strings.LastIndexAny(trimmed, `/\`); index >= 0 {
-		name = trimmed[index+1:]
+	lastSegment := func(separator byte) string {
+		trimmed := strings.TrimRight(executable, string(separator))
+		name := trimmed[strings.LastIndexByte(trimmed, separator)+1:]
+		if name == "" {
+			return executable
+		}
+		return name
 	}
-	if name == "" {
-		return executable
+	if strings.Contains(executable, "/") {
+		return lastSegment('/')
 	}
-	return name
+	for index := 0; index+1 < len(executable); index++ {
+		if executable[index] == '\\' && !transcriptASCIIWhitespace(executable[index+1]) {
+			return lastSegment('\\')
+		}
+	}
+	return executable
 }
 
-func isShellInterpreter(value string) bool {
-	switch executableBasename(value) {
+// transcriptASCIIWhitespace is Rust's u8::is_ascii_whitespace.
+func transcriptASCIIWhitespace(b byte) bool {
+	switch b {
+	case ' ', '\t', '\n', '\f', '\r':
+		return true
+	}
+	return false
+}
+
+func isShellInterpreterName(basename string) bool {
+	switch basename {
 	case "sh", "bash", "dash", "zsh":
 		return true
 	}
 	return false
+}
+
+func isShellInterpreter(value string) bool {
+	return isShellInterpreterName(executableBasename(value))
 }
 
 func shellScriptArgument(arguments []string) (string, bool) {
@@ -1196,7 +1221,7 @@ func summarizeInvocationWithLiterals(executable string, arguments []invocationAr
 invocations:
 	for {
 		basename := executableBasename(executable)
-		if isShellInterpreter(basename) {
+		if isShellInterpreterName(basename) {
 			words = append(words, summarizeShellInvocation(basename, arguments, nesting))
 			break invocations
 		}

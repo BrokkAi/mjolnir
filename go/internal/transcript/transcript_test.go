@@ -419,6 +419,10 @@ func TestShellSummaryUsesExecutableBasename(t *testing.T) {
 		{"/usr/local/bin/git -C repo status", "git status"},
 		{"/bin/bash -lc '/home/jonathan/Projects/i2m-simple/.venv/bin/python a.py'", "python"},
 		{`'C:\Users\dev\.venv\Scripts\python.exe' script.py`, "python.exe"},
+		{`'/tmp/tools/report\python' script.py`, `report\python`},
+		{`'/tmp/tools/my\bash' -c 'echo hi'`, `my\bash`},
+		{`/opt/bin/my\ script arg`, `my\ script`},
+		{`my\ script arg`, `my\ script`},
 		{"/foo/bar/ arg", "bar"},
 		{"/ arg", "/"},
 	} {
