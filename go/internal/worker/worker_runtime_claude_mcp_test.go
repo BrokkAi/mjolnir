@@ -849,3 +849,104 @@ func TestClaudeMcpHttpOlderFetchCannotReplaceNewerCache(t *testing.T) {
 		t.Fatalf("%d entries", got)
 	}
 }
+
+func TestClaudeMcpHttpExpiredCacheRefetches(t *testing.T) {
+	response := claudeMCPTestResponse{"200 OK\r\nContent-Type: text/plain", []byte("abcdefghij")}
+	url, served := claudeMCPTestServe(t, []claudeMCPTestResponse{response, response})
+	// Zero TTL expires entries immediately on the next access.
+	cache := newClaudeMCPFetchCache()
+	cache.ttl = 0
+	claudeMCPTestFetch(t, cache, jsonvalue.Object{{Key: "url", Value: url}, {Key: "max_chars", Value: int64(2)}})
+	page := claudeMCPTestFetch(t, cache, jsonvalue.Object{{Key: "url", Value: url}, {Key: "offset", Value: int64(2)}, {Key: "max_chars", Value: int64(2)}})
+	if got := claudeMCPTestField(t, page, "cached"); got != false {
+		t.Fatalf("%v", got)
+	}
+	if got := claudeMCPTestField(t, page, "content"); got != "cd" {
+		t.Fatalf("%v", got)
+	}
+	if got := len(claudeMCPTestFinish(t, served)); got != 2 {
+		t.Fatalf("%d requests", got)
+	}
+}
+
+func TestClaudeMcpHttpCacheLruEntryAndByteLimits(t *testing.T) {
+	response := claudeMCPTestResponse{"200 OK\r\nContent-Type: text/plain", []byte("abcdefghij")}
+	responses := make([]claudeMCPTestResponse, 6)
+	for i := range responses {
+		responses[i] = response
+	}
+	base, served := claudeMCPTestServe(t, responses)
+	cache := newClaudeMCPFetchCache()
+	cache.maxEntries = 2
+	cache.maxBytes = 20
+	a, b, c := base+"a", base+"b", base+"c"
+	for _, url := range []string{a, b} {
+		claudeMCPTestFetch(t, cache, jsonvalue.Object{{Key: "url", Value: url}, {Key: "max_chars", Value: int64(2)}})
+	}
+	hit := claudeMCPTestFetch(t, cache, jsonvalue.Object{{Key: "url", Value: a}, {Key: "offset", Value: int64(2)}, {Key: "max_chars", Value: int64(2)}})
+	if got := claudeMCPTestField(t, hit, "cached"); got != true {
+		t.Fatalf("%v", got)
+	}
+	claudeMCPTestFetch(t, cache, jsonvalue.Object{{Key: "url", Value: c}, {Key: "max_chars", Value: int64(2)}})
+	cache.mu.Lock()
+	if len(cache.state.entries) != 2 {
+		t.Fatalf("%d entries", len(cache.state.entries))
+	}
+	if _, ok := cache.state.entries[claudeMCPFetchKey{b, "markdown"}]; ok {
+		t.Fatal("the least recently used entry was kept")
+	}
+	cache.mu.Unlock()
+	if got := claudeMCPTestField(t, claudeMCPTestFetch(t, cache, jsonvalue.Object{{Key: "url", Value: a}, {Key: "offset", Value: int64(2)}, {Key: "max_chars", Value: int64(2)}}), "cached"); got != true {
+		t.Fatalf("%v", got)
+	}
+	if got := claudeMCPTestField(t, claudeMCPTestFetch(t, cache, jsonvalue.Object{{Key: "url", Value: b}, {Key: "offset", Value: int64(2)}, {Key: "max_chars", Value: int64(2)}}), "cached"); got != false {
+		t.Fatalf("%v", got)
+	}
+	// Byte pressure evicts older documents even when the entry limit allows more.
+	byteCache := newClaudeMCPFetchCache()
+	byteCache.maxEntries = 4
+	byteCache.maxBytes = 15
+	claudeMCPTestFetch(t, byteCache, jsonvalue.Object{{Key: "url", Value: a}, {Key: "max_chars", Value: int64(2)}})
+	claudeMCPTestFetch(t, byteCache, jsonvalue.Object{{Key: "url", Value: b}, {Key: "max_chars", Value: int64(2)}})
+	byteCache.mu.Lock()
+	if len(byteCache.state.entries) != 1 {
+		t.Fatalf("%d entries", len(byteCache.state.entries))
+	}
+	if _, ok := byteCache.state.entries[claudeMCPFetchKey{b, "markdown"}]; !ok {
+		t.Fatal("the newest entry was evicted")
+	}
+	byteCache.mu.Unlock()
+	if got := len(claudeMCPTestFinish(t, served)); got != 6 {
+		t.Fatalf("%d requests", got)
+	}
+}
+
+func TestClaudeMcpHttpOversizedDocumentIsServedWithoutRetention(t *testing.T) {
+	response := claudeMCPTestResponse{"200 OK\r\nContent-Type: text/plain", []byte("abcdefghij")}
+	url, served := claudeMCPTestServe(t, []claudeMCPTestResponse{response, response})
+	cache := newClaudeMCPFetchCache()
+	cache.maxBytes = 5
+	page := claudeMCPTestFetch(t, cache, jsonvalue.Object{{Key: "url", Value: url}, {Key: "max_chars", Value: int64(2)}})
+	if got := claudeMCPTestField(t, page, "content"); got != "ab" {
+		t.Fatalf("%v", got)
+	}
+	if got := claudeMCPTestField(t, page, "truncated"); got != true {
+		t.Fatalf("%v", got)
+	}
+	if got := claudeMCPTestCacheEntries(cache); got != 0 {
+		t.Fatalf("%d entries", got)
+	}
+	page = claudeMCPTestFetch(t, cache, jsonvalue.Object{{Key: "url", Value: url}, {Key: "offset", Value: int64(2)}, {Key: "max_chars", Value: int64(2)}})
+	if got := claudeMCPTestField(t, page, "content"); got != "cd" {
+		t.Fatalf("%v", got)
+	}
+	if got := claudeMCPTestField(t, page, "cached"); got != false {
+		t.Fatalf("%v", got)
+	}
+	if got := claudeMCPTestCacheEntries(cache); got != 0 {
+		t.Fatalf("%d entries", got)
+	}
+	if got := len(claudeMCPTestFinish(t, served)); got != 2 {
+		t.Fatalf("%d requests", got)
+	}
+}

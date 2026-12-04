@@ -12,6 +12,7 @@ import (
 	"math"
 	"net/http"
 	"net/url"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -60,18 +61,32 @@ func claudeMCPHTMLToText(html string) (string, error) {
 // claudeMCPWebFetchRedirects is reqwest's `Policy::limited(10)`.
 const claudeMCPWebFetchRedirects = 10
 
+// Eviction bounds retain abandoned pages, not requests: a miss transparently
+// re-fetches. The values are Rust's.
+const (
+	claudeMCPFetchCacheTTL        = 300 * time.Second
+	claudeMCPFetchCacheMaxEntries = 16
+	claudeMCPFetchCacheMaxBytes   = 8 * 1024 * 1024
+)
+
 // claudeMCPFetchCache is the worker-scoped cache of truncated web_fetch
 // documents (Rust's FetchCache), so sequential offset pagination serves
 // cached slices without re-hitting the origin while offset=0 always
 // refreshes.
 type claudeMCPFetchCache struct {
-	mu    sync.Mutex
-	state claudeMCPCacheState
+	mu         sync.Mutex
+	state      claudeMCPCacheState
+	ttl        time.Duration
+	maxEntries int
+	maxBytes   int
 }
 
 func newClaudeMCPFetchCache() *claudeMCPFetchCache {
 	return &claudeMCPFetchCache{
-		state: claudeMCPCacheState{entries: map[claudeMCPFetchKey]*claudeMCPKeyState{}},
+		state:      claudeMCPCacheState{entries: map[claudeMCPFetchKey]*claudeMCPKeyState{}},
+		ttl:        claudeMCPFetchCacheTTL,
+		maxEntries: claudeMCPFetchCacheMaxEntries,
+		maxBytes:   claudeMCPFetchCacheMaxBytes,
 	}
 }
 
@@ -97,6 +112,69 @@ type claudeMCPKeyState struct {
 	document *claudeMCPCachedFetch
 }
 
+// sortedKeys is the BTreeMap's iteration order.
+func (s *claudeMCPCacheState) sortedKeys() []claudeMCPFetchKey {
+	keys := make([]claudeMCPFetchKey, 0, len(s.entries))
+	for key := range s.entries {
+		keys = append(keys, key)
+	}
+	sort.Slice(keys, func(i, j int) bool { return keys[i].less(keys[j]) })
+	return keys
+}
+
+func (s *claudeMCPCacheState) expire(now time.Time, ttl time.Duration) {
+	for key, entry := range s.entries {
+		if entry.document != nil && claudeMCPInstantDurationSince(now, entry.document.lastUsed) >= ttl {
+			entry.document = nil
+		}
+		if entry.inFlight == 0 && entry.document == nil {
+			delete(s.entries, key)
+		}
+	}
+}
+
+// claudeMCPInstantDurationSince is Instant::duration_since, which saturates
+// to zero when the other instant is later.
+func claudeMCPInstantDurationSince(now, earlier time.Time) time.Duration {
+	return max(now.Sub(earlier), 0)
+}
+
+func (s *claudeMCPCacheState) enforceLimits(protected claudeMCPFetchKey, maxEntries, maxBytes int) {
+	for {
+		count, bytes := 0, 0
+		for _, entry := range s.entries {
+			if entry.document != nil {
+				count++
+				bytes = int(core.SaturatingAddUint64(uint64(bytes), uint64(len(entry.document.content))))
+			}
+		}
+		if count <= maxEntries && bytes <= maxBytes {
+			return
+		}
+		// min_by_key keeps the first of equal minima, in key order.
+		var oldest claudeMCPFetchKey
+		var oldestUsed time.Time
+		found := false
+		for _, key := range s.sortedKeys() {
+			entry := s.entries[key]
+			if key == protected || entry.document == nil {
+				continue
+			}
+			if !found || entry.document.lastUsed.Before(oldestUsed) {
+				oldest, oldestUsed, found = key, entry.document.lastUsed, true
+			}
+		}
+		if !found {
+			return
+		}
+		entry := s.entries[oldest]
+		entry.document = nil
+		if entry.inFlight == 0 {
+			delete(s.entries, oldest)
+		}
+	}
+}
+
 // claudeMCPFetchGuard tracks one in-flight fetch (Rust's RAII FetchGuard):
 // release runs on every exit path, cancelled and failed fetches included.
 type claudeMCPFetchGuard struct {
@@ -111,9 +189,14 @@ type claudeMCPFetchGuard struct {
 func (g *claudeMCPFetchGuard) complete(document *claudeMCPCachedFetch) {
 	g.cache.mu.Lock()
 	defer g.cache.mu.Unlock()
+	g.cache.state.expire(time.Now(), g.cache.ttl)
 	state := g.cache.state.entries[g.key]
 	if state.latest == g.generation {
-		state.document = document
+		state.document = nil
+		if document != nil && len(document.content) <= g.cache.maxBytes {
+			state.document = document
+		}
+		g.cache.state.enforceLimits(g.key, g.cache.maxEntries, g.cache.maxBytes)
 	}
 }
 
@@ -136,6 +219,7 @@ type claudeMCPCachedFetch struct {
 	content     string
 	notice      string
 	hasNotice   bool
+	lastUsed    time.Time
 }
 
 // page returns one page of the document and whether more remains.
@@ -364,6 +448,7 @@ func claudeMCPWebFetch(ctx context.Context, cache *claudeMCPFetchCache, argument
 		content:     content,
 		notice:      notice,
 		hasNotice:   hasNotice,
+		lastUsed:    time.Now(),
 	}
 	result, truncated := document.page(address, format, offset, maxChars, false, started)
 	if truncated {
@@ -381,7 +466,9 @@ func claudeMCPWebFetch(ctx context.Context, cache *claudeMCPFetchCache, argument
 func (c *claudeMCPFetchCache) begin(key claudeMCPFetchKey, address, format string, offset, maxChars uint64, started time.Time) (guard *claudeMCPFetchGuard, served bool, page jsonvalue.Object) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	c.state.expire(started, c.ttl)
 	if entry := c.state.entries[key]; offset > 0 && entry != nil && entry.document != nil {
+		entry.document.lastUsed = started
 		page, truncated := entry.document.page(address, format, offset, maxChars, true, started)
 		if !truncated {
 			entry.document = nil
