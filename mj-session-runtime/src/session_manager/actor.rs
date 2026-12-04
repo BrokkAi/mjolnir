@@ -184,8 +184,12 @@ async fn durable_session_outcome(
 async fn reachability_warnable(
     gate: &crate::recovery_gate::RecoveryGate,
     session_id: &str,
+    integrity: bool,
     outcome: impl std::future::Future<Output = Option<(mj_core::state::SessionState, Option<String>)>>,
 ) -> bool {
+    if integrity {
+        return true;
+    }
     let outcome = outcome.await;
     gate.background_refusal(
         session_id,
@@ -293,7 +297,7 @@ mod recovery_update_tests {
     async fn reachability_classification_does_not_block_foreground_admission() {
         let gate = Arc::new(crate::recovery_gate::RecoveryGate::default());
         let (send, receive) = tokio::sync::oneshot::channel();
-        let classification = reachability_warnable(&gate, "session", async {
+        let classification = reachability_warnable(&gate, "session", false, async {
             receive.await.unwrap();
             Some((mj_core::state::SessionState::Running, None))
         });
@@ -308,6 +312,13 @@ mod recovery_update_tests {
             .expect("classification must not claim the session");
         send.send(()).unwrap();
         assert!(!classification.await, "foreground owner is observed");
+        assert!(
+            reachability_warnable(&gate, "session", true, async {
+                Some((mj_core::state::SessionState::Running, None))
+            })
+            .await,
+            "integrity failures remain warnings under a lifecycle owner"
+        );
         drop(admission);
         let quota = gate
             .try_start(
@@ -316,7 +327,7 @@ mod recovery_update_tests {
             )
             .unwrap();
         assert!(
-            reachability_warnable(&gate, "session", async {
+            reachability_warnable(&gate, "session", false, async {
                 Some((mj_core::state::SessionState::Running, None))
             })
             .await,
@@ -330,7 +341,7 @@ mod recovery_update_tests {
             )
             .unwrap();
         assert!(
-            !reachability_warnable(&gate, "session", async {
+            !reachability_warnable(&gate, "session", false, async {
                 Some((mj_core::state::SessionState::Running, None))
             })
             .await,
@@ -338,7 +349,7 @@ mod recovery_update_tests {
         );
         drop(replacement);
         assert!(
-            !reachability_warnable(&gate, "session", async {
+            !reachability_warnable(&gate, "session", false, async {
                 Some((mj_core::state::SessionState::Error, None))
             })
             .await,
@@ -492,6 +503,7 @@ async fn run_session_actor_inner(
     let mut failures = 0_u32;
     let mut unreachable = false;
     let mut unreachable_warned = false;
+    let mut integrity_warned = false;
     let mut harness_readiness = HarnessStartupWatch::default();
     let mut next_cpu_read = tokio::time::Instant::now();
     let mut last_recovery_probe = None;
@@ -1074,6 +1086,7 @@ async fn run_session_actor_inner(
                                 tracing::debug!(session_id = %target.session_id, "session worker is reachable again");
                             }
                         }
+                        integrity_warned = false;
                         failures = 0;
                         recovery_waiting = None;
                         // A repair deferred by an owning lifecycle retries when
@@ -1183,20 +1196,22 @@ async fn run_session_actor_inner(
                                 error = %format!("{error:#}"), "session relay sync retry failed");
                         }
                         // This is a snapshot for logging, not an admission to act.
-                        if !unreachable_warned
-                            && !*retirement.borrow()
+                        if (!unreachable_warned || (integrity && !integrity_warned))
+                            && (integrity || !*retirement.borrow())
                             && reachability_warnable(
                                 &updates.session_gate,
                                 &target.session_id,
+                                integrity,
                                 durable_session_outcome(&target.session_id),
                             )
                             .await
-                            && !*retirement.borrow()
+                            && (integrity || !*retirement.borrow())
                         {
                             tracing::warn!(session_id = %target.session_id,
                                 projection_integrity = integrity,
                                 error = %format!("{error:#}"), "session worker is unreachable");
                             unreachable_warned = true;
+                            integrity_warned |= integrity;
                         }
                         let recovery_eligible = !integrity
                             && recovery_waiting.is_none()
