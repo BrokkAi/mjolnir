@@ -368,6 +368,16 @@ impl RuntimeState {
             let session_id = session_id.clone();
             move || {
                 let controller = Controller::load()?;
+                if let Some(session) = controller.state.sessions.get(&session_id)
+                    && mj_controller::controller::environment::placement_no_longer_configured(
+                        session.target.as_deref(),
+                        &session.target_template_id,
+                        session.machine_id.as_ref(),
+                        &controller.config,
+                    )
+                {
+                    return Ok(None);
+                }
                 let checkout = match controller.state.checkout(&session_id)? {
                     mj_core::state::Checkout::ManagedWorktree { worktree, .. }
                         if worktree.kind == mj_core::state::ManagedCheckoutKind::Clone =>

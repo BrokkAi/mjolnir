@@ -1895,6 +1895,98 @@ async fn daemon_records_definitive_missing_workspaces_without_an_attached_surfac
 }
 
 #[cfg(unix)]
+#[tokio::test]
+async fn removed_host_observation_preserves_checkpoint_as_error() {
+    const CHILD: &str = "MJ_TEST_REMOVED_HOST_OBSERVATION";
+    if std::env::var_os(CHILD).is_none() {
+        let directory = tempfile::tempdir().unwrap();
+        mj_controller::controller::test_support::IsolatedTest::new(
+            mj_controller::controller::test_support::test_name(
+                module_path!(),
+                "removed_host_observation_preserves_checkpoint_as_error",
+            ),
+        )
+        .env(CHILD, "1")
+        .isolated_store(directory.path())
+        .run();
+        return;
+    }
+    let _writer = mj_controller::database::install_isolated_test_writer();
+    let workspace = mj_controller::database::create_workspace("Removed host").unwrap();
+    let mut session = runtime_test_session("removed-host", &workspace.id, SessionState::Running);
+    session.target_template_id = "removed".into();
+    session.machine_id = Some(mj_core::config::MachineId::new("removed").unwrap());
+    session.target = Some(Box::new(mj_core::state::TargetLocator::SshBare {
+        host: "removed.example.test".into(),
+        workspace: format!("/workspace/{}", session.id).into(),
+        worker_id: None,
+    }));
+    session.checkpoint = Some(Box::new(mj_core::state::CheckpointMetadata {
+        archive_path: "/isolated/recovery.zip".into(),
+        sha256: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into(),
+        created_at: "2026-09-03T00:00:00Z".into(),
+        event_frontier: 1,
+    }));
+    mj_controller::database::save_session(&session).unwrap();
+    let mut without_payload = session.clone();
+    without_payload.id = "removed-without-payload".into();
+    without_payload.checkpoint = None;
+    without_payload.target = Some(Box::new(mj_core::state::TargetLocator::SshBare {
+        host: "removed.example.test".into(),
+        workspace: format!("/workspace/{}", without_payload.id).into(),
+        worker_id: None,
+    }));
+    mj_controller::database::save_session(&without_payload).unwrap();
+    assert_eq!(
+        mj_controller::database::mark_session_target_missing_if_current(
+            &without_payload.id,
+            "Session target was removed from configuration",
+            "2026-12-03T00:00:00Z",
+            &without_payload.updated_at,
+        )
+        .unwrap(),
+        Some(SessionState::Lost)
+    );
+    let state = test_runtime_state_loading_the_store();
+    let mut tasks = tokio::task::JoinSet::new();
+    let mut inflight = std::collections::HashSet::new();
+    let config_path = mj_core::config::config_path();
+    std::fs::create_dir_all(config_path.parent().unwrap()).unwrap();
+    std::fs::write(&config_path, "invalid = [").unwrap();
+    super::process::enqueue_removed_hosts(&state, &mut tasks, &mut inflight);
+    assert_eq!(tasks.len(), 1);
+    tasks.join_next().await.unwrap().unwrap();
+    assert_eq!(
+        mj_controller::database::read_durable_session_record(&session.id)
+            .unwrap()
+            .unwrap()
+            .state,
+        SessionState::Running
+    );
+    inflight.clear();
+    std::fs::write(&config_path, "version = 1\n[machines.removed]\nkind = \"ssh\"\nhost = \"removed.example.test\"\n[targets.removed]\nkind = \"bare\"\nmachine = \"removed\"\n").unwrap();
+    super::process::enqueue_removed_hosts(&state, &mut tasks, &mut inflight);
+    tasks.join_next().await.unwrap().unwrap();
+    assert_eq!(
+        mj_controller::database::read_durable_session_record(&session.id)
+            .unwrap()
+            .unwrap()
+            .state,
+        SessionState::Running
+    );
+    inflight.clear();
+    std::fs::write(&config_path, "").unwrap();
+    state.reload_controller().await.unwrap();
+    super::process::enqueue_removed_hosts(&state, &mut tasks, &mut inflight);
+    assert_eq!(tasks.len(), 1);
+    tasks.join_next().await.unwrap().unwrap();
+    assert_eq!(
+        state.owner().controller().state.sessions[&session.id].state,
+        SessionState::Error
+    );
+}
+
+#[cfg(unix)]
 // Hard-won: #1444: a committed missing-target write lost its notice when the following reload failed.
 #[tokio::test]
 async fn missing_target_retry_completes_a_committed_transition() {
