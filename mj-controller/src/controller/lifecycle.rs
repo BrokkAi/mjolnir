@@ -6,7 +6,7 @@ use std::time::Duration;
 use anyhow::{Context, Result, bail, ensure};
 
 use crate::session_manager::{SessionManagerControl, new_command_id, worker_connect_needs_restart};
-use mj_core::state::{CheckpointMetadata, ManagedCheckoutKind, SessionRecord, SessionState};
+use mj_core::state::{CheckpointMetadata, SessionRecord, SessionState};
 
 use crate::targets::{self, CommandExecutor, ProcessExecutor, ProvisionStage, ProvisionStageGuard};
 use mj_core::relay::{RelayCommand, RelayExecutionState};
@@ -14,9 +14,8 @@ use mj_core::worker_launch::WorkerRunMode;
 
 use super::backend::backend_locator;
 use super::checkpoint::{
-    CheckpointDelivery, CheckpointExportPolicy, ControllerRelayLease, LatchExclusivity,
-    adopt_restarted_checkpoint_relay, prune_replaced_checkpoint,
-    release_projection_behind_checkpoint, verify_installed_checkpoint_gate, wait_for_relay_closed,
+    CheckpointExportPolicy, ControllerRelayLease, LatchExclusivity,
+    adopt_restarted_checkpoint_relay, verify_installed_checkpoint_gate, wait_for_relay_closed,
 };
 use super::readiness::UnsealedSuspendRefusal;
 use super::worker_restart::WorkerRestartLeftNoWorker;
@@ -109,6 +108,27 @@ fn checkpoint_worker_upgrade_error(error: anyhow::Error, checkpointing: bool) ->
 struct FinalCheckpoint {
     generation: i64,
     sync_exclusion: mj_core::recovery_gate::ProjectMemorySyncGuard,
+}
+
+async fn read_close_recovery_relay(
+    manager: &SessionManagerControl,
+    admission: &crate::recovery_gate::SessionAdmission,
+    session_id: &str,
+    phase: &mut &'static str,
+) -> Result<(ControllerRelayLease, RelayExecutionState)> {
+    *phase = "wait for session actor";
+    let handle = manager
+        .wait_for_session(session_id, Duration::from_secs(5))
+        .await?;
+    *phase = "lease worker connection";
+    let lease = handle.lease_connection(admission).await?;
+    let mut relay = ControllerRelayLease::Managed {
+        handle,
+        lease: Some(lease),
+    };
+    *phase = "read worker execution state";
+    let execution = relay.connection_mut().sync().await?.operational.execution;
+    Ok((relay, execution))
 }
 
 impl Controller {
@@ -252,7 +272,7 @@ impl Controller {
                                 relay.release();
                             }
                             if needs_upgrade {
-                                self.upgrade_session_worker_for_suspend(admission, session_id, executor, manager)
+                                self.upgrade_session_worker_for_suspend(admission, session_id, executor, manager, true)
                                     .await?;
                                 ensure!(
                                     attempt.worker_capable(executor)?,
@@ -497,6 +517,53 @@ impl Controller {
     }
 
     #[allow(clippy::too_many_arguments)]
+    async fn rollback_final_capture(
+        &mut self,
+        admission: &crate::recovery_gate::SessionAdmission,
+        session_id: &str,
+        executor: &(impl CommandExecutor + Sync),
+        manager: Option<&SessionManagerControl>,
+        attempt: Option<&OriginDeltaSuspend>,
+        previous: &SessionRecord,
+        held_relay: &mut Option<ControllerRelayLease>,
+        error: anyhow::Error,
+    ) -> anyhow::Error {
+        if let Some(mut relay) = held_relay.take()
+            && let Err(cancel) = relay.cancel_abandoned_barrier(admission).await
+        {
+            tracing::warn!(session_id, %cancel, "could not release final checkpoint barrier");
+        }
+        if let Some(attempt) = attempt {
+            return self
+                .restart_after_refused_origin_delta(
+                    admission, session_id, executor, manager, attempt, previous, error,
+                )
+                .await;
+        }
+        let current = self.state.sessions[session_id].clone();
+        let record = self.state.sessions.get_mut(session_id).unwrap();
+        if WorkerRestartLeftNoWorker::marks(&error) {
+            apply_close_checkpoint_failure(record, previous, &error, now(), None);
+        } else {
+            record.state = state_after_unsealed_close(previous);
+            if !super::checkpoint::checkpoint_was_deferred(&error) {
+                record.last_error = Some(format!("{error:#}"));
+            }
+            record.updated_at = now();
+        }
+        match persist_session_record_transition_or_restore(
+            &mut self.state,
+            session_id,
+            &current,
+            "restore unsealed handoff",
+            &crate::database::save_checkpoint_rollback,
+        ) {
+            Ok(()) => error,
+            Err(rollback) => error.context(format!("restore retained session: {rollback:#}")),
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
     async fn take_final_checkpoint(
         &mut self,
         admission: &crate::recovery_gate::SessionAdmission,
@@ -512,9 +579,160 @@ impl Controller {
         before_close: Option<BeforeClose>,
         harness_failure: Option<&mj_core::relay::WorkerHarnessStartupFailure>,
         owning_suspend: bool,
+        handoff: bool,
+        exclusivity: LatchExclusivity,
         relay_sealed: &mut bool,
     ) -> Result<FinalCheckpointOutcome> {
-        if let Some(result) = self
+        let mut handoff_cut = None;
+        if handoff {
+            let mut phase = "wait for session actor";
+            let record = self.state.sessions.get_mut(session_id).unwrap();
+            apply_close_checkpoint_started(record, now());
+            self.persist_session_transition_or_restore(
+                session_id,
+                previous,
+                "persist closing state before checkpointing the session",
+            )?;
+            let Some(manager) = manager else {
+                let error = anyhow::anyhow!("final handoff sync requires a session manager");
+                return Err(self
+                    .rollback_final_capture(
+                        admission, session_id, executor, None, None, previous, held_relay, error,
+                    )
+                    .await);
+            };
+            if held_relay.is_none() {
+                match read_close_recovery_relay(manager, admission, session_id, &mut phase).await {
+                    Ok((relay, _)) => *held_relay = Some(relay),
+                    Err(error) => {
+                        return Err(self
+                            .rollback_final_capture(
+                                admission,
+                                session_id,
+                                executor,
+                                Some(manager),
+                                None,
+                                previous,
+                                held_relay,
+                                error,
+                            )
+                            .await);
+                    }
+                }
+            }
+            if held_relay.as_mut().is_some_and(|relay| {
+                relay.connection_mut().protocol_version() < mj_core::relay::RELAY_LIVE_SYNC_PROTOCOL
+            }) {
+                if let Some(relay) = held_relay.take() {
+                    relay.release();
+                }
+                if let Err(error) = self
+                    .upgrade_session_worker_for_suspend(
+                        admission,
+                        session_id,
+                        executor,
+                        manager,
+                        exclusivity.close_purpose().is_none(),
+                    )
+                    .await
+                {
+                    let error = if super::checkpoint::checkpoint_was_deferred(&error) {
+                        error
+                    } else {
+                        checkpoint_worker_upgrade_error(error, true)
+                    };
+                    return Err(self
+                        .rollback_final_capture(
+                            admission,
+                            session_id,
+                            executor,
+                            Some(manager),
+                            None,
+                            previous,
+                            held_relay,
+                            error,
+                        )
+                        .await);
+                }
+                match read_close_recovery_relay(manager, admission, session_id, &mut phase).await {
+                    Ok((relay, _)) => *held_relay = Some(relay),
+                    Err(error) => {
+                        return Err(self
+                            .rollback_final_capture(
+                                admission,
+                                session_id,
+                                executor,
+                                Some(manager),
+                                None,
+                                previous,
+                                held_relay,
+                                error,
+                            )
+                            .await);
+                    }
+                }
+            }
+            let relay = held_relay.as_mut().context("handoff has no relay")?;
+            if relay.connection_mut().protocol_version() < mj_core::relay::RELAY_LIVE_SYNC_PROTOCOL
+            {
+                let error = checkpoint_worker_upgrade_error(
+                    anyhow::anyhow!("upgraded worker does not support final live sync"),
+                    true,
+                );
+                return Err(self
+                    .rollback_final_capture(
+                        admission,
+                        session_id,
+                        executor,
+                        Some(manager),
+                        None,
+                        previous,
+                        held_relay,
+                        error,
+                    )
+                    .await);
+            }
+            let (snapshot, command_id) = match super::checkpoint::begin_close_barrier(
+                relay,
+                session_id,
+                previous.harness_kind,
+                exclusivity,
+                super::checkpoint::CHECKPOINT_BARRIER_TIMEOUT,
+                None,
+            )
+            .await
+            {
+                Ok(cut) => cut,
+                Err(error) => {
+                    if matches!(
+                        held_relay,
+                        Some(ControllerRelayLease::Managed { lease: None, .. })
+                    ) {
+                        held_relay.take();
+                    }
+                    return Err(self
+                        .rollback_final_capture(
+                            admission,
+                            session_id,
+                            executor,
+                            Some(manager),
+                            None,
+                            previous,
+                            held_relay,
+                            error,
+                        )
+                        .await);
+                }
+            };
+            handoff_cut = Some((
+                command_id,
+                snapshot
+                    .operational
+                    .checkpoint_ready
+                    .clone()
+                    .context("handoff barrier has no ready cursor")?,
+            ));
+        } else if let Some(result) = self
             .prepare_checkpoint_stop(
                 admission,
                 session_id,
@@ -533,14 +751,16 @@ impl Controller {
         {
             return Ok(FinalCheckpointOutcome::LegacySealed(result));
         }
-        let attempt = origin_delta
-            .as_ref()
-            .context("final suspend sync requires quiescence")?;
+        let attempt = origin_delta.as_ref();
+        ensure!(
+            handoff || attempt.is_some(),
+            "final suspend sync requires quiescence"
+        );
         let Some(manager) = manager else {
             let error = anyhow::anyhow!("final suspend sync requires a session manager");
             return Err(self
-                .restart_after_refused_origin_delta(
-                    admission, session_id, executor, None, attempt, previous, error,
+                .rollback_final_capture(
+                    admission, session_id, executor, None, attempt, previous, held_relay, error,
                 )
                 .await
                 .context(LifecycleFailureReason::Checkpoint));
@@ -553,13 +773,14 @@ impl Controller {
                 "final suspend worker could not be registered with its session actor"
             );
             return Err(self
-                .restart_after_refused_origin_delta(
+                .rollback_final_capture(
                     admission,
                     session_id,
                     executor,
                     Some(manager),
                     attempt,
                     previous,
+                    held_relay,
                     error,
                 )
                 .await
@@ -574,6 +795,7 @@ impl Controller {
                 relay.release();
             }
             let replacement = attempt
+                .context("final checkpoint has no quiescence owner")?
                 .start_worker(
                     self,
                     admission,
@@ -590,13 +812,14 @@ impl Controller {
                 Err(error) => {
                     let error = checkpoint_worker_upgrade_error(error, true);
                     return Err(self
-                        .restart_after_refused_origin_delta(
+                        .rollback_final_capture(
                             admission,
                             session_id,
                             executor,
                             Some(manager),
                             attempt,
                             previous,
+                            held_relay,
                             error,
                         )
                         .await
@@ -611,13 +834,14 @@ impl Controller {
                     true,
                 );
                 return Err(self
-                    .restart_after_refused_origin_delta(
+                    .rollback_final_capture(
                         admission,
                         session_id,
                         executor,
                         Some(manager),
                         attempt,
                         previous,
+                        held_relay,
                         error,
                     )
                     .await
@@ -626,43 +850,92 @@ impl Controller {
             *held_relay = Some(relay);
         }
         // The actor needs its relay connection to project through the final frontier.
-        if let Some(relay) = held_relay.take() {
+        if handoff {
+            held_relay
+                .as_mut()
+                .context("handoff has no relay")?
+                .end_latch();
+        } else if let Some(relay) = held_relay.take() {
             relay.release();
         }
-        executor.begin_resumable_work()?;
-        let sync = manager
-            .final_live_sync(session_id, operation, repositories, history_only)
-            .await;
-        executor.end_resumable_work("record final suspend sync")?;
-        let receipt = match sync {
-            Ok(receipt) => receipt,
-            Err(error) => {
-                return Err(self
-                    .restart_after_refused_origin_delta(
-                        admission,
-                        session_id,
-                        executor,
-                        Some(manager),
-                        attempt,
-                        previous,
-                        error.context("final suspend live sync failed"),
-                    )
-                    .await
-                    .context(LifecycleFailureReason::Checkpoint));
-            }
-        };
-        let sync_exclusion = manager.hold_live_sync(session_id).await?;
-        if let Err(error) =
-            crate::database::record_suspend_generation(session_id, receipt.generation, history_only)
-        {
+        if let Err(error) = executor.begin_resumable_work() {
             return Err(self
-                .restart_after_refused_origin_delta(
+                .rollback_final_capture(
                     admission,
                     session_id,
                     executor,
                     Some(manager),
                     attempt,
                     previous,
+                    held_relay,
+                    error,
+                )
+                .await);
+        }
+        let sync = manager
+            .final_live_sync(session_id, operation, repositories, history_only)
+            .await;
+        if let Err(error) = executor.end_resumable_work("record final suspend sync") {
+            return Err(self
+                .rollback_final_capture(
+                    admission,
+                    session_id,
+                    executor,
+                    Some(manager),
+                    attempt,
+                    previous,
+                    held_relay,
+                    error,
+                )
+                .await);
+        }
+        let receipt = match sync {
+            Ok(receipt) => receipt,
+            Err(error) => {
+                return Err(self
+                    .rollback_final_capture(
+                        admission,
+                        session_id,
+                        executor,
+                        Some(manager),
+                        attempt,
+                        previous,
+                        held_relay,
+                        error.context("final suspend live sync failed"),
+                    )
+                    .await
+                    .context(LifecycleFailureReason::Checkpoint));
+            }
+        };
+        let sync_exclusion = match manager.hold_live_sync(session_id).await {
+            Ok(guard) => guard,
+            Err(error) => {
+                return Err(self
+                    .rollback_final_capture(
+                        admission,
+                        session_id,
+                        executor,
+                        Some(manager),
+                        attempt,
+                        previous,
+                        held_relay,
+                        error,
+                    )
+                    .await);
+            }
+        };
+        if let Err(error) =
+            crate::database::record_suspend_generation(session_id, receipt.generation, history_only)
+        {
+            return Err(self
+                .rollback_final_capture(
+                    admission,
+                    session_id,
+                    executor,
+                    Some(manager),
+                    attempt,
+                    previous,
+                    held_relay,
                     error,
                 )
                 .await
@@ -672,13 +945,14 @@ impl Controller {
             Ok(()) => (),
             Err(error) => {
                 return Err(self
-                    .restart_after_refused_origin_delta(
+                    .rollback_final_capture(
                         admission,
                         session_id,
                         executor,
                         Some(manager),
                         attempt,
                         previous,
+                        held_relay,
                         error,
                     )
                     .await
@@ -689,29 +963,118 @@ impl Controller {
             && let Err(error) = before_close.await
         {
             return Err(self
-                .restart_after_refused_origin_delta(
+                .rollback_final_capture(
                     admission,
                     session_id,
                     executor,
                     Some(manager),
                     attempt,
                     previous,
+                    held_relay,
                     error,
                 )
                 .await);
         }
-        // Once a stop may have been accepted, recovery owns the decision.
-        *relay_sealed = true;
-        let (backend, root) = self.worker_placement(session_id)?;
-        let owner = crate::worker_lifecycle::require(session_id)?;
-        executor.begin_resumable_work()?;
-        let stopped = mj_core::runtime::off_async_worker(|| {
-            super::worker_binary::stop_worker(&owner, executor, &backend, &root)
-        });
-        executor.end_resumable_work("record final suspend worker stop")?;
-        if let Err(error) = stopped {
-            self.record_interrupted_close(session_id, &error)?;
-            return Err(error.context(LifecycleFailureReason::SuspendPending));
+        // A handoff seals the held cut; quiesced operations stop their worker.
+        if let Some((barrier_command_id, expected)) = handoff_cut {
+            let reacquire = match held_relay.as_mut().context("handoff relay is missing")? {
+                ControllerRelayLease::Managed { handle, lease } => {
+                    match handle.lease_connection(admission).await {
+                        Ok(connection) => {
+                            *lease = Some(connection);
+                            Ok(())
+                        }
+                        Err(error) => Err(error),
+                    }
+                }
+                ControllerRelayLease::Standalone(_) => Ok(()),
+            };
+            if let Err(error) = reacquire {
+                return Err(self
+                    .rollback_final_capture(
+                        admission,
+                        session_id,
+                        executor,
+                        Some(manager),
+                        attempt,
+                        previous,
+                        held_relay,
+                        error,
+                    )
+                    .await);
+            }
+            let relay = held_relay.as_mut().context("handoff relay is missing")?;
+            *relay_sealed = true;
+            let closed = relay
+                .connection_mut()
+                .submit(
+                    new_command_id("close")?,
+                    RelayCommand::Close {
+                        barrier_command_id: barrier_command_id.clone(),
+                        expected,
+                    },
+                )
+                .await;
+            if let Err(error) = closed {
+                if !close_was_refused(&error) {
+                    self.record_interrupted_close(session_id, &error)?;
+                    return Err(error.context(LifecycleFailureReason::SuspendPending));
+                }
+                *relay_sealed = false;
+                let error = if exclusivity.close_purpose().is_some() {
+                    anyhow::Error::from(super::checkpoint::CheckpointDeferred::harness_busy())
+                } else {
+                    error
+                };
+                return Err(self
+                    .rollback_final_capture(
+                        admission,
+                        session_id,
+                        executor,
+                        Some(manager),
+                        attempt,
+                        previous,
+                        held_relay,
+                        error,
+                    )
+                    .await);
+            }
+            if let Err(error) = relay
+                .connection_mut()
+                .submit(
+                    new_command_id("checkpoint-complete")?,
+                    RelayCommand::CompleteCheckpoint { barrier_command_id },
+                )
+                .await
+            {
+                self.record_interrupted_close(session_id, &error)?;
+                return Err(error.context("release verified close checkpoint"));
+            }
+            if let Err(error) = wait_for_relay_closed(relay.connection_mut()).await {
+                self.record_interrupted_close(session_id, &error)?;
+                return Err(error);
+            }
+            if let Some(relay) = held_relay.take() {
+                relay.release();
+            }
+            let record = self.state.sessions.get_mut(session_id).unwrap();
+            record.last_error = None;
+            record.last_checkpoint_error = None;
+            record.updated_at = now();
+            self.persist_session_state(session_id)?;
+        } else {
+            *relay_sealed = true;
+            let (backend, root) = self.worker_placement(session_id)?;
+            let owner = crate::worker_lifecycle::require(session_id)?;
+            executor.begin_resumable_work()?;
+            let stopped = mj_core::runtime::off_async_worker(|| {
+                super::worker_binary::stop_worker(&owner, executor, &backend, &root)
+            });
+            executor.end_resumable_work("record final suspend worker stop")?;
+            if let Err(error) = stopped {
+                self.record_interrupted_close(session_id, &error)?;
+                return Err(error.context(LifecycleFailureReason::SuspendPending));
+            }
         }
         Ok(FinalCheckpointOutcome::Captured(FinalCheckpoint {
             generation: receipt.generation,
@@ -1811,6 +2174,8 @@ impl Controller {
         let owning_suspend = settlement == SuspendSettlement::Suspend
             && move_intent.is_none()
             && disposition == SourceTargetDisposition::Destroy;
+        let restart_handoff =
+            move_intent.is_none() && disposition == SourceTargetDisposition::RetainForInPlaceSwap;
         let plain_directory = owning_suspend
             && self
                 .state
@@ -1818,578 +2183,252 @@ impl Controller {
                 .get(session_id)
                 .and_then(|session| session.project.as_ref())
                 .is_some_and(|project| project.primary_is_plain_directory());
-        let mirror_suspend = final_sync_route(
-            move_intent.is_none() && disposition == SourceTargetDisposition::Destroy,
-            owning_suspend,
-            plain_directory,
-            checkpoint_export_policy,
-        );
         let result = crate::worker_lifecycle::run_admitted(admission, session_id, async {
             crate::worker_lifecycle::require(session_id)?.verify_cached_target(&self.state)?;
-        let previous = self
-            .state
-            .sessions
-            .get(session_id)
-            .with_context(|| format!("unknown session {session_id}"))?
-            .clone();
-        let is_origin_delta = mirror_suspend || previous.state == SessionState::Parked
-            || matches!(
-                checkpoint_export_policy,
-                CheckpointExportPolicy::OriginDelta | CheckpointExportPolicy::OriginDeltaCutoff
-            );
-        let user_cancelled = || executor.cancellation_requested() && !executor.shutdown_interrupted();
-        // After a person cancels, the stop's records and worker still need
-        // their cleanup, but daemon shutdown must still be able to end it.
-        let cleanup = executor.shutdown_only();
-        let yield_origin_delta_preflight = move_intent.is_some() && is_origin_delta;
-        if yield_origin_delta_preflight {
-            executor.begin_resumable_work()?;
-        }
-        let load_origin_delta = || {
-            if user_cancelled() {
-                OriginDeltaSuspend::load(self, session_id, &cleanup)
-            } else {
-                OriginDeltaSuspend::load(self, session_id, executor)
+            let previous = self
+                .state
+                .sessions
+                .get(session_id)
+                .with_context(|| format!("unknown session {session_id}"))?
+                .clone();
+            let is_origin_delta = !restart_handoff;
+            let user_cancelled =
+                || executor.cancellation_requested() && !executor.shutdown_interrupted();
+            // After a person cancels, the stop's records and worker still need
+            // their cleanup, but daemon shutdown must still be able to end it.
+            let cleanup = executor.shutdown_only();
+            let yield_origin_delta_preflight = move_intent.is_some() && is_origin_delta;
+            if yield_origin_delta_preflight {
+                executor.begin_resumable_work()?;
             }
-        };
-        let origin_delta = if is_origin_delta {
-            load_origin_delta().map(Some)
-        } else if previous.state == SessionState::Closing && before_close.is_some() {
-            load_origin_delta().map(|attempt| attempt.already_quiescent().then_some(attempt))
-        } else {
-            Ok(None)
-        };
-        let preflight_result = (|| -> Result<_> {
-            let mut capture_consent = consent.capture_consent();
-            if is_origin_delta
-                && let Some((operation, _)) = move_intent.as_ref()
-                && !operation.in_place
-            {
-                capture_consent.move_keep =
-                    Some(self.move_keep_selection(&previous, &operation.selection, executor)?);
-            }
-            if let Ok(Some(attempt)) = &origin_delta
-                && (!attempt.accepted() || (before_close.is_none() && !attempt.request_recorded()))
-            {
-                self.check_origin_delta_preflight(
-                    session_id, consent, capture_consent.move_keep.as_ref(), executor,
-                )?;
-            }
-            Ok(capture_consent)
-        })();
-        if yield_origin_delta_preflight {
-            executor.end_resumable_work("persist Move source stop")?;
-        }
-        let mut origin_delta = origin_delta?;
-        if !owning_suspend
-            && let Some(attempt) = origin_delta.as_ref().filter(|attempt| attempt.already_quiescent())
-            && user_cancelled()
-        {
-            return Err(self.restart_after_refused_origin_delta(
-                admission, session_id, executor, manager, attempt, &previous,
-                anyhow::anyhow!("operation cancelled before parked capture"),
-            ).await);
-        }
-        let legacy_closing_intent = previous.state == SessionState::Closing
-            && origin_delta.as_ref().is_some_and(|attempt| !attempt.accepted());
-        let capture_consent = match preflight_result {
-            Ok(consent) => consent,
-            Err(error) => {
-                if let Some(attempt) = origin_delta.as_ref().filter(|attempt| attempt.accepted()) {
-                    // The stop request may still be draining the old worker.
-                    // Keep its durable intent until recovery has settled it.
-                    if attempt.request_recorded() && !attempt.already_quiescent()
-                        && let Err(wait_error) = attempt.wait_for_stop(executor).await
-                    {
-                        return Err(error.context(format!("wait for accepted suspend: {wait_error:#}")));
-                    }
-                    drop(held_relay.take());
-                    return Err(self.restart_after_refused_origin_delta(
-                        admission, session_id, executor, manager, attempt, &previous, error,
-                    ).await);
-                }
-                let error = if legacy_closing_intent {
-                    mj_core::refusal::Refusal::precondition(format!(
-                        "suspend requested before the upgrade needs consent: {error:#}"
-                    ))
-                    .into()
+            let load_origin_delta = || {
+                if user_cancelled() {
+                    OriginDeltaSuspend::load(self, session_id, &cleanup)
                 } else {
-                    error
-                };
-                if previous.state == SessionState::Closing {
-                    let record = self.state.sessions.get_mut(session_id).unwrap();
-                    apply_close_checkpoint_failure(record, &previous, &error, now(), harness_failure);
-                    return Err(self.persist_failed_checkpoint_state_or_restore(session_id, &previous, error));
+                    OriginDeltaSuspend::load(self, session_id, executor)
                 }
-                return Err(error);
-            }
-        };
-        if let Some(attempt) = origin_delta.as_mut()
-            && !attempt.accepted()
-        {
-            attempt.accept(executor, previous.state == SessionState::Parked)?;
-        }
-        let mut relay_sealed = false;
-        let close = async {
-        if mirror_suspend {
-            let checkpoint = match self.take_final_checkpoint(
-                admission, session_id, "suspend", (plain_directory || checkpoint_export_policy == CheckpointExportPolicy::HistoryOnly).then(Vec::new), checkpoint_export_policy == CheckpointExportPolicy::HistoryOnly, executor, manager, &mut origin_delta, &previous,
-                &mut held_relay, before_close, harness_failure, owning_suspend,
-                &mut relay_sealed,
-            ).await? {
-                FinalCheckpointOutcome::Captured(checkpoint) => checkpoint,
-                FinalCheckpointOutcome::LegacySealed(result) => return Ok(result),
             };
-            let result = self.settle_final_generation(
-                session_id, checkpoint.generation, executor, settlement, disposition, &checkpoint.sync_exclusion,
-            );
-            return match result {
-                Err(error) if self.state.sessions[session_id].state == SessionState::Closing => {
-                    let attempt = origin_delta.as_ref().context("final suspend sync requires quiescence")?;
-                    let error = self.restart_after_refused_origin_delta(
-                        admission, session_id, executor, manager, attempt, &previous, error,
-                    ).await;
-                    if self.state.sessions[session_id].state == SessionState::Closing {
-                        self.record_interrupted_close(session_id, &error)?;
-                    }
-                    Err(error.context(LifecycleFailureReason::Cleanup))
-                }
-                result => result.context(LifecycleFailureReason::Cleanup),
-            };
-        }
-        if let Some(result) = self.prepare_checkpoint_stop(
-            admission, session_id, executor, manager, &mut origin_delta, &previous,
-            &mut held_relay, before_close.is_some(), harness_failure, owning_suspend,
-            false, &mut relay_sealed,
-        ).await? {
-            return Ok(result);
-        }
-
-        let yield_capture = origin_delta.is_some() || move_intent.is_some();
-        if yield_capture {
-            executor.begin_resumable_work()?;
-        }
-
-        // Close seals the relay at the exact latched cursor, so this checkpoint
-        // keeps its exclusive connection until the relay reports Closed.
-        let delivery = if move_intent.as_ref().is_some_and(|(op, _)| !op.in_place) {
-            CheckpointDelivery::KeepOnSourceTarget
-        } else {
-            CheckpointDelivery::DownloadToDaemon
-        };
-        let checkpoint = self
-            .checkpoint_session_latched_for_operation_with_delivery(
-                admission,
-                session_id,
-                executor,
-                manager,
-                exclusivity,
-                checkpoint_export_policy,
-                delivery,
-                move_intent.as_ref().map(|(operation, _)| operation.operation_id.as_str()),
-                held_relay,
-                &capture_consent,
-            )
-            .await;
-        if yield_capture {
-            executor.end_resumable_work(if origin_delta.is_some() {
-                "record managed clone capture outcome"
+            let origin_delta = if is_origin_delta {
+                load_origin_delta().map(Some)
+            } else if previous.state == SessionState::Closing && before_close.is_some() {
+                load_origin_delta().map(|attempt| attempt.already_quiescent().then_some(attempt))
             } else {
-                "record Move source capture outcome"
-            })?;
-        }
-        let mut latched = match checkpoint {
-            Ok(latched) => latched,
-            Err(error) => {
-                if let Some(attempt) = origin_delta.as_ref() {
-                    return Err(self.restart_after_refused_origin_delta(
-                        admission, session_id, executor, manager, attempt, &previous, error,
-                    ).await);
-                }
-                let record = self.state.sessions.get_mut(session_id).unwrap();
-                if exclusivity.close_purpose().is_some()
-                    && super::checkpoint::checkpoint_was_deferred(&error)
-                {
-                    // Nothing failed: the session is working, so the close
-                    // nobody asked for stands down and leaves no error behind.
-                    record.state = state_after_unsealed_close(&previous);
-                    record.last_checkpoint_error = previous.last_checkpoint_error.clone();
-                    record.updated_at = now();
-                } else {
-                    // The target is kept even when the restart left no worker:
-                    // a forced destroy and a resume's pre-clean both use it to
-                    // tear down the dead container.
-                    apply_close_checkpoint_failure(
-                        record,
-                        &previous,
-                        &error,
-                        now(),
-                        harness_failure,
-                    );
-                }
-                return Err(
-                    self.persist_failed_checkpoint_state_or_restore(session_id, &previous, error)
-                        .context(if harness_failure.is_some() {
-                            LifecycleFailureReason::HarnessUnavailable
-                        } else if disposition == SourceTargetDisposition::RetainForInPlaceSwap {
-                            LifecycleFailureReason::RestartCheckpoint
-                        } else {
-                            LifecycleFailureReason::Checkpoint
-                        })
-                );
-            }
-        };
-
-        let artifact = latched.artifact.clone();
-        // Retained environments are not being published or retired. A profile
-        // switch must not wait on the repository's network remote. Move
-        // captures never overwrite `session.checkpoint` on the daemon: the
-        // daemon copy remains whatever the last suspend produced.
-        let session_handoff = checkpoint_export_policy == CheckpointExportPolicy::SessionHandoff;
-        let preserves_session_checkpoint = session_handoff || move_intent.is_some();
-        let publication = if checkpoint_export_policy == CheckpointExportPolicy::HistoryOnly
-            || preserves_session_checkpoint
-            || matches!(
-                checkpoint_export_policy,
-                CheckpointExportPolicy::OriginDelta | CheckpointExportPolicy::OriginDeltaCutoff
-            )
-            || disposition == SourceTargetDisposition::RetainForInPlaceSwap
-        {
-            None
-        } else {
-            let checkout = self.state.checkout(session_id)?;
-            match &checkout {
-                mj_core::state::Checkout::ManagedWorktree { worktree, .. }
-                    if worktree.kind == ManagedCheckoutKind::Clone =>
-                {
-                    Some(super::publication::assess_clone_checkpoint_for_worktree(
-                        worktree,
-                        &artifact.metadata,
-                    ))
-                }
-                mj_core::state::Checkout::ManagedWorkspace => {
-                    Some(super::publication::assess_network_checkpoint(
-                        &previous,
-                        &artifact.metadata,
-                        &self.config,
-                    ))
-                }
-                mj_core::state::Checkout::Borrowed { .. }
-                    if checkout.project_directory().is_none() =>
-                {
-                    Some(super::publication::assess_network_checkpoint(
-                        &previous,
-                        &artifact.metadata,
-                        &self.config,
-                    ))
-                }
-                mj_core::state::Checkout::Attached { .. }
-                | mj_core::state::Checkout::ManagedWorktree { .. }
-                | mj_core::state::Checkout::Borrowed { .. } => None,
-            }
-        };
-        let record = self.state.sessions.get_mut(session_id).unwrap();
-        record.state = SessionState::Closing;
-        record.native_session_id = Some(artifact.native_session_id.clone());
-        if !preserves_session_checkpoint {
-            record.checkpoint = Some(Box::new(artifact.metadata.clone()));
-            record.publication = publication.map(Box::new);
-        }
-        record.updated_at = now();
-        record.last_error = None;
-        record.last_checkpoint_error = None;
-        if preserves_session_checkpoint {
-            if let Some((operation, _)) = move_intent.as_mut() {
-                if artifact.on_source_target {
-                    let (queued_prompts, mailbox, uncertain_steering) =
-                        artifact.captured_queue.clone().unwrap_or_default();
-                    operation.source_snapshot = Some(Box::new(mj_core::state::MoveSourceSnapshot {
-                        archive_path: artifact.metadata.archive_path.clone(),
-                        sha256: artifact.metadata.sha256.clone(),
-                        manifest: artifact.manifest.clone(),
-                        queued_prompts,
-                        mailbox,
-                        uncertain_steering,
-                    }));
-                    operation.checkpoint = None;
-                } else {
-                    operation.checkpoint = Some(artifact.metadata.clone());
-                }
-                operation.updated_at = now();
-                crate::database::save_move_operation(operation)?;
-            } else {
-                let intent = crate::database::load_session_restart(session_id)?
-                    .context("Restart handoff has no lifecycle owner")?;
-                crate::database::record_session_restart_handoff(
-                    session_id,
-                    &intent.operation_id,
-                    &artifact.metadata,
-                )?;
-            }
-            self.persist_session_transition_or_restore(
-                session_id,
-                &previous,
-                "persist closing state before sealing the session handoff",
-            )?;
-        } else {
-            self.persist_checkpoint_transition_or_restore(
-                session_id,
-                &previous,
-                "persist verified checkpoint and closing state before sealing the relay",
-            )?;
-        }
-        if let Some((operation, preparation)) = move_intent.as_mut() {
-            // The source is still behind an unsealed barrier. A destination
-            // preflight error must release it and leave its processes alive.
-            let validation = match self
-                .github_token_for_repository_preflight(session_id)
-                .await
-            {
-                Ok(token) => self.validate_move_checkpoint(
-                    operation,
-                    *preparation,
-                    token.as_deref(),
-                    executor,
-                ),
-                Err(error) => Err(error),
+                Ok(None)
             };
-            if let Err(error) = validation {
-                if let Err(cancel) = latched.relay.cancel_abandoned_barrier(admission).await {
-                    tracing::warn!(
+            let preflight_result = (|| -> Result<_> {
+                let mut capture_consent = consent.capture_consent();
+                if is_origin_delta
+                    && let Some((operation, _)) = move_intent.as_ref()
+                    && !operation.in_place
+                {
+                    capture_consent.move_keep = Some(self.move_keep_selection(
+                        &previous,
+                        &operation.selection,
+                        executor,
+                    )?);
+                }
+                if let Ok(Some(attempt)) = &origin_delta
+                    && (!attempt.accepted()
+                        || (before_close.is_none() && !attempt.request_recorded()))
+                {
+                    self.check_origin_delta_preflight(
                         session_id,
-                        error = format!("{cancel:#}"),
-                        "could not release the checkpoint barrier after move preflight failure"
-                    );
+                        consent,
+                        capture_consent.move_keep.as_ref(),
+                        executor,
+                    )?;
                 }
-                if let Some(attempt) = origin_delta.as_ref() {
-                    latched.relay.release();
-                    return Err(self
-                        .restart_after_refused_origin_delta(
-                            admission, session_id, executor, manager, attempt, &previous, error,
-                        )
-                        .await);
-                }
-                let record = self.state.sessions.get_mut(session_id).unwrap();
-                record.state = previous.state;
-                record.last_error = Some(format!("{error:#}"));
-                self.persist_session_transition_or_restore(
-                    session_id,
-                    &previous,
-                    "restore source after move preflight failure",
-                )?;
-                return Err(error);
+                Ok(capture_consent)
+            })();
+            if yield_origin_delta_preflight {
+                executor.end_resumable_work("persist Move source stop")?;
             }
-        }
-        if let Some(before_close) = before_close
-            && let Err(error) = before_close.await
-        {
-            // The session stays live: dropping the barrier resumes dispatch.
-            // The record or lifecycle intent keeps the verified archive.
-            if let Err(cancel) = latched.relay.cancel_abandoned_barrier(admission).await {
-                tracing::warn!(
-                    session_id,
-                    error = format!("{cancel:#}"),
-                    "could not release the checkpoint barrier of a close that did not proceed"
-                );
-            }
-            if let Some(attempt) = origin_delta.as_ref() {
-                latched.relay.release();
-                return Err(self.restart_after_refused_origin_delta(
-                    admission, session_id, executor, manager, attempt, &previous, error,
-                ).await);
-            }
-            let record = self.state.sessions.get_mut(session_id).unwrap();
-            record.state = state_after_unsealed_close(&previous);
-            // An automatic close that stands down did not fail.
-            if exclusivity.close_purpose().is_none()
-                || !super::checkpoint::checkpoint_was_deferred(&error)
+            let mut origin_delta = origin_delta?;
+            if !owning_suspend
+                && let Some(attempt) = origin_delta
+                    .as_ref()
+                    .filter(|attempt| attempt.already_quiescent())
+                && user_cancelled()
             {
-                record.last_error = Some(format!("{error:#}"));
+                return Err(self
+                    .restart_after_refused_origin_delta(
+                        admission,
+                        session_id,
+                        executor,
+                        manager,
+                        attempt,
+                        &previous,
+                        anyhow::anyhow!("operation cancelled before parked capture"),
+                    )
+                    .await);
             }
-            record.updated_at = now();
-            self.persist_session_transition_or_restore(
-                session_id,
-                &previous,
-                "restore a session whose close did not proceed past its checkpoint",
-            )?;
-            return Err(error);
-        }
-        if !preserves_session_checkpoint {
-            prune_replaced_checkpoint(previous.checkpoint.as_deref(), &artifact.metadata);
-            // A stopping session will not checkpoint again, so this is its last
-            // chance to release what its checkpoint now covers.
-            release_projection_behind_checkpoint(session_id, &artifact.metadata);
-        }
-
-        // Cross-target OriginDelta Move keeps the source relay UNSEALED and
-        // stops only the temporary `CheckpointOnly` worker: all session
-        // processes are already stopped by `OriginDeltaSuspend` quiescence, so
-        // nothing writes during transfer, and a failure before DestinationOwns
-        // can tear down the destination and restart the source agent in place.
-        if origin_delta.is_some()
-            && let Some((operation, _)) = move_intent.as_mut()
-            && !operation.in_place
-        {
-            if let Err(cancel) = latched.relay.cancel_abandoned_barrier(admission).await {
-                tracing::warn!(
-                    session_id,
-                    error = format!("{cancel:#}"),
-                    "could not cancel checkpoint barrier on cross-target Move source"
-                );
-            }
-            latched.relay.release();
-            if let Ok((backend, _)) = self.worker_placement(session_id)
-                && let Ok(stop_plan) = targets::stop_worker_plan(
-                    &backend,
-                    session_id,
-                    "stop CheckpointOnly worker after cross-target Move capture",
-                )
-                && let Err(stop_err) =
-                    mj_core::runtime::off_async_worker(|| stop_plan.execute(executor, &super::ControlWorker))
-            {
-                tracing::warn!(
-                    session_id,
-                    error = format!("{stop_err:#}"),
-                    "could not stop CheckpointOnly worker after cross-target Move capture"
-                );
-            }
-            let mut sealed = previous.clone();
-            sealed.state = SessionState::Closing;
-            operation.recovery_session = Some(sealed);
-            crate::database::save_move_operation(operation)?;
-            return Ok(false);
-        }
-
-        let close_command_id = new_command_id("close")?;
-        relay_sealed = true;
-        let barrier_command_id = latched.barrier_command_id.clone();
-        let close_result = {
-            let _closing = ProvisionStageGuard::new(executor, ProvisionStage::Closing);
-            latched
-                .relay
-                .connection_mut()
-                .submit(
-                    close_command_id,
-                    RelayCommand::Close {
-                        barrier_command_id: barrier_command_id.clone(),
-                        expected: latched.cursor.clone(),
-                    },
-                )
-                .await
-        };
-        if let Err(error) = close_result {
-            let error = error.context("seal verified checkpoint for close");
-            if !close_was_refused(&error) {
-                // The Close may have been accepted before the answer was
-                // lost, so only the interrupted-close recovery may decide.
-                self.record_interrupted_close(session_id, &error)?;
-                return Err(error);
-            }
-            if let Some(attempt) = origin_delta.as_ref().filter(|attempt| attempt.already_quiescent()) {
-                if let Err(cancel) = latched.relay.cancel_abandoned_barrier(admission).await {
-                    tracing::warn!(session_id, error = %format!("{cancel:#}"), "could not release the parked checkpoint barrier");
+            let legacy_closing_intent = previous.state == SessionState::Closing
+                && origin_delta
+                    .as_ref()
+                    .is_some_and(|attempt| !attempt.accepted());
+            let _capture_consent = match preflight_result {
+                Ok(consent) => consent,
+                Err(error) => {
+                    if let Some(attempt) =
+                        origin_delta.as_ref().filter(|attempt| attempt.accepted())
+                    {
+                        // The stop request may still be draining the old worker.
+                        // Keep its durable intent until recovery has settled it.
+                        if attempt.request_recorded()
+                            && !attempt.already_quiescent()
+                            && let Err(wait_error) = attempt.wait_for_stop(executor).await
+                        {
+                            return Err(
+                                error.context(format!("wait for accepted suspend: {wait_error:#}"))
+                            );
+                        }
+                        drop(held_relay.take());
+                        return Err(self
+                            .restart_after_refused_origin_delta(
+                                admission, session_id, executor, manager, attempt, &previous, error,
+                            )
+                            .await);
+                    }
+                    let error = if legacy_closing_intent {
+                        mj_core::refusal::Refusal::precondition(format!(
+                            "suspend requested before the upgrade needs consent: {error:#}"
+                        ))
+                        .into()
+                    } else {
+                        error
+                    };
+                    if previous.state == SessionState::Closing {
+                        let record = self.state.sessions.get_mut(session_id).unwrap();
+                        apply_close_checkpoint_failure(
+                            record,
+                            &previous,
+                            &error,
+                            now(),
+                            harness_failure,
+                        );
+                        return Err(self.persist_failed_checkpoint_state_or_restore(
+                            session_id, &previous, error,
+                        ));
+                    }
+                    return Err(error);
                 }
-                latched.relay.release();
-                return Err(self.restart_after_refused_origin_delta(
-                    admission, session_id, executor, manager, attempt, &previous, error,
-                ).await);
+            };
+            if let Some(attempt) = origin_delta.as_mut()
+                && !attempt.accepted()
+            {
+                attempt.accept(executor, previous.state == SessionState::Parked)?;
             }
-            // The worker answered and did not accept the Close, so its relay
-            // is not sealed and the session is still live. Nothing about this
-            // close can be resumed: release the barrier and return the
-            // session to work, keeping the checkpoint it just verified.
-            if let Err(cancel) = latched.relay.cancel_abandoned_barrier(admission).await {
-                tracing::warn!(
+            let mut relay_sealed = false;
+            let close = async {
+                let checkpoint = match self
+                    .take_final_checkpoint(
+                        admission,
+                        session_id,
+                        if restart_handoff {
+                            "restart"
+                        } else if move_intent.is_some() {
+                            "move"
+                        } else {
+                            "suspend"
+                        },
+                        (plain_directory
+                            || checkpoint_export_policy == CheckpointExportPolicy::HistoryOnly)
+                            .then(Vec::new),
+                        checkpoint_export_policy == CheckpointExportPolicy::HistoryOnly,
+                        executor,
+                        manager,
+                        &mut origin_delta,
+                        &previous,
+                        &mut held_relay,
+                        before_close,
+                        harness_failure,
+                        owning_suspend,
+                        restart_handoff,
+                        exclusivity,
+                        &mut relay_sealed,
+                    )
+                    .await?
+                {
+                    FinalCheckpointOutcome::Captured(checkpoint) => checkpoint,
+                    FinalCheckpointOutcome::LegacySealed(result) => return Ok(result),
+                };
+                if let Some((operation, _)) = move_intent.as_mut() {
+                    let saved = (|| -> Result<()> {
+                        let mut sealed = previous.clone();
+                        sealed.state = SessionState::Closing;
+                        operation.recovery_session = Some(sealed);
+                        operation.checkpoint = None;
+                        operation.source_snapshot = None;
+                        operation.updated_at = now();
+                        crate::database::save_move_operation(operation)
+                    })();
+                    if let Err(error) = saved {
+                        let attempt = origin_delta
+                            .as_ref()
+                            .context("Move final sync requires quiescence")?;
+                        return Err(self
+                            .restart_after_refused_origin_delta(
+                                admission, session_id, executor, manager, attempt, &previous, error,
+                            )
+                            .await);
+                    }
+                    return Ok(false);
+                }
+                let result = self.settle_final_generation(
                     session_id,
-                    error = format!("{cancel:#}"),
-                    "could not release the checkpoint barrier of a refused close"
+                    checkpoint.generation,
+                    executor,
+                    settlement,
+                    disposition,
+                    &checkpoint.sync_exclusion,
                 );
-            }
-            let record = self.state.sessions.get_mut(session_id).unwrap();
-            record.state = state_after_unsealed_close(&previous);
-            record.last_error = Some(format!("{error:#}"));
-            record.updated_at = now();
-            self.persist_session_transition_or_restore(
-                session_id,
-                &previous,
-                "restore a session whose worker refused its close",
-            )?;
-            return Err(error);
-        }
-        if origin_delta.is_some()
-            && settlement == SuspendSettlement::Suspend
-            && move_intent.is_none()
-            && mj_core::test_hooks::test_hooks_enabled()
-        {
-            mj_core::runtime::off_async_worker(|| {
-                mj_core::test_hooks::reach_test_hook("origin_delta_after_close_ack")
-            })?;
-        }
-        let close_result = {
-            let _closing = ProvisionStageGuard::new(executor, ProvisionStage::Closing);
-            latched
-                .relay
-                .connection_mut()
-                .submit(
-                    new_command_id("checkpoint-complete")?,
-                    RelayCommand::CompleteCheckpoint { barrier_command_id },
-                )
-                .await
-        };
-        if let Err(error) = close_result {
-            self.record_interrupted_close(session_id, &error)?;
-            return Err(error.context("release verified close checkpoint"));
-        }
-        let close_result = {
-            let _closing = ProvisionStageGuard::new(executor, ProvisionStage::Closing);
-            wait_for_relay_closed(latched.relay.connection_mut()).await
-        };
-        if let Err(error) = close_result {
-            self.record_interrupted_close(session_id, &error)?;
-            return Err(error);
-        }
-        latched.relay.release();
-
-        if let Some((operation, _)) = move_intent {
-            let mut sealed = previous.clone();
-            sealed.state = SessionState::Closing;
-            operation.recovery_session = Some(sealed);
-            crate::database::save_move_operation(operation)?;
-        }
-        if session_handoff || disposition == SourceTargetDisposition::RetainForInPlaceSwap {
-            // The record stays `Closing` with its target, and the lifecycle
-            // owns the sealed archive. The worker daemon stays running: a crash
-            // between here and the in-place restore recovers through
-            // `recover_interrupted_close_managed`, which needs the daemon to
-            // answer `Closed`.
-            return Ok(false);
-        }
-        match self.destroy_after_verified_checkpoint(session_id, &artifact.metadata, executor, settlement) {
-            Ok(deferred) => Ok(deferred),
-            Err(error) => {
-                self.record_interrupted_close(session_id, &error)?;
-                Err(error.context(LifecycleFailureReason::Cleanup))
-            }
-        }
-
-        }.await;
-        match close {
-            Err(error) if !owning_suspend
-                && !relay_sealed
-                && error.downcast_ref::<LifecycleFailureReason>() != Some(&LifecycleFailureReason::SuspendPending)
-                && self.state.sessions[session_id].state == SessionState::Closing => {
-                if let Some(attempt) = origin_delta.as_ref().filter(|attempt| attempt.already_quiescent()) {
-                    Err(self.restart_after_refused_origin_delta(
-                        admission, session_id, executor, manager, attempt, &previous, error,
-                    ).await)
-                } else {
+                return match result {
                     Err(error)
-                }
+                        if !restart_handoff
+                            && self.state.sessions[session_id].state == SessionState::Closing =>
+                    {
+                        let attempt = origin_delta
+                            .as_ref()
+                            .context("final suspend sync requires quiescence")?;
+                        let error = self
+                            .restart_after_refused_origin_delta(
+                                admission, session_id, executor, manager, attempt, &previous, error,
+                            )
+                            .await;
+                        if self.state.sessions[session_id].state == SessionState::Closing {
+                            self.record_interrupted_close(session_id, &error)?;
+                        }
+                        Err(error.context(LifecycleFailureReason::Cleanup))
+                    }
+                    result => result.context(LifecycleFailureReason::Cleanup),
+                };
             }
-            close => close,
-        }
-
-        }).await;
+            .await;
+            match close {
+                Err(error)
+                    if !owning_suspend
+                        && !relay_sealed
+                        && error.downcast_ref::<LifecycleFailureReason>()
+                            != Some(&LifecycleFailureReason::SuspendPending)
+                        && self.state.sessions[session_id].state == SessionState::Closing =>
+                {
+                    if let Some(attempt) = origin_delta
+                        .as_ref()
+                        .filter(|attempt| attempt.already_quiescent())
+                    {
+                        Err(self
+                            .restart_after_refused_origin_delta(
+                                admission, session_id, executor, manager, attempt, &previous, error,
+                            )
+                            .await)
+                    } else {
+                        Err(error)
+                    }
+                }
+                close => close,
+            }
+        })
+        .await;
 
         // Explicit rollbacks settle Closing themselves. If an owning Suspend
         // cannot prove settlement, its next retry still owns that intent.
@@ -2733,6 +2772,28 @@ impl Controller {
                     });
                 }
             }
+            if disposition == SourceTargetDisposition::RetainForInPlaceSwap {
+                let mut phase = "wait for session actor";
+                let (mut relay, execution) = read_close_recovery_relay(manager, admission, session_id, &mut phase)
+                    .await.context("read worker close state while recovering Restart")
+                    .context(LifecycleFailureReason::WorkerContact)?;
+                match execution {
+                    RelayExecutionState::Closed => relay.release(),
+                    RelayExecutionState::Closing => {
+                        wait_for_relay_closed(relay.connection_mut()).await?;
+                        relay.release();
+                    }
+                    RelayExecutionState::Idle | RelayExecutionState::Running => {
+                        let previous = self.state.sessions[session_id].clone();
+                        let mut held_relay = Some(relay);
+                        let error = self.rollback_final_capture(
+                            admission, session_id, executor, Some(manager), None, &previous,
+                            &mut held_relay, anyhow::anyhow!("Restart was interrupted before its checkpoint was sealed; source retained"),
+                        ).await;
+                        return Err(error);
+                    }
+                }
+            }
             let current = crate::database::load_published_generation(session_id)?;
             let early_error = if state == SessionState::Destroying {
                 let recovery_message = || {
@@ -2843,11 +2904,7 @@ impl Controller {
             } else {
                 None
             };
-            let final_sync = policy.is_some_and(|policy| {
-                let plain_directory = self.state.sessions[session_id].project.as_ref()
-                    .is_some_and(|project| project.primary_is_plain_directory());
-                final_sync_route(true, true, plain_directory, policy)
-            });
+            let final_sync = policy.is_some();
             // Parked acceptance is independent of the export policy. A verified
             // legacy close without acceptance may already have sealed its old relay.
             let resume_origin = policy.is_some()
@@ -2882,21 +2939,7 @@ impl Controller {
             checkpoint_frontier = ?verified.as_ref().map(|checkpoint| checkpoint.event_frontier),
             "recovering suspension: asking the worker whether its relay was sealed"
         );
-        let connection = async {
-            let handle = manager
-                .wait_for_session(session_id, Duration::from_secs(5))
-                .await?;
-            phase = "lease worker connection";
-            let lease = handle.lease_connection(admission).await?;
-            let mut relay = ControllerRelayLease::Managed {
-                handle,
-                lease: Some(lease),
-            };
-            phase = "read worker execution state";
-            let execution = relay.connection_mut().sync().await?.operational.execution;
-            anyhow::Ok((relay, execution))
-        }
-        .await;
+        let connection = read_close_recovery_relay(manager, admission, session_id, &mut phase).await;
         let (mut relay, execution, harness_failure) = match connection {
             Ok((relay, execution)) => (relay, execution, None),
             Err(error) => {
@@ -3505,7 +3548,11 @@ impl Controller {
         })
     }
 
-    fn verify_suspend_generation(&self, session_id: &str, generation: i64) -> Result<()> {
+    pub(super) fn verify_suspend_generation(
+        &self,
+        session_id: &str,
+        generation: i64,
+    ) -> Result<()> {
         let session = self
             .state
             .sessions
@@ -3526,6 +3573,56 @@ impl Controller {
         verify_published_suspend_mirror(session_id, session, &self.config, &mirror, history_only)
             .context("suspend mirror failed verification before teardown")?;
         Ok(())
+    }
+
+    /// Finish an interrupted Move capture without reopening its source harness.
+    pub(super) async fn recover_move_final_capture(
+        &mut self,
+        admission: &crate::recovery_gate::SessionAdmission,
+        session_id: &str,
+        operation: &mut mj_core::state::MoveOperation,
+        executor: &(impl CommandExecutor + Sync),
+        manager: &SessionManagerControl,
+    ) -> Result<()> {
+        let crate::database::SuspendGeneration::Published { generation, .. } =
+            crate::database::load_suspend_generation(session_id)?
+                .context("Move generation intent is missing")?;
+        let attempt = OriginDeltaSuspend::load(self, session_id, executor)?;
+        if let Some(reason) = attempt.restart_reason(executor)? {
+            let previous = self.state.sessions[session_id].clone();
+            return Err(self
+                .restart_after_refused_origin_delta(
+                    admission,
+                    session_id,
+                    executor,
+                    Some(manager),
+                    &attempt,
+                    &previous,
+                    anyhow::anyhow!(reason),
+                )
+                .await);
+        }
+        self.verify_suspend_generation(session_id, generation)?;
+        ensure!(
+            attempt.already_quiescent()
+                || (attempt.request_recorded() && attempt.receipt(executor)?.is_some()),
+            "Move source quiescence cannot be verified; retaining the source"
+        );
+        let (backend, root) = self.worker_placement(session_id)?;
+        let owner = crate::worker_lifecycle::require(session_id)?;
+        executor.begin_resumable_work()?;
+        let stopped = mj_core::runtime::off_async_worker(|| {
+            super::worker_binary::stop_worker(&owner, executor, &backend, &root)
+        });
+        executor.end_resumable_work("record recovered Move worker stop")?;
+        stopped?;
+        let mut source = self.state.sessions[session_id].clone();
+        source.state = SessionState::Closing;
+        operation.recovery_session = Some(source);
+        operation.checkpoint = None;
+        operation.source_snapshot = None;
+        operation.updated_at = now();
+        crate::database::save_move_operation(operation)
     }
 
     fn destroy_after_verified_generation(
@@ -4583,25 +4680,6 @@ impl Controller {
             _ => Ok(()),
         }
     }
-}
-
-fn final_sync_route(
-    destroying_source: bool,
-    owning_suspend: bool,
-    plain_directory: bool,
-    policy: CheckpointExportPolicy,
-) -> bool {
-    destroying_source
-        && matches!(
-            policy,
-            CheckpointExportPolicy::OriginDelta | CheckpointExportPolicy::OriginDeltaCutoff
-        )
-        || owning_suspend
-            && (plain_directory
-                || matches!(
-                    policy,
-                    CheckpointExportPolicy::OriginDeltaRaw | CheckpointExportPolicy::HistoryOnly
-                ))
 }
 
 fn verify_published_suspend_mirror(

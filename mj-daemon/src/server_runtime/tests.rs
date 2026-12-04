@@ -2317,6 +2317,7 @@ fn insert_session_fixture(controller: &mut Controller, record: SessionRecord, ow
 fn phone_session(id: &str, viewed_through_event_ordinal: u64) -> SessionRecord {
     SessionRecord {
         published_mirror_at_ms: None,
+        lifecycle_generation_pinned: false,
         oracle_choice: None,
         oracle: true,
         notifications_ignored: false,

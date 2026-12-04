@@ -444,6 +444,7 @@ pub(crate) fn config() -> Config {
 pub(crate) fn stopped_session() -> SessionRecord {
     SessionRecord {
         published_mirror_at_ms: None,
+        lifecycle_generation_pinned: false,
         oracle_choice: None,
         oracle: true,
         notifications_ignored: false,
@@ -660,6 +661,16 @@ pub(crate) fn publish_fixture_verdicts(dashboard: &mut DashboardState) {
                     recovery_available: record.has_recovery_copy()
                         || (record.state == SessionState::Error && record.target.is_some()),
                     published_mirror_at_ms: record.published_mirror_at_ms,
+                    move_retry: dashboard.move_operations.get(id).is_some_and(|operation| {
+                        operation.offers_retry()
+                            || (record.lifecycle_generation_pinned
+                                && matches!(
+                                    operation.phase,
+                                    mj_core::state::MovePhase::Failed
+                                        | mj_core::state::MovePhase::Cancelled
+                                )
+                                && !operation.is_resolved())
+                    }),
                     live_dashboard: active,
                     transition: transition.filter(|_| record.last_error.is_none()),
                     transition_failure,

@@ -1912,6 +1912,9 @@ impl Controller {
                 _ => PathBuf::from(path),
             };
             let remote_archive = format!("{worker_root}/restore.hel.zip");
+            let legacy_move_transfer = move_transfer
+                .as_ref()
+                .is_some_and(|transfer| transfer.operation.source_snapshot.is_some());
             let move_destination =
                 crate::database::load_move_operation(session_id)?.filter(|operation| {
                     matches!(
@@ -1944,7 +1947,7 @@ impl Controller {
             );
             let restore = CheckpointRestoreSpec {
                 report_root: Some(target_path(&report_root.to_string_lossy())),
-                archive_path: if move_transfer.is_some() {
+                archive_path: if legacy_move_transfer {
                     target_path(&remote_archive)
                 } else {
                     restore_archive_path(&backend, restored_archive, &target_path(&remote_archive))
@@ -2062,7 +2065,35 @@ impl Controller {
                 let controller = &*self;
                 let backend_ref = &backend;
                 let worker_root_ref = worker_root.as_str();
-                let staged_aws_profile = if let Some(transfer) = move_transfer.as_mut() {
+                let computed_dest_keep = if let Some(transfer) = move_transfer.as_ref() {
+                    match transfer.dest_keep_dir.clone() {
+                        Some(path) => Some(path),
+                        None => {
+                            let repo_root =
+                                resumed_project_directory.clone().unwrap_or_else(|| {
+                                    self.state.sessions[session_id]
+                                        .project_bundle(&self.config)
+                                        .and_then(|bundle| bundle.primary())
+                                        .map(|primary| {
+                                            PathBuf::from(&workspace_root)
+                                                .join(&primary.destination)
+                                        })
+                                        .unwrap_or_else(|| PathBuf::from(&workspace_root))
+                                });
+                            Some(resolve_move_keep_dir(
+                                executor,
+                                backend_ref,
+                                session_id,
+                                &repo_root,
+                            )?)
+                        }
+                    }
+                } else {
+                    None
+                };
+                let staged_aws_profile = if let Some(transfer) =
+                    move_transfer.as_mut().filter(|_| legacy_move_transfer)
+                {
                     // Direct cross-target Move: install destination worker
                     // binary first so `receive-move-stream` is available, then
                     // stream archive + `.mj/keep/` directly from source target
@@ -2088,28 +2119,6 @@ impl Controller {
                         transfer.operation.updated_at = now();
                         crate::database::save_move_operation(transfer.operation)?;
                         let restoring = &StagedExecutor::new(executor, ProvisionStage::Restoring);
-                        let computed_dest_keep = match transfer.dest_keep_dir.clone() {
-                            Some(path) => Some(path),
-                            None => {
-                                let repo_root =
-                                    resumed_project_directory.clone().unwrap_or_else(|| {
-                                        self.state.sessions[session_id]
-                                            .project_bundle(&self.config)
-                                            .and_then(|bundle| bundle.primary())
-                                            .map(|primary| {
-                                                PathBuf::from(&workspace_root)
-                                                    .join(&primary.destination)
-                                            })
-                                            .unwrap_or_else(|| PathBuf::from(&workspace_root))
-                                    });
-                                Some(resolve_move_keep_dir(
-                                    restoring,
-                                    backend_ref,
-                                    session_id,
-                                    &repo_root,
-                                )?)
-                            }
-                        };
                         super::move_session::transfer_move_snapshot_to_destination(
                             transfer.operation,
                             &transfer.source_backend,
@@ -2197,6 +2206,26 @@ impl Controller {
                     )?;
                     staged
                 };
+                if let Some(transfer) = move_transfer.as_mut().filter(|_| !legacy_move_transfer)
+                    && !transfer.already_transferred
+                {
+                    let restoring = &StagedExecutor::new(executor, ProvisionStage::Restoring);
+                    super::move_session::transfer_move_snapshot_to_destination(
+                        transfer.operation,
+                        &transfer.source_backend,
+                        &transfer.source_worker_root,
+                        backend_ref,
+                        worker_root_ref,
+                        Path::new(&remote_archive),
+                        transfer.source_keep_dir.as_deref(),
+                        computed_dest_keep.as_deref(),
+                        restoring,
+                    )?;
+                    transfer.already_transferred = true;
+                    transfer.operation.phase = mj_core::state::MovePhase::Restoring;
+                    transfer.operation.updated_at = now();
+                    crate::database::save_move_operation(transfer.operation)?;
+                }
                 {
                     let restoring = &StagedExecutor::new(executor, ProvisionStage::Restoring);
                     // The spec streams over stdin, so no upload of it
@@ -2211,7 +2240,7 @@ impl Controller {
                         "restore target checkpoint",
                     )?;
                     let output = targets::checked_command_output(&command, output)?;
-                    if move_transfer.is_some() {
+                    if legacy_move_transfer {
                         // Remove the transferred Move archive from the
                         // destination worker root once restore has unpacked it.
                         if let Ok(rm_cmd) = targets::command_on_locator(
@@ -3111,7 +3140,14 @@ impl Controller {
         } else {
             None
         };
-        let mut selection = select_restore_source(&source_record, &self.config, if matches!(&condition, Some(ResumeEnvironment::CheckoutMissing)) { RestoreScope::GitOnly } else { RestoreScope::FullRestore }, None,)?;
+        let pinned_generation = if move_operation.as_deref().is_some_and(|operation| operation.source_snapshot.is_none() && operation.checkpoint.is_none()) {
+            Some(match crate::database::load_suspend_generation(session_id)?.context("Move generation intent is missing")? {
+                crate::database::SuspendGeneration::Published { generation, .. } => generation,
+            })
+        } else {
+            None
+        };
+        let mut selection = select_restore_source(&source_record, &self.config, if matches!(&condition, Some(ResumeEnvironment::CheckoutMissing)) { RestoreScope::GitOnly } else { RestoreScope::FullRestore }, pinned_generation,)?;
         let selected_source = selection.source.clone();
         if self.state.environment_owner_id(session_id)
             .is_some_and(|owner| owner != session_id && !self.state.sessions.contains_key(owner))
@@ -3218,17 +3254,15 @@ impl Controller {
         // target, capture source placement & keep directory BEFORE the session
         // record is updated for the destination.
         let direct_move_source = if let Some(operation) = move_operation.as_deref()
-            && operation.source_snapshot.is_some()
         {
-            let source_locator = previous
-                .target
-                .as_deref()
-                .or(operation.source_target.as_ref())
+            let source_record = operation.recovery_session.as_ref().unwrap_or(&previous);
+            let source_locator = operation.source_target.as_ref()
+                .or(source_record.target.as_deref())
                 .context("cross-target Move source target is missing")?;
-            let source_backend = backend_locator(source_locator, &previous, &self.config)?;
+            let source_backend = backend_locator(source_locator, source_record, &self.config)?;
             let source_worker_root = targets::worker_root(&source_backend, session_id)?;
             let source_keep_dir = Some(self.move_source_keep_dir(
-                &previous,
+                source_record,
                 &source_backend,
                 executor,
             )?);
@@ -3627,7 +3661,8 @@ impl Controller {
         // controller can continue owning and mutating its session record.
         let utility_config = (!native_continuity).then(|| self.config.clone());
         let native_prior = if utility_config.is_some() {
-            if let Some((source_backend, _, _)) = &direct_move_source {
+            if let Some((source_backend, _, _)) = &direct_move_source
+                && move_operation.as_deref().is_some_and(|operation| operation.source_snapshot.is_some()) {
                 native_prior_from_target_while_cancellable(
                     session_id,
                     source_backend,
@@ -3921,6 +3956,7 @@ impl Controller {
                         Some(operation),
                         Some((source_backend, source_worker_root, source_keep_dir)),
                     ) = (move_operation.as_deref_mut(), direct_move_source.as_ref())
+                        && operation.source_snapshot.is_some()
                     {
                         // Moving into LocalBare: stream the archive + `.mj/keep/`
                         // straight into the local destination worker root first so

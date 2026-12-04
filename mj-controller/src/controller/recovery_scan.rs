@@ -1000,6 +1000,7 @@ fn adopted_session_record(
     let now = now();
     SessionRecord {
         published_mirror_at_ms: None,
+        lifecycle_generation_pinned: false,
         oracle_choice: None,
         oracle: true,
         notifications_ignored: false,

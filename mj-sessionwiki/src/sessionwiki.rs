@@ -3895,6 +3895,7 @@ mod tests {
     fn record_template() -> SessionRecord {
         SessionRecord {
             published_mirror_at_ms: None,
+            lifecycle_generation_pinned: false,
             oracle_choice: None,
             oracle: true,
             notifications_ignored: false,
@@ -4070,6 +4071,7 @@ mod tests {
         let mirror_record = SessionRecord {
             id: mirror.into(),
             published_mirror_at_ms: Some(1_700_000_000_000),
+            lifecycle_generation_pinned: false,
             ..record_template()
         };
         let legacy_record = SessionRecord {

@@ -3526,6 +3526,7 @@ mod tests {
             session_id.into(),
             SessionRecord {
                 published_mirror_at_ms: None,
+                lifecycle_generation_pinned: false,
                 oracle_choice: None,
                 oracle: true,
                 notifications_ignored: false,

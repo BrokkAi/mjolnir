@@ -484,14 +484,14 @@ impl Controller {
 
     /// Upgrade an older worker in place before an OriginDelta suspend instead
     /// of falling back to version-2 capture. Unlike `upgrade_session_worker`,
-    /// this interrupts any running turn first and fails clearly (rather than
-    /// returning `Deferred`) if the worker cannot be reserved idle.
+    /// Explicit closes may interrupt a turn; automatic closes defer if busy.
     pub(super) fn upgrade_session_worker_for_suspend<'a>(
         &'a self,
         admission: &'a crate::recovery_gate::SessionAdmission,
         session_id: &'a str,
         executor: &'a (impl CommandExecutor + Sync),
         manager: &'a SessionManagerControl,
+        interrupt: bool,
     ) -> std::pin::Pin<Box<impl Future<Output = Result<()>> + 'a>> {
         // Construct the upgrade future here: embedding it in checkpoint capture
         // exhausted the daemon's debug thread stack during suspend.
@@ -558,7 +558,7 @@ impl Controller {
                 .wait_for_session(session_id, UPGRADE_LEASE_TIMEOUT)
                 .await?;
             // Interrupt any running turn before attempting the atomic idle lease.
-            {
+            if interrupt {
                 let mut lease = handle.lease_connection(admission).await?;
                 if lease.connection_mut().sync().await?.operational.execution
                     == mj_core::relay::RelayExecutionState::Running
@@ -594,9 +594,15 @@ impl Controller {
             )
             .await?
             else {
+                if !interrupt {
+                    return Err(super::checkpoint::CheckpointDeferred::harness_busy().into());
+                }
                 anyhow::bail!("cannot upgrade older worker before suspend: worker is not idle");
             };
             if !lease.verify_for_upgrade().await? {
+                if !interrupt {
+                    return Err(super::checkpoint::CheckpointDeferred::harness_busy().into());
+                }
                 anyhow::bail!(
                     "cannot upgrade older worker before suspend: worker is no longer idle"
                 );

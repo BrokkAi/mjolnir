@@ -100,6 +100,38 @@ pub fn finish_move_queue_admission(operation: &MoveOperation) -> Result<()> {
     })
 }
 
+/// Commit source retirement and seal the final generation together.
+pub fn commit_move_source_retired(operation: &MoveOperation) -> Result<()> {
+    ensure!(
+        operation.phase == MovePhase::SourceRetired,
+        "Move source is not retired"
+    );
+    let operation = operation.clone();
+    submit_database_write("commit Move source retirement", move |connection| {
+        let tx = connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let generation: Option<i64> = tx
+            .query_row(
+                "SELECT generation FROM session_suspend_generations WHERE session_id=?1",
+                [&operation.selection.session_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if let Some(generation) = generation {
+            ensure!(
+                super::session_mirrors::seal_published_generation(
+                    &tx,
+                    &operation.selection.session_id,
+                    generation
+                )?,
+                "Move generation is no longer published"
+            );
+        }
+        save_move_operation_with(&tx, &operation)?;
+        tx.commit()?;
+        Ok(())
+    })
+}
+
 fn finish_move_queue_admission_with(
     connection: &mut Connection,
     operation: &MoveOperation,

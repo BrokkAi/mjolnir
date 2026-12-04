@@ -933,6 +933,7 @@ pub(super) fn update_lifecycle_fields(tx: &Transaction<'_>, session: &SessionRec
         // Written by `replace_checkpoint`.
         checkpoint: _,
         published_mirror_at_ms: _,
+        lifecycle_generation_pinned: _,
     } = session;
     let changed = tx.execute(
         // The detach ordinal only ever moves forward, so a transition that
@@ -1985,7 +1986,8 @@ const SESSION_QUERY: &str =
                 s.launch_branch, s.publication_json, s.checkout_json, s.project_json,
                 s.review_json, s.no_project_memory, s.no_mailbox, s.oracle, s.oracle_choice,
                 s.no_github_credentials, s.notifications_ignored, s.dismissed_failure_json, s.failure_generation,
-                s.staged_aws_profile, (SELECT m.published_at FROM session_mirrors m WHERE m.session_id=s.session_id) AS published_mirror_at
+                s.staged_aws_profile, (SELECT m.published_at FROM session_mirrors m WHERE m.session_id=s.session_id) AS published_mirror_at,
+                EXISTS(SELECT 1 FROM session_suspend_generations g WHERE g.session_id=s.session_id AND g.generation>0) AS lifecycle_generation_pinned
          FROM sessions s JOIN session_contexts c USING(session_id)";
 
 fn decode_session(
@@ -2008,6 +2010,7 @@ fn decode_session(
                 })
             })
             .transpose()?,
+        lifecycle_generation_pinned: row.get("lifecycle_generation_pinned")?,
         oracle: row.get(34)?,
         project: decode_shared(row, 30, &mut interns.projects)?,
         target_runtime: decode_shared(row, 26, &mut interns.runtimes)?,

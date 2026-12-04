@@ -114,6 +114,7 @@ fn podman_controller(state: SessionState) -> Controller {
         session_id.into(),
         mj_core::state::SessionRecord {
             published_mirror_at_ms: None,
+            lifecycle_generation_pinned: false,
             oracle_choice: None,
             oracle: true,
             notifications_ignored: false,

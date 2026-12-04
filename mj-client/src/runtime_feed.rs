@@ -53,6 +53,8 @@ pub struct SessionVerdict {
     pub live_dashboard: bool,
     pub needs_person: bool,
     pub move_queue_held: bool,
+    #[serde(default)]
+    pub move_retry: bool,
     pub idle: bool,
     pub working: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]

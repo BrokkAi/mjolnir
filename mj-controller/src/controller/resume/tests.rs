@@ -2681,6 +2681,7 @@ fn cross_harness_provision_cancellation_stops_the_next_command() {
 fn failed_resume_rolls_back_only_after_target_cleanup() {
     let previous = SessionRecord {
         published_mirror_at_ms: None,
+        lifecycle_generation_pinned: false,
         oracle_choice: None,
         oracle: true,
         notifications_ignored: false,

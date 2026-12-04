@@ -268,12 +268,12 @@ fn stopped_source_recovery(
 /// The recovery guidance a failed or cancelled Move shows, from its persisted
 /// state.
 ///
-/// What is retained is read from the Move record alone
-/// ([`MoveOperation::checkpoint_retained`] and
-/// [`MoveOperation::holds_source_environment`]), the same facts the API's
-/// `move_recovery` and the web page read, so the text never promises a retry
-/// the record cannot support.
-fn failed_move_recovery(operation: &MoveOperation, state: &mj_core::state::State) -> String {
+/// Report the checkpoint and source owned by this Move.
+fn failed_move_recovery(
+    operation: &MoveOperation,
+    state: &mj_core::state::State,
+    has_generation: bool,
+) -> String {
     let record = state.sessions.get(&operation.selection.session_id);
     if let Some(destination) = &operation.prepared_destination
         && matches!(
@@ -309,7 +309,7 @@ fn failed_move_recovery(operation: &MoveOperation, state: &mj_core::state::State
         || (operation.in_place
             && !source_live
             && record.is_some_and(|record| record.target.is_some()));
-    if environment_held && !operation.checkpoint_retained() {
+    if environment_held && !operation.checkpoint_retained() && !has_generation {
         return missing_move_checkpoint_recovery(state, &operation.selection.session_id);
     }
     if operation.in_place && record.is_some_and(|record| record.target.is_some()) {
@@ -485,7 +485,12 @@ pub fn record_finished_move_recovery(
         let message = failed_move_message(
             None,
             operation.phase == MovePhase::Cancelled,
-            &failed_move_recovery(operation, state),
+            &failed_move_recovery(
+                operation,
+                state,
+                crate::database::load_suspend_generation(&operation.selection.session_id)?
+                    .is_some(),
+            ),
             &operation.operation_id,
         );
         crate::database::save_move_outcome(operation, Some(&message), false).map(|_| ())
@@ -515,7 +520,7 @@ fn retry_move_operation(
 ) -> bool {
     !move_needs_fresh_capture(operation, source)
         && matches_move_retry_selection(operation, requested)
-        && operation.retry_retained()
+        && (operation.retry_retained() || source.lifecycle_generation_pinned)
 }
 
 fn failed_move_has_only_its_source(operation: &MoveOperation) -> bool {
@@ -544,6 +549,11 @@ fn move_needs_fresh_capture(
             .as_deref()
             .zip(operation.source_target.as_ref())
             .is_some_and(|(current, original)| current.same_resource(original))
+}
+
+fn move_checkpoint_retained(operation: &MoveOperation) -> Result<bool> {
+    Ok(operation.checkpoint_retained()
+        || crate::database::load_suspend_generation(&operation.selection.session_id)?.is_some())
 }
 
 fn retained_move_snapshot_is_missing(
@@ -1933,16 +1943,19 @@ impl Controller {
             "EC2 destination cleanup is pending; source retained. Automatic cleanup will retry before another Move"
         );
 
-        if previous
-            .as_ref()
-            .is_some_and(|op| op.holds_source_environment() && !op.retry_retained())
-        {
+        if previous.as_ref().is_some_and(|op| {
+            op.holds_source_environment()
+                && !op.retry_retained()
+                && !source.lifecycle_generation_pinned
+        }) {
             bail!(
                 "this Move cannot be retried. {}",
                 missing_move_checkpoint_recovery(&self.state, &source.id)
             );
         }
-        let retry = previous.as_ref().is_some_and(|op| op.retry_retained());
+        let retry = previous.as_ref().is_some_and(|op| {
+            op.retry_retained() || (!op.is_resolved() && source.lifecycle_generation_pinned)
+        });
         ensure!(
             matches!(
                 source.state,
@@ -2254,7 +2267,7 @@ impl Controller {
             .filter(|operation| {
                 matches_move_retry_selection(operation, &selection)
                     && !operation.is_resolved()
-                    && operation.retry_retained()
+                    && (operation.retry_retained() || source.lifecycle_generation_pinned)
             })
             .map(|operation| operation.operation_id.clone())
             .unwrap_or(new_command_id("move")?);
@@ -2805,7 +2818,11 @@ impl Controller {
                         ),
                     )
                     .unwrap_or_default();
-                    let recovery = failed_move_recovery(operation, &self.state);
+                    let recovery = failed_move_recovery(
+                        operation,
+                        &self.state,
+                        crate::database::load_suspend_generation(&session_id)?.is_some(),
+                    );
                     let error = format!("{error:#}");
                     tracing::warn!(
                         %session_id,
@@ -3626,6 +3643,21 @@ impl Controller {
                 self.retire_move_source_if_needed(&mut operation, executor)?;
                 return self.admit_move_queue(&mut operation, executor).await;
             }
+            if !operation.in_place
+                && operation.phase == MovePhase::Capturing
+                && session.state == SessionState::Closing
+                && crate::database::load_suspend_generation(&id)?.is_some()
+            {
+                self.recover_move_final_capture(admission, &id, &mut operation, executor, manager).await?;
+                if operation.cancellation_requested {
+                    let previous = operation.recovery_session.clone().context("Move source session is missing")?;
+                    self.restart_retained_move_source(admission, &id, &previous, executor).await?;
+                    bail!("Move was cancelled; source retained");
+                }
+                return Box::pin(self.execute_move(
+                    admission, &mut operation, None, executor, manager, MoveSourceRelay::default(),
+                )).await;
+            }
             if matches!(session.state, SessionState::Closing | SessionState::Destroying) {
                 // A person's cancel must not cut the source's cleanup short,
                 // but daemon shutdown and the bound still do.
@@ -3697,7 +3729,7 @@ impl Controller {
                         && (reopened
                             || (!operation.in_place
                                 && self.state.sessions[&id].state == SessionState::Stopped
-                                && operation.checkpoint_retained()));
+                                && move_checkpoint_retained(&operation)?));
                     if !can_continue_capturing {
                         bail!(
                             "{}",
@@ -3826,7 +3858,7 @@ impl Controller {
                         if destination_teardown_confirmed
                             && !operation.cancellation_requested
                             && operation.is_active()
-                            && operation.checkpoint_retained()
+                            && move_checkpoint_retained(&operation)?
                         {
                             if let Some(record) = self.state.sessions.get_mut(&id) {
                                 record.last_error = previous.last_error.clone();
@@ -3894,7 +3926,7 @@ impl Controller {
                     if !operation.in_place
                         && operation.is_active()
                         && !operation.cancellation_requested
-                        && operation.checkpoint_retained()
+                        && move_checkpoint_retained(&operation)?
                     {
                         return Box::pin(self.execute_move(
                             admission,
@@ -4921,16 +4953,25 @@ impl Controller {
             }
             // Past the source stop, nothing else needs the source's connection.
             drop(source_relay);
-            if operation.source_snapshot.is_none() {
+            let has_generation = crate::database::load_suspend_generation(&id)?.is_some();
+            if !has_generation && operation.source_snapshot.is_none() {
                 operation.checkpoint = operation
                     .checkpoint
                     .clone()
                     .or_else(|| self.state.sessions[&id].checkpoint.clone().map(|v| *v));
             }
             ensure!(
-                operation.checkpoint_retained(),
+                has_generation || operation.checkpoint_retained(),
                 "move has no verified snapshot"
             );
+            if has_generation {
+                if let Err(error) = self.validate_move_generation(operation, preparation.as_ref(), manager, executor).await {
+                    if let Some(previous) = operation.recovery_session.clone() {
+                        self.restart_retained_move_source(admission, &id, &previous, executor).await?;
+                    }
+                    return Err(error);
+                }
+            }
             if operation.recovery_session.is_none() {
                 operation.recovery_session = Some(self.state.sessions[&id].clone());
             }
@@ -5093,7 +5134,7 @@ impl Controller {
         }
         operation.phase = MovePhase::SourceRetired;
         operation.updated_at = now();
-        crate::database::save_move_operation(operation)?;
+        crate::database::commit_move_source_retired(operation)?;
         Ok(())
     }
 
@@ -5492,6 +5533,47 @@ impl Controller {
         )).into())
     }
 
+    async fn validate_move_generation(
+        &self,
+        operation: &MoveOperation,
+        preparation: Option<&MovePreparation>,
+        manager: &SessionManagerControl,
+        executor: &(impl CommandExecutor + Sync),
+    ) -> Result<()> {
+        let id = &operation.selection.session_id;
+        let crate::database::SuspendGeneration::Published { generation, .. } =
+            crate::database::load_suspend_generation(id)?
+                .context("Move generation intent is missing")?;
+        let source = operation
+            .recovery_session
+            .as_ref()
+            .context("Move source session is missing")?;
+        let guard = manager.hold_live_sync(id).await?;
+        let selection = super::resume::select_restore_source(
+            source,
+            &self.config,
+            super::resume::RestoreScope::FullRestore,
+            Some(generation),
+        )?;
+        let prepared = self.prepare_mirror_archive(source, &selection, false, None, &guard)?;
+        let mut validation = operation.clone();
+        validation.checkpoint = Some(mj_core::state::CheckpointMetadata {
+            archive_path: prepared.archive.path.clone(),
+            sha256: prepared.archive.sha256.clone(),
+            created_at: crate::database::load_published_generation(id)?
+                .context("Move generation disappeared")?
+                .published_at,
+            event_frontier: prepared.frontier,
+        });
+        let token = self.github_token_for_repository_preflight(id).await?;
+        self.validate_move_checkpoint(
+            &validation,
+            preparation.or(operation.accepted_preparation.as_deref()),
+            token.as_deref(),
+            executor,
+        )
+    }
+
     pub(super) fn validate_move_checkpoint(
         &self,
         operation: &MoveOperation,
@@ -5601,6 +5683,27 @@ impl Controller {
 /// (`SameHost` -> `DirectPush` -> `DirectPull` -> `DaemonStream`), persisting
 /// `operation.transfer_route`, reporting the chosen route (plus keep bytes on
 /// `DaemonStream`), and cleaning up ephemeral key files on every exit path.
+struct EmptyMoveSections<'a, E: CommandExecutor> {
+    executor: &'a E,
+    source_cleanup: crate::targets::CommandSpec,
+    destination_cleanup: crate::targets::CommandSpec,
+}
+
+impl<E: CommandExecutor> Drop for EmptyMoveSections<'_, E> {
+    fn drop(&mut self) {
+        for command in [&self.source_cleanup, &self.destination_cleanup] {
+            match self.executor.execute_cleanup(command) {
+                Ok(output) if output.status == 0 => (),
+                Ok(output) => tracing::warn!(
+                    status = output.status,
+                    "could not remove empty Move stream section"
+                ),
+                Err(error) => tracing::warn!(%error, "could not remove empty Move stream section"),
+            }
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn transfer_move_snapshot_to_destination(
     operation: &mut MoveOperation,
@@ -5613,12 +5716,55 @@ pub(super) fn transfer_move_snapshot_to_destination(
     destination_keep_dir: Option<&std::path::Path>,
     executor: &(impl CommandExecutor + Sync),
 ) -> Result<transport::TransferReceipt> {
-    let snapshot = operation
-        .source_snapshot
-        .as_deref()
-        .context("cross-target Move has no source snapshot to transfer")?;
-    let source_archive = snapshot.archive_path.clone();
-    let sha256 = snapshot.sha256.clone();
+    let mut empty_sections = None;
+    let (source_archive, destination_archive, sha256) =
+        if let Some(snapshot) = operation.source_snapshot.as_deref() {
+            (
+                snapshot.archive_path.clone(),
+                destination_archive.to_path_buf(),
+                snapshot.sha256.clone(),
+            )
+        } else {
+            // Older workers' Move-stream CLI requires an archive section even when
+            // only keep data is sent, so frame an empty file for compatibility.
+            let name = new_command_id("empty-move-stream")?;
+            let source_path = std::path::Path::new(source_worker_root).join(&name);
+            let destination_path = std::path::Path::new(destination_worker_root).join(&name);
+            let cleanup = |target: &mj_core::targets::TargetLocator, path: &std::path::Path| {
+                crate::targets::command_on_locator(
+                    mj_core::targets::SshTrafficClass::Control,
+                    target,
+                    &operation.selection.session_id,
+                    vec![
+                        "rm".into(),
+                        "-f".into(),
+                        "--".into(),
+                        path.to_string_lossy().into_owned(),
+                    ],
+                    "remove empty Move stream section",
+                )
+            };
+            empty_sections = Some(EmptyMoveSections {
+                executor,
+                source_cleanup: cleanup(source, &source_path)?,
+                destination_cleanup: cleanup(destination, &destination_path)?,
+            });
+            let create = crate::targets::command_on_locator(
+                mj_core::targets::SshTrafficClass::Control,
+                source,
+                &operation.selection.session_id,
+                vec![
+                    "sh".into(),
+                    "-c".into(),
+                    ": > \"$1\"".into(),
+                    "mj-empty-move-section".into(),
+                    source_path.to_string_lossy().into_owned(),
+                ],
+                "create empty Move stream section",
+            )?;
+            super::execute_checked(executor, create)?;
+            (source_path, destination_path, lower_hex(Sha256::digest([])))
+        };
 
     let keep = transport::KeepTransferOptions {
         keep_dir: source_keep_dir.map(std::path::Path::to_path_buf),
@@ -5709,7 +5855,7 @@ pub(super) fn transfer_move_snapshot_to_destination(
         source,
         &source_archive,
         destination,
-        destination_archive,
+        &destination_archive,
         &sha256,
         executor,
         Some(&stream_cfg),
@@ -5740,6 +5886,7 @@ pub(super) fn transfer_move_snapshot_to_destination(
         }
     }
     let receipt = result?;
+    drop(empty_sections);
     operation.transfer_route = Some(receipt.route);
     operation.updated_at = now();
     crate::database::save_move_operation(operation)?;
@@ -6359,7 +6506,10 @@ pub fn move_in_place_for_record(
     ) {
         return Ok(obstacle.is_none());
     }
-    if previous.is_some_and(|operation| operation.in_place && operation.checkpoint_retained()) {
+    if previous.is_some_and(|operation| {
+        operation.in_place
+            && (operation.checkpoint_retained() || source.lifecycle_generation_pinned)
+    }) {
         if let Some(obstacle) = obstacle {
             bail!(
                 "the retained in-place Move kept this session's environment, but {obstacle} now; \

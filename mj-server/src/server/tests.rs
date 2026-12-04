@@ -203,6 +203,7 @@ pub(super) fn sample_config_state() -> (Config, AppState) {
             "session-1".into(),
             SessionRecord {
                 published_mirror_at_ms: None,
+                lifecycle_generation_pinned: false,
                 oracle_choice: None,
                 oracle: true,
                 notifications_ignored: false,

@@ -1847,6 +1847,9 @@ pub struct SessionRecord {
     /// Committed mirror publication, loaded from the store and never persisted in session JSON.
     #[serde(skip)]
     pub published_mirror_at_ms: Option<i64>,
+    /// Lifecycle generation ownership, loaded from the store for daemon decisions.
+    #[serde(skip)]
+    pub lifecycle_generation_pinned: bool,
 }
 
 impl SessionRecord {

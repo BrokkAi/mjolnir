@@ -512,6 +512,7 @@ impl Controller {
         // A failed/older swap may already have removed native files. Explicit
         // recovery reconstructs them; a freshly sealed source still owns them.
         let retain_native = mode == InPlaceRestoreMode::Restart
+            && pinned_generation.is_none()
             && native_continuity
             && previous.state == SessionState::Closing
             && super::super::local_profile_homes::session_has_a_staged_home_on_target(

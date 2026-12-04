@@ -101,7 +101,7 @@ impl ControllerRelayLease {
     /// Return the connection to its session actor now that the projection is
     /// latched. Releasing keeps the connection alive, so the relay barrier it
     /// opened stays open. Idempotent.
-    pub(super) fn end_latch(&mut self) {
+    pub(in crate::controller) fn end_latch(&mut self) {
         if let Self::Managed { lease, .. } = self
             && let Some(lease) = lease.take()
         {

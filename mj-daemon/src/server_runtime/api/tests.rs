@@ -1265,6 +1265,7 @@ impl ExportRuntime for ParentExports {
 fn parent_record(id: &str, profile: &str) -> SessionRecord {
     SessionRecord {
         published_mirror_at_ms: None,
+        lifecycle_generation_pinned: false,
         oracle_choice: None,
         oracle: true,
         notifications_ignored: false,

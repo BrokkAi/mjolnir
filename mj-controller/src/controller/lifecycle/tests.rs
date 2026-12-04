@@ -6693,6 +6693,218 @@ async fn legacy_closing_with_running_relay_enters_origin_delta_and_refuses_witho
 
 #[cfg(unix)]
 #[tokio::test]
+async fn interrupted_restart_with_sealed_generation_retains_target() {
+    use crate::controller::checkpoint::tests::{LATCH_RELAY_SESSION, close_cut_controller_with};
+    use sha2::Digest;
+    const NAME: &str = "interrupted_restart_with_sealed_generation_retains_target";
+    const CHILD: &str = "MJ_TEST_SEALED_RESTART_GENERATION";
+    if std::env::var_os(CHILD).is_none() {
+        let directory = tempfile::tempdir().unwrap();
+        IsolatedTest::new(crate::controller::test_support::test_name(
+            module_path!(),
+            NAME,
+        ))
+        .env(CHILD, "1")
+        .env("MJ_INSTANCE", "sealed-restart-generation")
+        .env("MJ_TEST_LATCH_JOURNALS_BEFORE_CLOSE", "notification")
+        .isolated_store(directory.path())
+        .run();
+        return;
+    }
+    let _writer = crate::database::install_isolated_test_writer();
+    let (mut controller, channels, handle) =
+        close_cut_controller_with(SessionState::Closing, false).await;
+    let checkout = PathBuf::from(std::env::var_os("MJ_DATA_DIR").unwrap()).join("checkout");
+    std::fs::create_dir_all(&checkout).unwrap();
+    controller
+        .state
+        .sessions
+        .get_mut(LATCH_RELAY_SESSION)
+        .unwrap()
+        .project_directory = Some(checkout.clone());
+    persist_controller_fixture(&mut controller);
+    let fields = serde_json::to_vec(&mj_core::relay::SyncWorkerFields {
+        ordinal: 0,
+        assessment_state: None,
+        notification_stack: None,
+        mailbox: mj_core::relay::CheckpointMailboxRead {
+            mailbox: Default::default(),
+            wake_prompts: Default::default(),
+        },
+        native_use_evidence: None,
+        pending_prompt_context: None,
+    })
+    .unwrap();
+    let directory =
+        mj_core::config::DataLayout::current().session_mirror_build_dir(LATCH_RELAY_SESSION, "");
+    std::fs::create_dir_all(&directory).unwrap();
+    std::fs::write(directory.join("fields.json"), &fields).unwrap();
+    let mut files =
+        crate::controller::test_support::mirror_git_parts(LATCH_RELAY_SESSION, &["project"]);
+    files.retain(|file| file.path != "fields.json");
+    files.push(mj_checkpoint::mirror::ManifestFile {
+        path: "fields.json".into(),
+        sync_type: mj_core::relay::SyncType::WholeFile,
+        inode: None,
+        storage: "fields.json".into(),
+        len: fields.len() as u64,
+        sha256: Some(mj_core::hex::lower_hex(sha2::Sha256::digest(&fields))),
+        chunk_hashes: vec![],
+        tail_sha256: None,
+        page_size: None,
+        page_hashes: vec![],
+        patches: vec![],
+    });
+    let manifest = mj_checkpoint::mirror::Manifest {
+        files,
+        repositories_covered: vec!["project".into()],
+        primary_repository: None,
+        worker_fields_ordinal: 0,
+        trigger: "restart".into(),
+        git: mj_core::relay::GitCapture::Borrowed,
+        git_ordinal: None,
+        git_ordinals: Default::default(),
+        git_capture_times: None,
+        history_only: false,
+        git_notices: Vec::new(),
+    };
+    crate::database::publish_generation(
+        LATCH_RELAY_SESSION,
+        1,
+        0,
+        "first",
+        &serde_json::to_string(&manifest).unwrap(),
+        false,
+    )
+    .unwrap();
+    crate::database::record_suspend_generation(LATCH_RELAY_SESSION, 1, false).unwrap();
+    let admission = crate::controller::test_support::session_admission(LATCH_RELAY_SESSION);
+    let lease = handle.lease_connection(&admission).await.unwrap();
+    let mut relay = ControllerRelayLease::Managed {
+        handle,
+        lease: Some(lease),
+    };
+    let (snapshot, barrier) = crate::controller::checkpoint::begin_close_barrier(
+        &mut relay,
+        LATCH_RELAY_SESSION,
+        mj_core::config::HarnessKind::Codex,
+        LatchExclusivity::HoldThroughClose,
+        crate::controller::checkpoint::CHECKPOINT_BARRIER_TIMEOUT,
+        None,
+    )
+    .await
+    .unwrap();
+    relay
+        .connection_mut()
+        .submit(
+            new_command_id("test-close").unwrap(),
+            RelayCommand::Close {
+                barrier_command_id: barrier.clone(),
+                expected: snapshot.operational.checkpoint_ready.clone().unwrap(),
+            },
+        )
+        .await
+        .unwrap();
+    relay
+        .connection_mut()
+        .submit(
+            new_command_id("test-complete").unwrap(),
+            RelayCommand::CompleteCheckpoint {
+                barrier_command_id: barrier,
+            },
+        )
+        .await
+        .unwrap();
+    wait_for_relay_closed(relay.connection_mut()).await.unwrap();
+    relay.release();
+    controller
+        .recover_interrupted_close_managed(
+            &admission,
+            LATCH_RELAY_SESSION,
+            &ProcessExecutor,
+            &channels.control,
+            &mj_core::suspend_consent::SuspendConsent::default(),
+            None,
+            SuspendSettlement::TemporaryStop,
+            SourceTargetDisposition::RetainForInPlaceSwap,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        controller.state.sessions[LATCH_RELAY_SESSION].state,
+        SessionState::Closing
+    );
+    assert!(
+        crate::database::load_suspend_generation(LATCH_RELAY_SESSION)
+            .unwrap()
+            .is_some()
+    );
+    assert!(checkout.exists());
+    channels.shutdown.shutdown().await.unwrap();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn interrupted_restart_with_unsealed_generation_retains_running_worker() {
+    use crate::controller::checkpoint::tests::{LATCH_RELAY_SESSION, close_cut_controller_with};
+    const NAME: &str = "interrupted_restart_with_unsealed_generation_retains_running_worker";
+    const CHILD: &str = "MJ_TEST_UNSEALED_RESTART_GENERATION";
+    if std::env::var_os(CHILD).is_none() {
+        let directory = tempfile::tempdir().unwrap();
+        IsolatedTest::new(crate::controller::test_support::test_name(
+            module_path!(),
+            NAME,
+        ))
+        .env(CHILD, "1")
+        .env("MJ_INSTANCE", "unsealed-restart-generation")
+        .isolated_store(directory.path())
+        .run();
+        return;
+    }
+    let _writer = crate::database::install_isolated_test_writer();
+    let (mut controller, channels, _) =
+        close_cut_controller_with(SessionState::Closing, false).await;
+    let checkout = PathBuf::from(std::env::var_os("MJ_DATA_DIR").unwrap()).join("checkout");
+    std::fs::create_dir_all(&checkout).unwrap();
+    controller
+        .state
+        .sessions
+        .get_mut(LATCH_RELAY_SESSION)
+        .unwrap()
+        .project_directory = Some(checkout.clone());
+    persist_controller_fixture(&mut controller);
+    crate::database::publish_generation(LATCH_RELAY_SESSION, 1, 0, "one", "{}", false).unwrap();
+    crate::database::record_suspend_generation(LATCH_RELAY_SESSION, 1, false).unwrap();
+    let admission = crate::controller::test_support::session_admission(LATCH_RELAY_SESSION);
+    let error = controller
+        .recover_interrupted_close_managed(
+            &admission,
+            LATCH_RELAY_SESSION,
+            &ProcessExecutor,
+            &channels.control,
+            &mj_core::suspend_consent::SuspendConsent::default(),
+            None,
+            SuspendSettlement::TemporaryStop,
+            SourceTargetDisposition::RetainForInPlaceSwap,
+        )
+        .await
+        .unwrap_err();
+    assert!(format!("{error:#}").contains("interrupted before its checkpoint was sealed"));
+    assert_eq!(
+        controller.state.sessions[LATCH_RELAY_SESSION].state,
+        SessionState::Running
+    );
+    assert!(
+        crate::database::load_suspend_generation(LATCH_RELAY_SESSION)
+            .unwrap()
+            .is_none()
+    );
+    assert!(checkout.exists());
+    channels.shutdown.shutdown().await.unwrap();
+}
+
+#[cfg(unix)]
+#[tokio::test]
 async fn legacy_closing_with_closed_relay_finishes_from_installed_checkpoint() {
     use crate::controller::checkpoint::tests::{LATCH_RELAY_SESSION, close_cut_controller_with};
     const NAME: &str = "legacy_closing_with_closed_relay_finishes_from_installed_checkpoint";

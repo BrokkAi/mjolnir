@@ -390,7 +390,28 @@ impl RuntimeState {
             .with_context(|| format!("unknown session {session_id}"))?
             .clone();
 
-        if !restart_checkpoint_matches(&record, &intent) {
+        let mut mirror_ready = false;
+        if intent.handoff.is_none()
+            && intent.checkpoint_sha256.is_none()
+            && mj_controller::database::load_suspend_generation(session_id)?.is_some()
+        {
+            if record.state == SessionState::Closing {
+                Box::pin(controller.recover_interrupted_close_managed(
+                    session_admission, session_id, &executor, &self.session_manager,
+                    &mj_core::suspend_consent::SuspendConsent::default(), None,
+                    mj_controller::controller::lifecycle::SuspendSettlement::TemporaryStop,
+                    mj_controller::controller::lifecycle::SourceTargetDisposition::RetainForInPlaceSwap,
+                )).await?;
+            } else {
+                ensure!(
+                    intent.phase == mj_controller::database::SessionRestartPhase::RestoringInPlace,
+                    "Restart generation exists without a sealed source or an in-place restore"
+                );
+            }
+            mirror_ready = true;
+        }
+
+        if !mirror_ready && !restart_checkpoint_matches(&record, &intent) {
             let target = restart_target_availability(&controller, session_id, &executor)?;
             if fallback_is_safe(target) {
                 ensure!(
@@ -478,27 +499,30 @@ impl RuntimeState {
                 .clone();
             intent = mj_controller::database::load_session_restart(session_id)?
                 .context("Restart intent disappeared after sealing")?;
-            let checkpoint_sha256 = intent
-                .handoff
-                .as_ref()
-                .or(record.checkpoint.as_deref())
-                .context("Restart checkpoint completed without a checkpoint")?
-                .sha256
-                .clone();
-            let checkpoint_sha256_for_record = checkpoint_sha256.clone();
-            blocking({
-                let session_id = session_id.to_owned();
-                let operation_id = intent.operation_id.clone();
-                move || {
-                    mj_controller::database::record_session_restart_checkpoint(
-                        &session_id,
-                        &operation_id,
-                        &checkpoint_sha256_for_record,
-                    )
-                }
-            })
-            .await?;
-            intent.checkpoint_sha256 = Some(checkpoint_sha256);
+            mirror_ready = mj_controller::database::load_suspend_generation(session_id)?.is_some();
+            if !mirror_ready {
+                let checkpoint_sha256 = intent
+                    .handoff
+                    .as_ref()
+                    .or(record.checkpoint.as_deref())
+                    .context("Restart checkpoint completed without a checkpoint")?
+                    .sha256
+                    .clone();
+                let checkpoint_sha256_for_record = checkpoint_sha256.clone();
+                blocking({
+                    let session_id = session_id.to_owned();
+                    let operation_id = intent.operation_id.clone();
+                    move || {
+                        mj_controller::database::record_session_restart_checkpoint(
+                            &session_id,
+                            &operation_id,
+                            &checkpoint_sha256_for_record,
+                        )
+                    }
+                })
+                .await?;
+                intent.checkpoint_sha256 = Some(checkpoint_sha256);
+            }
         }
 
         record = controller
@@ -508,10 +532,11 @@ impl RuntimeState {
             .with_context(|| format!("unknown session {session_id}"))?
             .clone();
         ensure!(
-            restart_checkpoint_matches(&record, &intent),
+            mirror_ready || restart_checkpoint_matches(&record, &intent),
             "Restart checkpoint identity is absent or no longer matches the sealed session checkpoint; retaining the target"
         );
-        if intent.phase == mj_controller::database::SessionRestartPhase::RestoringInPlace
+        if !mirror_ready
+            && intent.phase == mj_controller::database::SessionRestartPhase::RestoringInPlace
             && controller
                 .reconnect_legacy_restart(session_id, &executor)
                 .await?

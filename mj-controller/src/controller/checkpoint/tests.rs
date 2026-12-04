@@ -2411,7 +2411,7 @@ async fn a_checkpoint_archives_a_queued_mailbox_wake_from_the_worker_queue() {
 
     let executor = ExportRecorder::default();
     let result = controller
-        .checkpoint_session_latched_for_operation_with_delivery(
+        .checkpoint_session_latched_with_recovery_stage(
             &crate::controller::test_support::session_admission(LATCH_RELAY_SESSION),
             LATCH_RELAY_SESSION,
             &executor,
@@ -2419,6 +2419,7 @@ async fn a_checkpoint_archives_a_queued_mailbox_wake_from_the_worker_queue() {
             LatchExclusivity::HoldThroughClose,
             CheckpointExportPolicy::ReuseUnchangedArchive,
             CheckpointDelivery::DownloadToDaemon,
+            true,
             None,
             None,
             &mj_core::suspend_consent::CaptureConsent::default(),
@@ -2910,7 +2911,7 @@ async fn a_close_latch_reuses_an_unchanged_archive_and_exports_after_new_content
 
     let executor = RecordingExecutor::default();
     let latched = controller
-        .checkpoint_session_latched_for_operation_with_delivery(
+        .checkpoint_session_latched_with_recovery_stage(
             &crate::controller::test_support::session_admission(LATCH_RELAY_SESSION),
             LATCH_RELAY_SESSION,
             &executor,
@@ -2918,6 +2919,7 @@ async fn a_close_latch_reuses_an_unchanged_archive_and_exports_after_new_content
             LatchExclusivity::HoldThroughClose,
             CheckpointExportPolicy::ReuseUnchangedArchive,
             CheckpointDelivery::DownloadToDaemon,
+            true,
             None,
             None,
             &mj_core::suspend_consent::CaptureConsent::default(),
@@ -2982,7 +2984,7 @@ async fn a_close_latch_reuses_an_unchanged_archive_and_exports_after_new_content
     assert_eq!(before.operational.execution, RelayExecutionState::Running);
     connection.release();
     let deferred = controller
-        .checkpoint_session_latched_for_operation_with_delivery(
+        .checkpoint_session_latched_with_recovery_stage(
             &crate::controller::test_support::session_admission(LATCH_RELAY_SESSION),
             LATCH_RELAY_SESSION,
             &executor,
@@ -2990,6 +2992,7 @@ async fn a_close_latch_reuses_an_unchanged_archive_and_exports_after_new_content
             LatchExclusivity::ReleaseAfterLatch,
             CheckpointExportPolicy::ReuseUnchangedArchive,
             CheckpointDelivery::DownloadToDaemon,
+            false,
             None,
             None,
             &mj_core::suspend_consent::CaptureConsent::default(),
@@ -3082,7 +3085,7 @@ async fn a_close_latch_reuses_an_unchanged_archive_and_exports_after_new_content
     }
 
     let changed = controller
-        .checkpoint_session_latched_for_operation_with_delivery(
+        .checkpoint_session_latched_with_recovery_stage(
             &crate::controller::test_support::session_admission(LATCH_RELAY_SESSION),
             LATCH_RELAY_SESSION,
             &executor,
@@ -3090,6 +3093,7 @@ async fn a_close_latch_reuses_an_unchanged_archive_and_exports_after_new_content
             LatchExclusivity::HoldThroughClose,
             CheckpointExportPolicy::ReuseUnchangedArchive,
             CheckpointDelivery::DownloadToDaemon,
+            true,
             None,
             None,
             &mj_core::suspend_consent::CaptureConsent::default(),
@@ -3348,7 +3352,7 @@ async fn a_deferred_routine_checkpoint_leaves_no_stage_on_its_target() {
 
     let executor = StagingExecutor::default();
     let deferred = controller
-        .checkpoint_session_latched_for_operation_with_delivery(
+        .checkpoint_session_latched_with_recovery_stage(
             &crate::controller::test_support::session_admission(LATCH_RELAY_SESSION),
             LATCH_RELAY_SESSION,
             &executor,
@@ -3356,6 +3360,7 @@ async fn a_deferred_routine_checkpoint_leaves_no_stage_on_its_target() {
             LatchExclusivity::ReleaseAfterLatch,
             CheckpointExportPolicy::Always,
             CheckpointDelivery::DownloadToDaemon,
+            false,
             None,
             None,
             &mj_core::suspend_consent::CaptureConsent::default(),
@@ -4444,15 +4449,12 @@ async fn a_queued_container_upgrade_yields_handoff_and_cancels_without_interrupt
     channels.shutdown.shutdown().await.unwrap();
 }
 
-/// A failed suspend can leave an `Error` record and no relay worker while its
-/// target is still present. Restart must attach to the durable relay again,
-/// export the target's current state, and seal it without cleaning the target.
-// Hard-won: 8dd7f6384: omitting an empty stack let restore seed a cleared notification.
+/// A worker that cannot serve final live sync keeps its target and queued mail.
 #[cfg(unix)]
 #[tokio::test]
-async fn restart_recaptures_an_error_session_after_its_worker_is_gone() {
+async fn restart_retains_an_error_session_when_live_sync_is_unavailable() {
     if !in_close_cut_child(
-        "restart_recaptures_an_error_session_after_its_worker_is_gone",
+        "restart_retains_an_error_session_when_live_sync_is_unavailable",
         LATE_HARNESS_NOTIFICATION,
     ) {
         return;
@@ -4562,7 +4564,7 @@ async fn restart_recaptures_an_error_session_after_its_worker_is_gone() {
         archive_directory,
         ..Default::default()
     };
-    controller
+    let error = controller
         .suspend_session_for_restart(
             &admission,
             LATCH_RELAY_SESSION,
@@ -4572,37 +4574,24 @@ async fn restart_recaptures_an_error_session_after_its_worker_is_gone() {
             false,
         )
         .await
-        .unwrap();
+        .unwrap_err();
+    assert!(format!("{error:#}").contains("live sync repository provider is unavailable"));
     restore_actor.await.unwrap();
     channels.shutdown.shutdown().await.unwrap();
 
     let sealed = &controller.state.sessions[LATCH_RELAY_SESSION];
-    assert_eq!(sealed.state, SessionState::Closing);
+    assert_eq!(sealed.state, SessionState::Error);
     assert_eq!(sealed.target, Some(target));
-    assert_eq!(sealed.last_error, None);
-    assert!(sealed.last_checkpoint_error.is_none());
     assert_eq!(sealed.checkpoint.as_deref(), Some(old_checkpoint.as_ref()));
     let intent = crate::database::load_session_restart(LATCH_RELAY_SESSION)
         .unwrap()
         .unwrap();
-    let handoff = intent.handoff.as_ref().expect("fresh restart checkpoint");
-    let archived = verify_archive_streaming(&handoff.archive_path).unwrap();
-    let stack = archived
-        .canonical_session
-        .notification_stack
-        .expect("a stack-capable worker exports an explicit stack");
-    assert!(stack.entries.is_empty());
+    assert!(intent.handoff.is_none());
     assert_eq!(
-        archived
-            .canonical_session
-            .mailbox
-            .expect("the restart archive kept the worker's mail")
-            .pending_events,
+        mj_worker::stand_in_relay::read_relay_snapshot(&relay_root)
+            .unwrap()
+            .pending_mailbox_events,
         vec![waiting]
-    );
-    assert_eq!(
-        intent.checkpoint_sha256.as_ref(),
-        intent.handoff.as_ref().map(|handoff| &handoff.sha256)
     );
     assert_eq!(
         std::fs::read(workspace_marker).unwrap(),
@@ -4615,12 +4604,6 @@ async fn restart_recaptures_an_error_session_after_its_worker_is_gone() {
     assert_eq!(std::fs::read_to_string(starts).unwrap().lines().count(), 1);
 
     let purposes = executor.purposes();
-    assert!(
-        purposes
-            .iter()
-            .any(|purpose| purpose == "export target checkpoint"),
-        "Restart must capture a new target archive despite the installed checkpoint: {purposes:?}"
-    );
     assert!(
         purposes.iter().all(|purpose| {
             let purpose = purpose.to_lowercase();

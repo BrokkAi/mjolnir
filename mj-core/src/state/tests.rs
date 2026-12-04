@@ -282,6 +282,7 @@ fn a_running_session_reports_no_completed_turn() {
 fn sample_state() -> State {
     let session = SessionRecord {
         published_mirror_at_ms: None,
+        lifecycle_generation_pinned: false,
         oracle_choice: None,
         oracle: true,
         notifications_ignored: false,

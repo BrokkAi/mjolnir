@@ -36,36 +36,6 @@ async fn finish_memory_sync_before_capture(
 
 impl Controller {
     #[allow(clippy::too_many_arguments)]
-    pub(in crate::controller) async fn checkpoint_session_latched_for_operation_with_delivery(
-        &self,
-        admission: &crate::recovery_gate::SessionAdmission,
-        session_id: &str,
-        executor: &(impl CommandExecutor + Sync),
-        manager: Option<&SessionManagerControl>,
-        exclusivity: LatchExclusivity,
-        export_policy: CheckpointExportPolicy,
-        delivery: CheckpointDelivery,
-        requested_operation_id: Option<&str>,
-        held_relay: Option<ControllerRelayLease>,
-        consent: &mj_core::suspend_consent::CaptureConsent,
-    ) -> Result<LatchedCheckpoint> {
-        self.checkpoint_session_latched_with_recovery_stage(
-            admission,
-            session_id,
-            executor,
-            manager,
-            exclusivity,
-            export_policy,
-            delivery,
-            exclusivity.holds_through_close(),
-            requested_operation_id,
-            held_relay,
-            consent,
-        )
-        .await
-    }
-
-    #[allow(clippy::too_many_arguments)]
     pub(super) async fn checkpoint_session_latched_with_recovery_stage(
         &self,
         admission: &crate::recovery_gate::SessionAdmission,
@@ -388,7 +358,7 @@ impl Controller {
             } else {
                 let manager = manager.context("the older worker cannot be upgraded for checkpoint without a session manager")?;
                 relay.release();
-                self.upgrade_session_worker_for_suspend(admission, session_id, executor, manager)
+                self.upgrade_session_worker_for_suspend(admission, session_id, executor, manager, true)
                     .await
                     .context("upgrade the worker before capturing pending prompt context")?;
                 (relay, restarted_worker) = self.open_checkpoint_relay(

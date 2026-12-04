@@ -7059,6 +7059,7 @@ fn canonical_skills_for_secondary_profile_uses_layered_sources() {
     assert_eq!(paths, ["skills/one/file", "skills/two/file"]);
 }
 
+// Hard-won: 8dd7f6384: omitting an empty stack let restore seed a cleared notification.
 #[cfg(unix)]
 #[tokio::test]
 async fn final_live_sync_real_worker_bulk_publishes_and_disconnect_releases_staging() {
@@ -7146,6 +7147,19 @@ async fn final_live_sync_real_worker_bulk_publishes_and_disconnect_releases_stag
             native_continuity_lost: false,
             replaced_unused_native_session_id: None,
         })
+        .unwrap();
+    let waiting = mj_core::mailbox::MailboxEvent {
+        key: "waiting-message".into(),
+        source: "parent".into(),
+        wake: false,
+        created_at_ms: 1,
+        body: mj_core::mailbox::MailboxEventBody::PlainText {
+            text: "read this with your next prompt".into(),
+        },
+    };
+    durable
+        .submit_peer_mailbox("deliver-waiting", waiting.clone(), &[])
+        .unwrap()
         .unwrap();
     durable
         .record_observation(RelayObservation::Closed)
@@ -7302,7 +7316,23 @@ while True:
             );
         }
     }
-    assert!(manifest.files.iter().any(|file| file.path == "fields.json"));
+    let fields_file = manifest
+        .files
+        .iter()
+        .find(|file| file.path == "fields.json")
+        .unwrap();
+    let fields: mj_core::relay::SyncWorkerFields = serde_json::from_reader(
+        mj_checkpoint::mirror::open_published_file(&mirror, fields_file).unwrap(),
+    )
+    .unwrap();
+    assert!(
+        fields
+            .notification_stack
+            .expect("the empty stack must be explicit")
+            .entries
+            .is_empty()
+    );
+    assert_eq!(fields.mailbox.mailbox.pending_events, vec![waiting]);
     assert_eq!(manifest.repositories_covered, vec!["primary", "second"]);
     for id in ["primary", "second"] {
         for name in ["metadata.json", "checkout.json", "pack"] {
