@@ -1625,3 +1625,45 @@ fn legacy_import_replays_journal_when_snapshot_is_absent() {
     assert_eq!(page2.events.len(), 1);
     assert_eq!(page2.events[0].ordinal, ev2.ordinal);
 }
+
+#[cfg(unix)]
+#[test]
+fn unreadable_existing_database_is_not_overwritten_on_open_error() {
+    use mj_core::relay::{RELAY_DB_FILE, RELAY_STATE_FILE};
+    use std::os::unix::fs::PermissionsExt;
+    let root = tempfile::tempdir().unwrap();
+    let (mut db, mut state) = RelayDb::open_or_migrate(root.path(), "test").unwrap();
+    state.store_id = Some("preserve-me".into());
+    db.commit_batch(&state, &[], None).unwrap();
+    drop(db);
+    // Replace fence with a legacy snapshot and make relay.db unwritable
+    // while leaving the directory writable. Opening fails before schema
+    // detection and must refuse rather than overwriting the existing database.
+    let mut legacy = RelaySnapshot::new("test".into());
+    legacy.store_id = Some("stale-legacy".into());
+    std::fs::write(
+        root.path().join(RELAY_STATE_FILE),
+        serde_json::to_vec(&legacy).unwrap(),
+    )
+    .unwrap();
+    let db_path = root.path().join(RELAY_DB_FILE);
+    std::fs::set_permissions(&db_path, std::fs::Permissions::from_mode(0o400)).unwrap();
+    let enforced = std::fs::OpenOptions::new()
+        .write(true)
+        .open(&db_path)
+        .is_err();
+    if enforced {
+        let result = RelayDb::open_or_migrate(root.path(), "test");
+        std::fs::set_permissions(&db_path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        assert!(
+            result.is_err(),
+            "non-corruption open failure must refuse rather than overwrite relay.db"
+        );
+        // Verify original committed database survived untouched.
+        std::fs::remove_file(root.path().join(RELAY_STATE_FILE)).unwrap();
+        let (_db2, reopened) = RelayDb::open_or_migrate(root.path(), "test").unwrap();
+        assert_eq!(reopened.store_id.as_deref(), Some("preserve-me"));
+    } else {
+        std::fs::set_permissions(&db_path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+}

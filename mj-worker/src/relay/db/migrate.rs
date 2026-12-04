@@ -38,14 +38,14 @@ fn has_legacy_journal(root: &Path) -> Result<bool> {
     Ok(false)
 }
 
-fn is_sqlite_busy(error: &anyhow::Error) -> bool {
+fn is_corrupt_sqlite(error: &anyhow::Error) -> bool {
     error
         .chain()
         .filter_map(|e| e.downcast_ref::<rusqlite::Error>())
         .any(|e| {
             matches!(
                 e.sqlite_error_code(),
-                Some(rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked)
+                Some(rusqlite::ErrorCode::NotADatabase | rusqlite::ErrorCode::DatabaseCorrupt)
             )
         })
 }
@@ -444,15 +444,15 @@ impl RelayDb {
         } else {
             None
         };
-        let may_reinitialize = source.is_some() || state == StateFile::Missing;
+        let may_recover_corrupt_db = source.is_some();
         let mut existing = if db_path.exists() {
             match schema::open_connection(root) {
                 Ok(conn) => Some(conn),
-                Err(error) if may_reinitialize && !is_sqlite_busy(&error) => {
+                Err(error) if may_recover_corrupt_db && is_corrupt_sqlite(&error) => {
                     tracing::warn!(
                         session_id,
                         root = %root.display(),
-                        "discarding unreadable partial relay database while recovery source exists: {error:#}"
+                        "discarding corrupt partial relay database while recovery source exists: {error:#}"
                     );
                     None
                 }
@@ -494,7 +494,7 @@ impl RelayDb {
                 Ok(None) => false,
                 Err(error) => {
                     let wrapped = anyhow::Error::new(error);
-                    if may_reinitialize && !is_sqlite_busy(&wrapped) {
+                    if may_recover_corrupt_db && is_corrupt_sqlite(&wrapped) {
                         tracing::warn!(
                             session_id,
                             root = %root.display(),
@@ -525,7 +525,7 @@ impl RelayDb {
                     Ok(None) => None,
                     Err(error) => {
                         let wrapped = anyhow::Error::new(error);
-                        if may_reinitialize && !is_sqlite_busy(&wrapped) {
+                        if may_recover_corrupt_db && is_corrupt_sqlite(&wrapped) {
                             tracing::warn!(
                                 session_id,
                                 root = %root.display(),
