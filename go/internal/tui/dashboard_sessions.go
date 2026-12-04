@@ -1640,7 +1640,7 @@ func (d *DashboardState) profilePredictionKey(id string) (profilePrediction, boo
 		return unknown(4)
 	}
 	if quota.IsUsagePriced() {
-		return unknown(3)
+		return unknown(2)
 	}
 	primary, hasPrimary := windowRemainingPercent(quota.SummaryWindow())
 	fiveHour, hasFiveHour := windowRemainingPercent(quota.FiveHourWindow())
@@ -1655,10 +1655,10 @@ func (d *DashboardState) profilePredictionKey(id string) (profilePrediction, boo
 		fiveHourUsed = 100 - min(fiveHour, 100)
 	}
 	tier := uint8(0)
-	// Subscriptions at the 1% reserve floor rank behind unknown quota,
-	// matching profile_scheduler's reserve-floor tiering.
+	// Subscriptions at the 1% reserve floor rank behind unknown quota and
+	// usage-priced fallback, matching profile_scheduler's tiering.
 	if primary <= 1 || (hasFiveHour && fiveHour <= 1) {
-		tier = 2
+		tier = 3
 	}
 	return profilePrediction{
 		tier:     tier,

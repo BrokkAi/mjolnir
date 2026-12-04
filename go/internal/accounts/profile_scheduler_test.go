@@ -622,9 +622,60 @@ func TestMultiCycleResetExcludesPriorPlacementsAndCountsResetSecondBurst(t *test
 		NowSeconds:   now,
 	}
 	candidates := []*ScheduledCandidate{candidate, paid}
-	OrderScheduledCandidatesByDraw(&candidates, []float64{0.1, 1.0}, &ctx)
+	decision := OrderScheduledCandidatesByDrawWithDecision(&candidates, []float64{0.1, 1.0}, &ctx)
+	if decision == nil {
+		t.Fatal("no decision")
+	}
 	if candidates[0].ProfileID != "paid" {
 		t.Fatalf("%v", scheduledIDs(candidates))
+	}
+	if decision.BindingWindow == nil || *decision.BindingWindow != WindowKindShort5h {
+		t.Fatalf("binding window = %v", decision.BindingWindow)
+	}
+}
+
+func TestPaidSpillReportsFailing5hWindowInsteadOfLowerSafeWeeklyWindow(t *testing.T) {
+	now := int64(1_000_000)
+	ranking := PowerRankingSnapshotBaseline()
+	telemetry := QuotaTelemetrySnapshot{
+		Windows: map[WindowKey]WindowTelemetry{
+			NewWindowKey("sub", "id-sub", WindowKindShort5h, nil): {Trailing60mPctPerHour: 120.0},
+		},
+	}
+	fiveHour := client.QuotaWindow{
+		Label:                "5h",
+		RemainingPercent:     schedulerU8(60),
+		ResetsAtEpochSeconds: schedulerI64(now + 4*3600),
+		DurationSeconds:      schedulerI64(5 * 3600),
+	}
+	weekly := weekWindow(20, now+5*86_400)
+	sub := scheduledSub("sub", core.HarnessKindCodex, "gpt-6.1-sol", schedulerText("high"), schedulerU32(200), []client.QuotaWindow{fiveHour, weekly}, nil, false)
+	paid := schedulerCloneCandidates([]*ScheduledCandidate{sub})[0]
+	paid.ProfileID = "dsf"
+	paid.Quota = CandidateQuota{Kind: CandidateQuotaUsagePriced}
+	ctx := SchedulingContext{
+		Placement:    PlacementChild,
+		Category:     schedulerText("subtle"),
+		Telemetry:    &telemetry,
+		PowerRanking: ranking,
+		NowSeconds:   now,
+	}
+	candidates := []*ScheduledCandidate{sub, paid}
+	decision := OrderScheduledCandidatesByDrawWithDecision(&candidates, []float64{0.5, 0.5}, &ctx)
+	if decision == nil {
+		t.Fatal("no decision")
+	}
+	if decision.ChosenProfile != "dsf" {
+		t.Fatalf("chosen = %s", decision.ChosenProfile)
+	}
+	if decision.BindingProfile == nil || *decision.BindingProfile != "sub" {
+		t.Fatalf("binding profile = %v", decision.BindingProfile)
+	}
+	if decision.BindingWindow == nil || *decision.BindingWindow != WindowKindShort5h {
+		t.Fatalf("binding window = %v", decision.BindingWindow)
+	}
+	if decision.BindingRemainingPct == nil || *decision.BindingRemainingPct != 60.0 {
+		t.Fatalf("binding remaining = %v", decision.BindingRemainingPct)
 	}
 }
 

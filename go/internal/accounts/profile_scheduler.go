@@ -377,6 +377,7 @@ type PlacementDecision struct {
 	Reason              PlacementDecisionReason
 	EstimatedCostUsd    *float64
 	BindingProfile      *string
+	BindingWindow       *WindowKind
 	BindingRemainingPct *float64
 }
 
@@ -443,28 +444,24 @@ func OrderScheduledCandidatesByDrawWithDecision[T ScheduledCandidateRef](candida
 			exhausted++
 		}
 	}
-	// The tightest applying window among the unsafe subscriptions; the
-	// first minimum wins, as Iterator::min_by keeps it.
-	var binding *struct {
-		profile      string
-		remainingPct float64
+	// The failing window with the least margin among the unsafe
+	// subscriptions; the first minimum wins, as Iterator::min_by keeps it.
+	type profileFailure struct {
+		profile string
+		failure bindingWindowFailure
 	}
+	var spillBinding *profileFailure
 	for _, pool := range scored {
-		if pool.tier != 3 && pool.tier != 4 {
+		if (pool.tier != 3 && pool.tier != 4) || pool.bindingFailure == nil {
 			continue
 		}
-		candidate := pool.item.AsScheduledCandidate()
-		var windows []client.QuotaWindow
-		if candidate.Quota.Kind == CandidateQuotaSubscription {
-			windows = candidate.Quota.Windows
-		}
-		for _, eval := range evaluateApplyingWindows(windows, candidate.Model, ctx.NowSeconds) {
-			if binding == nil || schedulerTotalCmp(eval.remainingPct, binding.remainingPct) < 0 {
-				binding = &struct {
-					profile      string
-					remainingPct float64
-				}{candidate.ProfileID, eval.remainingPct}
-			}
+		candidate := profileFailure{pool.item.AsScheduledCandidate().ProfileID, *pool.bindingFailure}
+		if spillBinding == nil || cmp.Or(
+			schedulerTotalCmp(candidate.failure.marginPct, spillBinding.failure.marginPct),
+			schedulerTotalCmp(candidate.failure.remainingPct, spillBinding.failure.remainingPct),
+			strings.Compare(candidate.profile, spillBinding.profile),
+		) < 0 {
+			spillBinding = &candidate
 		}
 	}
 	type keyedPool struct {
@@ -516,9 +513,18 @@ func OrderScheduledCandidatesByDrawWithDecision[T ScheduledCandidateRef](candida
 			Reason:           reason,
 			EstimatedCostUsd: first.estimatedCostUsd,
 		}
+		var binding *profileFailure
+		switch first.tier {
+		case 2:
+			binding = spillBinding
+		case 3, 4:
+			if first.bindingFailure != nil {
+				binding = &profileFailure{decision.ChosenProfile, *first.bindingFailure}
+			}
+		}
 		if binding != nil {
-			profile, remaining := binding.profile, binding.remainingPct
-			decision.BindingProfile, decision.BindingRemainingPct = &profile, &remaining
+			profile, kind, remaining := binding.profile, binding.failure.kind, binding.failure.remainingPct
+			decision.BindingProfile, decision.BindingWindow, decision.BindingRemainingPct = &profile, &kind, &remaining
 		}
 	}
 	ordered := make([]T, 0, len(keyed))
@@ -611,6 +617,25 @@ func schedulerMin(left, right float64) float64 {
 	return math.Min(left, right)
 }
 
+// bindingWindowFailure is the quota window that kept a subscription out of
+// the safe tier, with how far it fell short.
+type bindingWindowFailure struct {
+	kind         WindowKind
+	remainingPct float64
+	marginPct    float64
+}
+
+// recordBindingFailure keeps the failure with the least margin, then the
+// least remaining quota; the first wins ties.
+func recordBindingFailure(slot **bindingWindowFailure, candidate bindingWindowFailure) {
+	if *slot == nil || cmp.Or(
+		schedulerTotalCmp(candidate.marginPct, (*slot).marginPct),
+		schedulerTotalCmp(candidate.remainingPct, (*slot).remainingPct),
+	) < 0 {
+		*slot = &candidate
+	}
+}
+
 type scoredPool[T ScheduledCandidateRef] struct {
 	item             T
 	tier             uint8
@@ -618,6 +643,7 @@ type scoredPool[T ScheduledCandidateRef] struct {
 	isAnchor         bool
 	paidCostUsd      *float64
 	estimatedCostUsd *float64
+	bindingFailure   *bindingWindowFailure
 }
 
 type windowEval struct {
@@ -1045,8 +1071,9 @@ func prepareScoredPools[T ScheduledCandidateRef](rawCandidates []T, ctx *Schedul
 		}
 
 		var (
-			tier   uint8
-			weight float64
+			tier           uint8
+			weight         float64
+			bindingFailure *bindingWindowFailure
 		)
 		quota := &candidate.Quota
 		switch quota.Kind {
@@ -1099,7 +1126,7 @@ func prepareScoredPools[T ScheduledCandidateRef](rawCandidates []T, ctx *Schedul
 					catStats:             catStats,
 					canonicalCategory:    canonicalCategory,
 				}
-				tier, weight = scoring.score(evals)
+				tier, weight, bindingFailure = scoring.score(evals)
 			}
 		}
 
@@ -1120,6 +1147,7 @@ func prepareScoredPools[T ScheduledCandidateRef](rawCandidates []T, ctx *Schedul
 			isAnchor:         isAnchor,
 			paidCostUsd:      paidCostUsd,
 			estimatedCostUsd: estimatedCostUsd,
+			bindingFailure:   bindingFailure,
 		})
 	}
 
@@ -1176,7 +1204,7 @@ func (s *subscriptionScoring) placementCost(placement *RecentPlacement) float64 
 
 // score is the tier and weight of a subscription pool with quota left on
 // every applying window.
-func (s *subscriptionScoring) score(evals []windowEval) (uint8, float64) {
+func (s *subscriptionScoring) score(evals []windowEval) (uint8, float64, *bindingWindowFailure) {
 	ctx, candidate, pricing, catStats := s.ctx, s.candidate, s.pricing, s.catStats
 	var baseCapacity float64
 	switch {
@@ -1190,10 +1218,8 @@ func (s *subscriptionScoring) score(evals []windowEval) (uint8, float64) {
 
 	var uLong, u5h *float64
 	allAboveReserve, fiveHourSafe, weeklySafe := true, true, true
+	var failingTier3, failingTier4 *bindingWindowFailure
 	for _, eval := range evals {
-		if eval.hW <= 0 {
-			allAboveReserve = false
-		}
 		switch eval.kind {
 		case WindowKindLong:
 			value := eval.uW
@@ -1208,6 +1234,7 @@ func (s *subscriptionScoring) score(evals []windowEval) (uint8, float64) {
 			}
 			u5h = &value
 		}
+		var runwayMargin *float64
 		if eval.tLeftHours > 0 {
 			telemetry := ctx.Telemetry.WindowTelemetry(candidate.ProfileID, candidate.CacheIdentity, eval.kind, eval.modelScope)
 			v60m := 0.0
@@ -1229,15 +1256,28 @@ func (s *subscriptionScoring) score(evals []windowEval) (uint8, float64) {
 			}
 			newBurn := burn(s.estimateUsd)
 			remEff := eval.remainingPct - ReserveFloorPct - reserved - newBurn
-			safe := remEff >= v60m*schedulerMin(catStats.RunwayDurationHours, eval.tLeftHours)
-			if !safe {
+			required := v60m * schedulerMin(catStats.RunwayDurationHours, eval.tLeftHours)
+			margin := remEff - required
+			runwayMargin = &margin
+			if margin < 0 {
+				failure := bindingWindowFailure{kind: eval.kind, remainingPct: eval.remainingPct, marginPct: margin}
 				switch eval.kind {
 				case WindowKindShort5h:
 					fiveHourSafe = false
+					recordBindingFailure(&failingTier3, failure)
 				case WindowKindLong:
 					weeklySafe = false
+					recordBindingFailure(&failingTier4, failure)
 				}
 			}
+		}
+		if eval.hW <= 0 {
+			allAboveReserve = false
+			reserveMargin := eval.remainingPct - ReserveFloorPct
+			if runwayMargin != nil {
+				reserveMargin = schedulerMin(*runwayMargin, reserveMargin)
+			}
+			recordBindingFailure(&failingTier4, bindingWindowFailure{kind: eval.kind, remainingPct: eval.remainingPct, marginPct: reserveMargin})
 		}
 	}
 
@@ -1254,13 +1294,17 @@ func (s *subscriptionScoring) score(evals []windowEval) (uint8, float64) {
 	}
 	weight = schedulerMax(weight, schedulerMinPositive)
 
+	// Tier 2 (unified paid) intentionally precedes tier 3/4 single-task
+	// runway-unsafe and 1%-floor subscriptions so bursts spill before
+	// stranding turns (distinct from any deferred multi-day cross-role
+	// reserve).
 	switch {
 	case !allAboveReserve || !weeklySafe:
-		return 4, weight
+		return 4, weight, failingTier4
 	case fiveHourSafe:
-		return 0, weight
+		return 0, weight, nil
 	}
-	return 3, weight
+	return 3, weight, failingTier3
 }
 
 // schedulerCompareOptional orders optional strings as Rust's Option does:

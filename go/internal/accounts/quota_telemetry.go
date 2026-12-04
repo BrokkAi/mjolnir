@@ -370,6 +370,17 @@ func (s *QuotaTelemetrySnapshot) ReservedPct(profileID string, windowKind Window
 	return sum
 }
 
+// telemetryDebugWindowKind is Rust's Debug of an `Option<WindowKind>`.
+func telemetryDebugWindowKind(kind *WindowKind) string {
+	switch {
+	case kind == nil:
+		return "None"
+	case *kind == WindowKindShort5h:
+		return "Some(Short5h)"
+	}
+	return "Some(Long)"
+}
+
 // telemetryDebugOptionalFloat is Rust's Debug of an `Option<f64>`.
 func telemetryDebugOptionalFloat(value *float64) string {
 	if value == nil {
@@ -1146,6 +1157,7 @@ func DrawAndReserve[T ScheduledCandidateRef](s *QuotaTelemetryStore, candidates 
 				"reason", decision.Reason.String(),
 				"estimated_cost_usd", telemetryDebugOptionalFloat(decision.EstimatedCostUsd),
 				"binding_profile", telemetryDebugOption(decision.BindingProfile),
+				"binding_window", telemetryDebugWindowKind(decision.BindingWindow),
 				"binding_remaining_pct", telemetryDebugOptionalFloat(decision.BindingRemainingPct))
 		}
 		switch reason := decision.Reason; reason.Kind {
