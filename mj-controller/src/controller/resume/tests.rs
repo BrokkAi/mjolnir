@@ -1189,7 +1189,8 @@ async fn repairing_an_accepted_source_preserves_repository_ids_and_layout_across
 /// move does before it happens, and a person resuming the same session in
 /// place must not be asked anything.
 // Hard-won: c77d71fc3 review: a retained failed target skipped conversion confirmation.
-#[cfg(unix)]
+// Resumes into a local Podman target, which only Linux hosts support.
+#[cfg(target_os = "linux")]
 #[tokio::test]
 async fn a_local_checkout_resuming_into_a_container_preflights_its_conversion() {
     if !isolated_restore_source_test(
