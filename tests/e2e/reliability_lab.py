@@ -87,11 +87,19 @@ def process_records():
                 continue
             try:
                 command = (entry / "cmdline").read_bytes().decode("utf-8", "replace").replace("\0", " ").strip()
-                executable = os.readlink(entry / "exe")
-                environment = set((entry / "environ").read_bytes().decode("utf-8", "replace").split("\0"))
-                yield int(entry.name), executable, command, environment
-            except (OSError, ProcessLookupError):
+            except OSError:
                 continue
+            # A nondumpable process hides its executable and environment but
+            # not its command line, which can still prove ownership.
+            try:
+                executable = os.readlink(entry / "exe")
+            except OSError:
+                executable = ""
+            try:
+                environment = set((entry / "environ").read_bytes().decode("utf-8", "replace").split("\0"))
+            except OSError:
+                environment = set()
+            yield int(entry.name), executable, command, environment
         return
     output = subprocess.run(["ps", "-axo", "pid=,command="], capture_output=True, text=True, check=True).stdout
     for line in output.splitlines():
