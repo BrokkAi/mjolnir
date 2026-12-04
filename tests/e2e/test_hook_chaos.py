@@ -166,6 +166,55 @@ def wait_session(lab: Lab, title: str, states: set[str]) -> dict[str, object]:
     return next(item for item in snapshot["sessions"] if item["title"] == title)
 
 
+def resume_session(lab: Lab, session_id: str, workspace_id: str) -> None:
+    """Resume onto localhost and wait until the session runs.
+
+    A session can read as suspended while its suspend still holds admission;
+    phone action admission then refuses with SessionBusy (HTTP 409) before
+    starting any work, so the unaccepted resume is retried.
+    """
+    deadline = time.monotonic() + TIMEOUT
+    while True:
+        status, result = lab.request("POST", "/api/v1/actions", {
+            "action": "resume", "session_id": session_id, "workspace_id": workspace_id,
+            "profile_id": "fake", "target_id": "localhost", "queue": "start",
+        })
+        if status == 202:
+            break
+        if status != 409 or "another operation is already running" not in repr(result) or time.monotonic() >= deadline:
+            raise ScenarioFailure(f"resume returned {status}: {result!r}")
+        time.sleep(0.1)
+    lab.wait_snapshot(
+        lambda value: (lab.session(value, session_id) or {}).get("state") == "running",
+        f"session {session_id} running",
+    )
+
+
+def logical_mirror_file(directory: pathlib.Path, entry: dict) -> bytes:
+    """The bytes a published mirror file stands for, as mj-checkpoint reads them.
+
+    A SQLite file is its base layer overlaid with page patches
+    (`open_published_file` in mj-checkpoint/src/mirror.rs); other files are
+    their storage limited to the recorded length.
+    """
+    base = (directory / entry["storage"]).read_bytes()
+    if entry["sync_type"] != "sqlite_pages":
+        return base[:entry["len"]]
+    size = entry["page_size"]
+    pages: list[bytes | None] = [base[i:i + size] for i in range(0, len(base) - len(base) % size, size)]
+    for patch in entry["patches"]:
+        data = (directory / patch["storage"]).read_bytes()
+        pages = (pages + [None] * patch["page_count"])[:patch["page_count"]]
+        for offset, page in enumerate(patch["pages"]):
+            if page >= len(pages):
+                raise ScenarioFailure(f"SQLite patch page out of bounds: {entry['path']}")
+            start = patch["data_offset"] + offset * size
+            pages[page] = data[start:start + size]
+    if any(page is None or len(page) != size for page in pages):
+        raise ScenarioFailure(f"incomplete SQLite page layers: {entry['path']}")
+    return b"".join(pages)
+
+
 def published_mirror(lab: Lab, session_id: str) -> tuple[int, str] | None:
     """Verify the session's published mirror and return its generation and build.
 
@@ -191,14 +240,16 @@ def published_mirror(lab: Lab, session_id: str) -> tuple[int, str] | None:
             if json.loads((directory / build / "manifest.json").read_text()) != manifest:
                 raise ScenarioFailure("published manifest differs from durable build")
             for entry in manifest["files"]:
-                data = (directory / entry["storage"]).read_bytes()[:entry["len"]]
+                data = logical_mirror_file(directory, entry)
                 if len(data) != entry["len"]:
                     raise ScenarioFailure(f"truncated published file: {entry['path']}")
-                if entry["sha256"] and hashlib.sha256(data).hexdigest() != entry["sha256"]:
-                    raise ScenarioFailure(f"published hash mismatch: {entry['path']}")
-                if entry["chunk_hashes"]:
-                    chunks = [hashlib.sha256(data[i:i + 1048576]).hexdigest() for i in range(0, len(data), 1048576)]
-                    if chunks != entry["chunk_hashes"]:
+                unit = {"sqlite_pages": entry["page_size"], "whole_file": None}.get(entry["sync_type"], 1048576)
+                if unit is None:
+                    if hashlib.sha256(data).hexdigest() != entry["sha256"]:
+                        raise ScenarioFailure(f"published hash mismatch: {entry['path']}")
+                else:
+                    hashes = entry["page_hashes"] if entry["sync_type"] == "sqlite_pages" else entry["chunk_hashes"]
+                    if [hashlib.sha256(data[i:i + unit]).hexdigest() for i in range(0, len(data), unit)] != hashes:
                         raise ScenarioFailure(f"published chunk mismatch: {entry['path']}")
             return generation, build
         except (OSError, ScenarioFailure) as failure:
@@ -385,14 +436,7 @@ def run_hook(lab: Lab, hook: str) -> None:
             seal = db.execute("SELECT m.generation, s.generation FROM session_mirrors m JOIN session_mirror_seals s USING(session_id) WHERE m.session_id=?", (session_id,)).fetchone()
         if seal is None or seal[0] != seal[1]:
             raise ScenarioFailure(f"suspend recovered without a sealed generation: {seal!r}")
-        status, result = lab.request("POST", "/api/v1/actions", {
-            "action": "resume", "session_id": session_id,
-            "workspace_id": one_workspace(lab)["id"], "profile_id": "fake",
-            "target_id": "localhost", "queue": "start",
-        })
-        if status != 202:
-            raise ScenarioFailure(f"resume returned {status}: {result!r}")
-        wait_session(lab, title, {"running"})
+        resume_session(lab, session_id, one_workspace(lab)["id"])
         if (checkout / "restore-sentinel").read_text() != "last published contents\n":
             raise ScenarioFailure("resume did not restore the published working tree")
         lab.record_action("restart-validated", hook=hook, generation=row[0])

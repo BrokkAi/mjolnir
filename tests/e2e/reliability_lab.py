@@ -79,7 +79,7 @@ def process_is_running(pid: int) -> bool:
 
 
 def process_records():
-    """Yield process identity and environment without exposing environment values in logs."""
+    """Yield process identity and its set of environment entries, never logging their values."""
     proc = pathlib.Path("/proc")
     if proc.is_dir():
         for entry in proc.iterdir():
@@ -88,7 +88,7 @@ def process_records():
             try:
                 command = (entry / "cmdline").read_bytes().decode("utf-8", "replace").replace("\0", " ").strip()
                 executable = os.readlink(entry / "exe")
-                environment = (entry / "environ").read_bytes().replace(b"\0", b" ").decode("utf-8", "replace")
+                environment = set((entry / "environ").read_bytes().decode("utf-8", "replace").split("\0"))
                 yield int(entry.name), executable, command, environment
             except (OSError, ProcessLookupError):
                 continue
@@ -100,7 +100,8 @@ def process_records():
             continue
         pid, command = int(fields[0]), fields[1]
         extended = subprocess.run(["ps", "eww", "-p", str(pid), "-o", "command="], capture_output=True, text=True).stdout
-        yield pid, command.split(None, 1)[0], command, extended
+        # `ps eww` appends the environment to the command, separated by spaces.
+        yield pid, command.split(None, 1)[0], command, set(extended.split())
 
 
 def render_terminal(raw: bytes, rows: int = 32, columns: int = 140) -> str:
@@ -1337,7 +1338,7 @@ pull_policy = "never"
 
     def run_live_checkpoints(self) -> None:
         """Exercise live mirror publication and recovery with a replayable order."""
-        from test_hook_chaos import start_dashboard, login_web, one_workspace, wait_session, finish, published_mirror
+        from test_hook_chaos import start_dashboard, login_web, one_workspace, wait_session, finish, published_mirror, resume_session
 
         port = self.prepare()
         origin = self.runtime_root / "origin.git"
@@ -1384,6 +1385,18 @@ pull_policy = "never"
                 raise ScenarioFailure("session work changed or was not restored")
             published_mirror(self, session_id)
 
+        def generation() -> int:
+            published = published_mirror(self, session_id)
+            return published[0] if published else 0
+
+        def wait_published(after: int, cause: str) -> None:
+            """Require background sync to publish a generation newer than `after`."""
+            deadline = time.monotonic() + TIMEOUT
+            while generation() <= after:
+                if time.monotonic() >= deadline:
+                    raise ScenarioFailure(f"{cause} published no generation after {after}")
+                time.sleep(0.1)
+
         def suspend_resume() -> None:
             status, result = self.request("POST", "/api/v1/actions", {"action": "suspend", "session_id": session_id, "discard_untracked": "None", "abort_operations": "None", "without_checkpoint": False})
             if status != 202:
@@ -1393,16 +1406,7 @@ pull_policy = "never"
                 seal = db.execute("SELECT m.generation, s.generation FROM session_mirrors m JOIN session_mirror_seals s USING(session_id) WHERE m.session_id=?", (session_id,)).fetchone()
             if not seal or seal[0] != seal[1]:
                 raise ScenarioFailure(f"suspended without matching seal: {seal!r}")
-            # Phone action admission returns SessionBusy (HTTP 409) before
-            # starting any work when another lifecycle still owns the session.
-            deadline = time.monotonic() + TIMEOUT
-            while True:
-                status, result = self.request("POST", "/api/v1/actions", {"action": "resume", "session_id": session_id, "workspace_id": workspace["id"], "profile_id": "fake", "target_id": "localhost", "queue": "start"})
-                if status == 202:
-                    break
-                if status != 409 or "another operation is already running" not in repr(result) or time.monotonic() >= deadline:
-                    raise ScenarioFailure(f"resume returned {status}: {result!r}")
-                time.sleep(0.1)
+            resume_session(self, session_id, workspace["id"])
             wait_session(self, title, {"running"})
 
         operations = ["turn", "commit", "suspend", "restart", "turn", "suspend"]
@@ -1410,6 +1414,7 @@ pull_policy = "never"
         for index, action in enumerate(operations):
             if action == "turn":
                 prompt = f"campaign {self.seed} {index}"
+                before = generation()
                 self.submit_prompt(session_id, prompt)
                 deadline = time.monotonic() + TIMEOUT
                 while time.monotonic() < deadline:
@@ -1422,6 +1427,7 @@ pull_policy = "never"
                 else:
                     raise ScenarioFailure(f"turn did not complete: {prompt}")
                 self.wait_snapshot(lambda value: (self.session(value, session_id) or {}).get("chat_phase") == "idle", "campaign turn idle")
+                wait_published(before, f"turn {prompt!r}")
             elif action == "commit":
                 expected = f"commit {self.seed} {index}\n"
                 (checkout / "campaign.txt").write_text(expected)
