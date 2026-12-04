@@ -255,7 +255,7 @@ func TestGenericBaseBakesBothArchitecturesWithoutProjectLayers(t *testing.T) {
 			install string
 		}{
 			{core.HarnessKindCodex, "npm ci"}, {core.HarnessKindClaude, "npm ci"},
-			{core.HarnessKindDsh, "npm install"}, {core.HarnessKindMuse, "npm install"},
+			{core.HarnessKindDsh, "npm ci"}, {core.HarnessKindMuse, "npm install"},
 			{core.HarnessKindAntigravity, "tar -xzOf"}, {core.HarnessKindOpenCode, "tar -xzOf"},
 			{core.HarnessKindGrok, "zstd -d"}, {core.HarnessKindKimi, "chmod 0755"},
 		} {
@@ -269,6 +269,14 @@ func TestGenericBaseBakesBothArchitecturesWithoutProjectLayers(t *testing.T) {
 			}
 			if !strings.Contains(layer, check.install) || !strings.Contains(layer, core.ManifestFile) {
 				t.Fatalf("%s: %s", check.kind, layer)
+			}
+			if check.kind == core.HarnessKindCodex || check.kind == core.HarnessKindClaude || check.kind == core.HarnessKindDsh {
+				if !strings.Contains(layer, installScriptsCheck) {
+					t.Fatalf("%s: %s", check.kind, layer)
+				}
+				if !strings.Contains(layer, fmt.Sprintf("./%s --version", core.Pin(check.kind).CLIEntrypoint)) {
+					t.Fatalf("%s: %s", check.kind, layer)
+				}
 			}
 			if core.HarnessUsesNodeRuntime(check.kind) && !strings.Contains(layer, `mkdir -p "$HOME"`) {
 				t.Fatalf("%s: %s", check.kind, layer)

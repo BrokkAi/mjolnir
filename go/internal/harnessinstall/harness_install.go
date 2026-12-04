@@ -17,6 +17,7 @@ import (
 	"io"
 	"io/fs"
 	"log/slog"
+	"maps"
 	"net"
 	"net/http"
 	"net/url"
@@ -66,6 +67,10 @@ var (
 	claudePackageJSON []byte
 	//go:embed assets/harnesses/claude/package-lock.json
 	claudePackageLock []byte
+	//go:embed assets/harnesses/dsh/package.json
+	dshPackageJSON []byte
+	//go:embed assets/harnesses/dsh/package-lock.json
+	dshPackageLock []byte
 	//go:embed assets/antigravity/runtime.json
 	antigravityRuntimeJSON []byte
 	//go:embed assets/muse/runtime.json
@@ -251,8 +256,11 @@ func Locate(ctx context.Context, policy core.HarnessRuntimePolicy, harness core.
 		hasBridge = false
 	}
 	builtIn := hasBridge || core.IsFallbackLaunch(harness, executionPolicy, command, args)
-	if harness == core.HarnessKindAntigravity && !builtIn {
+	if (harness == core.HarnessKindAntigravity || harness == core.HarnessKindDsh) && !builtIn {
 		return locatedUnchosen(command, args), nil
+	}
+	if builtIn {
+		bridge, hasBridge = core.NpmBridgeFor(harness)
 	}
 	managed := func() (Located, error) {
 		resolved, err := resolveWithEnvironment(ctx, harness, executionPolicy, environment)
@@ -265,14 +273,6 @@ func Locate(ctx context.Context, policy core.HarnessRuntimePolicy, harness core.
 	case policy == core.HarnessRuntimePolicyImage && builtIn:
 		return locateInImage(ctx, harness, executionPolicy, environment)
 	case policy == core.HarnessRuntimePolicyImage:
-		return locatedUnchosen(command, args), nil
-	// DSH has no managed installation: its launch script resolves a
-	// compatible target `dsh-acp` or fetches the pinned package through npx.
-	// A built-in launch, an older one included, runs the current script.
-	case harness == core.HarnessKindDsh && builtIn:
-		fallbackCommand, fallbackArgs := core.FallbackLaunch(harness, executionPolicy)
-		return locatedUnchosen(fallbackCommand, fallbackArgs), nil
-	case harness == core.HarnessKindDsh:
 		return locatedUnchosen(command, args), nil
 	case policy == core.HarnessRuntimePolicyManaged:
 		return managed()
@@ -332,7 +332,18 @@ func Locate(ctx context.Context, policy core.HarnessRuntimePolicy, harness core.
 				return Located{}, err
 			}
 			if compatible {
-				return locatedUnchosen(found.path, nil), nil
+				located := locatedUnchosen(found.path, nil)
+				if harness == core.HarnessKindDsh {
+					launchEnvironment, err := core.DshLaunchEnvironment(environment)
+					if err != nil {
+						return Located{}, err
+					}
+					located.Environment = launchEnvironment
+					entrypoint, cli := found.path, found.path
+					located.Entrypoint = &entrypoint
+					located.CLIEntrypoint = &cli
+				}
+				return located, nil
 			}
 		}
 		slog.Info("target bridge is missing or incompatible; preparing the pinned installation", "harness", harness.ID())
@@ -465,27 +476,13 @@ func locateInImage(ctx context.Context, harness core.HarnessKind, executionPolic
 	var command string
 	var args []string
 	switch harness {
-	case core.HarnessKindCodex, core.HarnessKindClaude, core.HarnessKindMuse:
+	case core.HarnessKindCodex, core.HarnessKindClaude, core.HarnessKindMuse, core.HarnessKindDsh:
 		command, args = bridge, []string{}
 	case core.HarnessKindOpenCode:
 		// OpenCode imports the session's staged logins before its ACP server
 		// starts, as the managed launch does.
 		command = "sh"
 		args = []string{"-c", "opencode=\"$1\"; " + core.OpencodeACPScript(), "mj-opencode", bridge}
-	case core.HarnessKindDsh:
-		probe := exec.Command(bridge, "--version")
-		probe.Env = harnessEnvironmentList(environment)
-		output, err := core.RunBounded(ctx, probe, 4096, harnessCommandTimeout)
-		if err != nil {
-			return Located{}, fmt.Errorf("check the image's dsh-acp version: %w", err)
-		}
-		reported := strings.ToValidUTF8(string(output.Stdout), "�")
-		if !(output.Status != nil && output.Status.Success() && core.DshACPVersionSupported(reported)) {
-			return Located{}, fmt.Errorf("the daemon's image carries %s; it needs dsh-acp %s or newer",
-				strings.TrimSpace(reported), core.DshACPVersion)
-		}
-		command = "sh"
-		args = []string{"-c", core.DshACPScript(), "mj-dsh", bridge}
 	case core.HarnessKindAntigravity:
 		matches, err := antigravityMatchesPin(ctx, bridge, environment)
 		if err != nil {
@@ -505,7 +502,11 @@ func locateInImage(ctx context.Context, harness core.HarnessKind, executionPolic
 		}
 	}
 	launchEnvironment := map[string]string{}
-	if harness == core.HarnessKindAntigravity {
+	if harness == core.HarnessKindDsh {
+		if launchEnvironment, err = core.DshLaunchEnvironment(environment); err != nil {
+			return Located{}, err
+		}
+	} else if harness == core.HarnessKindAntigravity {
 		launchEnvironment["AGY_CLI_DISABLE_AUTO_UPDATE"] = "true"
 	}
 	return Located{
@@ -520,7 +521,7 @@ func locateInImage(ctx context.Context, harness core.HarnessKind, executionPolic
 // compatibleBridge checks the selected bridge version where worker-side
 // protocol handling requires the exact pin.
 func compatibleBridge(ctx context.Context, harness core.HarnessKind, bridge core.NpmBridge, selected string, environment map[string]string, policy core.HarnessRuntimePolicy) (bool, error) {
-	if harness != core.HarnessKindCodex && harness != core.HarnessKindClaude {
+	if harness != core.HarnessKindCodex && harness != core.HarnessKindClaude && harness != core.HarnessKindDsh {
 		return true, nil
 	}
 	// The version probe needs no session or home files. Use a stable cwd so
@@ -539,6 +540,10 @@ func compatibleBridge(ctx context.Context, harness core.HarnessKind, bridge core
 			return false, nil
 		}
 		return false, err
+	}
+	if harness == core.HarnessKindDsh {
+		return output.Status != nil && output.Status.Success() &&
+			core.DshACPVersionSupported(strings.ToValidUTF8(string(output.Stdout), "�")), nil
 	}
 	expected := bridge.Package + " " + bridge.Version
 	if harness == core.HarnessKindClaude {
@@ -673,9 +678,6 @@ func resolveAt(root string, harness core.HarnessKind, executionPolicy core.Execu
 // login shell; the caller already merged the login environment into
 // environment.
 func resolveWithEnvironment(ctx context.Context, harness core.HarnessKind, executionPolicy core.ExecutionPolicy, environment map[string]string) (*ManagedHarness, error) {
-	if harness == core.HarnessKindDsh {
-		return nil, fmt.Errorf("%s has no managed installation; launch it through its npx script", harness.DisplayName())
-	}
 	root, cacheErr := core.ManagedHarnessCacheRoot(environment["XDG_CACHE_HOME"], environment["HOME"])
 	if cacheErr == nil {
 		return resolveAtAsync(ctx, root, harness, executionPolicy, environment)
@@ -685,7 +687,7 @@ func resolveWithEnvironment(ctx context.Context, harness core.HarnessKind, execu
 	var managedNode *ManagedNodeRuntime
 	if core.HarnessUsesNodeRuntime(harness) {
 		var err error
-		if managedNode, err = EnsureNodeRuntime(ctx, environment); err != nil {
+		if managedNode, err = EnsureNodeRuntimeFor(ctx, harness, environment); err != nil {
 			return nil, err
 		}
 	}
@@ -707,7 +709,7 @@ func resolveAtAsync(ctx context.Context, root string, harness core.HarnessKind, 
 	var managedNode *ManagedNodeRuntime
 	if core.HarnessUsesNodeRuntime(harness) {
 		var err error
-		if managedNode, err = EnsureNodeRuntime(ctx, environment); err != nil {
+		if managedNode, err = EnsureNodeRuntimeFor(ctx, harness, environment); err != nil {
 			return nil, err
 		}
 	}
@@ -828,6 +830,14 @@ func buildManagedHarness(install string, harness core.HarnessKind, executionPoli
 		}
 	}
 	launchEnvironment := map[string]string{}
+	if harness == core.HarnessKindDsh {
+		dshEnvironment, err := core.DshLaunchEnvironment(environment)
+		if err != nil {
+			dropLease()
+			return nil, err
+		}
+		maps.Copy(launchEnvironment, dshEnvironment)
+	}
 	if managedNode != nil {
 		path, ok := environment["PATH"]
 		if !ok {
@@ -1031,7 +1041,7 @@ func installInto(ctx context.Context, harnessRoot, finalPath string, harness cor
 	case core.HarnessKindAntigravity:
 		err = installAntigravity(ctx, staging, environment)
 	case core.HarnessKindDsh:
-		panic("DSH has no managed installation; resolve returns before installing")
+		err = installNpm(ctx, staging, dshPackageJSON, dshPackageLock, harness, environment)
 	}
 	if err != nil {
 		return err
@@ -1042,7 +1052,7 @@ func installInto(ctx context.Context, harnessRoot, finalPath string, harness cor
 	if err := validateEntrypoint(staging, selected, harness); err != nil {
 		return fmt.Errorf("install managed %s package: %w", harness.DisplayName(), err)
 	}
-	if harness == core.HarnessKindCodex || harness == core.HarnessKindClaude {
+	if harness == core.HarnessKindCodex || harness == core.HarnessKindClaude || harness == core.HarnessKindDsh {
 		cli := filepath.Join(staging, selected.CLIEntrypoint)
 		probe := exec.Command(cli, "--version")
 		probe.Dir = staging
@@ -1881,7 +1891,7 @@ func ensureNodeRuntimeWithMinimum(ctx context.Context, environment map[string]st
 		return nil, cacheErr
 	}
 	if hasBaked {
-		cached, err := managedNodeHealth(ctx, filepath.Join(root, filepath.Base(baked)), environment)
+		cached, err := managedNodeHealth(ctx, filepath.Join(root, filepath.Base(baked)), environment, minimumVersion)
 		if err != nil {
 			return nil, err
 		}
@@ -1944,7 +1954,7 @@ func installManagedNode(ctx context.Context, root string, environment map[string
 		return nil, err
 	}
 
-	cached, err := managedNodeHealth(ctx, install, environment)
+	cached, err := managedNodeHealth(ctx, install, environment, minimumVersion)
 	if err != nil {
 		return nil, err
 	}
@@ -1973,7 +1983,7 @@ func installManagedNode(ctx context.Context, root string, environment map[string
 				return nil, err
 			}
 		}
-		if err := publishManagedNode(ctx, root, install, folder, artifact, environment); err != nil {
+		if err := publishManagedNode(ctx, root, install, folder, artifact, environment, minimumVersion); err != nil {
 			return nil, err
 		}
 	}
@@ -2001,7 +2011,7 @@ func installManagedNode(ctx context.Context, root string, environment map[string
 
 // publishManagedNode downloads, verifies and extracts the pinned Node.js
 // into a staging directory and publishes it at install.
-func publishManagedNode(ctx context.Context, root, install, folder string, artifact RuntimeArtifact, environment map[string]string) error {
+func publishManagedNode(ctx context.Context, root, install, folder string, artifact RuntimeArtifact, environment map[string]string, minimumVersion string) error {
 	staging, err := os.MkdirTemp(root, ".install-")
 	if err != nil {
 		return fmt.Errorf("create Node.js staging directory in %s: %w", root, err)
@@ -2027,7 +2037,7 @@ func publishManagedNode(ctx context.Context, root, install, folder string, artif
 		return extractedErr
 	}
 	extracted := filepath.Join(staging, folder)
-	health, err := managedNodeHealth(ctx, extracted, environment)
+	health, err := managedNodeHealth(ctx, extracted, environment, minimumVersion)
 	if err != nil {
 		return err
 	}
@@ -2046,7 +2056,7 @@ func publishManagedNode(ctx context.Context, root, install, folder string, artif
 		return nil
 	}
 	if _, err := os.Lstat(install); err == nil {
-		health, err := managedNodeHealth(ctx, install, environment)
+		health, err := managedNodeHealth(ctx, install, environment, minimumVersion)
 		if err != nil {
 			return err
 		}
@@ -2157,7 +2167,9 @@ func systemNodeIsCompatible(ctx context.Context, environment map[string]string, 
 	if _, ok := FindProgramOnPath("node", path, hasPath); !ok {
 		return false
 	}
-	output, err := boundedEnvOutput(ctx, "node", []string{"--version"}, environment)
+	probe := harnessCommand("node", []string{"--version"}, environment)
+	probe.Dir = "/"
+	output, err := boundedCommandOutput(ctx, probe)
 	if err != nil {
 		slog.Warn("system Node.js exists but its version probe failed; using Mjolnir's managed runtime", "error", err)
 		return false
@@ -2173,7 +2185,9 @@ func systemNodeIsCompatible(ctx context.Context, environment map[string]string, 
 		if _, ok := FindProgramOnPath(command, path, hasPath); !ok {
 			return false
 		}
-		output, err := boundedEnvOutput(ctx, command, []string{"--version"}, environment)
+		probe := harnessCommand(command, []string{"--version"}, environment)
+		probe.Dir = "/"
+		output, err := boundedCommandOutput(ctx, probe)
 		if err != nil {
 			slog.Warn("system Node.js companion command exists but its probe failed; using Mjolnir's managed runtime", "command", command, "error", err)
 			return false
@@ -2186,7 +2200,7 @@ func systemNodeIsCompatible(ctx context.Context, environment map[string]string, 
 	return true
 }
 
-func managedNodeHealth(ctx context.Context, install string, environment map[string]string) (ManagedNodeHealth, error) {
+func managedNodeHealth(ctx context.Context, install string, environment map[string]string, minimumVersion string) (ManagedNodeHealth, error) {
 	info, err := os.Stat(install)
 	if err != nil {
 		return ManagedNodeHealth{Kind: ManagedNodeHealthMissing}, nil
@@ -2217,7 +2231,7 @@ func managedNodeHealth(ctx context.Context, install string, environment map[stri
 	if output.Status == nil || !output.Status.Success() {
 		return ManagedNodeHealth{Kind: ManagedNodeHealthUnusable, Reason: fmt.Sprintf("node --version exited with %s", harnessExitStatus(output.Status))}, nil
 	}
-	if !core.NodeVersionIsAtLeast(version, core.NodeMinimumVersion) {
+	if !core.NodeVersionIsAtLeast(version, minimumVersion) {
 		return ManagedNodeHealth{Kind: ManagedNodeHealthUnusable, Reason: fmt.Sprintf("node reports unsupported version %s", debugString(version))}, nil
 	}
 	for _, name := range []string{"npm", "npx"} {
@@ -2281,7 +2295,12 @@ func harnessExitStatus(state *os.ProcessState) string {
 // boundedEnvOutput runs command with exactly environment, through the
 // shared subprocess helpers.
 func boundedEnvOutput(ctx context.Context, program string, args []string, environment map[string]string) (*core.ProcessOutput, error) {
-	command := harnessCommand(program, args, environment)
+	return boundedCommandOutput(ctx, harnessCommand(program, args, environment))
+}
+
+// boundedCommandOutput is boundedEnvOutput for a command the caller built,
+// such as one that runs in a fixed working directory.
+func boundedCommandOutput(ctx context.Context, command *exec.Cmd) (*core.ProcessOutput, error) {
 	output, err := core.RunBounded(ctx, command, 64*1024, harnessCommandTimeout)
 	if err != nil {
 		return nil, fmt.Errorf("probe Node.js runtime: %w", err)
