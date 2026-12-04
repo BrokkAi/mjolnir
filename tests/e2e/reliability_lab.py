@@ -1407,6 +1407,8 @@ pull_policy = "never"
                 seal = db.execute("SELECT m.generation, s.generation FROM session_mirrors m JOIN session_mirror_seals s USING(session_id) WHERE m.session_id=?", (session_id,)).fetchone()
             if not seal or seal[0] != seal[1]:
                 raise ScenarioFailure(f"suspended without matching seal: {seal!r}")
+            # Phone action admission returns SessionBusy (HTTP 409) before
+            # starting any work when another lifecycle still owns the session.
             deadline = time.monotonic() + TIMEOUT
             while True:
                 status, result = self.request("POST", "/api/v1/actions", {"action": "resume", "session_id": session_id, "workspace_id": workspace["id"], "profile_id": "fake", "target_id": "localhost", "queue": "start"})
