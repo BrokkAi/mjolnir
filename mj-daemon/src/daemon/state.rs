@@ -1651,66 +1651,10 @@ impl RuntimeState {
             if step.phase == "rejecting"
                 && let Some(group_id) = step.group_id.as_deref()
             {
-                let seeded = self.is_seeded_child_startup(session_id, &step);
-                if seeded {
-                    let id = session_id.to_owned();
-                    let prompt = mj_controller::database::startup_step_id(group_id, "prompt");
-                    let receipt = blocking(move || {
-                        mj_controller::database::load_prompt_acceptance(&id, &prompt)
-                    })
-                    .await;
-                    match receipt {
-                        Ok(Some(ordinal)) => {
-                            let id = command_id.clone();
-                            let ordinal =
-                                matches!(decoded, StartupStep::ApiPrompt { .. }).then_some(ordinal);
-                            if let Err(error) = blocking(move || {
-                                mj_controller::database::accept_rejected_startup_delivery(
-                                    &id, ordinal,
-                                )
-                            })
-                            .await
-                            {
-                                self.fail_startup_queue(
-                                    session_id,
-                                    &format!("could not reconcile accepted startup: {error:#}"),
-                                )
-                                .await;
-                                return;
-                            }
-                            continue;
-                        }
-                        Ok(None) => {}
-                        Err(error) => {
-                            self.fail_startup_queue(
-                                session_id,
-                                &format!("could not read seeded prompt receipt: {error:#}"),
-                            )
-                            .await;
-                            return;
-                        }
-                    }
-                }
                 let reason = step.error.as_deref().unwrap_or("session startup failed");
                 match self.reject_startup(session_id, group_id, reason).await {
                     Ok(StartupFailureOutcome::Settled) => continue,
                     Ok(StartupFailureOutcome::Deferred) => return,
-                    Ok(StartupFailureOutcome::Accepted) if seeded => {
-                        let id = command_id.clone();
-                        if let Err(error) = blocking(move || {
-                            mj_controller::database::accept_rejected_startup_delivery(&id, None)
-                        })
-                        .await
-                        {
-                            self.fail_startup_queue(
-                                session_id,
-                                &format!("could not reconcile accepted startup: {error:#}"),
-                            )
-                            .await;
-                            return;
-                        }
-                        continue;
-                    }
                     Ok(StartupFailureOutcome::Accepted) => {
                         self.fail_startup_queue(
                             session_id,
