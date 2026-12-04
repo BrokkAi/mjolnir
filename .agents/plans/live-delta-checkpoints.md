@@ -41,7 +41,11 @@ To see it working, in an isolated test instance named `live-ckpt`:
   - **Tests:** checkpoint 5, controller 1, core 1, daemon 2, server 1, session-runtime 10, worker 3, store 3, web unit 7, deterministic Playwright 29; clippy over all eight packages and `cargo fmt --check` pass.
   - **Not yet done:** the 400 MiB measurement of wire bytes, daemon bytes written and wall time.
   - **Follow-up, pre-existing:** stopped destroy runs synchronous controller work on an async worker thread.
-- [ ] Milestone 3: restore from a mirror generation through the seed path, with the three restore-time steps.
+- [x] (2026-12-03) Milestone 3 on master (through c4fb06157).
+  - **Pieces:** one restore-source selector, used by Resume, cross-target Move, checkout and native-data repair, and preflight; the sync slot held from selection through restore, with a proof token; full restore through a transient archive synthesized from the generation plus a settled canonical session from the store (all in-flight state settled, evidence Unknown when F > S, payloadless wakes dropped); mail re-offer limited to rows accepted after S; repository metadata split between the session record and the worker's `git/checkout.json`; per-attempt spec rewrites keyed by `RestoreSourceId`.
+  - **Known limitations:** multi-repository coverage is primary only until Milestone 3.5; raw checkouts on a lost host refuse; borrowed children refuse.
+  - **Tests:** controller `mirror_restore` 3 and `resume` 60; `mirror_canonical` 1 in controller and 1 in transcript; checkpoint `mirror_archive` 2; store `mirror_restore` 1; worker `live_sync` 3; clippy on eight packages and fmt pass.
+  - **Not yet done:** the full end-to-end restore in an isolated instance.
 - [x] (2026-12-03) Measurement and SQLite direct capture: c6cf1a716 (`LIBSQLITE3_FLAGS=-DSQLITE_ENABLE_DBPAGE_VTAB` in `.cargo/config.toml`, with a clear runtime error if an external override drops it; OpenCode keeps the backup-and-scrub path).
 - [ ] Milestone 3.5: multi-repository live capture (the daemon passes bundle repositories in PrepareSync; the worker stages per-repository Git parts; synthesis and assembly cover all of them).
 - [ ] Milestone 4: suspend and Move switch to the mirror; legacy archives stay restorable; the quiesced capture path is removed; removed and AWS-terminated hosts count as gone; the floor is raised.
