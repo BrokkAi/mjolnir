@@ -11,6 +11,7 @@ package worker
 
 import (
 	"context"
+	"io"
 	"slices"
 	"strings"
 	"testing"
@@ -580,5 +581,167 @@ func TestKimiFakeAcpPreservesTurnBoundariesAroundAnEmptyMailboxWake(t *testing.T
 		}
 	case <-time.After(10 * time.Second):
 		t.Fatal("the fake bridge did not stop")
+	}
+}
+
+func TestAntigravityConcurrentPromptsChainAndSumUsage(t *testing.T) {
+	exerciseAntigravityPromptSteering(t, 0)
+}
+
+func TestAntigravityCancelAfterPromptSteering(t *testing.T) {
+	exerciseAntigravityPromptSteering(t, 1)
+}
+
+func TestAntigravitySteeredPromptFinishesBeforeOriginal(t *testing.T) {
+	exerciseAntigravityPromptSteering(t, 2)
+}
+
+// antigravityPromptSteeringBridge is a fake agy 1.5.16: it keeps one prompt
+// open at a time, accepts a second `session/prompt` by ending the first with
+// `end_turn`, and answers the open prompt when finish arrives.
+func antigravityPromptSteeringBridge(t *testing.T, stream io.ReadWriter, scenario int, finish <-chan struct{}) {
+	bridge := acpTestsBridge(stream)
+	lines := acpTestsLines(t, bridge)
+	usage := map[string]any{"totalTokens": 3, "inputTokens": 1, "outputTokens": 2}
+	var active any
+	haveActive := false
+	refuseNext := scenario == 0
+	for {
+		select {
+		case request, ok := <-lines:
+			if !ok {
+				return
+			}
+			method, ok := request["method"].(string)
+			if !ok {
+				continue
+			}
+			id := request["id"]
+			var response any
+			switch {
+			case method == "initialize":
+				response = acpTestsResult(id, map[string]any{"protocolVersion": 1, "agentInfo": map[string]any{"name": "antigravity", "version": "1.5.16"}})
+			case method == "session/new":
+				response = acpTestsResult(id, map[string]any{"sessionId": "agy", "modes": map[string]any{
+					"currentModeId": "auto", "availableModes": []any{map[string]any{"id": "auto", "name": "Auto"}},
+				}})
+			case method == "session/prompt" && haveActive && refuseNext:
+				refuseNext = false
+				response = map[string]any{"jsonrpc": "2.0", "id": id, "error": map[string]any{
+					"code": -32603, "message": "Can't add this prompt to session agy: the running prompt is waiting for a permission or question answer",
+				}}
+			case method == "session/prompt" && haveActive && scenario == 2:
+				old := active
+				haveActive = false
+				if !bridge.send(acpTestsResult(id, map[string]any{"stopReason": "end_turn", "usage": usage})) {
+					return
+				}
+				time.Sleep(50 * time.Millisecond)
+				response = acpTestsResult(old, map[string]any{"stopReason": "end_turn", "usage": usage})
+			case method == "session/cancel":
+				old := active
+				haveActive = false
+				response = acpTestsResult(old, map[string]any{"stopReason": "cancelled", "usage": usage})
+			case method == "session/prompt":
+				if haveActive {
+					response = acpTestsResult(active, map[string]any{"stopReason": "end_turn", "usage": usage})
+				}
+				active, haveActive = id, true
+			case method == "session/set_mode":
+				response = acpTestsResult(id, map[string]any{})
+			}
+			if response != nil && !bridge.send(response) {
+				return
+			}
+		case _, ok := <-finish:
+			if !ok {
+				return
+			}
+			id := active
+			haveActive = false
+			if !bridge.send(acpTestsResult(id, map[string]any{"stopReason": "end_turn", "usage": usage})) {
+				return
+			}
+		}
+	}
+}
+
+func exerciseAntigravityPromptSteering(t *testing.T, scenario int) {
+	t.Helper()
+	client, server := acpTestsDuplex(65536)
+	finish := make(chan struct{}, 1)
+	go func() {
+		defer server.Close()
+		antigravityPromptSteeringBridge(t, server, scenario, finish)
+	}()
+	requests := make(chan CommandRequest, 8)
+	eventsQueue := newRuntimeEventQueue(64)
+	events := eventsQueue.receiver()
+	spec := reloadFallbackSpec(core.HarnessKindAntigravity)
+	spec.ResumeSession = nil
+	driver := acpTestsStartDrive(acpTestsTransport(client), spec, requests, eventsQueue, NewShared[*OpenedSession](nil), false)
+	defer driver.abort()
+	waitForRuntimeEvent(t, events, func(event core.RuntimeEvent) bool {
+		connected, ok := event.(core.RuntimeEventConnected)
+		return ok && connected.SteeringSupported != nil && *connected.SteeringSupported
+	})
+	requests <- CommandRequestPrompt{RequestID: "first", Prompt: []acpschema.ContentBlock{acpTestsText("one")}}
+	steer := func(id, queued, text string) {
+		requests <- CommandRequestSteer{
+			RequestID:      id,
+			ActivePromptID: "first",
+			SteeringPrompt: core.ClaimedSteeringPrompt{
+				QueuedCommandID: queued,
+				Prompt:          []acpschema.ContentBlock{acpTestsText(text)},
+			},
+		}
+	}
+	if scenario == 0 {
+		steer("refused", "queued-refused", "refused")
+		waitForRuntimeEvent(t, events, func(event core.RuntimeEvent) bool {
+			rejected, ok := event.(core.RuntimeEventCommandRejected)
+			return ok && rejected.RequestID == "refused" && rejected.Reason == core.OutcomeReasonCommandFailed
+		})
+	}
+	steers := []string{"second"}
+	if scenario == 0 {
+		steers = []string{"second", "third"}
+	}
+	for _, id := range steers {
+		steer(id, id, id)
+		waitForRuntimeEvent(t, events, func(event core.RuntimeEvent) bool {
+			applied, ok := event.(core.RuntimeEventSteerApplied)
+			return ok && applied.RequestID == id
+		})
+	}
+	if scenario == 0 {
+		finish <- struct{}{}
+	}
+	if scenario == 1 {
+		requests <- CommandRequestCancelTurnFor{RequestID: "cancel", ActivePromptID: "first"}
+	}
+	result := waitForRuntimeEvent(t, events, func(event core.RuntimeEvent) bool {
+		_, ok := event.(core.RuntimeEventPromptFinished)
+		return ok
+	}).(core.RuntimeEventPromptFinished)
+	if result.Usage == nil {
+		t.Fatal("missing usage")
+	}
+	want := [3]uint64{6, 2, 4}
+	if scenario == 0 {
+		want = [3]uint64{9, 3, 6}
+	}
+	if got := [3]uint64{result.Usage.TotalTokens, result.Usage.InputTokens, result.Usage.OutputTokens}; got != want {
+		t.Fatalf("usage %v, want %v", got, want)
+	}
+	if scenario == 1 && result.StopReason != "Cancelled" {
+		t.Fatalf("stop reason %q", result.StopReason)
+	}
+	if result.Usage.Scope != core.UsageScopeTurn {
+		t.Fatalf("scope %q", result.Usage.Scope)
+	}
+	close(requests)
+	if _, err := driver.wait(t, 5*time.Second, "runtime exits"); err != nil {
+		t.Fatalf("steering does not fail the runtime: %v", err)
 	}
 }

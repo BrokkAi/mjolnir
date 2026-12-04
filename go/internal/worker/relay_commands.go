@@ -1810,7 +1810,8 @@ func (r *DurableRelay) ClaimPendingCommandsUpTo(acpSessionConfigured bool, maxim
 	// Claim the events into the durable queue before dispatch, so a hook,
 	// retry, restart or idle wake cannot also deliver them.
 	if r.snapshot.InPlaceMoveHold == nil &&
-		(r.steeringDeliveryMode == SteeringDeliveryModeAcpWithMailbox || r.codexParentSteering()) &&
+		((r.steeringDeliveryMode == SteeringDeliveryModeAcpWithMailbox && r.snapshot.MailboxHookLease == nil) ||
+			r.codexParentSteering()) &&
 		len(r.snapshot.QueuedPrompts) == 0 {
 		if _, steering := r.automaticSteerActivePrompt(); steering {
 			var partition *bool
@@ -2052,6 +2053,13 @@ func (r *DurableRelay) automaticSteerTarget() (activePromptID, queuedPromptID st
 
 func (r *DurableRelay) automaticSteerActivePrompt() (string, bool) {
 	if !r.automaticSteering || r.checkpointOnly || r.hasHeldClaudeTurn() {
+		return "", false
+	}
+	// A manual steer remains available: the ACP driver reports the
+	// harness's definite refusal without consuming the queued prompt.
+	if (r.harnessTurns == HarnessTurnPolicyAntigravity ||
+		(r.verdictHarness != nil && *r.verdictHarness == core.HarnessKindAntigravity)) &&
+		len(r.snapshot.PendingElicitations) != 0 {
 		return "", false
 	}
 	if r.steeringDeliveryMode == SteeringDeliveryModeHookTurnEnd {
@@ -2977,6 +2985,9 @@ func (r *DurableRelay) promoteNextQueuedCommand() (uint64, bool, error) {
 }
 
 func (r *DurableRelay) mailboxWakeIsAllowed() bool {
+	if r.snapshot.MailboxHookLease != nil {
+		return false
+	}
 	wake := false
 	for _, event := range r.snapshot.PendingMailboxEvents {
 		if event.Wake {
@@ -3134,6 +3145,9 @@ func (r *DurableRelay) drainMailboxWithInitialSteps(hookEvent string, conversati
 		if err := r.antigravityPreInvocation(conversationID, initialNumSteps); err != nil {
 			return nil, err
 		}
+	}
+	if r.steeringDeliveryMode == SteeringDeliveryModeAcpWithMailbox && r.snapshot.ActivePrompt != nil {
+		return empty, nil
 	}
 	if hookEvent == "PostToolUse" &&
 		(r.mailboxDeliveryMode == nil || *r.mailboxDeliveryMode != core.MailboxDeliveryModeToolBoundary) {

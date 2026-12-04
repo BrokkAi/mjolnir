@@ -31,6 +31,65 @@ type promptAnswer = acpunstable.PromptResponse
 // it.
 type acpUnstableContentBlock = acpunstable.ContentBlock
 
+// foldAntigravitySegment folds the usage one prompt segment of an
+// Antigravity turn reported into the turn's accumulated usage. Prompt
+// steering splits a turn into disjoint segments, one per `session/prompt`.
+func (s *servedSession) foldAntigravitySegment(accumulated **core.TokenUsage, response promptAnswer) error {
+	if response.Usage == nil {
+		return nil
+	}
+	meta := response.Usage.Meta
+	usage := core.TokenUsageFromACP(core.HarnessKindAntigravity, *response.Usage)
+	if s.antigravityWholeTurns {
+		if err := AntigravityUsageNormalize(&usage, meta); err != nil {
+			if err := s.emit(core.RuntimeEventWarning{
+				Message: "Antigravity usage could not be reconciled; turn accounting is incomplete: " + err.Error(),
+			}); err != nil {
+				return err
+			}
+		}
+	}
+	mergeSegmentUsage(accumulated, &usage)
+	return nil
+}
+
+// mergeSegmentUsage adds one segment's usage to the turn's accumulated
+// usage.
+func mergeSegmentUsage(accumulated **core.TokenUsage, usage *core.TokenUsage) {
+	if usage == nil {
+		return
+	}
+	total := *accumulated
+	if total == nil {
+		*accumulated = usage
+		return
+	}
+	total.TotalTokens = core.SaturatingAddUint64(total.TotalTokens, usage.TotalTokens)
+	total.InputTokens = core.SaturatingAddUint64(total.InputTokens, usage.InputTokens)
+	total.OutputTokens = core.SaturatingAddUint64(total.OutputTokens, usage.OutputTokens)
+	sum := func(a, b *uint64) *uint64 {
+		if a == nil && b == nil {
+			return nil
+		}
+		var left, right uint64
+		if a != nil {
+			left = *a
+		}
+		if b != nil {
+			right = *b
+		}
+		added := core.SaturatingAddUint64(left, right)
+		return &added
+	}
+	total.ThoughtTokens = sum(total.ThoughtTokens, usage.ThoughtTokens)
+	total.CachedReadTokens = sum(total.CachedReadTokens, usage.CachedReadTokens)
+	total.CachedWriteTokens = sum(total.CachedWriteTokens, usage.CachedWriteTokens)
+	if total.Scope != core.UsageScopeTurn || usage.Scope != core.UsageScopeTurn {
+		total.Scope = core.UsageScopeUnspecified
+	}
+	total.ProviderDetails = nil
+}
+
 // startupRequestError keeps evidence from the ACP response before the
 // worker records a text error.
 func startupRequestError(err *acp.RPCError, step string) error {
@@ -241,23 +300,27 @@ func stopReasonDebug(reason schema.StopReason) string {
 
 // servedSession is the state serveSession's command loop owns.
 type servedSession struct {
-	ctx                context.Context
-	connection         *acp.Connection
-	spec               *LaunchSpec
-	requests           <-chan CommandRequest
-	events             *runtimeEventQueue
-	terminals          *TerminalRegistry
-	pending            *PendingElicitations
-	planSlot           *PlanImplementationSlot
-	opened             *Shared[*OpenedSession]
-	agentOutputCount   *AgentOutputCount
-	lastAgentMessage   *LastAgentMessage
-	grokUsage          *Collector
-	sessionID          schema.SessionId
-	configOptions      []schema.SessionConfigOption
-	modes              *schema.SessionModeState
-	enforcement        *core.ExecutionEnforcement
-	steeringSupported  bool
+	ctx               context.Context
+	connection        *acp.Connection
+	spec              *LaunchSpec
+	requests          <-chan CommandRequest
+	events            *runtimeEventQueue
+	terminals         *TerminalRegistry
+	pending           *PendingElicitations
+	planSlot          *PlanImplementationSlot
+	opened            *Shared[*OpenedSession]
+	agentOutputCount  *AgentOutputCount
+	lastAgentMessage  *LastAgentMessage
+	grokUsage         *Collector
+	sessionID         schema.SessionId
+	configOptions     []schema.SessionConfigOption
+	modes             *schema.SessionModeState
+	enforcement       *core.ExecutionEnforcement
+	steeringSupported bool
+	// usePromptSteering: Antigravity steers a running turn natively, by a
+	// second concurrent `session/prompt`, where other harnesses take the
+	// `_session/steering` request.
+	usePromptSteering  bool
 	opencodeWholeTurns bool
 	// antigravityWholeTurns: this Antigravity's prompt responses report the
 	// whole turn once verified.
@@ -343,7 +406,9 @@ func serveSession(ctx context.Context, connection *acp.Connection, spec *LaunchS
 	advertisedAirCapabilities := jsonPath(initialized.Meta, "jetbrains", "air", "capabilities")
 	nativeChildrenSupported := jsonArrayContains(advertisedAirCapabilities, "nativeSubagentSessions")
 	backgroundSubagentsSupported := jsonArrayContains(advertisedAirCapabilities, "backgroundSubagents")
-	steeringSupported := steeringSupportedFromMeta(initialized.Meta)
+	metaSteeringSupported := steeringSupportedFromMeta(initialized.Meta)
+	usePromptSteering := harness == core.HarnessKindAntigravity && !metaSteeringSupported
+	steeringSupported := metaSteeringSupported || usePromptSteering
 	availabilitySupported := jsonPath(initialized.Meta, "nativeSubagentAvailability", "supported") == true
 
 	opencodeWholeTurns := harness == core.HarnessKindOpenCode && ReportsWholeTurns(agentVersion)
@@ -842,6 +907,7 @@ func serveSession(ctx context.Context, connection *acp.Connection, spec *LaunchS
 		modes:                 modes,
 		enforcement:           enforcement,
 		steeringSupported:     steeringSupported,
+		usePromptSteering:     usePromptSteering,
 		opencodeWholeTurns:    opencodeWholeTurns,
 		antigravityWholeTurns: antigravityWholeTurns,
 		firstPromptNotBefore:  firstPromptNotBefore,
@@ -1265,6 +1331,7 @@ const (
 	turnCancelTimeout
 	turnSteeringTimeout
 	turnSteerAnswered
+	turnSteerPromptAnswered
 	turnCommand
 	turnModeRestored
 	turnShutdown
@@ -1350,6 +1417,9 @@ func (s *servedSession) prompt(requestID string, prompt []schema.ContentBlock) (
 			pendingSteer.drop()
 		}
 	}()
+	// accumulatedUsage is the usage of the prompt segments an Antigravity
+	// turn has finished so far.
+	var accumulatedUsage *core.TokenUsage
 	var steeringDeadline *time.Timer
 	timerC := func(timer *time.Timer) <-chan time.Time {
 		if timer == nil {
@@ -1410,9 +1480,11 @@ func (s *servedSession) prompt(requestID string, prompt []schema.ContentBlock) (
 			}
 		}
 		var steerAnswered <-chan asyncResult[any]
+		var steerPromptAnswered <-chan asyncResult[promptAnswer]
 		var steeringTimeout <-chan time.Time
 		if pendingSteer != nil {
 			steerAnswered = pendingSteer.response
+			steerPromptAnswered = pendingSteer.prompt
 			steeringTimeout = timerC(steeringDeadline)
 		}
 		var restored PlanModeRestoration
@@ -1423,6 +1495,7 @@ func (s *servedSession) prompt(requestID string, prompt []schema.ContentBlock) (
 		var goalEvent core.RuntimeEvent
 		var answer asyncResult[promptAnswer]
 		var steerOutcome asyncResult[any]
+		var steerPromptOutcome asyncResult[promptAnswer]
 		var command CommandRequest
 		commandOpen := true
 		var restoredMode asyncResult[RestoredPlanMode]
@@ -1471,6 +1544,8 @@ func (s *servedSession) prompt(requestID string, prompt []schema.ContentBlock) (
 				event = turnSteeringTimeout
 			case steerOutcome = <-steerAnswered:
 				event = turnSteerAnswered
+			case steerPromptOutcome = <-steerPromptAnswered:
+				event = turnSteerPromptAnswered
 			case command, commandOpen = <-s.requests:
 				event = turnCommand
 			case restoredMode = <-restored:
@@ -1507,6 +1582,49 @@ func (s *servedSession) prompt(requestID string, prompt []schema.ContentBlock) (
 			}
 		case turnPromptAnswered:
 			spec.ACPActivity.Mark()
+			if pendingSteer != nil && pendingSteer.prompt != nil {
+				// The harness accepted the concurrent prompt by ending the
+				// one it was running: the steered prompt takes over the
+				// logical turn.
+				pending := *pendingSteer
+				pendingSteer = nil
+				if answer.err == nil {
+					if err := s.foldAntigravitySegment(&accumulatedUsage, answer.value); err != nil {
+						return nil, true, err
+					}
+					if failure := core.SessionFailureFromMeta(answer.value.Meta); failure != nil && failure.IsError() {
+						diagnostic := core.TurnDiagnosticFromSessionFailure(failure)
+						_, message := sessionFailureOutcome(&diagnostic)
+						if err := s.emit(core.RuntimeEventWarning{Message: message}); err != nil {
+							return nil, true, err
+						}
+					}
+					if cancelDeadline != nil {
+						if err := connection.Notify(context.WithoutCancel(ctx), "session/cancel",
+							schema.CancelNotification{SessionID: s.sessionID}); err != nil {
+							return nil, true, err
+						}
+					}
+				} else {
+					rpc := acpRPCError(answer.err)
+					diagnostic := core.TurnDiagnosticFromACP(rpc)
+					_, warning := promptErrorOutcome(harness, rpc, &diagnostic, s.lastAgentMessage.text())
+					if warning != nil {
+						if err := s.emit(core.RuntimeEventWarning{Message: *warning}); err != nil {
+							return nil, true, err
+						}
+					}
+				}
+				stopTimer(&steeringDeadline)
+				dropActive()
+				active, dropActive = pending.prompt, pending.drop
+				if err := s.emit(core.RuntimeEventSteerApplied{
+					RequestID: pending.requestID, QueuedCommandID: pending.queuedCommandID,
+				}); err != nil {
+					return nil, true, err
+				}
+				continue
+			}
 			spec.StepClock.EndTurn()
 			// A cancelled turn is over once its prompt answers.
 			s.pending.endWithdrawal()
@@ -1546,7 +1664,7 @@ func (s *servedSession) prompt(requestID string, prompt []schema.ContentBlock) (
 			// still serve later prompts. A JSON-RPC error stays on this
 			// connection; a dead transport is recovered by runBridge via child
 			// exit or a protocol error after the session is open.
-			finished, err := s.promptFinished(requestID, answer, askedToCompact, updatesBefore, loginFingerprint)
+			finished, err := s.promptFinished(requestID, answer, askedToCompact, updatesBefore, loginFingerprint, &accumulatedUsage)
 			if err != nil {
 				return nil, true, err
 			}
@@ -1612,6 +1730,65 @@ func (s *servedSession) prompt(requestID string, prompt []schema.ContentBlock) (
 			if err := settleSteer(ctx, s.events, pending, steerOutcome); err != nil {
 				return nil, true, err
 			}
+		case turnSteerPromptAnswered:
+			stopTimer(&steeringDeadline)
+			pending := *pendingSteer
+			pendingSteer = nil
+			if steerPromptOutcome.err != nil {
+				var prepare promptSteerPrepareError
+				definite, message := false, ""
+				if errors.As(steerPromptOutcome.err, &prepare) {
+					definite, message = true, prepare.message
+				} else {
+					rpc := acpRPCError(steerPromptOutcome.err)
+					definite = rpc.Code == rpcCodeInvalidRequest || rpc.Code == rpcCodeInvalidParams ||
+						rpc.Code == rpcCodeMethodNotFound || rpc.Code == acp.ErrorCodeAuthRequired ||
+						strings.Contains(rpc.Message, "Can't add this prompt to session") ||
+						strings.Contains(rpc.Message, "waiting for a permission or question answer")
+					message = acpErrorDisplay(steerPromptOutcome.err)
+				}
+				if definite {
+					if err := s.emit(core.RuntimeEventCommandRejected{
+						RequestID: pending.requestID,
+						Reason:    core.OutcomeReasonCommandFailed,
+						Message:   fmt.Sprintf("Steering failed: %s. The prompt remains queued.", message),
+					}); err != nil {
+						return nil, true, err
+					}
+				} else if err := s.emit(core.RuntimeEventCommandInterrupted{
+					RequestID: pending.requestID,
+					Reason:    core.OutcomeReasonRuntimeFailure,
+					Message:   "Steering delivery is unconfirmed: " + message,
+				}); err != nil {
+					return nil, true, err
+				}
+				continue
+			}
+			// The harness took the steered prompt: the turn it replaces
+			// ends with it, and the steered prompt owns the logical turn.
+			if err := s.emit(core.RuntimeEventSteerApplied{
+				RequestID: pending.requestID, QueuedCommandID: pending.queuedCommandID,
+			}); err != nil {
+				return nil, true, err
+			}
+			timer := time.NewTimer(2 * time.Second)
+			select {
+			case old := <-active:
+				timer.Stop()
+				if old.err == nil {
+					if err := s.foldAntigravitySegment(&accumulatedUsage, old.value); err != nil {
+						return nil, true, err
+					}
+				}
+			case <-timer.C:
+			case <-ctx.Done():
+				timer.Stop()
+				return nil, true, ctx.Err()
+			}
+			dropActive()
+			next := make(chan asyncResult[promptAnswer], 1)
+			next <- steerPromptOutcome
+			active, dropActive = next, func() {}
 		case turnCommand:
 			if !commandOpen {
 				cancellation := connection.Notify(context.WithoutCancel(ctx), "session/cancel",
@@ -1658,7 +1835,7 @@ func (s *servedSession) prompt(requestID string, prompt []schema.ContentBlock) (
 					}
 					continue
 				}
-				steer := startSteer(ctx, connection, s.sessionID, command.RequestID, command.SteeringPrompt)
+				steer := startSteer(ctx, connection, s.sessionID, command.RequestID, command.SteeringPrompt, s.usePromptSteering)
 				pendingSteer = &steer
 				stopTimer(&steeringDeadline)
 				steeringDeadline = time.NewTimer(30 * time.Second)
@@ -1685,8 +1862,10 @@ func (s *servedSession) prompt(requestID string, prompt []schema.ContentBlock) (
 							return nil, true, err
 						}
 					} else {
-						steer := startSteer(ctx, connection, s.sessionID, command.RequestID, *command.SteeringPrompt)
+						steer := startSteer(ctx, connection, s.sessionID, command.RequestID, *command.SteeringPrompt, s.usePromptSteering)
 						pendingSteer = &steer
+						stopTimer(&steeringDeadline)
+						steeringDeadline = time.NewTimer(30 * time.Second)
 					}
 				} else {
 					if err := applyCancel(ctx, connection, s.sessionID, command.RequestID, s.events, s.terminals, s.pending); err != nil {
@@ -1853,7 +2032,7 @@ func (s *servedSession) resolveRunning(request CommandRequestResolveElicitation)
 
 // promptFinished is the PromptFinished event of a prompt the harness
 // answered, with the warnings its answer calls for emitted first.
-func (s *servedSession) promptFinished(requestID string, answer asyncResult[promptAnswer], askedToCompact bool, updatesBefore uint64, loginFingerprint *string) (core.RuntimeEvent, error) {
+func (s *servedSession) promptFinished(requestID string, answer asyncResult[promptAnswer], askedToCompact bool, updatesBefore uint64, loginFingerprint *string, accumulated **core.TokenUsage) (core.RuntimeEvent, error) {
 	spec := s.spec
 	harness := spec.Harness
 	var usage *core.TokenUsage
@@ -1956,6 +2135,8 @@ func (s *servedSession) promptFinished(requestID string, answer asyncResult[prom
 		}
 		stopReason = reason
 	}
+	mergeSegmentUsage(accumulated, usage)
+	usage, *accumulated = *accumulated, nil
 	if diagnostic != nil && core.TurnDiagnosticReportsAuthFailure(diagnostic) {
 		diagnostic.LoginFingerprint = loginFingerprint
 	}
