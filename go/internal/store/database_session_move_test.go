@@ -417,6 +417,54 @@ func TestMoveDestinationFencePurgesOnlySourceAndHistoricalClosedBorrowers(t *tes
 	}
 }
 
+func TestInPlaceMoveOutcomeDoesNotFailACloseOwnedRow(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "controller.sqlite")
+	record := session("moving", "project")
+	record.State = core.SessionStateClosing
+	moveTestSaveSession(t, path, &record)
+	connection := moveTestOpen(t, path)
+	intent := moveTestOperation(&record)
+	intent.InPlace = true
+	intent.Phase = core.MovePhaseCancelled
+	intent.CancellationRequested = true
+	moveTestSave(t, connection, &intent)
+	if _, err := connection.Exec("UPDATE session_moves SET close_requested_operation_id=operation_id WHERE session_id=?1", record.ID); err != nil {
+		t.Fatal(err)
+	}
+	failure := "failure"
+	stateOf := func() core.SessionState {
+		t.Helper()
+		state, err := LoadStateFrom(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return state.Sessions.Index(record.ID).State
+	}
+	failed, err := saveMoveOutcomeWith(connection, &intent, &failure, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if failed {
+		t.Fatal("the Move failed a Close-owned row")
+	}
+	if state := stateOf(); state != core.SessionStateClosing {
+		t.Fatalf("state %s", state)
+	}
+	if _, err := connection.Exec("UPDATE session_moves SET close_requested_operation_id=NULL WHERE session_id=?1", record.ID); err != nil {
+		t.Fatal(err)
+	}
+	failed, err = saveMoveOutcomeWith(connection, &intent, &failure, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !failed {
+		t.Fatal("the Move did not fail its own Closing row")
+	}
+	if state := stateOf(); state != core.SessionStateError {
+		t.Fatalf("state %s", state)
+	}
+}
+
 func TestMoveOutcomeCommitsTheMessageWithTheResultAndRollsBackBothOnFailure(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "controller.sqlite")
 	record := session("moving", "project")
@@ -433,7 +481,7 @@ func TestMoveOutcomeCommitsTheMessageWithTheResultAndRollsBackBothOnFailure(t *t
 	intent.Phase = core.MovePhaseFailed
 	diagnostic, message := "private diagnostic", "public message"
 	intent.Error = &diagnostic
-	if saveMoveOutcomeWith(connection, &intent, &message, true) == nil {
+	if _, err := saveMoveOutcomeWith(connection, &intent, &message, true); err == nil {
 		t.Fatal("the refused message must fail the outcome")
 	}
 	if loaded := moveTestLoad(t, connection, record.ID); loaded == nil || loaded.Phase != core.MovePhaseCapturing {
@@ -449,7 +497,7 @@ func TestMoveOutcomeCommitsTheMessageWithTheResultAndRollsBackBothOnFailure(t *t
 	if _, err := connection.Exec("DROP TRIGGER refuse_move_message"); err != nil {
 		t.Fatal(err)
 	}
-	if err := saveMoveOutcomeWith(connection, &intent, &message, true); err != nil {
+	if _, err := saveMoveOutcomeWith(connection, &intent, &message, true); err != nil {
 		t.Fatal(err)
 	}
 	connection.Close()

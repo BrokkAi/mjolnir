@@ -189,7 +189,7 @@ func (r LifecycleFailureReason) String() string {
 	case LifecycleFailureReasonRetainedMoveSource:
 		return "Suspension interrupted Move before the destination was ready; the source workspace was kept. Resume the session to repair its runtime, then retry suspension."
 	case LifecycleFailureReasonUnsealedMoveSource:
-		return "Suspension could not establish a sealed Move checkpoint. Resume the session to repair its runtime, then retry suspension; existing environments and recovery data were kept."
+		return "Suspension could not establish a sealed Move checkpoint. Resume the session with `mj resume` using its current profile and target, then retry suspension, or run `mj destroy --session <id>` to discard the session. Existing environments and recovery data were kept."
 	case LifecycleFailureReasonHarnessUnavailable:
 		return "Suspension could not save the session without its harness, which failed to open; the environment was kept. Resume the session to retry its harness, or destroy it."
 	}
