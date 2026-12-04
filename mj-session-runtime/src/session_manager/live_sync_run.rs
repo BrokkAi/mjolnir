@@ -306,7 +306,9 @@ async fn run_live_sync_inner(
             metrics.publish = publish_started.elapsed();
         }
         match outcome {
-            crate::database::PublishOutcome::Published { replaced_build_dir } => {
+            crate::database::PublishOutcome::Published {
+                replaced_build_dir, ..
+            } => {
                 if let Some(old) = replaced_build_dir {
                     tokio::fs::remove_dir_all(layout.session_mirror_build_dir(&session_id, &old))
                         .await?;
