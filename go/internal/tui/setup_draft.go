@@ -137,13 +137,22 @@ func (d *SetupDialog) openPage(path []string) {
 	d.form = chat.NewDialog[SetupControl]()
 }
 
-func (d *SetupDialog) togglePath(path []string) {
+func (d *SetupDialog) togglePath(path []string, capabilities *core.ProfileCapabilitiesSnapshot) {
+	before := setupValueClone(d.draft)
 	notice, err := client.Toggle(&d.draft, path)
 	if err != nil {
 		panic(fmt.Sprintf("declared checkbox exists: %v", err))
 	}
 	if len(path) == 3 && path[0] == "profiles" && path[2] == "enabled" {
 		d.invalidateReviewValidationFor(&path[1])
+	}
+	if warning := client.ProfileChangeNotice(before, d.draft, capabilities); warning != nil {
+		if notice != nil {
+			combined := *notice + " " + *warning
+			notice = &combined
+		} else {
+			notice = warning
+		}
 	}
 	if notice != nil {
 		d.notice = notice
@@ -549,8 +558,18 @@ func (d *SetupDialog) save(capabilities *core.ProfileCapabilitiesSnapshot) Dashb
 	}
 	config, err := client.ConfigFromDraft(d.draft)
 	var failure *string
+	var orphaned []core.OrphanedModelUse
+	if err == nil {
+		var original core.Config
+		if json.Unmarshal([]byte(d.original), &original) == nil {
+			orphaned = capabilities.OrphanedModelUses(&original, &config)
+		}
+	}
 	if err != nil {
 		message := err.Error()
+		failure = &message
+	} else if len(orphaned) != 0 {
+		message := core.FormatOrphanedModelUsesRefusal(orphaned)
 		failure = &message
 	} else if d.reviewValidation != nil {
 		// Full validation reads profile files and needs resolved secrets.

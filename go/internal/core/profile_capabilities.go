@@ -7,6 +7,8 @@ package core
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
+	"strings"
 )
 
 // CapabilityStateKind is the variant of a CapabilityState. The zero value is
@@ -108,6 +110,270 @@ func (s ProfileCapabilitiesSnapshot) MarshalJSON() ([]byte, error) {
 	value := plain(s)
 	value.Profiles = workerLaunchNonNilMap(value.Profiles)
 	return json.Marshal(value)
+}
+
+// ProfileChangeKind is the profile edit that withdrew a configured model or
+// effort.
+type ProfileChangeKind int
+
+const (
+	ProfileChangeKindDisabled ProfileChangeKind = iota
+	ProfileChangeKindRemoved
+	ProfileChangeKindRestricted
+)
+
+// ProfileChange is one profile an orphaning edit touched, and how.
+type ProfileChange struct {
+	ID   string
+	Kind ProfileChangeKind
+}
+
+type OrphanedModelUse struct {
+	Profiles []ProfileChange
+	Section  string
+	Model    string
+	Effort   *string
+}
+
+func (u *OrphanedModelUse) selection() string {
+	if u.Effort != nil {
+		return fmt.Sprintf("\"%s\" (effort \"%s\")", u.Model, *u.Effort)
+	}
+	return fmt.Sprintf("\"%s\"", u.Model)
+}
+
+// FormatOrphanedModelUsesRefusal explains which profile edits must be
+// accompanied by model selection edits.
+func FormatOrphanedModelUsesRefusal(orphaned []OrphanedModelUse) string {
+	profiles := map[string]ProfileChangeKind{}
+	for _, use := range orphaned {
+		for _, change := range use.Profiles {
+			profiles[change.ID] = change.Kind
+		}
+	}
+	changes := make([]string, 0, len(profiles))
+	for _, id := range sortedKeys(profiles) {
+		verb := "disable"
+		switch profiles[id] {
+		case ProfileChangeKindRemoved:
+			verb = "remove"
+		case ProfileChangeKindRestricted:
+			verb = "restrict models on"
+		}
+		changes = append(changes, fmt.Sprintf("%s profile \"%s\"", verb, id))
+	}
+	uses := make([]string, 0, len(orphaned))
+	for index := range orphaned {
+		use := &orphaned[index]
+		unavailable := "it"
+		if use.Effort != nil {
+			unavailable = "that effort"
+		}
+		uses = append(uses, fmt.Sprintf("model %s is still used by %s and no other enabled profile offers %s",
+			use.selection(), use.Section, unavailable))
+	}
+	remedy := "Update these selections or keep profiles offering them enabled."
+	if len(orphaned) == 1 && orphaned[0].Effort == nil {
+		remedy = "Remove it there or keep a profile offering it enabled."
+	}
+	return fmt.Sprintf("Cannot %s: %s. %s", strings.Join(changes, " and "), strings.Join(uses, "; "), remedy)
+}
+
+// FormatOrphanedModelUsesNotice is a short, actionable warning while a
+// Settings draft is still being edited.
+func FormatOrphanedModelUsesNotice(orphaned []OrphanedModelUse) *string {
+	if len(orphaned) == 0 {
+		return nil
+	}
+	uses := make([]string, 0, len(orphaned))
+	for index := range orphaned {
+		uses = append(uses, fmt.Sprintf("%s from %s", orphaned[index].selection(), orphaned[index].Section))
+	}
+	notice := fmt.Sprintf("Remove %s before saving.", strings.Join(uses, "; "))
+	return &notice
+}
+
+func modelOffersEqual(left, right ModelOffer) bool {
+	return slices.Equal(left.Models, right.Models) && slices.Equal(left.ExcludedScopes, right.ExcludedScopes)
+}
+
+// OrphanedModelUses proves that a profile edit withdraws a configured
+// selection. Unknown discovery never proves absence, and unrelated edits
+// never run this check.
+func (s *ProfileCapabilitiesSnapshot) OrphanedModelUses(before, after *Config) []OrphanedModelUse {
+	type changedProfile struct {
+		id      string
+		profile HarnessProfile
+		kind    ProfileChangeKind
+	}
+	var changed []changedProfile
+	for id, profile := range before.EnabledProfiles() {
+		next, ok := after.Profiles[id]
+		var kind ProfileChangeKind
+		switch {
+		case !ok:
+			kind = ProfileChangeKindRemoved
+		case !next.Enabled:
+			kind = ProfileChangeKindDisabled
+		case !modelOffersEqual(next.ModelOffer(), profile.ModelOffer()):
+			kind = ProfileChangeKindRestricted
+		default:
+			continue
+		}
+		changed = append(changed, changedProfile{id: id, profile: profile, kind: kind})
+	}
+	if len(changed) == 0 {
+		return []OrphanedModelUse{}
+	}
+	// EnabledProfiles walks in id order already (Rust sorts here).
+	// Offers can change without changing the discovery key. Apply the
+	// draft's offer to ready entries, retaining efforts by launch value.
+	var remaining []*ProfileCapabilities
+	for id, profile := range after.EnabledProfiles() {
+		entry, ok := s.Profiles[profile.CapabilitiesKey(id)]
+		if !ok {
+			if previous, found := before.Profiles[id]; found && !slices.Equal(previous.Models, profile.Models) {
+				entry, ok = s.Profiles[previous.CapabilitiesKey(id)]
+			}
+		}
+		if !ok {
+			remaining = append(remaining, nil)
+			continue
+		}
+		if entry.Choices.Kind == CapabilityStateReady {
+			offer := profile.ModelOffer()
+			entry.Choices.Value = entry.Choices.Value.RestrictedTo(&offer)
+		}
+		remaining = append(remaining, &entry)
+	}
+	pending := slices.ContainsFunc(remaining, func(entry *ProfileCapabilities) bool {
+		return entry == nil || entry.Choices.Kind == CapabilityStatePending
+	})
+	type readyEntry struct {
+		choices ProfileConfig
+		efforts map[string]CapabilityState[[]SessionConfigChoice]
+	}
+	var ready []readyEntry
+	for _, entry := range remaining {
+		if entry != nil && entry.Choices.Kind == CapabilityStateReady {
+			ready = append(ready, readyEntry{choices: entry.Choices.Value, efforts: entry.Efforts})
+		}
+	}
+	var allModels []SessionConfigChoice
+	for id, profile := range before.EnabledProfiles() {
+		entry, ok := s.Profiles[profile.CapabilitiesKey(id)]
+		if !ok || entry.Choices.Kind != CapabilityStateReady {
+			continue
+		}
+		offer := profile.ModelOffer()
+		allModels = append(allModels, entry.Choices.Value.RestrictedTo(&offer).Models...)
+	}
+	for _, entry := range ready {
+		allModels = append(allModels, entry.choices.Models...)
+	}
+	type selectionUse struct {
+		section string
+		choice  SubagentChoice
+	}
+	var uses []selectionUse
+	for _, section := range []struct {
+		name    string
+		choices []SubagentChoice
+	}{
+		{"Sub-agents › Primary", after.Subagents.Primary},
+		{"Sub-agents › Straightforward", after.Subagents.Straightforward},
+		{"Sub-agents › Subtle", after.Subagents.Subtle},
+		{"Sub-agents › Oracle", after.Subagents.Oracle},
+		{"Code Review › Reviewers", after.Review.Reviewers},
+	} {
+		for _, choice := range section.choices {
+			uses = append(uses, selectionUse{section.name, choice})
+		}
+	}
+	if after.Review.BriefWriter != nil {
+		if choice := after.Review.BriefWriter.Choice(); choice != nil {
+			uses = append(uses, selectionUse{"Code Review › Brief writer", *choice})
+		}
+	}
+	orphaned := []OrphanedModelUse{}
+	for _, use := range uses {
+		choice := use.choice
+		if strings.TrimSpace(choice.Model) == "" {
+			continue
+		}
+		identity := ModelID(allModels, choice.Model)
+		type matchingOffer struct {
+			offer   ModelCatalogModelOffer
+			efforts map[string]CapabilityState[[]SessionConfigChoice]
+		}
+		var matching []matchingOffer
+		for _, entry := range ready {
+			if offer, ok := Offer(entry.choices.Models, identity, choice.Model); ok {
+				matching = append(matching, matchingOffer{offer, entry.efforts})
+			}
+		}
+		var effort *string
+		if len(matching) != 0 {
+			if choice.Effort == nil || *choice.Effort == "adaptive" {
+				continue
+			}
+			requested := *choice.Effort
+			if slices.ContainsFunc(matching, func(match matchingOffer) bool {
+				values, ok := match.efforts[match.offer.Value]
+				return !(ok && values.Kind == CapabilityStateReady && !slices.ContainsFunc(values.Value, func(value SessionConfigChoice) bool {
+					return value.Value == requested
+				}))
+			}) {
+				continue
+			}
+			effort = &requested
+		}
+		if pending {
+			continue
+		}
+		var profiles []ProfileChange
+		for _, change := range changed {
+			entry, ok := s.Profiles[change.profile.CapabilitiesKey(change.id)]
+			if !ok || entry.Choices.Kind != CapabilityStateReady {
+				continue
+			}
+			beforeOffer := change.profile.ModelOffer()
+			beforeChoices := entry.Choices.Value.RestrictedTo(&beforeOffer)
+			offer, ok := Offer(beforeChoices.Models, identity, choice.Model)
+			if !ok {
+				continue
+			}
+			if effort != nil {
+				values, ok := entry.Efforts[offer.Value]
+				if !(ok && values.Kind == CapabilityStateReady && slices.ContainsFunc(values.Value, func(value SessionConfigChoice) bool {
+					return value.Value == *effort
+				})) {
+					continue
+				}
+			}
+			if change.kind == ProfileChangeKindRestricted {
+				afterOffer := after.Profiles[change.id].ModelOffer()
+				restricted := entry.Choices.Value.RestrictedTo(&afterOffer)
+				// Allow-lists remove models, not individual efforts.
+				if _, ok := Offer(restricted.Models, identity, choice.Model); ok {
+					continue
+				}
+			}
+			profiles = append(profiles, ProfileChange{ID: change.id, Kind: change.kind})
+		}
+		if len(profiles) == 0 {
+			continue
+		}
+		orphan := OrphanedModelUse{Profiles: profiles, Section: use.section, Model: choice.Model, Effort: effort}
+		if !slices.ContainsFunc(orphaned, func(previous OrphanedModelUse) bool {
+			return previous.Section == orphan.Section && previous.Model == orphan.Model &&
+				((previous.Effort == nil) == (orphan.Effort == nil)) &&
+				(previous.Effort == nil || *previous.Effort == *orphan.Effort)
+		}) {
+			orphaned = append(orphaned, orphan)
+		}
+	}
+	return orphaned
 }
 
 // Options: completed profiles contribute choices while pending profiles

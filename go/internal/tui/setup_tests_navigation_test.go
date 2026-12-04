@@ -4,11 +4,13 @@ package tui
 
 import (
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/BrokkAi/acp-go/jsonvalue"
 	uv "github.com/charmbracelet/ultraviolet"
 
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
@@ -331,7 +333,7 @@ func TestRuntimesPageJumpsToMachinesKeepingTheDraft(t *testing.T) {
 	dashboard.beginSettingsSection("targets", nil)
 	dialog := setupDialog(t, dashboard)
 	// An unsaved edit anywhere in the draft must survive the jump.
-	dialog.togglePath([]string{"profiles", "codex-1", "enabled"})
+	dialog.togglePath([]string{"profiles", "codex-1", "enabled"}, &dashboard.profileCapabilities)
 	if !dialog.isDirty() {
 		t.Fatal("the toggle is an edit")
 	}
@@ -491,4 +493,63 @@ func TestWheelScrollsSettingsBodyWithoutMovingFocus(t *testing.T) {
 	if path, ok := setupDialog(t, dashboard).focusedPath(); ok != focusOK || !slices.Equal(path, focus) {
 		t.Fatalf("focus moved from %v to %v", focus, path)
 	}
+}
+
+func TestDisablingASelectedModelsProfileWarnsAndRefusesSaveUntilSelectionIsRemoved(t *testing.T) {
+	dashboard := dashboardWithSession(stoppedSession())
+	dashboard.config.Mut().Subagents.Straightforward = []core.SubagentChoice{{Model: "grok-4.7"}}
+	profiles := map[string]core.ProfileCapabilities{}
+	for id, profile := range dashboard.config.Get().EnabledProfiles() {
+		models := []core.SessionConfigChoice{}
+		if id == "codex-1" {
+			models = []core.SessionConfigChoice{{Value: "grok-4.7", Name: "Grok"}}
+		}
+		profiles[profile.CapabilitiesKey(id)] = core.ProfileCapabilities{
+			Choices: core.CapabilityState[core.ProfileConfig]{Kind: core.CapabilityStateReady, Value: core.ProfileConfig{
+				Models:  models,
+				Efforts: []core.SessionConfigChoice{},
+			}},
+		}
+	}
+	capabilities := core.ProfileCapabilitiesSnapshot{Profiles: profiles}
+	dashboard.SetProfileCapabilities(core.DeepClone(capabilities))
+	section := "profiles"
+	dashboard.beginSettingsSection(section, nil)
+	dialog := setupDialog(t, dashboard)
+	dialog.togglePath([]string{"profiles", "codex-1", "enabled"}, &capabilities)
+	if dialog.notice == nil || *dialog.notice != "Disabled profile \"codex-1\". Remove \"grok-4.7\" from Sub-agents › Straightforward before saving." {
+		t.Fatalf("notice %v", dialog.notice)
+	}
+	if action := dialog.save(&capabilities); !reflect.DeepEqual(action, DashboardAction(DashboardActionNone{})) {
+		t.Fatalf("save = %#v", action)
+	}
+	if dialog.notice == nil || !strings.Contains(*dialog.notice, "Cannot disable profile \"codex-1\"") {
+		t.Fatalf("notice %v", dialog.notice)
+	}
+	if !navigationSetDraftValue(dialog.draft, []string{"subagents", "straightforward"}, []any{}) {
+		t.Fatal("the draft has subagents.straightforward")
+	}
+	if action := dialog.save(&capabilities); func() bool { _, ok := action.(DashboardActionSaveSetup); return !ok }() {
+		t.Fatalf("save = %#v", action)
+	}
+}
+
+// navigationSetDraftValue replaces the value at path in a draft, as
+// assigning through Rust's IndexMut on a serde_json Value does.
+func navigationSetDraftValue(draft any, path []string, value any) bool {
+	object, ok := draft.(jsonvalue.Object)
+	if !ok || len(path) == 0 {
+		return false
+	}
+	for index := range object {
+		if object[index].Key != path[0] {
+			continue
+		}
+		if len(path) == 1 {
+			object[index].Value = value
+			return true
+		}
+		return navigationSetDraftValue(object[index].Value, path[1:], value)
+	}
+	return false
 }

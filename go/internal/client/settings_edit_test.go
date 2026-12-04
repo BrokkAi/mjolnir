@@ -23,6 +23,36 @@ func settingsJSON(t *testing.T, text string) any {
 	return value
 }
 
+func TestProfileToggleNoticeIdentifiesSelectionsThatMustBeRemoved(t *testing.T) {
+	config := core.DefaultConfig()
+	profile := core.NewHarnessProfile(core.HarnessKindGrok, "/profiles/grok1")
+	capabilities := core.ProfileCapabilitiesSnapshot{Profiles: map[string]core.ProfileCapabilities{
+		profile.CapabilitiesKey("grok1"): {
+			Choices: core.CapabilityState[core.ProfileConfig]{Kind: core.CapabilityStateReady, Value: core.ProfileConfig{
+				Models:  []core.SessionConfigChoice{{Value: "grok-4.7", Name: "Grok"}},
+				Efforts: []core.SessionConfigChoice{},
+			}},
+		},
+	}}
+	config.Profiles = map[string]core.HarnessProfile{"grok1": profile}
+	config.Subagents.Straightforward = []core.SubagentChoice{{Model: "grok-4.7"}}
+	_, before := DraftOpen(&config)
+	after := settingsClone(before)
+	if _, err := Toggle(&after, []string{"profiles", "grok1", "enabled"}); err != nil {
+		t.Fatal(err)
+	}
+	notice := ProfileChangeNotice(before, after, &capabilities)
+	if notice == nil || *notice != "Remove \"grok-4.7\" from Sub-agents › Straightforward before saving." {
+		t.Fatalf("notice %v", notice)
+	}
+	if !settingsPointerMut(&after, Pointer([]string{"subagents", "straightforward"}), func(value *any) { *value = []any{} }) {
+		t.Fatal("the draft has subagents.straightforward")
+	}
+	if notice := ProfileChangeNotice(before, after, &capabilities); notice != nil {
+		t.Fatalf("notice %q", *notice)
+	}
+}
+
 // Reviewers are load-balanced across enabled profiles, so disabling one
 // leaves `[review]` as it was.
 func TestDisablingAProfileLeavesReviewUnchanged(t *testing.T) {
