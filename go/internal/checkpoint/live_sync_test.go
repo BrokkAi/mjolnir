@@ -74,9 +74,16 @@ func TestLiveSyncSqlitePageDeltaReconstructsALiveWalSnapshot(t *testing.T) {
 		State:    core.KnownFileStatePages{PageSize: pageSize, PageHashes: hashes},
 	}
 	execTestDatabase(t, live, "INSERT INTO session VALUES ('second')")
+	// A second connection holds a write transaction open, uncommitted, while
+	// the snapshot is taken. Rust runs it on a thread that waits to commit;
+	// the connection is the same, so the test holds it from this goroutine.
+	writer := openTestDatabase(t, db)
+	defer writer.Close()
+	execTestDatabase(t, writer, "BEGIN IMMEDIATE; INSERT INTO session VALUES ('uncommitted');")
 	secondDir := filepath.Join(dir, "second")
 	checkpointMkdirAll(t, secondDir)
 	second := checkpointMust(CollectNativeSyncArtifacts(core.HarnessKindOpenCode, home, "s", false, secondDir))(t)[0]
+	execTestDatabase(t, writer, "COMMIT;")
 	sourceFile, ok := second.Artifact.Data.(core.NativeArtifactDataFile)
 	if !ok {
 		t.Fatal("expected staged DB")
