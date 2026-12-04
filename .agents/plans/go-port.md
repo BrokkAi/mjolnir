@@ -65,7 +65,8 @@ The 2026-11-24 audit of the ported tests (below) found the same weakening habits
 - [ ] Milestone 4: all Go; the credential-free scripts in `tests/e2e/` pass against `go/bin/mj`.
 - [x] (2026-11-24) Target chosen with the owner: Rust commit 5b68df737 (what the in-flight v2.75.0 tag pointed at that day; the commit, not the tag, is the target); it is ahead of the 3dde0c11b baseline and contains the five Rust commits already carried into `go/`.
 - [x] (2026-12-02) Replay set up. Nothing had landed in `go/` since 2026-11-24 while Rust moved from v2.74.0 to v2.79.0 (relay protocol 85 to 102, store schema 153 to 170). Target moved to b8e8ee112 at the owner's request; `go/scripts/rust-replay.py` replaces `rust-changes.sh` and lists 501 Rust commits to replay in 497 steps; `.agents/docs/go-port/replay-brief.md` holds the rules for the agents that replay and review them. `go build ./...` passed on Go 1.27.3 before the first replayed commit.
-- [ ] Replay the Rust commits from 3dde0c11b to the target b8e8ee112 that touch what `go/` has, one Go commit each, in order (`go/scripts/rust-replay.py --count` says how many remain). Then build the Rust reference at the target and rerun the scenario suite.
+- [x] (2026-12-04) Replayed the Rust commits from 3dde0c11b to b8e8ee112 that touch what `go/` has, one Go commit each, in 42 batches (each built and tested once, its slow packages run whole afterwards, and each reviewed against Rust by an independent agent).
+- [ ] (2026-12-04) Target moved to Rust master 3217ae3ec (past v2.81.1): 234 commits in 830 steps remain (`go/scripts/rust-replay.py --count`); writers on Sonnet 5.5 at xhigh effort from batch 43.
 - [ ] Later releases: replay commit by commit after milestone 4.
 
 
