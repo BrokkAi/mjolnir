@@ -394,7 +394,11 @@ func ensureProjectMemoryReplica(memory *core.ProjectMemoryLaunchConfig) error {
 			return err
 		}
 		defer os.RemoveAll(baseline)
-		if err := copyReloadOverlay(memory.Root, baseline); err != nil {
+		tree, err := snapshotMemoryDocuments(memory.Root)
+		if err != nil {
+			return err
+		}
+		if err := core.RenderMemoryTree(baseline, &tree, false); err != nil {
 			return err
 		}
 		if err := os.Rename(baseline, memory.BaselineRoot); err != nil {

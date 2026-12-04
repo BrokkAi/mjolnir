@@ -136,6 +136,33 @@ func memoryRecordBareConfig(root string) core.ProjectMemoryLaunchConfig {
 	}
 }
 
+// Hard-won: 0d930fcd3: untracked links prevented startup of a legacy replica without a baseline.
+func TestLegacyReplicaWithoutBaselineSeedsOnlyTrackedDocuments(t *testing.T) {
+	temp := memoryRecordTempDir(t)
+	memory := memoryRecordBareConfig(temp)
+	if err := os.MkdirAll(memory.Root, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	memoryRecordWrite(t, filepath.Join(memory.Root, "note.md"), "tracked")
+	outside := filepath.Join(temp, "outside")
+	memoryRecordWrite(t, outside, "outside")
+	if err := os.Symlink(outside, filepath.Join(memory.Root, "link.md")); err != nil {
+		t.Fatal(err)
+	}
+	if err := prepareProjectMemory(&memory, "session"); err != nil {
+		t.Fatal(err)
+	}
+	if got := memoryRecordMust(loadMemoryRecord(&memory))(t).Base; !maps.Equal(got.Files, map[string]string{"/note.md": "tracked"}) {
+		t.Fatalf("base = %v", got.Files)
+	}
+	if link, err := os.Readlink(filepath.Join(memory.Root, "link.md")); err != nil || link != outside {
+		t.Fatalf("link.md = %q, %v", link, err)
+	}
+	if _, err := os.Lstat(filepath.Join(memory.BaselineRoot, "link.md")); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("the baseline copied the link: %v", err)
+	}
+}
+
 // Hard-won: 56bbaa82d: a consumed seed prevented restart after the replica was removed.
 func TestRestartWithoutSeedRecreatesReplicaFromRecordBase(t *testing.T) {
 	memory := memoryRecordBareConfig(memoryRecordTempDir(t))
