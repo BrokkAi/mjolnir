@@ -4908,6 +4908,41 @@ CREATE INDEX IF NOT EXISTS idx_role_assignment_changes_time ON role_assignment_c
 		}
 	}
 
+	// Breaking: older writers would advance projections without the mailbox
+	// sidecar.
+	if version < 168 {
+		if err := func() error {
+			transaction, err := connection.Begin()
+			if err != nil {
+				return err
+			}
+			defer transaction.Rollback()
+			if _, err := transaction.Exec(`
+            CREATE TABLE IF NOT EXISTS mailbox_delivery_state (
+                session_id TEXT NOT NULL REFERENCES sessions(session_id) ON DELETE CASCADE,
+                event_key TEXT NOT NULL, sender_session_id TEXT, from_parent INTEGER NOT NULL DEFAULT 0,
+                delivery_path TEXT, carrier_command_id TEXT, explicitly_acknowledged INTEGER NOT NULL DEFAULT 0,
+                accepted_ordinal INTEGER, claimed_ordinal INTEGER, updated_at_ms INTEGER NOT NULL,
+                discarded_reason TEXT,
+                PRIMARY KEY(session_id, event_key)
+            ) STRICT;
+            CREATE TABLE IF NOT EXISTS subagent_turn_handbacks (
+                session_id TEXT NOT NULL REFERENCES sessions(session_id) ON DELETE CASCADE,
+                root_command_id TEXT NOT NULL, message TEXT NOT NULL, recorded_at_ms INTEGER NOT NULL,
+                PRIMARY KEY(session_id, root_command_id)
+            ) STRICT;
+            UPDATE schema_compatibility SET minimum_compatible_version = 168 WHERE singleton = 1;
+            INSERT INTO schema_migrations(version, applied_at) VALUES (168, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
+            PRAGMA user_version=168;
+        `); err != nil {
+				return err
+			}
+			return transaction.Commit()
+		}(); err != nil {
+			return err
+		}
+	}
+
 	/// Trigger body that removes a gone session's rows. `gone` is `OLD` or `NEW`.
 	///
 	/// A watch the session created keeps going with no creator while another live

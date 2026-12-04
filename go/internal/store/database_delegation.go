@@ -523,6 +523,26 @@ type SubagentFinishReport struct {
 	Report   core.SubagentFinishedReport
 }
 
+// unansweredKeysListedInReports is the keys already named in durable finish
+// reports for this parent and child.
+func unansweredKeysListedInReports(connection Queryer, parent, child string) (map[string]struct{}, error) {
+	keys, err := valuesQueryMap(connection,
+		"SELECT DISTINCT keys.value FROM mailbox_outbox AS report, json_each(report.event_json, '$.body.report.unanswered_event_keys') AS keys WHERE report.target_session_id=?1 AND report.event_key LIKE 'subagent-finished-%' AND json_extract(report.event_json, '$.body.report.child_session_id')=?2",
+		[]any{parent, child}, func(rows *sql.Rows) (string, error) {
+			var key string
+			err := rows.Scan(&key)
+			return key, err
+		})
+	if err != nil {
+		return nil, err
+	}
+	set := make(map[string]struct{}, len(keys))
+	for _, key := range keys {
+		set[key] = struct{}{}
+	}
+	return set, nil
+}
+
 // subagentFinishedEvent is the mailbox event that carries report under key.
 func subagentFinishedEvent(key string, report core.SubagentFinishedReport) (string, error) {
 	event := core.MailboxEvent{
@@ -614,7 +634,30 @@ func EnqueueSubagentReports(parent string, reports []SubagentFinishReport, failu
 			if alreadyEnqueued {
 				continue
 			}
-			event, err := subagentFinishedEvent(key, finished.Report)
+			previouslyAdvised, err := unansweredKeysListedInReports(transaction, parent, childID)
+			if err != nil {
+				return false, err
+			}
+			report := finished.Report
+			// Fresh slices: the caller's report keeps its own.
+			report.UnansweredEventKeys = nil
+			for _, key := range finished.Report.UnansweredEventKeys {
+				if _, advised := previouslyAdvised[key]; !advised {
+					report.UnansweredEventKeys = append(report.UnansweredEventKeys, key)
+				}
+			}
+			report.MessageDeliveries = nil
+			for _, delivery := range finished.Report.MessageDeliveries {
+				var object map[string]any
+				_ = json.Unmarshal(delivery, &object)
+				status, isStatus := object["status"].(string)
+				eventKey, isKey := object["event_key"].(string)
+				_, advised := previouslyAdvised[eventKey]
+				if !(isStatus && status == "unanswered") || !isKey || !advised {
+					report.MessageDeliveries = append(report.MessageDeliveries, delivery)
+				}
+			}
+			event, err := subagentFinishedEvent(key, report)
 			if err != nil {
 				return false, err
 			}

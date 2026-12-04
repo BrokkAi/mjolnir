@@ -404,6 +404,12 @@ func TestSecondaryConnectionsPublishCommittedRecordsBeforeTheWriteReply(t *testi
 // session it changed and equal to what the store holds.
 func TestStartupGroupsAndSubagentReportsArePublishedPerSession(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "controller.sqlite")
+	for _, id := range []string{"first", "second"} {
+		record := session(id, "project")
+		if err := SaveSessionTo(path, &record); err != nil {
+			t.Fatal(err)
+		}
+	}
 	owner := committedTestWriter(t, path)
 	before := committedSnapshot(t, owner.writer)
 	if !before.StartupGroups.IsEmpty() || !before.SubagentReports.IsEmpty() {

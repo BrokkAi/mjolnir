@@ -1093,6 +1093,8 @@ func SubagentCompletionFrom(result *SubagentToolResult) SubagentCompletion {
 		"turn_id",
 		"command_id",
 		"accepted_ordinal",
+		"event_key",
+		"delivery_path",
 		"error",
 	} {
 		if member, ok := transcriptGet(value, key); ok {
