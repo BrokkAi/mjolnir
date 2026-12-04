@@ -15,6 +15,210 @@ mod mirror_tests {
     use mj_core::relay::{GitCapture, SyncType};
 
     #[test]
+    fn mirror_restore_checkout_retry_preserves_parent_state() {
+        const CHILD: &str = "MJ_MIRROR_CHECKOUT_RETRY_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            let dir = tempfile::tempdir().unwrap();
+            IsolatedTest::new(test_name(
+                module_path!(),
+                "mirror_restore_checkout_retry_preserves_parent_state",
+            ))
+            .env(CHILD, "1")
+            .isolated_store(dir.path())
+            .run();
+            return;
+        }
+        let _writer = crate::database::install_isolated_test_writer();
+        let temp = tempfile::tempdir().unwrap();
+        let git = |dir: &std::path::Path, args: &[&str]| {
+            let output = std::process::Command::new("git")
+                .args(args)
+                .current_dir(dir)
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "git {args:?}: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            String::from_utf8(output.stdout).unwrap().trim().to_owned()
+        };
+        let origin = temp.path().join("origin.git");
+        git(temp.path(), &["init", "--bare", origin.to_str().unwrap()]);
+        git(temp.path(), &["clone", origin.to_str().unwrap(), "source"]);
+        let source = temp.path().join("source");
+        git(&source, &["config", "user.email", "test@example.com"]);
+        git(&source, &["config", "user.name", "Test"]);
+        std::fs::write(source.join("tracked"), b"base\n").unwrap();
+        git(&source, &["add", "tracked"]);
+        git(&source, &["commit", "-m", "base"]);
+        git(&source, &["push", "origin", "HEAD"]);
+        std::fs::write(source.join("tracked"), b"commit\n").unwrap();
+        git(&source, &["commit", "-am", "unpushed"]);
+        let head = git(&source, &["rev-parse", "HEAD"]);
+        std::fs::write(source.join("tracked"), b"edited\n").unwrap();
+        let session = checkpoint_test_session("mirror-checkout-retry");
+        crate::database::save_session(&session).unwrap();
+        let mut projection = mj_core::state::MaterializedSession::empty(&session.id);
+        projection.session_title = Some("retained projection".into());
+        crate::database::save_materialized_session(&projection).unwrap();
+        let mut config = mj_core::config::Config::default();
+        config
+            .bundles
+            .insert(session.bundle_id.clone(), local_bundle(&origin));
+        let mut state = mj_core::state::State::default();
+        state
+            .environment_owners
+            .insert(session.id.clone(), session.id.clone());
+        state.sessions.insert(session.id.clone(), session.clone());
+        let controller = Controller { config, state };
+        let root = mj_core::config::DataLayout::current().session_mirror_build_dir(&session.id, "");
+        std::fs::create_dir_all(&root).unwrap();
+        let snapshot = mj_checkpoint::snapshot::capture_live_workspace_snapshot(
+            &SystemGit,
+            &source,
+            &root.join("pack"),
+            None,
+            None,
+        )
+        .unwrap();
+        if let Some(pack) = &snapshot.pack {
+            std::fs::copy(pack, root.join("pack")).unwrap();
+        }
+        std::fs::write(
+            root.join("metadata"),
+            serde_json::to_vec(&snapshot.metadata).unwrap(),
+        )
+        .unwrap();
+        std::fs::write(root.join("checkout"), br#"{"checkout_subdirectory":null}"#).unwrap();
+        let mut files = Vec::new();
+        for (path, storage) in [
+            ("git/metadata.json", "metadata"),
+            ("git/checkout.json", "checkout"),
+            ("git/pack", "pack"),
+        ] {
+            let bytes = std::fs::read(root.join(storage)).unwrap();
+            files.push(mj_checkpoint::mirror::ManifestFile {
+                path: path.into(),
+                sync_type: SyncType::WholeFile,
+                inode: None,
+                storage: storage.into(),
+                len: bytes.len() as u64,
+                sha256: Some(mj_core::hex::lower_hex(sha2::Sha256::digest(&bytes))),
+                chunk_hashes: vec![],
+                tail_sha256: None,
+                page_size: None,
+                page_hashes: vec![],
+                patches: vec![],
+            });
+        }
+        let manifest = mj_checkpoint::mirror::Manifest {
+            files,
+            repositories_covered: vec!["project".into()],
+            worker_fields_ordinal: 0,
+            trigger: "test".into(),
+            git: GitCapture::Captured,
+            git_ordinal: None,
+            git_notices: vec![],
+        };
+        crate::database::publish_generation(
+            &session.id,
+            1,
+            0,
+            "build",
+            &serde_json::to_string(&manifest).unwrap(),
+        )
+        .unwrap();
+        let generation = crate::database::load_published_generation(&session.id)
+            .unwrap()
+            .unwrap();
+        let receipt = RestoreSource::Mirror(generation.clone())
+            .id()
+            .unwrap()
+            .receipt_key();
+        let first = controller
+            .mirror_repair_archive(&session, &generation, true)
+            .unwrap();
+        let stale = first.path.clone();
+        drop(first);
+        assert!(!stale.exists());
+        let stage = temp.path().join("stage");
+        std::fs::create_dir(&stage).unwrap();
+        git(&stage, &["clone", origin.to_str().unwrap(), "project"]);
+        let relay = temp.path().join("relay");
+        std::fs::create_dir(&relay).unwrap();
+        let mut durable =
+            mj_worker::relay::DurableRelay::open(&relay, &session.id, "test").unwrap();
+        durable
+            .record_observation(mj_core::relay::RelayObservation::Warning {
+                message: "retained journal".into(),
+            })
+            .unwrap();
+        let journal_ordinal = durable.latest_ordinal();
+        let journal_digest = durable.latest_digest().to_owned();
+        drop(durable);
+        let mut spec = mj_checkpoint::checkpoint::CheckoutRecoverySpec {
+            version: 1,
+            checkpoint_sha256: receipt.clone(),
+            staging_root: stage.clone(),
+            staged_checkout: stage.join("project"),
+            destination_checkout: temp.path().join("restored/project"),
+            additional_checkouts: vec![],
+            restore: mj_checkpoint::checkpoint::CheckpointRestoreSpec {
+                archive_path: stale.clone(),
+                workspace_root: stage.clone(),
+                report_root: None,
+                relay_root: relay,
+                harness_home: temp.path().join("home"),
+                restore_repositories: true,
+                restore_native: false,
+                queue_policy: mj_checkpoint::checkpoint::QueueRestorePolicy::Restore,
+                primary_repository_root: None,
+            },
+        };
+        let spec_path = temp.path().join("recovery.json");
+        std::fs::write(&spec_path, serde_json::to_vec(&spec).unwrap()).unwrap();
+        assert!(mj_worker::checkpoint::restore_checkout_from_spec_file(&spec_path).is_err());
+        let retry = controller
+            .mirror_repair_archive(&session, &generation, true)
+            .unwrap();
+        assert_ne!(stale, retry.path);
+        assert_eq!(
+            receipt,
+            RestoreSource::Mirror(generation)
+                .id()
+                .unwrap()
+                .receipt_key()
+        );
+        spec.restore.archive_path = retry.path.clone();
+        std::fs::write(&spec_path, serde_json::to_vec(&spec).unwrap()).unwrap();
+        mj_worker::checkpoint::restore_checkout_from_spec_file(&spec_path).unwrap();
+        assert_eq!(
+            git(&spec.destination_checkout, &["rev-parse", "HEAD"]),
+            head
+        );
+        assert_eq!(
+            std::fs::read(spec.destination_checkout.join("tracked")).unwrap(),
+            b"edited\n"
+        );
+        let durable =
+            mj_worker::relay::DurableRelay::open(&spec.restore.relay_root, &session.id, "test")
+                .unwrap();
+        assert_eq!(durable.latest_ordinal(), journal_ordinal);
+        assert_eq!(durable.latest_digest(), journal_digest);
+        assert_eq!(
+            crate::database::load_materialized_session(&session.id)
+                .unwrap()
+                .unwrap(),
+            projection
+        );
+        assert_eq!(
+            std::fs::read_to_string(stage.join(".mj-checkouts-restored")).unwrap(),
+            receipt
+        );
+    }
+
+    #[test]
     fn mirror_restore_native_repair_resynthesizes_after_failure() {
         const CHILD: &str = "MJ_MIRROR_REPAIR_SYNTHESIS_CHILD";
         if std::env::var_os(CHILD).is_none() {

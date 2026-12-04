@@ -128,9 +128,41 @@ fn mirror_restore_selects_newest_complete_source() {
     else {
         panic!("mirror-only session must remain recoverable")
     };
+    let owner = checkpoint_test_session("checkout-owner");
+    let borrowed = mj_core::state::Checkout::Borrowed {
+        owner: &owner,
+        checkout: Box::new(mj_core::state::Checkout::ManagedWorkspace),
+    };
     assert_eq!(
-        mirror_missing_repositories(&session, &config, &generation).unwrap(),
-        vec!["second"]
+        ensure_mirror_checkout_owned(&RestoreSource::Mirror(generation.clone()), &borrowed)
+            .unwrap_err()
+            .to_string(),
+        "this sub-agent shares its parent's checkout and can't be restored on its own"
+    );
+    let mut controller = Controller {
+        config: config.clone(),
+        state: State::default(),
+    };
+    controller
+        .state
+        .sessions
+        .insert(session.id.clone(), session.clone());
+    controller
+        .state
+        .environment_owners
+        .insert(session.id.clone(), "missing-owner".into());
+    assert_eq!(
+        controller
+            .ensure_mirror_session_owned(&RestoreSource::Mirror(generation.clone()), &session.id)
+            .unwrap_err()
+            .to_string(),
+        "this sub-agent shares its parent's checkout and can't be restored on its own"
+    );
+    let missing = mirror_missing_repositories(&session, &config, &generation).unwrap();
+    assert_eq!(missing, vec!["second"]);
+    assert_eq!(
+        mirror_missing_repositories_notice(&missing).as_deref(),
+        Some("The mirror did not restore these repositories: second.")
     );
 
     let mut legacy = checkpoint_test_session("legacy-only-select");
