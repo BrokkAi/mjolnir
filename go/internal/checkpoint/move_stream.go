@@ -347,7 +347,7 @@ func (c *stagedKeepCommit) commit() {
 	c.committed = true
 	if c.hasBackup {
 		c.hasBackup = false
-		_ = os.RemoveAll(c.backup)
+		_, _ = core.RemoveDirAll(c.backup)
 	}
 }
 
@@ -355,7 +355,7 @@ func (c *stagedKeepCommit) rollback() {
 	if c.committed {
 		return
 	}
-	_ = os.RemoveAll(c.dest)
+	_, _ = core.RemoveDirAll(c.dest)
 	if c.hasBackup {
 		c.hasBackup = false
 		_ = os.Rename(c.backup, c.dest)
@@ -389,7 +389,7 @@ func swapStagedKeepDir(stagePath string, dest string) (*stagedKeepCommit, error)
 		backup, hasBackup = backupDir, true
 	case errors.Is(err, fs.ErrNotExist):
 	default:
-		_ = os.RemoveAll(stagePath)
+		_, _ = core.RemoveDirAll(stagePath)
 		return nil, fmt.Errorf("lstat keep dest %s: %w", dest, err)
 	}
 
@@ -397,7 +397,7 @@ func swapStagedKeepDir(stagePath string, dest string) (*stagedKeepCommit, error)
 		if hasBackup {
 			_ = os.Rename(backup, dest)
 		}
-		_ = os.RemoveAll(stagePath)
+		_, _ = core.RemoveDirAll(stagePath)
 		return nil, fmt.Errorf("commit staged keep dir to %s: %w", dest, err)
 	}
 

@@ -17,6 +17,8 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"syscall"
+	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
@@ -252,7 +254,7 @@ func reloadRemove(path string) error {
 	case err != nil:
 		return err
 	case info.IsDir():
-		return os.RemoveAll(path)
+		return core.RemoveDirAllChecked(path)
 	}
 	return os.Remove(path)
 }
@@ -339,18 +341,19 @@ func copyReloadFile(source, target string, mode fs.FileMode) error {
 // part-way rolls the same reload forward again; the write-ahead record goes
 // before the candidate.
 func applyCommittedReload(root string, pending *core.PendingInPlaceReload) (core.ReloadCandidateManifest, error) {
-	return applyCommittedReloadWith(root, pending, removeAppliedCandidate)
+	return applyCommittedReloadWith(root, pending, retireAppliedCandidate)
 }
 
-// applyCommittedReloadWith applies an already-committed reload, then hands
-// the consumed candidate to removeCandidate.
+// applyCommittedReloadWith applies an already-committed reload, then retires
+// the consumed candidate.
 //
-// The candidate is garbage by the time removeCandidate runs: the overlay is
+// The candidate is garbage by the time retireCandidate runs: the overlay is
 // in the live home, `ownership.json` and `launch.json` are published, and
-// `pending-reload.json` is gone. Its removal therefore cannot decide whether
-// the reload succeeded; startup sweeps whatever a failed removal leaves.
-// removeCandidate is a parameter so tests can exercise that boundary.
-func applyCommittedReloadWith(root string, pending *core.PendingInPlaceReload, removeCandidate func(string) error) (core.ReloadCandidateManifest, error) {
+// `pending-reload.json` is gone. Renaming it out of the candidate namespace
+// is atomic and cannot fail because the tree is still changing; the worker's
+// GC deletes the retired tree once the replacement bridge is running. A
+// failed rename is logged and left for the next worker start to sweep.
+func applyCommittedReloadWith(root string, pending *core.PendingInPlaceReload, retireCandidate func(candidate, retired string) error) (core.ReloadCandidateManifest, error) {
 	manifest, err := validateReloadCandidate(root, pending.CandidateID, pending.OperationID, pending.ExpectedStoreID)
 	if err != nil {
 		return manifest, err
@@ -442,7 +445,7 @@ func applyCommittedReloadWith(root string, pending *core.PendingInPlaceReload, r
 		}
 		resolveRelativeHarnessHome(&launch, startup)
 		if launch.ProjectMemory != nil {
-			if err := ensureProjectMemoryReplica(launch.ProjectMemory); err != nil {
+			if err := ensureProjectMemoryReplica(launch.ProjectMemory, root); err != nil {
 				return manifest, err
 			}
 		}
@@ -526,24 +529,68 @@ func applyCommittedReloadWith(root string, pending *core.PendingInPlaceReload, r
 		return manifest, err
 	}
 	// The reload is committed and `pending-reload.json` is gone. The
-	// candidate is garbage now, so failing to delete it must not turn a
-	// completed profile switch into a failed Move: a process that recreates
-	// an entry while this walk runs makes the recursive removal return
-	// ENOTEMPTY, and that failure used to put a live session in Error with no
-	// recovery path (#1712). Worker startup sweeps whatever is left.
-	if err := removeCandidate(candidate); err != nil {
-		slog.Warn("could not remove the applied reload candidate; the next worker start will sweep it",
-			"candidate", candidate, "error", err.Error())
+	// candidate is garbage now, so nothing about its cleanup may turn a
+	// completed profile switch into a failed Move (#1712). Rename it out of
+	// the candidate namespace; the worker's GC deletes it after the
+	// replacement bridge opens, and the next worker start sweeps whatever a
+	// crash leaves.
+	retired := filepath.Join(root, core.ReloadCandidatesDir, retiredCandidateName(pending.CandidateID))
+	if err := retireCandidate(candidate, retired); err != nil {
+		slog.Warn("could not retire the applied reload candidate; the next worker start will sweep it",
+			"candidate", candidate, "retired", retired, "error", err.Error())
 	}
 	return manifest, nil
 }
 
-func removeAppliedCandidate(candidate string) error {
-	err := os.RemoveAll(candidate)
+func retiredCandidateName(candidateID string) string {
+	return ".retired-" + candidateID
+}
+
+func retireAppliedCandidate(candidate, retired string) error {
+	err := os.Rename(candidate, retired)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil
 	}
 	return err
+}
+
+// sweepRetiredCandidate deletes the candidate this worker just retired. Best
+// effort: a tree that still has entries is left for the next worker start,
+// and the result never touches the committed reload.
+func sweepRetiredCandidate(root, candidateID string) {
+	// Callers normally pass a candidate that validateReloadCandidate
+	// accepted, but the id can still arrive from a legacy request. Never let
+	// it escape the candidates directory.
+	if err := core.ValidateCandidateID(candidateID); err != nil {
+		slog.Warn("refusing to sweep an invalid retired reload candidate id", "candidate_id", candidateID, "error", err.Error())
+		return
+	}
+	candidates := filepath.Join(root, core.ReloadCandidatesDir)
+	directory, err := core.OpenDirNoFollow(candidates)
+	if err != nil {
+		slog.Warn("could not open the reload candidates directory for retired cleanup", "path", candidates, "error", err.Error())
+		return
+	}
+	defer directory.Close()
+	sweepRetiredCandidateIn(directory, candidateID)
+}
+
+// sweepRetiredCandidateIn sweeps a retired candidate through the candidates
+// directory handle the reload validated, so a replaced path cannot redirect
+// deletion.
+func sweepRetiredCandidateIn(candidates *os.File, candidateID string) {
+	if err := core.ValidateCandidateID(candidateID); err != nil {
+		slog.Warn("refusing to sweep an invalid retired reload candidate id", "candidate_id", candidateID, "error", err.Error())
+		return
+	}
+	retired := retiredCandidateName(candidateID)
+	outcome, err := core.RemoveDirAllIn(candidates, retired)
+	switch {
+	case err != nil:
+		slog.Warn("could not remove retired reload candidate; the next worker start will retry", "path", retired, "error", err.Error())
+	case outcome.IsLeftovers():
+		slog.Warn("could not empty retired reload candidate; the next worker start will retry", "path", outcome.LeftoversPath)
+	}
 }
 
 // reloadStripPrefix is Rust's Path::strip_prefix on relative overlay paths,
@@ -582,47 +629,114 @@ func RollForwardPendingReloadIfAny(root string) (*string, error) {
 	case !errors.Is(err, fs.ErrNotExist):
 		return nil, err
 	}
-	if err := sweepAbandonedCandidates(root); err != nil {
+	if err := retireAbandonedCandidates(root); err != nil {
 		return nil, err
 	}
+	spawnAbandonedCandidateCleanup(root)
 	return operation, nil
 }
 
-// sweepAbandonedCandidates removes every leftover candidate after there is
-// no `pending-reload.json`.
-//
-// These are garbage from an applied reload whose cleanup failed, or from a
-// pre-commit attempt that was abandoned. An entry that will not delete must
-// not fail worker startup: a recursive delete can return ENOTEMPTY when
-// another process recreates an entry while it walks the tree, and failing
-// here stranded the session instead of letting it serve on its
-// already-committed launch. Removal is retried on the next worker start and
-// when the worker root goes. A candidates root that is not a real directory
-// is still refused.
-func sweepAbandonedCandidates(root string) error {
-	return sweepAbandonedCandidatesWith(root, reloadRemove)
-}
+const abandonedCandidatesDir = "abandoned-reload-candidates"
 
-func sweepAbandonedCandidatesWith(root string, removeEntry func(string) error) error {
-	candidates := filepath.Join(root, core.ReloadCandidatesDir)
-	info, err := os.Lstat(candidates)
+// retireAbandonedCandidates moves every leftover candidate out of the live
+// staging namespace before the worker serves reload requests. The renames
+// are O(1); deletion happens later, detached. A candidate that appears
+// after this snapshot stays live and is never touched by the abandoned
+// cleanup.
+func retireAbandonedCandidates(root string) error {
+	live := filepath.Join(root, core.ReloadCandidatesDir)
+	info, err := os.Lstat(live)
 	switch {
-	case err == nil:
-		if !info.IsDir() {
-			return errors.New("reload candidates root is not a directory")
-		}
-		entries, err := os.ReadDir(candidates)
-		if err != nil {
+	case errors.Is(err, fs.ErrNotExist):
+		return nil
+	case err != nil:
+		return err
+	case !info.IsDir():
+		return errors.New("reload candidates root is not a directory")
+	}
+	abandoned := filepath.Join(root, abandonedCandidatesDir)
+	info, err = os.Lstat(abandoned)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		if err := os.Mkdir(abandoned, 0o777); err != nil {
 			return err
 		}
-		for _, entry := range entries {
-			path := filepath.Join(candidates, entry.Name())
-			if err := removeEntry(path); err != nil {
-				slog.Warn("could not remove an abandoned reload candidate; the next worker start will retry",
-					"path", path, "error", err.Error())
+	case err != nil:
+		return err
+	case !info.IsDir():
+		return errors.New("abandoned reload candidates root is not a directory")
+	}
+	entries, err := os.ReadDir(live)
+	if err != nil {
+		return err
+	}
+	nonce := time.Now().UnixNano()
+	if nonce < 0 {
+		nonce = 0
+	}
+	for _, entry := range entries {
+		path := filepath.Join(live, entry.Name())
+		for attempt := uint64(0); ; attempt++ {
+			destination := filepath.Join(abandoned, fmt.Sprintf("%s.abandoned-%d-%d-%d", entry.Name(), os.Getpid(), nonce, attempt))
+			err := os.Rename(path, destination)
+			if err == nil || errors.Is(err, fs.ErrNotExist) {
+				break
 			}
+			if errors.Is(err, fs.ErrExist) || errors.Is(err, syscall.ENOTEMPTY) {
+				continue
+			}
+			return fmt.Errorf("retire abandoned reload candidate %s: %w", path, err)
 		}
-	case !errors.Is(err, fs.ErrNotExist):
+	}
+	return nil
+}
+
+// spawnAbandonedCandidateCleanup deletes the worker-owned abandoned trees
+// after the renames are complete. Startup only schedules this; a large tree
+// cannot delay opening the bridge. Rust runs it on a detached thread; the
+// goroutine is not joined either, and the next start retries anything it
+// loses.
+func spawnAbandonedCandidateCleanup(root string) {
+	abandoned := filepath.Join(root, abandonedCandidatesDir)
+	go sweepAbandonedCandidatesWith(abandoned, removeAbandonedEntry)
+}
+
+// sweepAbandonedCandidatesWith is the best-effort deletion of the entries in
+// an abandoned directory. The caller has already moved them out of the live
+// namespace. The paths are collected before any is removed, for the same
+// readdir-offset reason as the removal itself.
+func sweepAbandonedCandidatesWith(directory string, removeEntry func(string) error) {
+	entries, err := os.ReadDir(directory)
+	if errors.Is(err, fs.ErrNotExist) {
+		return
+	}
+	if err != nil {
+		slog.Warn("could not scan abandoned reload candidates", "path", directory, "error", err.Error())
+		return
+	}
+	for _, entry := range entries {
+		path := filepath.Join(directory, entry.Name())
+		if err := removeEntry(path); err != nil {
+			slog.Warn("could not remove an abandoned reload candidate; the next worker start will retry",
+				"path", path, "error", err.Error())
+		}
+	}
+}
+
+func removeAbandonedEntry(path string) error {
+	info, err := os.Lstat(path)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return nil
+	case err != nil:
+		return err
+	case info.IsDir():
+		_, err := core.RemoveDirAll(path)
+		return err
+	}
+	// os.Remove falls back to removing an empty directory, as Rust does
+	// after remove_file fails.
+	if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
 	return nil

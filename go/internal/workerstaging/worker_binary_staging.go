@@ -233,7 +233,7 @@ func ConfigureClaudeMailboxHook(profileStage, workerRoot string) error {
 // core.SessionSkills, so later sync preserves this tree.
 func StageManagedSkills(kind core.HarnessKind, profileStage string, scope core.SkillsScope) error {
 	directory := pathJoin(profileStage, core.MjSkillDirectory(kind))
-	if err := os.RemoveAll(directory); err != nil {
+	if err := core.RemoveDirAllChecked(directory); err != nil {
 		return fmt.Errorf("remove staged mj skill %s: %w", directory, rustIOError(err))
 	}
 	if scope == core.SkillsScopeIsolated {

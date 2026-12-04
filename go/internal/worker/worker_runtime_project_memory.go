@@ -13,6 +13,8 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"syscall"
+	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
@@ -334,7 +336,7 @@ func verifiedMemoryBase(memory *core.ProjectMemoryLaunchConfig, incoming *core.P
 
 // ensureProjectMemoryReplica seeds an absent replica and baseline. The
 // worker is the only seeder; a retained or restored replica always wins.
-func ensureProjectMemoryReplica(memory *core.ProjectMemoryLaunchConfig) error {
+func ensureProjectMemoryReplica(memory *core.ProjectMemoryLaunchConfig, workerRoot string) error {
 	seed := core.ProjectMemorySeedRoot(memory.BaselineRoot)
 	if !projectMemoryPathExists(memory.Root) {
 		parent := filepath.Dir(memory.Root)
@@ -351,8 +353,8 @@ func ensureProjectMemoryReplica(memory *core.ProjectMemoryLaunchConfig) error {
 		defer os.RemoveAll(temporary)
 		if info, err := os.Stat(seed); err == nil && info.IsDir() {
 			if projectMemoryPathExists(memory.BaselineRoot) {
-				if err := os.RemoveAll(memory.BaselineRoot); err != nil {
-					return err
+				if err := core.RemoveDirAllChecked(memory.BaselineRoot); err != nil {
+					return fmt.Errorf("remove project memory baseline %s: %w", memory.BaselineRoot, err)
 				}
 			}
 			baseline, err := os.MkdirTemp(parent, ".tmp")
@@ -406,11 +408,121 @@ func ensureProjectMemoryReplica(memory *core.ProjectMemoryLaunchConfig) error {
 		}
 	}
 	if projectMemoryPathExists(seed) {
-		if err := os.RemoveAll(seed); err != nil {
+		if err := retireSeed(seed, workerRoot); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+const retiredSeedsDir = "retired-memory-seeds"
+
+// retireSeed moves a seed into the worker-owned retired directory before any
+// cleanup. The rename is the consumption marker: startup only seeds from the
+// exact seed path, and a leftover in the retired directory is never mistaken
+// for a seed.
+func retireSeed(seed, workerRoot string) error {
+	retiredRoot := filepath.Join(workerRoot, retiredSeedsDir)
+	if err := os.Mkdir(retiredRoot, 0o777); err != nil && !errors.Is(err, fs.ErrExist) {
+		return fmt.Errorf("create retired project memory seed directory %s: %w", retiredRoot, err)
+	}
+	name := filepath.Base(seed)
+	if name == "." || name == ".." || name == string(filepath.Separator) {
+		return fmt.Errorf("project memory seed %s has no file name", seed)
+	}
+	nonce := time.Now().UnixNano()
+	if nonce < 0 {
+		nonce = 0
+	}
+	for attempt := uint64(0); ; attempt++ {
+		retired := fmt.Sprintf("%s.retired-%d-%d-%d", name, os.Getpid(), nonce, attempt)
+		retiredDir, err := core.OpenDirNoFollow(retiredRoot)
+		if err != nil {
+			return fmt.Errorf("open retired project memory seed directory %s: %w", retiredRoot, err)
+		}
+		err = renameIntoDir(seed, retiredDir, retired)
+		switch {
+		case err == nil:
+			// The committed reload only needs the rename. Delete the retired
+			// tree detached so a large or stalled tree cannot hold the
+			// relocation open; startup sweeps anything this loses.
+			go func() {
+				defer retiredDir.Close()
+				outcome, err := core.RemoveDirAllIn(retiredDir, retired)
+				switch {
+				case err != nil:
+					slog.Warn("could not remove the retired project memory seed; the next start will retry",
+						"path", retired, "error", err.Error())
+				case outcome.IsLeftovers():
+					slog.Warn("could not empty the retired project memory seed; the next start will retry",
+						"path", outcome.LeftoversPath)
+				}
+			}()
+			return nil
+		case errors.Is(err, fs.ErrNotExist):
+			// Another owner consumed it first.
+			retiredDir.Close()
+			return nil
+		case errors.Is(err, fs.ErrExist), errors.Is(err, syscall.ENOTEMPTY):
+			retiredDir.Close()
+			continue
+		case errors.Is(err, syscall.EXDEV):
+			retiredDir.Close()
+			// The profile and worker root are normally one filesystem. If
+			// they are not, remove the consumed seed in place; a failure
+			// aborts startup instead of leaving a reusable seed.
+			if err := core.RemoveDirAllChecked(seed); err != nil {
+				return fmt.Errorf("remove project memory seed %s across filesystems: %w", seed, err)
+			}
+			return nil
+		default:
+			retiredDir.Close()
+			return fmt.Errorf("retire project memory seed %s: %w", seed, err)
+		}
+	}
+}
+
+// sweepRetiredMemorySeeds is the best-effort cleanup of the worker-owned
+// retired seed directory. Every entry there was placed by retireSeed;
+// nothing in the retained profile is scanned or deleted. The directory is
+// opened without following a symlink.
+func sweepRetiredMemorySeeds(workerRoot string) {
+	root := filepath.Join(workerRoot, retiredSeedsDir)
+	directory, err := core.OpenDirNoFollow(root)
+	if errors.Is(err, fs.ErrNotExist) {
+		return
+	}
+	if err != nil {
+		slog.Warn("could not open retired project memory seeds", "path", root, "error", err.Error())
+		return
+	}
+	defer directory.Close()
+	// Collect before deleting for the same readdir-offset reason as the
+	// candidate sweep.
+	entries, err := directory.ReadDir(-1)
+	if err != nil {
+		slog.Warn("could not read retired project memory seeds", "path", root, "error", err.Error())
+		return
+	}
+	for _, entry := range entries {
+		name := entry.Name()
+		outcome, err := core.RemoveDirAllIn(directory, name)
+		switch {
+		case err != nil:
+			slog.Warn("could not remove a retired project memory seed; the next start will retry",
+				"name", name, "error", err.Error())
+		case outcome.IsLeftovers():
+			slog.Warn("could not empty a retired project memory seed; the next start will retry",
+				"path", outcome.LeftoversPath)
+		}
+	}
+}
+
+// spawnRetiredSeedCleanup sweeps retired seeds detached: they are consumed
+// garbage, and a large or stalled tree must not delay startup. The work is
+// lost at process exit, and the next start tries again.
+func spawnRetiredSeedCleanup(workerRoot string) {
+	go sweepRetiredMemorySeeds(workerRoot)
 }
 
 // projectMemoryPathExists is Rust's Path::exists: the path resolves, and an
@@ -422,8 +534,9 @@ func projectMemoryPathExists(path string) bool {
 
 // prepareProjectMemory prepares the replica for startup; a failed recovery
 // is retried by a snapshot.
-func prepareProjectMemory(memory *core.ProjectMemoryLaunchConfig, sessionID string) error {
-	if err := ensureProjectMemoryReplica(memory); err != nil {
+func prepareProjectMemory(memory *core.ProjectMemoryLaunchConfig, sessionID string, workerRoot string) error {
+	spawnRetiredSeedCleanup(workerRoot)
+	if err := ensureProjectMemoryReplica(memory, workerRoot); err != nil {
 		return err
 	}
 	if err := recoverProjectMemory(memory); err != nil {
