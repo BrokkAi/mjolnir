@@ -751,8 +751,18 @@ func (p *SuspendPreflight) UntrackedCount() int {
 	return len(p.Untracked) + len(p.NestedRepositories) + len(p.UntrackedStashes) + len(p.KeepDirEntries)
 }
 
+// UntrackedDiscardCount is how many untracked items the suspend would
+// discard.
+func (p *SuspendPreflight) UntrackedDiscardCount() int {
+	// Raw preflight describes a single retained checkout.
+	if p.Raw {
+		return 0
+	}
+	return p.UntrackedCount()
+}
+
 func (p *SuspendPreflight) HasWarnings() bool {
-	return p.UntrackedCount() > 0 ||
+	return p.UntrackedDiscardCount() > 0 ||
 		len(p.Operations) > 0 ||
 		p.Interrupting ||
 		len(p.ChildrenNotHandedBack) > 0 ||
@@ -764,7 +774,11 @@ func (p *SuspendPreflight) RequiresConfirmation() bool {
 }
 
 func (p *SuspendPreflight) ShownUntrackedConsent() UntrackedConsent {
-	items := make([]UntrackedItem, 0, p.UntrackedCount())
+	count := p.UntrackedDiscardCount()
+	if count == 0 {
+		return UntrackedConsent{}
+	}
+	items := make([]UntrackedItem, 0, count)
 	for _, entry := range p.Untracked {
 		items = append(items, UntrackedItem{Kind: UntrackedItemPath, Checkout: entry.Checkout, Path: entry.Path, Identity: entry.Identity})
 	}
@@ -776,9 +790,6 @@ func (p *SuspendPreflight) ShownUntrackedConsent() UntrackedConsent {
 	}
 	for _, entry := range p.KeepDirEntries {
 		items = append(items, UntrackedItem{Kind: UntrackedItemKeepDirFile, Checkout: entry.Checkout, Path: entry.Path, Identity: entry.Identity})
-	}
-	if len(items) == 0 {
-		return UntrackedConsent{}
 	}
 	return UntrackedConsent{Kind: ConsentShown, Shown: items}
 }
@@ -803,8 +814,8 @@ func suspendShortCommit(commit string) string {
 	return commit[:min(len(commit), 8)]
 }
 
-// UntrackedDisplayPaths is the displayable list of all untracked/discarded
-// paths for UIs and CLI refusals.
+// UntrackedDisplayPaths is the displayable list of untracked items for UIs
+// and CLI output.
 func (p *SuspendPreflight) UntrackedDisplayPaths() []string {
 	paths := make([]string, 0, p.UntrackedCount())
 	for _, entry := range p.Untracked {

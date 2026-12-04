@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -656,5 +657,40 @@ func TestWorkerSuspendPreflightReportsUntrackedKeepDirAndDryRun(t *testing.T) {
 	}
 	if result.DryRun.GitDeltaBytes == nil {
 		t.Fatal("no Git delta estimate")
+	}
+
+	rawRepo := &spec.Repositories[0]
+	rawRepo.Raw = true
+	rawRepo.ExcludeCommits = nil
+	rawRepo.KeepDir = nil
+	spec.DryRun = false
+	if runtime.GOOS == "linux" {
+		checkpointTestsMust(t, os.WriteFile(filepath.Join(repo, "untracked-\xff"), []byte("untracked\n"), 0o666))
+	}
+	result, err = RunSuspendPreflight(&spec, checkpoint.SystemGit{})
+	checkpointTestsMust(t, err)
+	if !result.Raw {
+		t.Fatal("the preflight is not raw")
+	}
+	encoded, err := json.Marshal(result)
+	checkpointTestsMust(t, err)
+	var wire struct {
+		Untracked []struct {
+			Path string `json:"path"`
+		} `json:"untracked"`
+	}
+	checkpointTestsMust(t, json.Unmarshal(encoded, &wire))
+	if len(wire.Untracked) == 0 || wire.Untracked[0].Path != "scratch.txt" {
+		t.Fatalf("untracked %+v", wire.Untracked)
+	}
+	if runtime.GOOS == "linux" && (len(wire.Untracked) < 2 || wire.Untracked[1].Path != `"untracked-\xFF"`) {
+		t.Fatalf("untracked %+v", wire.Untracked)
+	}
+	want := 1
+	if runtime.GOOS == "linux" {
+		want++
+	}
+	if len(wire.Untracked) != want {
+		t.Fatalf("untracked %+v, want %d", wire.Untracked, want)
 	}
 }

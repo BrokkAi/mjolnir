@@ -81,7 +81,7 @@ func confirmationButtons(confirmation Confirmation) []string {
 			buttons = append(buttons, "Suspend (history only)…")
 			return buttons
 		}
-		if untracked := preflight.UntrackedCount(); untracked > 0 {
+		if untracked := preflight.UntrackedDiscardCount(); untracked > 0 {
 			noun := "files"
 			if untracked == 1 {
 				noun = "file"
@@ -1794,12 +1794,17 @@ func suspendSessionBody(c ConfirmationSuspendSession, sessionName *string, width
 			))
 		}
 		if untrackedPaths := preflight.UntrackedDisplayPaths(); len(untrackedPaths) > 0 {
+			count := len(untrackedPaths)
 			noun := "files"
-			if len(untrackedPaths) == 1 {
+			if count == 1 {
 				noun = "file"
 			}
+			outcome := "will not be kept (ignored files are never kept)"
+			if preflight.Raw {
+				outcome = "stay in the raw checkout"
+			}
 			lines = append(lines, chat.StyledLine(
-				fmt.Sprintf("%d untracked %s will not be kept (ignored files are never kept):", len(untrackedPaths), noun),
+				fmt.Sprintf("%d untracked %s %s:", count, noun, outcome),
 				warning,
 			))
 			limit := 5

@@ -984,8 +984,6 @@ func TestGoldenDashboardDialogs(t *testing.T) {
 		fmt.Fprintf(&output, "action: %s\n", dialogsDebugAction(action))
 	}
 
-	// Suspend dialog with untracked files, in-progress operation, and raw
-	// checkout.
 	untracked := make([]core.UntrackedPath, 0, 7)
 	for index := 1; index <= 7; index++ {
 		untracked = append(untracked, core.UntrackedPath{
@@ -1007,7 +1005,7 @@ func TestGoldenDashboardDialogs(t *testing.T) {
 				Kind:     core.GitOperationKindRebase,
 			}},
 		}},
-		{"suspend dialog with raw checkout", core.SuspendPreflight{SessionID: "session-1", Raw: true}},
+		{"suspend dialog with raw checkout", core.SuspendPreflight{SessionID: "session-1", Raw: true, Untracked: untracked}},
 		{"suspend dialog with blockers", core.SuspendPreflight{
 			SessionID: "session-1",
 			Blockers: []core.SuspendBlocker{{
@@ -1046,6 +1044,14 @@ func TestGoldenDashboardDialogs(t *testing.T) {
 		}
 		lines := drawn(dashboard, 100, 28)
 		appendDialogRender(&output, preflight.label, 100, 28, lines)
+		if preflight.label == "suspend dialog with raw checkout" {
+			dashboard.HandleKey(key('v'))
+			appendDialogRender(&output, "raw checkout files expanded", 100, 28, drawn(dashboard, 100, 28))
+			action := dashboard.HandleKey(key('s'))
+			if !reflect.DeepEqual(action, DashboardAction(DashboardActionSuspend{SessionID: "session-1", Consent: core.SuspendConsent{}})) {
+				t.Fatalf("%#v", action)
+			}
+		}
 		if preflight.label == "suspend dialog with blockers" {
 			dashboard.HandleKey(key('v'))
 			lines := drawn(dashboard, 100, 28)
