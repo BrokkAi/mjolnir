@@ -199,6 +199,18 @@ func TestBundleIdentityIsIndependentOfMemberOrder(t *testing.T) {
 	}
 }
 
+func TestMergeTreesDropEmptyAndWhitespaceDocuments(t *testing.T) {
+	for _, content := range []string{"", " \n\t"} {
+		merged := memoryMergeFile(nil, nil, &content)
+		if len(merged.Tree.Files) != 0 {
+			t.Fatalf("content %q: files %v", content, merged.Tree.Files)
+		}
+		if len(merged.Conflicts) != 0 {
+			t.Fatalf("content %q: conflicts %v", content, merged.Conflicts)
+		}
+	}
+}
+
 func TestStartupIndexHonorsBothLimitsWithoutSplittingUTF8(t *testing.T) {
 	manyLines := strings.TrimSuffix(strings.Repeat("memory\n", 250), "\n")
 	if got := len(memoryLines(TruncateStartupIndex(manyLines))); got != 200 {
@@ -514,6 +526,7 @@ func TestCanonicalMigrationAndRenderNeverReadStaleDirectory(t *testing.T) {
 	writeMemoryFixture(t, filepath.Join(root, "MEMORY.md"), "legacy")
 	writeMemoryFixture(t, filepath.Join(root, "sub/note.md"), "note")
 	writeMemoryFixture(t, filepath.Join(root, "empty.md"), "")
+	writeMemoryFixture(t, filepath.Join(root, "whitespace.md"), " \n\t")
 	writeMemoryFixture(t, filepath.Join(root, ".hidden"), "hidden")
 	writeMemoryFixture(t, filepath.Join(root, "sub/.hidden"), "nested hidden")
 	// A directory whose only leftover is hidden must not block a document
@@ -546,10 +559,16 @@ func TestCanonicalMigrationAndRenderNeverReadStaleDirectory(t *testing.T) {
 		t.Fatal(err)
 	}
 	writeMemoryFixture(t, filepath.Join(filepath.Dir(alias), "memory-redirect.json"), string(redirect))
-	store := NewProjectMemoryStore(root)
-	expected := mustMemory(store.Snapshot())
-	if err := InitializeCanonicalMemories(projects); err != nil {
-		t.Fatal(err)
+	expected := memorySnapshotOf(map[string]string{
+		"/MEMORY.md":   "legacy",
+		"/sub/note.md": "note",
+	})
+	if got := mustMemory(ReadCanonical(filepath.Join(recovering, "memory"))).Files["/notes/a.md"]; got != "recover me" {
+		t.Fatalf("recovered /notes/a.md = %q", got)
+	}
+	assertMemorySnapshot(t, mustMemory(ReadCanonical(root)), expected)
+	if _, err := ReadCanonical(bad); err == nil {
+		t.Fatal("invalid UTF-8 read as a tree")
 	}
 	if got := readMemoryFixture(t, filepath.Join(recovering, "memory/notes/a.md")); got != "recover me" {
 		t.Fatalf("recovered notes/a.md = %q", got)
@@ -564,14 +583,10 @@ func TestCanonicalMigrationAndRenderNeverReadStaleDirectory(t *testing.T) {
 			t.Fatalf("backup %s = %q", path, got)
 		}
 	}
-	if _, err := os.Stat(filepath.Join(root, ".hidden")); !errors.Is(err, fs.ErrNotExist) {
-		t.Fatalf(".hidden stayed in the rendered view: %v", err)
-	}
-	if _, err := os.Stat(filepath.Join(root, "topic")); !errors.Is(err, fs.ErrNotExist) {
-		t.Fatalf("topic survived the render: %v", err)
-	}
-	if _, err := ReadCanonical(bad); err == nil {
-		t.Fatal("invalid UTF-8 is an error, not an empty tree")
+	for _, name := range []string{".hidden", "topic", "empty.md", "whitespace.md"} {
+		if _, err := os.Stat(filepath.Join(root, name)); !errors.Is(err, fs.ErrNotExist) {
+			t.Fatalf("%s is in the rendered view: %v", name, err)
+		}
 	}
 	if _, err := os.Stat(filepath.Join(filepath.Dir(bad), "memory.json")); !errors.Is(err, fs.ErrNotExist) {
 		t.Fatalf("a failed migration writes no canonical file: %v", err)
@@ -610,16 +625,17 @@ func TestCanonicalMigrationAndRenderNeverReadStaleDirectory(t *testing.T) {
 	}
 	writeMemoryFixture(t, filepath.Join(root, "MEMORY.md"), "stale edit")
 	assertMemorySnapshot(t, mustMemory(ReadCanonical(root)), expected)
-	if err := InitializeCanonicalMemories(projects); err != nil {
-		t.Fatal(err)
+	if got := readMemoryFixture(t, filepath.Join(root, "MEMORY.md")); got != "stale edit" {
+		t.Fatalf("MEMORY.md = %q", got)
+	}
+	state := mustMemory(ReadCanonicalState(root))
+	if got := mustMemory(CommitCanonical(root, &state, "", &state.Tree, nil)); got != SwapOutcomeSwapped {
+		t.Fatalf("outcome = %v", got)
 	}
 	if got := readMemoryFixture(t, filepath.Join(root, "MEMORY.md")); got != "legacy" {
 		t.Fatalf("MEMORY.md = %q", got)
 	}
 	assertMemorySnapshot(t, mustMemory(ReadCanonical(root)), expected)
-	if _, err := ReadCanonical(bad); err == nil {
-		t.Fatal("invalid UTF-8 read as a tree")
-	}
 }
 
 func TestCommitReportsSuccessWhenRenderFailsAfterRename(t *testing.T) {
@@ -693,4 +709,10 @@ func memoryRenderTempDir(t *testing.T) string {
 		})
 	})
 	return directory
+}
+
+// memoryMergeFile merges one /memory.md three ways (Rust's merge_file).
+func memoryMergeFile(base, canonical, replica *string) TreeMerge {
+	baseTree, canonicalTree, replicaTree := memoryFileSnapshot(base), memoryFileSnapshot(canonical), memoryFileSnapshot(replica)
+	return MergeTrees(&baseTree, &canonicalTree, &replicaTree)
 }

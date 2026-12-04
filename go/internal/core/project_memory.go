@@ -107,6 +107,12 @@ type TreeMerge struct {
 	Conflicts []ConflictedFile
 }
 
+// IsMemoryDocument reports whether file content qualifies as a
+// project-memory document.
+func IsMemoryDocument(content string) bool {
+	return strings.TrimSpace(content) != ""
+}
+
 // MergeTrees merges a session replica into the canonical tree relative to the
 // baseline the replica was seeded from, line by line within each file.
 func MergeTrees(base, canonical, replica *ProjectMemorySnapshot) TreeMerge {
@@ -162,7 +168,7 @@ func MergeTrees(base, canonical, replica *ProjectMemorySnapshot) TreeMerge {
 			merged = nil
 		}
 
-		if merged != nil {
+		if merged != nil && IsMemoryDocument(*merged) {
 			tree.Files[path] = *merged
 		}
 	}
@@ -667,6 +673,7 @@ func loadCanonicalLocked(root string) (CanonicalMemory, error) {
 		if err != nil {
 			return CanonicalMemory{}, err
 		}
+		maps.DeleteFunc(tree.Files, func(_ string, content string) bool { return !IsMemoryDocument(content) })
 		state = newCanonicalMemory(tree)
 		if !fromPending {
 			rootExists, err := projectMemoryTryExists(root)
@@ -867,7 +874,7 @@ func CommitCanonical(canonicalRoot string, expected *CanonicalMemory, sessionID 
 				return 0, false, err
 			}
 			// The rename is the commit. A later render failure leaves the new
-			// tree in place; the next commit or daemon start renders it again.
+			// tree in place; the next commit renders it again.
 			if err := RenderMemoryTree(root, tree, true); err != nil {
 				slog.Warn("project memory render failed after the commit",
 					"project", projectMemoryKey(root), "error", err.Error())
@@ -1699,79 +1706,6 @@ func RenderMemoryTree(root string, tree *ProjectMemorySnapshot, readOnly bool) e
 		return finishRenderDirectory(directory)
 	}
 	return nil
-}
-
-// InitializeCanonicalMemories migrates each existing project once and
-// repairs rendered views at daemon start. One project's failure is logged
-// and skipped. The next canonical access, or the next daemon start, tries
-// that project again. A failed migration writes nothing, so a later read
-// reports the error instead of an empty tree.
-func InitializeCanonicalMemories(projects string) error {
-	entries, err := os.ReadDir(projects)
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	for _, entry := range entries {
-		if !entry.IsDir() {
-			continue
-		}
-		project := filepath.Join(projects, entry.Name())
-		if err := initializeOneCanonicalMemory(project); err != nil {
-			slog.Warn("project memory initialization failed; it will be retried",
-				"project", projectMemoryKey(filepath.Join(project, "memory")), "error", err.Error())
-		}
-	}
-	return nil
-}
-
-func initializeOneCanonicalMemory(project string) error {
-	original := filepath.Join(project, "memory")
-	present := false
-	for _, path := range []string{original, filepath.Join(project, "memory.json"),
-		filepath.Join(project, ".memory-migration-pending"), filepath.Join(project, "memory-redirect.json")} {
-		exists, err := projectMemoryTryExists(path)
-		if err != nil {
-			return err
-		}
-		if exists {
-			present = true
-			break
-		}
-	}
-	if !present {
-		return nil
-	}
-	for {
-		root, err := ResolveCanonicalRoot(original)
-		if err != nil {
-			return err
-		}
-		lock, err := lockCanonical(root)
-		if err != nil {
-			return err
-		}
-		retry, err := func() (bool, error) {
-			defer lock.release()
-			again, err := ResolveCanonicalRoot(original)
-			if err != nil {
-				return false, err
-			}
-			if !PathEqual(again, root) {
-				return true, nil
-			}
-			state, err := loadCanonicalLocked(root)
-			if err != nil {
-				return false, err
-			}
-			return false, RenderMemoryTree(root, &state.Tree, true)
-		}()
-		if !retry {
-			return err
-		}
-	}
 }
 
 // projectMemoryKey names a memory root's project in logs: its project
