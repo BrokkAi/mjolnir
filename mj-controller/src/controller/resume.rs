@@ -3309,7 +3309,7 @@ impl Controller {
             .map_err(|reason| anyhow::anyhow!("{reason}"))?;
         let marked_history_only = matches!(selected_source, RestoreSource::Mirror(_))
             && selection.mirror.as_ref().is_some_and(|mirror| mirror.manifest().history_only);
-        let history_only_archive = marked_history_only || archive_manifest
+        let history_only_archive = archive_manifest
             .repositories.iter().any(|repository| repository.metadata.review_refs_metadata_only)
             && archive_manifest.repositories.iter().all(|repository|
                 repository.metadata.review_refs_metadata_only || repository.metadata.plain_directory);
@@ -3425,7 +3425,6 @@ impl Controller {
         if !mj_core::config::is_bare_project_target(&target_template)
             && plan != ResumePlan::RawToWorkspace
             && !is_history_cutoff_origin_delta
-            && !marked_history_only
         {
             super::network_git::bundle_from_manifest_for_session(
                 archive_manifest,
@@ -3444,13 +3443,7 @@ impl Controller {
             ResumePlan::InPlace => None,
             ResumePlan::NeedsDaemonDecision => unreachable!("daemon decision resolved above"),
             ResumePlan::RawToWorkspace => Some(ResumeConversion::RawToWorkspace(Box::new(
-                if marked_history_only && raw_history_only {
-                    if loss.is_some() {
-                        super::worktree::plan_raw_history_only_mirror(&previous, &self.config, executor)
-                    } else {
-                        plan_raw_to_workspace_for_session(&previous, &checkout, &self.config, executor)
-                    }
-                } else if origin_delta || lost_raw_history_only {
+                if origin_delta || lost_raw_history_only {
                     plan_raw_to_workspace_from_origin_delta(
                         &previous,
                         archive_manifest,
@@ -4052,7 +4045,7 @@ impl Controller {
             }
             let utility_handoff = {
                 let _provisioning = ResumePhaseTimer::new(session_id, "provision destination");
-                let move_manifest = (transferring_workspace || transient_archive.is_some() && !marked_history_only).then_some(archive_manifest);
+                let move_manifest = (transferring_workspace || transient_archive.is_some() && ephemeral_conversion_archive.is_none()).then_some(archive_manifest);
                 if let Some(config) = utility_config.as_ref() {
                     Some(
                         provision_with_cross_harness_handoff(
@@ -4087,7 +4080,7 @@ impl Controller {
                 self.state.sessions.get_mut(session_id).unwrap().checkpoint =
                     previous.checkpoint.clone();
             }
-            let restore_repositories = if marked_history_only || lost_raw_history_only {
+            let restore_repositories = if lost_raw_history_only {
                 false
             } else if origin_delta {
                 is_history_cutoff_origin_delta

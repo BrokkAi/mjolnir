@@ -39,9 +39,6 @@ impl Controller {
                 .collect();
             (bundle.primary_repo.clone(), destinations)
         };
-        if manifest.history_only {
-            return Ok((primary, Vec::new()));
-        }
         let primary_missing = session
             .project_bundle(&self.config)
             .is_some_and(|bundle| missing.contains(&bundle.primary_repo));
@@ -54,7 +51,8 @@ impl Controller {
                     && !(id == super::HOST_CHECKOUT_REPOSITORY
                         && primary_missing
                         && checkout.project_directory().is_some())
-                    && (plain
+                    && (manifest.history_only && id == &primary
+                        || plain
                         || (!borrowed
                             && if manifest.repositories_covered.is_empty() {
                                 id == &primary
@@ -111,6 +109,16 @@ impl Controller {
             )?;
         let (primary, mut repositories) =
             self.mirror_repository_templates(record, manifest, &selection.missing_repositories)?;
+        if manifest.history_only {
+            let source = super::super::worktree::history_only_mirror_source(record, &self.config)?;
+            if let Some(template) = repositories.first_mut() {
+                if let Some(source) = source {
+                    template.origin = source.fetch_url;
+                    template.push_urls = source.push_urls;
+                }
+                template.review_refs_metadata_only = true;
+            }
+        }
         let session = mj_core::archive::SessionManifest {
             id: record.id.clone(),
             title: record.title.clone(),

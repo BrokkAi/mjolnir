@@ -406,6 +406,24 @@ fn synthesize_mirror_archive_inner(
     }
     let mut repositories = Vec::new();
     for mut metadata in repository_templates {
+        if metadata.review_refs_metadata_only {
+            if let Some((source, destination)) = repository_id_mapping
+                && metadata.id == source
+            {
+                metadata.id = destination.to_owned();
+            }
+            repositories.push(RepositorySnapshot::<StagedPayload> {
+                metadata,
+                origin_delta_pack: None,
+                committed_bundle: StagedPayload::default(),
+                staged_patch: StagedPayload::default(),
+                unstaged_patch: StagedPayload::default(),
+                untracked_tar: StagedPayload::default(),
+                operation_payloads: None,
+                linked_worktrees: Vec::new(),
+            });
+            continue;
+        }
         if metadata.plain_directory {
             let snapshot = crate::archive::git::collect_plain_directory_snapshot_with(
                 &crate::archive::GitCollectionSpec {

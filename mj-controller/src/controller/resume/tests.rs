@@ -1333,7 +1333,15 @@ async fn a_local_checkout_resuming_into_a_container_preflights_its_conversion() 
                         .unwrap()
                 })
                 .await;
-            assert!(prepared.archive.manifest.repositories.is_empty());
+            let repository = &prepared.archive.manifest.repositories[0].metadata;
+            assert!(repository.review_refs_metadata_only);
+            assert_eq!(repository.origin, FIXTURE_FETCH_URL);
+            mj_checkpoint::checkpoint::restore_single_repository_into_checkout(
+                &prepared.archive.path,
+                &fresh_checkout,
+                &SystemGit,
+            )
+            .unwrap();
             let home = tempfile::tempdir().unwrap();
             mj_checkpoint::checkpoint::restore_checkpoint(
                 &mj_checkpoint::checkpoint::CheckpointRestoreSpec {
@@ -1358,6 +1366,29 @@ async fn a_local_checkout_resuming_into_a_container_preflights_its_conversion() 
                 .unwrap(),
                 bytes
             );
+            struct StopAtProvisioning;
+            impl CommandExecutor for StopAtProvisioning {
+                fn execute(&self, command: &CommandSpec) -> Result<CommandOutput> {
+                    assert_eq!(command.program, "podman");
+                    anyhow::bail!("reached destination provisioning")
+                }
+                fn execute_without_deadline(&self, command: &CommandSpec) -> Result<CommandOutput> {
+                    self.execute(command)
+                }
+                fn execute_with_stdin_without_deadline(
+                    &self,
+                    command: &CommandSpec,
+                    _: &mut (dyn std::io::Read + Send),
+                ) -> Result<CommandOutput> {
+                    self.execute(command)
+                }
+                fn cancellation_requested_without_deadline(&self) -> bool {
+                    false
+                }
+                fn pause_deadline(&self) -> mj_core::targets::DeadlinePause {
+                    mj_core::targets::DeadlinePause::none()
+                }
+            }
             let accepted = std::sync::atomic::AtomicBool::new(false);
             let loss = match super::super::environment::classify_target_loss(
                 &controller,
@@ -1382,15 +1413,16 @@ async fn a_local_checkout_resuming_into_a_container_preflights_its_conversion() 
                     },
                     None,
                     Some(loss),
-                    &RefusingExecutor("stop at destination provisioning"),
+                    &StopAtProvisioning,
                     || accepted.store(true, std::sync::atomic::Ordering::SeqCst),
                 ),
             )
             .await;
+            assert!(accepted.load(std::sync::atomic::Ordering::SeqCst));
+            let error = outcome.unwrap_err();
             assert!(
-                accepted.load(std::sync::atomic::Ordering::SeqCst),
-                "marked history-only Resume was not admitted: {:?}",
-                outcome.err().map(|error| format!("{error:#}"))
+                format!("{error:#}").contains("reached destination provisioning"),
+                "{error:#}"
             );
         }
     }

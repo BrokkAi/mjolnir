@@ -1218,6 +1218,35 @@ pub(super) fn plan_raw_to_workspace_from_metadata(
     })
 }
 
+/// Resolve a history-only mirror's recorded primary network source without probing its checkout.
+pub(super) fn history_only_mirror_source(
+    session: &SessionRecord,
+    config: &Config,
+) -> Result<Option<mj_core::remote_git::NetworkGitSource>> {
+    let bundle = session
+        .project_bundle(config)
+        .context("session bundle is missing")?;
+    let repository = bundle
+        .repositories
+        .iter()
+        .find(|repo| repo.id == bundle.primary_repo)
+        .context("session primary repository is missing")?;
+    if let Some(source) = session
+        .project
+        .as_ref()
+        .and_then(|project| project.network_sources.get(&repository.id))
+    {
+        Ok(Some(source.clone()))
+    } else if repository.github.is_some() {
+        Ok(Some(mj_core::remote_git::resolve_repository(
+            repository,
+            &mj_core::targets::ProcessExecutor,
+        )?))
+    } else {
+        Ok(None)
+    }
+}
+
 /// Plan a fresh workspace from the recorded origin of a history-only mirror.
 pub(super) fn plan_raw_history_only_mirror(
     session: &SessionRecord,
@@ -1236,19 +1265,9 @@ pub(super) fn plan_raw_history_only_mirror(
         .iter()
         .find(|repository| repository.id == bundle.primary_repo)
         .context("accepted project primary repository is missing")?;
-    let source = if let Some(source) = session
-        .project
-        .as_ref()
-        .and_then(|project| project.network_sources.get(&repository.id))
-    {
-        source.clone()
-    } else if repository.github.is_some() {
-        mj_core::remote_git::resolve_repository(repository, executor)?
-    } else {
-        bail!(
-            "The history-only mirror contains no captured Git and has no recorded network origin; the lost checkout cannot be restored."
-        );
-    };
+    let source = history_only_mirror_source(session, config)?.context(
+        "The history-only mirror contains no captured Git and has no recorded network origin; the lost checkout cannot be restored."
+    )?;
     ensure!(
         !mj_checkpoint::archive::origin_contains_credentials(&source.fetch_url),
         "recorded origin contains credentials"
