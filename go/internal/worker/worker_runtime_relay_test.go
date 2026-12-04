@@ -11376,3 +11376,142 @@ func TestSubmitPeerMailboxSocketAcceptanceWakesDispatch(t *testing.T) {
 	client.Close()
 	runtimeRelayJoinOk(t, serverTask, "serve the peer connection")
 }
+
+func TestLiveCkptSeedRunningPromptRestart(t *testing.T) {
+	projection := core.MaterializedSessionEmpty(runtimeRelayTestsSessionID)
+	apply := func(projection *core.MaterializedSession, observation core.RelayObservation) {
+		event := core.RelayEvent{
+			Format:         core.RelayEventFormatV2,
+			Ordinal:        projection.AppliedEventOrdinal + 1,
+			PreviousDigest: "",
+			Digest:         "",
+			RecordedAtMs:   100,
+			CommandID:      nil,
+			Observation:    observation,
+		}
+		digest, err := core.RelayEventDigest(&event)
+		runtimeRelayMust(t, err)
+		event.Digest = digest
+		projected, err := transcript.ProjectRelayEvent(projection, &event)
+		runtimeRelayMust(t, err)
+		runtimeRelayMust(t, transcript.ApplyCommittedProjectionEvent(projection, &event, projected.Mutation))
+	}
+	apply(&projection, core.RelayObservationCommandQueued{
+		CommandID:     "prompt-one",
+		Command:       runtimeRelayTestsPrompt("work"),
+		CreatedAtMs:   100,
+		InsertAtFront: false,
+	})
+	apply(&projection, core.RelayObservationCommandStarted{
+		CommandID:   "prompt-one",
+		StartedAtMs: 100,
+	})
+	toolCall := acpschema.ToolCall{ToolCallID: "tool-one", Title: "work"}
+	apply(&projection, core.RelayObservationSessionUpdate{Update: acpschema.SessionUpdate{
+		Kind:     acpschema.SessionUpdateKindToolCall,
+		ToolCall: &toolCall,
+	}})
+	chunk := acpschema.ContentChunk{Content: runtimeRelayTextBlock("unfinished")}
+	apply(&projection, core.RelayObservationSessionUpdate{Update: acpschema.SessionUpdate{
+		Kind:              acpschema.SessionUpdateKindAgentMessageChunk,
+		AgentMessageChunk: &chunk,
+	}})
+	canonical, err := transcript.CanonicalSessionFromMaterialized(&projection)
+	runtimeRelayMust(t, err)
+	if canonical.Session.Execution.State != core.CanonicalExecutionStateRunning {
+		t.Fatalf("execution = %#v", canonical.Session.Execution)
+	}
+	if !slices.ContainsFunc(canonical.Transcript, func(item core.CanonicalTranscriptItem) bool {
+		agent, ok := item.Body.(core.CanonicalTranscriptBodyAgent)
+		return ok && agent.Streaming
+	}) {
+		t.Fatalf("no streaming agent item in %#v", canonical.Transcript)
+	}
+	if err := canonical.Validate(); err == nil || !strings.Contains(err.Error(), "not idle") {
+		t.Fatalf("validate = %v", err)
+	}
+	probe := canonical
+	probe.Session.Execution = core.CanonicalExecutionState{State: core.CanonicalExecutionStateIdle}
+	if err := probe.Validate(); err == nil || !strings.Contains(err.Error(), "still streaming") {
+		t.Fatalf("validate = %v", err)
+	}
+	// A stale S=1 unused marker is unsafe at F=4 after a prompt started.
+	// The real seed builder accepts the projection without archive validation.
+	opened := uint64(1)
+	canonical.NativeUseEvidence = &core.NativeSessionUseEvidence{
+		Version:         1,
+		NativeSessionID: "native",
+		OpenedOrdinal:   &opened,
+		Usage:           core.NativeSessionUseUnused,
+	}
+	seed, err := checkpoint.RelaySeedForRestore(&canonical, true, checkpoint.QueueRestorePolicyRestore)
+	runtimeRelayMust(t, err)
+	if seed.NativeUseEvidence == nil || seed.NativeUseEvidence.Usage != core.NativeSessionUseUnused {
+		t.Fatalf("native use evidence = %#v", seed.NativeUseEvidence)
+	}
+	frontier := seed.EventFrontier
+	digest := seed.EventFrontierDigest
+	temp := t.TempDir()
+	root := temp
+	encoded, err := core.SerdeJSON(seed)
+	runtimeRelayMust(t, err)
+	runtimeRelayMust(t, os.WriteFile(core.RestoredRelaySeedPath(root), encoded, 0o644))
+	config := launchConfig(filepath.Join(temp, "profile"))
+	config.Cwd = root
+	expectDaemonLaunchFailure(t, root, config)
+	relay := runtimeRelayOpen(t, root, "1.0.0")
+	response := relay.Handle(core.RelayRequestEnvelope{
+		RequestID:       "attach-seed",
+		ProtocolVersion: core.RelayProtocolVersion,
+		Request: core.RelayRequestAttach{
+			AfterOrdinal:     frontier,
+			AfterDigest:      digest,
+			KnownStateDigest: nil,
+		},
+	})
+	body, ok := response.Body.(core.RelayResponseBodyOk)
+	if !ok {
+		t.Fatalf("attach failed: %#v", response.Body)
+	}
+	attached, ok := body.Payload.(core.RelayResponsePayloadAttached)
+	if !ok {
+		t.Fatalf("attach failed: %#v", response.Body)
+	}
+	restarts := 0
+	for _, event := range attached.Events {
+		if _, ok := event.Observation.(core.RelayObservationSessionRestarted); ok {
+			restarts++
+		}
+	}
+	if restarts != 1 {
+		t.Fatalf("%d restarts in %#v", restarts, attached.Events)
+	}
+	for _, event := range attached.Events {
+		projected, err := transcript.ProjectRelayEvent(&projection, &event)
+		runtimeRelayMust(t, err)
+		runtimeRelayMust(t, transcript.ApplyCommittedProjectionEvent(&projection, &event, projected.Mutation))
+	}
+	toolIndex := slices.IndexFunc(projection.Transcript, func(item *core.TranscriptItem) bool {
+		return item.StableID == "tool:tool-one"
+	})
+	if toolIndex < 0 {
+		t.Fatal("no tool:tool-one item")
+	}
+	tool, ok := projection.Transcript[toolIndex].Body.(core.TranscriptBodyTool)
+	if !ok {
+		t.Fatal("missing tool")
+	}
+	if got := tool.Call.TypedStatus(); got != acp.ToolCallStatusPending {
+		t.Fatalf("tool status = %v", got)
+	}
+	// A user prompt has an active turn, so restart alone does not settle it.
+	if _, ok := projection.Execution.(core.MaterializedExecutionStateRunning); !ok {
+		t.Fatalf("execution = %#v", projection.Execution)
+	}
+	if !slices.ContainsFunc(projection.Transcript, func(item *core.TranscriptItem) bool {
+		agent, ok := item.Body.(core.TranscriptBodyAgent)
+		return ok && agent.Streaming
+	}) {
+		t.Fatal("no streaming agent item after the restart")
+	}
+}
