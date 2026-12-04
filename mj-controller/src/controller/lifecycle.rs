@@ -78,7 +78,130 @@ pub(super) enum SourceTargetDisposition {
 /// previous state with its relay unsealed.
 pub type BeforeClose = std::pin::Pin<Box<dyn std::future::Future<Output = Result<()>> + Send>>;
 
+struct FinalCheckpoint {
+    generation: i64,
+    sync_exclusion: mj_core::recovery_gate::ProjectMemorySyncGuard,
+}
+
 impl Controller {
+    // The caller has quiesced the harness and persisted the pending intent.
+    #[allow(clippy::too_many_arguments)]
+    async fn take_final_checkpoint(
+        &mut self,
+        admission: &crate::recovery_gate::SessionAdmission,
+        session_id: &str,
+        executor: &(impl CommandExecutor + Sync),
+        manager: Option<&SessionManagerControl>,
+        attempt: &OriginDeltaSuspend,
+        previous: &SessionRecord,
+        held_relay: &mut Option<ControllerRelayLease>,
+        before_close: Option<BeforeClose>,
+        relay_sealed: &mut bool,
+    ) -> Result<FinalCheckpoint> {
+        let Some(manager) = manager else {
+            let error = anyhow::anyhow!("final suspend sync requires a session manager");
+            return Err(self
+                .restart_after_refused_origin_delta(
+                    admission, session_id, executor, None, attempt, previous, error,
+                )
+                .await
+                .context(LifecycleFailureReason::Checkpoint));
+        };
+        // A standalone capture relay was not registered with the actor and
+        // therefore cannot serve its final sync.
+        if matches!(held_relay, Some(ControllerRelayLease::Standalone(_))) {
+            drop(held_relay.take());
+            let error = anyhow::anyhow!(
+                "final suspend worker could not be registered with its session actor"
+            );
+            return Err(self
+                .restart_after_refused_origin_delta(
+                    admission,
+                    session_id,
+                    executor,
+                    Some(manager),
+                    attempt,
+                    previous,
+                    error,
+                )
+                .await
+                .context(LifecycleFailureReason::Checkpoint));
+        }
+        // The actor needs its relay connection to project through the final frontier.
+        if let Some(relay) = held_relay.take() {
+            relay.release();
+        }
+        executor.begin_resumable_work()?;
+        let sync = manager.final_live_sync(session_id, "suspend").await;
+        executor.end_resumable_work("record final suspend sync")?;
+        let receipt = match sync {
+            Ok(receipt) => receipt,
+            Err(error) => {
+                return Err(self
+                    .restart_after_refused_origin_delta(
+                        admission,
+                        session_id,
+                        executor,
+                        Some(manager),
+                        attempt,
+                        previous,
+                        error.context("final suspend live sync failed"),
+                    )
+                    .await
+                    .context(LifecycleFailureReason::Checkpoint));
+            }
+        };
+        let sync_exclusion = manager.hold_live_sync(session_id).await?;
+        if let Err(error) =
+            crate::database::record_suspend_generation(session_id, receipt.generation)
+        {
+            return Err(self
+                .restart_after_refused_origin_delta(
+                    admission,
+                    session_id,
+                    executor,
+                    Some(manager),
+                    attempt,
+                    previous,
+                    error,
+                )
+                .await
+                .context(LifecycleFailureReason::Checkpoint));
+        }
+        if let Some(before_close) = before_close
+            && let Err(error) = before_close.await
+        {
+            return Err(self
+                .restart_after_refused_origin_delta(
+                    admission,
+                    session_id,
+                    executor,
+                    Some(manager),
+                    attempt,
+                    previous,
+                    error,
+                )
+                .await);
+        }
+        // Once a stop may have been accepted, recovery owns the decision.
+        *relay_sealed = true;
+        let (backend, root) = self.worker_placement(session_id)?;
+        let owner = crate::worker_lifecycle::require(session_id)?;
+        executor.begin_resumable_work()?;
+        let stopped = mj_core::runtime::off_async_worker(|| {
+            super::worker_binary::stop_worker(&owner, executor, &backend, &root)
+        });
+        executor.end_resumable_work("record final suspend worker stop")?;
+        if let Err(error) = stopped {
+            self.record_interrupted_close(session_id, &error)?;
+            return Err(error.context(LifecycleFailureReason::SuspendPending));
+        }
+        Ok(FinalCheckpoint {
+            generation: receipt.generation,
+            sync_exclusion,
+        })
+    }
+
     /// Whether an interrupted suspend of this session is an accepted
     /// origin-delta suspend. Its worker owns the durable stop request, and the
     /// wait for its processes can last indefinitely, so startup recovery of
@@ -1579,62 +1702,12 @@ impl Controller {
                 crate::database::begin_mirror_suspend(&self.state.sessions[session_id])?;
             }
             let attempt = origin_delta.as_ref().context("final suspend sync requires quiescence")?;
-            let Some(manager) = manager else {
-                let error = anyhow::anyhow!("final suspend sync requires a session manager");
-                return Err(self.restart_after_refused_origin_delta(
-                    admission, session_id, executor, None, attempt, &previous, error,
-                ).await.context(LifecycleFailureReason::Checkpoint));
-            };
-            // A standalone capture relay was not registered with the actor and
-            // therefore cannot serve its final sync.
-            if matches!(held_relay, Some(ControllerRelayLease::Standalone(_))) {
-                drop(held_relay.take());
-                let error = anyhow::anyhow!("final suspend worker could not be registered with its session actor");
-                return Err(self.restart_after_refused_origin_delta(
-                    admission, session_id, executor, Some(manager), attempt, &previous, error,
-                ).await.context(LifecycleFailureReason::Checkpoint));
-            }
-            // The actor needs its relay connection to project through the final frontier.
-            if let Some(relay) = held_relay.take() {
-                relay.release();
-            }
-            executor.begin_resumable_work()?;
-            let sync = manager.final_live_sync(session_id, "suspend").await;
-            executor.end_resumable_work("record final suspend sync")?;
-            let receipt = match sync {
-                Ok(receipt) => receipt,
-                Err(error) => return Err(self.restart_after_refused_origin_delta(
-                    admission, session_id, executor, Some(manager), attempt, &previous, error.context("final suspend live sync failed"),
-                ).await.context(LifecycleFailureReason::Checkpoint)),
-            };
-            let sync_exclusion = manager.hold_live_sync(session_id).await?;
-            if let Err(error) = crate::database::record_suspend_generation(session_id, receipt.generation) {
-                return Err(self.restart_after_refused_origin_delta(
-                    admission, session_id, executor, Some(manager), attempt, &previous, error,
-                ).await.context(LifecycleFailureReason::Checkpoint));
-            }
-            if let Some(before_close) = before_close
-                && let Err(error) = before_close.await
-            {
-                return Err(self.restart_after_refused_origin_delta(
-                    admission, session_id, executor, Some(manager), attempt, &previous, error,
-                ).await);
-            }
-            // Once a stop may have been accepted, recovery owns the decision.
-            relay_sealed = true;
-            let (backend, root) = self.worker_placement(session_id)?;
-            let owner = crate::worker_lifecycle::require(session_id)?;
-            executor.begin_resumable_work()?;
-            let stopped = mj_core::runtime::off_async_worker(|| {
-                super::worker_binary::stop_worker(&owner, executor, &backend, &root)
-            });
-            executor.end_resumable_work("record final suspend worker stop")?;
-            if let Err(error) = stopped {
-                self.record_interrupted_close(session_id, &error)?;
-                return Err(error.context(LifecycleFailureReason::SuspendPending));
-            }
+            let checkpoint = self.take_final_checkpoint(
+                admission, session_id, executor, manager, attempt, &previous,
+                &mut held_relay, before_close, &mut relay_sealed,
+            ).await?;
             return self.destroy_after_verified_generation(
-                session_id, receipt.generation, executor, settlement, &sync_exclusion,
+                session_id, checkpoint.generation, executor, settlement, &checkpoint.sync_exclusion,
             ).context(LifecycleFailureReason::Cleanup);
         }
 
