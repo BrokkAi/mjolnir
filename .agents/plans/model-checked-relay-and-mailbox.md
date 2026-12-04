@@ -300,6 +300,8 @@ Store the attempt in the existing sidecar table `mailbox_delivery_state`, or in 
 - turn `known_defect_sender_told_failed_after_acceptance` and `known_defect_restore_reoffer_misses_late_receipt` into normal property checks that pass;
 - add mutants that remove the attempt check from receipts and the uncertainty rule from cleanup.
 
+Migration revision and landing order: M1b uses store revision 177. Branch `origin/live-checkpoints` owns revision 176, which is breaking and raises the minimum compatible revision to 176, and is landing on `master` shortly; upstream already has 174 and 175. The parent merges M1b into `master` only after live-checkpoints has landed, so 177 never sits above a revision that stores have not yet applied. If live-checkpoints renumbers, M1b moves above its new number.
+
 Validate with the Stream M commands, plus the store migration tests (`cargo test -p brokk-mj-store migrat`; check the count) and the daemon's send-message tests.
 
 
