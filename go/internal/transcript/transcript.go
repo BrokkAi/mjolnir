@@ -890,7 +890,7 @@ func ToolDisplayTitle(title string) string {
 	}
 	name, suffix := rest, ""
 	if head, tail, ok := strings.Cut(rest, " "); ok {
-		if !strings.HasPrefix(tail, "[") {
+		if !isBracketedStatusSuffix(tail) {
 			return title
 		}
 		name, suffix = head, rest[len(head):]
@@ -932,6 +932,18 @@ func ToolDisplayTitle(title string) string {
 		return rest
 	}
 	return title
+}
+
+// isBracketedStatusSuffix is whether tail is one complete `[status]`: a
+// non-empty text between a leading `[` and a trailing `]`, holding no other
+// bracket.
+func isBracketedStatusSuffix(tail string) bool {
+	inner, ok := strings.CutPrefix(tail, "[")
+	if !ok {
+		return false
+	}
+	inner, ok = strings.CutSuffix(inner, "]")
+	return ok && inner != "" && !strings.ContainsAny(inner, "[]")
 }
 
 func isToolNameToken(token string) bool {

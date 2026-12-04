@@ -522,6 +522,7 @@ func TestToolDisplayTitleStripsRunPrefixForToolNamesOnly(t *testing.T) {
 		{"Run it?", "Run it?"},
 		{"Run the migration before deployment?", "Run the migration before deployment?"},
 		{"Run cargo test", "Run cargo test"},
+		{"Run cargo [options] test", "Run cargo [options] test"},
 		{"Running: ls -la", "Running: ls -la"},
 	} {
 		if got := ToolDisplayTitle(entry[0]); got != entry[1] {
