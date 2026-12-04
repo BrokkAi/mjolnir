@@ -917,6 +917,9 @@ type usageForecastAccount struct {
 	left   float64
 	reset  *int64
 	weight float64
+	// refilled is set once the account's first reset in the simulation
+	// has refilled it.
+	refilled bool
 }
 
 // rustF64Max is f64::max, which ignores a NaN operand.
@@ -953,6 +956,12 @@ func forecast(pace uint64, projections []usageForecastAccount, now int64) string
 			totalWeight += projection.weight
 		}
 		if totalWeight > 0.0 {
+			tank := 0.0
+			for _, projection := range projections {
+				tank += projection.left * projection.weight
+			}
+			tank /= totalWeight
+			actualUnused := 0.0
 			accounts := make([]usageForecastAccount, 0, len(projections))
 			for _, projection := range projections {
 				var reset *int64
@@ -973,6 +982,10 @@ func forecast(pace uint64, projections []usageForecastAccount, now int64) string
 				for index := range accounts {
 					account := &accounts[index]
 					for account.reset != nil && float64(*account.reset) <= t {
+						if !account.refilled {
+							actualUnused += account.left
+							account.refilled = true
+						}
 						account.left = 100.0 * account.weight
 						*account.reset += 604_800
 					}
@@ -1020,6 +1033,19 @@ func forecast(pace uint64, projections []usageForecastAccount, now int64) string
 				}
 				t = nextAt
 			}
+			for _, account := range accounts {
+				if !account.refilled {
+					actualUnused += account.left
+				}
+			}
+			unused := min(usageF64ToU64(math.Round(actualUnused)), usageF64ToU64(math.Round(tank)))
+			switch {
+			case pace > 105:
+				return "tight · safe 7d"
+			case unused >= 20 || (pace < 80 && unused > 0):
+				return fmt.Sprintf("slack · ~%d%% unused", unused)
+			}
+			return "on pace · safe"
 		}
 	}
 	switch {
@@ -1283,7 +1309,7 @@ func providerRows(dashboard *DashboardState, dialog *SessionUsageDialog, report 
 			if value := entry.projection.ResetsAtEpochSeconds; value != nil && *value > now {
 				reset = value
 			}
-			live = append(live, usageForecastAccount{float64(entry.projection.RemainingPercent), reset, entry.weight})
+			live = append(live, usageForecastAccount{left: float64(entry.projection.RemainingPercent), reset: reset, weight: entry.weight})
 		}
 		billed := len(provider.quota) == 0 && len(weekly) == 0
 		var note string
@@ -1583,14 +1609,16 @@ func sessionUsageReportRender(frame *chat.Frame, area uv.Rectangle, dashboard *D
 	if dialog.report != nil && dialog.report.Error == nil {
 		providerLines, providerMap, providerKeys = providerRows(dashboard, dialog, &dialog.report.Report, inner.Dx())
 	}
-	summaryBudget := max(inner.Dy()-(headerHeight+barRows+rowGap+changesHeight+footerHeight+1), 0)
+	sectionGap := ifCompact(0, 1)
+	summaryBudget := max(inner.Dy()-(headerHeight+barRows+rowGap+changesHeight+footerHeight+2*sectionGap+1), 0)
 	providerHeight := min(len(providerLines), summaryBudget)
 	chartY := inner.Min.Y + headerHeight - 1
-	providerY := chartY + barRows + rowGap + changesHeight + 1
+	changesY := chartY + barRows + rowGap
+	totalY := changesY + changesHeight
+	providerY := totalY + 1 + sectionGap
 	providerCount := len(providerKeys)
 	dialog.providerKeys = providerKeys
 	renderHourChart(frame, uv.Rect(inner.Min.X, chartY, inner.Dx(), barRows+2), dialog, barRows, form)
-	changesY := chartY + barRows + rowGap
 	if changesHeight > 0 {
 		frame.RenderWidget(
 			chat.NewParagraph(chat.RawText("Role changes on timeline")).WithStyle(chat.Title(false)),
@@ -1631,7 +1659,10 @@ func sessionUsageReportRender(frame *chat.Frame, area uv.Rectangle, dashboard *D
 			UsageControlProviders,
 		)
 	}
-	rowsY := providerY + providerHeight
+	rowsY := totalY + 1
+	if providerHeight > 0 {
+		rowsY = providerY + providerHeight + sectionGap
+	}
 	rowsArea := uv.Rect(inner.Min.X, rowsY, inner.Dx(), max(inner.Max.Y-(rowsY+footerHeight), 0))
 	switch {
 	case dialog.report == nil:
@@ -1654,7 +1685,7 @@ func sessionUsageReportRender(frame *chat.Frame, area uv.Rectangle, dashboard *D
 		}
 		frame.RenderWidget(
 			chat.NewParagraph(chat.RawText(fmt.Sprintf("Total %s · %s · estimated API USD", dollars(report.CostUsdTicks, partial), window))),
-			uv.Rect(inner.Min.X, changesY+changesHeight, inner.Dx(), 1),
+			uv.Rect(inner.Min.X, totalY, inner.Dx(), 1),
 		)
 		if len(report.Sessions) == 0 {
 			frame.RenderWidget(

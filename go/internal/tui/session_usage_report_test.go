@@ -68,14 +68,39 @@ func TestUsageWeeklyProjectionRejectsDailyAndScopedLegacyWindows(t *testing.T) {
 	}
 }
 
+func TestUsageForecastCountsUnusedInitialBalances(t *testing.T) {
+	var staggered []usageForecastAccount
+	for day := int64(1); day <= 6; day++ {
+		reset := day * 86_400
+		if day == 1 {
+			reset = 112_320
+		}
+		staggered = append(staggered, usageForecastAccount{left: 11.0, reset: usageReset(reset), weight: 1.0})
+	}
+	for _, entry := range []struct {
+		pace        uint64
+		projections []usageForecastAccount
+		want        string
+	}{
+		{54, staggered, "on pace · safe"},
+		{54, []usageForecastAccount{{left: 11.0, reset: usageReset(86_400), weight: 1.0}}, "slack · ~3% unused"},
+		{90, []usageForecastAccount{{left: 90.0, reset: usageReset(86_400), weight: 1.0}}, "slack · ~77% unused"},
+		{60, []usageForecastAccount{{left: 100.0, reset: usageReset(604_800), weight: 1.0}}, "slack · ~40% unused"},
+	} {
+		if got := forecast(entry.pace, entry.projections, 0); got != entry.want {
+			t.Fatalf("forecast(%d, %v) = %q, want %q", entry.pace, entry.projections, got, entry.want)
+		}
+	}
+}
+
 func TestUsageStaggeredResetsChangePooledForecast(t *testing.T) {
 	for _, entry := range []struct {
 		pace        uint64
 		projections []usageForecastAccount
 		want        string
 	}{
-		{200, []usageForecastAccount{{30.0, usageReset(200_000), 1.0}, {30.0, usageReset(200_000), 1.0}}, "dry in 1d 1h"},
-		{110, []usageForecastAccount{{90.0, usageReset(86_400), 1.0}, {90.0, usageReset(345_600), 1.0}}, "tight · safe 7d"},
+		{200, []usageForecastAccount{{left: 30.0, reset: usageReset(200_000), weight: 1.0}, {left: 30.0, reset: usageReset(200_000), weight: 1.0}}, "dry in 1d 1h"},
+		{110, []usageForecastAccount{{left: 90.0, reset: usageReset(86_400), weight: 1.0}, {left: 90.0, reset: usageReset(345_600), weight: 1.0}}, "tight · safe 7d"},
 		{120, nil, "over pace"},
 	} {
 		if got := forecast(entry.pace, entry.projections, 0); got != entry.want {
@@ -89,14 +114,14 @@ func TestUsageStaggeredResetsChangePooledForecast(t *testing.T) {
 // Hard-won: review-group-e0d8539b: pace ≤ 105% short-circuited to "on pace · safe" without simulating exhaustion.
 func TestUsageForecastReportsExhaustionAtASafePace(t *testing.T) {
 	const now int64 = 1_700_000_000
-	note := forecast(100, []usageForecastAccount{{10.0, usageReset(now + 3*86_400), 1.0}}, now)
+	note := forecast(100, []usageForecastAccount{{left: 10.0, reset: usageReset(now + 3*86_400), weight: 1.0}}, now)
 	if !strings.HasPrefix(note, "dry in") {
 		t.Fatalf("pace 100%% with 10%% left and a reset 3d away runs dry: %s", note)
 	}
-	if note := forecast(100, []usageForecastAccount{{0.0, usageReset(now + 3*86_400), 1.0}}, now); note != "dry now" {
+	if note := forecast(100, []usageForecastAccount{{left: 0.0, reset: usageReset(now + 3*86_400), weight: 1.0}}, now); note != "dry now" {
 		t.Fatalf("note = %q", note)
 	}
-	if note := forecast(100, []usageForecastAccount{{0.0, usageReset(now + 86_400), 1.0}, {100.0, nil, 1.0}}, now); note == "dry now" {
+	if note := forecast(100, []usageForecastAccount{{left: 0.0, reset: usageReset(now + 86_400), weight: 1.0}, {left: 100.0, reset: nil, weight: 1.0}}, now); note == "dry now" {
 		t.Fatalf("an account with no known reset still has balance: %q", note)
 	}
 }

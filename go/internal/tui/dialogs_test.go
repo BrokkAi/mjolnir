@@ -2444,6 +2444,22 @@ func TestUsageTimelineRangeAndProviderInteractions(t *testing.T) {
 	if !contains(screen, "▲①") {
 		t.Fatalf("no change marker:\n%s", strings.Join(screen, "\n"))
 	}
+	row := func(text string) int {
+		t.Helper()
+		index := slices.IndexFunc(screen, func(line string) bool { return strings.Contains(line, text) })
+		if index < 0 {
+			t.Fatalf("missing %q:\n%s", text, strings.Join(screen, "\n"))
+		}
+		return index
+	}
+	blank := func(line string) bool { return strings.Trim(line, " │") == "" }
+	totalY, paceRowY, sessionsY := row("Total "), row("Provider Pace"), row("No sessions match")
+	if paceRowY != totalY+2 {
+		t.Fatalf("Provider Pace at %d, Total at %d", paceRowY, totalY)
+	}
+	if !blank(screen[paceRowY-1]) || !blank(screen[sessionsY-1]) {
+		t.Fatalf("no section gaps:\n%s", strings.Join(screen, "\n"))
+	}
 	noPaceReport := timelineReportCopy(report)
 	noPaceReport.QuotaUsage[0].ConsumedBasisPoints = u64(0)
 	usage.ApplySessionUsageResult(first, noPaceReport, nil)
