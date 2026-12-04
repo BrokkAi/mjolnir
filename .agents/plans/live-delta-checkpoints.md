@@ -263,6 +263,10 @@ To see it working, in an isolated test instance named `live-ckpt`:
   Rationale: today's suspend captures every repository, so Milestone 4 can't regress multi-repository sessions. Restoring only the primary repository silently would lose work (raised by the integration slice).
   Date/Author: 2026-12-03, plan author.
 
+- Decision (known limitation): restoring a raw-checkout session (the user's own repository, not a managed clone) from a mirror after its host is lost is refused with a clear "original checkout unavailable" message. The raw-to-workspace conversion path probes the original target and relies on live Git for its preview and retirement, and reworking it would expand scope. Managed clones and containers, the common case and the spot-instance case, restore through the archive-driven path.
+  Rationale: the user's mandate is spot-instance safety, where sessions run in managed containers (raised by the integration slice).
+  Date/Author: 2026-12-03, plan author.
+
 ## Outcomes & Retrospective
 
 Not started.
