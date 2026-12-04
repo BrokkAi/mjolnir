@@ -224,14 +224,16 @@ type inspectConfig struct {
 	User       string            `json:"User"`
 	Env        []string          `json:"Env"`
 	WorkingDir string            `json:"WorkingDir"`
-	Cmd        []string          `json:"Cmd"`
-	Entrypoint []string          `json:"Entrypoint"`
+	// CreateCommand is the command line Podman recorded for the container.
+	CreateCommand []string `json:"CreateCommand"`
+	Cmd           []string `json:"Cmd"`
+	Entrypoint    []string `json:"Entrypoint"`
 }
 
 func (c *inspectConfig) UnmarshalJSON(data []byte) error {
 	if _, err := containerUpgradeCheckFields(data,
 		[]string{"Image"},
-		[]string{"Image", "Labels", "User", "Env", "WorkingDir"}); err != nil {
+		[]string{"Image", "Labels", "User", "Env", "WorkingDir", "CreateCommand"}); err != nil {
 		return err
 	}
 	type plain inspectConfig
@@ -264,14 +266,26 @@ type inspectHost struct {
 }
 
 func (h *inspectHost) UnmarshalJSON(data []byte) error {
-	if _, err := containerUpgradeCheckFields(data, nil,
-		[]string{"AutoRemove", "Memory", "NanoCpus", "NetworkMode", "Privileged", "ReadonlyRootfs", "ShmSize", "UsernsMode"}); err != nil {
+	fields, err := containerUpgradeCheckFields(data, nil,
+		[]string{"AutoRemove", "Memory", "NanoCpus", "NetworkMode", "Privileged", "ReadonlyRootfs", "ShmSize", "UsernsMode"})
+	if err != nil {
 		return err
 	}
 	type plain inspectHost
 	var decoded plain
 	if err := json.Unmarshal(data, &decoded); err != nil {
 		return err
+	}
+	// The GPU request's Count must stay the integer the engine wrote: a
+	// float64 cannot tell -1 from -1.0, and serde_json reads only the first
+	// as an i64.
+	if raw, ok := fields["DeviceRequests"]; ok {
+		decoder := json.NewDecoder(bytes.NewReader(raw))
+		decoder.UseNumber()
+		decoded.DeviceRequests = nil
+		if err := decoder.Decode(&decoded.DeviceRequests); err != nil {
+			return err
+		}
 	}
 	*h = inspectHost(decoded)
 	return nil
@@ -342,6 +356,85 @@ func containerUpgradeCheckFields(data []byte, required []string, nonNull []strin
 		}
 	}
 	return fields, nil
+}
+
+// isNvidiaGpuDevicePath is a device an NVIDIA GPU request adds: its CDI name,
+// an /dev/nvidia* node, or the DRM card and render nodes the CDI spec lists.
+func isNvidiaGpuDevicePath(path string) bool {
+	if strings.HasPrefix(path, "nvidia.com/gpu=") {
+		return true
+	}
+	if strings.Contains(path, "..") {
+		return false
+	}
+	if strings.HasPrefix(path, "/dev/nvidia") {
+		return true
+	}
+	for _, prefix := range []string{"/dev/dri/card", "/dev/dri/renderD"} {
+		if number, found := strings.CutPrefix(path, prefix); found && number != "" &&
+			!strings.ContainsFunc(number, func(r rune) bool { return r < '0' || r > '9' }) {
+			return true
+		}
+	}
+	return false
+}
+
+// dockerRequestsMatch is whether Docker's recorded device requests are
+// exactly the one the label's GPUs would make.
+func dockerRequestsMatch(requests any, gpus core.ContainerGpus) bool {
+	entries, isArray := requests.([]any)
+	if !isArray || len(entries) != 1 {
+		return false
+	}
+	entry, isObject := entries[0].(map[string]any)
+	if !isObject {
+		return false
+	}
+	if driver, present := entry["Driver"]; present && driver != nil {
+		if text, isString := driver.(string); !isString || (text != "" && text != "nvidia") {
+			return false
+		}
+	}
+	groups, isArray := entry["Capabilities"].([]any)
+	if !isArray || len(groups) == 0 ||
+		slices.ContainsFunc(groups, func(group any) bool {
+			items, isArray := group.([]any)
+			return !isArray || !slices.Contains(items, any("gpu"))
+		}) {
+		return false
+	}
+	asInt64 := func(value any) (int64, bool) {
+		number, isNumber := value.(json.Number)
+		if !isNumber {
+			return 0, false
+		}
+		parsed, err := number.Int64()
+		return parsed, err == nil
+	}
+	count := entry["Count"]
+	ids := entry["DeviceIDs"]
+	if gpus.All {
+		if parsed, ok := asInt64(count); !ok || parsed != -1 {
+			return false
+		}
+		list, isArray := ids.([]any)
+		return ids == nil || (isArray && len(list) == 0)
+	}
+	if count != nil {
+		if parsed, ok := asInt64(count); !ok || parsed != 0 {
+			return false
+		}
+	}
+	list, isArray := ids.([]any)
+	if !isArray || len(list) != len(gpus.Devices) {
+		return false
+	}
+	for index, value := range list {
+		if text, isString := value.(string); !isString || text != gpus.Devices[index] {
+			return false
+		}
+	}
+	return true
 }
 
 // validateRetainedEnvironment: the engine env-file parser has a 64 KiB line
@@ -471,60 +564,95 @@ func InspectRetainedContainer(locator *core.TargetsTargetLocator, sessionID stri
 			return true
 		}
 	}
-	var gpus *core.ContainerGpus
-	if label, labelled := record.Config.Labels[containerGpusLabel]; labelled {
-		parsed, err := core.ParseContainerGpus(label)
+	devices := record.HostConfig.Devices
+	requests := record.HostConfig.DeviceRequests
+	invalidGpu := func() error {
+		return storageUnavailable("storage-preserving upgrades do not support this container's device, privilege, port, or namespace overrides; the existing container is unchanged")
+	}
+	// The label alone grants nothing: an image can inherit it. The GPUs the
+	// engine recorded for this container must match it.
+	label := func() (core.ContainerGpus, error) {
+		value, labelled := record.Config.Labels[containerGpusLabel]
+		if !labelled {
+			return core.ContainerGpus{}, invalidGpu()
+		}
+		gpus, err := core.ParseContainerGpus(value)
 		if err != nil {
-			return RetainedContainer{}, storageUnavailable(fmt.Sprintf("invalid retained GPU label: %s", err))
+			return core.ContainerGpus{}, invalidGpu()
 		}
-		gpus = &parsed
+		return gpus, nil
 	}
-	// Devices a GPU request added are kept; any other device is an override
-	// a replacement cannot reproduce.
-	validDevices := func(value any) bool {
-		if !nonempty(value) {
-			return true
+	var gpus *core.ContainerGpus
+	switch host.Engine() {
+	case "docker":
+		if nonempty(devices) {
+			return RetainedContainer{}, invalidGpu()
 		}
-		entries, isArray := value.([]any)
-		if gpus == nil || !isArray {
-			return false
-		}
-		return slices.IndexFunc(entries, func(entry any) bool {
-			path, isString := entry.(string)
-			if object, isObject := entry.(map[string]any); isObject {
-				path, isString = object["PathOnHost"].(string)
+		if nonempty(requests) {
+			labelled, err := label()
+			if err != nil {
+				return RetainedContainer{}, err
 			}
-			return !(isString && (strings.HasPrefix(path, "nvidia.com/gpu=") ||
-				(strings.HasPrefix(path, "/dev/nvidia") && !strings.Contains(path, ".."))))
-		}) < 0
-	}
-	validRequests := func(value any) bool {
-		if !nonempty(value) {
-			return true
-		}
-		entries, isArray := value.([]any)
-		if gpus == nil || !isArray {
-			return false
-		}
-		return slices.IndexFunc(entries, func(entry any) bool {
-			object, isObject := entry.(map[string]any)
-			if !isObject {
-				return true
+			if !dockerRequestsMatch(requests, labelled) {
+				return RetainedContainer{}, invalidGpu()
 			}
-			if driver, present := object["Driver"]; present && driver != nil {
-				if text, isString := driver.(string); !isString || (text != "" && text != "nvidia") {
-					return true
+			gpus = &labelled
+		}
+	case "podman":
+		if nonempty(requests) {
+			return RetainedContainer{}, invalidGpu()
+		}
+		if nonempty(devices) {
+			labelled, err := label()
+			if err != nil {
+				return RetainedContainer{}, err
+			}
+			entries, isArray := devices.([]any)
+			if !isArray || slices.IndexFunc(entries, func(entry any) bool {
+				path, isString := entry.(string)
+				if object, isObject := entry.(map[string]any); isObject {
+					path, isString = object["PathOnHost"].(string)
+				}
+				return !(isString && isNvidiaGpuDevicePath(path))
+			}) >= 0 {
+				return RetainedContainer{}, invalidGpu()
+			}
+			if len(record.Config.CreateCommand) != 0 {
+				var expected []string
+				if labelled.All {
+					expected = []string{"nvidia.com/gpu=all"}
+				} else {
+					for _, device := range labelled.Devices {
+						expected = append(expected, "nvidia.com/gpu="+device)
+					}
+				}
+				var actual []string
+				arguments := record.Config.CreateCommand
+				for index := 0; index < len(arguments); index++ {
+					argument := arguments[index]
+					if argument == "--" {
+						break
+					}
+					if argument == "--device" {
+						index++
+						if index >= len(arguments) {
+							return RetainedContainer{}, invalidGpu()
+						}
+						actual = append(actual, arguments[index])
+					} else if value, found := strings.CutPrefix(argument, "--device="); found {
+						actual = append(actual, value)
+					}
+				}
+				if !slices.Equal(actual, expected) {
+					return RetainedContainer{}, invalidGpu()
 				}
 			}
-			capabilities, isArray := object["Capabilities"].([]any)
-			if !isArray || len(capabilities) == 0 {
-				return true
-			}
-			return slices.IndexFunc(capabilities, func(capability any) bool {
-				items, isArray := capability.([]any)
-				return !isArray || !slices.Contains(items, any("gpu"))
-			}) >= 0
-		}) < 0
+			gpus = &labelled
+		}
+	default:
+		if nonempty(devices) || nonempty(requests) {
+			return RetainedContainer{}, invalidGpu()
+		}
 	}
 	hostConfig := &record.HostConfig
 	capabilitiesKept := true
@@ -541,8 +669,6 @@ func InspectRetainedContainer(locator *core.TargetsTargetLocator, sessionID stri
 	}
 	if hostConfig.Privileged ||
 		hostConfig.ReadonlyRootfs ||
-		!validDevices(hostConfig.Devices) ||
-		!validRequests(hostConfig.DeviceRequests) ||
 		nonempty(hostConfig.PortBindings) ||
 		hostConfig.UsernsMode != "" ||
 		!capabilitiesKept ||
