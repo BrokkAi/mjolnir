@@ -267,6 +267,10 @@ To see it working, in an isolated test instance named `live-ckpt`:
   Rationale: the user's mandate is spot-instance safety, where sessions run in managed containers (raised by the integration slice).
   Date/Author: 2026-12-03, plan author.
 
+- Decision: a borrowed child's mirror (which has no Git part, since the checkout is the parent's) is never provisioned independently. It restores into the parent's environment through the existing borrowed attachment once the parent's checkout is present. Otherwise restore refuses with "restore the parent session first". Ordering follows today's legacy child restore.
+  Rationale: the child doesn't own the repository. Independent provisioning expects a primary repository and would invent a second checkout (raised by the integration slice).
+  Date/Author: 2026-12-03, plan author.
+
 ## Outcomes & Retrospective
 
 Not started.
