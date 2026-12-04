@@ -1,5 +1,7 @@
 //! Checkpoint export, latching, verification, and archive bookkeeping.
 
+mod mirror_source;
+
 use std::collections::BTreeSet;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};

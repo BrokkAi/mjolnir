@@ -341,68 +341,6 @@ impl Controller {
         );
         ensure_mirror_checkout_owned(source, &self.state.checkout(session_id)?)
     }
-
-    fn mirror_repository_templates(
-        &self,
-        session: &SessionRecord,
-        manifest: &mj_checkpoint::mirror::Manifest,
-    ) -> Result<(String, Vec<mj_core::archive::RepositoryMetadata>)> {
-        let checkout = self.state.checkout(&session.id)?;
-        let (primary, destinations) = if let Some(path) = checkout.project_directory() {
-            let destination = path.file_name().context("checkout has no directory name")?;
-            let base = checkout
-                .managed_worktree()
-                .and_then(|worktree| worktree.base_commit.clone())
-                .unwrap_or_default();
-            let id = super::checkpoint::HOST_CHECKOUT_REPOSITORY.to_owned();
-            (id.clone(), vec![(id, PathBuf::from(destination), base)])
-        } else {
-            let bundle = session
-                .project_bundle(&self.config)
-                .context("session bundle is missing")?;
-            let destinations = bundle
-                .repositories
-                .iter()
-                .map(|repo| (repo.id.clone(), repo.destination.clone(), String::new()))
-                .collect();
-            (bundle.primary_repo.clone(), destinations)
-        };
-        let plain = super::checkpoint::layout::is_plain_project_directory(session);
-        let borrowed = matches!(manifest.git, mj_core::relay::GitCapture::Borrowed);
-        let repositories = destinations
-            .into_iter()
-            .filter(|(id, _, _)| {
-                plain
-                    || (!borrowed
-                        && if manifest.repositories_covered.is_empty() {
-                            id == &primary
-                        } else {
-                            manifest.repositories_covered.contains(id)
-                        })
-            })
-            .map(
-                |(id, relative_destination, base_commit)| mj_core::archive::RepositoryMetadata {
-                    id,
-                    relative_destination,
-                    checkout_subdirectory: None,
-                    origin: String::new(),
-                    push_urls: Vec::new(),
-                    remote_workspace: false,
-                    plain_directory: plain,
-                    base_commit,
-                    head_commit: String::new(),
-                    branch: None,
-                    review_refs_metadata_only: false,
-                    review_baseline_ref: None,
-                    saved_refs: Default::default(),
-                    stash_stack: Vec::new(),
-                    git_operation: None,
-                    origin_delta: None,
-                },
-            )
-            .collect();
-        Ok((primary, repositories))
-    }
 }
 
 /// The Move record retains its source after destination settings are applied.
@@ -2634,26 +2572,11 @@ impl Controller {
                     verify_resume_checkpoint(session_id, checkpoint)?
                 }
                 RestoreSource::Mirror(generation) => {
-                    let manifest: mj_checkpoint::mirror::Manifest = serde_json::from_str(&generation.manifest_json)?;
-                    let layout = mj_core::config::DataLayout::current();
-                    let session_dir = layout.session_mirror_build_dir(session_id, "");
-                    mj_checkpoint::mirror::validate_published_files(&session_dir, &manifest)?;
-                    let prepared = mirror_canonical::prepare_mirror_canonical(session_id, &session_dir, &manifest)?;
-                    let (primary, repositories) = self.mirror_repository_templates(&previous, &manifest)?;
-                    let session_manifest = mj_core::archive::SessionManifest {
-                        id: previous.id.clone(), title: previous.title.clone(), harness_kind: previous.harness_kind,
-                        profile_id: previous.last_profile.clone(), native_session_id: previous.native_session_id.clone().unwrap_or_default(),
-                        created_at: previous.created_at.clone(), checkpointed_at: generation.published_at.clone(),
-                        hel_version: env!("CARGO_PKG_VERSION").into(), relay_version: env!("CARGO_PKG_VERSION").into(), adapter_version: "acp-v1".into(),
-                    };
-                    let target = mj_core::archive::TargetManifest { template_id: previous.target_template_id.clone(), target_kind: "mirror".into(), details: Default::default() };
-                    let bundle = mj_core::archive::BundleManifest { id: previous.bundle_id.clone(), primary_repository: primary };
-                    let frontier = prepared.canonical.event_frontier;
-                    let archive = mj_checkpoint::mirror::synthesize_mirror_archive(&session_dir, &manifest, prepared.canonical, session_manifest, target, bundle, repositories, &layout.mirror_archive_temp_dir())?;
-                    let metadata = mj_core::state::CheckpointMetadata { archive_path: archive.path.clone(), sha256: archive.sha256.clone(), created_at: generation.published_at.clone(), event_frontier: frontier };
+                    let prepared = self.prepare_mirror_archive(&previous, generation, &sync_exclusion)?;
+                    let metadata = mj_core::state::CheckpointMetadata { archive_path: prepared.archive.path.clone(), sha256: prepared.archive.sha256.clone(), created_at: generation.published_at.clone(), event_frontier: prepared.frontier };
                     let verified = verify_resume_checkpoint(session_id, &metadata)?;
-                    mirror_mailbox = Some((prepared.seed_mailbox, manifest.worker_fields_ordinal));
-                    transient_archive = Some(archive);
+                    mirror_mailbox = Some((prepared.mailbox, prepared.worker_fields_ordinal));
+                    transient_archive = Some(prepared.archive);
                     verified
                 }
                 RestoreSource::None => bail!("session has no checkpoint"),
