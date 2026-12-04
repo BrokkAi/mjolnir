@@ -551,6 +551,30 @@ func TestKimiNativeSplitOriginAfterTheBoundaryReopensTheConsumedTurn(t *testing.
 	rtEqual(t, kimiSettledCount(relay), 1)
 }
 
+func TestKimiPromptNativeTurnReportsOnlyPromptOwnership(t *testing.T) {
+	relay := kimiNativeRelay(t, t.TempDir())
+	submitRelay(relay, "wake-prompt", prompt("wake"))
+	rtEqual(t, len(rtMust(relay.ClaimPendingCommands(true))), 1)
+	rtNoErr(relay.KimiNativeTurnsChanged([]KimiNativeTurn{kimiPromptTurn(1, 1_000, false)}))
+	owned := relay.KimiPromptNativeTurn()
+	if owned == nil || owned.ID == nil || *owned.ID != *KimiNativeTurnNumber(1) {
+		t.Fatalf("prompt-owned turn %#v", owned)
+	}
+	// A successor is held, but the prompt still owns its own turn.
+	rtNoErr(relay.KimiNativeTurnsChanged([]KimiNativeTurn{kimiNotificationTurn(2, 2_000, false)}))
+	if relay.KimiPromptNativeTurn() == nil {
+		t.Fatal("the prompt still owns its own turn")
+	}
+	finishPrompt(relay, "wake-prompt")
+	if relay.KimiPromptNativeTurn() != nil {
+		t.Fatal("the boundary consumed the prompt-owned turn")
+	}
+	rtNoErr(relay.KimiNativeTurnsChanged([]KimiNativeTurn{kimiNotificationTurn(2, 2_000, true)}))
+	if relay.KimiPromptNativeTurn() != nil {
+		t.Fatal("a harness turn is not prompt-owned")
+	}
+}
+
 func TestKimiNativeNormalSplitKeepsPromptOwnership(t *testing.T) {
 	relay := kimiNativeRelay(t, t.TempDir())
 	submitRelay(relay, "wake-prompt", prompt("wake"))

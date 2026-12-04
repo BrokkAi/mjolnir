@@ -124,6 +124,24 @@ func kimiMonitorHarnessTurnOpen(relay *RelayCell) bool {
 	return guard.OperationalState().HarnessTurn != nil
 }
 
+// kimiMonitorFinishStartup finishes the startup handshake so later scans
+// are live: SessionStarted is prepared and recorded, then SessionConfigured
+// is prepared.
+func kimiMonitorFinishStartup(t *testing.T, ctx context.Context, monitor *KimiTaskMonitor, relay *RelayCell) {
+	t.Helper()
+	var started core.RuntimeEvent = core.RuntimeEventSessionStarted{NativeSessionID: kimiMonitorTestSession}
+	if err := prepareKimiRuntimeEvent(ctx, monitor, relay, &started); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := recordRuntimeEvent(relay, map[string]core.RelayCommand{}, started); err != nil {
+		t.Fatal(err)
+	}
+	var configured core.RuntimeEvent = core.RuntimeEventSessionConfigured{ConfigOptions: []acpschema.SessionConfigOption{}}
+	if err := prepareKimiRuntimeEvent(ctx, monitor, relay, &configured); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestAStartupNotificationTurnIsHeldUntilTheSessionOpens(t *testing.T) {
 	fixture := kimiMonitorTestFixture(t, kimiMonitorNotificationTurn(1, 1_000)+"\n")
 	durable, err := DurableRelayOpen(filepath.Join(fixture.temp, "relay"), kimiMonitorTestSession, "1.0.0")
@@ -326,6 +344,117 @@ func TestAStartupTerminationAnsweredByItsNotificationTurnArmsNoWindow(t *testing
 	}
 }
 
+func TestANotificationAndDeferredTurnDonateNoQuotaToThePrompt(t *testing.T) {
+	fixture := kimiMonitorTestFixture(t, "")
+	durable, err := DurableRelayOpen(filepath.Join(fixture.temp, "relay"), kimiMonitorTestSession, "1.0.0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	durable.SetBackgroundWorkPolicy(BackgroundWorkPolicyKimiTasks)
+	durable.SetHarnessTurnPolicy(HarnessTurnPolicyKimiNative)
+	if _, err := durable.RecordObservation(core.RelayObservationSessionConfigured{ConfigOptions: []acpschema.SessionConfigOption{}}); err != nil {
+		t.Fatal(err)
+	}
+	submitRelay(durable, "quota-prompt", kimiMonitorPromptCommand("work"))
+	claimed, err := durable.ClaimPendingCommands(true)
+	if err != nil || len(claimed) != 1 {
+		t.Fatalf("claimed %d, %v", len(claimed), err)
+	}
+	started := durable.OperationalState().ActivePrompt.StartedAtMs
+	relay := NewRelayCell(durable)
+	monitor := newKimiTaskMonitor(kimiHome{path: fixture.home})
+	ctx := context.Background()
+	if err := monitor.attach(ctx, kimiMonitorTestSession, relay); err != nil {
+		t.Fatal(err)
+	}
+	kimiMonitorFinishStartup(t, ctx, monitor, relay)
+
+	// The first scan that sees native turns carries Kimi's ended
+	// notification turn and a deferred normal/user opener, both with a quota
+	// failure. Neither is the prompt's own turn: the relay holds them as
+	// successors, so no diagnostic may reach the prompt.
+	kimiMonitorAppend(t, fixture.wire,
+		kimiMonitorNotificationTurn(1, started+1),
+		kimiMonitorTurnFailed(1, started+2, "Five-hour usage limit exceeded"),
+		kimiMonitorPromptTurn(2, started+3),
+		kimiMonitorTurnFailed(2, started+4, "Five-hour usage limit exceeded"))
+	if err := monitor.refresh(ctx, relay, true); err != nil {
+		t.Fatal(err)
+	}
+	if monitor.promptDiagnostic() != nil {
+		t.Fatal("a held successor must not donate a diagnostic to the prompt")
+	}
+
+	var event core.RuntimeEvent = core.RuntimeEventPromptFinished{RequestID: "quota-prompt", StopReason: "end_turn"}
+	if err := prepareKimiRuntimeEvent(ctx, monitor, relay, &event); err != nil {
+		t.Fatal(err)
+	}
+	finished, ok := event.(core.RuntimeEventPromptFinished)
+	if !ok {
+		t.Fatal("prepare must keep the prompt event")
+	}
+	if finished.StopReason != "end_turn" {
+		t.Fatalf("stop reason %q", finished.StopReason)
+	}
+	if finished.Usage != nil {
+		t.Fatalf("usage %#v", finished.Usage)
+	}
+	if finished.Diagnostic != nil {
+		t.Fatal("a held successor's quota failure must not become the prompt's")
+	}
+}
+
+func TestATransientJournalAccessFailureKeepsTheCursorAcrossACompleteTurn(t *testing.T) {
+	fixture := kimiMonitorTestFixture(t, "")
+	durable, err := DurableRelayOpen(filepath.Join(fixture.temp, "relay"), kimiMonitorTestSession, "1.0.0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	durable.SetBackgroundWorkPolicy(BackgroundWorkPolicyKimiTasks)
+	durable.SetHarnessTurnPolicy(HarnessTurnPolicyKimiNative)
+	relay := NewRelayCell(durable)
+	monitor := newKimiTaskMonitor(kimiHome{path: fixture.home})
+	ctx := context.Background()
+	kimiMonitorFinishStartup(t, ctx, monitor, relay)
+
+	// A transient resolve failure must not drop the follower and its cursor.
+	// A notification turn that opens and ends entirely while access is
+	// broken is still live journal history for this worker.
+	indexPath := filepath.Join(fixture.home, "session_index.jsonl")
+	index, err := os.ReadFile(indexPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(indexPath); err != nil {
+		t.Fatal(err)
+	}
+	if err := monitor.refresh(ctx, relay, true); err != nil {
+		t.Fatal(err)
+	}
+	if monitor.follower == nil {
+		t.Fatal("the last good cursor survives a transient journal access failure")
+	}
+	kimiMonitorAppend(t, fixture.wire, kimiMonitorNotificationTurn(1, 1_000), kimiMonitorTurnEnded(1, 1_010))
+	if err := os.WriteFile(indexPath, index, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := monitor.refresh(ctx, relay, true); err != nil {
+		t.Fatal(err)
+	}
+
+	if got := kimiMonitorEventCount(t, relay, kimiMonitorIsStarted); got != 1 {
+		t.Fatalf("the turn from the access gap opens a harness turn: %d", got)
+	}
+	settled := kimiMonitorEventCount(t, relay, func(observation core.RelayObservation) bool {
+		event, ok := observation.(core.RelayObservationHarnessTurnSettled)
+		return ok && event.Autonomous != nil && event.Origin != nil && *event.Origin == "kimi" &&
+			!event.PromptInFlight && event.Autonomous.StopReason == "end_turn"
+	})
+	if settled == 0 {
+		t.Fatal("the turn settles as a kimi harness turn")
+	}
+}
+
 func TestPromptUsageAndFailureStayWithThePromptOwnedTurn(t *testing.T) {
 	fixture := kimiMonitorTestFixture(t, "")
 	durable, err := DurableRelayOpen(filepath.Join(fixture.temp, "relay"), kimiMonitorTestSession, "1.0.0")
@@ -349,6 +478,8 @@ func TestPromptUsageAndFailureStayWithThePromptOwnedTurn(t *testing.T) {
 	if err := monitor.attach(ctx, kimiMonitorTestSession, relay); err != nil {
 		t.Fatal(err)
 	}
+	// Finish the startup handshake so later scans are live.
+	kimiMonitorFinishStartup(t, ctx, monitor, relay)
 
 	// An earlier poll already identifies the prompt's own turn as open, so
 	// the boundary scan below only carries its final records; the stale open

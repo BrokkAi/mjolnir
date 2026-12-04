@@ -2197,6 +2197,7 @@ func runtimeRelayJSONLines(t *testing.T, records ...any) []byte {
 func runtimeRelayKimiPromptInFlight(t *testing.T, root, commandID, text string) (*DurableRelay, int64) {
 	t.Helper()
 	durable := runtimeRelayOpen(t, root, "1.0.0")
+	durable.SetHarnessTurnPolicy(HarnessTurnPolicyKimiNative)
 	durable.SetBackgroundWorkPolicy(BackgroundWorkPolicyKimiTasks)
 	_, err := durable.RecordObservation(core.RelayObservationSessionConfigured{ConfigOptions: []acpschema.SessionConfigOption{}})
 	runtimeRelayMust(t, err)
@@ -2247,6 +2248,7 @@ func TestKimiDiagnosticIsEnrichedBeforeDurableCompletion(t *testing.T) {
 	monitor := newKimiTaskMonitor(kimiHome{path: home})
 	ctx := context.Background()
 	runtimeRelayMust(t, monitor.attach(ctx, runtimeRelayTestsSessionID, relay))
+	flushKimiStartupTurns(t, ctx, monitor, relay)
 	// Large intervening output exercises the existing bounded native follower.
 	runtimeRelayWriteFile(t, wire, runtimeRelayJSONLines(t,
 		map[string]any{"type": "turn.started", "agentId": "main", "turnId": 1, "time": started},
@@ -2299,6 +2301,7 @@ func TestAnEmptyKimiTurnWithAJournalledLoginFailureReportsTheFailure(t *testing.
 	monitor := newKimiTaskMonitor(kimiHome{path: home})
 	ctx := context.Background()
 	runtimeRelayMust(t, monitor.attach(ctx, runtimeRelayTestsSessionID, relay))
+	flushKimiStartupTurns(t, ctx, monitor, relay)
 	// What Kimi Code 2.0.2 journals for the turn, as in the issue.
 	runtimeRelayWriteFile(t, wire, runtimeRelayJSONLines(t,
 		map[string]any{"type": "agent.turn.started", "turnId": 3, "queueItemId": "q", "time": started, "kind": "event"},
@@ -2380,6 +2383,7 @@ func TestKimiTurnUsageIsRecordedFromNativeRecords(t *testing.T) {
 	monitor := newKimiTaskMonitor(kimiHome{path: home})
 	ctx := context.Background()
 	runtimeRelayMust(t, monitor.attach(ctx, runtimeRelayTestsSessionID, relay))
+	flushKimiStartupTurns(t, ctx, monitor, relay)
 	runtimeRelayWriteFile(t, wire, runtimeRelayJSONLines(t,
 		map[string]any{"type": "turn.started", "agentId": "main", "turnId": 1, "time": started},
 		map[string]any{"type": "usage.record", "model": "kimi-code/k3", "usage": map[string]any{"inputOther": 12504, "output": 416, "inputCacheRead": 11264, "inputCacheCreation": 0}, "usageScope": "turn"},

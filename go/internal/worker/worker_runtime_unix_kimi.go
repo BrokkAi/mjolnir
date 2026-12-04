@@ -9,6 +9,7 @@ package worker
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
 	"path/filepath"
@@ -102,52 +103,41 @@ func newKimiTaskMonitor(home kimiHome) *KimiTaskMonitor {
 	return &KimiTaskMonitor{home: home, retryAt: time.Now()}
 }
 
-// promptTurnSince is the prompt-owned main-agent turn that started at or
-// after startedAtMs. Kimi's own notification turns are never prompt-owned:
-// one opening while a prompt waits is a successor, not that prompt's turn.
-func (m *KimiTaskMonitor) promptTurnSince(startedAtMs int64) *KimiNativeTurn {
-	if m.follower == nil {
-		return nil
-	}
-	turn := m.follower.CurrentTurn()
-	if turn == nil || turn.StartedAtMs < startedAtMs || turn.Notification {
-		return nil
-	}
-	return turn
-}
-
-// trackPrompt starts (or keeps) tracking the native turn the active prompt
-// owns.
-func (m *KimiTaskMonitor) trackPrompt(commandID string, startedAtMs int64) {
+// ensurePromptTracking starts (or keeps) tracking the native turn the
+// active prompt owns.
+func (m *KimiTaskMonitor) ensurePromptTracking(commandID string, startedAtMs int64) {
 	same := m.promptTracking != nil && m.promptTracking.commandID == commandID && m.promptTracking.startedAtMs == startedAtMs
 	if !same {
 		m.promptTracking = &promptNativeTurn{commandID: commandID, startedAtMs: startedAtMs}
 	}
-	m.capturePromptTurnData()
 }
 
-// capturePromptTurnData reads the current or just-replaced prompt turn's
-// final data from the follower. Called after every successful scan, so the
-// data survives the successor opener that replaces the turn before the
-// boundary refresh.
-func (m *KimiTaskMonitor) capturePromptTurnData() {
+// capturePromptTurnData stores the relay-owned prompt identity and its
+// final usage/diagnostic.
+//
+// identity is the relay's attribution decision, queried under the same lock
+// that applied this scan; no timestamp heuristic participates. A
+// reclassification (nil, or a different owned turn) clears the data so a
+// deferred or notification turn can never donate its quota failure.
+func (m *KimiTaskMonitor) capturePromptTurnData(owned *KimiNativeTurn) {
 	follower := m.follower
 	tracking := m.promptTracking
 	if follower == nil || tracking == nil {
 		return
 	}
-	if tracking.turn == nil {
-		tracking.turn = follower.LastScanPromptTurnSince(tracking.startedAtMs)
-		if tracking.turn == nil {
-			if current := follower.CurrentTurn(); current != nil && current.StartedAtMs >= tracking.startedAtMs && !current.Notification {
-				tracking.turn = current
-			}
-		}
-	}
-	if tracking.turn == nil {
+	if owned == nil {
+		tracking.turn = nil
+		tracking.usage = nil
+		tracking.diagnostic = nil
 		return
 	}
-	identity := tracking.turn.clone()
+	identity := owned.clone()
+	if tracking.turn == nil || !tracking.turn.IsSameTurn(&identity) {
+		cloned := identity.clone()
+		tracking.turn = &cloned
+		tracking.usage = nil
+		tracking.diagnostic = nil
+	}
 	// A still-current turn has the freshest state; a turn a successor
 	// replaced in this scan only survives in the follower's retained final
 	// view, which carries the diagnostic the stale open view lacks.
@@ -257,17 +247,23 @@ func (m *KimiTaskMonitor) refresh(ctx context.Context, relay *RelayCell, force b
 	scanned, joinErr := core.SpawnBlocking(func() scan {
 		sessionDir, err := ResolveSessionDir(home, nativeSessionID)
 		if err != nil {
-			return scan{err: err}
+			// Resolving or reading the journal can fail transiently. Return
+			// the follower so its cursor survives the failure; the next
+			// successful scan still sees the records written while access
+			// was broken.
+			return scan{follower: follower, err: err}
 		}
 		wirePath := filepath.Join(sessionDir, "agents/main/wire.jsonl")
 		if follower == nil || follower.WirePath() != wirePath {
-			if follower, err = KimiWireFollowerOpen(wirePath); err != nil {
-				return scan{err: err}
+			opened, err := KimiWireFollowerOpen(wirePath)
+			if err != nil {
+				return scan{follower: follower, err: err}
 			}
+			follower = opened
 		}
 		refreshed, err := follower.Refresh()
 		if err != nil {
-			return scan{err: err}
+			return scan{follower: follower, err: err}
 		}
 		var snapshot KimiTaskSnapshot
 		switch refreshed := refreshed.(type) {
@@ -275,16 +271,27 @@ func (m *KimiTaskMonitor) refresh(ctx context.Context, relay *RelayCell, force b
 			snapshot = refreshed.Value
 		default:
 			if snapshot, err = follower.Rescan(); err != nil {
-				return scan{err: err}
+				return scan{follower: follower, err: err}
 			}
 		}
 		return scan{follower: follower, snapshot: snapshot}
 	}).Join(ctx)
 	switch {
 	case joinErr != nil:
+		// The blocking task panicked and its owned follower is gone.
+		m.follower = nil
 		return m.recordFailure(relay, fmt.Errorf("Kimi background task scan stopped: %s", joinErr))
 	case scanned.err != nil:
+		// A transient resolve/read failure keeps the last good cursor, so a
+		// turn that ends, or opens and ends, while access is broken is still
+		// reported by the next successful scan. Rotation still takes the
+		// follower's own rescan path, and a malformed record still fails
+		// closed.
+		m.follower = scanned.follower
 		return m.recordFailure(relay, scanned.err)
+	case scanned.follower == nil:
+		m.follower = nil
+		return errors.New("Kimi scan finished without a follower to keep")
 	}
 	// One scan can replace a turn and open the next one (Kimi journals
 	// `turn.ended` and the deferred prompt's `turn.prompt` together). The
@@ -300,6 +307,7 @@ func (m *KimiTaskMonitor) refresh(ctx context.Context, relay *RelayCell, force b
 	// driverless opener and the task termination that caused it can be in
 	// one snapshot, and no reader may observe "background tasks empty, no
 	// turn" between them.
+	var promptIdentity *KimiNativeTurn
 	activePrompt, err := func() (*core.ActiveRelayPrompt, error) {
 		guard := relay.Lock()
 		defer guard.Unlock()
@@ -320,21 +328,25 @@ func (m *KimiTaskMonitor) refresh(ctx context.Context, relay *RelayCell, force b
 		} else if err := applyKimiScan(guard, nativeTurns, taskTerminations, scanned.snapshot); err != nil {
 			return nil, err
 		}
+		promptIdentity = guard.KimiPromptNativeTurn()
 		return guard.OperationalState().ActivePrompt, nil
 	}()
 	if err != nil {
 		return err
 	}
 	if activePrompt != nil {
-		m.trackPrompt(activePrompt.CommandID, activePrompt.StartedAtMs)
+		m.ensurePromptTracking(activePrompt.CommandID, activePrompt.StartedAtMs)
+		m.capturePromptTurnData(promptIdentity)
 	}
 	return nil
 }
 
 // recordFailure backs off and reports, once per distinct message, that
 // background task tracking is unavailable.
+//
+// The caller decides whether the follower survives the failure: a transient
+// journal error keeps it, a lost blocking task cannot.
 func (m *KimiTaskMonitor) recordFailure(relay *RelayCell, err error) error {
-	m.follower = nil
 	if m.consecutiveFailures < math.MaxUint32 {
 		m.consecutiveFailures++
 	}
@@ -366,18 +378,20 @@ func (m *KimiTaskMonitor) recordFailure(relay *RelayCell, err error) error {
 // failure, such as a refused login, is exactly when the whole turn can still
 // be in flight (#1132).
 //
-// The tracked prompt turn is the identity an earlier poll (or the boundary
-// refresh) already saw this prompt own. Once a different turn replaces it
-// the prompt's turn ended, and a successor is already visible; there is
-// deliberately no wait for a successor that has not appeared, because Kimi
-// opens it only after the background task ends.
-func awaitTurnEnd(ctx context.Context, monitor *KimiTaskMonitor, relay *RelayCell, started int64, evenIfUnjournalled bool) error {
+// The tracked prompt turn is the relay's own attribution for this prompt,
+// refreshed under the relay lock on every scan. It is deliberately not
+// recovered from journal timestamps: a notification or deferred turn must
+// never be mistaken for this prompt's own turn. Once the relay reclassifies
+// it away from the prompt its boundary is no longer ours to wait for, and
+// no successor time window is invented.
+func awaitTurnEnd(ctx context.Context, monitor *KimiTaskMonitor, relay *RelayCell, evenIfUnjournalled bool) error {
+	trackedSeen := monitor.promptTurn() != nil
 	for range kimiTurnEndPolls {
-		current := monitor.promptTurnSince(started)
-		if tracked := monitor.promptTurn(); tracked != nil && (current == nil || !tracked.IsSameTurn(current)) {
+		turn := monitor.promptTurn()
+		if turn != nil && turn.Ended {
 			break
 		}
-		if (current != nil && current.Ended) || (current == nil && !evenIfUnjournalled) {
+		if turn == nil && (trackedSeen || !evenIfUnjournalled) {
 			break
 		}
 		timer := time.NewTimer(kimiTurnEndPollInterval)
@@ -390,6 +404,7 @@ func awaitTurnEnd(ctx context.Context, monitor *KimiTaskMonitor, relay *RelayCel
 		if err := monitor.refresh(ctx, relay, true); err != nil {
 			return err
 		}
+		trackedSeen = trackedSeen || monitor.promptTurn() != nil
 	}
 	// Ingest records that are already visible at the boundary (a held
 	// successor opener, a replacement batch, a failure). This reads only; it
@@ -437,12 +452,11 @@ func prepareKimiRuntimeEvent(ctx context.Context, monitor *KimiTaskMonitor, rela
 		if prompt == nil {
 			return nil
 		}
-		started := prompt.StartedAtMs
-		monitor.trackPrompt(prompt.CommandID, started)
+		monitor.ensurePromptTracking(prompt.CommandID, prompt.StartedAtMs)
 		if err := monitor.refresh(ctx, relay, true); err != nil {
 			return err
 		}
-		if err := awaitTurnEnd(ctx, monitor, relay, started, true); err != nil {
+		if err := awaitTurnEnd(ctx, monitor, relay, true); err != nil {
 			return err
 		}
 		if native := monitor.promptDiagnostic(); native != nil {
@@ -451,19 +465,19 @@ func prepareKimiRuntimeEvent(ctx context.Context, monitor *KimiTaskMonitor, rela
 		}
 		return nil
 	case core.RuntimeEventPromptFinished:
-		var started *int64
+		tracked := false
 		if prompt := activePrompt(); prompt != nil && prompt.CommandID == current.RequestID {
-			started = &prompt.StartedAtMs
-			monitor.trackPrompt(prompt.CommandID, prompt.StartedAtMs)
+			tracked = true
+			monitor.ensurePromptTracking(prompt.CommandID, prompt.StartedAtMs)
 		}
 		if err := monitor.refresh(ctx, relay, true); err != nil {
 			return err
 		}
 		// The last step's usage can still be in flight when the prompt
 		// response arrives; the turn end follows every record of the turn.
-		if started != nil {
+		if tracked {
 			unanswered := current.StopReason == core.PromptUnansweredStopReason
-			if err := awaitTurnEnd(ctx, monitor, relay, *started, unanswered); err != nil {
+			if err := awaitTurnEnd(ctx, monitor, relay, unanswered); err != nil {
 				return err
 			}
 		}

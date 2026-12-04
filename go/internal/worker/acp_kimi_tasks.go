@@ -482,10 +482,7 @@ func (f *KimiWireFollower) Refresh() (KimiWireRefresh, error) {
 	f.nextLineNumber = candidateLineNumber
 	f.offset = offset
 	f.stamp = &updatedStamp
-	if turn := f.tracker.turn; changes.changed && turn != nil &&
-		(len(changes.turns) == 0 || !changes.turns[len(changes.turns)-1].sameTurn(turn)) {
-		changes.turns = append(changes.turns, turn.clone())
-	}
+	finishChanges(&f.tracker, &changes)
 	for index := range changes.turns {
 		f.turnChanges = append(f.turnChanges, changes.turns[index].view())
 	}
@@ -503,42 +500,119 @@ func (f *KimiWireFollower) Refresh() (KimiWireRefresh, error) {
 }
 
 // Rescan discards incremental state and parses the complete stream again.
+//
+// A complete scan cannot report history: when the stream still contains the
+// turn this follower last observed, the scan reports that turn's final state
+// and every later boundary, in order, because the relay may already
+// attribute the observed turn and must see how it ended. When continuity
+// cannot be proven (the observed turn is gone, or the stream was truncated
+// or replaced), the scan only baselines the current turn.
 func (f *KimiWireFollower) Rescan() (KimiTaskSnapshot, error) {
 	bytes, err := os.ReadFile(f.wirePath)
 	if err != nil {
 		return KimiTaskSnapshot{}, fmt.Errorf("read Kimi wire stream for full scan %s: %w", f.wirePath, err)
 	}
+	var previous *NativeTurn
+	if f.tracker.turn != nil {
+		cloned := f.tracker.turn.clone()
+		previous = &cloned
+	}
 	var tracker TaskTracker
 	var partial []byte
 	var lineCount uint64
-	if err := parseAppend(&tracker, &partial, &lineCount, bytes, f.wirePath, &turnChanges{}, &[]string{}); err != nil {
+	var changes turnChanges
+	if err := parseAppend(&tracker, &partial, &lineCount, bytes, f.wirePath, &changes, &[]string{}); err != nil {
 		return KimiTaskSnapshot{}, err
 	}
-	// A turn whose opener was already observed live keeps that provenance.
-	// Everything else a complete scan materializes is history.
-	if turn := tracker.turn; turn != nil {
-		turn.baseline = true
-		if previous := f.tracker.turn; previous != nil && !previous.baseline && previous.sameTurn(turn) {
-			turn.baseline = false
-		}
-	}
+	finishChanges(&tracker, &changes)
 	stamp, err := fileStamp(f.wirePath)
 	if err != nil {
 		return KimiTaskSnapshot{}, err
+	}
+	// Truncation or replacement breaks continuity even when an old identity
+	// happens to be present: the stream is a different journal.
+	continuous := f.stamp == nil || !stamp.requiresRescan(f.stamp, f.offset)
+	var reconciled []NativeTurn
+	reconciledOK := false
+	if continuous {
+		reconciled, reconciledOK = reconcileScanTurns(previous, changes.turns)
+	}
+	var retained, emitted []NativeTurn
+	if reconciledOK {
+		retained = reconciled
+		// A turn already reported ended has no new boundary to publish;
+		// only the boundaries after it do.
+		if previous != nil && previous.ended && len(retained) > 0 && retained[0].ended {
+			emitted = slices.Clone(retained[1:])
+		} else {
+			emitted = slices.Clone(retained)
+		}
+		if current := tracker.turn; current != nil {
+			for index := range retained {
+				if retained[index].sameTurn(current) {
+					current.baseline = retained[index].baseline
+					break
+				}
+			}
+		}
+	} else {
+		// No continuity: everything in this stream is history.
+		if turn := tracker.turn; turn != nil {
+			turn.baseline = true
+			retained = []NativeTurn{turn.clone()}
+			emitted = []NativeTurn{turn.clone()}
+		}
 	}
 	f.tracker = tracker
 	f.nextLineNumber = lineCount
 	f.partial = partial
 	f.offset = uint64(len(bytes))
 	f.stamp = &stamp
-	if f.tracker.turn != nil {
-		f.turnChanges = append(f.turnChanges, f.tracker.turn.view())
+	for index := range emitted {
+		f.turnChanges = append(f.turnChanges, emitted[index].view())
 	}
-	f.lastScanTurns = nil
-	if f.tracker.turn != nil {
-		f.lastScanTurns = []NativeTurn{f.tracker.turn.clone()}
-	}
+	f.lastScanTurns = retained
 	return f.Snapshot(), nil
+}
+
+// finishChanges completes a scan's turn history with the turn that is
+// still current.
+func finishChanges(tracker *TaskTracker, changes *turnChanges) {
+	if turn := tracker.turn; changes.changed && turn != nil &&
+		(len(changes.turns) == 0 || !changes.turns[len(changes.turns)-1].sameTurn(turn)) {
+		changes.turns = append(changes.turns, turn.clone())
+	}
+}
+
+// reconcileScanTurns returns the turns a complete scan must report after
+// the turn the follower last observed, in journal order.
+//
+// ok is false (Rust's None) when continuity cannot be proven: the previous
+// turn is absent from the new stream, so the caller baselines the current
+// turn instead of replaying history.
+func reconcileScanTurns(previous *NativeTurn, history []NativeTurn) ([]NativeTurn, bool) {
+	if previous == nil {
+		return nil, false
+	}
+	index := slices.IndexFunc(history, func(turn NativeTurn) bool { return turn.sameTurn(previous) })
+	if index < 0 {
+		return nil, false
+	}
+	turns := make([]NativeTurn, 0, len(history)-index)
+	for position := index; position < len(history); position++ {
+		turns = append(turns, history[position].clone())
+	}
+	if len(turns) > 0 {
+		// The turn a relay may already attribute keeps the provenance it had
+		// when this follower last observed it.
+		turns[0].baseline = previous.baseline
+	}
+	// These boundaries happened after the last observation even though this
+	// complete scan is the first thing to materialize them.
+	for position := 1; position < len(turns); position++ {
+		turns[position].baseline = false
+	}
+	return turns, true
 }
 
 // ResolveSessionDir resolves the final index entry for sessionID, then

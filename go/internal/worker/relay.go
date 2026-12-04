@@ -2926,6 +2926,20 @@ func (r *DurableRelay) settleKimiNativeTurn(turn *KimiNativeTurn) error {
 	return nil
 }
 
+// KimiPromptNativeTurn is the native turn the active prompt currently owns,
+// if any.
+//
+// The monitor reads this identity to attribute a prompt's usage and failure
+// to the turn the relay actually assigned to the prompt, rather than
+// guessing from timestamps when a scan contains a successor.
+func (r *DurableRelay) KimiPromptNativeTurn() *KimiNativeTurn {
+	if r.kimiNativeTurn == nil || r.kimiNativeTurn.owner != kimiNativeTurnOwnerPrompt {
+		return nil
+	}
+	turn := r.kimiNativeTurn.turn.clone()
+	return &turn
+}
+
 // consumeKimiPromptTurn: the prompt boundary consumed its own native turn; a
 // retained feed of the same identity must not open a harness turn later.
 func (r *DurableRelay) consumeKimiPromptTurn() {

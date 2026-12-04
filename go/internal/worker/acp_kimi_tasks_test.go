@@ -855,6 +855,131 @@ func TestBaselineMarksScanHistoryAndPreservesALiveTurnAcrossRescan(t *testing.T)
 	}
 }
 
+// A complete scan after a transient read failure still proves how the turn
+// a relay already attributes ended, and reports every boundary that
+// happened while the follower was catching up.
+func TestRescanReportsTheObservedFailedTurnAndItsLaterBoundariesInOrder(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "wire.jsonl")
+	if err := os.WriteFile(path, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	follower := kimiOpen(t, path)
+	kimiAppendLines(t, path, kimiRecords(t,
+		`{"type":"turn.prompt","agentId":"main","input":[],"origin":{"kind":"user"},"turnId":0,"time":1000}`))
+	kimiRefresh(t, follower)
+	if kimiCurrentTurn(t, follower, "the opened turn").Baseline {
+		t.Fatal("a live opener is not baseline")
+	}
+	if got := len(follower.TakeTurnBatch()); got != 1 {
+		t.Fatalf("batch %d", got)
+	}
+
+	// The follower cannot read incrementally; the journal advances before a
+	// complete scan recovers it.
+	kimiAppendLines(t, path, kimiRecords(t,
+		`{"type":"usage.record","model":"kimi-code/k3","usage":{"inputOther":10,"output":5,"inputCacheRead":0,"inputCacheCreation":0},"usageScope":"turn","time":1001}`,
+		`{"type":"turn.ended","agentId":"main","turnId":0,"reason":"failed","error":{"message":"quota exhausted"},"time":1002}`,
+		`{"type":"turn.prompt","agentId":"main","input":[],"origin":{"kind":"user"},"turnId":1,"time":1003}`,
+		`{"type":"turn.ended","agentId":"main","turnId":1,"reason":"completed","time":1004}`))
+	if _, err := follower.Rescan(); err != nil {
+		t.Fatal(err)
+	}
+	batch := follower.TakeTurnBatch()
+	if len(batch) != 2 {
+		t.Fatalf("the observed turn and its successor: %#v", batch)
+	}
+	failed := batch[0]
+	if !reflect.DeepEqual(failed.ID, KimiNativeTurnNumber(0)) {
+		t.Fatalf("failed id %#v", failed.ID)
+	}
+	if !failed.Ended || !failed.Failed {
+		t.Fatalf("failed turn %#v", failed)
+	}
+	if failed.Diagnostic == nil || failed.Diagnostic.Message != "quota exhausted" {
+		t.Fatalf("failed diagnostic %#v", failed.Diagnostic)
+	}
+	if failed.Baseline {
+		t.Fatal("the relay already observed this turn live")
+	}
+	successor := batch[1]
+	if !reflect.DeepEqual(successor.ID, KimiNativeTurnNumber(1)) {
+		t.Fatalf("successor id %#v", successor.ID)
+	}
+	if !successor.Ended || successor.Failed {
+		t.Fatalf("successor %#v", successor)
+	}
+	if successor.Baseline {
+		t.Fatal("a later boundary is not history")
+	}
+	if current := kimiCurrentTurn(t, follower, "the successor"); !reflect.DeepEqual(current, successor) {
+		t.Fatalf("current %#v\nwant %#v", current, successor)
+	}
+
+	// The retained scan still serves the observed turn's final usage and
+	// diagnostic after CurrentTurn moved on.
+	known := follower.TurnFor(&failed)
+	if known == nil || !known.Ended || !known.Failed {
+		t.Fatalf("known %#v", known)
+	}
+	if known.Diagnostic == nil || known.Diagnostic.Message != "quota exhausted" {
+		t.Fatalf("known diagnostic %#v", known.Diagnostic)
+	}
+	if usage := follower.TurnUsageFor(&failed); usage == nil || usage.OutputTokens != 5 {
+		t.Fatalf("usage %#v", usage)
+	}
+
+	// A second scan proves the same final state and replays nothing.
+	if _, err := follower.Rescan(); err != nil {
+		t.Fatal(err)
+	}
+	if batch := follower.TakeTurnBatch(); len(batch) != 0 {
+		t.Fatalf("replayed %#v", batch)
+	}
+}
+
+// A truncated stream that happens to contain the observed identity is not
+// continuity: replaying it could publish a rewritten history, so only the
+// current turn is baselined.
+func TestRescanWithATruncatedStreamBaselinesInsteadOfReplaying(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "wire.jsonl")
+	if err := os.WriteFile(path, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	follower := kimiOpen(t, path)
+	kimiAppendLines(t, path, kimiRecords(t,
+		`{"type":"turn.prompt","agentId":"main","turnId":0,"time":1000}`,
+		`{"type":"unknown","padding":"`+strings.Repeat("x", 256)+`"}`))
+	kimiRefresh(t, follower)
+	if kimiCurrentTurn(t, follower, "the opened turn").Baseline {
+		t.Fatal("a live opener is not baseline")
+	}
+	if got := len(follower.TakeTurnBatch()); got != 1 {
+		t.Fatalf("batch %d", got)
+	}
+
+	// The same observed identity, but the stream is now shorter than the
+	// offset this follower committed: a rewrite, not an append.
+	kimiAppendJSONL(t, path, kimiRecords(t,
+		`{"type":"turn.prompt","agentId":"main","turnId":0,"time":1000}`,
+		`{"type":"turn.ended","agentId":"main","turnId":0,"reason":"completed","time":1001}`))
+	if _, err := follower.Rescan(); err != nil {
+		t.Fatal(err)
+	}
+	batch := follower.TakeTurnBatch()
+	if len(batch) != 1 {
+		t.Fatalf("batch %#v", batch)
+	}
+	if !reflect.DeepEqual(batch[0].ID, KimiNativeTurnNumber(0)) {
+		t.Fatalf("id %#v", batch[0].ID)
+	}
+	if !batch[0].Ended {
+		t.Fatal("the turn ended")
+	}
+	if !batch[0].Baseline {
+		t.Fatal("a truncated stream is history")
+	}
+}
+
 func TestATurnWithoutATurnIDUsesItsOpenerTimeAsIdentity(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "wire.jsonl")
 	kimiAppendJSONL(t, path, kimiRecords(t,
