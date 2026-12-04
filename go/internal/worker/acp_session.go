@@ -90,6 +90,38 @@ func mergeSegmentUsage(accumulated **core.TokenUsage, usage *core.TokenUsage) {
 	total.ProviderDetails = nil
 }
 
+// settlePromptSteerResponse settles a steering prompt the harness answered:
+// a session failure leaves delivery unconfirmed, a cancelled prompt returns
+// the steer, and anything else applied it.
+func (s *servedSession) settlePromptSteerResponse(requestID, queuedCommandID string, response promptAnswer) error {
+	switch {
+	case promptReportsFailure(response.Meta):
+		return s.emit(core.RuntimeEventCommandInterrupted{
+			RequestID: requestID,
+			Reason:    core.OutcomeReasonRuntimeFailure,
+			Message:   "Steering delivery is unconfirmed: the harness reported a session failure",
+		})
+	case schema.StopReason(response.StopReason) == schema.StopReasonCancelled:
+		return s.emit(core.RuntimeEventSteerReturned{RequestID: requestID, QueuedCommandID: queuedCommandID})
+	}
+	return s.emit(core.RuntimeEventSteerApplied{RequestID: requestID, QueuedCommandID: queuedCommandID})
+}
+
+// returnPreparingSteer returns a steering prompt that is still being
+// prepared, so a cancel does not send a new prompt mid-cancel.
+func (s *servedSession) returnPreparingSteer(pendingSteer **PendingSteer, steeringDeadline **time.Timer) error {
+	pending := *pendingSteer
+	if pending == nil || pending.preparing == nil {
+		return nil
+	}
+	*pendingSteer = nil
+	if *steeringDeadline != nil {
+		(*steeringDeadline).Stop()
+		*steeringDeadline = nil
+	}
+	return s.emit(core.RuntimeEventSteerReturned{RequestID: pending.requestID, QueuedCommandID: pending.queuedCommandID})
+}
+
 // reportPromptSteerError reports a concurrent steering prompt the harness
 // refused or lost: a definite refusal leaves the prompt queued, anything else
 // leaves delivery unconfirmed.
@@ -1700,6 +1732,7 @@ func (s *servedSession) prompt(requestID string, prompt []schema.ContentBlock) (
 					}
 					dropActive()
 					active, dropActive = pending.sent, pending.drop
+					// agy acp has no steer-ack RPC; accepting #2 ends #1 with EndTurn.
 					if clean {
 						if err := s.emit(core.RuntimeEventSteerApplied{
 							RequestID: pending.requestID, QueuedCommandID: pending.queuedCommandID,
@@ -1715,31 +1748,12 @@ func (s *servedSession) prompt(requestID string, prompt []schema.ContentBlock) (
 			if unsettledPromotedSteer != nil {
 				steer := *unsettledPromotedSteer
 				unsettledPromotedSteer = nil
-				switch {
-				case answer.err != nil:
+				if answer.err != nil {
 					if err := s.reportPromptSteerError(steer.requestID, answer.err); err != nil {
 						return nil, true, err
 					}
-				case promptReportsFailure(answer.value.Meta):
-					if err := s.emit(core.RuntimeEventCommandInterrupted{
-						RequestID: steer.requestID,
-						Reason:    core.OutcomeReasonRuntimeFailure,
-						Message:   "Steering delivery is unconfirmed: the harness reported a session failure",
-					}); err != nil {
-						return nil, true, err
-					}
-				case schema.StopReason(answer.value.StopReason) == schema.StopReasonCancelled:
-					if err := s.emit(core.RuntimeEventSteerReturned{
-						RequestID: steer.requestID, QueuedCommandID: steer.queuedCommandID,
-					}); err != nil {
-						return nil, true, err
-					}
-				default:
-					if err := s.emit(core.RuntimeEventSteerApplied{
-						RequestID: steer.requestID, QueuedCommandID: steer.queuedCommandID,
-					}); err != nil {
-						return nil, true, err
-					}
+				} else if err := s.settlePromptSteerResponse(steer.requestID, steer.queuedCommandID, answer.value); err != nil {
+					return nil, true, err
 				}
 			}
 			spec.StepClock.EndTurn()
@@ -1861,6 +1875,15 @@ func (s *servedSession) prompt(requestID string, prompt []schema.ContentBlock) (
 				}
 				continue
 			}
+			if cancelDeadline != nil {
+				stopTimer(&steeringDeadline)
+				if err := s.emit(core.RuntimeEventSteerReturned{
+					RequestID: pending.requestID, QueuedCommandID: pending.queuedCommandID,
+				}); err != nil {
+					return nil, true, err
+				}
+				continue
+			}
 			sent, drop := startPromptSteer(ctx, connection, s.sessionID, steerPrepared.value)
 			pending.preparing, pending.sent, pending.drop = nil, sent, drop
 			pendingSteer = &pending
@@ -1874,9 +1897,7 @@ func (s *servedSession) prompt(requestID string, prompt []schema.ContentBlock) (
 				}
 				continue
 			}
-			if err := s.emit(core.RuntimeEventSteerApplied{
-				RequestID: pending.requestID, QueuedCommandID: pending.queuedCommandID,
-			}); err != nil {
+			if err := s.settlePromptSteerResponse(pending.requestID, pending.queuedCommandID, steerPromptOutcome.value); err != nil {
 				return nil, true, err
 			}
 			completedSteerResponse = &steerPromptOutcome.value
@@ -1906,6 +1927,9 @@ func (s *servedSession) prompt(requestID string, prompt []schema.ContentBlock) (
 					continue
 				}
 				clearImplementation()
+				if err := s.returnPreparingSteer(&pendingSteer, &steeringDeadline); err != nil {
+					return nil, true, err
+				}
 				if err := applyCancel(ctx, connection, s.sessionID, command.RequestID, s.events, s.terminals, s.pending); err != nil {
 					return nil, true, err
 				}
@@ -1960,6 +1984,9 @@ func (s *servedSession) prompt(requestID string, prompt []schema.ContentBlock) (
 						steeringDeadline = time.NewTimer(30 * time.Second)
 					}
 				} else {
+					if err := s.returnPreparingSteer(&pendingSteer, &steeringDeadline); err != nil {
+						return nil, true, err
+					}
 					if err := applyCancel(ctx, connection, s.sessionID, command.RequestID, s.events, s.terminals, s.pending); err != nil {
 						return nil, true, err
 					}

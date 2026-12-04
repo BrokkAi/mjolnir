@@ -608,6 +608,14 @@ func TestAntigravityOriginalFinishesDuringAttachmentPreparation(t *testing.T) {
 	exerciseAntigravityPromptSteering(t, 5)
 }
 
+func TestAntigravityEarlyCancelledSteerWaitsForOriginal(t *testing.T) {
+	exerciseAntigravityPromptSteering(t, 6)
+}
+
+func TestAntigravityCancelReturnsSteerDuringAttachmentPreparation(t *testing.T) {
+	exerciseAntigravityPromptSteering(t, 7)
+}
+
 // antigravityPromptSteeringBridge is a fake agy 1.5.16: it keeps one prompt
 // open at a time and accepts a second `session/prompt` by ending the first,
 // and answers the open prompt when finish arrives. handoff reports that the
@@ -651,8 +659,12 @@ func antigravityPromptSteeringBridge(t *testing.T, stream io.ReadWriter, scenari
 					return
 				}
 				handoff <- struct{}{}
-			case method == "session/prompt" && haveActive && scenario == 2:
-				if !bridge.send(acpTestsResult(id, map[string]any{"stopReason": "end_turn", "usage": usage})) {
+			case method == "session/prompt" && haveActive && (scenario == 2 || scenario == 6):
+				stopReason := "end_turn"
+				if scenario == 6 {
+					stopReason = "cancelled"
+				}
+				if !bridge.send(acpTestsResult(id, map[string]any{"stopReason": stopReason, "usage": usage})) {
 					return
 				}
 			case method == "session/cancel":
@@ -660,6 +672,9 @@ func antigravityPromptSteeringBridge(t *testing.T, stream io.ReadWriter, scenari
 				haveActive = false
 				response = acpTestsResult(old, map[string]any{"stopReason": "cancelled", "usage": usage})
 			case method == "session/prompt":
+				if scenario == 7 && haveActive {
+					t.Error("cancelled preparation sent a prompt")
+				}
 				if haveActive {
 					response = acpTestsResult(active, map[string]any{"stopReason": "end_turn", "usage": usage})
 					active = id
@@ -720,7 +735,7 @@ func exerciseAntigravityPromptSteering(t *testing.T, scenario int) {
 	acpTestsReceive(t, original, ioTimeout, "the original prompt reaches the bridge")
 	temp := t.TempDir()
 	release := make(chan struct{})
-	if scenario == 5 {
+	if scenario == 5 || scenario == 7 {
 		// Rust holds the steer in attachment preparation by exhausting the
 		// runtime's blocking threads; Go holds the attachment work itself.
 		previous := steeringResolveAttachments
@@ -757,15 +772,19 @@ func exerciseAntigravityPromptSteering(t *testing.T, scenario int) {
 		steers = []string{"second", "third"}
 	}
 	for _, id := range steers {
-		steer(id, id, scenario == 5)
+		steer(id, id, scenario == 5 || scenario == 7)
 		switch {
-		case scenario == 5:
+		case scenario == 5 || scenario == 7:
 			steer("blocked", "blocked", false)
 			waitForRuntimeEvent(t, events, func(event core.RuntimeEvent) bool {
 				rejected, ok := event.(core.RuntimeEventCommandRejected)
 				return ok && rejected.RequestID == "blocked"
 			})
-			finish <- struct{}{}
+			if scenario == 7 {
+				requests <- CommandRequestCancelTurnFor{RequestID: "cancel", ActivePromptID: "first"}
+			} else {
+				finish <- struct{}{}
+			}
 			for {
 				event := acpTestsReceive(t, events, ioTimeout, "the steer is returned")
 				if _, ok := event.(core.RuntimeEventSteerApplied); ok {
@@ -776,6 +795,17 @@ func exerciseAntigravityPromptSteering(t *testing.T, scenario int) {
 				}
 			}
 			close(release)
+		case scenario == 6:
+			for {
+				event := acpTestsReceive(t, events, ioTimeout, "the cancelled steer is returned")
+				switch event.(type) {
+				case core.RuntimeEventSteerApplied, core.RuntimeEventPromptFinished:
+					t.Fatalf("unexpected %#v", event)
+				}
+				if returned, ok := event.(core.RuntimeEventSteerReturned); ok && returned.RequestID == id {
+					break
+				}
+			}
 		case scenario >= 3:
 			acpTestsReceive(t, handoff, ioTimeout, "the bridge fails the original")
 			for {
@@ -808,8 +838,8 @@ func exerciseAntigravityPromptSteering(t *testing.T, scenario int) {
 			})
 		}
 	}
-	if scenario == 0 || scenario == 2 {
-		if scenario == 2 {
+	if scenario == 0 || scenario == 2 || scenario == 6 {
+		if scenario == 2 || scenario == 6 {
 			steer("blocked", "blocked", false)
 			for {
 				event := acpTestsReceive(t, events, ioTimeout, "the second steer is refused")

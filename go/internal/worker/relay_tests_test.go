@@ -1106,6 +1106,8 @@ func TestAntigravityAutomaticSteeringWaitsForElicitationResolution(t *testing.T)
 func TestAcpMailboxOwnsActivePromptButHookDrainsAutonomousTurn(t *testing.T) {
 	temp := t.TempDir()
 	relay := rtMust(DurableRelayOpenForHarness(temp, session, "test", core.HarnessKindDsh, nil))
+	relay.SetSteeringSupported(rtBool(true))
+	relay.SetAutomaticSteering(true)
 	queuePrompt(t, relay, "prompt-first", "work")
 	rtEqual(t, len(rtMust(relay.ClaimPendingCommands(true))), 1)
 	event := mailboxFixtureEvent("mailbox", true)
@@ -8760,6 +8762,38 @@ func TestRestoredSchema15SeedPreservesLoadBeforeReplaceAndUsedOrUnknownEvidence(
 		rtEqual(t, evidence.NativeSessionID, "archived-id")
 		rtEqual(t, evidence.Usage, usage)
 		rtEqual(t, relay.NativeSessionHistory(), NativeSessionHistoryMayHaveHistory)
+	}
+}
+
+func TestAntigravityReturnedSteerAllowsWakingMailboxAtToolBoundary(t *testing.T) {
+	temp := t.TempDir()
+	relay := rtMust(DurableRelayOpen(temp, session, "test"))
+	setVerdictHarness(t, relay, core.HarnessKindAntigravity)
+	relay.SetSteeringDeliveryMode(core.HarnessKindAntigravity, true)
+	relay.SetMailboxDeliveryMode(core.MailboxDeliveryModeToolBoundary)
+	relay.setAcpReady(true)
+	relay.SetSteeringSupported(rtBool(true))
+	relay.SetAutomaticSteering(true)
+	submitRelay(relay, "agy-first-prompt", prompt("initial"))
+	rtMust(relay.ClaimPendingCommands(true))
+	submitRelay(relay, "agy-second-prompt", prompt("steer"))
+	steer := rtMust(relay.ClaimPendingCommands(true))[0].CommandID
+	rtMust(relay.RecordCommandCompleted(steer, core.RelayCommandOutcomeSteeringReturned{QueuedCommandID: "agy-second-prompt"}))
+	submitRelay(relay, "agy-remove-prompt", core.RelayCommandRemoveQueuedPrompt{QueuedCommandID: "agy-second-prompt"})
+	if len(relay.snapshot.QueuedPrompts) != 0 {
+		t.Fatalf("%#v", relay.snapshot.QueuedPrompts)
+	}
+	event := core.MailboxEvent{
+		Key:         "wake",
+		Source:      "api",
+		Wake:        true,
+		CreatedAtMs: 2,
+		Body:        core.MailboxEventBodyPlainText{Text: "wake message"},
+	}
+	submitRelay(relay, "agy-mail-event", core.RelayCommandDeliverMailboxEvent{Event: event})
+	drained, ok := rtMust(relay.DrainMailbox("PostToolBatch", nil)).(core.RelayResponsePayloadMailboxDrained)
+	if !ok || drained.Count != 1 {
+		t.Fatalf("%#v", drained)
 	}
 }
 

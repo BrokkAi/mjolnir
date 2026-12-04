@@ -1809,19 +1809,16 @@ func (r *DurableRelay) ClaimPendingCommandsUpTo(acpSessionConfigured bool, maxim
 	// Mailbox and user input share the same serialized steering decision.
 	// Claim the events into the durable queue before dispatch, so a hook,
 	// retry, restart or idle wake cannot also deliver them.
-	if r.snapshot.InPlaceMoveHold == nil &&
-		((r.steeringDeliveryMode == SteeringDeliveryModeAcpWithMailbox && r.snapshot.MailboxHookLease == nil) ||
-			r.codexParentSteering()) &&
-		len(r.snapshot.QueuedPrompts) == 0 {
-		if _, steering := r.automaticSteerActivePrompt(); steering {
-			var partition *bool
-			if r.isCodex() {
-				parent := true
-				partition = &parent
-			}
-			if err := r.enqueueMailboxWake(partition); err != nil {
-				return nil, err
-			}
+	_, codexSteering := r.automaticSteerActivePrompt()
+	if (r.acpCanSteerMailboxWake() && r.snapshot.MailboxHookLease == nil) ||
+		(r.snapshot.InPlaceMoveHold == nil && r.codexParentSteering() && len(r.snapshot.QueuedPrompts) == 0 && codexSteering) {
+		var partition *bool
+		if r.isCodex() {
+			parent := true
+			partition = &parent
+		}
+		if err := r.enqueueMailboxWake(partition); err != nil {
+			return nil, err
 		}
 	}
 	if err := r.submitAutomaticSteer(); err != nil {
@@ -2049,6 +2046,19 @@ func (r *DurableRelay) automaticSteerTarget() (activePromptID, queuedPromptID st
 		return "", "", false
 	}
 	return steer.ActivePromptID, steer.QueuedPromptID, true
+}
+
+// acpCanSteerMailboxWake is whether a waking mailbox event can go to the
+// harness as an ACP steer into the running turn: the harness takes mailbox
+// events through its prompt queue, and automatic steering can reach the turn
+// now.
+func (r *DurableRelay) acpCanSteerMailboxWake() bool {
+	if r.steeringDeliveryMode != SteeringDeliveryModeAcpWithMailbox ||
+		r.snapshot.InPlaceMoveHold != nil || len(r.snapshot.QueuedPrompts) != 0 {
+		return false
+	}
+	_, steering := r.automaticSteerActivePrompt()
+	return steering
 }
 
 func (r *DurableRelay) automaticSteerActivePrompt() (string, bool) {
@@ -3146,7 +3156,7 @@ func (r *DurableRelay) drainMailboxWithInitialSteps(hookEvent string, conversati
 			return nil, err
 		}
 	}
-	if r.steeringDeliveryMode == SteeringDeliveryModeAcpWithMailbox && r.snapshot.ActivePrompt != nil &&
+	if r.acpCanSteerMailboxWake() &&
 		slices.ContainsFunc(r.snapshot.PendingMailboxEvents, func(event core.MailboxEvent) bool { return event.Wake }) {
 		return empty, nil
 	}
