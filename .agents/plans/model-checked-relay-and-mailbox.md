@@ -28,6 +28,13 @@ A developer sees it working by running `cargo test -p brokk-mj-core relay::dispa
   - `brokk-mj-daemon mailbox`: 14 passed; `subagent_input`: 3 passed.
   - `cargo fmt --all --check` passed. Clippy stopped only on the three known `subagent.rs` errors, and passed with that lint suppressed.
   - A deliberate inversion of the moving-recipient hold made `moving_recipient_holds_mail` fail as expected; it was then restored.
+- [x] (2026-12-04 21:40Z) M1 review fix `ac548fa32`, merged into `master`. Changes:
+  - Clear, restore and startup cleanup each read only their candidate rows, in one query: pending rows; rows accepted after the cut; pending parent messages.
+  - A finite row-state proof checks that `apply_row` changes no row outside those filters.
+  - Cleanup reads a message body only through a `json_valid` guard.
+  - The clear property checks an independently recorded pre-clear pending set, and a `ClearLeavesPending` mutant is caught.
+  - A failed receipt write drives `RowCommitFailed` back to Ready, and a `ReceiptWriteStuck` mutant is caught.
+  Results: store mailbox 18 passed; restore 1 passed; model 12 passed in 1.16 s.
 - [ ] Milestone M1b: durable delivery attempts, fixing "delivery failed" for accepted mail, and the confirmed restore late-receipt loss (user approved the behaviour change, 2026-12-04).
 - [ ] Milestone M2: mailbox route ownership (peer fast path versus daemon claim), mutants for `2885ca996` and `5a652651b`.
 - [ ] Parent integration: review, merge each milestone into `master`, request review, push, check CI.
