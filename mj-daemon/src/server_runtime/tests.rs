@@ -3799,6 +3799,7 @@ fn phone_resume_preview_uses_the_selected_mirror_after_checkout_disappears() {
         0,
         "one",
         &serde_json::to_string(&manifest).unwrap(),
+        false,
     )
     .unwrap();
     std::fs::remove_dir_all(checkout.path()).unwrap();

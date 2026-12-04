@@ -4054,6 +4054,7 @@ impl Controller {
             &mj_core::suspend_consent::SuspendConsent::default(),
             None,
             super::lifecycle::SuspendSettlement::TemporaryStop,
+            crate::controller::lifecycle::SourceTargetDisposition::Destroy,
         )
         .await?;
         Ok(())

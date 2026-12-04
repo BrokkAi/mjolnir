@@ -372,10 +372,15 @@ pub(super) fn select_restore_source(
     session: &SessionRecord,
     config: &Config,
     scope: RestoreScope,
+    exact_generation: Option<i64>,
 ) -> Result<RestoreSelection> {
     let mut candidates = Vec::new();
     let mut failures = Vec::new();
-    if let Some(archive) = session.checkpoint.as_deref() {
+    if let Some(archive) = session
+        .checkpoint
+        .as_deref()
+        .filter(|_| exact_generation.is_none())
+    {
         let result = (|| -> Result<_> {
             let verified = verify_resume_checkpoint(&session.id, archive)?;
             let time = chrono::DateTime::parse_from_rfc3339(&archive.created_at)
@@ -434,6 +439,12 @@ pub(super) fn select_restore_source(
         }
     }
     if let Some(mirror) = crate::database::load_published_generation(&session.id)? {
+        if let Some(generation) = exact_generation {
+            ensure!(
+                mirror.generation == generation,
+                "lifecycle checkpoint generation is no longer published"
+            );
+        }
         let result = (|| -> Result<_> {
             let (mut verified, fields) =
                 verify_published_mirror_scope(&session.id, &mirror, scope)?;
@@ -502,6 +513,12 @@ pub(super) fn select_restore_source(
             Err(error) => failures.push(format!("mirror {}: {error:#}", mirror.build_dir)),
         }
     }
+    if exact_generation.is_some() && candidates.is_empty() {
+        anyhow::bail!(
+            "lifecycle checkpoint generation is missing or failed verification: {}",
+            failures.join("; ")
+        );
+    }
     candidates.sort_by(|a, b| a.2.is_empty().cmp(&b.2.is_empty()).then(a.0.cmp(&b.0)));
     if let Some((_, source, missing_repositories, archive, mirror, mirror_fields)) =
         candidates.pop()
@@ -539,8 +556,9 @@ pub fn move_recovery_source(
         .sessions
         .get(session_id)
         .context("Move session is missing")?;
-    let source = select_restore_source(session, &controller.config, RestoreScope::FullRestore)?
-        .into_source()?;
+    let source =
+        select_restore_source(session, &controller.config, RestoreScope::FullRestore, None)?
+            .into_source()?;
     let notice = match source {
         RestoreSource::Mirror(mirror) => mj_core::state::MoveRecoveryNotice {
             created_at: mirror.published_at,
@@ -760,7 +778,7 @@ impl Controller {
             Ok(checkout) => checkout,
             Err(error) => {
                 let source =
-                    select_restore_source(session, &self.config, RestoreScope::FullRestore)?
+                    select_restore_source(session, &self.config, RestoreScope::FullRestore, None)?
                         .into_source()?;
                 self.ensure_mirror_session_owned(&source, session_id)?;
                 return Err(error);
@@ -828,6 +846,7 @@ impl Controller {
             } else {
                 RestoreScope::FullRestore
             },
+            None,
         )?;
         self.preflight_repository_sources_with_source(
             session_id,
@@ -863,7 +882,7 @@ impl Controller {
             Some(selection) => selection,
             None => {
                 owned_selection =
-                    select_restore_source(session, &self.config, RestoreScope::FullRestore)?;
+                    select_restore_source(session, &self.config, RestoreScope::FullRestore, None)?;
                 &owned_selection
             }
         };
@@ -1348,7 +1367,7 @@ impl Controller {
             || selected
                 .cloned()
                 .or_else(|| {
-                    select_restore_source(session, &self.config, RestoreScope::FullRestore)
+                    select_restore_source(session, &self.config, RestoreScope::FullRestore, None)
                         .ok()
                         .and_then(|selection| selection.into_source().ok())
                 })
@@ -3088,7 +3107,7 @@ impl Controller {
         } else {
             None
         };
-        let mut selection = select_restore_source(&source_record, &self.config, if matches!(&condition, Some(ResumeEnvironment::CheckoutMissing)) { RestoreScope::GitOnly } else { RestoreScope::FullRestore })?;
+        let mut selection = select_restore_source(&source_record, &self.config, if matches!(&condition, Some(ResumeEnvironment::CheckoutMissing)) { RestoreScope::GitOnly } else { RestoreScope::FullRestore }, None,)?;
         let selected_source = selection.source.clone();
         if self.state.environment_owner_id(session_id)
             .is_some_and(|owner| owner != session_id && !self.state.sessions.contains_key(owner))

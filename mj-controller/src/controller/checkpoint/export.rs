@@ -1108,12 +1108,14 @@ mod tests {
             0,
             "build",
             &serde_json::to_string(&manifest).unwrap(),
+            false,
         )
         .unwrap();
         let selected = crate::controller::resume::select_restore_source(
             &record,
             &controller.config,
             crate::controller::resume::RestoreScope::FullRestore,
+            None,
         )
         .unwrap();
         assert!(matches!(

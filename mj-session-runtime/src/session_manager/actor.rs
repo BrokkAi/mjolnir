@@ -649,6 +649,7 @@ async fn run_session_actor_inner(
                             projection,
                         )
                         .await
+                        .map(Some)
                     } else {
                         super::live_sync_run::run_live_sync(
                             &target,
@@ -1026,8 +1027,10 @@ async fn run_session_actor_inner(
                     for reply in final_active.drain(..) {
                         let answer = result
                             .as_ref()
-                            .map(Clone::clone)
-                            .map_err(|e| anyhow::anyhow!("final live sync failed: {e:#}"));
+                            .map_err(|e| anyhow::anyhow!("final live sync failed: {e:#}"))
+                            .and_then(|receipt| {
+                                receipt.clone().context("final sync produced no receipt")
+                            });
                         let _ = reply.send(answer);
                     }
                 }

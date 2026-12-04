@@ -112,6 +112,7 @@ fn multi_repo_live_mirror_restore_selects_newest_complete_source() {
         0,
         "one",
         &serde_json::to_string(&manifest).unwrap(),
+        false,
     )
     .unwrap();
     let generation = crate::database::load_published_generation(&session.id)
@@ -149,7 +150,7 @@ fn multi_repo_live_mirror_restore_selects_newest_complete_source() {
         event_frontier: 0,
     }));
     assert!(matches!(
-        select_restore_source(&session, &config, RestoreScope::FullRestore)
+        select_restore_source(&session, &config, RestoreScope::FullRestore, None,)
             .unwrap()
             .source,
         RestoreSource::Mirror(_)
@@ -166,7 +167,7 @@ fn multi_repo_live_mirror_restore_selects_newest_complete_source() {
     assert!(mirror_plan.notice.live_checkpoint);
     session.checkpoint.as_mut().unwrap().created_at = "9999-01-01T00:00:00Z".into();
     assert!(matches!(
-        select_restore_source(&session, &config, RestoreScope::FullRestore)
+        select_restore_source(&session, &config, RestoreScope::FullRestore, None,)
             .unwrap()
             .source,
         RestoreSource::Mirror(_)
@@ -185,10 +186,11 @@ fn multi_repo_live_mirror_restore_selects_newest_complete_source() {
         0,
         "two",
         &serde_json::to_string(&manifest).unwrap(),
+        false,
     )
     .unwrap();
     assert!(matches!(
-        select_restore_source(&session, &config, RestoreScope::FullRestore)
+        select_restore_source(&session, &config, RestoreScope::FullRestore, None,)
             .unwrap()
             .source,
         RestoreSource::Mirror(_)
@@ -201,10 +203,11 @@ fn multi_repo_live_mirror_restore_selects_newest_complete_source() {
         0,
         "three",
         &serde_json::to_string(&manifest).unwrap(),
+        false,
     )
     .unwrap();
     assert!(matches!(
-        select_restore_source(&session, &config, RestoreScope::FullRestore)
+        select_restore_source(&session, &config, RestoreScope::FullRestore, None,)
             .unwrap()
             .source,
         RestoreSource::Mirror(_)
@@ -216,11 +219,12 @@ fn multi_repo_live_mirror_restore_selects_newest_complete_source() {
         0,
         "four",
         &serde_json::to_string(&manifest).unwrap(),
+        false,
     )
     .unwrap();
     session.checkpoint = None;
     let RestoreSource::Mirror(generation) =
-        select_restore_source(&session, &config, RestoreScope::FullRestore)
+        select_restore_source(&session, &config, RestoreScope::FullRestore, None)
             .unwrap()
             .source
     else {
@@ -278,7 +282,7 @@ fn multi_repo_live_mirror_restore_selects_newest_complete_source() {
         event_frontier: 0,
     }));
     assert!(
-        select_restore_source(&legacy, &config, RestoreScope::FullRestore)
+        select_restore_source(&legacy, &config, RestoreScope::FullRestore, None,)
             .unwrap()
             .into_source()
             .is_err()
@@ -354,6 +358,7 @@ fn restore_source_verification_falls_back_and_reports_every_failure() {
         0,
         "no-fields",
         &serde_json::to_string(&missing_fields).unwrap(),
+        false,
     )
     .unwrap();
     let generation = crate::database::load_published_generation(&session.id)
@@ -361,7 +366,7 @@ fn restore_source_verification_falls_back_and_reports_every_failure() {
         .unwrap();
     assert!(verify_published_mirror(&session.id, &generation).is_err());
     assert!(matches!(
-        select_restore_source(&session, &config, RestoreScope::FullRestore)
+        select_restore_source(&session, &config, RestoreScope::FullRestore, None,)
             .unwrap()
             .source,
         RestoreSource::LegacyArchive(_)
@@ -376,6 +381,7 @@ fn restore_source_verification_falls_back_and_reports_every_failure() {
         0,
         "wrong-ordinal",
         &serde_json::to_string(&wrong_ordinal).unwrap(),
+        false,
     )
     .unwrap();
     let generation = crate::database::load_published_generation(&session.id)
@@ -383,7 +389,7 @@ fn restore_source_verification_falls_back_and_reports_every_failure() {
         .unwrap();
     assert!(verify_published_mirror(&session.id, &generation).is_err());
     assert!(matches!(
-        select_restore_source(&session, &config, RestoreScope::FullRestore)
+        select_restore_source(&session, &config, RestoreScope::FullRestore, None,)
             .unwrap()
             .source,
         RestoreSource::LegacyArchive(_)
@@ -392,8 +398,9 @@ fn restore_source_verification_falls_back_and_reports_every_failure() {
         (3, serde_json::to_string(&manifest).unwrap()),
         (4, "{".to_owned()),
     ] {
-        crate::database::publish_generation(&session.id, ordinal, 0, "bad", &json).unwrap();
-        let selected = select_restore_source(&session, &config, RestoreScope::FullRestore).unwrap();
+        crate::database::publish_generation(&session.id, ordinal, 0, "bad", &json, false).unwrap();
+        let selected =
+            select_restore_source(&session, &config, RestoreScope::FullRestore, None).unwrap();
         assert!(matches!(selected.source, RestoreSource::LegacyArchive(_)));
         assert!(selected.missing_repositories.is_empty());
         let verified = selected.archive.unwrap();
@@ -439,8 +446,13 @@ fn restore_source_verification_falls_back_and_reports_every_failure() {
         assert!(selected.failures[0].contains("mirror"));
     }
     // Older records can have no configured bundle; the archive names its primary checkout.
-    let legacy =
-        select_restore_source(&session, &Config::default(), RestoreScope::FullRestore).unwrap();
+    let legacy = select_restore_source(
+        &session,
+        &Config::default(),
+        RestoreScope::FullRestore,
+        None,
+    )
+    .unwrap();
     assert!(matches!(legacy.source, RestoreSource::LegacyArchive(_)));
     assert!(legacy.missing_repositories.is_empty());
 
@@ -471,6 +483,7 @@ fn restore_source_verification_falls_back_and_reports_every_failure() {
         &plain_session,
         &Config::default(),
         RestoreScope::FullRestore,
+        None,
     )
     .unwrap();
     assert!(matches!(plain.source, RestoreSource::LegacyArchive(_)));
@@ -484,16 +497,18 @@ fn restore_source_verification_falls_back_and_reports_every_failure() {
         0,
         "partial",
         &serde_json::to_string(&manifest).unwrap(),
+        false,
     )
     .unwrap();
-    let preferred = select_restore_source(&session, &config, RestoreScope::FullRestore).unwrap();
+    let preferred =
+        select_restore_source(&session, &config, RestoreScope::FullRestore, None).unwrap();
     assert!(matches!(preferred.source, RestoreSource::LegacyArchive(_)));
     assert!(preferred.missing_repositories.is_empty());
     // Put an undecodable candidate back so the combined error names both sources.
-    crate::database::publish_generation(&session.id, 4, 0, "bad-again", "{").unwrap();
+    crate::database::publish_generation(&session.id, 4, 0, "bad-again", "{", false).unwrap();
 
     std::fs::write(&archive.archive_path, b"corrupt").unwrap();
-    let error = select_restore_source(&session, &config, RestoreScope::FullRestore)
+    let error = select_restore_source(&session, &config, RestoreScope::FullRestore, None)
         .unwrap()
         .into_source()
         .unwrap_err();
@@ -524,9 +539,11 @@ fn restore_source_verification_falls_back_and_reports_every_failure() {
         0,
         "partial",
         &serde_json::to_string(&manifest).unwrap(),
+        false,
     )
     .unwrap();
-    let selected = select_restore_source(&session, &config, RestoreScope::FullRestore).unwrap();
+    let selected =
+        select_restore_source(&session, &config, RestoreScope::FullRestore, None).unwrap();
     assert!(matches!(selected.source, RestoreSource::Mirror(_)));
     assert_eq!(selected.missing_repositories, ["second"]);
     let mut state = State::default();
@@ -585,7 +602,8 @@ fn restore_source_verification_falls_back_and_reports_every_failure() {
     }
     session.project = None;
     config.bundles.clear();
-    let unknown = select_restore_source(&session, &config, RestoreScope::FullRestore).unwrap();
+    let unknown =
+        select_restore_source(&session, &config, RestoreScope::FullRestore, None).unwrap();
     assert!(matches!(unknown.source, RestoreSource::Mirror(_)));
     assert!(unknown.missing_repositories.is_empty());
 }
@@ -1139,6 +1157,7 @@ async fn a_local_checkout_resuming_into_a_container_preflights_its_conversion() 
                 0,
                 "one",
                 &serde_json::to_string(&manifest).unwrap(),
+                false,
             )
             .unwrap();
             let result = controller
@@ -1216,6 +1235,7 @@ async fn a_local_checkout_resuming_into_a_container_preflights_its_conversion() 
                 0,
                 "two",
                 &serde_json::to_string(&manifest).unwrap(),
+                false,
             )
             .unwrap();
             let error = controller
@@ -1300,6 +1320,7 @@ async fn a_local_checkout_resuming_into_a_container_preflights_its_conversion() 
                 0,
                 "three",
                 &serde_json::to_string(&manifest).unwrap(),
+                false,
             )
             .unwrap();
             let preview = controller
@@ -1325,6 +1346,7 @@ async fn a_local_checkout_resuming_into_a_container_preflights_its_conversion() 
                 &controller.state.sessions[&session_id],
                 &controller.config,
                 RestoreScope::FullRestore,
+                None,
             )
             .unwrap();
             assert!(selected.missing_repositories.is_empty());
@@ -1332,6 +1354,7 @@ async fn a_local_checkout_resuming_into_a_container_preflights_its_conversion() 
                 &controller.state.sessions[&session_id],
                 &controller.config,
                 RestoreScope::GitOnly,
+                None,
             )
             .unwrap();
             assert!(
@@ -3154,7 +3177,7 @@ fn failed_resume_retires_a_checkout_it_recreated() {
         })
         .to_string()
     };
-    crate::database::publish_generation(session_id, 1, 0, "bad", &mirror_json).unwrap();
+    crate::database::publish_generation(session_id, 1, 0, "bad", &mirror_json, false).unwrap();
 
     let error = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -5057,10 +5080,15 @@ fn history_cutoff_origin_delta_archive_passes_resume_preflight_without_origin() 
     }));
 
     assert!(
-        select_restore_source(&session, &Config::default(), RestoreScope::FullRestore)
-            .unwrap()
-            .missing_repositories
-            .is_empty()
+        select_restore_source(
+            &session,
+            &Config::default(),
+            RestoreScope::FullRestore,
+            None,
+        )
+        .unwrap()
+        .missing_repositories
+        .is_empty()
     );
 
     assert!(
@@ -6064,17 +6092,18 @@ fn resume_missing_checkout_rejects_a_new_mirror_after_preflight() {
         git_notices: vec![],
     };
     let json = serde_json::to_string(&manifest).unwrap();
-    crate::database::publish_generation(id, 1, 0, "one", &json).unwrap();
-    let first = select_restore_source(&session, &controller.config, RestoreScope::GitOnly).unwrap();
+    crate::database::publish_generation(id, 1, 0, "one", &json, false).unwrap();
+    let first =
+        select_restore_source(&session, &controller.config, RestoreScope::GitOnly, None).unwrap();
     let receipt = ResumeRepositorySourceReceipt {
         session_id: id.into(),
         bundle_id: session.bundle_id.clone(),
         checkpoint_sha256: first.source.id().unwrap().receipt_key(),
         repositories: vec![],
     };
-    crate::database::publish_generation(id, 2, 0, "two", &json).unwrap();
+    crate::database::publish_generation(id, 2, 0, "two", &json, false).unwrap();
     let second =
-        select_restore_source(&session, &controller.config, RestoreScope::GitOnly).unwrap();
+        select_restore_source(&session, &controller.config, RestoreScope::GitOnly, None).unwrap();
     assert_ne!(
         second.source.id().unwrap().receipt_key(),
         receipt.checkpoint_sha256
@@ -6323,6 +6352,7 @@ fn removed_raw_host_previews_the_selected_mirror_without_a_source_probe() {
         0,
         "one",
         &serde_json::to_string(&manifest).unwrap(),
+        false,
     )
     .unwrap();
     struct Probe(i32);
@@ -6446,6 +6476,7 @@ fn removed_raw_host_previews_the_selected_mirror_without_a_source_probe() {
         &controller.state.sessions[&id],
         &controller.config,
         RestoreScope::FullRestore,
+        None,
     )
     .unwrap();
     let runtime = tokio::runtime::Builder::new_current_thread()

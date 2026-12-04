@@ -59,7 +59,7 @@ pub enum CheckoutDisposition {
 
 /// What a verified close does with the target the session was running in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum SourceTargetDisposition {
+pub enum SourceTargetDisposition {
     /// Verified checkpoint, sealed relay, then destroy the exact target.
     Destroy,
     /// Verified checkpoint, sealed relay; keep the target and its worker
@@ -1940,8 +1940,8 @@ impl Controller {
                 FinalCheckpointOutcome::Captured(checkpoint) => checkpoint,
                 FinalCheckpointOutcome::LegacySealed(result) => return Ok(result),
             };
-            let result = self.destroy_after_verified_generation(
-                session_id, checkpoint.generation, executor, settlement, &checkpoint.sync_exclusion,
+            let result = self.settle_final_generation(
+                session_id, checkpoint.generation, executor, settlement, disposition, &checkpoint.sync_exclusion,
             );
             return match result {
                 Err(error) if self.state.sessions[session_id].state == SessionState::Closing => {
@@ -2651,6 +2651,7 @@ impl Controller {
         consent: &mj_core::suspend_consent::SuspendConsent,
         before_close: Option<BeforeClose>,
         settlement: SuspendSettlement,
+        disposition: SourceTargetDisposition,
     ) -> Result<bool> {
         consent.validate()?;
         if consent.without_checkpoint {
@@ -2765,8 +2766,8 @@ impl Controller {
                 if let Some(before_close) = before_close {
                     before_close.await?;
                 }
-                self.destroy_after_verified_generation(
-                    session_id, generation, executor, settlement, &sync_exclusion,
+                self.settle_final_generation(
+                    session_id, generation, executor, settlement, disposition, &sync_exclusion,
                 )
             };
             return match result {
@@ -3338,6 +3339,7 @@ impl Controller {
             session,
             &self.config,
             super::resume::RestoreScope::FullRestore,
+            None,
         )?;
         let complete = selection.missing_repositories.is_empty();
         let has_verified_source =
@@ -3532,6 +3534,30 @@ impl Controller {
             executor,
             |record| settlement.with_checkpoint(record),
         )
+    }
+
+    fn settle_final_generation(
+        &mut self,
+        session_id: &str,
+        generation: i64,
+        executor: &(impl CommandExecutor + Sync),
+        settlement: SuspendSettlement,
+        disposition: SourceTargetDisposition,
+        sync_exclusion: &mj_core::recovery_gate::ProjectMemorySyncGuard,
+    ) -> Result<bool> {
+        match disposition {
+            SourceTargetDisposition::Destroy => self.destroy_after_verified_generation(
+                session_id,
+                generation,
+                executor,
+                settlement,
+                sync_exclusion,
+            ),
+            SourceTargetDisposition::RetainForInPlaceSwap => {
+                self.verify_suspend_generation(session_id, generation)?;
+                Ok(false)
+            }
+        }
     }
 
     pub fn destroy_after_verified_checkpoint_with(
@@ -3765,6 +3791,7 @@ impl Controller {
                         &previous,
                         &self.config,
                         super::resume::RestoreScope::FullRestore,
+                        None,
                     )?;
                     ensure!(
                         selection.missing_repositories.is_empty(),

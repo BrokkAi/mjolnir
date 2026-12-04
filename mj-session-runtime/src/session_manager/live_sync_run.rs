@@ -88,7 +88,7 @@ pub async fn run_live_sync(
     trigger: String,
     cancel: CancellationToken,
     repositories: Vec<mj_core::relay::SyncRepository>,
-) -> Result<FinalSyncReceipt> {
+) -> Result<Option<FinalSyncReceipt>> {
     run_live_sync_inner(
         target,
         _guard,
@@ -123,7 +123,8 @@ pub(crate) async fn run_final_live_sync(
         Some(projection),
         None,
     )
-    .await
+    .await?
+    .context("final live sync publication was stale")
 }
 
 // The measurement test drives a real Unix worker.
@@ -173,8 +174,9 @@ async fn run_live_sync_inner(
     projection: Option<mpsc::UnboundedSender<ProjectionRequest>>,
     #[cfg(test)] mut measurement: Option<&mut LiveSyncMeasurement>,
     #[cfg(not(test))] _measurement: Option<&mut ()>,
-) -> Result<FinalSyncReceipt> {
+) -> Result<Option<FinalSyncReceipt>> {
     let session_id = target.session_id.clone();
+    let is_final = projection.is_some();
     let record = mj_core::runtime::spawn_blocking({
         let session_id = session_id.clone();
         move || crate::database::load_published_generation(&session_id)
@@ -360,7 +362,7 @@ async fn run_live_sync_inner(
                     generation,
                     ordinal,
                     &build_name,
-                    &manifest_json,
+                    &manifest_json, is_final,
                 )?;
                 if matches!(outcome, crate::database::PublishOutcome::Published { .. }) {
                     let _ = build_dir.keep();
@@ -391,9 +393,13 @@ async fn run_live_sync_inner(
                 }
                 FinalSyncReceipt { generation, worker_fields_ordinal, published_at_ms }
             }
+            crate::database::PublishOutcome::Stale if !is_final => {
+                tracing::debug!(%session_id, "ordinary live sync publication skipped");
+                return Ok(None);
+            }
             crate::database::PublishOutcome::Stale => bail!("live sync publication was stale"),
         };
-        Ok(receipt)
+        Ok(Some(receipt))
     }
     .await;
     if !cancel.is_cancelled() {

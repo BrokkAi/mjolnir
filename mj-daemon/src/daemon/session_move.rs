@@ -1994,6 +1994,7 @@ mod admission_tests {
             0,
             "missing",
             &serde_json::to_string(&manifest).unwrap(),
+            false,
         )
         .unwrap();
         mj_controller::database::replace_materialized_queued_prompts(

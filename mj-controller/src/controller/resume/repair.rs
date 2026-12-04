@@ -176,26 +176,33 @@ mod mirror_tests {
             0,
             "build",
             &serde_json::to_string(&manifest).unwrap(),
+            false,
         )
         .unwrap();
         let generation = crate::database::load_published_generation(&session.id)
             .unwrap()
             .unwrap();
         assert!(
-            select_restore_source(&session, &controller.config, RestoreScope::FullRestore)
-                .unwrap()
-                .into_source()
-                .is_err()
+            select_restore_source(
+                &session,
+                &controller.config,
+                RestoreScope::FullRestore,
+                None,
+            )
+            .unwrap()
+            .into_source()
+            .is_err()
         );
         assert!(matches!(
-            select_restore_source(&session, &controller.config, RestoreScope::GitOnly)
+            select_restore_source(&session, &controller.config, RestoreScope::GitOnly, None,)
                 .unwrap()
                 .into_source()
                 .unwrap(),
             RestoreSource::Mirror(_)
         ));
         let git_selection =
-            select_restore_source(&session, &controller.config, RestoreScope::GitOnly).unwrap();
+            select_restore_source(&session, &controller.config, RestoreScope::GitOnly, None)
+                .unwrap();
         let receipt = RestoreSource::Mirror(SelectedMirror::from(&generation))
             .id()
             .unwrap()
@@ -260,7 +267,8 @@ mod mirror_tests {
         // Completion reselects after the staged attempt; corrupt native data
         // must not change the source identity recorded in the receipt.
         let retry_selection =
-            select_restore_source(&session, &controller.config, RestoreScope::GitOnly).unwrap();
+            select_restore_source(&session, &controller.config, RestoreScope::GitOnly, None)
+                .unwrap();
         assert_eq!(retry_selection.source.id().unwrap().receipt_key(), receipt);
         let retry = controller
             .mirror_repair_archive_selected(
@@ -359,10 +367,16 @@ mod mirror_tests {
             0,
             "partial",
             &serde_json::to_string(&partial).unwrap(),
+            false,
         )
         .unwrap();
-        let selection =
-            select_restore_source(&session, &controller.config, RestoreScope::FullRestore).unwrap();
+        let selection = select_restore_source(
+            &session,
+            &controller.config,
+            RestoreScope::FullRestore,
+            None,
+        )
+        .unwrap();
         assert_eq!(selection.missing_repositories, ["second"]);
         controller.config.targets.insert(
             "preflight-test".into(),
@@ -408,16 +422,23 @@ mod mirror_tests {
             0,
             "corrupt-native",
             &serde_json::to_string(&corrupt_native).unwrap(),
+            false,
         )
         .unwrap();
         assert!(
-            select_restore_source(&session, &controller.config, RestoreScope::FullRestore)
-                .unwrap()
-                .into_source()
-                .is_err()
+            select_restore_source(
+                &session,
+                &controller.config,
+                RestoreScope::FullRestore,
+                None,
+            )
+            .unwrap()
+            .into_source()
+            .is_err()
         );
         let checkout_selection =
-            select_restore_source(&session, &controller.config, RestoreScope::GitOnly).unwrap();
+            select_restore_source(&session, &controller.config, RestoreScope::GitOnly, None)
+                .unwrap();
         controller
             .preflight_repository_sources_with_source(
                 &session.id,
@@ -1138,7 +1159,8 @@ impl Controller {
     ) -> Result<MaterializedSession> {
         let record = self.state.sessions[session_id].clone();
         let (backend, _) = self.worker_placement(session_id)?;
-        let selection = select_restore_source(&record, &self.config, RestoreScope::FullRestore)?;
+        let selection =
+            select_restore_source(&record, &self.config, RestoreScope::FullRestore, None)?;
         let source = selection.source.clone();
         if matches!(source, RestoreSource::None) && !selection.failures.is_empty() {
             bail!(
@@ -1402,6 +1424,7 @@ impl Controller {
                         &self.state.sessions[session_id],
                         &self.config,
                         RestoreScope::FullRestore,
+                        None,
                     )?
                     .into_source()?,
                 )
@@ -1438,6 +1461,7 @@ impl Controller {
                     &self.state.sessions[session_id],
                     &self.config,
                     RestoreScope::GitOnly,
+                    None,
                 )?)
             } else {
                 None

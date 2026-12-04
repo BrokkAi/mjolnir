@@ -112,7 +112,8 @@ fn deferred_cleanup_keeps_checkout_when_published_mirror_file_is_missing() {
         "repositories_covered":[], "primary_repository":null, "worker_fields_ordinal":0,
         "trigger":"test", "git":{"type":"borrowed"}, "git_ordinal":null, "git_notices":[]
     });
-    crate::database::publish_generation(session_id, 1, 0, "one", &manifest.to_string()).unwrap();
+    crate::database::publish_generation(session_id, 1, 0, "one", &manifest.to_string(), false)
+        .unwrap();
     let executor = RecordingTargets::default();
     let error = crate::controller::test_support::worker_test_scope(session_id, || {
         controller.cleanup_stopped_target_with(session_id, &executor, |_| Ok(()))
@@ -143,7 +144,7 @@ fn deferred_cleanup_keeps_checkout_for_verified_partial_mirror() {
         "worker_fields_ordinal": 0, "trigger": "test", "git": {"type": "borrowed"},
         "git_ordinal": null, "git_notices": []
     });
-    crate::database::publish_generation(session_id, 1, 0, "partial", &manifest.to_string())
+    crate::database::publish_generation(session_id, 1, 0, "partial", &manifest.to_string(), false)
         .unwrap();
     let executor = RecordingTargets::default();
     let error = crate::controller::test_support::worker_test_scope(session_id, || {
@@ -2594,7 +2595,7 @@ fn removing_a_cached_container_releases_its_workspaces_from_the_shared_cache() {
         "trigger": "test", "git": {"type": "borrowed"}, "git_ordinal": null,
         "git_notices": []
     });
-    crate::database::publish_generation(session_id, 1, 0, "complete", &manifest.to_string())
+    crate::database::publish_generation(session_id, 1, 0, "complete", &manifest.to_string(), false)
         .unwrap();
     crate::controller::test_support::worker_test_scope(session_id, || {
         controller.cleanup_stopped_target_with(session_id, &executor, |_| Ok(()))
@@ -3844,7 +3845,7 @@ fn suspend_without_checkpoint_requires_confirmation_for_corrupt_mirror() {
         },
     };
     persist_controller_fixture(&mut controller);
-    crate::database::publish_generation(session_id, 1, 0, "one", "{}").unwrap();
+    crate::database::publish_generation(session_id, 1, 0, "one", "{}", false).unwrap();
     crate::controller::test_support::worker_test_scope(session_id, || {
         let owner = crate::worker_lifecycle::require(session_id).unwrap();
         let guard = hold_live_sync_on_blocking_thread(&owner).unwrap();
@@ -3912,6 +3913,7 @@ fn suspend_without_checkpoint_falls_back_to_verified_archive() {
         0,
         "2026-01-01T00:00:00Z",
         &serde_json::to_string(&manifest).unwrap(),
+        false,
     )
     .unwrap();
     let (selected, _) = controller
@@ -4105,9 +4107,9 @@ fn lifecycle_refuses_to_destroy_from_replaced_suspend_generation() {
         },
     };
     persist_controller_fixture(&mut controller);
-    crate::database::publish_generation(id, 1, 0, "one", "{}").unwrap();
+    crate::database::publish_generation(id, 1, 0, "one", "{}", false).unwrap();
     crate::database::record_suspend_generation(id, 1, false).unwrap();
-    crate::database::publish_generation(id, 2, 1, "two", "{}").unwrap();
+    crate::database::publish_generation(id, 2, 1, "two", "{}", false).unwrap();
     crate::controller::test_support::worker_test_scope(id, || {
         let owner = crate::worker_lifecycle::require(id).unwrap();
         let _guard = hold_live_sync_on_blocking_thread(&owner).unwrap();
@@ -4147,7 +4149,7 @@ async fn lifecycle_recovers_recorded_rollback_after_publication() {
     attempt
         .record_restart(&anyhow::anyhow!("cancelled"), &ProcessExecutor)
         .unwrap();
-    crate::database::publish_generation(id, 1, 0, "one", "{}").unwrap();
+    crate::database::publish_generation(id, 1, 0, "one", "{}", false).unwrap();
     crate::database::record_suspend_generation(id, 1, false).unwrap();
     let manager = crate::session_manager::spawn_session_manager().unwrap();
     let admission = crate::controller::test_support::session_admission(id);
@@ -4160,6 +4162,7 @@ async fn lifecycle_recovers_recorded_rollback_after_publication() {
             &mj_core::suspend_consent::SuspendConsent::default(),
             Some(Box::pin(async { panic!("rollback entered teardown") })),
             SuspendSettlement::Suspend,
+            crate::controller::lifecycle::SourceTargetDisposition::Destroy,
         )
         .await
         .unwrap_err();
@@ -4188,11 +4191,11 @@ async fn lifecycle_keeps_destroying_when_newer_generation_is_unusable() {
         },
     };
     persist_controller_fixture(&mut controller);
-    crate::database::publish_generation(id, 1, 0, "one", "{}").unwrap();
+    crate::database::publish_generation(id, 1, 0, "one", "{}", false).unwrap();
     crate::database::record_suspend_generation(id, 1, false).unwrap();
     controller.state.sessions.get_mut(id).unwrap().state = SessionState::Destroying;
     crate::database::save_lifecycle_session(&controller.state.sessions[id]).unwrap();
-    crate::database::publish_generation(id, 2, 1, "two", "{}").unwrap();
+    crate::database::publish_generation(id, 2, 1, "two", "{}", false).unwrap();
     let manager = crate::session_manager::spawn_session_manager().unwrap();
     let admission = crate::controller::test_support::session_admission(id);
     let error = controller
@@ -4204,6 +4207,7 @@ async fn lifecycle_keeps_destroying_when_newer_generation_is_unusable() {
             &mj_core::suspend_consent::SuspendConsent::default(),
             None,
             SuspendSettlement::Suspend,
+            crate::controller::lifecycle::SourceTargetDisposition::Destroy,
         )
         .await
         .unwrap_err();
@@ -4232,6 +4236,7 @@ async fn lifecycle_keeps_destroying_when_newer_generation_is_unusable() {
             &mj_core::suspend_consent::SuspendConsent::default(),
             None,
             SuspendSettlement::Suspend,
+            crate::controller::lifecycle::SourceTargetDisposition::Destroy,
         )
         .await
         .unwrap_err();
@@ -4298,7 +4303,7 @@ async fn lifecycle_invalid_published_mirror_restarts_retained_worker() {
             proxy
         ),
     );
-    crate::database::publish_generation(LATCH_RELAY_SESSION, 1, 0, "invalid", "{}").unwrap();
+    crate::database::publish_generation(LATCH_RELAY_SESSION, 1, 0, "invalid", "{}", false).unwrap();
     crate::database::record_suspend_generation(LATCH_RELAY_SESSION, 1, false).unwrap();
     let admission = crate::controller::test_support::session_admission(LATCH_RELAY_SESSION);
     let child_stopped = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -4315,6 +4320,7 @@ async fn lifecycle_invalid_published_mirror_restarts_retained_worker() {
                 Ok(())
             })),
             SuspendSettlement::Suspend,
+            crate::controller::lifecycle::SourceTargetDisposition::Destroy,
         )
         .await
         .unwrap_err();
@@ -4457,7 +4463,7 @@ async fn lifecycle_recovers_published_suspend_and_seals_newer_destroying_generat
         let manifest = serde_json::to_string(&manifest).unwrap();
         crate::database::save_materialized_session(&mj_core::state::MaterializedSession::empty(id))
             .unwrap();
-        crate::database::publish_generation(id, 1, 0, "first", &manifest).unwrap();
+        crate::database::publish_generation(id, 1, 0, "first", &manifest, false).unwrap();
         crate::database::record_suspend_generation(id, 1, history_only).unwrap();
         if missing_file {
             std::fs::remove_file(directory.join("fields.json")).unwrap();
@@ -4465,7 +4471,7 @@ async fn lifecycle_recovers_published_suspend_and_seals_newer_destroying_generat
         if newer {
             controller.state.sessions.get_mut(id).unwrap().state = SessionState::Destroying;
             crate::database::save_lifecycle_session(&controller.state.sessions[id]).unwrap();
-            crate::database::publish_generation(id, 2, 1, "second", &manifest).unwrap();
+            crate::database::publish_generation(id, 2, 1, "second", &manifest, false).unwrap();
         }
         if !missing_file {
             let mirror = crate::database::load_published_generation(id)
@@ -4524,6 +4530,7 @@ async fn lifecycle_recovers_published_suspend_and_seals_newer_destroying_generat
                         }) as _
                     }),
                     SuspendSettlement::Suspend,
+                    crate::controller::lifecycle::SourceTargetDisposition::Destroy,
                 )
                 .await
         };
@@ -5347,6 +5354,7 @@ async fn interrupted_parked_suspend_with_raw_export_restores_parked_on_cancel() 
                 panic!("cancelled suspend entered teardown")
             })),
             SuspendSettlement::Suspend,
+            crate::controller::lifecycle::SourceTargetDisposition::Destroy,
         )
         .await
         .unwrap_err();
@@ -5388,6 +5396,7 @@ async fn interrupted_parked_suspend_with_raw_export_restores_parked_on_cancel() 
                 panic!("cancelled suspend entered teardown")
             })),
             SuspendSettlement::Suspend,
+            crate::controller::lifecycle::SourceTargetDisposition::Destroy,
         )
         .await
         .unwrap_err();
@@ -5521,6 +5530,7 @@ async fn interrupted_stopped_raw_and_plain_suspends_roll_back() {
                 panic!("pending stop entered child cascade")
             })),
             SuspendSettlement::Suspend,
+            crate::controller::lifecycle::SourceTargetDisposition::Destroy,
         )
         .await
         .unwrap_err();
@@ -5555,6 +5565,7 @@ async fn interrupted_stopped_raw_and_plain_suspends_roll_back() {
                 panic!("cancelled suspend entered child cascade")
             })),
             SuspendSettlement::Suspend,
+            crate::controller::lifecycle::SourceTargetDisposition::Destroy,
         )
         .await
         .unwrap_err();
@@ -5819,6 +5830,7 @@ esac
                     panic!("cancelled suspend entered teardown")
                 })),
                 SuspendSettlement::Suspend,
+                crate::controller::lifecycle::SourceTargetDisposition::Destroy,
             )
             .await
             .unwrap_err();
@@ -5891,6 +5903,7 @@ async fn interrupted_suspend_honors_dead_workers_refusal_receipt() {
                 panic!("cancelled suspend entered teardown")
             })),
             SuspendSettlement::Suspend,
+            crate::controller::lifecycle::SourceTargetDisposition::Destroy,
         )
         .await
         .unwrap_err();
@@ -5944,6 +5957,7 @@ async fn interrupted_suspend_honors_dead_workers_refusal_receipt() {
                 panic!("cancelled suspend entered teardown")
             })),
             SuspendSettlement::Suspend,
+            crate::controller::lifecycle::SourceTargetDisposition::Destroy,
         )
         .await
         .unwrap_err();
@@ -5976,6 +5990,7 @@ async fn interrupted_suspend_honors_dead_workers_refusal_receipt() {
                 panic!("refused suspend entered teardown")
             })),
             SuspendSettlement::Suspend,
+            crate::controller::lifecycle::SourceTargetDisposition::Destroy,
         )
         .await
         .unwrap_err();
@@ -6582,6 +6597,7 @@ async fn legacy_closing_with_idle_relay_enters_origin_delta_and_refuses_without_
             &mj_core::suspend_consent::SuspendConsent::default(),
             Some(Box::pin(async { Ok(()) })),
             crate::controller::lifecycle::SuspendSettlement::Suspend,
+            crate::controller::lifecycle::SourceTargetDisposition::Destroy,
         )
         .await
         .expect_err("legacy Closing with Idle relay and untracked file must refuse");
@@ -6654,6 +6670,7 @@ async fn legacy_closing_with_running_relay_enters_origin_delta_and_refuses_witho
             &mj_core::suspend_consent::SuspendConsent::default(),
             Some(Box::pin(async { Ok(()) })),
             crate::controller::lifecycle::SuspendSettlement::Suspend,
+            crate::controller::lifecycle::SourceTargetDisposition::Destroy,
         )
         .await
         .expect_err("legacy Closing with Running relay and untracked file must refuse");
@@ -6762,6 +6779,7 @@ async fn legacy_closing_with_closed_relay_finishes_from_installed_checkpoint() {
             &mj_core::suspend_consent::SuspendConsent::default(),
             None,
             crate::controller::lifecycle::SuspendSettlement::Suspend,
+            crate::controller::lifecycle::SourceTargetDisposition::Destroy,
         )
         .await
         .unwrap();
@@ -6865,6 +6883,7 @@ async fn legacy_closing_with_closing_relay_waits_and_finishes_from_installed_che
             &mj_core::suspend_consent::SuspendConsent::default(),
             None,
             crate::controller::lifecycle::SuspendSettlement::Suspend,
+            crate::controller::lifecycle::SourceTargetDisposition::Destroy,
         )
         .await
         .unwrap();
@@ -6936,6 +6955,7 @@ async fn legacy_destroying_finishes_from_installed_checkpoint_without_relay_or_e
             &mj_core::suspend_consent::SuspendConsent::default(),
             None,
             crate::controller::lifecycle::SuspendSettlement::Suspend,
+            crate::controller::lifecycle::SourceTargetDisposition::Destroy,
         )
         .await
         .unwrap();
@@ -7547,6 +7567,7 @@ async fn ssh_bare_origin_delta_quiescence_routes_all_wire_and_process_ops_throug
                     &consent,
                     Some(before_close),
                     SuspendSettlement::Suspend,
+                    crate::controller::lifecycle::SourceTargetDisposition::Destroy,
                 )
                 .await
         }
@@ -7622,6 +7643,7 @@ async fn ssh_bare_origin_delta_quiescence_routes_all_wire_and_process_ops_throug
             &consent,
             Some(Box::pin(async { panic!("refused stop entered teardown") })),
             SuspendSettlement::Suspend,
+            crate::controller::lifecycle::SourceTargetDisposition::Destroy,
         )
         .await
         .unwrap_err();

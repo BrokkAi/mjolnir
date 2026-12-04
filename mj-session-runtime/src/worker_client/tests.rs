@@ -7518,6 +7518,7 @@ while True:
         current.capture_ordinal,
         &current.build_dir,
         &current.manifest_json,
+        false,
     )
     .unwrap();
     assert!(matches!(

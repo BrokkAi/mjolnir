@@ -24,7 +24,8 @@ async fn live_sync_detail_reads_published_store_time() {
             .unwrap(),
         None
     );
-    mj_controller::database::publish_generation("child-1", 1, 1, "build-test", "{}").unwrap();
+    mj_controller::database::publish_generation("child-1", 1, 1, "build-test", "{}", false)
+        .unwrap();
     let row = mj_controller::database::load_published_generation("child-1")
         .unwrap()
         .unwrap();

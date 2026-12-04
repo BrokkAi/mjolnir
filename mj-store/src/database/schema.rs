@@ -7,7 +7,7 @@ const COMPATIBILITY_METADATA_VERSION: i64 = 30;
 /// Expected compatibility floor shared by migration regressions. Compatible
 /// migrations advance the revision without changing this contract.
 #[cfg(test)]
-pub(super) const MINIMUM_COMPATIBLE_VERSION: i64 = HISTORY_ONLY_INTENT_REVISION;
+pub(super) const MINIMUM_COMPATIBLE_VERSION: i64 = LIFECYCLE_MIRROR_INTENT_REVISION;
 
 fn migrate_orchestrator_policies(transaction: &Transaction<'_>) -> Result<()> {
     use mj_core::subagent::{SubagentPolicy, parse_stored_policy};
@@ -4180,6 +4180,15 @@ PRAGMA user_version=171;"#)?;
         transaction.execute_batch(&format!("UPDATE schema_compatibility SET minimum_compatible_version = {HISTORY_ONLY_INTENT_REVISION} WHERE singleton = 1;
              INSERT INTO schema_migrations(version, applied_at) VALUES ({HISTORY_ONLY_INTENT_REVISION}, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
              PRAGMA user_version={HISTORY_ONLY_INTENT_REVISION};"))?;
+        transaction.commit()?;
+    }
+    // Breaking: older readers cannot recover mirror-only Move and Restart intents.
+    if version < LIFECYCLE_MIRROR_INTENT_REVISION {
+        let transaction =
+            Transaction::new_unchecked(connection, rusqlite::TransactionBehavior::Immediate)?;
+        transaction.execute_batch(&format!("UPDATE schema_compatibility SET minimum_compatible_version = {LIFECYCLE_MIRROR_INTENT_REVISION} WHERE singleton = 1;
+             INSERT INTO schema_migrations(version, applied_at) VALUES ({LIFECYCLE_MIRROR_INTENT_REVISION}, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
+             PRAGMA user_version={LIFECYCLE_MIRROR_INTENT_REVISION};"))?;
         transaction.commit()?;
     }
     let recorded: Option<i64> =
@@ -9217,7 +9226,10 @@ mod reader_tests {
         let connection = open_writer(&path).unwrap();
         let state = read_schema_state(&connection).unwrap();
         assert_eq!(state.revision, SCHEMA_VERSION);
-        assert_eq!(state.minimum_compatible, Some(HISTORY_ONLY_INTENT_REVISION));
+        assert_eq!(
+            state.minimum_compatible,
+            Some(LIFECYCLE_MIRROR_INTENT_REVISION)
+        );
         assert!(
             state
                 .ensure_supported_by(HISTORY_ONLY_INTENT_REVISION - 1)
@@ -9229,6 +9241,32 @@ mod reader_tests {
         connection.execute("INSERT INTO session_suspend_generations(session_id, generation) VALUES ('history-intent', 2) ON CONFLICT(session_id) DO UPDATE SET generation=excluded.generation", []).unwrap();
         let history: bool = connection.query_row("SELECT history_only FROM session_suspend_generations WHERE session_id='history-intent'", [], |row| row.get(0)).unwrap();
         assert!(history);
+    }
+
+    #[test]
+    fn lifecycle_mirror_intent_migration_refuses_older_readers() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("store.sqlite");
+        let session = super::super::tests::session("lifecycle-intent", "project");
+        super::super::save_session_to(&path, &session).unwrap();
+        let connection = Connection::open(&path).unwrap();
+        connection.execute("INSERT INTO session_suspend_generations(session_id, generation) VALUES ('lifecycle-intent', 1)", []).unwrap();
+        drop(connection);
+        stamp_schema_version(&path, HISTORY_ONLY_INTENT_REVISION);
+        let connection = open_writer(&path).unwrap();
+        let state = read_schema_state(&connection).unwrap();
+        assert_eq!(state.revision, SCHEMA_VERSION);
+        assert_eq!(
+            state.minimum_compatible,
+            Some(LIFECYCLE_MIRROR_INTENT_REVISION)
+        );
+        assert!(
+            state
+                .ensure_supported_by(LIFECYCLE_MIRROR_INTENT_REVISION - 1)
+                .is_err()
+        );
+        let generation: i64 = connection.query_row("SELECT generation FROM session_suspend_generations WHERE session_id='lifecycle-intent'", [], |row| row.get(0)).unwrap();
+        assert_eq!(generation, 1);
     }
 
     #[test]

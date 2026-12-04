@@ -338,6 +338,7 @@ impl Controller {
             &record,
             &self.config,
             crate::controller::resume::RestoreScope::GitOnly,
+            None,
         )?;
         if matches!(
             selection.source,

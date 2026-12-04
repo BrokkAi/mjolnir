@@ -1297,6 +1297,7 @@ impl RuntimeState {
                         cascade_owned,
                     )),
                     settlement,
+                    mj_controller::controller::lifecycle::SourceTargetDisposition::Destroy,
                 ))
                 .await?
             }

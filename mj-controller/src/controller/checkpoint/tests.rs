@@ -4665,6 +4665,7 @@ async fn a_refused_close_returns_the_session_to_running_and_releases_its_barrier
             &mj_core::suspend_consent::SuspendConsent::default(),
             None,
             crate::controller::lifecycle::SuspendSettlement::Suspend,
+            crate::controller::lifecycle::SourceTargetDisposition::Destroy,
         )
         .await;
 

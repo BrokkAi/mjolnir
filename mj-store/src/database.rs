@@ -34,7 +34,8 @@ use mj_core::workspace::{
 const MIRROR_SEAL_REVISION: i64 = 173;
 const SPAWN_WORKTREE_REVISION: i64 = 176;
 const HISTORY_ONLY_INTENT_REVISION: i64 = 178;
-const SCHEMA_VERSION: i64 = 178;
+const LIFECYCLE_MIRROR_INTENT_REVISION: i64 = 179;
+const SCHEMA_VERSION: i64 = LIFECYCLE_MIRROR_INTENT_REVISION;
 /// The schema revision this build reads and writes, for migration peers to compare.
 pub const STORE_SCHEMA_VERSION: i64 = SCHEMA_VERSION;
 

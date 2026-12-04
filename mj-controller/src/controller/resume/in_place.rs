@@ -425,11 +425,19 @@ impl Controller {
         let handoff = restart_intent
             .as_ref()
             .and_then(|intent| intent.handoff.as_ref());
+        let pinned_generation = if handoff.is_none() {
+            crate::database::load_suspend_generation(session_id)?.map(|intent| match intent {
+                crate::database::SuspendGeneration::Published { generation, .. } => generation,
+            })
+        } else {
+            None
+        };
         let mut selection = if handoff.is_none() {
             Some(super::select_restore_source(
                 previous,
                 &self.config,
                 super::RestoreScope::FullRestore,
+                pinned_generation,
             )?)
         } else {
             None
