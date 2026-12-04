@@ -275,6 +275,10 @@ To see it working, in an isolated test instance named `live-ckpt`:
   Rationale: keep to the mandate. Sub-agents are short-lived, and a borrowed-child restore path would be new capability (raised by the integration slice).
   Date/Author: 2026-12-03, plan author.
 
+- Decision (Milestone 3.5 contract): `PrepareSync` carries `repositories: Vec<SyncRepository { id, checkout, primary, origin_override, cutoff }>`, the same per-repository capture inputs suspend supplies. The worker uses them for every repository, primary included. Before this, the worker passed no origin override for the primary, so cutoff workspaces, which have no origin remote, couldn't be captured. The controller derives the list with one function shared with suspend's layout and injects it into session-runtime as a provider installed on the session manager, the way the sync trigger is installed. The sync task calls it in its background task, so there is no dependency cycle. The manifest records a capture ordinal per repository's Git part, and an inherited part keeps its original ordinal.
+  Rationale: cutoff workspaces need the accepted fetch URL as an origin override, the facts are daemon-owned, and session-runtime can't depend on the controller (raised by the Milestone 3.5 implementer).
+  Date/Author: 2026-12-03, plan author.
+
 ## Outcomes & Retrospective
 
 Not started.
