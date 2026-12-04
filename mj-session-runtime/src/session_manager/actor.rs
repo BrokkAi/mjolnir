@@ -409,6 +409,7 @@ async fn run_session_actor_inner(
     let mut profile_connection_usable = false;
     let mut failures = 0_u32;
     let mut unreachable = false;
+    let mut unreachable_warned = false;
     let mut harness_readiness = HarnessStartupWatch::default();
     let mut next_cpu_read = tokio::time::Instant::now();
     let mut last_recovery_probe = None;
@@ -985,7 +986,11 @@ async fn run_session_actor_inner(
                 match result {
                     Ok((snapshot, observed_at)) => {
                         if std::mem::replace(&mut unreachable, false) {
-                            tracing::warn!(session_id = %target.session_id, "session worker is reachable again");
+                            if std::mem::replace(&mut unreachable_warned, false) {
+                                tracing::info!(session_id = %target.session_id, "session worker is reachable again");
+                            } else {
+                                tracing::debug!(session_id = %target.session_id, "session worker is reachable again");
+                            }
                         }
                         failures = 0;
                         recovery_waiting = None;
@@ -1088,13 +1093,38 @@ async fn run_session_actor_inner(
                         // the unreachable threshold.
                         let integrity = projection_integrity_failure(&error);
                         if !std::mem::replace(&mut unreachable, true) {
-                            tracing::warn!(session_id = %target.session_id,
-                                projection_integrity = integrity,
-                                error = %format!("{error:#}"), "session worker is unreachable");
-                        } else {
                             tracing::debug!(session_id = %target.session_id,
-                                consecutive_failures = failures,
-                                error = %format!("{error:#}"), "session relay sync retry failed");
+                                error = %format!("{error:#}"), "session worker connection lost");
+                        }
+                        // The lifecycle gate owns the decision whether another operation
+                        // is stopping the worker. Check durable state while holding its
+                        // observation admission; retirement and handoff cancel it.
+                        if !unreachable_warned
+                            && !*retirement.borrow()
+                            && let Ok(admission) = updates.session_gate.try_start(
+                                &target.session_id,
+                                crate::recovery_gate::BackgroundWork::WorkerObservation,
+                            )
+                        {
+                            let outcome = durable_session_outcome(&target.session_id).await;
+                            if !admission
+                                .cancellation()
+                                .load(std::sync::atomic::Ordering::Acquire)
+                                && !*retirement.borrow()
+                                && outcome.as_ref().is_some_and(|(state, _)| {
+                                    matches!(
+                                        state,
+                                        mj_core::state::SessionState::Running
+                                            | mj_core::state::SessionState::Disconnected
+                                            | mj_core::state::SessionState::Error
+                                    )
+                                })
+                            {
+                                tracing::warn!(session_id = %target.session_id,
+                                    projection_integrity = integrity,
+                                    error = %format!("{error:#}"), "session worker is unreachable");
+                                unreachable_warned = true;
+                            }
                         }
                         let recovery_eligible = !integrity
                             && recovery_waiting.is_none()
