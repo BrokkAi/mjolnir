@@ -4278,6 +4278,11 @@ async fn lifecycle_keeps_destroying_when_newer_generation_is_unusable() {
     manager.shutdown.shutdown().await.unwrap();
 }
 
+// #1291: local bare fixture; a Windows controller runs no local bare sessions
+#[cfg_attr(
+    windows,
+    ignore = "#1291: local bare fixture; a Windows controller runs no local bare sessions"
+)]
 #[tokio::test]
 async fn lifecycle_recovers_published_suspend_and_seals_newer_destroying_generation() {
     if !in_isolated_store(
@@ -4332,9 +4337,9 @@ async fn lifecycle_recovers_published_suspend_and_seals_newer_destroying_generat
         let mut session = checkpoint_test_session(id);
         session.state = SessionState::Closing;
         session.target = None;
-        let worker_root = tempfile::tempdir().unwrap();
+        let worker_root = tempfile::tempdir().expect("create worker root");
         let project_directory = worker_root.path().join(id);
-        std::fs::create_dir_all(&project_directory).unwrap();
+        std::fs::create_dir_all(&project_directory).expect("create project directory");
         if missing_file {
             session.target = Some(Box::new(TargetLocator::LocalBare {
                 worker_root: project_directory.clone(),
