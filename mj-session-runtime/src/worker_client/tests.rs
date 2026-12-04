@@ -7060,13 +7060,13 @@ fn canonical_skills_for_secondary_profile_uses_layered_sources() {
 
 #[cfg(unix)]
 #[tokio::test]
-async fn multi_repo_live_sync_real_worker_bulk_publishes_and_disconnect_releases_staging() {
+async fn final_live_sync_real_worker_bulk_publishes_and_disconnect_releases_staging() {
     const CHILD: &str = "MJ_TEST_LIVE_SYNC_REAL_WORKER";
     if std::env::var_os(CHILD).is_none() {
         let root = tempfile::tempdir().unwrap();
         crate::test_isolation::IsolatedTest::new(crate::test_isolation::test_name(
             module_path!(),
-            "multi_repo_live_sync_real_worker_bulk_publishes_and_disconnect_releases_staging",
+            "final_live_sync_real_worker_bulk_publishes_and_disconnect_releases_staging",
         ))
         .env(CHILD, "1")
         .env("MJ_INSTANCE", "live-sync-real-worker")
@@ -7390,6 +7390,88 @@ while True:
     .await
     .unwrap();
     drop(guard);
+    // Hold the actor's sync slot until its final request has been processed.
+    use crate::session_manager::test_internals::ActorCommand;
+    use crate::session_manager::{ManagedSessionView, coalesced_update_channel};
+    let (updates, _updates_rx) = coalesced_update_channel();
+    updates
+        .sync_repositories
+        .set(std::sync::Arc::new(|_| Ok(Vec::new())))
+        .ok()
+        .unwrap();
+    let actor_slot = updates.session_gate.project_memory_sync_slot(SESSION_ID);
+    let hold = actor_slot.checkpoint().await;
+    let (commands, command_rx) = tokio::sync::mpsc::channel(4);
+    let (_returns, return_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (retirement, retired) = tokio::sync::watch::channel(false);
+    let (view, mut views) = tokio::sync::watch::channel(ManagedSessionView::default());
+    let recovery = tokio::sync::watch::channel(None).1;
+    let actor = mj_core::runtime::spawn(crate::session_manager::actor::run_session_actor(
+        target.clone(),
+        command_rx,
+        return_rx,
+        retired,
+        view,
+        updates,
+        recovery,
+    ));
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while !views.borrow().connected {
+            views.changed().await.unwrap();
+        }
+    })
+    .await
+    .unwrap();
+    let (started_tx, started_rx) = std::sync::mpsc::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel();
+    *crate::session_manager::live_sync_run::PUBLISH_HOOK
+        .lock()
+        .unwrap() = Some((started_tx, release_rx));
+    let (reply, response) = tokio::sync::oneshot::channel();
+    commands
+        .send(ActorCommand::FinalLiveSync {
+            trigger: "final-test",
+            reply,
+        })
+        .await
+        .unwrap();
+    let (sync_reply, sync_response) = tokio::sync::oneshot::channel();
+    commands
+        .send(ActorCommand::Sync { reply: sync_reply })
+        .await
+        .unwrap();
+    sync_response.await.unwrap().unwrap();
+    drop(hold);
+    mj_core::runtime::spawn_blocking(move || started_rx.recv().unwrap())
+        .await
+        .unwrap();
+    let current = crate::database::load_published_generation(SESSION_ID)
+        .unwrap()
+        .unwrap();
+    let outcome = crate::database::publish_generation(
+        SESSION_ID,
+        current.generation + 1,
+        current.capture_ordinal,
+        &current.build_dir,
+        &current.manifest_json,
+    )
+    .unwrap();
+    assert!(matches!(
+        outcome,
+        crate::database::PublishOutcome::Published { .. }
+    ));
+    release_tx.send(()).unwrap();
+    let error = tokio::time::timeout(Duration::from_secs(10), response)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap_err();
+    assert!(
+        format!("{error:#}").contains("publication was stale"),
+        "{error:#}"
+    );
+    retirement.send(true).unwrap();
+    actor.await.unwrap();
     daemon.abort();
     assert!(daemon.await.unwrap_err().is_cancelled());
 }
