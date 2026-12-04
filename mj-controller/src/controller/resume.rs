@@ -193,6 +193,18 @@ fn select_restore_source(session: &SessionRecord, config: &Config) -> Result<Res
 }
 
 impl Controller {
+    fn ensure_mirror_session_owned(&self, source: &RestoreSource, session_id: &str) -> Result<()> {
+        ensure!(
+            !matches!(source, RestoreSource::Mirror(_))
+                || self
+                    .state
+                    .environment_owner_id(session_id)
+                    .is_none_or(|owner| owner == session_id),
+            "this sub-agent shares its parent's checkout and can't be restored on its own"
+        );
+        ensure_mirror_checkout_owned(source, &self.state.checkout(session_id)?)
+    }
+
     fn mirror_repository_template(
         &self,
         session: &SessionRecord,
@@ -355,7 +367,14 @@ impl Controller {
         if session.state != SessionState::Error || session.target.is_none() {
             return Ok(None);
         }
-        let checkout = self.state.checkout(session_id)?;
+        let checkout = match self.state.checkout(session_id) {
+            Ok(checkout) => checkout,
+            Err(error) => {
+                let source = select_restore_source(session, &self.config)?;
+                self.ensure_mirror_session_owned(&source, session_id)?;
+                return Err(error);
+            }
+        };
         let plan = resume_compatibility_with_checkout(session, &checkout, &self.config, target_id)
             .map_err(|reason| anyhow::anyhow!(reason))?;
         if plan == ResumePlan::RawToWorkspace {
@@ -400,7 +419,7 @@ impl Controller {
             return Ok(ResumeRepositorySourcePreflight::Ready(receipt));
         }
         let source = select_restore_source(session, &self.config)?;
-        ensure_mirror_checkout_owned(&source, &self.state.checkout(session_id)?)?;
+        self.ensure_mirror_session_owned(&source, session_id)?;
         if let RestoreSource::Mirror(generation) = &source {
             let checkout = self.state.checkout(session_id)?;
             let plan =
@@ -2317,6 +2336,11 @@ impl Controller {
         {
             bail!("the session's checkpoint changed; run Resume again");
         }
+        if self.state.environment_owner_id(session_id)
+            .is_some_and(|owner| owner != session_id && !self.state.sessions.contains_key(owner))
+        {
+            self.ensure_mirror_session_owned(&selected_source, session_id)?;
+        }
         let previous_checkout = self.state.checkout(session_id)?;
         let previous_project_directory = previous_checkout
             .project_directory()
@@ -2350,18 +2374,18 @@ impl Controller {
                     return self.repair_existing_environment(session_id, if matches!(condition, ResumeEnvironment::LiveWorker) { RetainedWorker::Live } else { RetainedWorker::Missing }, discard_queue, executor).await;
                 }
                 ResumeEnvironment::ParentDataMissing => {
-                    ensure_mirror_checkout_owned(&selected_source, &self.state.checkout(session_id)?)?;
+                    self.ensure_mirror_session_owned(&selected_source, session_id)?;
                     on_accepted();
                     return self.recover_missing_parent_data(session_id, discard_queue, executor).await;
                 }
                 ResumeEnvironment::RetainedContainerMissing => {
-                    ensure_mirror_checkout_owned(&selected_source, &self.state.checkout(session_id)?)?;
+                    self.ensure_mirror_session_owned(&selected_source, session_id)?;
                     on_accepted();
                     self.recover_removed_resume_container(session_id, discard_queue, executor).await?;
                     return crate::database::load_materialized_session(session_id)?.context("restored parent projection is missing");
                 }
                 ResumeEnvironment::CheckoutMissing => {
-                    ensure_mirror_checkout_owned(&selected_source, &self.state.checkout(session_id)?)?;
+                    self.ensure_mirror_session_owned(&selected_source, session_id)?;
                     on_accepted();
                     return self.recover_missing_checkout(session_id, discard_queue, executor).await;
                 }
@@ -2394,7 +2418,7 @@ impl Controller {
                 },
             }
         }
-        ensure_mirror_checkout_owned(&selected_source, &self.state.checkout(session_id)?)?;
+        self.ensure_mirror_session_owned(&selected_source, session_id)?;
         // For a direct cross-target Move whose archive remains on the source
         // target, capture source placement & keep directory BEFORE the session
         // record is updated for the destination.
