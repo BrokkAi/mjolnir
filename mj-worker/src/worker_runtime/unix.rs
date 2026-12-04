@@ -4394,12 +4394,16 @@ pub(super) async fn serve_client_with_memory(
 pub(crate) fn claim_subagent_requests_body(
     endpoint: Option<&super::subagents::SubagentEndpoint>,
     request_ids: &[String],
+    protocol: u32,
 ) -> RelayResponseBody {
     let Some(endpoint) = endpoint else {
         return RelayResponseBody::Ok {
             payload: RelayResponsePayload::SubagentRequestsClaimed {
                 claimed: Vec::new(),
                 peer_accepted_request_ids: Vec::new(),
+                peer_may_have_delivered_request_ids: (protocol
+                    >= mj_core::relay::RELAY_PEER_DELIVERY_EVIDENCE_PROTOCOL)
+                    .then(Vec::new),
             },
         };
     };
@@ -4408,6 +4412,9 @@ pub(crate) fn claim_subagent_requests_body(
             payload: RelayResponsePayload::SubagentRequestsClaimed {
                 claimed: claimed.claimed,
                 peer_accepted_request_ids: claimed.peer_accepted_request_ids,
+                peer_may_have_delivered_request_ids: (protocol
+                    >= mj_core::relay::RELAY_PEER_DELIVERY_EVIDENCE_PROTOCOL)
+                    .then_some(claimed.peer_may_have_delivered_request_ids),
             },
         },
         // A peer submission owns these IDs. Refusing as a retryable protocol
@@ -5128,10 +5135,10 @@ pub(super) async fn serve_client_with_shared_credentials(
                         }
                     }
                     (Some(endpoint), RelayRequest::ClaimSubagentRequests { request_ids }) => {
-                        claim_subagent_requests_body(Some(endpoint), &request_ids)
+                        claim_subagent_requests_body(Some(endpoint), &request_ids, envelope.protocol_version)
                     }
                     (None, RelayRequest::ClaimSubagentRequests { .. }) => {
-                        claim_subagent_requests_body(None, &[])
+                        claim_subagent_requests_body(None, &[], envelope.protocol_version)
                     }
                     (Some(endpoint), RelayRequest::SetSubagentAdmission { open }) => {
                         match endpoint.set_mutating_admission(open) {

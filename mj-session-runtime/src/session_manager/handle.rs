@@ -502,9 +502,14 @@ impl RelayConnectionJob for ClaimSubagentRequestsJob {
                     .claim_subagent_requests(self.request_ids)
                     .await
                     .map(
-                        |(claimed, peer_accepted_request_ids)| SubagentRequestClaim::Claimed {
+                        |(
                             claimed,
                             peer_accepted_request_ids,
+                            peer_may_have_delivered_request_ids,
+                        )| SubagentRequestClaim::Claimed {
+                            claimed,
+                            peer_accepted_request_ids,
+                            peer_may_have_delivered_request_ids,
                         },
                     )
                     .map_err(|error| anyhow::Error::msg(format!("{error:#}")))

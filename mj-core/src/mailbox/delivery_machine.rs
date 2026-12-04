@@ -31,6 +31,9 @@ pub enum RowEvent {
         reason: String,
         parent_message: bool,
     },
+    Prune {
+        reason: String,
+    },
     Restore {
         cut_ordinal: u64,
         retained: bool,
@@ -61,6 +64,7 @@ pub enum RowDecision {
     Uncertain {
         reason: String,
     },
+    Pruned,
 }
 
 pub const CLEARED_REASON: &str = "Discarded by /clear";
@@ -101,6 +105,34 @@ pub struct RequestSlot {
     pub peer_accepted: bool,
     pub daemon_claimed: bool,
     pub peer_mailbox_routed: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PeerEvidence {
+    pub mailbox: bool,
+    pub may_have_delivered: bool,
+}
+
+impl From<bool> for PeerEvidence {
+    fn from(mailbox: bool) -> Self {
+        Self {
+            mailbox,
+            may_have_delivered: mailbox,
+        }
+    }
+}
+
+/// An atomic claim replaces a stale page; older workers lack delivery evidence.
+pub fn peer_evidence(page_route: bool, claim: Option<(bool, Option<bool>)>) -> PeerEvidence {
+    match claim {
+        None => page_route.into(),
+        // Older workers cannot distinguish a refusal from a lost reply: keep
+        // the attempt for every mailbox route and report uncertainty if settled.
+        Some((mailbox, evidence)) => PeerEvidence {
+            mailbox,
+            may_have_delivered: evidence.unwrap_or(mailbox),
+        },
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -503,6 +535,13 @@ pub fn retry_ready(blocked_present: bool, sweep: bool) -> bool {
 /// Decide against the row read under the store writer's transaction.
 pub fn apply_row(row: &OutboxRow, event: RowEvent) -> RowDecision {
     match event {
+        RowEvent::Prune { reason } if !row.accepted => {
+            if row.attempt_id.is_some() {
+                RowDecision::Uncertain { reason }
+            } else {
+                RowDecision::Pruned
+            }
+        }
         RowEvent::Accepted {
             command_id,
             ordinal,
@@ -1434,6 +1473,17 @@ mod model {
                                         ),
                                         RowDecision::Unchanged,
                                         "{row:?}"
+                                    );
+                                }
+                                if accepted {
+                                    assert_eq!(
+                                        apply_row(
+                                            &row,
+                                            RowEvent::Prune {
+                                                reason: "stopped".into()
+                                            }
+                                        ),
+                                        RowDecision::Unchanged
                                     );
                                 }
                                 for parent in [false, true] {
@@ -2863,5 +2913,116 @@ mod peer_catchup_model {
                 .filter_map(|(_, action)| action)
                 .collect::<Vec<_>>()
         );
+    }
+}
+
+#[cfg(test)]
+mod prune_and_refusal_model {
+    use super::*;
+    use stateright::{Checker, Model, Property};
+    #[derive(Clone, Debug, Hash, PartialEq, Eq)]
+    struct State {
+        checked: bool,
+        pruned: bool,
+        uncertain: bool,
+        refused_attempt: bool,
+    }
+    #[derive(Clone, Debug, PartialEq)]
+    enum Action {
+        Check,
+    }
+    struct Probe {
+        prune_bug: bool,
+        refusal_bug: bool,
+    }
+    impl Model for Probe {
+        type State = State;
+        type Action = Action;
+        fn init_states(&self) -> Vec<State> {
+            vec![State {
+                checked: false,
+                pruned: false,
+                uncertain: false,
+                refused_attempt: false,
+            }]
+        }
+        fn actions(&self, s: &State, actions: &mut Vec<Action>) {
+            if !s.checked {
+                actions.push(Action::Check);
+            }
+        }
+        fn next_state(&self, s: &State, _: Action) -> Option<State> {
+            let mut n = s.clone();
+            n.checked = true;
+            let row = OutboxRow {
+                accepted: false,
+                failure: None,
+                accepted_command_id: None,
+                accepted_ordinal: None,
+                attempt_id: Some("attempt".into()),
+                attempt_command_id: Some("command".into()),
+                uncertain_reason: None,
+            };
+            let decision = if self.prune_bug {
+                RowDecision::Pruned
+            } else {
+                apply_row(
+                    &row,
+                    RowEvent::Prune {
+                        reason: "stopped".into(),
+                    },
+                )
+            };
+            n.pruned = matches!(decision, RowDecision::Pruned);
+            n.uncertain = matches!(decision, RowDecision::Uncertain { .. });
+            let evidence = peer_evidence(true, Some((true, Some(false))));
+            n.refused_attempt = if self.refusal_bug {
+                evidence.mailbox
+            } else {
+                evidence.may_have_delivered
+            };
+            Some(n)
+        }
+        fn properties(&self) -> Vec<Property<Self>> {
+            vec![
+                Property::always("prune_keeps_attempt", |_, s: &State| {
+                    !s.checked || (!s.pruned && s.uncertain)
+                }),
+                Property::always("refusal_creates_no_attempt", |_, s: &State| {
+                    !s.refused_attempt
+                }),
+            ]
+        }
+    }
+    #[test]
+    fn prune_and_refusal_properties() {
+        let m = Probe {
+            prune_bug: false,
+            refusal_bug: false,
+        };
+        crate::model_check::assert_acyclic(&m);
+        m.checker().spawn_bfs().join().assert_properties();
+    }
+    #[test]
+    fn prune_attempt_mutant_is_caught() {
+        let c = Probe {
+            prune_bug: true,
+            refusal_bug: false,
+        }
+        .checker()
+        .spawn_bfs()
+        .join();
+        println!("{:?}", c.assert_any_discovery("prune_keeps_attempt"));
+    }
+    #[test]
+    fn refusal_attempt_mutant_is_caught() {
+        let c = Probe {
+            prune_bug: false,
+            refusal_bug: true,
+        }
+        .checker()
+        .spawn_bfs()
+        .join();
+        println!("{:?}", c.assert_any_discovery("refusal_creates_no_attempt"));
     }
 }
