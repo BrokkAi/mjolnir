@@ -31,6 +31,7 @@ pub(super) fn prepare(
     root: &Path,
     known: Vec<KnownFile>,
     repositories: Vec<SyncRepository>,
+    report_directories: Option<Vec<PathBuf>>,
     fields: SyncWorkerFields,
     native_id: Option<String>,
     permit: tokio::sync::OwnedMutexGuard<()>,
@@ -104,7 +105,7 @@ pub(super) fn prepare(
             root,
             &launch.harness_home,
             &launch.cwd,
-            None,
+            report_directories.as_deref(),
         )?;
     for artifact in supplemental {
         let path = format!(
@@ -423,6 +424,7 @@ mod tests {
             &root,
             vec![],
             repositories.clone(),
+            None,
             fields.clone(),
             Some(id.into()),
             lock.clone().lock_owned().await,
@@ -562,6 +564,7 @@ mod tests {
             &root,
             vec![known],
             vec![],
+            None,
             fields.clone(),
             Some(id.into()),
             lock.clone().lock_owned().await,
@@ -606,6 +609,14 @@ mod tests {
         drop(second);
         let mut borrowed = launch;
         borrowed["environment"][mj_core::worker_launch::SESSION_MANAGED_SUBAGENT_ENV] = "1".into();
+        borrowed["handback_tool"] = true.into();
+        let report = temp.path().join("previous-layout/child-a");
+        std::fs::create_dir_all(&report).unwrap();
+        std::fs::write(
+            report.join("report.txt"),
+            "report from the owned environment",
+        )
+        .unwrap();
         std::fs::write(
             root.join("launch.json"),
             serde_json::to_vec(&borrowed).unwrap(),
@@ -615,6 +626,7 @@ mod tests {
             &root,
             vec![],
             vec![],
+            Some(vec![report]),
             fields,
             Some(id.into()),
             lock.lock_owned().await,
@@ -624,6 +636,30 @@ mod tests {
             reply,
             RelayResponsePayload::SyncPrepared { ref git, .. } if git.is_empty()
         ));
+        assert!(matches!(
+            reply,
+            RelayResponsePayload::SyncPrepared { ref files, .. }
+                if files.iter().any(|file| file.path == "native/mj-agent-reports/child-a/report.txt")
+        ));
+        let RelayResponsePayload::SyncPrepared { ref prepare_id, .. } = reply else {
+            unreachable!()
+        };
+        let RelayResponsePayload::SyncRange { data } = read(
+            &third,
+            prepare_id,
+            "native/mj-agent-reports/child-a/report.txt",
+            0,
+            "report from the owned environment".len() as u64,
+        )
+        .unwrap() else {
+            panic!("expected report bytes")
+        };
+        assert_eq!(
+            base64::engine::general_purpose::STANDARD
+                .decode(data)
+                .unwrap(),
+            b"report from the owned environment"
+        );
         drop(third);
         let stale = root.join("sync-staging/stale/file");
         std::fs::create_dir_all(stale.parent().unwrap()).unwrap();
@@ -643,6 +679,7 @@ mod tests {
             envelope(RelayRequest::PrepareSync {
                 known: vec![],
                 repositories: vec![],
+                report_directories: None,
             }),
             &mut active,
         )
@@ -658,6 +695,7 @@ mod tests {
             envelope(RelayRequest::PrepareSync {
                 known: vec![],
                 repositories: vec![],
+                report_directories: None,
             }),
             &mut other,
         )

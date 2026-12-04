@@ -7386,6 +7386,7 @@ while True:
         request: RelayRequest::PrepareSync {
             known: vec![],
             repositories: vec![],
+            report_directories: None,
         },
     };
     let mut frame = serde_json::to_vec(&prepare).unwrap();
@@ -7425,6 +7426,7 @@ while True:
         .call(RelayRequest::PrepareSync {
             known: vec![],
             repositories: vec![],
+            report_directories: None,
         })
         .await
         .unwrap()
@@ -7488,7 +7490,9 @@ while True:
     let (updates, _updates_rx) = coalesced_update_channel();
     updates
         .sync_repositories
-        .set(std::sync::Arc::new(|_| Ok(Vec::new())))
+        .set(std::sync::Arc::new(|_, repositories| {
+            Ok(repositories.unwrap_or_default().into())
+        }))
         .ok()
         .unwrap();
     let actor_slot = updates.session_gate.project_memory_sync_slot(SESSION_ID);
@@ -7583,14 +7587,18 @@ while True:
         .sync_repositories
         .set(std::sync::Arc::new({
             let repo = repo.clone();
-            move |_| {
-                Ok(vec![mj_core::relay::SyncRepository {
-                    id: "primary".into(),
-                    checkout: repo.clone(),
-                    primary: true,
-                    origin_override: None,
-                    cutoff: None,
-                }])
+            move |_, repositories| {
+                Ok(repositories
+                    .unwrap_or_else(|| {
+                        vec![mj_core::relay::SyncRepository {
+                            id: "primary".into(),
+                            checkout: repo.clone(),
+                            primary: true,
+                            origin_override: None,
+                            cutoff: None,
+                        }]
+                    })
+                    .into())
             }
         }))
         .ok()
@@ -8186,6 +8194,7 @@ for line in sys.stdin:
     if method == 'hello':
         payload = {'type':'hello','data':{'negotiated':104,'relay_version':'old-worker','session_id':sys.argv[2]}}
     elif method == 'prepare_sync':
+        assert 'report_directories' not in req['request']['params']
         repos = req['request']['params']['repositories']
         if failed:
             assert [r['id'] for r in repos] == ['primary', 'broken']
@@ -8246,7 +8255,10 @@ async fn live_sync_protocol_104_legacy_empty_repository_capture() {
         &guard,
         "legacy".into(),
         tokio_util::sync::CancellationToken::new(),
-        vec![],
+        crate::session_manager::SyncInputs {
+            repositories: vec![],
+            report_directories: vec!["/reports/child".into()],
+        },
     )
     .await
     .unwrap();
@@ -8301,7 +8313,7 @@ async fn final_live_sync_failed_repository_does_not_publish() {
         .unwrap()
         .unwrap()
         .generation;
-    let repositories = ["primary", "broken"]
+    let repositories: Vec<_> = ["primary", "broken"]
         .into_iter()
         .map(|id| mj_core::relay::SyncRepository {
             id: id.into(),

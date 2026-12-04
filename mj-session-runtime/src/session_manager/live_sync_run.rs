@@ -87,14 +87,14 @@ pub async fn run_live_sync(
     _guard: &mj_core::recovery_gate::ProjectMemorySyncGuard,
     trigger: String,
     cancel: CancellationToken,
-    repositories: Vec<mj_core::relay::SyncRepository>,
+    inputs: impl Into<SyncInputs>,
 ) -> Result<Option<FinalSyncReceipt>> {
     run_live_sync_inner(
         target,
         _guard,
         trigger,
         cancel,
-        repositories,
+        inputs.into(),
         false,
         None,
         None,
@@ -109,7 +109,7 @@ pub(crate) async fn run_final_live_sync(
     guard: &mj_core::recovery_gate::ProjectMemorySyncGuard,
     trigger: String,
     cancel: CancellationToken,
-    repositories: Vec<mj_core::relay::SyncRepository>,
+    inputs: impl Into<SyncInputs>,
     history_only: bool,
     projection: mpsc::UnboundedSender<ProjectionRequest>,
 ) -> Result<FinalSyncReceipt> {
@@ -118,7 +118,7 @@ pub(crate) async fn run_final_live_sync(
         guard,
         trigger,
         cancel,
-        repositories,
+        inputs.into(),
         history_only,
         Some(projection),
         None,
@@ -145,7 +145,7 @@ pub(crate) async fn run_live_sync_measured(
                     guard,
                     trigger,
                     cancel,
-                    Vec::new(),
+                    SyncInputs::default(),
                     false,
                     None,
                     Some(&mut measurement),
@@ -169,7 +169,7 @@ async fn run_live_sync_inner(
     _guard: &mj_core::recovery_gate::ProjectMemorySyncGuard,
     trigger: String,
     cancel: CancellationToken,
-    repositories: Vec<mj_core::relay::SyncRepository>,
+    inputs: SyncInputs,
     history_only: bool,
     projection: Option<mpsc::UnboundedSender<ProjectionRequest>>,
     #[cfg(test)] mut measurement: Option<&mut LiveSyncMeasurement>,
@@ -209,6 +209,8 @@ async fn run_live_sync_inner(
         client.protocol_version() >= mj_core::relay::RELAY_LIVE_SYNC_PROTOCOL,
         "worker does not support live sync"
     );
+    let repositories = inputs.repositories;
+    let report_directories = Some(inputs.report_directories);
     let bulk = &mut client;
     let expected_ids: Vec<String> = repositories
         .iter()
@@ -222,7 +224,7 @@ async fn run_live_sync_inner(
     let capture_time = chrono::Utc::now();
     let response = tokio::select! {
         () = cancel.cancelled() => bail!("live sync cancelled"),
-        result = bulk.call(RelayRequest::PrepareSync { known: known_files(published.as_ref()), repositories }) => result?,
+        result = bulk.call(RelayRequest::PrepareSync { known: known_files(published.as_ref()), repositories, report_directories }) => result?,
     };
     let RelayResponsePayload::SyncPrepared {
         prepare_id,

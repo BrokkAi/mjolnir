@@ -1496,7 +1496,9 @@ pub fn collect_checkpoint_supplemental_artifacts(
     let launch = read_project_memory_checkpoint_endpoint(&launch_path);
     // Children share the parent's workspace; only the parent's checkpoint
     // carries that report tree. The stable launch flag owns this distinction.
-    let (reports, omitted_reports) = if launch.as_ref().is_ok_and(|launch| launch.handback_tool) {
+    let (reports, omitted_reports) = if report_directories.is_none()
+        && launch.as_ref().is_ok_and(|launch| launch.handback_tool)
+    {
         (Vec::new(), CheckpointReportOmissions::default())
     } else {
         collect_subagent_reports(workspace_root, report_directories)?

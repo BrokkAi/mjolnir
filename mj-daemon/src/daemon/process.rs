@@ -514,7 +514,7 @@ pub(super) async fn run_daemon_runtime(
     ));
     state.owner().seed_materialized(materialized_seed);
     let sync_runtime = Arc::downgrade(&state);
-    manager_control.install_sync_repository_provider(Arc::new(move |id| {
+    manager_control.install_sync_repository_provider(Arc::new(move |id, repositories| {
         let runtime = sync_runtime
             .upgrade()
             .context("daemon stopped before repository resolution")?;
@@ -526,7 +526,7 @@ pub(super) async fn run_daemon_runtime(
                 state: source.state.clone(),
             }
         };
-        controller.live_sync_repositories(id, &mj_core::targets::ProcessExecutor)
+        controller.live_sync_inputs(id, &mj_core::targets::ProcessExecutor, repositories)
     }));
     let failure_runtime = Arc::downgrade(&state);
     manager_control.install_harness_failure_handler(Arc::new(move |id, failure| {

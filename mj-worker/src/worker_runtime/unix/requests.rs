@@ -55,6 +55,7 @@ pub(super) async fn live_sync_response(
             RelayRequest::PrepareSync {
                 known,
                 repositories,
+                report_directories,
             } => match relay.live_sync.clone().try_lock_owned() {
                 Err(_) => Err(anyhow::anyhow!("a live sync is already prepared")),
                 Ok(permit) => {
@@ -77,6 +78,7 @@ pub(super) async fn live_sync_response(
                                     &root,
                                     known,
                                     repositories,
+                                    report_directories,
                                     fields,
                                     native_id,
                                     permit,

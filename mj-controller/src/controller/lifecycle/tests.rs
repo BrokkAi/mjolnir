@@ -4010,7 +4010,7 @@ async fn final_sync_failure_retains_the_stopped_checkout() {
     lease.release();
     channels
         .control
-        .install_sync_repository_provider(std::sync::Arc::new(|_| Ok(Vec::new())));
+        .install_sync_repository_provider(std::sync::Arc::new(|_, _| Ok(Default::default())));
     controller
         .config
         .targets
@@ -8818,12 +8818,16 @@ fn checkpoint_report_roots_follow_the_environment_binding_after_owned_child_regi
     assert!(report.is_dir());
     assert_eq!(
         controller
-            .checkpoint_report_directories(&parent_id)
-            .unwrap(),
+            .live_sync_inputs(&parent_id, &ProcessExecutor, None)
+            .unwrap()
+            .report_directories,
         [borrowed_root.join(borrowed_id)]
     );
     assert_eq!(
-        controller.checkpoint_report_directories(owned_id).unwrap(),
+        controller
+            .live_sync_inputs(owned_id, &ProcessExecutor, None)
+            .unwrap()
+            .report_directories,
         [report]
     );
     // Moving the owning child to a new workspace layout (as Resume does) refreshes
@@ -8868,8 +8872,9 @@ fn checkpoint_report_roots_follow_the_environment_binding_after_owned_child_regi
     controller.state = crate::database::load_state().unwrap();
     assert_eq!(
         controller
-            .checkpoint_report_directories(&parent_id)
-            .unwrap(),
+            .live_sync_inputs(&parent_id, &ProcessExecutor, None)
+            .unwrap()
+            .report_directories,
         [borrowed_root.join(borrowed_id)],
         "the environment retains the borrower report after the borrower is stopped and removed"
     );

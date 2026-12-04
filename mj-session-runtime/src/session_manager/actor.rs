@@ -631,20 +631,19 @@ async fn run_session_actor_inner(
             move |target, guard, trigger, cancel| async move {
                 let result = async {
                     let id = target.session_id.clone();
-                    let repositories = if let Some(repositories) = selected_repositories {
-                        repositories
-                    } else {
-                        let provider = repository_provider
-                            .context("live sync repository provider is unavailable")?;
-                        mj_core::runtime::spawn_blocking(move || provider(&id)).await??
-                    };
+                    let provider = repository_provider
+                        .context("live sync repository provider is unavailable")?;
+                    let inputs = mj_core::runtime::spawn_blocking(move || {
+                        provider(&id, selected_repositories)
+                    })
+                    .await??;
                     if let Some(projection) = projection {
                         super::live_sync_run::run_final_live_sync(
                             &target,
                             &guard,
                             trigger.into(),
                             cancel,
-                            repositories,
+                            inputs,
                             history_only,
                             projection,
                         )
@@ -656,7 +655,7 @@ async fn run_session_actor_inner(
                             &guard,
                             trigger.into(),
                             cancel,
-                            repositories,
+                            inputs,
                         )
                         .await
                     }
