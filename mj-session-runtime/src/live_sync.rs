@@ -478,11 +478,9 @@ pub(crate) async fn materialize_generation(
                             tokio::fs::File::open(session_dir.join(&old.storage)).await?;
                         let mut output = create_private_file(&destination).await?;
                         copy_chunks(&mut input, &mut output, old.sync_type, cancel).await?;
+                        output.sync_all().await?;
                     }
-                    tokio::fs::File::open(&destination)
-                        .await?
-                        .sync_all()
-                        .await?;
+                    // A hard link refers to the already-synced published file.
                     f.storage = relative;
                 }
             }

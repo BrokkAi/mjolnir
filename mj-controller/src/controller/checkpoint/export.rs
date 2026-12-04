@@ -484,7 +484,13 @@ mod tests {
         let source = temp.path().join("source");
         test_git(
             temp.path(),
-            &["clone", &origin_url, source.to_str().unwrap()],
+            &[
+                "clone",
+                "-c",
+                "core.autocrlf=false",
+                &origin_url,
+                source.to_str().unwrap(),
+            ],
         );
         test_git(&source, &["config", "user.name", "Test"]);
         test_git(&source, &["config", "user.email", "test@example.com"]);
@@ -497,7 +503,16 @@ mod tests {
         let base = test_git(&source, &["rev-parse", "HEAD"]);
 
         let work = temp.path().join("work");
-        test_git(temp.path(), &["clone", &origin_url, work.to_str().unwrap()]);
+        test_git(
+            temp.path(),
+            &[
+                "clone",
+                "-c",
+                "core.autocrlf=false",
+                &origin_url,
+                work.to_str().unwrap(),
+            ],
+        );
         test_git(&work, &["config", "user.name", "Test"]);
         test_git(&work, &["config", "user.email", "test@example.com"]);
         test_git(&work, &["checkout", "-b", "feature/export"]);
@@ -1117,7 +1132,13 @@ mod tests {
         let checkout = workspace.join("source");
         test_git(
             &workspace,
-            &["clone", &fixture.origin_url, checkout.to_str().unwrap()],
+            &[
+                "clone",
+                "-c",
+                "core.autocrlf=false",
+                &fixture.origin_url,
+                checkout.to_str().unwrap(),
+            ],
         );
         mj_checkpoint::checkpoint::restore_repositories(
             &prepared.archive.path,

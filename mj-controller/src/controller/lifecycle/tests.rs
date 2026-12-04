@@ -4333,10 +4333,8 @@ async fn lifecycle_recovers_published_suspend_and_seals_newer_destroying_generat
         let mut session = checkpoint_test_session(id);
         session.state = SessionState::Closing;
         session.target = None;
-        let worker_root = tempfile::tempdir().unwrap();
         if missing_file {
-            let worker_root = worker_root.path().join(id);
-            std::fs::create_dir_all(&worker_root).unwrap();
+            let worker_root = PathBuf::from("/workers").join(id);
             session.target = Some(Box::new(TargetLocator::LocalBare { worker_root }));
         }
         let raw_checkout = tempfile::tempdir().unwrap();

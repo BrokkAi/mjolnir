@@ -67,7 +67,16 @@ mod mirror_tests {
         };
         let origin = temp.path().join("origin.git");
         git(temp.path(), &["init", "--bare", origin.to_str().unwrap()]);
-        git(temp.path(), &["clone", origin.to_str().unwrap(), "source"]);
+        git(
+            temp.path(),
+            &[
+                "clone",
+                "-c",
+                "core.autocrlf=false",
+                origin.to_str().unwrap(),
+                "source",
+            ],
+        );
         let source = temp.path().join("source");
         git(&source, &["config", "user.email", "test@example.com"]);
         git(&source, &["config", "user.name", "Test"]);
@@ -203,7 +212,16 @@ mod mirror_tests {
         assert!(!stale.exists());
         let stage = temp.path().join("stage");
         std::fs::create_dir(&stage).unwrap();
-        git(&stage, &["clone", origin.to_str().unwrap(), "project"]);
+        git(
+            &stage,
+            &[
+                "clone",
+                "-c",
+                "core.autocrlf=false",
+                origin.to_str().unwrap(),
+                "project",
+            ],
+        );
         let relay = temp.path().join("relay");
         std::fs::create_dir(&relay).unwrap();
         let mut durable =
@@ -424,7 +442,16 @@ mod mirror_tests {
             .unwrap();
         let workspace = temp.path().join("partial-workspace");
         std::fs::create_dir(&workspace).unwrap();
-        git(&workspace, &["clone", origin.to_str().unwrap(), "project"]);
+        git(
+            &workspace,
+            &[
+                "clone",
+                "-c",
+                "core.autocrlf=false",
+                origin.to_str().unwrap(),
+                "project",
+            ],
+        );
         mj_checkpoint::checkpoint::restore_repositories(
             &prepared.archive.path,
             &workspace,

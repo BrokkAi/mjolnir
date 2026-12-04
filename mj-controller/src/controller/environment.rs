@@ -2086,7 +2086,7 @@ mod tests {
         std::fs::create_dir_all(&operation).unwrap();
         std::fs::write(operation.join("resources.json"), r#"{"operation":"test-operation","region":"us-east-1","instance_id":"i-test","state":"active"}"#).unwrap();
         let config_path = records.parent().unwrap().join("config.toml");
-        std::fs::write(&config_path, format!("version = 1\n[machines.box]\nkind = \"ssh\"\nhost = \"box.example.test\"\nidentity_file = \"{}\"\n[targets.box]\nkind = \"bare\"\nmachine = \"box\"\n", operation.join("id_ed25519").display())).unwrap();
+        std::fs::write(&config_path, format!("version = 1\n[machines.box]\nkind = \"ssh\"\nhost = \"box.example.test\"\nidentity_file = {}\n[targets.box]\nkind = \"bare\"\nmachine = \"box\"\n", toml::Value::String(operation.join("id_ed25519").to_string_lossy().into_owned()))).unwrap();
         let config = Config::load_from(&config_path).unwrap();
         let mut session = checkpoint_test_session("11111111111111111111111111111111");
         session.target_template_id = "box".into();
