@@ -1837,8 +1837,17 @@ func collectDocuments(directory *ConfinedDir, relative string, files map[string]
 			}
 		case EntryKindFile:
 			path := "/" + strings.ReplaceAll(child, "\\", "/")
+			// A name the tree cannot hold (a reserved component, for
+			// example) is untracked, like a hidden file: a legacy one stays
+			// in the migration backup, and a replica one stays on disk.
 			if _, err := validateVirtualPath(path); err != nil {
-				return err
+				attributes := []any{}
+				if migrationProject != nil {
+					attributes = append(attributes, "project", *migrationProject)
+				}
+				attributes = append(attributes, "path", path, "error", err.Error())
+				slog.Warn("skipping a project memory file whose name memory cannot hold", attributes...)
+				continue
 			}
 			content, err := directory.ReadBytes(name)
 			if err == nil && content == nil {
