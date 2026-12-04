@@ -11,6 +11,7 @@ import os
 import pathlib
 import signal
 import sqlite3
+import subprocess
 import sys
 import threading
 import time
@@ -28,6 +29,7 @@ HOOKS = [
     "live_sync_published_before_cleanup",
     "live_sync_build_before_publish",
     "live_sync_worker_prepared",
+    "live_suspend_published_intent",
 ]
 
 
@@ -176,6 +178,30 @@ def crash_and_restart_daemon(lab: Lab, hook: str, port: int, ordinal: int) -> ob
 
 def run_hook(lab: Lab, hook: str) -> None:
     port = lab.prepare()
+    if hook.startswith("live_suspend_"):
+        origin = lab.runtime_root / "origin.git"
+        lab.git_output(["init", "--bare", "--initial-branch=main", str(origin)])
+        lab.git_output(["remote", "add", "origin", str(origin)], lab.project)
+        lab.git_output(["push", "-u", "origin", "main"], lab.project)
+        git_port = lab.free_port()
+        lab.git_daemon = subprocess.Popen(
+            ["git", "daemon", "--reuseaddr", "--export-all", "--listen=127.0.0.1",
+             f"--port={git_port}", f"--base-path={lab.runtime_root}", str(lab.runtime_root)],
+            env=lab.environment(), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+        origin_url = f"git://127.0.0.1:{git_port}/origin.git"
+        deadline = time.monotonic() + TIMEOUT
+        while time.monotonic() < deadline:
+            result = subprocess.run(["git", "ls-remote", origin_url], env=lab.environment(),
+                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            if result.returncode == 0:
+                break
+            if lab.git_daemon.poll() is not None:
+                raise ScenarioFailure("fixture git daemon exited")
+            time.sleep(0.05)
+        else:
+            raise ScenarioFailure("fixture git daemon did not start")
+        lab.git_output(["remote", "set-url", "origin", origin_url], lab.project)
     first = lab.start_tui("initial")
 
     if hook == "daemon_metadata_before_listening":
@@ -251,6 +277,47 @@ def run_hook(lab: Lab, hook: str) -> None:
         return
 
     start_session(lab, title)
+
+    if hook == "live_suspend_published_intent":
+        session = wait_session(lab, title, {"running"})
+        session_id = str(session["id"])
+        raw = lab.project / "raw-sentinel"
+        raw.write_text("raw directory survives\n")
+        checkout = lab.project / ".mj" / "clones" / session_id
+        (checkout / "restore-sentinel").write_text("last published contents\n")
+        lab.git_output(["add", "restore-sentinel"], checkout)
+        status, result = lab.request("POST", "/api/v1/actions", {
+            "action": "suspend", "session_id": session_id,
+            "discard_untracked": "None", "abort_operations": "None",
+            "without_checkpoint": False,
+        })
+        if status != 202:
+            raise ScenarioFailure(f"suspend returned {status}: {result!r}")
+        wait_hook(lab, hook)
+        with sqlite3.connect(f"file:{lab.data / 'mj.sqlite3'}?mode=ro", uri=True) as db:
+            row = db.execute("SELECT m.generation, s.generation FROM session_mirrors m JOIN session_suspend_generations s USING(session_id) WHERE m.session_id=?", (session_id,)).fetchone()
+        if row is None or row[0] != row[1]:
+            raise ScenarioFailure(f"published intent does not name the mirror: {row!r}")
+        crash_and_restart_daemon(lab, hook, port, 1)
+        wait_session(lab, title, {"suspended"})
+        if raw.read_text() != "raw directory survives\n":
+            raise ScenarioFailure("suspend changed the raw project")
+        with sqlite3.connect(f"file:{lab.data / 'mj.sqlite3'}?mode=ro", uri=True) as db:
+            seal = db.execute("SELECT m.generation, s.generation FROM session_mirrors m JOIN session_mirror_seals s USING(session_id) WHERE m.session_id=?", (session_id,)).fetchone()
+        if seal is None or seal[0] != seal[1]:
+            raise ScenarioFailure(f"suspend recovered without a sealed generation: {seal!r}")
+        status, result = lab.request("POST", "/api/v1/actions", {
+            "action": "resume", "session_id": session_id,
+            "workspace_id": one_workspace(lab)["id"], "profile_id": "fake",
+            "target_id": "localhost", "queue": "start",
+        })
+        if status != 202:
+            raise ScenarioFailure(f"resume returned {status}: {result!r}")
+        wait_session(lab, title, {"running"})
+        if (checkout / "restore-sentinel").read_text() != "last published contents\n":
+            raise ScenarioFailure("resume did not restore the published working tree")
+        lab.record_action("restart-validated", hook=hook, generation=row[0])
+        return
 
     if hook == "live_sync_worker_prepared":
         pid = wait_hook(lab, hook)
@@ -360,6 +427,10 @@ def finish(lab: Lab) -> None:
     if lab.daemon_pid is not None:
         lab.stop_daemon()
     lab.integrity()
+    git_daemon = getattr(lab, "git_daemon", None)
+    if git_daemon is not None:
+        git_daemon.terminate()
+        git_daemon.wait(timeout=5)
     leaks = lab.leak_report()
     if leaks:
         raise ScenarioFailure(leaks)

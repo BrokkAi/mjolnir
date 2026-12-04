@@ -685,6 +685,7 @@ impl Controller {
                     .context(LifecycleFailureReason::Checkpoint));
             }
         };
+        mj_core::test_hooks::reach_test_hook("live_suspend_published_intent")?;
         if let Some(before_close) = before_close
             && let Err(error) = before_close.await
         {
