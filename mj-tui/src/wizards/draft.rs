@@ -873,7 +873,8 @@ impl WizardDraft for ResumeWizard {
 
     fn launch_error(&self) -> Option<&str> {
         self.preparation_error
-            .as_deref()
+            .as_ref()
+            .map(PreparationIssue::text)
             .or(self.preflight_error.as_deref())
             .or(self.mounts.error.as_deref())
     }

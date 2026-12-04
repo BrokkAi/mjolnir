@@ -55,14 +55,14 @@ func poseAt(t float32) (Pose, bool) {
 	progress := min((t-descentStart)/(impact-descentStart), 1.0)
 	var y float32
 	if progress < 1.0 {
-		y = hammerDropFrom + (hammerRestY-hammerDropFrom)*progress*progress
+		y = hammerDropFrom + float32(float32((hammerRestY-hammerDropFrom)*progress)*progress)
 	} else {
 		since := t - impact
-		y = hammerRestY - 0.04*splashAbs(splashSin(since*30.0))*splashExp(-since*10.0)
+		y = hammerRestY - float32(float32(0.04*splashAbs(splashSin(float32(since*30.0))))*splashExp(float32(-since*10.0)))
 	}
 	return Pose{
 		origin: [2]float32{0.0, y},
-		angle:  hammerTurns * splashTau * splashPow(1.0-progress, 1.7),
+		angle:  float32(float32(hammerTurns*splashTau) * splashPow(1.0-progress, 1.7)),
 	}, true
 }
 
@@ -133,9 +133,9 @@ func sdfDistance(distance float32, _ Part) float32 {
 // streaks.
 func uru(point [2]float32) Rgb {
 	y := point[1]
-	streak := hash2(int32(math.Floor(float64(y*90.0))), 7) * 0.12
-	tone := 0.30 + 0.28*min(max(0.5-y*0.9, 0.0), 1.0) + streak
-	return Rgb{tone * 0.92, tone * 0.98, tone * 1.08}
+	streak := float32(hash2(int32(math.Floor(float64(y*90.0))), 7) * 0.12)
+	tone := 0.30 + float32(0.28*min(max(0.5-float32(y*0.9), 0.0), 1.0)) + streak
+	return Rgb{float32(tone * 0.92), float32(tone * 0.98), float32(tone * 1.08)}
 }
 
 // knotwork is the knotwork band round the middle of the head: a diagonal
@@ -150,24 +150,24 @@ func knotwork(point [2]float32) float32 {
 	lattice := func(value float32) float32 {
 		return float32(math.Abs(float64(value - float32(math.Floor(float64(value))) - 0.5)))
 	}
-	groove := min(lattice((x+y)*9.0), lattice((x-y)*9.0), frame*4.0)
-	return 0.5 + 0.5*smoothstep(0.02, 0.09, groove)
+	groove := min(lattice(float32((x+y)*9.0)), lattice(float32((x-y)*9.0)), float32(frame*4.0))
+	return 0.5 + float32(0.5*smoothstep(0.02, 0.09, groove))
 }
 
 func leather(point [2]float32) Rgb {
 	x, y := point[0], point[1]
-	wrap := y*16.0 + x*5.0
+	wrap := float32(y*16.0) + float32(x*5.0)
 	stripe := smoothstep(0.42, 0.58, wrap-float32(math.Floor(float64(wrap))))
 	base := mix(Rgb{0.42, 0.24, 0.12}, Rgb{0.20, 0.11, 0.05}, stripe)
 	across := min(max(x/0.05, -1.0), 1.0)
 	roundness := float32(math.Cos(float64(across * (math.Pi / 2))))
-	return scaled(base, 0.45+0.75*roundness-0.15*across)
+	return scaled(base, 0.45+float32(0.75*roundness)-float32(0.15*across))
 }
 
 func shade(local [2]float32, distance float32, part Part, pose Pose, charge float32) Rgb {
 	depth := -distance
 	turned := rotate(normal(local), pose.angle)
-	lit := turned[0]*hammerTowardLight[0] + turned[1]*hammerTowardLight[1]
+	lit := float32(turned[0]*hammerTowardLight[0]) + float32(turned[1]*hammerTowardLight[1])
 	var base Rgb
 	switch part {
 	case PartHead:
@@ -178,9 +178,9 @@ func shade(local [2]float32, distance float32, part Part, pose Pose, charge floa
 		base = uru(local)
 	}
 	bevel := smoothstep(0.045, 0.0, depth)
-	litColor := scaled(base, 1.0+bevel*lit*0.9)
-	rim := smoothstep(0.03, 0.0, depth) * (0.25 + charge)
-	return mix(litColor, hammerRim, min(rim*0.6, 1.0))
+	litColor := scaled(base, 1.0+float32(float32(bevel*lit)*0.9))
+	rim := float32(smoothstep(0.03, 0.0, depth) * (0.25 + charge))
+	return mix(litColor, hammerRim, min(float32(rim*0.6), 1.0))
 }
 
 // hammerDraw is Rust's hammer::draw: it paints the hammer over the scene,
@@ -206,7 +206,7 @@ func hammerDraw(canvas *Canvas, view *View, t, charge float32) {
 	bottom := float32(-math.MaxFloat32)
 	for _, pose := range poses {
 		centre := view.pixel(pose.toWorld(hammerPivot))
-		reach := hammerReach*view.scale + 2.0
+		reach := float32(hammerReach*view.scale) + 2.0
 		left = min(left, centre[0]-reach)
 		top = min(top, centre[1]-reach)
 		right = max(right, centre[0]+reach)
@@ -224,23 +224,23 @@ func hammerDraw(canvas *Canvas, view *View, t, charge float32) {
 				local := pose.toLocal(point)
 				distance, part := sdf(local)
 				if index == 0 && distance > 0.0 {
-					halo = splashExp(-distance * 16.0)
+					halo = splashExp(float32(-distance * 16.0))
 				}
-				cover := splashClamp(0.5-distance*view.scale, 0.0, 1.0)
+				cover := splashClamp(0.5-float32(distance*view.scale), 0.0, 1.0)
 				if cover > 0.0 {
 					shaded := shade(local, distance, part, pose, charge)
 					for channel := range 3 {
-						color[channel] += shaded[channel] * cover
+						color[channel] += float32(shaded[channel] * cover)
 					}
 					coverage += cover
 				}
 			}
 			alpha := coverage / samples
 			under := canvas.get(x, y)
-			glow := halo * charge * 0.5 * (1.0 - alpha)
+			glow := float32(float32(float32(halo*charge)*0.5) * (1.0 - alpha))
 			var out Rgb
 			for channel := range 3 {
-				out[channel] = under[channel]*(1.0-alpha) + color[channel]/samples + hammerRim[channel]*glow
+				out[channel] = float32(under[channel]*(1.0-alpha)) + color[channel]/samples + float32(hammerRim[channel]*glow)
 			}
 			canvas.set(x, y, out)
 		}

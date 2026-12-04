@@ -501,7 +501,7 @@ func parseByteSizeValue(value string) (uint64, error) {
 			return count * factor, nil
 		}
 	}
-	return RustF64ToU64(float * float64(factor)), nil
+	return RustF64ToU64(float64(float * float64(factor))), nil
 }
 
 // utf8RuneStart reports whether b begins a UTF-8 sequence.

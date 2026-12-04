@@ -630,6 +630,20 @@ pub(crate) enum ResumeSource {
     Archive,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum PreparationIssue {
+    Failed(String),
+    RecoveryHint(String),
+}
+
+impl PreparationIssue {
+    pub(crate) fn text(&self) -> &str {
+        match self {
+            Self::Failed(text) | Self::RecoveryHint(text) => text,
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub(crate) struct ResumeWizard {
     pub(crate) subagents: Box<subagents::SubagentDraft>,
@@ -653,7 +667,7 @@ pub(crate) struct ResumeWizard {
     pub(crate) preparation_request_id: Option<u64>,
     /// A failed preparation remains visible in the review modal so retry is
     /// an explicit, single action.
-    pub(crate) preparation_error: Option<String>,
+    pub(crate) preparation_error: Option<PreparationIssue>,
     pub(crate) preflight_error: Option<String>,
     pub(crate) step: WizardStep,
 

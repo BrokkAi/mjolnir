@@ -38,7 +38,7 @@ func QuotaScore(windows []client.QuotaWindow, model string, nowSeconds int64) (f
 			remaining = float64(*window.RemainingPercent)
 		case window.Used != nil && window.Limit != nil && *window.Limit > 0:
 			limit := float64(*window.Limit)
-			remaining = min(max(100*(limit-float64(*window.Used))/limit, 0), 100)
+			remaining = min(max(float64(100*(limit-float64(*window.Used)))/limit, 0), 100)
 		default:
 			continue
 		}
@@ -52,7 +52,7 @@ func QuotaScore(windows []client.QuotaWindow, model string, nowSeconds int64) (f
 		case window.ResetsAtEpochSeconds != nil && window.DurationSeconds != nil && *window.DurationSeconds > 0:
 			duration := *window.DurationSeconds
 			secondsLeft := min(max(core.SaturatingSubInt64(*window.ResetsAtEpochSeconds, nowSeconds), 0), duration)
-			pace := 100 * float64(secondsLeft) / float64(duration)
+			pace := float64(100*float64(secondsLeft)) / float64(duration)
 			if pace <= recoveryEpsilon {
 				score = 4
 			} else {

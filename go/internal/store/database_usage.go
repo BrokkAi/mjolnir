@@ -1333,7 +1333,7 @@ func categoryBurnObservations(connection Queryer, minSamples, maxPerCategory int
 				sum += sample
 			}
 			slices.Sort(durationHours)
-			p90 := int(math.Ceil(float64(len(durationHours))*0.90)) - 1
+			p90 := int(math.Ceil(float64(float64(len(durationHours))*0.90))) - 1
 			p90 = min(max(p90, 0), len(durationHours)-1)
 			results[category] = CategoryBurnObservation{
 				MeanAPIUsd:       sum / float64(len(usdSamples)),

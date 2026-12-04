@@ -187,7 +187,7 @@ func EffectiveWeeklyBudgetUsd(weeklyBudgetUsd *float64, pEff float64, planUsdPer
 	if usable(&pEff) {
 		scale = pEff / planPrice
 	}
-	effectiveBudget := *weeklyBudgetUsd * scale
+	effectiveBudget := float64(*weeklyBudgetUsd * scale)
 	if !usable(&effectiveBudget) {
 		return nil
 	}
@@ -201,7 +201,7 @@ func MeanBurnWeeklyPct(meanAPIUsd float64, weeklyBudgetUsd *float64, pEff float6
 	if budget == nil {
 		return 0
 	}
-	return schedulerMax(100*meanAPIUsd / *budget, 0)
+	return schedulerMax(float64(100*meanAPIUsd) / *budget, 0)
 }
 
 // MeanBurnForWindowPct converts a weekly percentage burn into a 5-hour
@@ -214,7 +214,7 @@ func MeanBurnForWindowPct(meanAPIUsd float64, windowKind WindowKind, weeklyBudge
 		return weeklyPct
 	}
 	if ratio := fiveHourToWeeklyRatio; ratio != nil && !math.IsInf(*ratio, 0) && !math.IsNaN(*ratio) && *ratio > 0 {
-		return weeklyPct * *ratio
+		return float64(weeklyPct * *ratio)
 	}
 	return 0
 }
@@ -536,7 +536,7 @@ func normalizedCellEffort(effort *string) *string {
 // `100.0 - remaining_percent`.
 func windowUsedPct(window *client.QuotaWindow) (float64, bool) {
 	if window.Used != nil && window.Limit != nil && *window.Limit > 0 {
-		return min(max(100*float64(*window.Used)/float64(*window.Limit), 0), 100), true
+		return min(max(float64(100*float64(*window.Used))/float64(*window.Limit), 0), 100), true
 	}
 	if window.RemainingPercent != nil {
 		return min(max(100-float64(*window.RemainingPercent), 0), 100), true
@@ -1069,7 +1069,7 @@ func measuredIntervals(history []client.ProfileQuota, spans [][2]int64, reading 
 			intervals = append(intervals, measuredInterval{
 				start:   start,
 				end:     end,
-				usedPct: used * float64(end-start) / float64(cur.ts-from),
+				usedPct: float64(used*float64(end-start)) / float64(cur.ts-from),
 			})
 		}
 	}
@@ -1097,7 +1097,7 @@ func consumptionWithCoverage(history []client.ProfileQuota, spans [][2]int64, re
 		return WeeklyConsumption{}, 0, false
 	}
 	return WeeklyConsumption{
-		BasisPoints: uint64(math.Round(consumedPct * 100)),
+		BasisPoints: uint64(math.Round(float64(consumedPct * 100))),
 		Partial:     covered < duration,
 	}, covered, true
 }
@@ -1496,9 +1496,9 @@ func empiricalBudgetInputs(resolution *PhysicalPoolResolution, histories map[str
 				continue
 			}
 			fraction := float64(overlap) / 3600.0
-			pricedUsd += bucket.PricedUsd * fraction
-			pricedTurns += float64(bucket.PricedTurns) * fraction
-			unpricedTurns += float64(bucket.UnpricedTurns) * fraction
+			pricedUsd += float64(bucket.PricedUsd * fraction)
+			pricedTurns += float64(float64(bucket.PricedTurns) * fraction)
+			unpricedTurns += float64(float64(bucket.UnpricedTurns) * fraction)
 		}
 		inputs = append(inputs, EmpiricalBudgetInput{
 			ProviderName:    providerName,
@@ -2072,7 +2072,7 @@ func buildStampedProjections(snapshot *QuotaTelemetrySnapshot, reports []QuotaPr
 			}
 			var exhaustion *int64
 			if observed != nil && *observed > 0 && pace != nil && *pace > 1 {
-				value := core.SaturatingAddInt64(observedAt, quotaF64ToInt64(math.Round(remaining / *observed * 3600.0)))
+				value := core.SaturatingAddInt64(observedAt, quotaF64ToInt64(math.Round(float64(remaining / *observed * 3600.0))))
 				exhaustion = &value
 			}
 			if exhaustion != nil && *exhaustion <= now {

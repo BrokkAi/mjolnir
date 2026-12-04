@@ -3674,8 +3674,10 @@ fn failed_move_preparation_stays_visible_and_retry_requests_preparation() {
     assert!(!wizard.preparing);
     assert!(wizard.preparation.is_none());
     assert_eq!(
-        wizard.preparation_error.as_deref(),
-        Some("destination is unavailable")
+        wizard.preparation_error.as_ref(),
+        Some(&PreparationIssue::Failed(
+            "destination is unavailable".into()
+        ))
     );
 
     let mut terminal = Terminal::new(TestBackend::new(120, 28)).expect("terminal");

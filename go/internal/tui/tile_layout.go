@@ -789,12 +789,12 @@ func getRatioAt(node Node, path []bool) (float32, bool) {
 func SplitRect(area uv.Rectangle, direction chat.Direction, ratio float32) (uv.Rectangle, uv.Rectangle) {
 	x, y := area.Min.X, area.Min.Y
 	if direction == chat.DirectionHorizontal {
-		firstWidth := tileRoundCell(float32(area.Dx()) * ratio)
+		firstWidth := tileRoundCell(float32(float32(area.Dx()) * ratio))
 		secondWidth := max(area.Dx()-firstWidth, 0)
 		return uv.Rect(x, y, firstWidth, area.Dy()),
 			uv.Rect(tileSaturatingCell(x+firstWidth), y, secondWidth, area.Dy())
 	}
-	firstHeight := tileRoundCell(float32(area.Dy()) * ratio)
+	firstHeight := tileRoundCell(float32(float32(area.Dy()) * ratio))
 	secondHeight := max(area.Dy()-firstHeight, 0)
 	return uv.Rect(x, y, area.Dx(), firstHeight),
 		uv.Rect(x, tileSaturatingCell(y+firstHeight), area.Dx(), secondHeight)

@@ -397,8 +397,8 @@ func retryExponent(attempt uint64) uint64 {
 }
 
 func jitteredMillis(raw uint64) time.Duration {
-	jitter := 0.9 + rand.Float64()*0.2
-	return time.Duration(uint64(float64(raw)*jitter)) * time.Millisecond
+	jitter := 0.9 + float64(rand.Float64()*0.2)
+	return time.Duration(uint64(float64(float64(raw)*jitter))) * time.Millisecond
 }
 
 func RetryBackoff(attempt uint64) time.Duration {

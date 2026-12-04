@@ -46,8 +46,8 @@ type Title struct {
 // status row, as large as fits. A terminal too short for it shows the
 // scene alone.
 func titleLayout(view *View) (Title, bool) {
-	horizon := float32(view.height)/2.0 + groundY*view.scale
-	top := int(horizon + max(view.scale*0.1, 2.0))
+	horizon := float32(view.height)/2.0 + float32(groundY*view.scale)
+	top := int(horizon + max(float32(view.scale*0.1), 2.0))
 	bottom := max(view.height-2, 0)
 	room := max(bottom-top, 0)
 	scale := min(view.width*17/20/fontWidth, room/glyphHeight)
@@ -63,7 +63,7 @@ func titleLayout(view *View) (Title, bool) {
 
 // sweep is how far the reveal has swept, in font columns.
 func sweep(t float32) float32 {
-	return -6.0 + smoothstep(titleStart, titleStart+fontReveal, t)*(float32(fontWidth)+12.0)
+	return -6.0 + float32(smoothstep(titleStart, titleStart+fontReveal, t)*(float32(fontWidth)+12.0))
 }
 
 // glint is a highlight that crosses the finished title while the splash
@@ -77,7 +77,7 @@ func glint(t float32, holding bool) (float32, bool) {
 	if cycle >= 1.0 {
 		return 0, false
 	}
-	return -10.0 + cycle*(float32(fontWidth)+30.0), true
+	return -10.0 + float32(cycle*(float32(fontWidth)+30.0)), true
 }
 
 // fontDraw is Rust's font::draw; the three splash `draw` functions carry
@@ -90,7 +90,7 @@ func fontDraw(canvas *Canvas, placement Title, t float32, holding bool) {
 	glintAt, glinting := glint(t, holding)
 	var breath float32 = 1.0
 	if holding {
-		breath = 0.9 + 0.1*splashSin(t*4.0)
+		breath = 0.9 + float32(0.1*splashSin(float32(t*4.0)))
 	}
 	type litCell struct{ letter, row, column int }
 	var cells []litCell
@@ -111,7 +111,7 @@ func fontDraw(canvas *Canvas, placement Title, t float32, holding bool) {
 	for _, cell := range cells {
 		if shown(cell.letter, cell.column) {
 			fillBlock(canvas, placement, cell.letter, cell.row, cell.column, 1, func(under Rgb) Rgb {
-				return Rgb{under[0] * 0.2, under[1] * 0.2, under[2] * 0.2}
+				return Rgb{float32(under[0] * 0.2), float32(under[1] * 0.2), float32(under[2] * 0.2)}
 			})
 		}
 	}
@@ -126,17 +126,17 @@ func fontDraw(canvas *Canvas, placement Title, t float32, holding bool) {
 			float32(max(cell.row-2, 0))/6.0,
 		)
 		if cell.row == 0 || !lit(cell.letter, cell.row-1, cell.column) {
-			gold = Rgb{gold[0] * 1.3, gold[1] * 1.3, gold[2] * 1.3}
+			gold = Rgb{float32(gold[0] * 1.3), float32(gold[1] * 1.3), float32(gold[2] * 1.3)}
 		}
-		hot := 2.0 * splashExp(-(front-x)/2.5)
+		hot := float32(2.0 * splashExp(-(front-x)/2.5))
 		var shine float32
 		if glinting {
-			offset := x + float32(cell.row)*0.6 - glintAt
-			shine = 1.5 * splashExp(-(offset*offset)/4.0)
+			offset := x + float32(float32(cell.row)*0.6) - glintAt
+			shine = float32(1.5 * splashExp(-(float32(offset*offset))/4.0))
 		}
 		var litColor Rgb
 		for channel := range 3 {
-			litColor[channel] = gold[channel]*breath + hot + shine
+			litColor[channel] = float32(gold[channel]*breath) + hot + shine
 		}
 		fillBlock(canvas, placement, cell.letter, cell.row, cell.column, 0, func(Rgb) Rgb { return litColor })
 	}

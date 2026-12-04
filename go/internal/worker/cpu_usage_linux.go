@@ -107,7 +107,7 @@ func processTreeCpuTime(root uint32) (time.Duration, error) {
 	if frequency <= 0 {
 		return 0, errors.New("could not read CPU clock tick frequency")
 	}
-	return time.Duration(float64(ticks) / float64(frequency) * float64(time.Second)), nil
+	return time.Duration(float64(float64(ticks) / float64(frequency) * float64(time.Second))), nil
 }
 
 // clockTicksPerSecond is sysconf(_SC_CLK_TCK): the kernel's AT_CLKTCK

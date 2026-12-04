@@ -257,7 +257,7 @@ func verdictChoice[T any](answers any, key string, allowed []string) (Judgment[T
 		valid = valid && assessmentProbability(p)
 		sum += p
 	}
-	if !valid || math.Abs(sum-1.0) > 0.005*float64(len(allowed))+probabilityEpsilon {
+	if !valid || math.Abs(sum-1.0) > float64(0.005*float64(len(allowed)))+probabilityEpsilon {
 		return Judgment[T]{}, fmt.Errorf("invalid %s probability distribution", key)
 	}
 	selected, isString := agentJSONString(answer, "choice")

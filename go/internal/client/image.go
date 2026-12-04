@@ -350,14 +350,14 @@ var lanczos3 = &draw.Kernel{Support: 3, At: func(t float64) float64 {
 	if t <= -3 || t >= 3 {
 		return 0
 	}
-	return lanczosSinc(t) * lanczosSinc(t/3)
+	return float64(lanczosSinc(t) * lanczosSinc(t/3))
 }}
 
 func lanczosSinc(t float64) float64 {
 	if t == 0 {
 		return 1
 	}
-	a := t * math.Pi
+	a := float64(t * math.Pi)
 	return math.Sin(a) / a
 }
 

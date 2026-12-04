@@ -90,7 +90,7 @@ func uptimeMs() (int64, error) {
 	if err != nil {
 		return 0, fmt.Errorf("parse /proc/uptime: %w", err)
 	}
-	return int64(seconds * 1000.0), nil
+	return int64(float64(seconds * 1000.0)), nil
 }
 
 // sessionMarker is whether pid's environment carries wanted. A refused read

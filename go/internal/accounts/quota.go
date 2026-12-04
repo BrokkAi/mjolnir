@@ -1679,7 +1679,7 @@ func parseKimiRatioWindow(value any, label string) *client.QuotaWindow {
 		return nil
 	}
 	usedRatio = min(max(usedRatio, 0), 1)
-	usedPercent := quotaF64ToUint8(min(max(math.Ceil(usedRatio*100), 0), 100))
+	usedPercent := quotaF64ToUint8(min(max(math.Ceil(float64(usedRatio*100)), 0), 100))
 	remaining := 100 - usedPercent
 	window := &client.QuotaWindow{
 		Label:            label,
