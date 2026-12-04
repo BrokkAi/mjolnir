@@ -4275,6 +4275,8 @@ async fn lifecycle_invalid_published_mirror_restarts_retained_worker() {
     crate::database::publish_generation(LATCH_RELAY_SESSION, 1, 0, "invalid", "{}").unwrap();
     crate::database::record_suspend_generation(LATCH_RELAY_SESSION, 1, false).unwrap();
     let admission = crate::controller::test_support::session_admission(LATCH_RELAY_SESSION);
+    let child_stopped = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let cascade = child_stopped.clone();
     let error = controller
         .recover_interrupted_close_managed(
             &admission,
@@ -4282,12 +4284,19 @@ async fn lifecycle_invalid_published_mirror_restarts_retained_worker() {
             &ProcessExecutor,
             &channels.control,
             &mj_core::suspend_consent::SuspendConsent::default(),
-            None,
+            Some(Box::pin(async move {
+                cascade.store(true, std::sync::atomic::Ordering::SeqCst);
+                Ok(())
+            })),
             SuspendSettlement::Suspend,
         )
         .await
         .unwrap_err();
     assert!(format!("{error:#}").contains("verification"), "{error:#}");
+    assert!(
+        !child_stopped.load(std::sync::atomic::Ordering::SeqCst),
+        "verification failure must not cascade to owned children"
+    );
     assert!(
         marker.exists(),
         "retained worker was not restarted: {error:#}"
@@ -5341,6 +5350,137 @@ async fn interrupted_parked_suspend_with_raw_export_restores_parked_on_cancel() 
     assert!(checkout.is_dir());
     assert!(!worker_root.join(wire::ACCEPTED).exists());
     assert!(!worker_root.join(wire::RESTART).exists());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn interrupted_stopped_raw_and_plain_suspends_roll_back() {
+    use crate::controller::checkpoint::tests::{LATCH_RELAY_SESSION, close_cut_controller_with};
+    use mj_core::worker_suspend::{self as wire, SuspendRequest, WorkerIdentity};
+    const CHILD: &str = "MJ_STOPPED_RAW_PLAIN_SUSPEND";
+    let Some(kind) = std::env::var_os(CHILD) else {
+        for kind in ["raw", "plain"] {
+            let directory = tempfile::tempdir().unwrap();
+            IsolatedTest::new(crate::controller::test_support::test_name(
+                module_path!(),
+                "interrupted_stopped_raw_and_plain_suspends_roll_back",
+            ))
+            .env(CHILD, kind)
+            .env("MJ_INSTANCE", "stopped-raw-plain")
+            .env(
+                "MJ_WORKER_BINARY",
+                mj_core::test_hooks::fake_worker_dispatcher(),
+            )
+            .isolated_store(directory.path())
+            .run();
+        }
+        return;
+    };
+    let _writer = crate::database::install_isolated_test_writer();
+    let data = PathBuf::from(std::env::var_os("MJ_DATA_DIR").unwrap());
+    let checkout = if kind == "raw" {
+        init_managed_clone_with_origin(&data, LATCH_RELAY_SESSION).1
+    } else {
+        let path = data.join("plain");
+        std::fs::create_dir_all(&path).unwrap();
+        path
+    };
+    let (mut controller, channels, _) =
+        close_cut_controller_with(SessionState::Closing, false).await;
+    controller
+        .config
+        .targets
+        .insert("local".into(), TargetTemplate::LocalBare);
+    let worker_root = data.join("stopped-worker").join(LATCH_RELAY_SESSION);
+    std::fs::create_dir_all(&worker_root).unwrap();
+    let session = controller
+        .state
+        .sessions
+        .get_mut(LATCH_RELAY_SESSION)
+        .unwrap();
+    session.checkpoint = None;
+    session.target_template_id = "local".into();
+    session.project_directory = Some(checkout.clone());
+    session.managed_worktree = None;
+    session.target = Some(Box::new(TargetLocator::LocalBare {
+        worker_root: worker_root.clone(),
+    }));
+    if kind == "plain" {
+        let bundle = crate::controller::test_support::local_bundle(&checkout);
+        let id = bundle.primary_repo.clone();
+        session.project = Some(std::sync::Arc::new(
+            mj_core::repository::ProjectBundleSnapshot {
+                bundle,
+                identities: [(
+                    id.clone(),
+                    mj_core::repository::RepositoryIdentity::Local(checkout.clone()),
+                )]
+                .into(),
+                network_sources: Default::default(),
+                plain_directories: [id].into(),
+            },
+        ));
+    }
+    persist_controller_fixture(&mut controller);
+    let marker = worker_root.join("started");
+    let proxy =
+        crate::controller::checkpoint::stand_in::latch_relay_proxy_command(&data.join("relay"));
+    mj_core::test_hooks::install_fake_worker(
+        &worker_root,
+        "hel",
+        &format!(
+            "case \"$1 $2\" in\n'worker identity-alive') echo dead;;\n'worker liveness') if [ -e '{0}' ]; then echo alive; else echo dead; fi;;\n'worker run') touch '{0}';;\n'worker proxy') {1};;\n*) exit 1;;\nesac\n",
+            marker.display(),
+            proxy
+        ),
+    );
+    let mut attempt =
+        OriginDeltaSuspend::load(&controller, LATCH_RELAY_SESSION, &ProcessExecutor).unwrap();
+    attempt.accept(&ProcessExecutor, false).unwrap();
+    let operation: String = wire::read(&worker_root, wire::ACCEPTED).unwrap().unwrap();
+    wire::write(
+        &worker_root,
+        wire::REQUEST,
+        &SuspendRequest {
+            operation,
+            worker: WorkerIdentity {
+                pid: u32::MAX,
+                start: 0,
+            },
+            checkout: checkout.clone(),
+            child_sessions: Vec::new(),
+        },
+    )
+    .unwrap();
+    attempt
+        .record_restart(&anyhow::anyhow!("stop was cancelled"), &ProcessExecutor)
+        .unwrap();
+    let admission = crate::controller::test_support::session_admission(LATCH_RELAY_SESSION);
+    let error = controller
+        .recover_interrupted_close_managed(
+            &admission,
+            LATCH_RELAY_SESSION,
+            &ProcessExecutor,
+            &channels.control,
+            &mj_core::suspend_consent::SuspendConsent::default(),
+            Some(Box::pin(async {
+                panic!("cancelled suspend entered child cascade")
+            })),
+            SuspendSettlement::Suspend,
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        format!("{error:#}").contains("stop was cancelled"),
+        "{error:#}"
+    );
+    assert_eq!(
+        controller.state.sessions[LATCH_RELAY_SESSION].state,
+        SessionState::Running
+    );
+    assert!(marker.exists());
+    assert!(checkout.exists());
+    channels.shutdown.shutdown().await.unwrap();
 }
 
 #[cfg(unix)]
