@@ -40,6 +40,7 @@ mod commands;
 mod digest;
 mod mailbox;
 mod session;
+mod transition;
 mod turn_control;
 
 pub use apply::*;
@@ -48,6 +49,7 @@ pub use budget::*;
 pub use commands::*;
 pub use digest::*;
 pub use session::*;
+pub use transition::*;
 pub use turn_control::*;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

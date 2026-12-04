@@ -32,8 +32,7 @@ use super::snapshot::validate_relay_event;
 use super::snapshot::{
     RELAY_EVENT_FORMAT_V2, RelayCommand, RelayCommandOutcome, RelayDispatchState, RelayEvent,
     RelayObservation, RelaySnapshot, clamp_observation, ensure_byte_budget,
-    ensure_serialized_budget, relay_event_digest, session_update_changes_state,
-    validate_relay_digest, validate_relay_event_self,
+    ensure_serialized_budget, relay_event_digest, validate_relay_digest, validate_relay_event_self,
 };
 use super::{
     DurableRelay, RELAY_EVENT_BYTE_BUDGET, RELAY_EVENT_ENVELOPE_RESERVE, RELAY_HOT_EVENT_CAPACITY,
@@ -491,19 +490,35 @@ impl DurableRelay {
         };
         let encoded = serde_json::to_vec(&event).context("serialize relay event")?;
         ensure_byte_budget(encoded.len(), RELAY_EVENT_BYTE_BUDGET, "relay event")?;
-        let frontier_only = matches!(
-            &event.observation,
-            RelayObservation::PermissionAutoApproved { .. }
-                | RelayObservation::SessionFault { .. }
-                | RelayObservation::Warning { .. }
-                | RelayObservation::UserShellOutput { .. }
-                | RelayObservation::TerminalOutput { .. }
-                | RelayObservation::Notice { .. }
-                | RelayObservation::NativeAgent {
-                    event: mj_core::native_agent::NativeAgentEvent::Update { .. }
-                }
-        ) || matches!(&event.observation, RelayObservation::SessionUpdate { update } if !session_update_changes_state(update));
-        let next_snapshot = if frontier_only {
+        let next_snapshot = if let Some(stateful) = event.observation.stateful() {
+            let start = std::time::Instant::now();
+            let mut next_snapshot = self.snapshot.clone();
+            next_snapshot.apply_stateful_observation(
+                stateful,
+                event.ordinal,
+                event.recorded_at_ms,
+                &event.digest,
+            )?;
+            next_snapshot.advance_frontier(event.ordinal, event.digest.clone());
+            self.timing.stage_clone_us += start.elapsed().as_micros();
+            let start = std::time::Instant::now();
+            ensure_serialized_budget(
+                &next_snapshot.operational_state(),
+                RELAY_STATE_BYTE_BUDGET,
+                "relay operational state",
+            )?;
+            self.timing.budget_serialize_us += start.elapsed().as_micros();
+            let start = std::time::Instant::now();
+            self.commit_image(&mut next_snapshot, std::slice::from_ref(&event))?;
+            self.timing.journal_sync_us += start.elapsed().as_micros();
+            self.timing.journal_appends += 1;
+            if matches!(&event.observation, RelayObservation::SessionUpdate { update } if matches!(update.as_ref(), SessionUpdate::AgentMessageChunk(_)))
+            {
+                self.timing.agent_message_chunk_appends += 1;
+            }
+            mj_core::test_hooks::reach_test_hook("journal_append_before_snapshot_publication")?;
+            Some(next_snapshot)
+        } else {
             debug_assert!(!hook_ack);
             #[cfg(test)]
             if self.stage_snapshot_every_append {
@@ -531,29 +546,6 @@ impl DurableRelay {
                 return Err(error);
             }
             None
-        } else {
-            let start = std::time::Instant::now();
-            let mut next_snapshot = self.snapshot.clone();
-            apply_live_observation(&mut next_snapshot, &event)?;
-            next_snapshot.advance_frontier(event.ordinal, event.digest.clone());
-            self.timing.stage_clone_us += start.elapsed().as_micros();
-            let start = std::time::Instant::now();
-            ensure_serialized_budget(
-                &next_snapshot.operational_state(),
-                RELAY_STATE_BYTE_BUDGET,
-                "relay operational state",
-            )?;
-            self.timing.budget_serialize_us += start.elapsed().as_micros();
-            let start = std::time::Instant::now();
-            self.commit_image(&mut next_snapshot, std::slice::from_ref(&event))?;
-            self.timing.journal_sync_us += start.elapsed().as_micros();
-            self.timing.journal_appends += 1;
-            if matches!(&event.observation, RelayObservation::SessionUpdate { update } if matches!(update.as_ref(), SessionUpdate::AgentMessageChunk(_)))
-            {
-                self.timing.agent_message_chunk_appends += 1;
-            }
-            mj_core::test_hooks::reach_test_hook("journal_append_before_snapshot_publication")?;
-            Some(next_snapshot)
         };
 
         // A delivered steer terminalizes its queued prompt. Capture the summary
@@ -1141,214 +1133,3 @@ mod chaos;
 
 #[cfg(test)]
 mod tests;
-
-fn apply_live_observation(snapshot: &mut RelaySnapshot, event: &RelayEvent) -> Result<()> {
-    match &event.observation {
-        RelayObservation::ManagedSubagentConfigured { managed } => {
-            snapshot.apply_managed_subagent_configured(*managed)
-        }
-        RelayObservation::WorkLivenessChanged { liveness } => {
-            snapshot.apply_work_liveness_changed(liveness.clone())
-        }
-        RelayObservation::QuestionTargetUpdated {
-            question,
-            question_message,
-        } => snapshot.apply_question_target_updated(
-            question.completed_ordinal,
-            question_message,
-            event.ordinal,
-        ),
-        RelayObservation::QuestionLocatorFinished {
-            completed_ordinal,
-            question_message,
-        } => snapshot.apply_question_locator_finished(
-            *completed_ordinal,
-            question_message.as_deref(),
-            event.ordinal,
-        ),
-        RelayObservation::HandbackCheckStarted { assignment_id } => {
-            snapshot.apply_handback_check_started(assignment_id)
-        }
-        RelayObservation::TurnAssessmentUpdated { assessment } => snapshot
-            .apply_turn_assessment_updated(assessment, event.ordinal, event.recorded_at_ms)?,
-        RelayObservation::SteeringUnconfirmed {
-            command_id,
-            message,
-        } => snapshot.apply_steering_unconfirmed(command_id, message)?,
-        RelayObservation::AgentInitialized {
-            capabilities,
-            agent_info,
-            runtime,
-            ..
-        } => snapshot.apply_agent_initialized(
-            capabilities,
-            agent_info.as_ref(),
-            runtime.as_ref(),
-            event.ordinal,
-            event.recorded_at_ms,
-        ),
-        RelayObservation::SessionOpened {
-            native_session_id,
-            native_continuity_lost,
-            resumed,
-            replaced_unused_native_session_id,
-        } => snapshot.apply_session_opened(
-            native_session_id,
-            *native_continuity_lost,
-            *resumed,
-            replaced_unused_native_session_id.as_deref(),
-            event.ordinal,
-        ),
-        RelayObservation::SessionConfigured { config_options } => {
-            snapshot.apply_session_configured(config_options)
-        }
-        RelayObservation::SessionModesConfigured { modes } => {
-            snapshot.apply_session_modes_configured(modes.as_ref())
-        }
-        RelayObservation::CommandQueued {
-            command_id,
-            command,
-            created_at_ms,
-            insert_at_front,
-        } => snapshot.apply_command_queued(
-            command_id,
-            command,
-            *created_at_ms,
-            *insert_at_front,
-            event.ordinal,
-            event.recorded_at_ms,
-        )?,
-        RelayObservation::CommandStarted {
-            command_id,
-            started_at_ms,
-        } => snapshot.apply_command_started(command_id, *started_at_ms)?,
-        RelayObservation::CommandCompleted {
-            command_id,
-            outcome,
-            command: observed_kind,
-            barrier_command_id: observed_barrier,
-        } => snapshot.apply_command_completed(
-            command_id,
-            *observed_kind,
-            observed_barrier.as_deref(),
-            outcome,
-            event.ordinal,
-            event.recorded_at_ms,
-        )?,
-        RelayObservation::RetryAssessmentStarted {
-            command_id,
-            evidence,
-        } => snapshot.apply_retry_assessment_started(command_id, evidence, event.ordinal)?,
-        RelayObservation::RetryAssessmentResolved {
-            command_id,
-            assessment_ordinal,
-            retryable,
-        } => snapshot.apply_retry_assessment_resolved(
-            command_id,
-            *assessment_ordinal,
-            *retryable,
-            event.ordinal,
-            event.recorded_at_ms,
-        ),
-        RelayObservation::CommandRejected {
-            command_id,
-            command,
-            message,
-            ..
-        } => snapshot.apply_command_rejected(command_id, *command, message, event.ordinal)?,
-        RelayObservation::CommandInterrupted {
-            command_id,
-            command,
-            message,
-            reason,
-            continuation_id,
-        } => snapshot.apply_command_interrupted(
-            command_id,
-            *command,
-            message,
-            *reason,
-            continuation_id.as_deref(),
-            event.ordinal,
-            event.recorded_at_ms,
-        )?,
-        RelayObservation::ConfigurationUpdated { key, value } => {
-            snapshot.apply_configuration_updated(key, value)
-        }
-        RelayObservation::CheckpointReady {
-            command_id,
-            through,
-        } => snapshot.apply_checkpoint_ready(command_id, *through, event.ordinal, &event.digest)?,
-        RelayObservation::HarnessTurnStarted { started_at_ms } => {
-            snapshot.apply_harness_turn_started(*started_at_ms, event.ordinal)
-        }
-        RelayObservation::HarnessTurnSettled {
-            prompt_in_flight,
-            autonomous,
-            ..
-        } => snapshot.apply_harness_turn_settled(
-            *prompt_in_flight,
-            autonomous.as_ref(),
-            event.ordinal,
-            event.recorded_at_ms,
-        ),
-        RelayObservation::SessionRestarted => snapshot.apply_session_restarted(),
-        RelayObservation::Closing => snapshot.apply_closing(),
-        RelayObservation::Closed => snapshot.apply_closed(),
-        RelayObservation::SessionUpdate { update } => {
-            snapshot.apply_session_update(update, event.ordinal)?;
-        }
-        RelayObservation::NativeAgent { event } => {
-            snapshot.apply_native_agent_event(event);
-        }
-        RelayObservation::GuardianReviewed { review } => snapshot.apply_guardian_reviewed(review),
-        RelayObservation::PermissionAutoApproved { .. }
-        | RelayObservation::SessionFault { .. }
-        | RelayObservation::Warning { .. }
-        | RelayObservation::UserShellOutput { .. }
-        | RelayObservation::TerminalOutput { .. }
-        | RelayObservation::Notice { .. } => {}
-        RelayObservation::ElicitationRequested { request } => {
-            snapshot.apply_elicitation_requested(request)
-        }
-        RelayObservation::ElicitationResolved {
-            elicitation_id,
-            action,
-            reply,
-            answers,
-            permission_decision,
-        } => snapshot.apply_elicitation_resolved(
-            elicitation_id,
-            action,
-            reply.as_deref(),
-            answers.as_deref(),
-            *permission_decision,
-            event.ordinal,
-        ),
-        RelayObservation::ElicitationsCleared => snapshot.apply_elicitations_cleared(),
-        RelayObservation::MailboxHookLeaseCreated { lease } => {
-            snapshot.apply_mailbox_hook_lease_created(lease)?
-        }
-        RelayObservation::MailboxHookLeaseReturned { lease_id, .. } => {
-            snapshot.apply_mailbox_hook_lease_returned(lease_id)?
-        }
-        RelayObservation::MailboxEventsDelivered {
-            event_keys,
-            path,
-            prompt_command_id,
-            hook_event,
-            events,
-            lease_id,
-            steering,
-        } => snapshot.apply_mailbox_events_delivered(
-            event_keys,
-            path,
-            prompt_command_id.as_deref(),
-            hook_event.as_deref(),
-            events,
-            lease_id.as_deref(),
-            steering.as_ref(),
-            event.ordinal,
-        )?,
-    }
-    Ok(())
-}
