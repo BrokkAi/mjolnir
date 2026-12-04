@@ -85,6 +85,13 @@ func (e *SubagentEndpoint) enqueueMarked(request core.SubagentToolRequest) (bool
 	return e.enqueueMarkedAtOrigin(request, nil)
 }
 
+// enqueueMarkedAtOrigin is Rust's test-only enqueue_marked_at_origin:
+// enqueueMarkedAtOriginWith without a peer send.
+func (e *SubagentEndpoint) enqueueMarkedAtOrigin(request core.SubagentToolRequest, capturedOrigin *string) (bool, *core.SubagentToolResult, uint64, error) {
+	accepted, result, mark, _, err := e.enqueueMarkedAtOriginWith(request, capturedOrigin, nil)
+	return accepted, result, mark, err
+}
+
 func subagentsTestRequest(id string) core.SubagentToolRequest {
 	return core.SubagentToolRequest{RequestID: id, CreatedAtMs: 1, Action: core.SubagentToolActionListAgents{}}
 }
@@ -1826,7 +1833,9 @@ func subagentsStartCall(t *testing.T, endpoint *SubagentEndpoint, request core.S
 // the paused clock reached fire first.
 func subagentsReadReply(t *testing.T, client net.Conn, clock *pausedClock) map[string]any {
 	t.Helper()
-	clock.settle()
+	if clock != nil {
+		clock.settle()
+	}
 	subagentsMust(t, client.SetReadDeadline(time.Now().Add(ioTimeout)))
 	line, err := bufio.NewReader(client).ReadString('\n')
 	subagentsMust(t, err)
