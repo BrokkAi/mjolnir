@@ -6542,6 +6542,20 @@ fn lost_raw_legacy_archive_restores_history_on_fresh_origin() {
     )
     .unwrap();
     assert_eq!(fallback.source.fetch_url, FIXTURE_FETCH_URL);
+    let mut github_conversion = conversion.clone();
+    github_conversion.source.fetch_url = "https://github.com/archived/project.git".into();
+    github_conversion.project.bundle.repositories[0].github = Some("other/project".into());
+    github_conversion.project.bundle.repositories[0].local = None;
+    let credential_state =
+        raw_recovery_credential_state(&controller.state.sessions[&id], &github_conversion).unwrap();
+    let credential_project = credential_state.sessions[&id].project.as_ref().unwrap();
+    let repositories = crate::github_app::github_repositories(
+        &credential_project.bundle,
+        Some(&credential_project.network_sources),
+        &RefusingExecutor("unexpected source probe"),
+    )
+    .unwrap();
+    assert_eq!(repositories, [("archived".into(), "project".into())]);
     let mut converted = controller.state.sessions[&id].clone();
     super::super::worktree::apply_raw_to_workspace(&mut converted, &conversion).unwrap();
     assert!(converted.project_directory.is_none());

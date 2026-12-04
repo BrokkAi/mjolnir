@@ -705,9 +705,20 @@ impl Controller {
         if let Some(receipt) = self.repair_preflight_receipt(session_id, target_id, executor)? {
             return Ok(ResumeRepositorySourcePreflight::Ready(receipt));
         }
-        let github_token = self
-            .github_token_for_repository_preflight(session_id)
-            .await?;
+        // Raw-checkout preflight reads its selected recovery copy and does not
+        // check bundle bases. Looking up an App token here could inspect a lost
+        // local repository before we have selected that copy.
+        let github_token = if self
+            .state
+            .checkout(session_id)?
+            .project_directory()
+            .is_some()
+        {
+            None
+        } else {
+            self.github_token_for_repository_preflight(session_id)
+                .await?
+        };
         self.preflight_repository_sources(
             session_id,
             target_id,
@@ -2801,6 +2812,34 @@ fn checked_preflight_git(
     Ok(output)
 }
 
+/// Resolve GitHub credentials against the selected origin without touching the
+/// lost checkout. This context is transient and is never persisted.
+fn raw_recovery_credential_state(
+    session: &mj_core::state::SessionRecord,
+    conversion: &super::worktree::RawToWorkspaceConversion,
+) -> Result<mj_core::state::State> {
+    let mut record = session.clone();
+    apply_raw_to_workspace(&mut record, conversion)?;
+    let project = Arc::make_mut(
+        record
+            .project
+            .as_mut()
+            .context("raw conversion project is missing")?,
+    );
+    let repository = project
+        .bundle
+        .repositories
+        .iter_mut()
+        .find(|repository| repository.id == conversion.repository_id)
+        .context("raw conversion primary repository is missing")?;
+    // The selected origin is authoritative even if saved configuration now
+    // names a different GitHub repository.
+    repository.github = None;
+    let mut state = mj_core::state::State::default();
+    state.sessions.insert(record.id.clone(), record);
+    Ok(state)
+}
+
 impl Controller {
     /// Resume a stopped logical session on any configured profile and
     /// target. Cross-harness resume restores Git and canonical history, starts
@@ -3225,14 +3264,17 @@ impl Controller {
                     }))
             {
                 let _phase = ResumePhaseTimer::new(session_id, "preflight repository sources");
+                let preflight_token = if loss.is_some() && previous_project_directory.is_some() {
+                    None
+                } else {
+                    self.github_token_for_repository_preflight(session_id).await?
+                };
                 if let ResumeRepositorySourcePreflight::RepositoryMoved(mismatch) =
                     self.preflight_repository_sources_with_source(
                         session_id,
                         target_id,
                         false,
-                        self.github_token_for_repository_preflight(session_id)
-                            .await?
-                            .as_deref(),
+                        preflight_token.as_deref(),
                         executor,
                         Some(&selection),
                     )?
@@ -3626,7 +3668,16 @@ impl Controller {
                 materialized_session_from_canonical(session_id, &canonical)
             })
         });
-        let github_token = self.github_token_for_session(session_id).await?;
+        let github_token = if loss.is_some() {
+            if let Some(conversion) = conversion.as_ref().and_then(ResumeConversion::raw_to_workspace) {
+                let credential_state = raw_recovery_credential_state(&previous, conversion)?;
+                crate::github_app::token_for_session(&self.config, &credential_state, session_id).await?
+            } else {
+                self.github_token_for_session(session_id).await?
+            }
+        } else {
+            self.github_token_for_session(session_id).await?
+        };
 
         // A session that leaves a non-container target for a container one is
         // built a container it never had, so it starts using the per-session
