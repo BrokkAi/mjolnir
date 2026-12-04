@@ -9,8 +9,7 @@ printf 'cache_dir = "/mnt/ebs/mbx"\n' > /home/ubuntu/.config/mbx/config.toml
 chown ubuntu:ubuntu /home/ubuntu/.config/mbx/config.toml
 
 # Configure storage before the first Podman command initializes its database.
-# /home/ubuntu is mounted on XFS (ftype=1), so native kernel rootless overlay
-# works directly without fuse-overlayfs and containers' /tmp volumes use EBS XFS.
+# Rootless Podman uses fuse-overlayfs over the ZFS pool.
 install -d -o ubuntu -g ubuntu /home/ubuntu/.local
 install -d -m 0700 -o ubuntu -g ubuntu /home/ubuntu/.local/share
 install -d -m 0700 -o ubuntu -g ubuntu /home/ubuntu/.local/share/containers
@@ -21,6 +20,10 @@ cat > /home/ubuntu/.config/containers/storage.conf <<'STORAGE'
 driver = "overlay"
 runroot = "/run/user/1000/containers"
 graphroot = "/home/ubuntu/.local/share/containers/storage"
+
+[storage.options.overlay]
+mount_program = "/usr/bin/fuse-overlayfs"
+mountopt = "nodev"
 STORAGE
 chown ubuntu:ubuntu /home/ubuntu/.config/containers/storage.conf
 chmod 0600 /home/ubuntu/.config/containers/storage.conf
