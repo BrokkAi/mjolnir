@@ -213,6 +213,16 @@ pub struct TransientArchive {
     _directory: tempfile::TempDir,
 }
 
+/// Identify a Git part, including the previously supported primary-only layout.
+pub fn git_part<'a>(path: &'a str, primary: &'a str) -> Option<(&'a str, &'a str)> {
+    let parts: Vec<_> = path.strip_prefix("git/")?.split('/').collect();
+    match parts.as_slice() {
+        [name @ ("metadata.json" | "checkout.json" | "pack")] => Some((primary, *name)),
+        [id, name @ ("metadata.json" | "checkout.json" | "pack")] => Some((*id, *name)),
+        _ => None,
+    }
+}
+
 /// Synthesize the existing archive format from a published generation.
 #[allow(clippy::too_many_arguments)]
 pub fn synthesize_mirror_archive(
@@ -242,18 +252,7 @@ pub fn synthesize_mirror_archive(
     let mut git = std::collections::BTreeMap::<String, GitFiles>::new();
     for (index, file) in manifest.files.iter().enumerate() {
         let is_native = file.path.starts_with(LIVE_SYNC_NATIVE_PREFIX);
-        let git_key = file.path.strip_prefix("git/").and_then(|path| {
-            let parts: Vec<_> = path.split('/').collect();
-            match parts.as_slice() {
-                [name @ ("metadata.json" | "checkout.json" | "pack")] => {
-                    Some((bundle.primary_repository.clone(), *name))
-                }
-                [id, name @ ("metadata.json" | "checkout.json" | "pack")] => {
-                    Some(((*id).to_owned(), *name))
-                }
-                _ => None,
-            }
-        });
+        let git_key = git_part(&file.path, &bundle.primary_repository);
         if !is_native && git_key.is_none() {
             continue;
         }
@@ -287,7 +286,7 @@ pub fn synthesize_mirror_archive(
                 mode: 0o600,
             });
         } else if let Some((id, name)) = git_key {
-            let files = git.entry(id).or_default();
+            let files = git.entry(id.to_owned()).or_default();
             let slot = match name {
                 "metadata.json" => &mut files.metadata,
                 "checkout.json" => &mut files.checkout,

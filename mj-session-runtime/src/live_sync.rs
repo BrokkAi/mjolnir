@@ -321,13 +321,15 @@ pub(crate) async fn materialize_generation(
                 ensure!(
                     items
                         .iter()
-                        .any(|f| f.path == format!("{prefix}metadata.json")),
+                        .any(|f| mj_checkpoint::mirror::git_part(&f.path, "")
+                            == Some((id.as_str(), "metadata.json"))),
                     "Git capture missing metadata for {id}"
                 );
                 ensure!(
                     items
                         .iter()
-                        .any(|f| f.path == format!("{prefix}checkout.json")),
+                        .any(|f| mj_checkpoint::mirror::git_part(&f.path, "")
+                            == Some((id.as_str(), "checkout.json"))),
                     "Git capture missing checkout metadata for {id}"
                 );
                 git_ordinals.insert(id.clone(), answer.worker_fields_ordinal);
@@ -352,10 +354,8 @@ pub(crate) async fn materialize_generation(
                         let old_prefix = if legacy { "git/" } else { &prefix };
                         for file in old.files.iter().filter(|f| {
                             if legacy {
-                                matches!(
-                                    f.path.as_str(),
-                                    "git/metadata.json" | "git/checkout.json" | "git/pack"
-                                )
+                                mj_checkpoint::mirror::git_part(&f.path, "")
+                                    .is_some_and(|(id, _)| id.is_empty())
                             } else {
                                 f.path.starts_with(old_prefix)
                             }
@@ -376,10 +376,14 @@ pub(crate) async fn materialize_generation(
                         ensure!(
                             items
                                 .iter()
-                                .any(|item| item.path == format!("{prefix}metadata.json"))
-                                && items
-                                    .iter()
-                                    .any(|item| item.path == format!("{prefix}checkout.json")),
+                                .any(|item| mj_checkpoint::mirror::git_part(&item.path, "")
+                                    == Some((id.as_str(), "metadata.json")))
+                                && items.iter().any(|item| mj_checkpoint::mirror::git_part(
+                                    &item.path, ""
+                                ) == Some((
+                                    id.as_str(),
+                                    "checkout.json"
+                                ))),
                             "previous Git capture is incomplete for {id}"
                         );
                         git_ordinals.insert(id.clone(), ordinal);

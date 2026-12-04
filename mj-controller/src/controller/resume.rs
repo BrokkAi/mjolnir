@@ -256,6 +256,60 @@ pub(super) fn select_restore_source(
     }
 }
 
+fn validate_mirror_git_preflight(
+    session_dir: &std::path::Path,
+    manifest: &mj_checkpoint::mirror::Manifest,
+) -> Result<()> {
+    #[derive(serde::Deserialize)]
+    struct MirrorCheckout {
+        checkout_subdirectory: Option<PathBuf>,
+    }
+    let primary = manifest.primary_repository.as_deref().unwrap_or("");
+    let mut parts = std::collections::BTreeMap::new();
+    for file in &manifest.files {
+        if let Some((id, name)) = mj_checkpoint::mirror::git_part(&file.path, primary) {
+            let entry = parts.entry(id).or_insert((None, None));
+            match name {
+                "metadata.json" => entry.0 = Some(file),
+                "checkout.json" => entry.1 = Some(file),
+                _ => {}
+            }
+        }
+    }
+    for id in &manifest.repositories_covered {
+        ensure!(
+            parts.contains_key(id.as_str()),
+            "mirror Git metadata is incomplete for {id}"
+        );
+    }
+    if manifest.git_ordinal.is_some() {
+        ensure!(!parts.is_empty(), "mirror Git metadata is incomplete");
+    }
+    for (id, (metadata, checkout)) in parts {
+        let metadata =
+            metadata.with_context(|| format!("mirror Git metadata is incomplete for {id}"))?;
+        let checkout =
+            checkout.with_context(|| format!("mirror Git metadata is incomplete for {id}"))?;
+        let checkout: MirrorCheckout = serde_json::from_reader(
+            mj_checkpoint::mirror::open_published_file(session_dir, checkout)?,
+        )?;
+        if let Some(path) = checkout.checkout_subdirectory {
+            mj_core::archive::archive_path_text(&path)?;
+        }
+        let metadata: mj_core::archive::WorkspaceSnapshotMetadata = serde_json::from_reader(
+            mj_checkpoint::mirror::open_published_file(session_dir, metadata)?,
+        )?;
+        if let Some(origin) = metadata.origin_url.as_deref() {
+            mj_core::remote_git::validate_network_url(origin)?;
+            ensure!(
+                !mj_checkpoint::archive::origin_contains_credentials(origin),
+                "mirror origin contains credentials"
+            );
+        }
+    }
+    Ok(())
+}
+
 impl Controller {
     fn ensure_mirror_session_owned(&self, source: &RestoreSource, session_id: &str) -> Result<()> {
         ensure!(
@@ -498,52 +552,7 @@ impl Controller {
             let session_dir =
                 mj_core::config::DataLayout::current().session_mirror_build_dir(session_id, "");
             mj_checkpoint::mirror::validate_published_files(&session_dir, &manifest)?;
-            if manifest.git_ordinal.is_some() {
-                ensure!(
-                    manifest
-                        .files
-                        .iter()
-                        .any(|file| file.path == "git/metadata.json")
-                        && manifest
-                            .files
-                            .iter()
-                            .any(|file| file.path == "git/checkout.json"),
-                    "mirror Git metadata is incomplete"
-                );
-                #[derive(serde::Deserialize)]
-                struct MirrorCheckout {
-                    checkout_subdirectory: Option<PathBuf>,
-                }
-                let file = manifest
-                    .files
-                    .iter()
-                    .find(|file| file.path == "git/checkout.json")
-                    .expect("checked above");
-                let checkout: MirrorCheckout = serde_json::from_reader(
-                    mj_checkpoint::mirror::open_published_file(&session_dir, file)?,
-                )?;
-                if let Some(path) = checkout.checkout_subdirectory {
-                    mj_core::archive::archive_path_text(&path)?;
-                }
-            }
-            if let Some(file) = manifest
-                .files
-                .iter()
-                .find(|file| file.path == "git/metadata.json")
-            {
-                let metadata: mj_core::archive::WorkspaceSnapshotMetadata =
-                    serde_json::from_reader(mj_checkpoint::mirror::open_published_file(
-                        &session_dir,
-                        file,
-                    )?)?;
-                if let Some(origin) = metadata.origin_url.as_deref() {
-                    mj_core::remote_git::validate_network_url(origin)?;
-                    ensure!(
-                        !mj_checkpoint::archive::origin_contains_credentials(origin),
-                        "mirror origin contains credentials"
-                    );
-                }
-            }
+            validate_mirror_git_preflight(&session_dir, &manifest)?;
             let receipt = ResumeRepositorySourceReceipt {
                 session_id: session_id.to_owned(),
                 bundle_id: session.bundle_id.clone(),

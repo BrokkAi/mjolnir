@@ -2,7 +2,7 @@
 # End-to-end test for .agents/plans/live-delta-checkpoints.md (Milestones 1-3.5)
 """Live Podman loss and relocation with a real Codex profile.
 
-Run outside the sandbox. Uses the existing live-ckpt instance configuration and
+Run outside the sandbox. Copies the live-ckpt configuration when the selected instance has none and uses the
 codex profile; adds a temporary bundle and restores the configuration on exit.
 The instance must be stopped before running. Evidence is kept in --output.
 """
@@ -22,14 +22,15 @@ import traceback
 
 ROOT = Path(__file__).resolve().parents[2]
 MJ = ROOT / 'target/debug/mj'
-DATA = Path.home() / '.local/share/mjolnir/instances/live-ckpt'
-CONFIG = Path.home() / '.config/mjolnir/instances/live-ckpt/config.toml'
 ENV = os.environ.copy()
 for key in ('MJ_CONFIG_DIR', 'MJ_DATA_DIR', 'MJ_SESSION_ID', 'MJ_INSTANCE'):
     ENV.pop(key, None)
 
 class Test:
-    def __init__(self, output):
+    def __init__(self, output, instance):
+        self.instance = instance
+        self.data = Path.home() / '.local/share/mjolnir/instances' / instance
+        self.config = Path.home() / '.config/mjolnir/instances' / instance / 'config.toml'
         self.output = output.resolve()
         self.output.mkdir(parents=True, exist_ok=True)
         self.sessions = []
@@ -52,7 +53,7 @@ class Test:
         return p
 
     def mj(self, *args, **kw):
-        return self.run([MJ, '--instance', 'live-ckpt', *args], **kw)
+        return self.run([MJ, '--instance', self.instance, *args], **kw)
 
     def wait(self, f, label, timeout=120):
         end = time.monotonic() + timeout
@@ -67,15 +68,18 @@ class Test:
         return json.loads(self.mj('sessions', '--session', sid, '--json').stdout)
 
     def query(self, sql, sid):
-        with sqlite3.connect(f'file:{DATA / "mj.sqlite3"}?mode=ro', uri=True) as db:
+        with sqlite3.connect(f'file:{self.data / "mj.sqlite3"}?mode=ro', uri=True) as db:
             return db.execute(sql, (sid,)).fetchone()
 
     def setup(self):
         status = self.mj('daemon', 'status').stdout
         if 'stopped' not in status.lower():
-            raise RuntimeError('live-ckpt daemon already running; refusing to take it over')
+            raise RuntimeError(f'{self.instance} daemon already running; refusing to take it over')
         self.owns_instance = True
-        self.original = CONFIG.read_text()
+        if not self.config.exists():
+            self.config.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(Path.home() / '.config/mjolnir/instances/live-ckpt/config.toml', self.config)
+        self.original = self.config.read_text()
         self.temp = Path(tempfile.mkdtemp(prefix='live-ckpt-', dir='/mnt/optane/tmp'))
         repo, bare = self.temp / 'repo', self.temp / 'origin.git'
         self.run(['git', 'init', '--bare', bare])
@@ -97,7 +101,7 @@ class Test:
         conf = self.temp / 'containers.conf'
         conf.write_text(f'[network]\npasta_options = ["-T", "{port}"]\n')
         ENV['CONTAINERS_CONF'] = str(conf)
-        CONFIG.write_text(self.original + f'\n[bundles.live_ckpt_test]\nprimary_repo = "origin"\n\n[[bundles.live_ckpt_test.repositories]]\nid = "origin"\nlocal = {json.dumps(str(repo))}\ndestination = "origin"\n')
+        self.config.write_text(self.original + f'\n[bundles.live_ckpt_test]\nprimary_repo = "origin"\n\n[[bundles.live_ckpt_test.repositories]]\nid = "origin"\nlocal = {json.dumps(str(repo))}\ndestination = "origin"\n')
         quota = json.loads(self.mj('quota', '--refresh', '--profile', 'codex', '--json', timeout=180).stdout)
         (self.output / 'quota.json').write_text(json.dumps(quota, indent=2))
         rows = quota['profiles']
@@ -183,7 +187,7 @@ class Test:
         assert 'checkpoint marker' in self.run(['git', '-C', checkout, 'log', '-1', '--format=%s']).stdout
         assert 'uncommitted checkpoint marker' in self.run(['git', '-C', checkout, 'diff']).stdout
         self.recall(sid)
-        temp = DATA / 'mirror-archive-temp'
+        temp = self.data / 'mirror-archive-temp'
         assert not list(temp.glob('mirror-*')), list(temp.glob('mirror-*'))
 
     def retained(self):
@@ -243,7 +247,7 @@ class Test:
                 self.gitd.terminate()
                 self.gitd.wait(timeout=10)
             if self.original is not None:
-                CONFIG.write_text(self.original)
+                self.config.write_text(self.original)
             if self.temp:
                 shutil.rmtree(self.temp)
         if errors:
@@ -252,10 +256,11 @@ class Test:
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--instance', default='live-ckpt')
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--scenario', choices=['real-loss', 'retained-volume', 'move'], action='append')
     args = parser.parse_args()
-    test = Test(args.output)
+    test = Test(args.output, args.instance)
     def interrupted(signum, _frame):
         raise SystemExit(f'interrupted by signal {signum}')
     signal.signal(signal.SIGTERM, interrupted)

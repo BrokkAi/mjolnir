@@ -2120,3 +2120,55 @@ impl Controller {
         .await
     }
 }
+
+#[cfg(test)]
+// Hard-won: live restore rejected per-repository Git metadata during preflight.
+#[test]
+fn mirror_restore_preflight_reads_repository_parts() {
+    use mj_core::relay::{GitCapture, SyncType};
+    let dir = tempfile::tempdir().unwrap();
+    let mut files = Vec::new();
+    let metadata = br#"{"origin_url":"https://example.com/repo.git","object_format":"sha1","notices":[],"head":{"Detached":"abc"},"refs":{},"branch_tracking":{},"stash":[],"working_state":null,"working_state_skipped":false,"has_uncommitted_state":false,"worktrees":[],"initialized_submodules":[],"index_gitlinks":[],"remote_refs_stale":false,"prerequisites":[]}"#;
+    for id in ["origin", "second"] {
+        for (name, bytes) in [
+            ("metadata.json", metadata.as_slice()),
+            (
+                "checkout.json",
+                br#"{"checkout_subdirectory":null}"#.as_slice(),
+            ),
+        ] {
+            let storage = format!("{id}-{name}");
+            std::fs::write(dir.path().join(&storage), bytes).unwrap();
+            files.push(mj_checkpoint::mirror::ManifestFile {
+                path: format!("git/{id}/{name}"),
+                sync_type: SyncType::WholeFile,
+                inode: None,
+                storage: storage.into(),
+                len: bytes.len() as u64,
+                sha256: None,
+                chunk_hashes: vec![],
+                tail_sha256: None,
+                page_size: None,
+                page_hashes: vec![],
+                patches: vec![],
+            });
+        }
+    }
+    let manifest = mj_checkpoint::mirror::Manifest {
+        files,
+        repositories_covered: vec!["origin".into(), "second".into()],
+        primary_repository: Some("origin".into()),
+        worker_fields_ordinal: 1,
+        trigger: "test".into(),
+        git: GitCapture::Captured,
+        git_ordinal: Some(1),
+        git_ordinals: Default::default(),
+        git_notices: vec![],
+    };
+    validate_mirror_git_preflight(dir.path(), &manifest).unwrap();
+    let mut incomplete = manifest.clone();
+    incomplete
+        .files
+        .retain(|f| f.path != "git/second/checkout.json");
+    assert!(validate_mirror_git_preflight(dir.path(), &incomplete).is_err());
+}
