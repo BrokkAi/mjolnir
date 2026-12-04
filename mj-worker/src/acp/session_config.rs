@@ -239,6 +239,15 @@ pub(super) fn resolve_selector_value(
     key: &str,
     value: &str,
 ) -> Result<Option<String>> {
+    // Look names up in the list the worker publishes, so a name the user
+    // picked from it selects the same value.
+    let published;
+    let options = if harness == HarnessKind::Mcode {
+        published = super::mcode_published_options(options)?;
+        &published[..]
+    } else {
+        options
+    };
     let option = find_session_config_option(options, key)
         .with_context(|| mj_core::acp::missing_config_selector_refusal(Some(harness), key))?;
     if select_contains(&option.kind, value) {

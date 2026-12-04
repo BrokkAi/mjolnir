@@ -363,7 +363,9 @@ for line in sys.stdin:
     );
     let offer = mj_core::model_catalog::resolve(&choices, "m4").unwrap();
     assert_eq!(offer.value, "m:minimax:MiniMax-M4:v:thinking");
-    let options = set_config(&commands, &mut events, "model", &offer.value).await;
+    // Selecting by the published name picks the same value as resolution.
+    let options = set_config(&commands, &mut events, "model", "M4").await;
+    assert_eq!(reported(&options, "model"), offer.value);
     assert!(
         session_config_choices(&options, "effort")
             .iter()

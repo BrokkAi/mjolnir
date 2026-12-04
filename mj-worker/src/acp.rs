@@ -469,61 +469,69 @@ pub(crate) async fn run_with_guardian(
 // an effort option, and "M4 · thinking", which carries one. Name the thinking
 // entry after the model so "m4" with an effort resolves to it, as MiniMax
 // Code's own /model does, and keep the plain entry as "M4 · default". Every
-// value stays offered. Only the stream published to discovery and the relay
-// is renamed; the bridge's own options stay intact for selectors and resume.
-fn project_mcode_event(event: &mut RuntimeEvent) -> Result<()> {
-    fn project(options: &mut serde_json::Value) {
-        let Some(options) = options.as_array_mut() else {
-            return;
+// value stays offered. The published stream and selector lookup by name both
+// use these names; the values sent to MiniMax Code are unchanged.
+fn name_mcode_model_variants(options: &mut serde_json::Value) {
+    let Some(options) = options.as_array_mut() else {
+        return;
+    };
+    let base = |choice: &serde_json::Value, variant: &str| {
+        let value = choice.get("value")?.as_str()?;
+        let base = value.strip_prefix("m:")?.strip_suffix(variant)?;
+        Some(base.to_owned())
+    };
+    for option in options {
+        if option.get("category").and_then(|v| v.as_str()) != Some("model") {
+            continue;
+        }
+        let Some(choices) = option.get_mut("options").and_then(|v| v.as_array_mut()) else {
+            continue;
         };
-        let base = |choice: &serde_json::Value, variant: &str| {
-            let value = choice.get("value")?.as_str()?;
-            let base = value.strip_prefix("m:")?.strip_suffix(variant)?;
-            Some(base.to_owned())
-        };
-        for option in options {
-            if option.get("category").and_then(|v| v.as_str()) != Some("model") {
-                continue;
-            }
-            let Some(choices) = option.get_mut("options").and_then(|v| v.as_array_mut()) else {
-                continue;
-            };
-            let thinking = choices
-                .iter()
-                .filter_map(|choice| base(choice, ":v:thinking"))
-                .collect::<std::collections::HashSet<_>>();
-            let plain_names = choices
-                .iter()
-                .filter_map(|choice| {
-                    let base = base(choice, ":v:").filter(|base| thinking.contains(base))?;
-                    Some((base, choice.get("name")?.as_str()?.to_owned()))
-                })
-                .collect::<std::collections::HashMap<_, _>>();
-            for choice in choices.iter_mut() {
-                if let Some(name) = base(choice, ":v:").and_then(|base| plain_names.get(&base)) {
-                    choice["name"] = format!("{name} · default").into();
-                } else if let Some(name) =
-                    base(choice, ":v:thinking").and_then(|base| plain_names.get(&base))
-                {
-                    choice["name"] = name.clone().into();
-                }
+        let thinking = choices
+            .iter()
+            .filter_map(|choice| base(choice, ":v:thinking"))
+            .collect::<std::collections::HashSet<_>>();
+        let plain_names = choices
+            .iter()
+            .filter_map(|choice| {
+                let base = base(choice, ":v:").filter(|base| thinking.contains(base))?;
+                Some((base, choice.get("name")?.as_str()?.to_owned()))
+            })
+            .collect::<std::collections::HashMap<_, _>>();
+        for choice in choices.iter_mut() {
+            if let Some(name) = base(choice, ":v:").and_then(|base| plain_names.get(&base)) {
+                choice["name"] = format!("{name} · default").into();
+            } else if let Some(name) =
+                base(choice, ":v:thinking").and_then(|base| plain_names.get(&base))
+            {
+                choice["name"] = name.clone().into();
             }
         }
     }
+}
+
+/// MiniMax Code's options as the worker publishes them.
+pub(super) fn mcode_published_options(
+    options: &[SessionConfigOption],
+) -> Result<Vec<SessionConfigOption>> {
+    let mut value = serde_json::to_value(options)?;
+    name_mcode_model_variants(&mut value);
+    Ok(serde_json::from_value(value)?)
+}
+
+fn project_mcode_event(event: &mut RuntimeEvent) -> Result<()> {
     match event {
         RuntimeEvent::SessionConfigured { config_options }
         | RuntimeEvent::ConfigApplied { config_options, .. }
         | RuntimeEvent::SessionModeApplied { config_options, .. } => {
-            let mut value = serde_json::to_value(&*config_options)?;
-            project(&mut value);
-            *config_options = serde_json::from_value(value)?;
+            *config_options = mcode_published_options(config_options)?;
         }
         RuntimeEvent::SessionUpdate { update }
             if update.get("sessionUpdate").and_then(|v| v.as_str())
                 == Some("config_option_update") =>
         {
             if let Some(options) = update.get_mut("configOptions") {
-                project(options);
+                name_mcode_model_variants(options);
             }
         }
         _ => {}
