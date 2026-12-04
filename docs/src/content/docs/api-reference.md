@@ -457,14 +457,16 @@ Requirements:
 
 Resume and Move keep the limit. They rebuild the workspace from the same
 history plus the session's own commits, branches, stashes and changes to
-tracked files. Before the agent starts again, Mjolnir checks that the workspace
-has no `origin` remote, remote-tracking branches or tags, and the Resume or Move
-fails if it finds any, including a tag the agent created. Other limits:
+tracked files. Before the agent starts again, Mjolnir removes every Git remote
+from the workspace, including one the agent added. It then checks that no
+remote-tracking branches or tags are left, and the Resume or Move fails if it
+finds any, including a tag the agent created. Other limits:
 
 - On a local bare target the session keeps its own workspace. It is never
   placed in a checkout on the host.
-- Git submodules that were initialized in the workspace cannot be restored,
-  because that would need later history.
+- The session cannot be suspended or moved while the workspace has
+  initialized Git submodules. Mjolnir refuses to save the checkpoint, because
+  restoring them would need later history.
 - You cannot export work from the checkpoint of a suspended session, because
   rebuilding the workspace elsewhere would need later history. Resume the
   session and export from there.
