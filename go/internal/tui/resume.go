@@ -554,7 +554,7 @@ func (d *ResumeDialog) focused() ResumeFocus {
 	return ResumeFocusSessions
 }
 
-func (d *ResumeDialog) prepare(rows []ResumeRow) {
+func (d *ResumeDialog) prepare(rows []ResumeRow, identity string) {
 	form := &d.form
 	form.BeginUpdate()
 	form.DeclareWithEnabled(
@@ -587,11 +587,7 @@ func (d *ResumeDialog) prepare(rows []ResumeRow) {
 		form.DeclareWithEnabled(ResumeFocusDestroy, chat.ControlKindButton{}, d.canDestroy(rows))
 	}
 	form.DeclareWithEnabled(ResumeFocusOpen, chat.ControlKindButton{}, d.canOpen(rows))
-	keys := make([]string, len(rows))
-	for index := range rows {
-		keys[index] = rows[index].key.GoString()
-	}
-	form.SetListIdentity(ResumeFocusSessions, "["+strings.Join(keys, ", ")+"]")
+	form.SetSharedListIdentity(ResumeFocusSessions, identity)
 	form.EndFrame(ResumeFocusSessions)
 }
 
@@ -1348,9 +1344,10 @@ type ResumeRowsBuild struct {
 
 // ResumeRowsAnswer is what a build computed from its inputs.
 type ResumeRowsAnswer struct {
-	inputs resumeRowsInputs
-	rows   []ResumeRow
-	hits   [resumeTabCount]int
+	inputs   resumeRowsInputs
+	rows     []ResumeRow
+	identity string
+	hits     [resumeTabCount]int
 }
 
 func (b *ResumeRowsBuild) transition(id string) *core.SessionTransitionKind {
@@ -1493,7 +1490,14 @@ func (b *ResumeRowsBuild) Build() ResumeRowsAnswer {
 		}
 		row.moveRecovery = operation
 	}
-	return ResumeRowsAnswer{inputs: b.dialog.inputs, rows: rows, hits: hits}
+	// The list control's identity is computed here, off the loop, and shared
+	// with the control, so a keystroke does not format every row key.
+	keys := make([]string, len(rows))
+	for index := range rows {
+		keys[index] = rows[index].key.GoString()
+	}
+	identity := "[" + strings.Join(keys, ", ") + "]"
+	return ResumeRowsAnswer{inputs: b.dialog.inputs, rows: rows, identity: identity, hits: hits}
 }
 
 // RebuildResumeRows marks the current derived answer obsolete. Every
@@ -1520,6 +1524,13 @@ func (d *DashboardState) RebuildResumeRows() {
 // TakeResumeRowsBuild captures the newest inputs, only when no other build is
 // outstanding. nil when nothing needs building.
 func (d *DashboardState) TakeResumeRowsBuild() *ResumeRowsBuild {
+	// A change to the derived session facts (attention, activity, the listed
+	// set) has no invalidation hook of its own; a build that read other
+	// revisions than the facts have now is stale.
+	if resumeDialog(d.mode) != nil && d.resumeFactsInputs != nil &&
+		*d.resumeFactsInputs != d.sessionFactsInputs() && !d.resumeBuildDirty {
+		d.RebuildResumeRows()
+	}
 	if !d.resumeBuildDirty || d.resumeBuildInFlight != nil {
 		return nil
 	}
@@ -1528,6 +1539,8 @@ func (d *DashboardState) TakeResumeRowsBuild() *ResumeRowsBuild {
 		return nil
 	}
 	attention, activity := d.sessionFacts().resumeFacts()
+	factsInputs := d.sessionFactsInputs()
+	d.resumeFactsInputs = &factsInputs
 	build := &ResumeRowsBuild{
 		generation: d.resumeBuildGeneration,
 		config:     *d.config.Get(),
@@ -1568,6 +1581,7 @@ func (d *DashboardState) ApplyResumeRowsBuild(generation uint64, answer ResumeRo
 		wasEmpty := len(d.resumeRowsField) == 0
 		retire(d.resumeRowsField)
 		d.resumeRowsField = answer.rows
+		d.resumeRowsIdentity = answer.identity
 		d.resumeHitCounts = answer.hits[:]
 		if dialog := resumeDialogMut(&d.mode); dialog != nil {
 			inputs := answer.inputs
@@ -2144,7 +2158,7 @@ func (d *DashboardState) resyncResumeSelection() {
 	}
 	dialog.rowIndex = index
 	dialog.selected = key
-	dialog.prepare(d.resumeRowsField)
+	dialog.prepare(d.resumeRowsField, d.resumeRowsIdentity)
 	d.syncResumePreviewKey()
 }
 
@@ -2261,7 +2275,7 @@ func (d *DashboardState) selectResumeRow(index int) {
 	dialog := mode.ResumeDialog
 	dialog.rowIndex = index
 	dialog.selected = key
-	dialog.prepare(d.resumeRowsField)
+	dialog.prepare(d.resumeRowsField, d.resumeRowsIdentity)
 	d.syncResumePreviewKey()
 }
 

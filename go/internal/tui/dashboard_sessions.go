@@ -907,7 +907,10 @@ func (d *DashboardState) HasResolvedProjectSource(sessionID string) bool {
 
 func (d *DashboardState) SetProjectSource(sessionID string, source core.ProjectSourceIdentity) {
 	if owns, known := d.state.Get().OwnsEnvironment(sessionID); known && owns {
-		d.projectSources.Mut().Insert(sessionID, source)
+		if current, ok := d.projectSources.Get().Get(sessionID); !ok || current != source {
+			d.projectSources.Mut().Insert(sessionID, source)
+			d.RebuildResumeRows()
+		}
 		d.clampSelections()
 	}
 }

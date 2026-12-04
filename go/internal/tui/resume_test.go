@@ -1553,6 +1553,21 @@ func TestTheLiveTabShowsEachSessionsLastActivity(t *testing.T) {
 	if rows[index].lastActivityMs != active {
 		t.Fatalf("last activity = %d, want %d", rows[index].lastActivityMs, active)
 	}
+
+	projection := materializedSessionFor(sessionID, nil)
+	later := active + 60_000
+	projection.LastActivityAtMs = &later
+	dashboard.ApplyPreparedMaterializedSession(
+		PreparedMaterializedSessionDetailFromMaterialized(projection, 0, MaterializedProjectionCache{}),
+	)
+	rows = resumeTestRows(t, dashboard)
+	index = slices.IndexFunc(rows, func(row ResumeRow) bool { return row.key == resumeRowKeyLive(sessionID) })
+	if index < 0 {
+		t.Fatal("the session remains listed")
+	}
+	if rows[index].lastActivityMs != later {
+		t.Fatalf("updated last activity = %d, want %d", rows[index].lastActivityMs, later)
+	}
 }
 
 // The arrows go on walking the strip after landing on a tab with nothing in
@@ -2173,6 +2188,18 @@ func TestResumeRowCostForAFewThousandSessions(t *testing.T) {
 	}
 	t.Logf("synchronous real-builder typed key %v", time.Since(started)/rounds)
 	dashboard.resumeBuildAuto = false
+	if dialog := resumeDialogMut(&dashboard.mode); dialog != nil {
+		dialog.search = chat.NewTextInput()
+	}
+	dashboard.RebuildResumeRows()
+	build := dashboard.TakeResumeRowsBuild()
+	dashboard.ApplyResumeRowsBuild(build.generation, build.Build(), nil)
+	previousRows := len(dashboard.resumeRowsField)
+	started = time.Now()
+	for range rounds {
+		dashboard.HandleKey(key('x'))
+	}
+	t.Logf("loop typed key with %d previous rows %v", previousRows, time.Since(started)/rounds)
 	dashboard.RebuildResumeRows()
 	_ = dashboard.state.Mut()
 	started = time.Now()

@@ -1606,9 +1606,15 @@ type DashboardState struct {
 	recentCommands []CommandId
 	// resumeRowsField are the rows the open resume dialog shows, derived from
 	// the records, the scans, and the dialog's own search. Rebuilt where
-	// those change and once a second for the activity labels; empty when no
-	// dialog is open.
+	// those change, in the background; empty when no dialog is open.
 	resumeRowsField []ResumeRow
+	// resumeRowsIdentity is the list identity of resumeRowsField, computed
+	// by the build that produced the rows.
+	resumeRowsIdentity string
+	// resumeFactsInputs are the session-facts revisions the last build read,
+	// so derived attention and activity changes without their own
+	// invalidation still rebuild.
+	resumeFactsInputs *[7]uint64
 	// resumeBuildGeneration is bumped by every invalidation. One build is in
 	// flight at most (resumeBuildInFlight is its generation), and the dirty
 	// flag asks for exactly one more when the inputs changed since it took
@@ -1871,6 +1877,7 @@ func NewDashboardState(config core.Config, state core.StateState, quotas map[str
 		sessionsFiltersByScope:     map[ChildWorkspace]*SessionsFilter{},
 		sessionsText:               NewTracked(SessionsTextSearch{}),
 		resumeHitCounts:            make([]int, resumeTabCount),
+		resumeRowsIdentity:         "[]",
 		resumeBuildAuto:            testing.Testing(),
 		paneMaximizeEnabledField:   paneMaximizeEnabled,
 		collapsedProjectKeys:       NewTracked(map[string]struct{}{}),

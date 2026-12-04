@@ -847,6 +847,7 @@ func ingestJSONEqual[T any](a, b *T) bool {
 func (d *DashboardState) SetSessionAttentionFor(sessionID string, attention core.SessionAttention) {
 	if current, ok := d.servedAttention.Get().Get(sessionID); !ok || current != attention {
 		d.servedAttention.Mut().Insert(sessionID, attention)
+		d.RebuildResumeRows()
 	}
 }
 
@@ -888,11 +889,15 @@ func (d *DashboardState) SetSessionAttention(attention core.SnapshotMap[string, 
 	same := d.servedAttention.Get().Equal(attention, func(a, b *core.SessionAttention) bool { return *a == *b })
 	if !same {
 		*d.servedAttention.Mut() = attention
+		d.RebuildResumeRows()
 	}
 }
 
 func (d *DashboardState) SetWorkspaceNames(names map[string]string) {
-	d.workspaceNames = names
+	if !maps.Equal(d.workspaceNames, names) {
+		d.workspaceNames = names
+		d.RebuildResumeRows()
+	}
 	workspaceName := ""
 	if id := *d.activeWorkspaceID.Get(); id != nil {
 		workspaceName = d.workspaceDisplayName(*id)
@@ -956,6 +961,7 @@ func (d *DashboardState) SetConfig(config core.Config) {
 	}
 	profilesChanged := !reflect.DeepEqual(d.config.Get().Profiles, config.Profiles)
 	d.config.Set(config)
+	d.RebuildResumeRows()
 	if profilesChanged {
 		d.invalidateProfileLoginStatuses()
 	} else {
@@ -1516,6 +1522,7 @@ func (d *DashboardState) ApplyPreparedMaterializedSession(prepared PreparedMater
 	detail.pendingElicitations = prepared.pendingElicitations
 	detail.pendingElicitationsAppliedEventOrdinal = &applied
 	detail.updateUnread(through)
+	d.RebuildResumeRows()
 	return true
 }
 
@@ -1550,6 +1557,7 @@ func (d *DashboardState) ApplyPreparedMaterializedSessionSummary(prepared Prepar
 	detail.interruptionEventOrdinals = prepared.interruptionEventOrdinals
 	detail.unreadInterruptions = prepared.unreadInterruptions
 	detail.updateUnread(through)
+	d.RebuildResumeRows()
 	return true
 }
 

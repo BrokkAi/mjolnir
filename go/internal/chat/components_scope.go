@@ -805,6 +805,14 @@ func (f *Form[K]) SetListContents(id K, contents []string) {
 // SetListIdentity identifies domain items when distinct items can have
 // identical visible labels.
 func (f *Form[K]) SetListIdentity(id K, identity string) {
+	f.SetSharedListIdentity(id, identity)
+}
+
+// SetSharedListIdentity is SetListIdentity for an identity the caller
+// computed elsewhere and shares with the control. Rust skips the text
+// comparison when it is the same Arc<str>; a Go string equal to itself
+// compares by pointer first, so the one method serves both.
+func (f *Form[K]) SetSharedListIdentity(id K, identity string) {
 	if control := f.controlMut(id); control != nil && control.identity != identity {
 		control.revision++
 		control.identity = identity
