@@ -1725,12 +1725,16 @@ func permissionBadge(mode *core.PermissionMode) *chat.Span {
 	return &span
 }
 
-// listedCapacityTargets is the targets a Targets row lists. A standard
-// runtime whose engine was never installed is not listed: the user never
-// configured it. Any other missing runtime stays, marked unavailable.
+// listedCapacityTargets is the targets a Targets row lists. Switched-off
+// runtimes and standard runtimes whose engines are absent are omitted. Other
+// missing runtimes appear as unavailable.
 func listedCapacityTargets(targetIDs []string, dashboard *DashboardState) []string {
+	config := dashboard.config.Get()
 	var listed []string
 	for _, id := range targetIDs {
+		if _, disabled := config.DisabledTargets[id]; disabled {
+			continue
+		}
 		if !dashboard.defaultEngineMissing(id) {
 			listed = append(listed, id)
 		}

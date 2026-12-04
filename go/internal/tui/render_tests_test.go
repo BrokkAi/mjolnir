@@ -1841,16 +1841,22 @@ func TestTargetsRowCollapsesWhenEveryTargetIsUnavailable(t *testing.T) {
 // `[targets.docker]` the user wrote stays, marked unavailable.
 //
 // Hard-won: 9a81ac2b: The runtime-fed dashboard could not distinguish a synthesized Docker candidate and showed it as unavailable on hosts without Docker.
-func TestFeedInstalledConfigHidesDefaultDockerButKeepsAUserWrittenOne(t *testing.T) {
-	dockerMissingRow := func(userWroteDocker bool) string {
+func TestFeedInstalledConfigHidesMissingDefaultAndSwitchedOffDocker(t *testing.T) {
+	dockerMissingRow := func(configuredDockerEnabled *bool) string {
 		daemonConfig := core.DefaultConfig()
-		if userWroteDocker {
+		if configuredDockerEnabled != nil {
 			docker := core.DefaultConfig().WithLocalTargets().Targets["docker"]
 			if local, ok := docker.(core.TargetTemplateLocalDocker); ok {
 				local.ContainerTemplate.Image = "example.test/own:latest"
 				docker = local
 			}
 			daemonConfig.Targets["docker"] = docker
+			if !*configuredDockerEnabled {
+				if daemonConfig.DisabledTargets == nil {
+					daemonConfig.DisabledTargets = map[string]struct{}{}
+				}
+				daemonConfig.DisabledTargets["docker"] = struct{}{}
+			}
 		}
 		daemonConfig = daemonConfig.WithLocalTargets()
 		sent := client.RuntimeMetadata{
@@ -1875,11 +1881,15 @@ func TestFeedInstalledConfigHidesDefaultDockerButKeepsAUserWrittenOne(t *testing
 		return drawnDashboard(dashboard, 160)
 	}
 
-	if defaultOnly := dockerMissingRow(false); strings.Contains(defaultOnly, "docker") {
+	enabled, disabled := true, false
+	if defaultOnly := dockerMissingRow(nil); strings.Contains(defaultOnly, "docker") {
 		t.Fatal(defaultOnly)
 	}
-	if userWritten := dockerMissingRow(true); !strings.Contains(userWritten, "docker (unavailable)") {
+	if userWritten := dockerMissingRow(&enabled); !strings.Contains(userWritten, "docker (unavailable)") {
 		t.Fatal(userWritten)
+	}
+	if switchedOff := dockerMissingRow(&disabled); strings.Contains(switchedOff, "docker") {
+		t.Fatal(switchedOff)
 	}
 }
 
