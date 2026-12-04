@@ -249,6 +249,7 @@ pub async fn run(host: Arc<impl GithubWatchHost>, stop: CancellationToken) -> Re
         let delay = if snapshot.enabled {
             Duration::from_secs(snapshot.config.interval_seconds).clamp(MIN_INTERVAL, MAX_INTERVAL)
         } else {
+            failures.clear();
             CONFIG_RECHECK_INTERVAL
         };
         tokio::select! { _ = stop.cancelled() => return Ok(()), _ = tokio::time::sleep(delay) => {} }
@@ -283,7 +284,6 @@ struct FeedFailure {
     count: u32,
     deadline: Instant,
     config: GithubWatchConfig,
-    credential: Option<[u8; 32]>,
 }
 
 async fn poll_cycle_with_backoff(
@@ -317,8 +317,17 @@ async fn poll_cycle_with_backoff(
     let control_host = host.clone();
     let control = PollControl::new(move || control_host.github_events_enabled());
     // Each stage completes before the next so a tool can see the feed acquired above.
-    failures.retain(|key, _| repos.contains_key(key));
-    let results = stream::iter(repos.clone())
+    failures.retain(|key, failure| repos.contains_key(key) && failure.config == config);
+    let eligible = repos
+        .clone()
+        .into_iter()
+        .filter(|(key, _)| {
+            failures
+                .get(key)
+                .is_none_or(|failure| failure.deadline <= Instant::now())
+        })
+        .collect::<Vec<_>>();
+    let results = stream::iter(eligible)
         .map(|((owner, repo), sessions)| {
             let host = host.clone();
             let control = control.clone();
@@ -326,23 +335,10 @@ async fn poll_cycle_with_backoff(
             let stop = stop.clone();
             let previous = failures.get(&(owner.clone(), repo.clone())).cloned();
             async move {
-                let token = host
-                    .github_token_for_repository(&owner, &repo, &sessions[0].id)
-                    .await;
-                let fingerprint = token
-                    .as_ref()
-                    .ok()
-                    .map(|token| credential_key(token.as_deref()));
-                let previous =
-                    previous.filter(|f| f.config == config && f.credential == fingerprint);
-                if previous
-                    .as_ref()
-                    .is_some_and(|f| f.deadline > Instant::now())
-                {
-                    return ((owner, repo), fingerprint, previous, None);
-                }
                 let result: Result<()> = async {
-                    let token = token?;
+                    let token = host
+                        .github_token_for_repository(&owner, &repo, &sessions[0].id)
+                        .await?;
                     let api = GithubApi::new_with_control(&config.api_base, token, control)?;
                     let o = owner.clone();
                     let r = repo.clone();
@@ -359,14 +355,13 @@ async fn poll_cycle_with_backoff(
                     Ok(())
                 }
                 .await;
-                ((owner, repo), fingerprint, previous, Some(result))
+                ((owner, repo), previous, result)
             }
         })
         .buffer_unordered(REPOSITORY_CONCURRENCY)
         .collect::<Vec<_>>()
         .await;
-    for (key, fingerprint, previous, result) in results {
-        let Some(result) = result else { continue };
+    for (key, previous, result) in results {
         match result {
             Ok(()) => {
                 failures.remove(&key);
@@ -386,7 +381,6 @@ async fn poll_cycle_with_backoff(
                         count,
                         deadline: Instant::now() + delay,
                         config: config.clone(),
-                        credential: fingerprint,
                     },
                 );
                 tracing::warn!(owner=%key.0, repo=%key.1, error=%format!("{e:#}"), retry_seconds=delay.as_secs(), "GitHub feed failed");
@@ -1754,10 +1748,7 @@ impl GithubApi {
             .await
             .context("request GitHub REST API")?;
         self.record_rate_limit(&response).await;
-        if response.status().is_success() && response.url() != &original {
-            self.report_repository_redirect(&original, response.url())
-                .await;
-        }
+        let destination = response.url().clone();
         let observed_at = response
             .headers()
             .get(reqwest::header::DATE)
@@ -1799,45 +1790,15 @@ impl GithubApi {
             bytes.len() <= 8 * 1024 * 1024,
             "GitHub REST API response is larger than 8 MiB"
         );
+        let value = serde_json::from_slice(&bytes).context("decode GitHub REST API response")?;
+        if destination != original {
+            report_repository_redirect(&original, &destination, &value);
+        }
         Ok(GithubResponse {
-            value: serde_json::from_slice(&bytes).context("decode GitHub REST API response")?,
+            value,
             not_modified: false,
             observed_at,
         })
-    }
-
-    async fn report_repository_redirect(&self, original: &url::Url, destination: &url::Url) {
-        static REPORTED: OnceLock<Mutex<BTreeSet<(String, String)>>> = OnceLock::new();
-        let old: Vec<_> = original.path_segments().into_iter().flatten().collect();
-        let new: Vec<_> = destination.path_segments().into_iter().flatten().collect();
-        if old.len() < 3
-            || old[0] != "repos"
-            || new.len() < 2
-            || new[0] != "repositories"
-            || !new[1].bytes().all(|b| b.is_ascii_digit())
-        {
-            return;
-        }
-        let key = (format!("{}/{}", old[1], old[2]), new[1].to_owned());
-        if REPORTED
-            .get_or_init(Default::default)
-            .lock()
-            .unwrap()
-            .contains(&key)
-        {
-            return;
-        }
-        let mut url = destination.clone();
-        url.set_path(&format!("/repositories/{}", new[1]));
-        url.set_query(None);
-        // Use the shared request path so metadata lookup observes and updates
-        // the credential's rate-limit deadline. Boxing breaks async recursion.
-        if let Ok(response) = Box::pin(self.get(self.client.get(url))).await
-            && let Some(name) = response.value["full_name"].as_str()
-            && REPORTED.get().unwrap().lock().unwrap().insert(key.clone())
-        {
-            tracing::warn!(old=%key.0, canonical=%name, "GitHub repository renamed; update its remote");
-        }
     }
 
     async fn wait_for_rate_limit(&self) -> Result<()> {
@@ -1875,6 +1836,58 @@ impl GithubApi {
                 "GitHub API rate limit reached; polling will back off"
             );
         }
+    }
+}
+
+fn repository_redirect_identity(
+    original: &url::Url,
+    destination: &url::Url,
+    value: &Value,
+) -> Option<(String, String, String)> {
+    let old: Vec<_> = original.path_segments()?.collect();
+    let new: Vec<_> = destination.path_segments()?.collect();
+    if old.len() < 3
+        || old[0] != "repos"
+        || new.len() < 2
+        || new[0] != "repositories"
+        || new[1].is_empty()
+        || !new[1].bytes().all(|b| b.is_ascii_digit())
+    {
+        return None;
+    }
+    let item = value
+        .as_array()
+        .and_then(|items| items.first())
+        .unwrap_or(value);
+    let name = item["repository"]["full_name"]
+        .as_str()
+        .map(str::to_owned)
+        .or_else(|| {
+            let url = url::Url::parse(item["repository_url"].as_str()?).ok()?;
+            if url.scheme() != "https" || url.host_str()? != "api.github.com" {
+                return None;
+            }
+            let path: Vec<_> = url.path_segments()?.collect();
+            if path.len() == 3 && path[0] == "repos" {
+                Some(format!("{}/{}", path[1], path[2]))
+            } else {
+                None
+            }
+        })
+        .unwrap_or_else(|| format!("repository ID {}", new[1]));
+    Some((format!("{}/{}", old[1], old[2]), new[1].to_owned(), name))
+}
+
+fn report_repository_redirect(original: &url::Url, destination: &url::Url, value: &Value) {
+    static REPORTED: OnceLock<Mutex<BTreeSet<(String, String)>>> = OnceLock::new();
+    if let Some((old, id, canonical)) = repository_redirect_identity(original, destination, value)
+        && REPORTED
+            .get_or_init(Default::default)
+            .lock()
+            .unwrap()
+            .insert((old.clone(), id))
+    {
+        tracing::warn!(%old, %canonical, "GitHub repository renamed; update its remote");
     }
 }
 
@@ -2120,8 +2133,8 @@ mod tests {
         (GithubApi::new(&base, Some(base.clone())).unwrap(), server)
     }
 
-    struct RotatingCredentialHost(std::sync::Mutex<String>);
-    impl GithubWatchHost for RotatingCredentialHost {
+    struct CountingCredentialHost(AtomicUsize);
+    impl GithubWatchHost for CountingCredentialHost {
         fn github_watch_snapshot(&self) -> GithubWatchSnapshot {
             unreachable!()
         }
@@ -2137,7 +2150,8 @@ mod tests {
             _: &str,
             _: &str,
         ) -> Result<Option<String>> {
-            Ok(Some(self.0.lock().unwrap().clone()))
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Ok(Some("test-token".into()))
         }
     }
 
@@ -2168,6 +2182,8 @@ mod tests {
             );
         let failures = Arc::new(AtomicUsize::new(0));
         let failure_count = failures.clone();
+        let metadata_requests = Arc::new(AtomicUsize::new(0));
+        let metadata_count = metadata_requests.clone();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
         let redirect_url = other_url.clone();
@@ -2184,39 +2200,19 @@ mod tests {
             .route(
                 "/repositories/123/issues",
                 get(|| async {
-                    Json(json!([github_item(
-                        42,
-                        42,
-                        "renamed",
-                        Utc::now().to_rfc3339(),
-                        false
-                    )]))
+                    let mut item = github_item(42, 42, "renamed", Utc::now().to_rfc3339(), false);
+                    item["repository"]["full_name"] = json!("acme/new");
+                    Json(json!([item]))
                 }),
             )
             .route(
                 "/repositories/123",
-                get(|| async { Json(json!({"full_name":"acme/new"})) }),
-            )
-            .route(
-                "/repos/acme/rate/issues",
-                get(|| async {
-                    (
-                        StatusCode::MOVED_PERMANENTLY,
-                        [(header::LOCATION, "/repositories/987/issues")],
-                    )
-                }),
-            )
-            .route(
-                "/repositories/987/issues",
-                get(|| async { Json(json!([])) }),
-            )
-            .route(
-                "/repositories/987",
-                get(|| async {
-                    (
-                        StatusCode::TOO_MANY_REQUESTS,
-                        [(header::RETRY_AFTER, "120")],
-                    )
+                get(move || {
+                    let count = metadata_count.clone();
+                    async move {
+                        count.fetch_add(1, Ordering::SeqCst);
+                        Json(json!({"full_name":"acme/new"}))
+                    }
                 }),
             )
             .route(
@@ -2260,12 +2256,22 @@ mod tests {
             .unwrap_err();
         assert!(format!("{error:#}").contains("refused GitHub redirect"));
         assert_eq!(stolen.load(Ordering::SeqCst), 0);
-        let limited = GithubApi::new(&base, Some("metadata-rate-token".into())).unwrap();
-        limited
-            .get_json("repos/acme/rate/issues", &[])
-            .await
-            .unwrap();
-        assert!(limited.credential.rate_limit_until.lock().await.is_some());
+        assert_eq!(metadata_requests.load(Ordering::SeqCst), 0);
+        let original = url::Url::parse(&format!("{base}/repos/acme/old/issues")).unwrap();
+        let destination = url::Url::parse(&format!("{base}/repositories/123/issues")).unwrap();
+        let identity = repository_redirect_identity(
+            &original,
+            &destination,
+            &json!([{"repository":{"full_name":"acme/new"}}]),
+        )
+        .unwrap();
+        assert_eq!(identity.2, "acme/new");
+        assert_eq!(
+            repository_redirect_identity(&original, &destination, &json!([]))
+                .unwrap()
+                .2,
+            "repository ID 123"
+        );
         let mut session = database::test_session("backoff", "project");
         session.state = SessionState::Running;
         with_project_repo(&mut session, "acme", "fail");
@@ -2276,9 +2282,7 @@ mod tests {
             api_base: base,
             ..Default::default()
         };
-        let host = Arc::new(RotatingCredentialHost(std::sync::Mutex::new(
-            "old-token".into(),
-        )));
+        let host = Arc::new(CountingCredentialHost(AtomicUsize::new(0)));
         let mut retries = HashMap::new();
         for _ in 0..2 {
             poll_cycle_with_backoff(
@@ -2295,12 +2299,50 @@ mod tests {
             .unwrap();
         }
         assert_eq!(failures.load(Ordering::SeqCst), 1);
-        *host.0.lock().unwrap() = "new-token".into();
+        assert_eq!(host.0.load(Ordering::SeqCst), 1);
+        let key = ("acme".to_string(), "fail".to_string());
+        retries.get_mut(&key).unwrap().deadline = Instant::now();
         poll_cycle_with_backoff(
-            host,
+            host.clone(),
             GithubWatchSnapshot {
                 enabled: true,
-                config,
+                config: config.clone(),
+                state: state.clone(),
+            },
+            &CancellationToken::new(),
+            &mut retries,
+        )
+        .await
+        .unwrap();
+        assert_eq!(retries[&key].count, 2);
+        assert!(retries[&key].deadline.duration_since(Instant::now()) > Duration::from_secs(119));
+        retries.get_mut(&key).unwrap().count = 100;
+        retries.get_mut(&key).unwrap().deadline = Instant::now();
+        poll_cycle_with_backoff(
+            host.clone(),
+            GithubWatchSnapshot {
+                enabled: true,
+                config: config.clone(),
+                state: state.clone(),
+            },
+            &CancellationToken::new(),
+            &mut retries,
+        )
+        .await
+        .unwrap();
+        assert!(
+            retries[&key].deadline.duration_since(Instant::now()) <= Duration::from_secs(15 * 60)
+        );
+        assert!(retries[&key].deadline.duration_since(Instant::now()) > Duration::from_secs(899));
+        let changed = GithubWatchConfig {
+            interval_seconds: config.interval_seconds + 1,
+            ..config
+        };
+        poll_cycle_with_backoff(
+            host.clone(),
+            GithubWatchSnapshot {
+                enabled: true,
+                config: changed,
                 state,
             },
             &CancellationToken::new(),
@@ -2308,7 +2350,8 @@ mod tests {
         )
         .await
         .unwrap();
-        assert_eq!(failures.load(Ordering::SeqCst), 2);
+        assert_eq!(failures.load(Ordering::SeqCst), 4);
+        assert_eq!(retries[&key].count, 1);
         server.abort();
         other_server.abort();
     }
