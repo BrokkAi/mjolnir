@@ -4084,16 +4084,8 @@ fn lifecycle_refuses_to_destroy_from_replaced_suspend_generation() {
     crate::database::publish_generation(id, 2, 1, "two", "{}").unwrap();
     crate::controller::test_support::worker_test_scope(id, || {
         let owner = crate::worker_lifecycle::require(id).unwrap();
-        let guard = hold_live_sync_on_blocking_thread(&owner).unwrap();
-        let error = controller
-            .destroy_after_verified_generation(
-                id,
-                1,
-                &ProcessExecutor,
-                SuspendSettlement::Suspend,
-                &guard,
-            )
-            .unwrap_err();
+        let _guard = hold_live_sync_on_blocking_thread(&owner).unwrap();
+        let error = controller.verify_suspend_generation(id, 1).unwrap_err();
         assert!(format!("{error:#}").contains("no longer published"));
     });
     assert_eq!(controller.state.sessions[id].state, SessionState::Closing);
@@ -4448,9 +4440,10 @@ async fn lifecycle_recovers_published_suspend_and_seals_newer_destroying_generat
         let recovery = if direct {
             crate::worker_lifecycle::run_admitted(&admission, id, async {
                 let guard = manager.control.hold_live_sync(id).await?;
+                let generation = controller.verify_suspend_generation(id, 1)?;
                 controller.destroy_after_verified_generation(
                     id,
-                    1,
+                    generation,
                     &ProcessExecutor,
                     SuspendSettlement::Suspend,
                     &guard,
