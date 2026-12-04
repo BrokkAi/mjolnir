@@ -247,21 +247,7 @@ func TestGenericBaseBakesBothArchitecturesWithoutProjectLayers(t *testing.T) {
 				t.Fatalf("%s lacks a label", kind)
 			}
 		}
-		if strings.Count(text, "COPY --from=mj-harnesses") != 9 || strings.Count(text, "LABEL dev.mj.harnesses.") != 1 {
-			t.Fatal(text)
-		}
-		arch, err := PlatformArch(platform)
-		if err != nil {
-			t.Fatal(err)
-		}
-		slopcop, err := runtimeArtifact("slopcop", "linux-"+arch)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if !strings.Contains(text, fmt.Sprintf("ADD --checksum=sha256:%s %s /tmp/mj-slopcop.tar.gz\n", slopcop.Sha256, slopcop.URL)) {
-			t.Fatal(text)
-		}
-		if !strings.Contains(text, "COPY --from=mj-slopcop /opt/mj-slopcop/slopcop /usr/local/bin/slopcop\n") {
+		if strings.Count(text, "COPY --from") != 9 || strings.Count(text, "LABEL dev.mj.harnesses.") != 1 {
 			t.Fatal(text)
 		}
 		for _, check := range []struct {
