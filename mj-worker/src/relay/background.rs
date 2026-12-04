@@ -1003,6 +1003,11 @@ impl DurableRelay {
         self.antigravity_work.pending_turn_settle.is_some()
     }
 
+    #[cfg(test)]
+    pub(crate) fn antigravity_turn_saw_running(&self) -> bool {
+        self.antigravity_work.harness_turn_saw_running
+    }
+
     pub fn settle_pending_antigravity_harness_turn(&mut self) -> Result<bool> {
         if self.worker_writes_held() {
             return Ok(false);

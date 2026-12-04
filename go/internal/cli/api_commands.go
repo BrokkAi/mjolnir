@@ -3205,9 +3205,13 @@ func formatSuspendDryRun(preflight *core.SuspendPreflight) string {
 			fmt.Fprintf(&out, "  - %s (%s)\n", operation.Kind, operation.Checkout.RepositoryID)
 		}
 	}
-	if lost := preflight.UntrackedDisplayPaths(); len(lost) > 0 {
-		out.WriteString("would be lost (ignored files are never kept):\n")
-		for _, path := range lost {
+	if untracked := preflight.UntrackedDisplayPaths(); len(untracked) > 0 {
+		heading := "would be lost (ignored files are never kept):"
+		if preflight.Raw {
+			heading = "untracked items staying in the raw checkout:"
+		}
+		fmt.Fprintf(&out, "%s\n", heading)
+		for _, path := range untracked {
 			fmt.Fprintf(&out, "  - %s\n", path)
 		}
 	}

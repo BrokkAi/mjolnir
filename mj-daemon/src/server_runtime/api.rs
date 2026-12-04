@@ -52,6 +52,16 @@ use mj_core::state::{
 use mj_core::suspend_consent::SuspendPreflight;
 use mj_core::targets::AdditionalMount;
 
+#[derive(Debug)]
+pub(crate) struct DelegationQueueConnecting;
+
+impl std::fmt::Display for DelegationQueueConnecting {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(mj_core::state::DELEGATION_QUEUE_CONNECTING)
+    }
+}
+impl std::error::Error for DelegationQueueConnecting {}
+
 mod fetch_transfer;
 mod oracle;
 mod subagent_input;

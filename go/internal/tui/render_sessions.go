@@ -270,7 +270,7 @@ func drawnSessionRowsInRange(dashboard *DashboardState, layout *SessionsLayout, 
 				attention:       attention,
 			}
 			busy := dashboard.sessionIsWorking(session.ID)
-			workingDescendants := dashboard.verdict(session.ID).WorkingDescendants
+			workingDescendants := dashboard.WorkingSubagentCountFor(session.ID)
 			var spinner *string
 			if busy {
 				frame := chat.CompactFrame(config.Spinner, animationMs)
@@ -1651,7 +1651,7 @@ func sessionTransitionLine(
 	name := truncateToCells(displayName, max(contentWidth/2, 12), TruncatePlain)
 	failed := ""
 	if failure != nil {
-		failed = " · failed: " + *failure
+		failed = " · failed: " + core.SanitizeTerminalLine(*failure)
 	}
 	line := fmt.Sprintf("%s%s  %s · %s · %s  %s · %s%s",
 		prefix, name, transition.Label(), stages, elapsed, target, profile, failed)
@@ -1725,12 +1725,16 @@ func permissionBadge(mode *core.PermissionMode) *chat.Span {
 	return &span
 }
 
-// listedCapacityTargets is the targets a Targets row lists. A standard
-// runtime whose engine was never installed is not listed: the user never
-// configured it. Any other missing runtime stays, marked unavailable.
+// listedCapacityTargets is the targets a Targets row lists. Switched-off
+// runtimes and standard runtimes whose engines are absent are omitted. Other
+// missing runtimes appear as unavailable.
 func listedCapacityTargets(targetIDs []string, dashboard *DashboardState) []string {
+	config := dashboard.config.Get()
 	var listed []string
 	for _, id := range targetIDs {
+		if _, disabled := config.DisabledTargets[id]; disabled {
+			continue
+		}
 		if !dashboard.defaultEngineMissing(id) {
 			listed = append(listed, id)
 		}

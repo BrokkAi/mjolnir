@@ -986,6 +986,7 @@ impl ReloadFixture {
 }
 
 // Hard-won: a5eed662d: switching in place left the task monitor bound to the startup harness.
+// Hard-won: 2cb09a6ef: the fixture switched to idle before the monitor saw running.
 #[tokio::test]
 async fn antigravity_in_place_attaches_sqlite_monitor_and_drops_it_on_switch_away() {
     let temp = tempfile::tempdir().unwrap();
@@ -1004,10 +1005,17 @@ async fn antigravity_in_place_attaches_sqlite_monitor_and_drops_it_on_switch_awa
         })
         .await;
     databases.set_summary(RUNNING, false);
-    wait_state(&fixture.relay, |state| {
-        state.background_work_known == Some(true)
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !fixture
+            .relay
+            .read(|relay| relay.antigravity_turn_saw_running())
+            .await
+        {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
     })
-    .await;
+    .await
+    .expect("monitor did not observe the running summary");
     databases.set_summary(IDLE, false);
     wait_state(&fixture.relay, |state| state.harness_turn.is_none()).await;
 

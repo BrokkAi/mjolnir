@@ -121,6 +121,7 @@ pub(crate) async fn run(
 ) -> Result<()> {
     let mut sweep = tokio::time::interval(WORKER_SWEEP);
     sweep.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mut retries = HashMap::new();
     while let Some(maintenance) = next_wake(outbox_notify(), &mut sweep, &stop).await {
         if stop.is_cancelled() {
             return Ok(());
@@ -128,7 +129,15 @@ pub(crate) async fn run(
         if maintenance && let Err(error) = reconcile_durable_state(&state, &stop).await {
             tracing::warn!(error = %format!("{error:#}"), "mailbox reconciliation failed; the next sweep will retry");
         }
-        if let Err(error) = process_pending(state.clone(), sessions.clone(), stop.clone()).await {
+        if let Err(error) = process_pending(
+            state.clone(),
+            sessions.clone(),
+            stop.clone(),
+            &mut retries,
+            maintenance,
+        )
+        .await
+        {
             tracing::warn!(error = %format!("{error:#}"), "mailbox outbox sweep failed; pending rows remain durable");
         }
     }
@@ -183,17 +192,34 @@ async fn reconcile_durable_state(state: &RuntimeState, stop: &CancellationToken)
             return Ok(());
         }
         if let Err(error) = state.reconcile_parent_reports(&parent).await {
-            tracing::warn!(parent_session_id = %parent, error = %format!("{error:#}"),
-                "parent report reconciliation failed; the next mailbox sweep will retry");
+            if error.is::<crate::server_runtime::api::DelegationQueueConnecting>() {
+                tracing::debug!(parent_session_id = %parent, "parent report reconciliation deferred while delegation queue connects");
+            } else {
+                tracing::warn!(parent_session_id = %parent, error = %format!("{error:#}"),
+                    "parent report reconciliation failed; the next mailbox sweep will retry");
+            }
         }
     }
     Ok(())
+}
+
+// A blocked event waits for the existing periodic worker sweep.
+struct Retry {
+    event_key: String,
+}
+
+impl Retry {
+    fn ready(&self, blocked_present: bool, sweep: bool) -> bool {
+        !blocked_present || sweep
+    }
 }
 
 async fn process_pending(
     state: std::sync::Arc<RuntimeState>,
     sessions: SessionManagerControl,
     stop: CancellationToken,
+    retries: &mut HashMap<String, Retry>,
+    sweep: bool,
 ) -> Result<()> {
     let entries = mj_core::runtime::spawn_blocking(|| {
         mj_controller::database::pending_mailbox_events(PENDING_BATCH_PER_SESSION)
@@ -208,6 +234,7 @@ async fn process_pending(
             .push(entry);
     }
     retain_waiting_notices(by_session.keys());
+    retries.retain(|id, _| by_session.contains_key(id));
 
     let mut work = by_session.into_iter();
     let mut active = JoinSet::new();
@@ -216,11 +243,23 @@ async fn process_pending(
             let Some((session_id, events)) = work.next() else {
                 break;
             };
+            if retries.get(&session_id).is_some_and(|retry| {
+                !retry.ready(
+                    events
+                        .iter()
+                        .any(|event| event.event_key == retry.event_key),
+                    sweep,
+                )
+            }) {
+                continue;
+            }
             let state = state.clone();
             let sessions = sessions.clone();
             let stop = stop.clone();
             active.spawn(async move {
-                deliver_session_events(state, sessions, stop, session_id, events).await
+                let pending =
+                    deliver_session_events(state, sessions, stop, session_id.clone(), events).await;
+                (session_id, pending)
             });
         }
         if active.is_empty() {
@@ -238,7 +277,13 @@ async fn process_pending(
             }
             result = active.join_next() => {
                 match result.context("mailbox delivery task disappeared")? {
-                    Ok(()) => {}
+                    Ok((session_id, pending)) => {
+                        if let Some(event_key) = pending {
+                            retries.insert(session_id, Retry { event_key });
+                        } else {
+                            retries.remove(&session_id);
+                        }
+                    }
                     Err(error) => tracing::warn!(%error, "mailbox delivery task panicked"),
                 }
             }
@@ -253,10 +298,10 @@ pub(crate) async fn deliver_session_events(
     stop: CancellationToken,
     session_id: String,
     events: Vec<mj_controller::database::MailboxOutboxEntry>,
-) {
+) -> Option<String> {
     for entry in events {
         if stop.is_cancelled() {
-            return;
+            return None;
         }
         let event = match serde_json::from_str::<mj_core::mailbox::MailboxEvent>(&entry.event_json)
         {
@@ -284,16 +329,18 @@ pub(crate) async fn deliver_session_events(
                         note_settled(&session_id, &entry.event_key, created_at_ms, "accepted");
                     }
                     Ok(Err(error)) => {
-                        tracing::warn!(%session_id, event_key = %entry.event_key, %error, "mailbox command was accepted but its outbox acknowledgement was not recorded; it will retry with the same command id")
+                        tracing::warn!(%session_id, event_key = %entry.event_key, %error, "mailbox command was accepted but its outbox acknowledgement was not recorded; it will retry with the same command id");
+                        return Some(entry.event_key);
                     }
                     Err(error) => {
-                        tracing::warn!(%session_id, event_key = %entry.event_key, %error, "mailbox acknowledgement task failed; it will retry with the same command id")
+                        tracing::warn!(%session_id, event_key = %entry.event_key, %error, "mailbox acknowledgement task failed; it will retry with the same command id");
+                        return Some(entry.event_key);
                     }
                 }
             }
             Ok(MailboxEventDelivery::Pending(reason)) => {
                 note_waiting(&session_id, &entry.event_key, created_at_ms, &reason, None);
-                return;
+                return Some(entry.event_key);
             }
             Ok(MailboxEventDelivery::Discarded) => {
                 tracing::debug!(%session_id, event_key = %entry.event_key, "mailbox event was discarded by /clear");
@@ -318,11 +365,11 @@ pub(crate) async fn deliver_session_events(
                     }
                     Ok(Err(error)) => {
                         tracing::warn!(%session_id, event_key = %entry.event_key, %error, "failed to persist mailbox delivery failure; event remains pending");
-                        return;
+                        return Some(entry.event_key);
                     }
                     Err(error) => {
                         tracing::warn!(%session_id, event_key = %entry.event_key, %error, "mailbox failure persistence task failed; event remains pending");
-                        return;
+                        return Some(entry.event_key);
                     }
                 }
             }
@@ -336,10 +383,11 @@ pub(crate) async fn deliver_session_events(
                     "the delivery attempt did not finish; it will retry with the same command id",
                     Some(&error),
                 );
-                return;
+                return Some(entry.event_key);
             }
         }
     }
+    None
 }
 
 fn quota_prompt_id(session: &str, key: &str) -> Option<String> {
@@ -506,6 +554,53 @@ fn prepare_review_or_report(event: &mut mj_core::mailbox::MailboxEvent, protocol
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Hard-won: #1740: publication bursts retried one unavailable worker hundreds of times.
+    #[tokio::test(start_paused = true)]
+    async fn publication_burst_paces_blocked_delivery_without_delaying_other_targets() {
+        let notify = Notify::new();
+        let stop = CancellationToken::new();
+        let mut sweep = tokio::time::interval(WORKER_SWEEP);
+        sweep.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        assert_eq!(next_wake(&notify, &mut sweep, &stop).await, Some(true));
+        tokio::time::advance(Duration::from_millis(100)).await;
+        notify.notify_one();
+        assert_eq!(next_wake(&notify, &mut sweep, &stop).await, Some(false));
+        let retry = Retry {
+            event_key: "event".into(),
+        };
+        let mut attempts = 1; // First delivery fails.
+        for _ in 0..100 {
+            tokio::time::advance(Duration::from_millis(40)).await;
+            notify.notify_one();
+            let tick = next_wake(&notify, &mut sweep, &stop).await.unwrap();
+            if retry.ready(true, tick) {
+                attempts += 1;
+            }
+            // A new event on another session has no retry entry and is ready.
+            let healthy: Option<&Retry> = None;
+            assert!(healthy.is_none_or(|r| r.ready(true, tick)));
+        }
+        assert_eq!(attempts, 1);
+        tokio::time::advance(Duration::from_millis(900)).await;
+        let tick = next_wake(&notify, &mut sweep, &stop).await.unwrap();
+        assert!(tick && retry.ready(true, tick));
+        attempts += 1; // Worker still unavailable.
+        // An earlier malformed row cannot hide the blocked event.
+        let keys = ["malformed", "event"];
+        assert!(!retry.ready(keys.contains(&retry.event_key.as_str()), false));
+        assert!(retry.ready(false, false));
+        // Reconnection or a move release wakes delivery but does not bypass
+        // the retry cadence. The next tick delivers the same event.
+        notify.notify_one();
+        let tick = next_wake(&notify, &mut sweep, &stop).await.unwrap();
+        assert!(!tick && !retry.ready(true, tick));
+        tokio::time::advance(WORKER_SWEEP).await;
+        let tick = next_wake(&notify, &mut sweep, &stop).await.unwrap();
+        assert!(tick && retry.ready(true, tick));
+        attempts += 1;
+        assert_eq!(attempts, 3);
+    }
 
     // Hard-won: f499e3945: every streamed view reran global mailbox reconciliation.
     #[tokio::test(start_paused = true)]

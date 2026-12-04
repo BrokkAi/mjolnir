@@ -363,6 +363,34 @@ func ApplyEntryListRules(entries []core.ChatEntry, pending []core.ElicitationReq
 	}
 	SuppressDuplicateStandaloneTerminalOutput(entries)
 	MarkToolsEndedAfterInterrupt(entries)
+	hideExplainedHarnessTurnMarkers(entries)
+}
+
+// hideExplainedHarnessTurnMarkers keeps an "Agent continued on its own"
+// marker out of the decluttered feed when a neighbouring row already shows
+// what started the turn: the mail a wake delivered just before its own
+// marker, or the context compaction that is the turn's first row. Mail a hook
+// delivered during an earlier turn does not explain the next one. Raw mode
+// still shows every marker. The rule runs on every build and splice, so a
+// marker hides once its compaction row arrives.
+func hideExplainedHarnessTurnMarkers(entries []core.ChatEntry) {
+	item := func(index int) *core.TranscriptItem {
+		if index < 0 || index >= len(entries) {
+			return nil
+		}
+		return entries[index].Source.Item
+	}
+	for index := range entries {
+		marker := item(index)
+		if marker == nil || !marker.IsHarnessTurnMarker() {
+			continue
+		}
+		previous := item(index - 1)
+		afterMail := marker.IsMailboxWakeMarker() && previous != nil && previous.IsMailboxDelivery()
+		next := item(index + 1)
+		beforeCompaction := next != nil && next.IsContextCompaction()
+		entries[index].RawOnly = afterMail || beforeCompaction
+	}
 }
 
 // MarkToolsEndedAfterInterrupt marks each completed tool call whose turn was

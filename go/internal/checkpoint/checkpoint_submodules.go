@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"log/slog"
 	"os"
 	"slices"
 	"strings"
@@ -154,6 +155,42 @@ func gitlinks(runner GitCommandRunner, checkout string) ([]string, error) {
 	}
 	slices.SortStableFunc(links, checkpointPathCompare)
 	return slices.CompactFunc(links, checkpointPathEqual), nil
+}
+
+// untrackedPathsWithSubmodules lists names for a retained checkout without
+// inspecting the files or auditing the Git state of its submodules. A
+// submodule that cannot be listed is logged and left out, so previewing the
+// retained files cannot block a suspend on a stale submodule Git directory.
+func untrackedPathsWithSubmodules(runner GitCommandRunner, checkout string) ([]string, error) {
+	paths, err := untrackedPaths(runner, checkout)
+	if err != nil {
+		return nil, err
+	}
+	links, err := gitlinks(runner, checkout)
+	if err != nil {
+		return nil, err
+	}
+	for _, link := range links {
+		gitDir := gitJoin(link, ".git")
+		if err := ensureNoSymlinkAncestors(checkout, gitDir); err != nil {
+			slog.Warn("could not list retained untracked files in submodule", "checkout", checkout, "submodule", link, "error", err)
+			continue
+		}
+		directory := gitJoin(checkout, link)
+		if !checkpointExists(gitJoin(checkout, gitDir)) {
+			continue
+		}
+		names, err := untrackedPathsWithSubmodules(runner, directory)
+		if err != nil {
+			slog.Warn("could not list retained untracked files in submodule", "submodule", directory, "error", err)
+			continue
+		}
+		for _, path := range names {
+			paths = append(paths, gitJoin(link, path))
+		}
+	}
+	slices.SortStableFunc(paths, checkpointPathCompare)
+	return slices.CompactFunc(paths, checkpointPathEqual), nil
 }
 
 // registeredSubmodulePaths are the submodule paths that `.gitmodules`
@@ -376,15 +413,11 @@ func inspectSnapshotCheckout(runner GitCommandRunner, checkout string, prefix st
 		}
 		head := strings.TrimSpace(headText)
 		inspection.initialized = append(inspection.initialized, SnapshotSubmodule{Path: named, Commit: head})
-		untracked, err := submoduleGit(runner, directory, []string{"ls-files", "--others", "--exclude-standard", "-z"})
+		files, err := untrackedPaths(runner, directory)
 		if err != nil {
 			return err
 		}
-		for _, raw := range snapshotNonEmptyFields(untracked, 0) {
-			file, err := core.FromGitBytes(raw)
-			if err != nil {
-				return err
-			}
+		for _, file := range files {
 			inspection.untracked = append(inspection.untracked, gitJoin(named, file))
 		}
 		if managed {

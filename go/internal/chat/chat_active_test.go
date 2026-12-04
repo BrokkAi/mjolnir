@@ -4400,3 +4400,17 @@ func TestToolCallDetailRawModeQueuesOnlyToolsInTheDrawnViewport(t *testing.T) {
 		t.Fatal("only the drawn beginning is requested")
 	}
 }
+
+func TestFeedbackBarDoesNotRenderTerminalControls(t *testing.T) {
+	initial := snapshot()
+	chat := NewChatState(&initial, nil)
+	chat.operationFeedback["test"] = "waiting\n\t\x1b[31merror\x1b[0m\rnow"
+	buffer := activeDraw(100, 24, func(frame *Frame) { renderFullFrame(frame, chat, false) })
+	text := activeBufferText(buffer)
+	if !strings.Contains(text, "waiting error now") {
+		t.Fatal(text)
+	}
+	if strings.IndexFunc(text, unicode.IsControl) >= 0 {
+		t.Fatalf("the frame carries a control character: %q", text)
+	}
+}

@@ -250,7 +250,7 @@ func subagentWriteLaunch(t *testing.T, directory string, launch jsonvalue.Object
 
 func TestSpawnOfferingBothTaskTypesKeepsItsDescription(t *testing.T) {
 	spawn := subagentSpawnDefinition(DefaultParentTools())
-	if got := subagentText(spawn, "description"); got != "Start a child in your target and filesystem using the task type's configured model and effort. Use `task_type` `straightforward` for bounded work with one clear path: mapping code, running exact build, test, or gate commands, and small mechanical edits. Use `subtle` for multi-file implementation (even from a settled design), multi-stage operational runs or troubleshooting, ambiguous diagnosis, design choices, and work with a high risk of subtle bugs. A subtle task gets a smarter, more expensive agent. Judge by scope and branching, not brief length or command runtime. Escalate stalled or incomplete `straightforward` work to `subtle` after one correction. Returns child_session_id and report_dir immediately; registration does not mean startup succeeded. Reports and startup errors arrive as messages from Mjolnir; use list_agents for status. Reports are short and point to files in report_dir. Supply the assignment and file, symbol, line-range or earlier-report pointers in instructions. Use send_message for follow-up work when an idle child's context helps. Mjolnir selects an enabled profile with the most quota, API-priced profiles last, supporting the task type's configured model and effort. An unavailable model, effort or login is an error, never replaced by another selection. Only children holding processes count against the live children limit; finished children are parked. Close children you no longer need, including failed children after reading the error. Failed-start cleanup must finish before a replacement can use its slot. A child whose record is in error, lost or stopped cannot be re-prompted; a child whose last turn failed can: send_message resumes it. A login the provider has refused stays unavailable until repaired with `mj login`." {
+	if got := subagentText(spawn, "description"); got != "Start a child in your target and filesystem using the task type's configured model and effort. Use `task_type` `straightforward` for bounded work with one clear path: mapping code, running exact build, test, or gate commands, and small mechanical edits. Use `subtle` for multi-file implementation (even from a settled design), multi-stage operational runs or troubleshooting, ambiguous diagnosis, design choices, and work with a high risk of subtle bugs. A subtle task gets a smarter, more expensive agent. Judge by scope and branching, not brief length or command runtime. Escalate stalled or incomplete `straightforward` work to `subtle` after one correction. Returns child_session_id and report_dir immediately; registration does not mean startup succeeded. Reports and startup errors arrive as messages from Mjolnir; use list_agents for status. Reports are short and point to files in report_dir. Supply the assignment and file, symbol, line-range or earlier-report pointers in instructions. Use send_message for follow-up work when an idle child's context helps. Only children holding processes count against the live children limit; finished children are parked." {
 		t.Fatal(got)
 	}
 	taskType := subagentValue(spawn, "inputSchema", "properties", "task_type")
@@ -258,8 +258,7 @@ func TestSpawnOfferingBothTaskTypesKeepsItsDescription(t *testing.T) {
 		t.Fatal(subagentValue(taskType, "enum"))
 	}
 	description := subagentText(taskType, "description")
-	if !strings.Contains(description, "`straightforward` is for bounded work with a single clear path") ||
-		!strings.Contains(description, "multi-file implementation, multi-stage operational runs or troubleshooting") ||
+	if description != "Task complexity tier: straightforward (bounded single path) or subtle (multi-file, ambiguous, or high-risk)." ||
 		strings.Contains(description, "`orchestrator`") {
 		t.Fatal(description)
 	}
@@ -737,22 +736,6 @@ func subagentDescription(t *testing.T, name string) string {
 		t.Fatalf("no %s tool", name)
 	}
 	return subagentText(tool, "description")
-}
-
-// #1160: a parent read a child's failed login as the child's report and
-// gave up on the profile. The tools say what a refused login looks like and
-// what to do about it.
-// Hard-won: #1160: a refused provider login was mistaken for a child report.
-func TestListAndSpawnSayWhatARefusedLoginLooksLike(t *testing.T) {
-	wait := subagentDescription(t, "list_agents")
-	for _, want := range []string{"failure kind login_invalid", "`mj login`", "not about the task"} {
-		if !strings.Contains(wait, want) {
-			t.Fatal(wait)
-		}
-	}
-	if spawn := subagentDescription(t, "spawn_worker"); !strings.Contains(spawn, "login the provider has refused") {
-		t.Fatal(spawn)
-	}
 }
 
 // #1161: a child that handed back is parked. The parent has to know that

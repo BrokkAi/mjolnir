@@ -1346,9 +1346,11 @@ func renderEmptyTranscript(frame *chat.Frame, transcriptArea uv.Rectangle, reaso
 			),
 			{},
 		}
-		if failure != nil && *failure != "" {
-			for _, line := range chat.RawText(*failure).Lines {
-				lines = append(lines, line.WithStyle(chat.Muted()))
+		if failure != nil {
+			if sanitized := core.SanitizeTerminalText(*failure); sanitized != "" {
+				for _, line := range chat.RawText(sanitized).Lines {
+					lines = append(lines, chat.StyledLine(core.SanitizeTerminalLine(line.String()), chat.Muted()))
+				}
 			}
 		}
 		frame.RenderWidget(chat.NewParagraph(chat.TextFrom(lines...)).WithWrap(chat.Wrap{Trim: false}), body)
@@ -1608,7 +1610,7 @@ func renderTransitionSurface(frame *chat.Frame, transcriptArea uv.Rectangle, pro
 		if session.LastError != nil {
 			reason = *session.LastError
 		}
-		cancelLine = "Operation failed: " + reason
+		cancelLine = "Operation failed: " + core.SanitizeTerminalLine(reason)
 	case operation != nil:
 		cancelLine = "This operation is at its commit boundary."
 	default:

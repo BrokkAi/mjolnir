@@ -84,3 +84,16 @@ func TestParseChronoRFC2822ReadsDatesAsChronoDoes(t *testing.T) {
 		}
 	}
 }
+
+// chrono's `%Y` pads to four digits and signs a year outside 0 to 9999; Go's
+// "2006" layout leaves the plus off.
+func TestFormatChronoYearSignsYearsOutsideZeroToNineThousandNineHundredNinetyNine(t *testing.T) {
+	for year, want := range map[int]string{
+		2026: "2026", 5: "0005", 0: "0000", 9999: "9999",
+		10000: "+10000", 262142: "+262142", -1: "-0001", -262143: "-262143",
+	} {
+		if got := FormatChronoYear(year); got != want {
+			t.Fatalf("%d: %q, want %q", year, got, want)
+		}
+	}
+}

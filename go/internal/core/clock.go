@@ -6,6 +6,7 @@
 package core
 
 import (
+	"fmt"
 	"math"
 	"strings"
 	"time"
@@ -317,6 +318,16 @@ func ParseChronoDateTime(text string) (time.Time, bool) {
 		return time.Time{}, false
 	}
 	return instant, true
+}
+
+// FormatChronoYear is chrono's `%Y`: the proleptic Gregorian year
+// zero-padded to four digits, with a sign for a year before 0 or after 9999.
+// Go's own "2006" layout leaves the plus sign off the latter.
+func FormatChronoYear(year int) string {
+	if year >= 0 && year <= 9999 {
+		return fmt.Sprintf("%04d", year)
+	}
+	return fmt.Sprintf("%+05d", year)
 }
 
 // FormatChronoRFC3339 writes t in UTC as chrono's `Utc::now().to_rfc3339()`

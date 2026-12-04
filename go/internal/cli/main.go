@@ -2857,6 +2857,10 @@ func doctorFailure(json bool) error {
 // chosen when the dashboard is ported, so until then the guard refuses to
 // take the terminal rather than half-own it.
 type terminalGuard struct {
+	// noticeOwnership keeps notices off stderr for the whole life of the
+	// guard: claimed before raw mode is enabled, released after the terminal
+	// is restored.
+	noticeOwnership     *terminalNoticeOwnership
 	keyboardEnhancement bool
 	// title is the window title last written, so it is only rewritten when
 	// it changes and cleared on exit only if it was ever set.
@@ -2898,6 +2902,10 @@ func (g *terminalGuard) copyToTerminalClipboard(text string) error {
 	return errTerminalNotPorted
 }
 
-// close restores the terminal (Rust's Drop). A guard that never took the
-// terminal has nothing to restore.
-func (g *terminalGuard) close() {}
+// close restores the terminal (Rust's Drop), then lets notices reach stderr
+// again. A guard that never took the terminal has nothing to restore.
+func (g *terminalGuard) close() {
+	if g.noticeOwnership != nil {
+		g.noticeOwnership.Close()
+	}
+}

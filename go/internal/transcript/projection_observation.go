@@ -19,12 +19,6 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
-// externalEventsItemPrefix: sessions projected before delivery rows existed
-// keep one accumulated row under `system:mailbox:external-events`. Delivery
-// rows use this prefix and an event key, so the two can never share an
-// identity.
-const externalEventsItemPrefix = "system:mailbox:delivered:"
-
 // acceptMailboxEvent records that the worker accepted a mailbox event.
 func acceptMailboxEvent(mutation *core.MaterializedSessionMutation, event *core.MailboxEvent, ordinal uint64) {
 	var senderSessionID *string
@@ -1181,7 +1175,7 @@ func answeredThrough(current *core.MaterializedSession, event *core.RelayEvent, 
 func externalEventsItemID(events []core.MailboxEvent) (string, bool) {
 	for i := range events {
 		if _, message := events[i].MessageText(); !message {
-			return externalEventsItemPrefix + events[i].Key, true
+			return core.MailboxEventsItemPrefix + events[i].Key, true
 		}
 	}
 	return "", false

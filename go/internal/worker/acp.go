@@ -1353,6 +1353,7 @@ func runBridge(ctx context.Context, spec *LaunchSpec, requests <-chan CommandReq
 	if err != nil {
 		return nil, err
 	}
+	childPID := child.command.Process.Pid
 	// kill_on_drop: whatever happens below, the child does not outlive this
 	// bridge.
 	defer func() {
@@ -1443,6 +1444,10 @@ func runBridge(ctx context.Context, spec *LaunchSpec, requests <-chan CommandReq
 	_, plannedReload := restart.(SessionRestartReloadLaunchConfig)
 	plannedReload = plannedReload && result == nil
 	var retirementError error
+	retirement := "not_restarted"
+	if childReaped {
+		retirement = "exited_before_shutdown"
+	}
 	restarting := (result == nil && restart != nil) || (result != nil && openedNow != nil)
 	// Dropping the transport closes the supervisor's stdin. Give it time to
 	// terminate and reap the complete bridge process group before killing the
@@ -1455,6 +1460,7 @@ func runBridge(ctx context.Context, spec *LaunchSpec, requests <-chan CommandReq
 			exited := child.wait(5 * time.Second)
 			switch {
 			case exited && child.waitErr != nil && child.state == nil:
+				retirement = fmt.Sprintf("wait_error:%v;killed", child.waitErr)
 				if plannedReload {
 					retirementError = fmt.Errorf("wait for retiring ACP supervisor: %v", child.waitErr)
 				} else {
@@ -1462,11 +1468,15 @@ func runBridge(ctx context.Context, spec *LaunchSpec, requests <-chan CommandReq
 				}
 				exited = false
 			case exited:
+				retirement = "exited:" + bridgeExitStatus(child.state)
 				if plannedReload && !child.state.Success() {
 					retirementError = fmt.Errorf("ACP supervisor did not confirm bridge retirement: %s", bridgeExitStatus(child.state))
 				}
-			case plannedReload:
-				retirementError = errors.New("ACP supervisor timed out before confirming bridge retirement")
+			default:
+				retirement = "killed_after_5s_timeout"
+				if plannedReload {
+					retirementError = errors.New("ACP supervisor timed out before confirming bridge retirement")
+				}
 			}
 			if !exited {
 				if err := child.command.Process.Kill(); err != nil && !errors.Is(err, os.ErrProcessDone) {
@@ -1529,6 +1539,29 @@ func runBridge(ctx context.Context, spec *LaunchSpec, requests <-chan CommandReq
 	if stderrResult.err != nil {
 		mergeDriveError(&restart, &result, stderrResult.err)
 		tail = ""
+	}
+	_, resumed := restart.(SessionRestartResume)
+	if (result == nil && resumed) || (result != nil && openedNow != nil) {
+		restartReason := "forced_resume"
+		var resultText any
+		if result != nil {
+			restartReason = "bridge_error"
+			resultText = fmt.Sprintf("%v", result)
+		}
+		var sessionID any
+		if openedNow != nil {
+			sessionID = openedNow.nativeSessionID
+		}
+		actionable, _ := actionableStderrTail(tail)
+		slog.Warn("ACP bridge retired before restart",
+			"harness", spec.Harness.DisplayName(),
+			"session_id", sessionID,
+			"child_pid", childPID,
+			"retirement", retirement,
+			"restart_reason", restartReason,
+			"error", resultText,
+			"stderr_bytes", len(tail),
+			"stderr_tail", actionable)
 	}
 	if !restarting && result != nil {
 		if actionable, ok := actionableStderrTail(tail); ok {
