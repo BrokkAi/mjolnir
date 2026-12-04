@@ -645,8 +645,9 @@ func renderDisclosureEntry(entry *core.ChatEntry, width int, expanded map[Transc
 				rows = append(rows, TruncateLineToWidth(header, width))
 				track.Copies = append(track.Copies, rowCopy{})
 				if continuation != nil {
-					rows = append(rows, TruncateLineToWidth(*continuation, width))
-					track.Copies = append(track.Copies, rowCopy{})
+					wrapped := WrapStyledLine(*continuation, width, roleGutterWidth)
+					track.Copies = append(track.Copies, make([]rowCopy, len(wrapped))...)
+					rows = append(rows, wrapped...)
 				}
 			}
 		}
