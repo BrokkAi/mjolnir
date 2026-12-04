@@ -1680,7 +1680,7 @@ func removeEmptyTrackedDirectory(root *ConfinedDir, relative string) error {
 		return nil
 	}
 	err = directory.RemoveDir(name)
-	if err == nil || errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) || errors.Is(err, syscall.ENOTEMPTY) {
+	if err == nil || errors.Is(err, fs.ErrNotExist) || memoryRemoveDirRaced(err) {
 		return nil
 	}
 	return fmt.Errorf("remove empty tracked memory directory %s: %w", relative, err)

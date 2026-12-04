@@ -5,7 +5,19 @@
 
 package core
 
-import "strings"
+import (
+	"errors"
+	"strings"
+
+	"golang.org/x/sys/windows"
+)
+
+// memoryRemoveDirRaced reports Rust's io::ErrorKind NotADirectory or
+// DirectoryNotEmpty, which Rust's std maps from ERROR_DIRECTORY and
+// ERROR_DIR_NOT_EMPTY: the entry changed between the check and the removal.
+func memoryRemoveDirRaced(err error) bool {
+	return errors.Is(err, windows.ERROR_DIRECTORY) || errors.Is(err, windows.ERROR_DIR_NOT_EMPTY)
+}
 
 func setRenderDirectoryWritable(*ConfinedDir) error { return nil }
 
