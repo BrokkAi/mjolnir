@@ -519,8 +519,12 @@ pub(super) async fn enforce_execution_mode(
 
 /// The ACP enforcement for this launch, based on harness and target policy.
 pub(super) fn session_enforcement(spec: &LaunchSpec) -> Option<ExecutionEnforcement> {
-    spec.harness
-        .resolve_execution_enforcement(spec.execution_policy, spec.approval_choices)
+    if spec.discovery {
+        None
+    } else {
+        spec.harness
+            .resolve_execution_enforcement(spec.execution_policy, spec.approval_choices)
+    }
 }
 
 /// Select a config option an execution policy requires besides its mode,
@@ -673,7 +677,7 @@ pub(super) struct ModeRefusal {
     pub(super) error: anyhow::Error,
     pub(super) text: String,
     /// The bridge does not offer the mode at all, as opposed to refusing a
-    /// request for it. Only Claude has a safe mode to take instead.
+    /// request for it.
     pub(super) unoffered: bool,
 }
 
@@ -808,11 +812,8 @@ pub(super) fn refused_policy_warning(
 /// is never looser than the policy, and Plan can always be left.
 const PLAN_EXIT_DEFAULT_MODE: &str = "default";
 
-/// Answer a refused policy mode. Claude takes its default mode, which asks
-/// before every change, so whatever mode the session held (a restored
-/// bypassPermissions included) never outlives the refusal. Returns the
-/// warning to show, or `None` for a harness with no such safe mode, whose
-/// caller decides.
+/// Answer a refused policy mode with a known protective alternative.
+/// Returns a warning, or `None` when no suitable alternative is offered.
 pub(super) async fn take_safe_mode(
     connection: &ConnectionTo<Agent>,
     session_id: &SessionId,
@@ -822,15 +823,34 @@ pub(super) async fn take_safe_mode(
     modes: &mut Option<SessionModeState>,
     refusal: &ModeRefusal,
 ) -> Result<Option<String>> {
-    if harness != HarnessKind::Claude {
+    // Only modes explicitly known to be at least as protective belong here.
+    // Claude's existing refusal handling applies to all its policy modes;
+    // Antigravity's default asks before acting while auto uses its sandbox.
+    let desired = enforcement.and_then(ExecutionEnforcement::acp_mode);
+    let candidates: &[&str] = match (harness, desired) {
+        (HarnessKind::Claude, _) => &["default"],
+        (HarnessKind::Antigravity, Some("auto")) if refusal.unoffered => &["default"],
+        _ => &[],
+    };
+    let selector = enforcement.and_then(ExecutionEnforcement::acp_mode_selector);
+    let Some(&safe_mode) = candidates.iter().find(|&&mode| {
+        harness == HarnessKind::Claude
+            || mj_core::acp::execution_mode_option(config_options, selector, mode).is_some()
+            || modes.as_ref().is_some_and(|modes| {
+                modes
+                    .available_modes
+                    .iter()
+                    .any(|item| item.id.to_string() == mode)
+            })
+    }) else {
         return Ok(None);
-    }
+    };
     enforce_execution_mode(
         connection,
         session_id,
         harness,
         None,
-        PLAN_EXIT_DEFAULT_MODE,
+        safe_mode,
         config_options,
         modes,
     )
@@ -845,7 +865,7 @@ pub(super) async fn take_safe_mode(
 }
 
 /// Leave Plan for the policy mode, returning the warning to show when the
-/// harness refused it and the session took Claude's default mode instead.
+/// harness refused it and the session took a protective mode instead.
 /// A policy that sets no mode leaves Plan for the harness default.
 pub(super) async fn leave_plan_for_policy(
     connection: &ConnectionTo<Agent>,
@@ -901,7 +921,7 @@ pub(super) async fn leave_plan_for_policy(
 
 /// Reassert the policy after the session's model moved. A harness that
 /// refuses the policy mode stays usable with a warning instead of ending:
-/// Claude takes its default mode, another harness keeps its own.
+/// A known protective alternative is selected when one is offered.
 ///
 /// A model change can move the bridge's mode, and its answer need not say
 /// so (a legacy mode list, or an empty catalogue the worker keeps its own

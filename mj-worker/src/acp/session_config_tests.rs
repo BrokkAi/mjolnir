@@ -225,6 +225,7 @@ fn launch(root: &std::path::Path, script: PathBuf, saved: AcceptedSessionConfig)
         initial_model: None,
         harness: HarnessKind::Kimi,
         execution_policy: ExecutionPolicy::ConfiguredApprovals,
+        discovery: false,
         approval_choices: Default::default(),
         acp_activity: AcpActivityClock::default(),
         step_clock: StepClock::default(),
@@ -1822,5 +1823,86 @@ async fn worker_owned_model_recovery_survives_adoption_until_answer_or_bridge_ex
         runtime_result.unwrap().unwrap();
         drain_result.unwrap();
         assert!(relay.live_session_baseline().unwrap().questions.is_empty());
+    }
+}
+
+#[tokio::test]
+async fn antigravity_unoffered_auto_selects_protective_mode_or_reports_failure() {
+    for (offer_default, discovery) in [(true, false), (false, false), (false, true)] {
+        let root = tempfile::tempdir().unwrap();
+        let script = root.path().join("modes.py");
+        std::fs::write(&script, r#"
+import json, sys
+modes = ['default', 'accept-edits', 'plan'] if sys.argv[1] == 'yes' else ['accept-edits', 'plan']
+for line in sys.stdin:
+    req = json.loads(line)
+    if 'id' not in req: continue
+    method = req.get('method')
+    result = {}
+    if method == 'initialize': result = {'protocolVersion': 1}
+    elif method == 'session/new':
+        result = {'sessionId':'native', 'modes':{'currentModeId':modes[0], 'availableModes':[{'id':m,'name':m} for m in modes]}}
+    elif method == 'session/set_mode': assert req['params']['modeId'] == 'default'
+    print(json.dumps({'jsonrpc':'2.0','id':req['id'],'result':result}), flush=True)
+"#).unwrap();
+        let mut spec = launch(root.path(), script, AcceptedSessionConfig::default());
+        spec.harness = HarnessKind::Antigravity;
+        spec.environment.insert(
+            "MJ_ANTIGRAVITY_HOME".into(),
+            root.path().to_string_lossy().into_owned(),
+        );
+        spec.resume_session = None;
+        spec.discovery = discovery;
+        spec.args
+            .push(if offer_default { "yes" } else { "no" }.into());
+        let (commands, requests) = mpsc::channel(8);
+        let (tx, mut events) = mpsc::channel(64);
+        let runtime = mj_core::runtime::spawn(run(spec, requests, tx));
+        let mut warning = None;
+        let mut fault = None;
+        let mut mode = None;
+        loop {
+            match next(&mut events).await {
+                RuntimeEvent::Warning { message } => warning = Some(message),
+                RuntimeEvent::SessionFault { message } => fault = Some(message),
+                RuntimeEvent::SessionModesConfigured { modes } => {
+                    mode = modes.map(|m| m.current_mode_id.to_string());
+                    if offer_default {
+                        break;
+                    }
+                }
+                RuntimeEvent::SessionConfigured { .. } if discovery => break,
+                RuntimeEvent::Stopped => break,
+                _ => {}
+            }
+        }
+        if offer_default {
+            assert_eq!(
+                mode.as_deref(),
+                Some("default"),
+                "fault: {fault:?}, warning: {warning:?}"
+            );
+            let warning = warning.expect("fallback notice");
+            assert!(
+                warning.contains("auto")
+                    && warning.contains("default")
+                    && warning.contains("does not offer"),
+                "{warning}"
+            );
+        } else if discovery {
+            assert!(fault.is_none());
+        } else {
+            assert!(
+                fault
+                    .expect("visible failure")
+                    .contains("does not offer the auto mode")
+            );
+        }
+        drop(commands);
+        let result = tokio::time::timeout(Duration::from_secs(10), runtime)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(result.is_ok(), offer_default || discovery);
     }
 }

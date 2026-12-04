@@ -33,6 +33,7 @@ pub(super) fn spec(
         initial_model: None,
         harness: HarnessKind::Grok,
         execution_policy: ExecutionPolicy::ConfiguredApprovals,
+        discovery: false,
         approval_choices: Default::default(),
         acp_activity: AcpActivityClock::default(),
         step_clock: StepClock::default(),

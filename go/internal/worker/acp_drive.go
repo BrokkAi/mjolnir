@@ -2039,12 +2039,23 @@ func steeringSupportedFromMeta(meta schema.Meta) bool {
 	return enabled
 }
 
+// promptSteerPrepareError is Rust's PromptSteerError::Prepare: the steering
+// prompt could not be prepared, so nothing reached the bridge.
+type promptSteerPrepareError struct{ message string }
+
+func (e promptSteerPrepareError) Error() string { return e.message }
+
 // PendingSteer is a steering request waiting for the bridge's
-// acknowledgement.
+// acknowledgement (Rust's PendingSteer with its PendingSteerMode): exactly
+// one of response and prompt is set.
 type PendingSteer struct {
 	requestID       string
 	queuedCommandID string
-	response        <-chan asyncResult[any]
+	// response is a `_session/steering` request's answer.
+	response <-chan asyncResult[any]
+	// prompt is a concurrent `session/prompt`'s answer; a failure to
+	// prepare the prompt is a promptSteerPrepareError.
+	prompt <-chan asyncResult[promptAnswer]
 	// drop drops the steering request, cancelling it while it still waits
 	// for its answer (Rust drops the pinned future).
 	drop context.CancelFunc
@@ -2077,19 +2088,48 @@ func resolveAttachments(root string, prompt []schema.ContentBlock) ([]schema.Con
 	return resolved, nil
 }
 
-func startSteer(ctx context.Context, connection *acp.Connection, sessionID schema.SessionId, requestID string, steeringPrompt core.ClaimedSteeringPrompt) PendingSteer {
-	response := make(chan asyncResult[any], 1)
+// resolveSteeringPrompt is the steering prompt with its attachments
+// resolved, loading them from the attachment root when it names one.
+func resolveSteeringPrompt(steeringPrompt core.ClaimedSteeringPrompt) ([]schema.ContentBlock, error) {
+	prompt := steeringPrompt.Prompt
+	if steeringPrompt.AttachmentRoot != nil {
+		resolved, err := resolveAttachments(*steeringPrompt.AttachmentRoot, prompt)
+		if err != nil {
+			return nil, err
+		}
+		prompt = resolved
+	}
+	return prompt, nil
+}
+
+func startSteer(ctx context.Context, connection *acp.Connection, sessionID schema.SessionId, requestID string, steeringPrompt core.ClaimedSteeringPrompt, usePromptSteering bool) PendingSteer {
+	queuedCommandID := steeringPrompt.QueuedCommandID
 	callCtx, drop := context.WithCancel(context.WithoutCancel(ctx))
-	go func() {
-		defer drop()
-		prompt := steeringPrompt.Prompt
-		if steeringPrompt.AttachmentRoot != nil {
-			resolved, err := resolveAttachments(*steeringPrompt.AttachmentRoot, prompt)
+	if usePromptSteering {
+		response := make(chan asyncResult[promptAnswer], 1)
+		go func() {
+			defer drop()
+			prompt, err := resolveSteeringPrompt(steeringPrompt)
 			if err != nil {
-				response <- asyncResult[any]{err: acpDisplayError{acpInternalError(err.Error())}}
+				response <- asyncResult[promptAnswer]{err: promptSteerPrepareError{err.Error()}}
 				return
 			}
-			prompt = resolved
+			if prompt == nil {
+				prompt = []schema.ContentBlock{}
+			}
+			var result promptAnswer
+			err = acpCallError(connection.Call(callCtx, "session/prompt", schema.PromptRequest{SessionID: sessionID, Prompt: prompt}, &result))
+			response <- asyncResult[promptAnswer]{value: result, err: err}
+		}()
+		return PendingSteer{requestID: requestID, queuedCommandID: queuedCommandID, prompt: response, drop: drop}
+	}
+	response := make(chan asyncResult[any], 1)
+	go func() {
+		defer drop()
+		prompt, err := resolveSteeringPrompt(steeringPrompt)
+		if err != nil {
+			response <- asyncResult[any]{err: acpDisplayError{acpInternalError(err.Error())}}
+			return
 		}
 		if prompt == nil {
 			prompt = []schema.ContentBlock{}
@@ -2102,7 +2142,7 @@ func startSteer(ctx context.Context, connection *acp.Connection, sessionID schem
 			}},
 		}
 		var raw json.RawMessage
-		err := acpCallError(connection.Call(callCtx, sessionSteeringMethod, params, &raw))
+		err = acpCallError(connection.Call(callCtx, sessionSteeringMethod, params, &raw))
 		if err != nil {
 			response <- asyncResult[any]{err: err}
 			return
@@ -2114,7 +2154,7 @@ func startSteer(ctx context.Context, connection *acp.Connection, sessionID schem
 		}
 		response <- asyncResult[any]{value: value}
 	}()
-	return PendingSteer{requestID: requestID, queuedCommandID: steeringPrompt.QueuedCommandID, response: response, drop: drop}
+	return PendingSteer{requestID: requestID, queuedCommandID: queuedCommandID, response: response, drop: drop}
 }
 
 // steerOutcomeDebug is Rust's `{outcome:?}` of a steering result.
@@ -2222,6 +2262,9 @@ func settleSteerAtTurnEnd(ctx context.Context, events *runtimeEventQueue, pendin
 		return nil
 	}
 	*pendingSteer = nil
+	if pending.prompt != nil {
+		panic("prompt steering is promoted before turn end")
+	}
 	timer := time.NewTimer(2 * time.Second)
 	defer timer.Stop()
 	select {

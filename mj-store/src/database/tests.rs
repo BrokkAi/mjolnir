@@ -3579,6 +3579,59 @@ fn projection_page_records_steering_at_its_frontier_and_a_full_replace_clears_it
 }
 
 #[test]
+fn session_notices_wait_for_delivery_and_are_removed_with_their_session() {
+    let directory = tempfile::tempdir().unwrap();
+    let database = directory.path().join("hel.sqlite3");
+    save_session_to(&database, &session("session-1", "project-1")).unwrap();
+    save_session_to(&database, &session("session-2", "project-1")).unwrap();
+    let mut connection = open(&database).unwrap();
+    let tx = connection.transaction().unwrap();
+    let first =
+        notices::enqueue_session_notice_with(&tx, "session-1", "Restart failed: nope").unwrap();
+    let second =
+        notices::enqueue_session_notice_with(&tx, "session-1", "Suspend failed: nope").unwrap();
+    notices::enqueue_session_notice_with(&tx, "session-2", "Move failed: nope").unwrap();
+    tx.commit().unwrap();
+
+    assert_ne!(first.command_id, second.command_id);
+    let pending = notices::load_session_notices_from(&connection, "session-1").unwrap();
+    assert_eq!(pending.len(), 2);
+    assert_eq!(pending[0].text, "Restart failed: nope");
+    assert_eq!(
+        notices::load_all_session_notices_from(&connection)
+            .unwrap()
+            .len(),
+        3
+    );
+
+    let tx = connection.transaction().unwrap();
+    notices::delete_session_notice_with(&tx, &first.command_id).unwrap();
+    notices::delete_session_notice_with(&tx, "action-notice-missing").unwrap();
+    tx.commit().unwrap();
+    assert_eq!(
+        notices::load_session_notices_from(&connection, "session-1")
+            .unwrap()
+            .len(),
+        1
+    );
+
+    connection
+        .execute("DELETE FROM sessions WHERE session_id = 'session-1'", [])
+        .unwrap();
+    assert!(
+        notices::load_session_notices_from(&connection, "session-1")
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        notices::load_all_session_notices_from(&connection)
+            .unwrap()
+            .len(),
+        1
+    );
+}
+
+#[test]
 fn projection_page_advances_the_frontier_only_when_the_whole_page_commits() {
     let directory = tempfile::tempdir().unwrap();
     let database = directory.path().join("hel.sqlite3");
