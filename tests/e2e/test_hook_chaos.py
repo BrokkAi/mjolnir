@@ -31,6 +31,7 @@ HOOKS = [
     "live_sync_worker_prepared",
     "live_suspend_published_intent",
     "live_suspend_worker_stopped",
+    "live_suspend_seal_committed",
 ]
 
 
@@ -279,7 +280,7 @@ def run_hook(lab: Lab, hook: str) -> None:
 
     start_session(lab, title)
 
-    if hook in {"live_suspend_published_intent", "live_suspend_worker_stopped"}:
+    if hook in {"live_suspend_published_intent", "live_suspend_worker_stopped", "live_suspend_seal_committed"}:
         session = wait_session(lab, title, {"running"})
         session_id = str(session["id"])
         raw = lab.project / "raw-sentinel"
@@ -296,7 +297,8 @@ def run_hook(lab: Lab, hook: str) -> None:
             raise ScenarioFailure(f"suspend returned {status}: {result!r}")
         wait_hook(lab, hook)
         with sqlite3.connect(f"file:{lab.data / 'mj.sqlite3'}?mode=ro", uri=True) as db:
-            row = db.execute("SELECT m.generation, s.generation FROM session_mirrors m JOIN session_suspend_generations s USING(session_id) WHERE m.session_id=?", (session_id,)).fetchone()
+            table = "session_mirror_seals" if hook == "live_suspend_seal_committed" else "session_suspend_generations"
+            row = db.execute(f"SELECT m.generation, s.generation FROM session_mirrors m JOIN {table} s USING(session_id) WHERE m.session_id=?", (session_id,)).fetchone()
         if row is None or row[0] != row[1]:
             raise ScenarioFailure(f"published intent does not name the mirror: {row!r}")
         crash_and_restart_daemon(lab, hook, port, 1)

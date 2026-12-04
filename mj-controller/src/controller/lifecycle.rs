@@ -3649,6 +3649,9 @@ impl Controller {
                     "persist stopped state after target cleanup",
                     &persist,
                 )?;
+                if matches!(verified, VerifiedSuspendSource::Mirror(_)) {
+                    mj_core::test_hooks::reach_test_hook("live_suspend_seal_committed")?;
+                }
                 Ok(deferred)
             },
         )
