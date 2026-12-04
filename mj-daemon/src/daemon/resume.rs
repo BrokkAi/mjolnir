@@ -80,15 +80,21 @@ impl RuntimeState {
             )
         })
         .await?;
-        ensure!(
-            loss.is_some()
-                || matches!(
-                    session.state,
-                    SessionState::Error | SessionState::Disconnected
-                ),
-            "The host is reachable but its worker is disconnected. Restore the worker connection, then run the command again"
-        );
-        Ok(loss)
+        use mj_controller::controller::environment::TargetLossClassification;
+        match loss {
+            TargetLossClassification::Lost(evidence) => Ok(Some(*evidence)),
+            TargetLossClassification::Missing => Ok(None),
+            TargetLossClassification::Reachable => {
+                ensure!(
+                    matches!(
+                        session.state,
+                        SessionState::Error | SessionState::Disconnected
+                    ),
+                    "The host is reachable but its worker is disconnected. Restore the worker connection, then run the command again"
+                );
+                Ok(None)
+            }
+        }
     }
 
     async fn admit_disconnected_target_loss(

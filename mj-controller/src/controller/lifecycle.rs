@@ -3377,23 +3377,29 @@ impl Controller {
                     targets::quiesce_plan(&backend, session_id)?.is_some(),
                     "session {session_id} retained a non-Podman target after stopping"
                 );
-                let clone_prerequisite =
-                    match super::resume::select_restore_source(&previous, &self.config)? {
+                ensure!(
+                    self.state.owns_environment(session_id) == Some(true),
+                    "only an environment owner can retire a deferred target"
+                );
+                let cleanup = || -> Result<()> {
+                    let clone_prerequisite = match super::resume::select_verified_restore_source(
+                        &previous,
+                        &self.config,
+                    )? {
                         super::resume::RestoreSource::LegacyArchive(checkpoint) => {
                             super::worktree::clone_retirement_prerequisite_for_checkpoint(
                                 &checkpoint,
                             )
                         }
-                        super::resume::RestoreSource::Mirror(_)
-                        | super::resume::RestoreSource::None => {
+                        super::resume::RestoreSource::Mirror(_) => {
                             super::worktree::CloneRetirementPrerequisite::None
                         }
+                        super::resume::RestoreSource::None => {
+                            anyhow::bail!(
+                                "deferred target cleanup kept the checkout: no verified recovery copy exists"
+                            )
+                        }
                     };
-                ensure!(
-                    self.state.owns_environment(session_id) == Some(true),
-                    "only an environment owner can retire a deferred target"
-                );
-                if let Err(error) =
                     super::environment::retire_session_environment_with_clone_prerequisite(
                         &previous,
                         &self.config,
@@ -3401,7 +3407,8 @@ impl Controller {
                         BranchDisposition::Keep,
                         clone_prerequisite,
                     )
-                {
+                };
+                if let Err(error) = cleanup() {
                     let record = self.state.sessions.get_mut(session_id).unwrap();
                     record.updated_at = now();
                     record.last_error = Some(format!("deferred target cleanup failed: {error:#}"));

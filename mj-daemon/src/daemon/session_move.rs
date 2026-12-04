@@ -1779,6 +1779,115 @@ mod admission_tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn missing_remote_container_move_preparation_uses_unavailable_source_path() {
+        const CHILD: &str = "MJ_TEST_MISSING_CONTAINER_MOVE";
+        if std::env::var_os(CHILD).is_none() {
+            let root = tempfile::tempdir().unwrap();
+            let bin = root.path().join("bin");
+            std::fs::create_dir(&bin).unwrap();
+            mj_core::test_hooks::install_fake_command(
+                &bin,
+                "ssh",
+                "case \" $* \" in *' -O check '*|*' ControlMaster=yes '*) exit 0 ;; esac\nexit 1\n",
+            );
+            let path = std::env::join_paths(
+                std::iter::once(bin)
+                    .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
+            )
+            .unwrap();
+            IsolatedTest::new(test_name(
+                module_path!(),
+                "missing_remote_container_move_preparation_uses_unavailable_source_path",
+            ))
+            .env(CHILD, "1")
+            .env("PATH", path)
+            .isolated_store(root.path())
+            .run();
+            return;
+        }
+        use mj_core::config::{Config, HarnessKind, HarnessProfile, SshConnection, TargetTemplate};
+        use mj_core::state::TargetLocator;
+        let _writer = mj_controller::database::install_isolated_test_writer();
+        let root = mj_core::config::DataLayout::current().root().to_path_buf();
+        let repository = mj_controller::controller::test_support::committed_repository();
+        let mut config = Config::default();
+        for id in ["codex", "other"] {
+            let home = root.join(id);
+            std::fs::create_dir_all(&home).unwrap();
+            config
+                .profiles
+                .insert(id.into(), HarnessProfile::new(HarnessKind::Codex, home));
+        }
+        config.targets.insert(
+            "remote".into(),
+            TargetTemplate::SshPodman {
+                ssh: SshConnection {
+                    host: "builder.test".into(),
+                    user: None,
+                    identity_file: None,
+                    extra_args: vec![],
+                },
+                container: serde_json::from_value(serde_json::json!({})).unwrap(),
+            },
+        );
+        config
+            .targets
+            .insert("local".into(), TargetTemplate::LocalBare);
+        config.bundles.insert(
+            "project".into(),
+            mj_controller::controller::test_support::local_bundle(repository.path()),
+        );
+        config.save().unwrap();
+        let mut session = super::super::tests::runtime_test_session(
+            "0123456789abcdef0123456789abcdef",
+            mj_core::workspace::DEFAULT_WORKSPACE_ID,
+            SessionState::Running,
+        );
+        session.target_template_id = "remote".into();
+        session.target = Some(Box::new(TargetLocator::SshPodman {
+            host: "builder.test".into(),
+            container_id: mj_core::targets::resource_name(&session.id).unwrap(),
+            workspace_storage: Default::default(),
+            borrowed_from: None,
+        }));
+        mj_controller::database::save_session(&session).unwrap();
+        let remote = mj_controller::session_manager::spawn_remote_session_manager().unwrap();
+        let recovery = remote.control.session_gate.clone();
+        let mut upgrades = crate::worker_upgrade::WorkerUpgradeCoordinator::spawn(
+            remote.control.clone(),
+            &recovery,
+        );
+        let state = Arc::new(RuntimeState::new_with_controller_loader(
+            remote.control.clone(),
+            Controller::load().unwrap(),
+            recovery,
+            upgrades.observer(),
+            Vec::new(),
+            Controller::load,
+        ));
+        let catalog = mj_controller::profile_catalog::ProfileCatalog::new(CancellationToken::new());
+        assert!(state.profile_catalog.set(catalog).is_ok());
+        let selection = MoveSelection {
+            session_id: session.id.clone(),
+            profile_id: Some("other".into()),
+            target_template_id: Some("local".into()),
+            oracle: Some(false),
+            oracle_choice: None,
+            subagents: Some(mj_core::subagent::SubagentPolicy::None),
+            consent: Default::default(),
+            skip_keep_paths: Vec::new(),
+            clear_resource_allocation: true,
+            additional_mounts: None,
+            resource_allocation: None,
+        };
+        let prepared = state.prepare_move_session(selection).await.unwrap();
+        assert!(prepared.source_unavailable);
+        assert!(prepared.active);
+        assert!(prepared.source_recovery.is_none());
+        upgrades.shutdown().await.unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn gone_source_move_gives_resume_hint_without_transition() {
         const CHILD: &str = "MJ_RECOVERY_MOVE_ADMISSION_TEST";
         if std::env::var_os(CHILD).is_none() {

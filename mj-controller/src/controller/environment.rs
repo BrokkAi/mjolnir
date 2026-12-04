@@ -1246,12 +1246,19 @@ pub fn removed_placement_loss(
     })
 }
 
+#[derive(Debug)]
+pub enum TargetLossClassification {
+    Reachable,
+    Missing,
+    Lost(Box<ConfirmedTargetLoss>),
+}
+
 /// Classify loss only for an explicit user operation; network failure alone is unknown.
 pub fn classify_target_loss(
     controller: &Controller,
     session_id: &str,
     executor: &impl CommandExecutor,
-) -> Result<Option<ConfirmedTargetLoss>> {
+) -> Result<TargetLossClassification> {
     let session = controller
         .state
         .sessions
@@ -1284,7 +1291,7 @@ pub fn classify_target_loss(
         session.machine_id.as_ref(),
         &controller.config,
     ) {
-        return Ok(Some(evidence));
+        return Ok(TargetLossClassification::Lost(Box::new(evidence)));
     }
     let host = session
         .machine_id
@@ -1294,8 +1301,8 @@ pub fn classify_target_loss(
     let (backend, _) = controller.worker_placement(session_id)?;
     let availability = target_availability_with_start(controller, session_id, executor, false);
     match availability {
-        Ok(TargetAvailability::Reachable) => Ok(None),
-        Ok(TargetAvailability::Missing) => Ok(None),
+        Ok(TargetAvailability::Reachable) => Ok(TargetLossClassification::Reachable),
+        Ok(TargetAvailability::Missing) => Ok(TargetLossClassification::Missing),
         _ => {
             let Some(instance) = mj_core::ec2_records::lookup_ec2_host_for_locator(&backend) else {
                 if let Err(error) = availability {
@@ -1326,7 +1333,7 @@ pub fn classify_target_loss(
                 );
             }
             evidence.ec2 = Some(instance);
-            Ok(Some(evidence))
+            Ok(TargetLossClassification::Lost(Box::new(evidence)))
         }
     }
 }
@@ -1874,6 +1881,31 @@ mod tests {
         }
     }
 
+    #[test]
+    fn running_missing_container_is_distinct_from_a_disconnected_worker() {
+        let session_id = "0123456789abcdef0123456789abcdef";
+        let mut controller =
+            crate::controller::lifecycle::test_fixtures::stopped_podman_cleanup_controller(
+                session_id,
+            );
+        controller.state.sessions.get_mut(session_id).unwrap().state =
+            mj_core::state::SessionState::Running;
+        let missing = crate::controller::lifecycle::test_fixtures::DeferredCleanupExecutor {
+            statuses: std::sync::Mutex::new(vec![1]),
+        };
+        assert!(matches!(
+            classify_target_loss(&controller, session_id, &missing).unwrap(),
+            TargetLossClassification::Missing
+        ));
+        let reachable = crate::controller::lifecycle::test_fixtures::DeferredCleanupExecutor {
+            statuses: std::sync::Mutex::new(vec![0]),
+        };
+        assert!(matches!(
+            classify_target_loss(&controller, session_id, &reachable).unwrap(),
+            TargetLossClassification::Reachable
+        ));
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn removed_host_retirement_does_not_contact_host() {
         const TEST: &str = "removed_host_retirement_does_not_contact_host";
@@ -2031,9 +2063,11 @@ mod tests {
             terminated: true,
             calls: std::sync::atomic::AtomicUsize::new(0),
         };
-        let loss = classify_target_loss(&controller, &session.id, &terminated)
-            .unwrap()
-            .unwrap();
+        let TargetLossClassification::Lost(loss) =
+            classify_target_loss(&controller, &session.id, &terminated).unwrap()
+        else {
+            panic!("expected loss")
+        };
         let original_config = std::fs::read_to_string(&config_path).unwrap();
         std::fs::write(
             &config_path,

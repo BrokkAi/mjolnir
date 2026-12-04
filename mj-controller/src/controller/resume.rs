@@ -2561,14 +2561,20 @@ impl Controller {
         drop(previous_checkout);
         if !(matches!(
             previous.state,
-            SessionState::Stopped | SessionState::Lost | SessionState::Error
+            SessionState::Stopped | SessionState::Lost | SessionState::Error | SessionState::Running
         ) || (transferring_workspace && previous.state == SessionState::Closing))
         {
             bail!("session {session_id} is not stopped, lost, or retryable");
         }
-        if !transferring_workspace && previous.state == SessionState::Error && previous.target.is_some() {
+        if previous.state == SessionState::Running && (transferring_workspace || previous.target.is_none()) {
+            bail!("session {session_id} is not stopped, lost, or retryable");
+        }
+        if !transferring_workspace && matches!(previous.state, SessionState::Error | SessionState::Running) && previous.target.is_some() {
             use super::environment::{ResumeEnvironment, classify_resume_environment};
             let condition = if loss.is_some() { ResumeEnvironment::Absent } else { classify_resume_environment(self, session_id, executor) };
+            if previous.state == SessionState::Running && !matches!(condition, ResumeEnvironment::RetainedContainerMissing) {
+                bail!("session {session_id} is not stopped, lost, or retryable");
+            }
             if !matches!(&condition, ResumeEnvironment::Absent | ResumeEnvironment::Unknown(_)) {
                 ensure!(profile_id == previous.last_profile && target_id == previous.target_template_id,
                     "Resume repairs the existing environment; resume with its current profile and target, then use Move to change them");

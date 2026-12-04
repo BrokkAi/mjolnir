@@ -73,6 +73,34 @@ fn a_close_whose_checkpoint_failed_with_a_live_worker_returns_to_its_previous_st
 }
 
 #[test]
+fn deferred_cleanup_keeps_checkout_when_published_mirror_file_is_missing() {
+    if !in_isolated_store("deferred_cleanup_keeps_checkout_when_published_mirror_file_is_missing") {
+        return;
+    }
+    let _writer = crate::database::install_isolated_test_writer();
+    let session_id = "0123456789abcdef0123456789abcdef";
+    let mut controller = stopped_podman_cleanup_controller(session_id);
+    persist_controller_fixture(&mut controller);
+    let manifest = serde_json::json!({
+        "files": [{"path":"history", "sync_type":"whole_file", "inode":null,
+            "storage":"missing", "len":1, "sha256":null, "chunk_hashes":[],
+            "tail_sha256":null, "page_size":null, "page_hashes":[], "patches":[]}],
+        "repositories_covered":[], "primary_repository":null, "worker_fields_ordinal":0,
+        "trigger":"test", "git":{"type":"borrowed"}, "git_ordinal":null, "git_notices":[]
+    });
+    crate::database::publish_generation(session_id, 1, 0, "one", &manifest.to_string()).unwrap();
+    let executor = RecordingTargets::default();
+    let error = crate::controller::test_support::worker_test_scope(session_id, || {
+        controller.cleanup_stopped_target_with(session_id, &executor, |_| Ok(()))
+    })
+    .unwrap_err();
+    assert!(format!("{error:#}").contains("no verified recovery copy"));
+    assert!(controller.state.sessions[session_id].target.is_some());
+    assert!(controller.state.sessions[session_id].last_error.is_some());
+    assert!(executor.commands.lock().unwrap().is_empty());
+}
+
+#[test]
 fn deferred_cleanup_failure_is_visible_and_successful_retry_clears_it() {
     if !in_isolated_store("deferred_cleanup_failure_is_visible_and_successful_retry_clears_it") {
         return;
@@ -82,6 +110,17 @@ fn deferred_cleanup_failure_is_visible_and_successful_retry_clears_it() {
 
     let session_id = "0123456789abcdef0123456789abcdef";
     let mut controller = stopped_podman_cleanup_controller(session_id);
+    let archive_dir = tempfile::tempdir().unwrap();
+    controller
+        .state
+        .sessions
+        .get_mut(session_id)
+        .unwrap()
+        .checkpoint = Some(Box::new(write_checkpoint_gate_archive(
+        archive_dir.path(),
+        session_id,
+        7,
+    )));
     let persisted = RefCell::new(Vec::new());
     persist_controller_fixture(&mut controller);
     let failure = crate::controller::test_support::worker_test_scope(session_id, || {
@@ -144,6 +183,17 @@ fn deferred_cleanup_persistence_failure_restores_the_stopped_record() {
 
     let session_id = "0123456789abcdef0123456789abcdef";
     let mut controller = stopped_podman_cleanup_controller(session_id);
+    let archive_dir = tempfile::tempdir().unwrap();
+    controller
+        .state
+        .sessions
+        .get_mut(session_id)
+        .unwrap()
+        .checkpoint = Some(Box::new(write_checkpoint_gate_archive(
+        archive_dir.path(),
+        session_id,
+        7,
+    )));
     let previous = controller.state.sessions[session_id].clone();
     persist_controller_fixture(&mut controller);
     let failure = crate::controller::test_support::worker_test_scope(session_id, || {
@@ -2451,6 +2501,17 @@ fn removing_a_cached_container_releases_its_workspaces_from_the_shared_cache() {
     let _releases = crate::controller::mbx::release::enable_for_test();
     let session_id = "0123456789abcdef0123456789abcdef";
     let mut controller = stopped_cached_podman_controller(session_id, true);
+    let archive_dir = tempfile::tempdir().unwrap();
+    controller
+        .state
+        .sessions
+        .get_mut(session_id)
+        .unwrap()
+        .checkpoint = Some(Box::new(write_checkpoint_gate_archive(
+        archive_dir.path(),
+        session_id,
+        7,
+    )));
     let executor = RecordingTargets::default();
 
     persist_controller_fixture(&mut controller);

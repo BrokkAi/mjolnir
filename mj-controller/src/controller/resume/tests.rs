@@ -5060,3 +5060,111 @@ fn direct_move_persisted_hold_reaches_deferred_restore_seed() {
     .unwrap();
     assert!(removed.uncertain_steering.is_none());
 }
+
+#[test]
+fn resume_running_remote_missing_container_enters_retained_checkout_repair() {
+    if !isolated_restore_source_test(
+        "resume_running_remote_missing_container_enters_retained_checkout_repair",
+    ) {
+        return;
+    }
+    struct MissingContainer;
+    impl CommandExecutor for MissingContainer {
+        fn execute(&self, command: &CommandSpec) -> Result<CommandOutput> {
+            let (status, stdout) = match command.purpose.as_str() {
+                "check for Mjolnir session container" => (1, Vec::new()),
+                "probe retained environment directory" => (0, b"present\n".to_vec()),
+                other => anyhow::bail!("unexpected command before repair: {other}"),
+            };
+            Ok(CommandOutput {
+                status,
+                stdout,
+                stderr: Vec::new(),
+            })
+        }
+        fn execute_without_deadline(&self, command: &CommandSpec) -> Result<CommandOutput> {
+            self.execute(command)
+        }
+        fn execute_with_stdin_without_deadline(
+            &self,
+            command: &CommandSpec,
+            _: &mut (dyn std::io::Read + Send),
+        ) -> Result<CommandOutput> {
+            self.execute(command)
+        }
+        fn cancellation_requested_without_deadline(&self) -> bool {
+            false
+        }
+        fn pause_deadline(&self) -> mj_core::targets::DeadlinePause {
+            mj_core::targets::DeadlinePause::none()
+        }
+    }
+    let _writer = crate::database::install_isolated_test_writer();
+    let id = "0123456789abcdef0123456789abcdef";
+    let mut session = checkpoint_test_session(id);
+    session.target = Some(Box::new(TargetLocator::SshPodman {
+        host: "builder.test".into(),
+        container_id: mj_core::targets::resource_name(id).unwrap(),
+        workspace_storage: mj_core::state::PodmanWorkspaceLocator::HostPath {
+            path: "/retained".into(),
+            helper: vec![],
+            resource: "retained".into(),
+        },
+        borrowed_from: None,
+    }));
+    session.project_directory = Some("/retained/project".into());
+    let mut config = resume_compatibility_config();
+    config.targets.insert(
+        "podman".into(),
+        TargetTemplate::SshPodman {
+            ssh: mj_core::config::SshConnection {
+                host: "builder.test".into(),
+                user: None,
+                identity_file: None,
+                extra_args: vec![],
+            },
+            container: serde_json::from_value(serde_json::json!({})).unwrap(),
+        },
+    );
+    let mut controller = Controller {
+        config,
+        state: State {
+            environment_owners: [(id.into(), id.into())].into(),
+            sessions: [(id.into(), session)].into(),
+            ..State::default()
+        },
+    };
+    crate::database::save_state(&controller.state).unwrap();
+    let accepted = std::sync::atomic::AtomicBool::new(false);
+    let error = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(crate::controller::test_support::worker_test_scope_async(
+            id,
+            controller.resume_session_controlled_with_repository_preflight_and_admission(
+                id,
+                "codex",
+                "podman",
+                SessionResumeOptions {
+                    additional_mounts: None,
+                    resource_allocation: None,
+                    discard_queue: false,
+                },
+                None,
+                &MissingContainer,
+                || {
+                    accepted.store(true, std::sync::atomic::Ordering::SeqCst);
+                },
+            ),
+        ))
+        .unwrap_err();
+    assert!(
+        accepted.load(std::sync::atomic::Ordering::SeqCst),
+        "did not enter repair: {error:#}"
+    );
+    assert!(
+        format!("{error:#}").contains("no recovery copy holds the missing parent history"),
+        "{error:#}"
+    );
+}

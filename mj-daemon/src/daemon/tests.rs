@@ -3411,6 +3411,18 @@ fn start_deferred_cleanup_test(
         persist_controller_fixture, stopped_podman_cleanup_controller,
     };
     let mut controller = stopped_podman_cleanup_controller(DEFERRED_CLEANUP_TEST_SESSION);
+    controller
+        .state
+        .sessions
+        .get_mut(DEFERRED_CLEANUP_TEST_SESSION)
+        .unwrap()
+        .checkpoint = Some(Box::new(
+        mj_controller::controller::test_support::write_checkpoint_gate_archive(
+            root,
+            DEFERRED_CLEANUP_TEST_SESSION,
+            7,
+        ),
+    ));
     controller.config.save().unwrap();
     persist_controller_fixture(&mut controller);
     fs::write(root.join("volume"), "").unwrap();
@@ -17973,6 +17985,14 @@ esac
         container_id: container.clone(),
         workspace_storage: mj_core::state::PodmanWorkspaceLocator::ContainerLayer,
     }));
+    let archive_dir = tempfile::tempdir().unwrap();
+    session.checkpoint = Some(Box::new(
+        mj_controller::controller::test_support::write_checkpoint_gate_archive(
+            archive_dir.path(),
+            &session.id,
+            7,
+        ),
+    ));
     mj_controller::database::save_session(&session).unwrap();
     let state = test_runtime_state_loading_the_store();
     let release = Arc::new(tokio::sync::Notify::new());
