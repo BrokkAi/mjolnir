@@ -2129,6 +2129,13 @@ func sessionUpdateCredentialSyncReason(update *acpschema.SessionUpdate) (Credent
 	return "", false
 }
 
+// ValueEqual compares two values as Rust's derived PartialEq does (see
+// credentialsValueEqual). Only for types that hold no functions or channels,
+// which have no value equality.
+func ValueEqual(left, right any) bool {
+	return credentialsValueEqual(reflect.ValueOf(left), reflect.ValueOf(right))
+}
+
 // credentialsValueEqual compares two values as Rust's derived PartialEq
 // does: field by field and element by element, with a nil slice or map equal
 // to an empty one, and pointers compared by what they point to.
