@@ -201,7 +201,7 @@ func TestBundleIdentityIsIndependentOfMemberOrder(t *testing.T) {
 
 func TestMergeTreesDropEmptyAndWhitespaceDocuments(t *testing.T) {
 	for _, content := range []string{"", " \n\t"} {
-		merged := memoryMergeFile(nil, nil, &content)
+		merged := mergeMemoryFile(nil, nil, &content)
 		if len(merged.Tree.Files) != 0 {
 			t.Fatalf("content %q: files %v", content, merged.Tree.Files)
 		}
@@ -802,15 +802,6 @@ func TestCommitReportsSuccessWhenRenderFailsAfterRename(t *testing.T) {
 	}
 }
 
-// memoryFileSnapshot is a tree holding /memory.md with content, or nothing
-// when content is nil (Rust's file_snapshot).
-func memoryFileSnapshot(content *string) ProjectMemorySnapshot {
-	if content == nil {
-		return ProjectMemorySnapshot{Files: map[string]string{}}
-	}
-	return ProjectMemorySnapshot{Files: map[string]string{"/memory.md": *content}}
-}
-
 // clone is CanonicalMemory's derived Clone: no map is shared.
 func (c *CanonicalMemory) clone() CanonicalMemory {
 	return CanonicalMemory{
@@ -836,10 +827,4 @@ func memoryRenderTempDir(t *testing.T) string {
 		})
 	})
 	return directory
-}
-
-// memoryMergeFile merges one /memory.md three ways (Rust's merge_file).
-func memoryMergeFile(base, canonical, replica *string) TreeMerge {
-	baseTree, canonicalTree, replicaTree := memoryFileSnapshot(base), memoryFileSnapshot(canonical), memoryFileSnapshot(replica)
-	return MergeTrees(&baseTree, &canonicalTree, &replicaTree)
 }
