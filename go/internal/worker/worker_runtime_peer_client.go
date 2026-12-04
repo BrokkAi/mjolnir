@@ -50,6 +50,8 @@ type peerSubmitOutcome interface{ isPeerSubmitOutcome() }
 // peerSubmitAccepted: the target relay accepted the event (possibly
 // returning the ordinal of an earlier identical submission).
 type peerSubmitAccepted struct {
+	// ordinal is the target relay's acceptance ordinal for the event.
+	ordinal         uint64
 	mailboxDelivery *core.MailboxDeliveryMode
 }
 
@@ -308,7 +310,7 @@ func submitPeerMailboxWithCommit(ctx context.Context, target *peerTarget, event 
 	switch body := reply.Body.(type) {
 	case core.RelayResponseBodyOk:
 		if accepted, ok := body.Payload.(core.RelayResponsePayloadPeerMailboxAccepted); ok {
-			return peerSubmitAccepted{mailboxDelivery: accepted.MailboxDelivery}, nil
+			return peerSubmitAccepted{ordinal: accepted.Ordinal, mailboxDelivery: accepted.MailboxDelivery}, nil
 		}
 		// Anything else is a protocol anomaly after the frame was written:
 		// the target's decision is unknown, so it must be resubmitted rather

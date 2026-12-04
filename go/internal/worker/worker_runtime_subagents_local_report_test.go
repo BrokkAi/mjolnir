@@ -399,6 +399,16 @@ func TestAPlainChildDeliversACompletedReportAndRecordsTheReceipt(t *testing.T) {
 		t.Fatal("the report carries facts")
 	}
 	localReportWaitForReceipt(t, endpoint, 7)
+	owner := endpoint.relay.Lock()
+	receipts := owner.locallyReportedFinishes()
+	receipt := receipts[len(receipts)-1]
+	owner.Unlock()
+	if receipt.ParentAcceptedOrdinal == nil || *receipt.ParentAcceptedOrdinal != 1 {
+		t.Fatalf("the parent relay's acceptance ordinal becomes the parent-side receipt: %v", receipt.ParentAcceptedOrdinal)
+	}
+	if receipt.EventKey != attempt.eventKey {
+		t.Fatalf("event key = %q, want %q", receipt.EventKey, attempt.eventKey)
+	}
 	parent.shutdown()
 }
 

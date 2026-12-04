@@ -2563,22 +2563,17 @@ func SubagentReportKey(parent, child string, identity *SubagentFinishIdentity) s
 
 // SubagentUnansweredCorrectionKey is the stable outbox identity for the
 // correction that names a finish's unanswered messages when the child's
-// worker already delivered the finish itself.
+// worker may have delivered the plain finish itself.
 //
 // The prefix stays under subagent-finished- so the report scans that find
-// finish rows by that prefix also find corrections. Its inputs include the
-// unanswered keys, so a correction is distinct from the local finish key and
-// a repeated reconciliation of the same set stays idempotent.
-func SubagentUnansweredCorrectionKey(parent, child string, identity *SubagentFinishIdentity, unansweredEventKeys []string) string {
-	keys := slices.Clone(unansweredEventKeys)
-	if keys == nil {
-		keys = []string{}
-	}
-	slices.Sort(keys)
-	keys = slices.Compact(keys)
-	encoded, err := SerdeJSON([]any{"unanswered-correction", parent, child, identity, keys})
+// finish rows by that prefix also find corrections. Deriving the key solely
+// from (parent, child, identity) keeps it distinct from SubagentReportKey
+// while allowing LoadReportMail to look up the current finish's correction
+// row without extra stored record state.
+func SubagentUnansweredCorrectionKey(parent, child string, identity *SubagentFinishIdentity) string {
+	encoded, err := SerdeJSON([]any{"unanswered-correction", parent, child, identity})
 	if err != nil {
-		panic(fmt.Sprintf("finish identity and unanswered keys serialize: %v", err))
+		panic(fmt.Sprintf("finish identity serializes: %v", err))
 	}
 	digest := sha256.Sum256(encoded)
 	return "subagent-finished-unanswered-" + LowerHex(digest[:])
@@ -2607,6 +2602,10 @@ type LocalFinishReceipt struct {
 	CommandID        string                 `json:"command_id"`
 	EventKey         string                 `json:"event_key"`
 	Identity         SubagentFinishIdentity `json:"identity"`
+	// ParentAcceptedOrdinal is the parent's mailbox acceptance ordinal for
+	// EventKey, when the peer delivery reported it. The daemon records it on
+	// the already-accepted mailbox_outbox row for this finish.
+	ParentAcceptedOrdinal *uint64 `json:"parent_accepted_ordinal,omitempty"`
 }
 
 func (r *LocalFinishReceipt) UnmarshalJSON(data []byte) error {

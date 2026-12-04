@@ -2129,23 +2129,31 @@ func TestMailboxDeliveryStateRecoversPreUpgradeOutboxAttribution(t *testing.T) {
 	}
 }
 
-// recordLocallyReportedFinishTo is RecordLocallyReportedFinish against the
-// store at path (Rust: cfg(test)).
-func recordLocallyReportedFinishTo(path string, childSessionID string, identity *core.SubagentFinishIdentity) (bool, error) {
-	connection, err := open(path)
-	if err != nil {
-		return false, err
+// A correction belongs to the finish it names. A later clean local finish
+// replaces the mail record with its own exact key, and a daemon-recorded
+// finish with no mail record never falls back to an older correction.
+func TestReportMailFollowsTheCurrentFinishNotAnOlderCorrection(t *testing.T) {
+	const childEnv = "MJ_REPORT_MAIL_CURRENT_FINISH_TEST"
+	if _, ok := os.LookupEnv(childEnv); !ok {
+		root := t.TempDir()
+		targets.NewIsolatedTest(targets.TestName(
+			"mj_store::database::tests",
+			"TestReportMailFollowsTheCurrentFinishNotAnOlderCorrection",
+		)).
+			Env(childEnv, "1").
+			IsolatedStore(root).
+			Run()
+		return
 	}
-	defer connection.Close()
-	return recordLocallyReportedFinishWith(connection, childSessionID, identity)
-}
-
-// A locally delivered finish moves only the marker: the report already
-// reached the parent through the colocated mailbox, so no outbox row is
-// written, and a marker for a later turn is never moved backwards.
-func TestALocallyReportedFinishMovesOnlyTheReportedMarker(t *testing.T) {
-	path := dtDatabase(t, "local-finish.sqlite3")
-	parent, child := subagentPair(t, path)
+	writer := InstallIsolatedTestWriter()
+	defer writer.Shutdown()
+	parent := session("parent", "project")
+	parent.State = core.SessionStateRunning
+	dtOK(t, SaveSession(&parent))
+	child := session("child", "project")
+	child.State = core.SessionStateRunning
+	relation := testSubagent("parent", "child")
+	dtOK(t, SaveSubagentSession(&child, &relation))
 	identity := func(ordinal uint64) core.SubagentFinishIdentity {
 		start := uint64(0)
 		if ordinal > 0 {
@@ -2158,18 +2166,81 @@ func TestALocallyReportedFinishMovesOnlyTheReportedMarker(t *testing.T) {
 			State:            "completed",
 		}
 	}
+	report := func(unanswered []string) core.SubagentFinishedReport {
+		body := dtMust(json.Marshal(map[string]any{
+			"child_session_id":      child.ID,
+			"task_name":             "probe",
+			"state":                 "completed",
+			"finished":              true,
+			"output":                "done",
+			"report_dir":            nil,
+			"unanswered_event_keys": unanswered,
+		}))
+		var decoded core.SubagentFinishedReport
+		dtOK(t, json.Unmarshal(body, &decoded))
+		return decoded
+	}
+	// Turn 1 delivered locally but left a parent message unanswered: the
+	// db-owned report is a correction under its own key.
+	reconcile := LocalFinishReconcile{PeerDeliveryPossible: map[string]struct{}{child.ID: {}}}
+	dtOK(t, EnqueueSubagentReportsWithLocallyReported(parent.ID,
+		[]SubagentFinishReport{{Identity: identity(9), Report: report([]string{"parent-mail-1"})}},
+		nil, reconcile))
 	nine := identity(9)
-	dtTrue(t, dtMust(recordLocallyReportedFinishTo(path, child.ID, &nine)), "the first local finish is stored")
-	dtEqual(t, dtMust(loadSubagentWith(dtOpen(t, path), child.ID)).ReportedFinish, &nine)
-	dtTrue(t, !dtMust(recordLocallyReportedFinishTo(path, child.ID, &nine)), "the same finish is not stored twice")
-	seven := identity(7)
-	dtTrue(t, !dtMust(recordLocallyReportedFinishTo(path, child.ID, &seven)), "an older finish never moves the marker back")
+	turnOneKey := core.SubagentUnansweredCorrectionKey(parent.ID, child.ID, &nine)
+	dtEqual(t, dtMust(LoadReportMail(parent.ID, child.ID)), &ReportMail{Key: turnOneKey})
+
+	// Turn 2 is a clean local finish the parent already accepted at ordinal
+	// 99; the daemon records an already-accepted row and the exact mail.
 	eleven := identity(11)
-	dtTrue(t, dtMust(recordLocallyReportedFinishTo(path, child.ID, &eleven)), "a later finish moves the marker forward")
-	dtEqual(t, dtMust(loadSubagentWith(dtOpen(t, path), child.ID)).ReportedFinish, &eleven)
-	var outbox int64
-	dtOK(t, dtOpen(t, path).QueryRow("SELECT COUNT(*) FROM mailbox_outbox WHERE target_session_id=?1", parent.ID).Scan(&outbox))
-	dtEqual(t, outbox, int64(0), "a local finish writes no duplicate outbox row")
+	turnTwoKey := core.SubagentReportKey(parent.ID, child.ID, &eleven)
+	reconcile = LocalFinishReconcile{Confirmed: map[string]uint64{child.ID: 99}}
+	clean := report([]string{})
+	clean.MessageDeliveries = []json.RawMessage{json.RawMessage(`{"event_key":"parent-mail-1","status":"unanswered"}`)}
+	dtOK(t, EnqueueSubagentReportsWithLocallyReported(parent.ID,
+		[]SubagentFinishReport{{Identity: eleven, Report: clean}}, nil, reconcile))
+	dtEqual(t, dtMust(LoadReportMail(parent.ID, child.ID)), &ReportMail{Key: turnTwoKey, AcceptedOrdinal: dtPtr(uint64(99))},
+		"the current finish's mail wins over Turn 1's correction")
+	for _, row := range dtMust(PendingMailboxEvents(10)) {
+		dtTrue(t, row.EventKey != turnTwoKey, "an already-accepted local finish adds nothing pending")
+	}
+	connection := dtOpenReader(t, DatabasePath())
+	var acceptedAt *string
+	var acceptedOrdinal *int64
+	var eventJSON string
+	dtOK(t, connection.QueryRow("SELECT accepted_at, accepted_ordinal, event_json FROM mailbox_outbox WHERE event_key=?1", turnTwoKey).
+		Scan(&acceptedAt, &acceptedOrdinal, &eventJSON))
+	dtTrue(t, acceptedAt != nil, "the local finish is recorded as already accepted")
+	dtEqual(t, acceptedOrdinal, dtPtr(int64(99)))
+	var event core.MailboxEvent
+	dtOK(t, json.Unmarshal([]byte(eventJSON), &event))
+	finished, ok := event.Body.(core.MailboxEventBodySubagentFinished)
+	if !ok {
+		t.Fatal("wrong report")
+	}
+	dtTrue(t, len(finished.Report.MessageDeliveries) == 0, "the local finish carried no delivery details")
+
+	// A daemon-recorded finish that never wrote an outbox row must not
+	// resolve to the old correction.
+	nextIdentity := identity(13)
+	dtMust(submitDatabaseWrite("advance reported finish without mail", func(connection *Connection) (unitResult, error) {
+		var stored string
+		if err := connection.QueryRow("SELECT record_json FROM subagent_sessions WHERE child_session_id=?1", child.ID).Scan(&stored); err != nil {
+			return unitResult{}, err
+		}
+		var relation core.SubagentRecord
+		if err := json.Unmarshal([]byte(stored), &relation); err != nil {
+			return unitResult{}, err
+		}
+		relation.ReportedFinish = &nextIdentity
+		encoded, err := databaseMarshalJSON(relation)
+		if err != nil {
+			return unitResult{}, err
+		}
+		_, err = connection.Exec("UPDATE subagent_sessions SET record_json=?2 WHERE child_session_id=?1", child.ID, string(encoded))
+		return unitResult{}, err
+	}))
+	dtEqual(t, dtMust(LoadReportMail(parent.ID, child.ID)), (*ReportMail)(nil))
 }
 
 // syncSubagentHandbacksTo is SyncSubagentHandbacks against the store at

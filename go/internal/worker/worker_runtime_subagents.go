@@ -2069,7 +2069,8 @@ func (e *SubagentEndpoint) spawnLocalFinish(reportable ReportableLocalFinish) {
 	endpoint := e.clone()
 	core.Spawn(func() struct{} {
 		outcome := submitPeerMailboxToParent(context.Background(), local, &event, afterEventKeys)
-		if _, accepted := outcome.(peerSubmitAccepted); !accepted {
+		accepted, ok := outcome.(peerSubmitAccepted)
+		if !ok {
 			// A refusal or an unreachable parent means the daemon still owes
 			// this report.
 			return struct{}{}
@@ -2079,10 +2080,11 @@ func (e *SubagentEndpoint) spawnLocalFinish(reportable ReportableLocalFinish) {
 			if err := endpoint.relay.recordLocalFinish(
 				fmt.Sprintf("local-finish-%d", reportable.CompletedOrdinal),
 				core.LocalFinishReceipt{
-					CompletedOrdinal: reportable.CompletedOrdinal,
-					CommandID:        reportable.CommandID,
-					EventKey:         eventKey,
-					Identity:         identity,
+					CompletedOrdinal:      reportable.CompletedOrdinal,
+					CommandID:             reportable.CommandID,
+					EventKey:              eventKey,
+					Identity:              identity,
+					ParentAcceptedOrdinal: &accepted.ordinal,
 				},
 			); err != nil {
 				slog.Warn("delivered a local finished report but could not record its receipt",
