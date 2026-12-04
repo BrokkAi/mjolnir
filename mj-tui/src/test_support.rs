@@ -443,7 +443,7 @@ pub(crate) fn config() -> Config {
 
 pub(crate) fn stopped_session() -> SessionRecord {
     SessionRecord {
-        has_published_mirror: false,
+        published_mirror_at_ms: None,
         oracle_choice: None,
         oracle: true,
         notifications_ignored: false,
@@ -657,6 +657,9 @@ pub(crate) fn publish_fixture_verdicts(dashboard: &mut DashboardState) {
             (
                 id.clone(),
                 SessionVerdict {
+                    recovery_available: record.has_recovery_copy()
+                        || (record.state == SessionState::Error && record.target.is_some()),
+                    published_mirror_at_ms: record.published_mirror_at_ms,
                     live_dashboard: active,
                     transition: transition.filter(|_| record.last_error.is_none()),
                     transition_failure,

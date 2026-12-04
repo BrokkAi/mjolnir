@@ -3014,7 +3014,7 @@ mod tests {
 
     fn lifecycle_session(id: &str, workspace_id: &str, state: SessionState) -> SessionRecord {
         SessionRecord {
-            has_published_mirror: false,
+            published_mirror_at_ms: None,
             oracle_choice: None,
             oracle: true,
             notifications_ignored: false,

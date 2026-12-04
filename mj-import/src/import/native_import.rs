@@ -224,7 +224,7 @@ pub fn import_native_session(
     state.sessions.insert(
         session_id.clone(),
         SessionRecord {
-            has_published_mirror: false,
+            published_mirror_at_ms: None,
             oracle_choice: None,
             oracle: true,
             notifications_ignored: false,

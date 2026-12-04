@@ -88,6 +88,7 @@ impl DashboardState {
     ) {
         if *self.session_verdicts != verdicts {
             *self.session_verdicts = verdicts;
+            self.set_state(self.state.clone());
             self.rebuild_resume_rows();
         }
     }

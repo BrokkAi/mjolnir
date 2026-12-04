@@ -1843,12 +1843,12 @@ pub struct SessionRecord {
     pub checkpoint: Option<Box<CheckpointMetadata>>,
     /// Committed mirror publication, loaded from the store and never persisted in session JSON.
     #[serde(skip)]
-    pub has_published_mirror: bool,
+    pub published_mirror_at_ms: Option<i64>,
 }
 
 impl SessionRecord {
     pub fn has_recovery_copy(&self) -> bool {
-        self.checkpoint.is_some() || self.has_published_mirror
+        self.checkpoint.is_some() || self.published_mirror_at_ms.is_some()
     }
 }
 
