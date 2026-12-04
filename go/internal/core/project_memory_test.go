@@ -282,7 +282,8 @@ func TestReplaceTreeNeverDeletesOrWritesThroughAPlantedLink(t *testing.T) {
 	// The link is neither read as part of the tree nor deleted through.
 	assertMemorySnapshot(t, mustMemory(store.Snapshot()), ProjectMemorySnapshot{})
 	mustMemory(store.ReplaceTree(&ProjectMemorySnapshot{}))
-	// Writing a document under the link is refused instead of followed.
+	// Store writes refuse the link; rendering unlinks it and creates a
+	// real directory without following it.
 	write := memorySnapshotOf(map[string]string{"/notes/a.md": "sync content"})
 	if _, err := store.ReplaceTree(&write); err == nil {
 		t.Fatal("replace_tree wrote through a link")
@@ -290,15 +291,18 @@ func TestReplaceTreeNeverDeletesOrWritesThroughAPlantedLink(t *testing.T) {
 	if _, err := store.InstallSnapshot(&write); err == nil {
 		t.Fatal("install_snapshot wrote through a link")
 	}
-	if err := RenderMemoryTree(root, &write, false); err == nil {
-		t.Fatal("render_memory_tree wrote through a link")
+	if err := RenderMemoryTree(root, &write, false); err != nil {
+		t.Fatal(err)
 	}
 
 	if got := readMemoryFixture(t, filepath.Join(outside, "a.md")); got != "victim" {
 		t.Fatalf("outside file = %q", got)
 	}
-	if info, err := os.Lstat(filepath.Join(root, "notes")); err != nil || info.Mode()&os.ModeSymlink == 0 {
-		t.Fatal("the planted link was replaced")
+	if info, err := os.Lstat(filepath.Join(root, "notes")); err != nil || !info.IsDir() {
+		t.Fatalf("notes is not a real directory: %v", err)
+	}
+	if got := readMemoryFixture(t, filepath.Join(root, "notes/a.md")); got != "sync content" {
+		t.Fatalf("notes/a.md = %q", got)
 	}
 }
 
@@ -515,8 +519,27 @@ func TestCanonicalMigrationAndRenderNeverReadStaleDirectory(t *testing.T) {
 	// A directory whose only leftover is hidden must not block a document
 	// that takes its name. The render owns everything inside it.
 	writeMemoryFixture(t, filepath.Join(root, "topic/.secret"), "secret")
+	if err := os.MkdirAll(filepath.Join(filepath.Dir(root), "memory.pre-migration"), 0o777); err != nil {
+		t.Fatal(err)
+	}
 	bad := filepath.Join(projects, "bad-utf8/memory")
 	writeMemoryFixture(t, filepath.Join(bad, "note.md"), string([]byte{0xff, 0xfe}))
+	// Resume after a crash between preserving the old directory and the
+	// canonical file commit.
+	recovering := filepath.Join(projects, "recovering")
+	pending := filepath.Join(recovering, ".memory-migration-pending")
+	writeMemoryFixture(t, filepath.Join(pending, "notes/a.md"), "recover me")
+	writeMemoryFixture(t, filepath.Join(pending, "notes/.hidden"), "keep me")
+	lazy := filepath.Join(projects, "lazy/memory")
+	writeMemoryFixture(t, filepath.Join(lazy, "notes/a.md"), "lazy migration")
+	writeMemoryFixture(t, filepath.Join(lazy, "notes/.hidden"), "preserved")
+	mustMemory(ReadCanonical(lazy))
+	if got := readMemoryFixture(t, filepath.Join(lazy, "notes/a.md")); got != "lazy migration" {
+		t.Fatalf("lazy notes/a.md = %q", got)
+	}
+	if got := readMemoryFixture(t, filepath.Join(filepath.Dir(lazy), "memory.pre-migration/notes/.hidden")); got != "preserved" {
+		t.Fatalf("lazy backup .hidden = %q", got)
+	}
 	alias := filepath.Join(projects, "alias/memory")
 	redirect, err := projectMemoryMarshalJSON(root)
 	if err != nil {
@@ -528,9 +551,21 @@ func TestCanonicalMigrationAndRenderNeverReadStaleDirectory(t *testing.T) {
 	if err := InitializeCanonicalMemories(projects); err != nil {
 		t.Fatal(err)
 	}
+	if got := readMemoryFixture(t, filepath.Join(recovering, "memory/notes/a.md")); got != "recover me" {
+		t.Fatalf("recovered notes/a.md = %q", got)
+	}
+	if got := readMemoryFixture(t, filepath.Join(recovering, "memory.pre-migration/notes/.hidden")); got != "keep me" {
+		t.Fatalf("recovered backup .hidden = %q", got)
+	}
 	assertMemorySnapshot(t, mustMemory(ReadCanonical(root)), expected)
-	if got := readMemoryFixture(t, filepath.Join(root, ".hidden")); got != "hidden" {
-		t.Fatalf(".hidden = %q", got)
+	backup := filepath.Join(filepath.Dir(root), "memory.pre-migration.1")
+	for path, want := range map[string]string{".hidden": "hidden", "sub/.hidden": "nested hidden", "topic/.secret": "secret"} {
+		if got := readMemoryFixture(t, filepath.Join(backup, path)); got != want {
+			t.Fatalf("backup %s = %q", path, got)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(root, ".hidden")); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf(".hidden stayed in the rendered view: %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(root, "topic")); !errors.Is(err, fs.ErrNotExist) {
 		t.Fatalf("topic survived the render: %v", err)

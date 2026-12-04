@@ -622,31 +622,97 @@ func loadCanonicalLocked(root string) (CanonicalMemory, error) {
 	if err != nil {
 		return CanonicalMemory{}, err
 	}
+	parent, ok := memoryPathParent(path)
+	if !ok {
+		return CanonicalMemory{}, errors.New("canonical file has no parent")
+	}
+	// A fixed intermediate name makes the rename recoverable if the daemon
+	// stops before writing the canonical file or naming the final backup.
+	pending := filepath.Join(parent, ".memory-migration-pending")
+	pendingExists, err := projectMemoryTryExists(pending)
+	if err != nil {
+		return CanonicalMemory{}, err
+	}
+	if pendingExists {
+		rootExists, err := projectMemoryTryExists(root)
+		if err != nil {
+			return CanonicalMemory{}, err
+		}
+		if rootExists {
+			return CanonicalMemory{}, fmt.Errorf("both project memory and a pending migration exist in %s", parent)
+		}
+	}
+	var state CanonicalMemory
+	migrated := false
 	data, err := os.ReadFile(path)
 	switch {
 	case err == nil:
-		var state CanonicalMemory
 		if err := json.Unmarshal(data, &state); err != nil {
 			return CanonicalMemory{}, fmt.Errorf("decode %s: %w", path, err)
 		}
 		if state.Version != state.Tree.Version() {
 			return CanonicalMemory{}, fmt.Errorf("project memory version does not match tree in %s", path)
 		}
-		return state, nil
 	case errors.Is(err, fs.ErrNotExist):
-		store := NewProjectMemoryStore(root)
+		fromPending, err := projectMemoryTryExists(pending)
+		if err != nil {
+			return CanonicalMemory{}, err
+		}
+		source := root
+		if fromPending {
+			source = pending
+		}
+		store := NewProjectMemoryStore(source)
 		tree, err := store.Snapshot()
 		if err != nil {
 			return CanonicalMemory{}, err
 		}
-		state := newCanonicalMemory(tree)
+		state = newCanonicalMemory(tree)
+		if !fromPending {
+			rootExists, err := projectMemoryTryExists(root)
+			if err != nil {
+				return CanonicalMemory{}, err
+			}
+			if rootExists {
+				if err := os.Rename(root, pending); err != nil {
+					return CanonicalMemory{}, fmt.Errorf("preserve legacy project memory: %w", err)
+				}
+			}
+		}
 		if err := writeCanonicalLocked(root, &state); err != nil {
 			return CanonicalMemory{}, err
 		}
-		return state, nil
+		migrated = true
 	default:
 		return CanonicalMemory{}, fmt.Errorf("read %s: %w", path, err)
 	}
+	preservedLegacy, err := projectMemoryTryExists(pending)
+	if err != nil {
+		return CanonicalMemory{}, err
+	}
+	if preservedLegacy {
+		backup := filepath.Join(parent, "memory.pre-migration")
+		for suffix := uint64(1); ; suffix++ {
+			_, err := os.Lstat(backup)
+			if errors.Is(err, fs.ErrNotExist) {
+				break
+			}
+			if err != nil {
+				return CanonicalMemory{}, fmt.Errorf("inspect project memory backup path: %w", err)
+			}
+			backup = filepath.Join(parent, fmt.Sprintf("memory.pre-migration.%d", suffix))
+		}
+		if err := os.Rename(pending, backup); err != nil {
+			return CanonicalMemory{}, fmt.Errorf("finish legacy project memory backup: %w", err)
+		}
+	}
+	if migrated || preservedLegacy {
+		if err := RenderMemoryTree(root, &state.Tree, true); err != nil {
+			slog.Warn("project memory render failed after migration",
+				"project", projectMemoryKey(root), "error", err.Error())
+		}
+	}
+	return state, nil
 }
 
 func writeCanonicalLocked(root string, state *CanonicalMemory) error {
@@ -1664,7 +1730,8 @@ func InitializeCanonicalMemories(projects string) error {
 func initializeOneCanonicalMemory(project string) error {
 	original := filepath.Join(project, "memory")
 	present := false
-	for _, path := range []string{original, filepath.Join(project, "memory.json"), filepath.Join(project, "memory-redirect.json")} {
+	for _, path := range []string{original, filepath.Join(project, "memory.json"),
+		filepath.Join(project, ".memory-migration-pending"), filepath.Join(project, "memory-redirect.json")} {
 		exists, err := projectMemoryTryExists(path)
 		if err != nil {
 			return err
