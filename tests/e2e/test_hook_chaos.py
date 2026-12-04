@@ -456,10 +456,10 @@ def run_hook(lab: Lab, hook: str) -> None:
         session = wait_session(lab, title, {"running", "error"})
         if raw.read_text() != "raw directory survives\n":
             raise ScenarioFailure("worker crash changed the raw project")
-        with sqlite3.connect(f"file:{lab.data / 'mj.sqlite3'}?mode=ro", uri=True) as db:
-            if db.execute("SELECT 1 FROM session_mirrors").fetchone() is not None:
-                raise ScenarioFailure("worker staged data became a published generation")
-        lab.record_action("restart-validated", hook=hook, state=session["state"])
+        # The replacement worker may legitimately publish a fresh generation
+        # by now; whatever is published must be complete and valid.
+        published = published_mirror(lab, str(session["id"]))
+        lab.record_action("restart-validated", hook=hook, state=session["state"], published=published)
         return
 
     if hook in {"live_sync_published_before_cleanup", "live_sync_build_before_publish"}:
