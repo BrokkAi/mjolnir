@@ -7472,6 +7472,73 @@ while True:
     );
     retirement.send(true).unwrap();
     actor.await.unwrap();
+
+    // A request arriving during the initial periodic sync needs a later run.
+    let (started_tx, started_rx) = std::sync::mpsc::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel();
+    *crate::session_manager::live_sync_run::PUBLISH_HOOK
+        .lock()
+        .unwrap() = Some((started_tx, release_rx));
+    let before = crate::database::load_published_generation(SESSION_ID)
+        .unwrap()
+        .unwrap()
+        .generation;
+    let (updates, _updates_rx) = coalesced_update_channel();
+    updates
+        .sync_repositories
+        .set(std::sync::Arc::new(|_| Ok(Vec::new())))
+        .ok()
+        .unwrap();
+    let (commands, command_rx) = tokio::sync::mpsc::channel(4);
+    let (_returns, return_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (retirement, retired) = tokio::sync::watch::channel(false);
+    let (view, _views) = tokio::sync::watch::channel(ManagedSessionView::default());
+    let recovery = tokio::sync::watch::channel(None).1;
+    let actor = mj_core::runtime::spawn(crate::session_manager::actor::run_session_actor(
+        target.clone(),
+        command_rx,
+        return_rx,
+        retired,
+        view,
+        updates,
+        recovery,
+    ));
+    mj_core::runtime::spawn_blocking(move || started_rx.recv().unwrap())
+        .await
+        .unwrap();
+    let (reply, response) = tokio::sync::oneshot::channel();
+    commands
+        .send(ActorCommand::FinalLiveSync {
+            trigger: "after-periodic",
+            reply,
+        })
+        .await
+        .unwrap();
+    let (sync_reply, sync_response) = tokio::sync::oneshot::channel();
+    commands
+        .send(ActorCommand::Sync { reply: sync_reply })
+        .await
+        .unwrap();
+    sync_response.await.unwrap().unwrap();
+    release_tx.send(()).unwrap();
+    let receipt = tokio::time::timeout(Duration::from_secs(10), response)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert!(
+        receipt.generation > before + 1,
+        "final receipt must follow the in-flight publication"
+    );
+    let current = crate::database::load_published_generation(SESSION_ID)
+        .unwrap()
+        .unwrap();
+    assert_eq!(current.generation, receipt.generation);
+    let manifest: mj_checkpoint::mirror::Manifest =
+        serde_json::from_str(&current.manifest_json).unwrap();
+    assert_eq!(manifest.trigger, "after-periodic");
+    retirement.send(true).unwrap();
+    actor.await.unwrap();
     daemon.abort();
     assert!(daemon.await.unwrap_err().is_cancelled());
 }
