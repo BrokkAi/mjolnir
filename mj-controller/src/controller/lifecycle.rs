@@ -1894,7 +1894,7 @@ impl Controller {
                 &default_consent,
                 None,
                 None,
-                LatchExclusivity::HoldThroughClose,
+                LatchExclusivity::Interrupt,
                 None,
                 SuspendSettlement::Suspend,
             )
@@ -2052,7 +2052,7 @@ impl Controller {
             consent,
             before_close,
             None,
-            LatchExclusivity::HoldThroughClose,
+            LatchExclusivity::Interrupt,
             None,
             settlement,
         )
@@ -2090,9 +2090,9 @@ impl Controller {
             before_close,
             None,
             if automatic {
-                LatchExclusivity::HoldThroughIdleClose
+                LatchExclusivity::Idle
             } else {
-                LatchExclusivity::HoldThroughClose
+                LatchExclusivity::Interrupt
             },
             None,
             SuspendSettlement::TemporaryStop,
@@ -2143,9 +2143,9 @@ impl Controller {
                     CheckpointExportPolicy::ReuseUnchangedArchive
                 };
                 let exclusivity = if operation.quota_stop_reason.is_some() {
-                    LatchExclusivity::HoldThroughQuotaClose
+                    LatchExclusivity::Quota
                 } else {
-                    LatchExclusivity::HoldThroughClose
+                    LatchExclusivity::Interrupt
                 };
                 let consent = operation.selection.consent.clone();
                 self.suspend_session_controlled_with_manager(
@@ -2371,7 +2371,7 @@ impl Controller {
                     FinalCheckpointOutcome::LegacySealed(result) => return Ok(result),
                 };
                 if let Some((operation, _)) = move_intent.as_mut() {
-                    let saved = (|| -> Result<()> {
+                    let saved = {
                         let mut sealed = previous.clone();
                         sealed.state = SessionState::Closing;
                         operation.recovery_session = Some(sealed);
@@ -2379,7 +2379,7 @@ impl Controller {
                         operation.source_snapshot = None;
                         operation.updated_at = now();
                         crate::database::save_move_operation(operation)
-                    })();
+                    };
                     if let Err(error) = saved {
                         let attempt = origin_delta
                             .as_ref()
@@ -2400,7 +2400,7 @@ impl Controller {
                     disposition,
                     &checkpoint.sync_exclusion,
                 );
-                return match result {
+                match result {
                     Err(error)
                         if !restart_handoff
                             && self.state.sessions[session_id].state == SessionState::Closing =>
@@ -2419,7 +2419,7 @@ impl Controller {
                         Err(error.context(LifecycleFailureReason::Cleanup))
                     }
                     result => result.context(LifecycleFailureReason::Cleanup),
-                };
+                }
             }
             .await;
             match close {
@@ -2947,7 +2947,7 @@ impl Controller {
             return self.suspend_session_controlled_with_manager(
                 admission, session_id, executor, Some(manager), None,
                 SourceTargetDisposition::Destroy, policy, consent, before_close, None,
-                LatchExclusivity::HoldThroughClose, None, settlement,
+                LatchExclusivity::Interrupt, None, settlement,
             ).await;
         }
         let started = std::time::Instant::now();
@@ -3038,7 +3038,7 @@ impl Controller {
                             consent,
                             before_close,
                             None,
-                            LatchExclusivity::HoldThroughClose,
+                            LatchExclusivity::Interrupt,
                             harness_failure.as_ref(),
                         settlement,
 )

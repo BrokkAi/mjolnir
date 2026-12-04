@@ -749,25 +749,6 @@ fn set_child_quota_move_command(
     Ok(())
 }
 
-pub(in crate::controller) fn quota_move_recovery(
-    operational: &mj_core::relay::RelayOperationalState,
-) -> Result<&mj_core::continuation::QuotaRecovery> {
-    let continuation = &operational.continuation;
-    let recovery = continuation
-        .quota_recovery
-        .as_ref()
-        .context("quota Move recovery was superseded")?;
-    ensure!(
-        !continuation.quota_suppressed
-            && !recovery.submitted
-            && continuation.user_command_id.as_deref() == Some(recovery.user_command_id.as_str())
-            && continuation.completed_command_id.as_deref()
-                == Some(recovery.completed_command_id.as_str()),
-        "quota Move recovery was superseded"
-    );
-    Ok(recovery)
-}
-
 /// Observe preparation state without taking the worker's mutation permit.
 /// Confirmed execution leases and refreshes the source before interruption.
 ///
@@ -4964,13 +4945,13 @@ impl Controller {
                 has_generation || operation.checkpoint_retained(),
                 "move has no verified snapshot"
             );
-            if has_generation {
-                if let Err(error) = self.validate_move_generation(operation, preparation.as_ref(), manager, executor).await {
-                    if let Some(previous) = operation.recovery_session.clone() {
-                        self.restart_retained_move_source(admission, &id, &previous, executor).await?;
-                    }
-                    return Err(error);
+            if has_generation
+                && let Err(error) = self.validate_move_generation(operation, preparation.as_ref(), manager, executor).await
+            {
+                if let Some(previous) = operation.recovery_session.clone() {
+                    self.restart_retained_move_source(admission, &id, &previous, executor).await?;
                 }
+                return Err(error);
             }
             if operation.recovery_session.is_none() {
                 operation.recovery_session = Some(self.state.sessions[&id].clone());

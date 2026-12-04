@@ -81,11 +81,9 @@ pub(in crate::controller) enum BarrierBusyPolicy {
 impl BarrierBusyPolicy {
     pub(super) fn of(exclusivity: LatchExclusivity) -> Self {
         match exclusivity {
-            LatchExclusivity::ReleaseAfterLatch | LatchExclusivity::HoldThroughIdleClose => {
-                Self::DeferWhileRunning
-            }
-            LatchExclusivity::HoldThroughQuotaClose => Self::DeferQuotaMove,
-            LatchExclusivity::HoldThroughClose => Self::InterruptWhileRunning,
+            LatchExclusivity::Idle => Self::DeferWhileRunning,
+            LatchExclusivity::Quota => Self::DeferQuotaMove,
+            LatchExclusivity::Interrupt => Self::InterruptWhileRunning,
         }
     }
 }
@@ -381,46 +379,6 @@ impl CheckpointDeferred {
     pub fn sub_agents_in_container() -> Self {
         Self(
             "a sub-agent still has its worker in this container; try again once it has stopped"
-                .to_owned(),
-        )
-    }
-
-    pub(super) fn background_work() -> Self {
-        Self("Kimi background-agent state could not be synchronized; checkpoint requires a synchronized empty task list".into())
-    }
-
-    pub(super) fn pending_context_worker_upgrade() -> Self {
-        Self(
-            "checkpoint deferred until the older worker is upgraded to save pending prompt context"
-                .into(),
-        )
-    }
-
-    pub(super) fn background_snapshot(
-        state: &mj_core::relay::RelayOperationalState,
-        harness: HarnessKind,
-    ) -> Self {
-        Self(
-            state
-                .checkpoint_background_blocker(harness)
-                .unwrap_or("background state changed during checkpoint")
-                .into(),
-        )
-    }
-
-    pub(super) fn frontier_moved() -> Self {
-        Self(
-            "the session moved past the checkpoint-ready cursor before the barrier latched, so this checkpoint was deferred"
-                .to_owned(),
-        )
-    }
-
-    /// A worker older than `RELAY_CHECKPOINT_MAILBOX_PROTOCOL` cannot give the
-    /// checkpoint a queued mailbox wake's prompt. Its harness starts the wake
-    /// once the barrier lets go, and the next checkpoint finds it gone.
-    pub(super) fn queued_mailbox_wake() -> Self {
-        Self(
-            "a delivered message is waiting to start its turn, and this worker cannot save it; try again once it has started"
                 .to_owned(),
         )
     }

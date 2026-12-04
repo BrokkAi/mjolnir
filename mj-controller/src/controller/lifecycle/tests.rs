@@ -4059,7 +4059,7 @@ async fn final_sync_failure_retains_the_stopped_checkout() {
             &mj_core::suspend_consent::SuspendConsent::default(),
             None,
             None,
-            LatchExclusivity::HoldThroughClose,
+            LatchExclusivity::Interrupt,
             None,
             SuspendSettlement::Suspend,
         ),
@@ -6086,7 +6086,7 @@ async fn failed_move_keep_lookup_recovers_the_accepted_suspend() {
             &mj_core::suspend_consent::SuspendConsent::default(),
             None,
             None,
-            LatchExclusivity::HoldThroughClose,
+            LatchExclusivity::Interrupt,
             None,
             SuspendSettlement::Suspend,
         )
@@ -6294,9 +6294,9 @@ exit 2
             None,
             Some(held_relay),
             if automatic {
-                LatchExclusivity::HoldThroughQuotaClose
+                LatchExclusivity::Quota
             } else {
-                LatchExclusivity::HoldThroughClose
+                LatchExclusivity::Interrupt
             },
             None,
             if automatic {
@@ -6826,7 +6826,7 @@ async fn interrupted_restart_with_sealed_generation_retains_target() {
         &mut relay,
         LATCH_RELAY_SESSION,
         mj_core::config::HarnessKind::Codex,
-        LatchExclusivity::HoldThroughClose,
+        LatchExclusivity::Interrupt,
         crate::controller::checkpoint::CHECKPOINT_BARRIER_TIMEOUT,
         None,
     )
@@ -7807,7 +7807,7 @@ async fn ssh_bare_origin_delta_quiescence_routes_all_wire_and_process_ops_throug
                     &consent,
                     Some(before_close),
                     None,
-                    LatchExclusivity::HoldThroughClose,
+                    LatchExclusivity::Interrupt,
                     None,
                     SuspendSettlement::Suspend,
                 )
