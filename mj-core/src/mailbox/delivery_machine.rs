@@ -607,11 +607,82 @@ mod model {
     use stateright::{Checker, Model, Property};
     use std::hash::{Hash, Hasher};
 
+    #[test]
+    fn candidate_filters_never_exclude_a_row_transition() {
+        for accepted in [false, true] {
+            for failure in [
+                None,
+                Some(CLEARED_REASON.to_owned()),
+                Some("failure".to_owned()),
+            ] {
+                for command in [None, Some("command".to_owned())] {
+                    for ordinal in [None, Some(0), Some(1), Some(2)] {
+                        let row = OutboxRow {
+                            accepted,
+                            failure: failure.clone(),
+                            accepted_command_id: command.clone(),
+                            accepted_ordinal: ordinal,
+                        };
+                        if accepted {
+                            assert_eq!(
+                                apply_row(&row, RowEvent::Clear),
+                                RowDecision::Unchanged,
+                                "{row:?}"
+                            );
+                        }
+                        for parent in [false, true] {
+                            if accepted
+                                || failure.is_some()
+                                || command.is_some()
+                                || ordinal.is_some()
+                                || !parent
+                            {
+                                assert_eq!(
+                                    apply_row(
+                                        &row,
+                                        RowEvent::StartupCleanup {
+                                            reason: "failure".into(),
+                                            parent_message: parent
+                                        }
+                                    ),
+                                    RowDecision::Unchanged,
+                                    "{row:?}, parent={parent}"
+                                );
+                            }
+                        }
+                        for retained in [false, true] {
+                            for discarded in [false, true] {
+                                if !accepted
+                                    || failure.is_some()
+                                    || ordinal.is_none_or(|value| value <= 1)
+                                {
+                                    assert_eq!(
+                                        apply_row(
+                                            &row,
+                                            RowEvent::Restore {
+                                                cut_ordinal: 1,
+                                                retained,
+                                                discarded
+                                            }
+                                        ),
+                                        RowDecision::Unchanged,
+                                        "{row:?}, retained={retained}, discarded={discarded}"
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     #[derive(Clone, Debug, PartialEq, Eq)]
     enum Phase {
         Idle,
         Sent,
         Answered,
+        Persisting,
     }
     #[derive(Clone, Debug, PartialEq, Eq)]
     enum Life {
@@ -642,6 +713,7 @@ mod model {
         sent_while_moving: bool,
         crashed_mid_attempt: bool,
         cleared_pending: bool,
+        offered_after_clear: bool,
         identity_available: bool,
         identity_rebound: bool,
         admission_checked: bool,
@@ -658,6 +730,11 @@ mod model {
         life: Life,
         life_available: bool,
         reply_lost: bool,
+        pending_receipt: Option<RowEvent>,
+        write_failure_available: bool,
+        write_failed: bool,
+        write_failure_bad: bool,
+        reoffered_after_write_failure: bool,
     }
     // All ordinals are the single receipt ordinal. Only the first command ID
     // and whether a subsequent ID differs matter to the checked property.
@@ -676,6 +753,7 @@ mod model {
             self.row.accepted_ordinal.hash(h);
             std::mem::discriminant(&self.phase).hash(h);
             self.first_attempt.hash(h);
+            self.pending_receipt.is_some().hash(h);
             std::mem::discriminant(&self.life).hash(h);
             if let Life::Parked { unpark } = self.life {
                 unpark.hash(h);
@@ -696,6 +774,7 @@ mod model {
                 self.sent_while_moving,
                 self.crashed_mid_attempt,
                 self.cleared_pending,
+                self.offered_after_clear,
                 self.identity_available,
                 self.identity_rebound,
                 self.admission_checked,
@@ -711,6 +790,10 @@ mod model {
                 self.unavailable_submitted,
                 self.life_available,
                 self.reply_lost,
+                self.write_failure_available,
+                self.write_failed,
+                self.write_failure_bad,
+                self.reoffered_after_write_failure,
             ]
             .hash(h);
         }
@@ -721,6 +804,8 @@ mod model {
         Offer,
         Accept,
         Receipt,
+        CommitReceipt,
+        FailReceiptWrite,
         Cleanup,
         Clear,
         Move,
@@ -749,6 +834,8 @@ mod model {
         RefuseMoving,
         ReceiptRevivesClear,
         ReplayClearsNewer,
+        ClearLeavesPending,
+        ReceiptWriteStuck,
         Livelock,
     }
     struct MailModel(Mutant);
@@ -787,6 +874,7 @@ mod model {
                 sent_while_moving: false,
                 crashed_mid_attempt: false,
                 cleared_pending: false,
+                offered_after_clear: false,
                 identity_available: true,
                 identity_rebound: false,
                 admission_checked: false,
@@ -803,11 +891,21 @@ mod model {
                 life: Life::Running,
                 life_available: true,
                 reply_lost: false,
+                pending_receipt: None,
+                write_failure_available: true,
+                write_failed: false,
+                write_failure_bad: false,
+                reoffered_after_write_failure: false,
             }]
         }
         fn actions(&self, s: &State, out: &mut Vec<Action>) {
             if s.identity_available {
                 out.push(Action::Rebind);
+                return;
+            }
+            if !s.worker_checked {
+                out.push(Action::CheckUnavailableWorker);
+                return;
             }
             if s.moving && !s.admission_checked {
                 out.push(Action::CheckMovingAdmission);
@@ -823,9 +921,6 @@ mod model {
             }
             if s.retry_blocked && !s.pace_checked {
                 out.push(Action::NotifyWhileBlocked);
-            }
-            if !s.worker_checked && (!s.row.accepted || s.phase != Phase::Idle) {
-                out.push(Action::CheckUnavailableWorker);
             }
             if s.life_available
                 && s.phase == Phase::Idle
@@ -862,6 +957,12 @@ mod model {
             if s.phase == Phase::Answered {
                 out.push(Action::Receipt);
             }
+            if s.phase == Phase::Persisting {
+                out.push(Action::CommitReceipt);
+                if s.write_failure_available {
+                    out.push(Action::FailReceiptWrite);
+                }
+            }
             if s.cleanup_available {
                 out.push(Action::Cleanup);
             }
@@ -885,6 +986,8 @@ mod model {
             let mut n = s.clone();
             match action {
                 Action::Offer => {
+                    n.offered_after_clear |= n.cleared_pending;
+                    n.reoffered_after_write_failure |= n.write_failed;
                     n.retry_blocked = false;
                     let pace = step(&mut n.machine, DeliveryEvent::Pace { sweep: true });
                     if !matches!(pace.as_slice(), [DeliveryEffect::Ready]) {
@@ -919,7 +1022,6 @@ mod model {
                     n.phase = Phase::Answered;
                 }
                 Action::Receipt => {
-                    n.receipt_processed = true;
                     let DeliveryEffect::PersistRow { event, .. } = step(
                         &mut n.machine,
                         DeliveryEvent::AttemptResult(AttemptResult::Accepted(1)),
@@ -928,6 +1030,12 @@ mod model {
                     else {
                         return None;
                     };
+                    n.pending_receipt = Some(event);
+                    n.phase = Phase::Persisting;
+                }
+                Action::CommitReceipt => {
+                    n.receipt_processed = true;
+                    let event = n.pending_receipt.take()?;
                     let decision =
                         if self.0 == Mutant::CleanupBlocksReceipt && n.row.failure.is_some() {
                             RowDecision::Unchanged
@@ -955,6 +1063,20 @@ mod model {
                     step(&mut n.machine, DeliveryEvent::RowCommitted);
                     n.phase = Phase::Idle;
                 }
+                Action::FailReceiptWrite => {
+                    n.write_failure_available = false;
+                    n.loss_available = false;
+                    n.write_failed = true;
+                    n.pending_receipt = None;
+                    let effects = if self.0 == Mutant::ReceiptWriteStuck {
+                        Vec::new()
+                    } else {
+                        step(&mut n.machine, DeliveryEvent::RowCommitFailed)
+                    };
+                    n.write_failure_bad = n.machine.phase != DeliveryPhase::Ready
+                        || !matches!(effects.as_slice(), [DeliveryEffect::Wait { .. }]);
+                    n.phase = Phase::Idle;
+                }
                 Action::Cleanup => {
                     n.cleanup_available = false;
                     if let RowDecision::Failed { reason } = apply_row(
@@ -972,7 +1094,9 @@ mod model {
                     n.clear_available = false;
                     n.cleared = true;
                     n.cleared_pending = !n.row.accepted;
-                    if apply_row(&n.row, RowEvent::Clear) == RowDecision::Discarded {
+                    if self.0 != Mutant::ClearLeavesPending
+                        && apply_row(&n.row, RowEvent::Clear) == RowDecision::Discarded
+                    {
                         n.row.accepted = true;
                         n.row.failure = Some(CLEARED_REASON.into());
                         n.discarded = true;
@@ -988,6 +1112,7 @@ mod model {
                     n.crashed_mid_attempt = n.phase != Phase::Idle;
                     n.crash_available = false;
                     n.phase = Phase::Idle;
+                    n.pending_receipt = None;
                     let rows = if n.row.accepted {
                         Vec::new()
                     } else {
@@ -999,6 +1124,7 @@ mod model {
                 }
                 Action::LoseReply => {
                     n.loss_available = false;
+                    n.write_failure_available = false;
                     n.reply_lost = true;
                     n.phase = Phase::Idle;
                     step(
@@ -1122,6 +1248,7 @@ mod model {
                 }
                 Action::RetryableRefusal => {
                     n.loss_available = false;
+                    n.write_failure_available = false;
                     n.phase = Phase::Idle;
                     step(
                         &mut n.machine,
@@ -1194,11 +1321,17 @@ mod model {
                 Property::always("blocked_retry_waits_for_sweep", |_: &Self, s: &State| {
                     !s.pace_bypassed
                 }),
+                Property::always(
+                    "failed_receipt_write_remains_retryable",
+                    |_: &Self, s: &State| !s.write_failure_bad,
+                ),
                 Property::always("disconnected_worker_holds_mail", |_: &Self, s: &State| {
                     !s.unavailable_submitted
                 }),
                 Property::always("clear_discards_only_older_mail", |_: &Self, s: &State| {
-                    (!s.discarded || s.row.failure.as_deref() == Some(CLEARED_REASON))
+                    (!s.cleared_pending
+                        || (s.row.failure.as_deref() == Some(CLEARED_REASON)
+                            && !s.offered_after_clear))
                         && !s.newer_discarded
                 }),
                 Property::always("terminal_mail_settled", |m: &Self, s: &State| {
@@ -1212,6 +1345,9 @@ mod model {
                 Property::sometimes("acceptance_reply_lost", |_: &Self, s: &State| s.reply_lost),
                 Property::sometimes("clear_with_pending", |_: &Self, s: &State| {
                     s.cleared_pending
+                }),
+                Property::sometimes("receipt_write_failure_reoffered", |_: &Self, s: &State| {
+                    s.reoffered_after_write_failure
                 }),
                 Property::sometimes("terminal_state_reached", |m: &Self, s: &State| {
                     crate::model_check::is_terminal(m, s)
@@ -1256,6 +1392,19 @@ mod model {
     #[test]
     fn clear_replay_mutant_is_caught() {
         assert_mutant(Mutant::ReplayClearsNewer, "clear_discards_only_older_mail");
+    }
+
+    #[test]
+    fn clear_leaves_pending_mutant_is_caught() {
+        assert_mutant(Mutant::ClearLeavesPending, "clear_discards_only_older_mail");
+    }
+
+    #[test]
+    fn failed_receipt_write_stuck_mutant_is_caught() {
+        assert_mutant(
+            Mutant::ReceiptWriteStuck,
+            "failed_receipt_write_remains_retryable",
+        );
     }
 
     #[test]
