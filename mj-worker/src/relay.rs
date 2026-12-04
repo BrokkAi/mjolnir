@@ -1952,13 +1952,10 @@ impl DurableRelay {
         {
             return Ok(());
         }
-        let old_evidence = self.snapshot.native_use_evidence.clone();
-        self.snapshot.native_session_used = true;
-        self.snapshot.record_native_use(NativeSessionUse::Used);
-        if self.snapshot.native_use_evidence != old_evidence {
-            self.spoil_checkpoint_cut()?;
-        }
-        self.persist_snapshot()
+        let mut next = self.snapshot.clone();
+        next.native_session_used = true;
+        next.record_native_use(NativeSessionUse::Used);
+        self.commit_snapshot(next)
     }
 
     /// Journal an observation. While a checkpoint barrier holds its cut, one

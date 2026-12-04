@@ -2709,12 +2709,30 @@ fn frontier_commit_syncs_committed_cache_when_checkpoint_hold_flushes_dirty_nati
     );
     assert_eq!(*relay.db.committed_snapshot(), relay.snapshot);
 
-    // A rolled-back write afterward must never revert the committed native-use evidence.
+    // Both a rolled-back write and a fatal sync failure afterward must preserve
+    // the committed native-use evidence.
     relay.inject_commit_write_fault();
     assert!(
         relay
             .record_observation(RelayObservation::Notice {
                 message: "rolled back after native use".into(),
+            })
+            .is_err()
+    );
+    assert!(relay.snapshot.native_session_used);
+    assert_eq!(
+        relay
+            .snapshot
+            .native_use_evidence
+            .as_ref()
+            .map(|evidence| evidence.usage),
+        Some(mj_core::relay::NativeSessionUse::Used)
+    );
+    relay.inject_commit_sync_fault();
+    assert!(
+        relay
+            .record_observation(RelayObservation::Notice {
+                message: "sync failure after native use".into(),
             })
             .is_err()
     );
