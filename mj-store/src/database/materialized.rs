@@ -1924,7 +1924,9 @@ pub fn load_transcribed_session_activity() -> Result<BTreeMap<String, Option<i64
     load_transcribed_session_activity_from(&database_path())
 }
 
-fn load_transcribed_session_activity_from(path: &Path) -> Result<BTreeMap<String, Option<i64>>> {
+pub fn load_transcribed_session_activity_from(
+    path: &Path,
+) -> Result<BTreeMap<String, Option<i64>>> {
     let connection = open_reader(path)?;
     let mut statement = connection.prepare(
         "SELECT session_id, last_activity_at_ms
