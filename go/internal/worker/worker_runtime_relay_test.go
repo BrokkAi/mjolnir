@@ -7288,7 +7288,7 @@ func TestProjectMemoryPartialUploadIsDiscardedWithItsConnection(t *testing.T) {
 }
 
 func TestAbandonedProjectMemoryRequestsDoNotOverlapBlockingIo(t *testing.T) {
-	gate := make(chan struct{}, 1)
+	gate := &projectMemoryPermit{}
 	firstStarted := make(chan struct{}, 1)
 	// Rust's std mpsc sender never blocks.
 	releaseFirst := make(chan struct{}, 1)
@@ -11341,4 +11341,38 @@ func TestKimiNativeWireTaskThatStartsAndEndsBetweenScansArmsTheGap(t *testing.T)
 	if operational.TaskSettledAtMs != nil {
 		t.Fatal("the notification turn answers the termination")
 	}
+}
+
+func TestSubmitPeerMailboxSocketAcceptanceWakesDispatch(t *testing.T) {
+	temp := t.TempDir()
+	relay := runtimeRelayCell(t, temp, "test")
+	wake := newDispatchWakeChannel()
+	server, client := runtimeRelayPair(t)
+	fatal, _ := fatalReports()
+	serverTask := core.Spawn(func() error {
+		return serveClient(context.Background(), server, relay, wake, testCredentials(), nil, fatal)
+	})
+	lines := bufio.NewReader(client)
+	event := core.MailboxEvent{
+		Key:         "socket-peer",
+		Source:      "parent",
+		Wake:        true,
+		CreatedAtMs: 1,
+		Body:        core.MailboxEventBodyParentMessage{Text: "hello"},
+	}
+	payload := delegationExchange(t, lines, client, core.RelayRequestSubmitPeerMailbox{
+		CommandID:      core.MailboxCommandID(event.Key),
+		Event:          event,
+		AfterEventKeys: []string{},
+	})
+	if _, ok := payload.(core.RelayResponsePayloadPeerMailboxAccepted); !ok {
+		t.Fatalf("%#v", payload)
+	}
+	select {
+	case <-wake.receive():
+	case <-time.After(ioTimeout):
+		t.Fatal("the accepted peer mail did not wake dispatch")
+	}
+	client.Close()
+	runtimeRelayJoinOk(t, serverTask, "serve the peer connection")
 }

@@ -127,11 +127,16 @@ func TestRelayWireWritesEmptyCollectionsAsSerdeDoes(t *testing.T) {
 	// Variants whose body serde requires: a null body is refused, as serde
 	// refuses it, so they are decoded from a valid body.
 	bodies := map[string]string{
-		"checkpoint_mailbox_page": `{"page":"","next_offset":null}`,
-		"checkpoint_quota_input":  `{"page":"","next_offset":null}`,
-		"begin_turn_snapshot":     `{"absorbed":null,"head_version":""}`,
-		"deliver":                 `{"id":"","version":""}`,
-		"delivered":               `{"outcome":"delivered"}`,
+		"checkpoint_mailbox_page":   `{"page":"","next_offset":null}`,
+		"checkpoint_quota_input":    `{"page":"","next_offset":null}`,
+		"begin_turn_snapshot":       `{"absorbed":null,"head_version":""}`,
+		"deliver":                   `{"id":"","version":""}`,
+		"delivered":                 `{"outcome":"delivered"}`,
+		"peer_mailbox_accepted":     `{"command_id":"","ordinal":0}`,
+		"subagent_requests_claimed": `{"claimed":[]}`,
+		"set_review_open":           `{"open":false}`,
+		"record_local_handback":     `{"handback":{"command_id":"","message":"","recorded_at_ms":0}}`,
+		"record_local_finish":       `{"receipt":{"completed_ordinal":0,"command_id":"","event_key":"","identity":{"kind":"turn","start_position":0,"completed_ordinal":0,"state":""}}}`,
 	}
 	for _, registry := range registries {
 		decoders := reflect.ValueOf(registry).MapRange()

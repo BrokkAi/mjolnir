@@ -477,10 +477,7 @@ func toldByFoldedMarker(connection Queryer, parent, child string, reported, fini
 	if reported.State != finish.State || !committedOptionalEqual(reported.LastCompletedOrdinal, completed) {
 		return false, nil
 	}
-	key, err := subagentReportKey(parent, child, reported)
-	if err != nil {
-		return false, err
-	}
+	key := SubagentReportKey(parent, child, reported)
 	stored, err := environmentOptionalString(connection, "SELECT event_json FROM mailbox_outbox WHERE event_key=?1", key)
 	if err != nil || stored == nil {
 		return false, err
@@ -526,8 +523,22 @@ type SubagentFinishReport struct {
 // unansweredKeysListedInReports is the keys already named in durable finish
 // reports for this parent and child.
 func unansweredKeysListedInReports(connection Queryer, parent, child string) (map[string]struct{}, error) {
+	// A report only counts as advice if the parent could have read it: a
+	// delivery failure (including an unaccepted /clear) or an accepted
+	// report the parent later discarded did not tell the parent anything,
+	// so a later finish must still name those keys.
 	keys, err := valuesQueryMap(connection,
-		"SELECT DISTINCT keys.value FROM mailbox_outbox AS report, json_each(report.event_json, '$.body.report.unanswered_event_keys') AS keys WHERE report.target_session_id=?1 AND report.event_key LIKE 'subagent-finished-%' AND json_extract(report.event_json, '$.body.report.child_session_id')=?2",
+		`SELECT DISTINCT keys.value
+         FROM mailbox_outbox AS report
+         LEFT JOIN mailbox_delivery_state AS state
+           ON state.session_id = report.target_session_id
+          AND state.event_key = report.event_key
+         CROSS JOIN json_each(report.event_json, '$.body.report.unanswered_event_keys') AS keys
+         WHERE report.target_session_id=?1
+           AND report.event_key LIKE 'subagent-finished-%'
+           AND json_extract(report.event_json, '$.body.report.child_session_id')=?2
+           AND report.failure IS NULL
+           AND state.discarded_reason IS NULL`,
 		[]any{parent, child}, func(rows *sql.Rows) (string, error) {
 			var key string
 			err := rows.Scan(&key)
@@ -620,10 +631,7 @@ func EnqueueSubagentReports(parent string, reports []SubagentFinishReport, failu
 					continue
 				}
 			}
-			key, err := subagentReportKey(parent, childID, &identity)
-			if err != nil {
-				return false, err
-			}
+			key := SubagentReportKey(parent, childID, &identity)
 			// A stale reconciliation may arrive after a newer finish. Its
 			// event is already durable; neither replace its data nor move
 			// the latest marker back to that older finish.
@@ -704,10 +712,7 @@ func LoadReportMail(parent, child string) (*ReportMail, error) {
 	if relation == nil || relation.ReportedFinish == nil {
 		return nil, nil
 	}
-	key, err := subagentReportKey(parent, child, relation.ReportedFinish)
-	if err != nil {
-		return nil, err
-	}
+	key := SubagentReportKey(parent, child, relation.ReportedFinish)
 	connection, err := openReader(DatabasePath())
 	if err != nil {
 		return nil, err
@@ -746,13 +751,10 @@ func ChildHasUndeliveredMail(child string) (bool, error) {
 	return undelivered, err
 }
 
-func subagentReportKey(parent, child string, identity *core.SubagentFinishIdentity) (string, error) {
-	encoded, err := databaseMarshalJSON([]any{parent, child, identity})
-	if err != nil {
-		return "", err
-	}
-	digest := sha256.Sum256(encoded)
-	return "subagent-finished-" + core.LowerHex(digest[:]), nil
+// SubagentReportKey is core.SubagentReportKey, re-exported as Rust's store
+// does.
+func SubagentReportKey(parent, child string, identity *core.SubagentFinishIdentity) string {
+	return core.SubagentReportKey(parent, child, identity)
 }
 
 // failedDeliveryKey is one key per failed request. It must not start with
@@ -857,10 +859,7 @@ func RetireLegacyWait(parent, request string) (*StoredDelegationResult, error) {
 				if err := jsonValueDecode(entry, &report); err != nil {
 					return nil, err
 				}
-				key, err := subagentReportKey(parent, child, &identity)
-				if err != nil {
-					return nil, err
-				}
+				key := SubagentReportKey(parent, child, &identity)
 				var exists bool
 				if err := transaction.QueryRow("SELECT EXISTS(SELECT 1 FROM mailbox_outbox WHERE event_key=?1)", key).Scan(&exists); err != nil {
 					return nil, err

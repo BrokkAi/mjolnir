@@ -29,8 +29,8 @@ func clouds(x, y float32) float32 {
 	frequency := float32(1.0)
 	for range 3 {
 		total += float32(amplitude * valueNoise(float32(x*frequency), float32(y*frequency)))
-		amplitude *= 0.5
-		frequency *= 2.1
+		amplitude = float32(amplitude * 0.5)
+		frequency = float32(frequency * 2.1)
 	}
 	return total
 }

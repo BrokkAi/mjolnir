@@ -13,6 +13,67 @@ pub fn load_materialized_session(session_id: &str) -> Result<Option<Materialized
     load_materialized_session_from(&database_path(), session_id)
 }
 
+/// The worker-reported steering state at the projection frontier. Present only
+/// when a projection page committed the state for that exact frontier; an
+/// older or missing row leaves the caller to fall back to its recovery copy.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProjectedSteering {
+    pub through_ordinal: u64,
+    pub through_digest: String,
+    pub steering: Option<mj_core::relay::SteeringOperation>,
+}
+
+pub fn load_session_steering(session_id: &str) -> Result<Option<ProjectedSteering>> {
+    load_session_steering_from(&database_path(), session_id)
+}
+
+pub(super) fn load_session_steering_from(
+    path: &Path,
+    session_id: &str,
+) -> Result<Option<ProjectedSteering>> {
+    let mut reader = open_reader(path)?;
+    let connection = reader.transaction()?;
+    read_session_steering(&connection, session_id)
+}
+
+fn read_session_steering(
+    connection: &Connection,
+    session_id: &str,
+) -> Result<Option<ProjectedSteering>> {
+    let Some((through_ordinal, through_digest, steering_json)) = connection
+        .query_row(
+            "SELECT through_ordinal, through_digest, steering_json
+             FROM session_steering WHERE session_id = ?1",
+            [session_id],
+            |row| {
+                Ok((
+                    row.get::<_, u64>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                ))
+            },
+        )
+        .optional()?
+    else {
+        return Ok(None);
+    };
+    // The sidecar is advisory: a value this build cannot read (a newer status,
+    // or storage damage) leaves the state unknown so the caller falls back to
+    // its recovery copy instead of failing the repair.
+    let steering = match serde_json::from_str(&steering_json) {
+        Ok(steering) => steering,
+        Err(error) => {
+            tracing::warn!(session_id, %error, "ignoring unreadable projected steering state");
+            return Ok(None);
+        }
+    };
+    Ok(Some(ProjectedSteering {
+        through_ordinal,
+        through_digest,
+        steering,
+    }))
+}
+
 /// Load only the projection fields needed by dashboard session summaries.
 /// Transcript bodies for tools, plans, thoughts, and old messages stay in
 /// SQLite, which keeps dashboard startup independent of transcript size.
@@ -2473,6 +2534,22 @@ pub(super) fn install_live_session_baseline_with(
         )?;
     }
     write_materialized_session(tx, materialized)?;
+    // The baseline carries the worker's full operational state at this cut, so
+    // its steering is known even when no steering event was projected yet.
+    tx.execute(
+        "INSERT INTO session_steering(session_id, through_ordinal, through_digest, steering_json)
+         VALUES (?1, ?2, ?3, ?4)
+         ON CONFLICT(session_id) DO UPDATE SET
+             through_ordinal = excluded.through_ordinal,
+             through_digest = excluded.through_digest,
+             steering_json = excluded.steering_json",
+        params![
+            materialized.session_id,
+            baseline.state.latest_ordinal,
+            baseline.state.latest_digest,
+            serde_json::to_string(&baseline.state.steering)?,
+        ],
+    )?;
     let turn_id = materialized
         .active_turn
         .as_ref()
@@ -2513,6 +2590,15 @@ pub struct ProjectionPage<'a> {
     /// captured at each turn start before later events can overwrite it.
     usage_configuration: mj_core::state::SessionConfiguration,
     pub(super) pending_events: Vec<(i64, ApiEventData)>,
+    /// The worker-owned steering state at this page's committed frontier, and
+    /// the queue the fold uses to resolve a hold whose prompt is gone. Until a
+    /// page has observed a steering lifecycle, the projection does not know
+    /// the state and must not claim it.
+    steering: Option<mj_core::relay::SteeringOperation>,
+    steering_known: bool,
+    /// False once an event has been applied without its steering transition.
+    steering_observed: bool,
+    queued_command_ids: Vec<String>,
 }
 
 pub(super) struct PendingTranscriptMutation {
@@ -2665,6 +2751,10 @@ impl ProjectionPage<'_> {
             }
         }
         if let Some(queued_prompts) = &mutation.queued_prompts {
+            self.queued_command_ids = queued_prompts
+                .iter()
+                .map(|queued| queued.command_id.clone())
+                .collect();
             self.pending.queued_prompts = Some(queued_prompts.clone());
         }
         if let Some(pending_elicitations) = &mutation.pending_elicitations {
@@ -2710,8 +2800,35 @@ impl ProjectionPage<'_> {
         );
         self.applied_ordinal = event_ordinal;
         event_digest.clone_into(&mut self.applied_digest);
+        // The caller must follow with apply_steering before the page flushes,
+        // or the sidecar stays at its previous frontier.
+        self.steering_observed = false;
         self.dirty = true;
         Ok(ProjectionApplyOutcome::Applied)
+    }
+
+    /// Fold one event's steering transition into the page. Call after
+    /// [`Self::apply`] so a queue removal in the same event resolves a hold.
+    pub fn apply_steering(&mut self, transition: Option<&mj_core::relay::SteeringEvent>) {
+        self.steering_observed = true;
+        if let Some(transition) = transition {
+            // An unconfirmed delivery or interrupted steer names an operation
+            // this projection never saw queued (its state predates the
+            // projection); without the operation there is no held prompt to
+            // record, so the state stays unknown. Every other transition is an
+            // outcome whose result the projection can state.
+            if self.steering_known
+                || !matches!(
+                    transition,
+                    mj_core::relay::SteeringEvent::DeliveryUnconfirmed { .. }
+                        | mj_core::relay::SteeringEvent::Interrupted { .. }
+                )
+            {
+                self.steering_known = true;
+            }
+            transition.clone().apply(&mut self.steering);
+        }
+        mj_core::relay::SteeringEvent::finalize(&mut self.steering, &self.queued_command_ids);
     }
 
     /// Publish a session title with the same SQLite commit as its relay page.
@@ -2826,6 +2943,22 @@ impl ProjectionPage<'_> {
                 params![session_id, serialize_turn_outcome(last_turn_outcome)?],
             )?;
         }
+        if self.steering_known && self.steering_observed {
+            tx.execute(
+                "INSERT INTO session_steering(session_id, through_ordinal, through_digest, steering_json)
+                 VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT(session_id) DO UPDATE SET
+                     through_ordinal = excluded.through_ordinal,
+                     through_digest = excluded.through_digest,
+                     steering_json = excluded.steering_json",
+                params![
+                    session_id,
+                    self.applied_ordinal,
+                    self.applied_digest,
+                    serde_json::to_string(&self.steering)?,
+                ],
+            )?;
+        }
         tx.execute(
             "UPDATE materialized_sessions
              SET last_activity_at_ms = CASE
@@ -2937,6 +3070,19 @@ fn load_projection_page<'a>(
     let usage_configuration = read_materialized_session_fields(&transaction, session_id)?
         .context("projection session disappeared")?
         .configuration;
+    let stored_steering = read_session_steering(&transaction, session_id)?;
+    let steering_known = stored_steering.as_ref().is_some_and(|steering| {
+        steering.through_ordinal == applied_ordinal && steering.through_digest == applied_digest
+    });
+    let steering = if steering_known {
+        stored_steering.and_then(|steering| steering.steering)
+    } else {
+        None
+    };
+    let queued_command_ids = read_materialized_queued_prompts(&transaction, session_id)?
+        .into_iter()
+        .map(|queued| queued.command_id)
+        .collect();
     Ok(ProjectionPage {
         session_id,
         transaction,
@@ -2950,6 +3096,10 @@ fn load_projection_page<'a>(
         pending_turns: Vec::new(),
         usage_configuration,
         pending_events: Vec::new(),
+        steering,
+        steering_known,
+        steering_observed: true,
+        queued_command_ids,
     })
 }
 

@@ -88,7 +88,7 @@ func (e cassowaryExpression) minus(other cassowaryExpression) cassowaryExpressio
 func (e cassowaryExpression) times(factor float64) cassowaryExpression {
 	terms := slices.Clone(e.terms)
 	for i := range terms {
-		terms[i].coefficient *= factor
+		terms[i].coefficient = float64(terms[i].coefficient * factor)
 	}
 	return cassowaryExpression{terms: terms, constant: float64(e.constant * factor)}
 }
@@ -193,7 +193,7 @@ func (r *cassowaryRow) reverseSign() {
 func (r *cassowaryRow) solveForSymbol(symbol cassowarySymbol) {
 	coefficient := -1.0 / r.cells[symbol]
 	delete(r.cells, symbol)
-	r.constant *= coefficient
+	r.constant = float64(r.constant * coefficient)
 	for other, value := range r.cells {
 		r.cells[other] = float64(value * coefficient)
 	}

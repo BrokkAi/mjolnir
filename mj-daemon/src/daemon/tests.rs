@@ -3417,7 +3417,7 @@ fn start_deferred_cleanup_test(
         .get_mut(DEFERRED_CLEANUP_TEST_SESSION)
         .unwrap()
         .checkpoint = Some(Box::new(
-        mj_controller::controller::test_support::write_checkpoint_gate_archive(
+        mj_controller::controller::test_support::write_network_checkpoint_archive(
             root,
             DEFERRED_CLEANUP_TEST_SESSION,
             7,
@@ -3552,7 +3552,7 @@ async fn deferred_cleanup_serializes_queued_destroy_and_archive_without_holding_
     let mut input = mj_controller::controller::test_support::checkpoint_archive_input(
         id,
         1,
-        Vec::new(),
+        vec![mj_controller::controller::test_support::network_checkpoint_repository(id)],
         Vec::new(),
     );
     input
@@ -3657,7 +3657,7 @@ async fn deferred_cleanup_inside_archive_yields_handoff_without_destroying_sessi
     let mut input = mj_controller::controller::test_support::checkpoint_archive_input(
         id,
         1,
-        Vec::new(),
+        vec![mj_controller::controller::test_support::network_checkpoint_repository(id)],
         Vec::new(),
     );
     input
@@ -10612,7 +10612,11 @@ async fn live_parent_with_a_working_sub_agent(recovery_copy: ParentRecoveryCopy)
         let mut input = mj_controller::controller::test_support::checkpoint_archive_input(
             LATCH_RELAY_SESSION,
             2,
-            Vec::new(),
+            vec![
+                mj_controller::controller::test_support::network_checkpoint_repository(
+                    LATCH_RELAY_SESSION,
+                ),
+            ],
             Vec::new(),
         );
         if current_relay {
@@ -18047,6 +18051,10 @@ esac
                 .unwrap(),
         },
     );
+    config.bundles.insert(
+        "project".into(),
+        mj_controller::controller::test_support::local_bundle(Path::new("/project")),
+    );
     config.save().unwrap();
     let mut session = runtime_test_session(
         "queued-resume",
@@ -18062,7 +18070,7 @@ esac
     }));
     let archive_dir = tempfile::tempdir().unwrap();
     session.checkpoint = Some(Box::new(
-        mj_controller::controller::test_support::write_checkpoint_gate_archive(
+        mj_controller::controller::test_support::write_network_checkpoint_archive(
             archive_dir.path(),
             &session.id,
             7,

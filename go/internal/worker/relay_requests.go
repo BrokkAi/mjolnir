@@ -155,6 +155,20 @@ func (r *DurableRelay) handleInner(envelope *core.RelayRequestEnvelope, observed
 			return refused(refusal)
 		}
 		payload = answer
+	case core.RelayRequestSubmitPeerMailbox:
+		answer, refusal, err := r.submitPeerMailbox(request.CommandID, request.Event, request.AfterEventKeys)
+		if err != nil {
+			return nil, err
+		}
+		if refusal != nil {
+			return refused(refusal)
+		}
+		payload = answer
+	case core.RelayRequestClaimSubagentRequests:
+		// Claims are durable queue state, not relay state; the worker socket
+		// dispatcher serves them through SubagentEndpoint.
+		return core.RelayError(core.RelayErrorCodeInvalidState,
+			"sub-agent request claims are served by the sub-agent endpoint", false, nil), nil
 	case core.RelayRequestSubmit:
 		answer, refusal, err := r.submitCommand(request.CommandID, request.Command)
 		if err != nil {

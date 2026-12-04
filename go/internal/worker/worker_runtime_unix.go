@@ -96,6 +96,13 @@ type sharedSubagents struct {
 	endpoint *SubagentEndpoint
 	guard    *subagentSocketGuard
 	closed   bool
+	// presence is the worker's daemon presence, nil in tests that start
+	// the socket without one.
+	presence *DaemonPresence
+}
+
+func newSharedSubagents(presence *DaemonPresence) *sharedSubagents {
+	return &sharedSubagents{presence: presence}
 }
 
 // currentEndpoint is the served endpoint, nil before the socket starts.
@@ -118,7 +125,7 @@ func (s *sharedSubagents) ensureServing(runtime *core.Runtime, root string, rela
 		if s.closed {
 			return nil, errors.New("worker is closing; cannot start sub-agent socket")
 		}
-		endpoint, guard, err := subagentsServe(runtime, root, relay, harness, subagentKind)
+		endpoint, guard, err := subagentsServe(runtime, root, relay, harness, subagentKind, s.presence)
 		if err != nil {
 			return nil, err
 		}
@@ -1415,6 +1422,11 @@ func RunDaemonOwned(ctx context.Context, owner *WorkerRootOwner, config core.Wor
 		}
 	}
 	relay := NewRelayCell(durableRelay)
+	// One presence state machine owns every connection's view of the
+	// daemon, and loads a notice left by a worker this one replaced
+	// mid-outage.
+	presence := openDaemonPresence(root)
+	projectMemory.history.setPresence(presence)
 	if credentials.err == nil && credentials.endpoint.Harness != core.HarnessKindClaude {
 		endpoint := credentials.endpoint
 		go func() {
@@ -1494,6 +1506,7 @@ func RunDaemonOwned(ctx context.Context, owner *WorkerRootOwner, config core.Wor
 		runtime := defaultConnectionRuntime()
 		runtime.projectMemory = projectMemory
 		runtime.cpu = cpu
+		runtime.presence = presence
 		served := make(chan error, 1)
 		serveContext, stopServing := context.WithCancel(context.Background())
 		defer stopServing()
@@ -1575,11 +1588,12 @@ func RunDaemonOwned(ctx context.Context, owner *WorkerRootOwner, config core.Wor
 	runtime := defaultConnectionRuntime()
 	runtime.projectMemory = projectMemory
 	runtime.cpu = cpu
-	sharedSubagents := &sharedSubagents{}
+	sharedSubagents := newSharedSubagents(presence)
 	runtime.sharedSubagents = sharedSubagents
 	runtime.preparation = preparationStatus
 	runtime.preparationCancel = preparationCancel
 	runtime.hasSubagentTools = hasSubagentRole
+	runtime.presence = presence
 	antigravityRefresh := newAntigravityRefreshChannel()
 	runtime.antigravityRefresh = antigravityRefresh
 	monitors := newTaskMonitors(config.Harness, credentials)
@@ -3275,6 +3289,10 @@ type connectionRuntime struct {
 	// preparationCancel cancels the harness preparation; nil without one.
 	preparationCancel context.CancelFunc
 	hasSubagentTools  bool
+	// presence is the shared daemon-queue presence. Connections register
+	// here so refusals, withdrawals, and the return wake read one state
+	// machine.
+	presence *DaemonPresence
 }
 
 func defaultConnectionRuntime() connectionRuntime {
@@ -3312,6 +3330,95 @@ func serveClientWithMemory(ctx context.Context, stream *net.UnixConn, relay *Rel
 	return serveClientWithSharedCredentials(ctx, stream, relay, dispatchWake, newSharedCredentials(credentials), runtime, fatal)
 }
 
+// claimSubagentRequestsBody answers ClaimSubagentRequests from the same
+// serialized queue decision the socket handler uses. Kept separate so tests
+// exercise the exact mapping.
+func claimSubagentRequestsBody(endpoint *SubagentEndpoint, requestIDs []string) core.RelayResponseBody {
+	if endpoint == nil {
+		return core.RelayResponseBodyOk{Payload: core.RelayResponsePayloadSubagentRequestsClaimed{Claimed: []string{}}}
+	}
+	claimed, err := endpoint.claimRequests(requestIDs)
+	var inFlight *claimRequestsPeerSendInFlight
+	switch {
+	case err == nil:
+		return core.RelayResponseBodyOk{Payload: core.RelayResponsePayloadSubagentRequestsClaimed{
+			Claimed:                claimed.claimed,
+			PeerAcceptedRequestIDs: claimed.peerAcceptedRequestIDs,
+		}}
+	case errors.As(err, &inFlight):
+		// A peer submission owns these IDs. Refusing as a retryable protocol
+		// error makes the dispatcher retry instead of retiring them as
+		// withdrawn.
+		return core.RelayResponseBodyError{Error: core.RelayProtocolError{
+			Code:      core.RelayErrorCodeInvalidState,
+			Message:   "sub-agent requests are being submitted to a colocated peer; retry the claim: " + strings.Join(inFlight.ids, ", "),
+			Retryable: true,
+		}}
+	default:
+		return compactionError(core.RelayErrorCodeInternal, "persist sub-agent claims: "+err.Error())
+	}
+}
+
+// daemonReturnNoticeText is the wake text for an armed incident.
+//
+// A call refused before execution is safe to retry; a call the daemon
+// already claimed has an unknown outcome and must be inspected first.
+// Keeping the two lists in separate sentences is what stops an agent from
+// blindly repeating a claimed spawn_worker or send_message.
+func daemonReturnNoticeText(notice *DaemonReturnNotice) string {
+	text := "Mjolnir is collecting this session's requests again."
+	if len(notice.BlockedTools) > 0 {
+		text += fmt.Sprintf(" These calls were not queued or executed while the daemon was away and can now be retried: %s.",
+			strings.Join(notice.BlockedTools, ", "))
+	}
+	if len(notice.UnknownOutcomeTools) > 0 {
+		text += fmt.Sprintf(" These calls were claimed before collection stopped and stayed queued, so their outcome is unknown; check state (for example with list_agents) before retrying a mutation: %s.",
+			strings.Join(notice.UnknownOutcomeTools, ", "))
+	}
+	return text
+}
+
+// deliverDaemonReturnNotice delivers the one coalesced wake owed to a
+// session whose requests were refused while the daemon was away, once every
+// queue it depends on resumed.
+//
+// The incident was taken under the presence lock before this call, so
+// exactly one connection journals this wake even when two resume at once.
+func deliverDaemonReturnNotice(presence *DaemonPresence, notice *DaemonReturnNotice, relay *RelayCell, dispatchWake *dispatchWakeChannel) {
+	if notice == nil {
+		return
+	}
+	text := daemonReturnNoticeText(notice)
+	guard := relay.Lock()
+	err := guard.DeliverAgentWake("mjolnir", "daemon-returned-"+notice.IncidentID, text)
+	guard.Unlock()
+	if err != nil {
+		slog.Warn("could not journal the daemon-return wake", "error", err.Error())
+		presence.restoreNotice(notice)
+		return
+	}
+	// The wake is journaled; removal is safe only if no newer incident was
+	// armed while it wrote.
+	_ = dispatchWake.trySend()
+	presence.noticeFlushed()
+}
+
+// daemonQueueResumed records a successful drain of the sub-agent queue (or,
+// when queue is false, of history) on a registered connection, and delivers
+// a wake it makes due.
+func daemonQueueResumed(presence *DaemonPresence, connectionID uint64, queue bool, relay *RelayCell, dispatchWake *dispatchWakeChannel) {
+	if presence == nil {
+		return
+	}
+	var notice *DaemonReturnNotice
+	if queue {
+		notice = presence.queueDrained(connectionID)
+	} else {
+		notice = presence.historyDrained(connectionID)
+	}
+	deliverDaemonReturnNotice(presence, notice, relay, dispatchWake)
+}
+
 // serveClientWithSharedCredentials serves one relay connection with the
 // worker-wide credential endpoint until it closes.
 //
@@ -3333,6 +3440,7 @@ func serveClientWithSharedCredentials(ctx context.Context, stream *net.UnixConn,
 	preparation := runtime.preparation
 	preparationCancel := runtime.preparationCancel
 	hasSubagentTools := runtime.hasSubagentTools
+	presence := runtime.presence
 
 	guard := relay.Lock()
 	relayRoot := guard.Root()
@@ -3340,6 +3448,14 @@ func serveClientWithSharedCredentials(ctx context.Context, stream *net.UnixConn,
 	guard = relay.Lock()
 	sessionID := guard.OperationalState().SessionID
 	guard.Unlock()
+	// Closing this registration is the one place a link becomes
+	// disconnected.
+	var connectionID uint64
+	if presence != nil {
+		registration := presence.connect()
+		defer registration.Close()
+		connectionID = registration.ConnectionID()
+	}
 
 	// One goroutine reads the connection's frames. A frame that arrives
 	// while a request is in progress is what Rust's fill_buf observes: the
@@ -3391,6 +3507,12 @@ func serveClientWithSharedCredentials(ctx context.Context, stream *net.UnixConn,
 			}
 			if !frame.ok {
 				return nil
+			}
+			// Any request on the connection that established history
+			// presence refreshes it, including the Attach pages of a long
+			// replay.
+			if presence != nil {
+				presence.requestSeen(connectionID)
 			}
 			// One decoder owns this boundary: an unknown method is a
 			// protocol error the controller can act on, and an unreadable
@@ -3449,7 +3571,42 @@ func serveClientWithSharedCredentials(ctx context.Context, stream *net.UnixConn,
 			}
 			switch request := envelope.Request.(type) {
 			case core.RelayRequestWaitForChange:
-				body, err := waitForChange(ctx, relay, preparation, requestSubagents, &feed, &guardianGeneration, request.AfterOrdinal, request.StateDigest)
+				if presence != nil {
+					presence.queueWaitSeen(connectionID)
+				}
+				// A wait holds the connection, so a clean peer close must end
+				// it at once instead of leaving the worker serving a dead
+				// socket until the wait's own bound expires.
+				type waited struct {
+					body core.RelayResponseBody
+					err  error
+				}
+				waitCtx, stopWait := context.WithCancel(ctx)
+				changed := make(chan waited, 1)
+				go func() {
+					body, err := waitForChange(waitCtx, relay, preparation, requestSubagents, &feed, &guardianGeneration, request.AfterOrdinal, request.StateDigest)
+					changed <- waited{body: body, err: err}
+				}()
+				var outcome waited
+				select {
+				case outcome = <-changed:
+					stopWait()
+				case frame := <-frames:
+					stopWait()
+					<-changed
+					ended, err := frame.disconnected()
+					if err != nil {
+						return err
+					}
+					if ended {
+						return nil
+					}
+					return errors.New("protocol error: received a request before the wait_for_change response")
+				}
+				if presence != nil {
+					presence.queueWaitSeen(connectionID)
+				}
+				body, err := outcome.body, outcome.err
 				if err != nil && ctx.Err() != nil {
 					// Aborted: Rust drops the wait at its await.
 					return ctx.Err()
@@ -3817,7 +3974,9 @@ func serveClientWithSharedCredentials(ctx context.Context, stream *net.UnixConn,
 				var err error
 				switch request := request.(type) {
 				case core.RelayRequestHistoryRequests:
-					payload = core.RelayResponsePayloadHistoryRequests{Requests: projectMemory.history.RequestsForProtocol(envelope.ProtocolVersion)}
+					requests := projectMemory.history.RequestsForProtocol(envelope.ProtocolVersion)
+					daemonQueueResumed(presence, connectionID, false, relay, dispatchWake)
+					payload = core.RelayResponsePayloadHistoryRequests{Requests: requests}
 				case core.RelayRequestCompleteHistoryRequest:
 					projectMemory.history.Complete(request.Result)
 					payload = core.RelayResponsePayloadHistoryRequestCompleted{}
@@ -3857,7 +4016,17 @@ func serveClientWithSharedCredentials(ctx context.Context, stream *net.UnixConn,
 				}
 				var body core.RelayResponseBody = core.RelayResponseBodyOk{Payload: payload}
 				if err != nil {
-					body = compactionError(core.RelayErrorCodeInternal, err.Error())
+					// A history refusal is a structured result the model can
+					// act on, not a controller failure; keep it out of the
+					// relay error channel so mj-memory renders it as-is.
+					var unavailable *core.HistoryDaemonUnavailable
+					if errors.As(err, &unavailable) {
+						body = core.RelayResponseBodyOk{Payload: core.RelayResponsePayloadHistoryResult{
+							Result: unavailable.Result(envelope.RequestID),
+						}}
+					} else {
+						body = compactionError(core.RelayErrorCodeInternal, err.Error())
+					}
 				}
 				if err := respond(body, operation); err != nil {
 					return err
@@ -3883,7 +4052,8 @@ func serveClientWithSharedCredentials(ctx context.Context, stream *net.UnixConn,
 				}
 				continue
 			case core.RelayRequestSubagentRequests, core.RelayRequestPollSubagentQueue,
-				core.RelayRequestCompleteSubagentRequest, core.RelayRequestSetSubagentAdmission:
+				core.RelayRequestCompleteSubagentRequest, core.RelayRequestSetSubagentAdmission,
+				core.RelayRequestClaimSubagentRequests:
 				operation := core.RelayRequestMethodName(envelope.Request)
 				var body core.RelayResponseBody
 				if message, unavailable := preparationError(&prepSnapshot, "sub-agent requests"); unavailable && hasSubagentTools {
@@ -3891,10 +4061,18 @@ func serveClientWithSharedCredentials(ctx context.Context, stream *net.UnixConn,
 				} else {
 					switch request := request.(type) {
 					case core.RelayRequestPollSubagentQueue:
+						// Publish that this connection is draining before the
+						// poll takes the queue lock, so a withdrawal decision
+						// serialized behind that lock sees a live daemon and
+						// waits instead of withdrawing a visible request.
+						if presence != nil {
+							presence.queuePollStarted(connectionID)
+						}
 						page, err := feed.Poll(requestSubagents, request.Acknowledged)
 						if err != nil {
 							body = compactionError(core.RelayErrorCodeInternal, "poll sub-agent queue: "+err.Error())
 						} else {
+							daemonQueueResumed(presence, connectionID, true, relay, dispatchWake)
 							body = core.RelayResponseBodyOk{Payload: core.RelayResponsePayloadSubagentQueue{Page: page}}
 						}
 					case core.RelayRequestSubagentRequests:
@@ -3916,6 +4094,8 @@ func serveClientWithSharedCredentials(ctx context.Context, stream *net.UnixConn,
 						default:
 							body = core.RelayResponseBodyOk{Payload: core.RelayResponsePayloadSubagentRequestCompleted{}}
 						}
+					case core.RelayRequestClaimSubagentRequests:
+						body = claimSubagentRequestsBody(requestSubagents, request.RequestIDs)
 					case core.RelayRequestSetSubagentAdmission:
 						if requestSubagents == nil {
 							body = compactionError(core.RelayErrorCodeInvalidRequest, "this session has no Mjolnir sub-agent tools")
@@ -3976,7 +4156,8 @@ func serveClientWithSharedCredentials(ctx context.Context, stream *net.UnixConn,
 			}
 			wakesDispatch, hookActivityChanged := false, false
 			switch envelope.Request.(type) {
-			case core.RelayRequestSubmit, core.RelayRequestReserveIdle, core.RelayRequestReleaseInPlaceMoveDispatch:
+			case core.RelayRequestSubmit, core.RelayRequestSubmitPeerMailbox, core.RelayRequestReserveIdle,
+				core.RelayRequestReleaseInPlaceMoveDispatch:
 				wakesDispatch = true
 			case core.RelayRequestDrainMailbox, core.RelayRequestAckMailbox, core.RelayRequestAntigravityStop:
 				hookActivityChanged = true
@@ -4087,7 +4268,7 @@ func serveClientWithSharedCredentials(ctx context.Context, stream *net.UnixConn,
 			accepted := false
 			if ok, isOk := response.Body.(core.RelayResponseBodyOk); isOk {
 				switch payload := ok.Payload.(type) {
-				case core.RelayResponsePayloadAccepted:
+				case core.RelayResponsePayloadAccepted, core.RelayResponsePayloadPeerMailboxAccepted:
 					accepted = true
 				case core.RelayResponsePayloadIdleReservation:
 					accepted = payload.Ordinal != nil

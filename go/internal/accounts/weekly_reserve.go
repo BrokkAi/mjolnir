@@ -2023,7 +2023,7 @@ func BuildCrossRoleReservePlan(
 			}
 			scale := benchmarkScale(powerRanking, target, bucket.Model, harness)
 			scaled := bucket
-			scaled.PricedUsd *= scale
+			scaled.PricedUsd = float64(scaled.PricedUsd * scale)
 			entry := groupBuckets.Entry(key)
 			*entry = append(*entry, scaled)
 		}

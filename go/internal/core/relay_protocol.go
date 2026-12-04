@@ -382,6 +382,10 @@ func ReviewerRequestActionName(request ReviewerRequest) string {
 
 func RelayRequestMethodName(request RelayRequest) string {
 	switch request := request.(type) {
+	case RelayRequestSubmitPeerMailbox:
+		return "submit_peer_mailbox"
+	case RelayRequestClaimSubagentRequests:
+		return "claim_subagent_requests"
 	case RelayRequestHello:
 		return "hello"
 	case RelayRequestAntigravityStop:
@@ -560,6 +564,8 @@ func RelayRequestMinimumProtocol(request RelayRequest) uint32 {
 		return 9
 	case RelayRequestSubagentRequests, RelayRequestCompleteSubagentRequest:
 		return 12
+	case RelayRequestSubmitPeerMailbox, RelayRequestClaimSubagentRequests:
+		return RelayColocatedP2PProtocol
 	case RelayRequestPollSubagentQueue:
 		return RelaySubagentFeedProtocol
 	case RelayRequestWaitForChange:
@@ -1532,6 +1538,37 @@ func UnmarshalProjectMemoryTransferResultJSON(data []byte) (ProjectMemoryTransfe
 type RelayRequest interface {
 	json.Marshaler
 	isRelayRequest()
+}
+
+// RelayRequestSubmitPeerMailbox delivers a mailbox event from a colocated
+// peer worker.
+type RelayRequestSubmitPeerMailbox struct {
+	CommandID      string       `json:"command_id"`
+	Event          MailboxEvent `json:"event"`
+	AfterEventKeys []string     `json:"after_event_keys,omitempty"`
+}
+
+func (RelayRequestSubmitPeerMailbox) isRelayRequest() {}
+
+// MarshalJSON writes the serde-tagged form of RelayRequestSubmitPeerMailbox.
+func (v RelayRequestSubmitPeerMailbox) MarshalJSON() ([]byte, error) {
+	type plain RelayRequestSubmitPeerMailbox
+	return relayAdjacentJSON("method", "params", "submit_peer_mailbox", plain(v))
+}
+
+// RelayRequestClaimSubagentRequests durably claims queued sub-agent
+// requests before the daemon executes them.
+type RelayRequestClaimSubagentRequests struct {
+	RequestIDs []string `json:"request_ids"`
+}
+
+func (RelayRequestClaimSubagentRequests) isRelayRequest() {}
+
+// MarshalJSON writes the serde-tagged form of RelayRequestClaimSubagentRequests.
+func (v RelayRequestClaimSubagentRequests) MarshalJSON() ([]byte, error) {
+	type plain RelayRequestClaimSubagentRequests
+	v.RequestIDs = relayNonNil(v.RequestIDs)
+	return relayAdjacentJSON("method", "params", "claim_subagent_requests", plain(v))
 }
 
 type RelayRequestHello struct {
@@ -2603,6 +2640,8 @@ func (v *RelayRequestReviewer) UnmarshalJSON(data []byte) error {
 
 // relayRequestVariants decodes each RelayRequest variant by its wire name.
 var relayRequestVariants = map[string]func(json.RawMessage) (RelayRequest, error){
+	"submit_peer_mailbox":             relayRequiredVariant[RelayRequestSubmitPeerMailbox, RelayRequest](),
+	"claim_subagent_requests":         relayRequiredVariant[RelayRequestClaimSubagentRequests, RelayRequest](),
 	"hello":                           relayRequiredVariant[RelayRequestHello, RelayRequest](),
 	"antigravity_stop":                relayRequiredVariant[RelayRequestAntigravityStop, RelayRequest](),
 	"attach":                          relayRequiredVariant[RelayRequestAttach, RelayRequest](),
@@ -2878,6 +2917,53 @@ func UnmarshalRelayResponseBodyJSON(data []byte) (RelayResponseBody, error) {
 type RelayResponsePayload interface {
 	json.Marshaler
 	isRelayResponsePayload()
+}
+
+// RelayResponsePayloadPeerMailboxAccepted answers SubmitPeerMailbox.
+type RelayResponsePayloadPeerMailboxAccepted struct {
+	CommandID       string               `json:"command_id"`
+	Ordinal         uint64               `json:"ordinal"`
+	MailboxDelivery *MailboxDeliveryMode `json:"mailbox_delivery,omitempty"`
+}
+
+func (RelayResponsePayloadPeerMailboxAccepted) isRelayResponsePayload() {}
+
+// MarshalJSON writes the serde-tagged form of RelayResponsePayloadPeerMailboxAccepted.
+func (v RelayResponsePayloadPeerMailboxAccepted) MarshalJSON() ([]byte, error) {
+	type plain RelayResponsePayloadPeerMailboxAccepted
+	return relayAdjacentJSON("type", "data", "peer_mailbox_accepted", plain(v))
+}
+
+// RelayResponsePayloadSubagentRequestsClaimed answers ClaimSubagentRequests
+// with the IDs the worker durably recorded as claimed.
+type RelayResponsePayloadSubagentRequestsClaimed struct {
+	Claimed []string `json:"claimed"`
+	// PeerAcceptedRequestIDs are the claimed IDs already committed to the
+	// peer mailbox route, returned atomically with the claim so the daemon
+	// never needs a stale queue snapshot to choose the route.
+	PeerAcceptedRequestIDs []string `json:"peer_accepted_request_ids,omitempty"`
+}
+
+func (RelayResponsePayloadSubagentRequestsClaimed) isRelayResponsePayload() {}
+
+// MarshalJSON writes the serde-tagged form of RelayResponsePayloadSubagentRequestsClaimed.
+func (v RelayResponsePayloadSubagentRequestsClaimed) MarshalJSON() ([]byte, error) {
+	type plain RelayResponsePayloadSubagentRequestsClaimed
+	v.Claimed = relayNonNil(v.Claimed)
+	return relayAdjacentJSON("type", "data", "subagent_requests_claimed", plain(v))
+}
+
+// relayRequiredLooseVariant decodes a variant whose type does not deny
+// unknown fields but requires every field serde requires.
+func relayRequiredLooseVariant[T any, I any]() func(json.RawMessage) (I, error) {
+	decode := relayVariant[T, I](false)
+	return func(body json.RawMessage) (I, error) {
+		if err := relayRequireFields(body, reflect.TypeFor[T]()); err != nil {
+			var zero I
+			return zero, err
+		}
+		return decode(body)
+	}
 }
 
 // RelayResponsePayloadAntigravityStopObserved acknowledges an
@@ -3779,6 +3865,8 @@ func (v RelayResponsePayloadReviewRepositories) MarshalJSON() ([]byte, error) {
 
 // relayResponsePayloadVariants decodes each RelayResponsePayload variant by its wire name.
 var relayResponsePayloadVariants = map[string]func(json.RawMessage) (RelayResponsePayload, error){
+	"peer_mailbox_accepted":     relayRequiredLooseVariant[RelayResponsePayloadPeerMailboxAccepted, RelayResponsePayload](),
+	"subagent_requests_claimed": relayRequiredLooseVariant[RelayResponsePayloadSubagentRequestsClaimed, RelayResponsePayload](),
 	"antigravity_stop_observed": relayVariant[RelayResponsePayloadAntigravityStopObserved, RelayResponsePayload](false),
 	"command_retention_updated": relayVariant[RelayResponsePayloadCommandRetentionUpdated, RelayResponsePayload](false),
 	"command_retention_state":   relayVariant[RelayResponsePayloadCommandRetentionState, RelayResponsePayload](false),

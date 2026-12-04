@@ -548,6 +548,7 @@ class Lab:
         fake_acp_prompt_delay_ms: int | None = None,
         fake_acp_swallow_prompt: int = 0,
         fake_acp_swallow_banner: bool = False,
+        fake_acp_steering: bool = False,
     ) -> int:
         if fake_acp_prompt_delay_ms is None:
             fake_acp_prompt_delay_ms = fake_acp_delay_ms
@@ -651,8 +652,43 @@ def wait_response(request_id=None, timeout=None):
         log(incoming)
         if incoming.get("method") == "session/cancel":
             return "cancelled"
+        if incoming.get("method") == "_session/steering":
+            if os.environ.get("MJ_FAKE_ACP_STEERING"):
+                send({"jsonrpc": "2.0", "id": incoming.get("id"), "error": {
+                    "code": -32603,
+                    "message": "fake harness lost the steering response",
+                }})
+            else:
+                send({"jsonrpc": "2.0", "id": incoming.get("id"), "result": {}})
+            continue
         if request_id is not None and incoming.get("id") == request_id:
             return incoming.get("result", {})
+        if incoming.get("id") is not None:
+            send({"jsonrpc": "2.0", "id": incoming["id"], "result": {}})
+
+def wait_for_steer_or_cancel(timeout):
+    # Hold a prompt open until the worker steers it or cancels it. A steering
+    # request is answered with an internal error so the worker records an
+    # unconfirmed delivery; the scenario then exercises recovery.
+    deadline = time.monotonic() + timeout
+    while True:
+        remaining = max(0, deadline - time.monotonic())
+        ready, _, _ = select.select([sys.stdin], [], [], remaining)
+        if not ready:
+            return "timeout"
+        line = sys.stdin.readline()
+        if not line:
+            return "closed"
+        incoming = json.loads(line)
+        log(incoming)
+        if incoming.get("method") == "session/cancel":
+            return "cancelled"
+        if incoming.get("method") == "_session/steering":
+            send({"jsonrpc": "2.0", "id": incoming.get("id"), "error": {
+                "code": -32603,
+                "message": "fake harness lost the steering response",
+            }})
+            return "steered"
         if incoming.get("id") is not None:
             send({"jsonrpc": "2.0", "id": incoming["id"], "result": {}})
 
@@ -687,17 +723,17 @@ for line in sys.stdin:
     if method == "initialize":
         # The pinned adapter advertises goal control; the worker refuses to
         # resume a Codex session whose adapter cannot pause a goal.
-        result = {
-            "protocolVersion": 1,
-            "_meta": {
-                "jetbrains": {"air": {"goal": {
-                    "version": 1,
-                    "controlMethod": "_session/goal",
-                    "actions": ["resume", "pause", "clear"],
-                    "resumePolicies": ["pause", "preserve"],
-                }}},
-            },
+        meta = {
+            "jetbrains": {"air": {"goal": {
+                "version": 1,
+                "controlMethod": "_session/goal",
+                "actions": ["resume", "pause", "clear"],
+                "resumePolicies": ["pause", "preserve"],
+            }}},
         }
+        if os.environ.get("MJ_FAKE_ACP_STEERING"):
+            meta["steering"] = {"supported": True}
+        result = {"protocolVersion": 1, "_meta": meta}
     elif method in ("session/new", "session/load"):
         delay()
         rollout_dir = os.path.join(os.environ["CODEX_HOME"], "sessions", "2026", "08", "30")
@@ -749,6 +785,16 @@ for line in sys.stdin:
                     })
             report_execution("idle")
             send({"jsonrpc": "2.0", "id": ident, "result": {"stopReason": "end_turn"}})
+            continue
+        if "uncertain steer" in text:
+            report_execution("running")
+            say("waiting for steering")
+            outcome = wait_for_steer_or_cancel(60.0)
+            say("steering outcome: " + outcome)
+            report_execution("idle")
+            send({"jsonrpc": "2.0", "id": ident, "result": {
+                "stopReason": "cancelled" if outcome == "cancelled" else "end_turn",
+            }})
             continue
         if text in ("live tool call", "live slow turn", "live elicitation", "live permission"):
             if text == "live tool call":
@@ -897,7 +943,7 @@ tailscale_detect = false
 [profiles.fake]
 kind = "codex"
 home = {json.dumps(str(self.profile))}
-environment = {{ HOME = {json.dumps(str(self.runtime_root / "home"))}, XDG_CONFIG_HOME = {json.dumps(str(self.runtime_root / "home" / ".config"))}, XDG_DATA_HOME = {json.dumps(str(self.runtime_root / "home" / ".local" / "share"))}, MJ_FAKE_ACP_LOG = {json.dumps(str(self.runtime_root / "fake-acp.log"))}, MJ_FAKE_ACP_DELAY_MS = {json.dumps(str(fake_acp_delay_ms))}, MJ_FAKE_ACP_PROMPT_DELAY_MS = {json.dumps(str(fake_acp_prompt_delay_ms))}, MJ_FAKE_ACP_SWALLOW_PROMPT = {json.dumps(str(fake_acp_swallow_prompt))}, MJ_FAKE_ACP_SWALLOW_BANNER = {json.dumps("1" if fake_acp_swallow_banner else "")}, PATH = {json.dumps(str(fixture_bin))}, XDG_CACHE_HOME = {json.dumps(str(self.runtime_root / "cache"))} }}
+environment = {{ HOME = {json.dumps(str(self.runtime_root / "home"))}, XDG_CONFIG_HOME = {json.dumps(str(self.runtime_root / "home" / ".config"))}, XDG_DATA_HOME = {json.dumps(str(self.runtime_root / "home" / ".local" / "share"))}, MJ_FAKE_ACP_LOG = {json.dumps(str(self.runtime_root / "fake-acp.log"))}, MJ_FAKE_ACP_DELAY_MS = {json.dumps(str(fake_acp_delay_ms))}, MJ_FAKE_ACP_PROMPT_DELAY_MS = {json.dumps(str(fake_acp_prompt_delay_ms))}, MJ_FAKE_ACP_SWALLOW_PROMPT = {json.dumps(str(fake_acp_swallow_prompt))}, MJ_FAKE_ACP_SWALLOW_BANNER = {json.dumps("1" if fake_acp_swallow_banner else "")}, MJ_FAKE_ACP_STEERING = {json.dumps("1" if fake_acp_steering else "")}, PATH = {json.dumps(str(fixture_bin))}, XDG_CACHE_HOME = {json.dumps(str(self.runtime_root / "cache"))} }}
 
 [bundles.fixture]
 primary_repo = "fixture"
@@ -1714,6 +1760,175 @@ pull_policy = "never"
         self.trace["outcome"] = "passed"
         self.write_trace()
 
+    def run_uncertain_steer(self) -> None:
+        port = self.prepare(fake_acp_steering=True)
+        client = self.start_tui("tui-1")
+        client.wait_for("Sessions")
+        code, _ = self.wait_daemon_status(port)
+        status, _ = self.request("POST", "/auth/session", {"code": code})
+        if status != 204:
+            raise ScenarioFailure(f"web login returned {status}")
+
+        workspace = self.snapshot()["workspaces"][0]
+        title = f"uncertain-steer-{self.seed}"
+        status, _ = self.request(
+            "POST",
+            "/api/v1/actions",
+            {
+                "action": "new",
+                "workspace_id": workspace["id"],
+                "profile_id": "fake",
+                "bundle_id": "fixture",
+                "target_id": "localhost",
+                "title": title,
+                "project_directory": str(self.project),
+            },
+        )
+        if status != 202:
+            raise ScenarioFailure(f"new action returned {status}")
+        running = self.wait_snapshot(
+            lambda value: any(
+                item.get("title") == title and item.get("state") == "running"
+                for item in value.get("sessions", [])
+            ),
+            "running uncertain-steer session",
+        )
+        session_id = str(
+            next(item for item in running["sessions"] if item["title"] == title)["id"]
+        )
+
+        hold_text = f"uncertain steer hold seed={self.seed}"
+        self.submit_prompt(session_id, hold_text)
+        active_snapshot = self.wait_snapshot(
+            lambda value: (self.session(value, session_id) or {}).get("active_prompt_id")
+            and (self.session(value, session_id) or {}).get("chat_phase") == "running",
+            "held turn before steering",
+        )
+        active = str(
+            (self.session(active_snapshot, session_id) or {})["active_prompt_id"]
+        )
+
+        queued_text = f"held behind uncertain steer seed={self.seed}"
+        status, _ = self.request(
+            "POST",
+            "/api/v1/actions",
+            {"action": "prompt", "session_id": session_id, "text": queued_text},
+        )
+        if status != 202:
+            raise ScenarioFailure(f"queued prompt action returned {status}")
+        queued_snapshot = self.wait_snapshot(
+            lambda value: bool((self.session(value, session_id) or {}).get("queued_prompts")),
+            "queued prompt behind the held turn",
+        )
+        queued = (self.session(queued_snapshot, session_id) or {}).get("queued_prompts") or []
+        target = next(
+            (item for item in queued if item.get("id", item.get("command_id"))), None
+        )
+        if target is None:
+            raise ScenarioFailure(f"queued prompt had no id: {queued!r}")
+        queued_id = str(target.get("id", target.get("command_id")))
+
+        # Advertising steering makes the worker auto-steer the queued prompt
+        # (see advertised_steering_enables_automatic_steering). The fake then
+        # loses the steering RPC's answer, so delivery is unconfirmed.
+        def steering_status(value: dict[str, object]) -> dict[str, object]:
+            return (self.session(value, session_id) or {}).get("steering") or {}
+
+        def unconfirmed(value: dict[str, object]) -> bool:
+            steering = steering_status(value)
+            return (
+                steering.get("status") == "unconfirmed"
+                and steering.get("queued_prompt_id") == queued_id
+            )
+
+        def unconfirmed_and_idle(value: dict[str, object]) -> bool:
+            row = self.session(value, session_id) or {}
+            return unconfirmed(value) and row.get("chat_phase") != "running"
+
+        unconfirmed_snapshot = self.wait_snapshot(
+            unconfirmed_and_idle, "unconfirmed steering delivery after the held turn"
+        )
+        before_steering = steering_status(unconfirmed_snapshot)
+        self.record_action("uncertain-steer", session_id=session_id,
+                           active_prompt_id=active, queued_prompt_id=queued_id,
+                           steering=before_steering)
+
+        def acp_messages() -> list[dict[str, object]]:
+            log = self.runtime_root / "fake-acp.log"
+            if not log.exists():
+                return []
+            return [json.loads(line) for line in log.read_text().splitlines(keepends=True)
+                    if line.endswith("\n")]
+
+        if not any(item.get("method") == "_session/steering" for item in acp_messages()):
+            raise ScenarioFailure("fake harness did not receive the steering RPC")
+        initializations = sum(item.get("method") == "initialize" for item in acp_messages())
+
+        # Restart replaces the worker in place; the unconfirmed hold and its
+        # queued prompt must survive the checkpoint and restore.
+        self.command("restart", "--session", session_id, timeout=6 * TIMEOUT)
+        after_restart = self.wait_snapshot(
+            lambda value: (self.session(value, session_id) or {}).get("state") == "running"
+            and unconfirmed(value),
+            "restart preserving the unconfirmed steer",
+        )
+        row_after = self.session(after_restart, session_id) or {}
+        if row_after.get("operation"):
+            raise ScenarioFailure(f"restart left an operation open: {row_after!r}")
+        if not any(
+            item.get("id", item.get("command_id")) == queued_id
+            for item in row_after.get("queued_prompts") or []
+        ):
+            raise ScenarioFailure(
+                f"restart lost the held queued prompt: {row_after!r}"
+            )
+        after_steering = steering_status(after_restart)
+        if (
+            after_steering.get("command_id") != before_steering.get("command_id")
+            or after_steering.get("message") != before_steering.get("message")
+        ):
+            raise ScenarioFailure(
+                f"restart changed the steering operation: {before_steering!r} -> {after_steering!r}"
+            )
+        self.record_action("uncertain-steer-restart", session_id=session_id,
+                           steering=after_steering)
+        if sum(item.get("method") == "initialize" for item in acp_messages()) <= initializations:
+            raise ScenarioFailure("restart did not replace the harness")
+
+        # Suspend also settles the barrier with the hold in place. Resume is
+        # not exercised here: the lab's local bundle source is refused when a
+        # suspended bundle session has to re-stage its managed clone, which
+        # reproduces in the active-stop scenario without any steering.
+        status, _ = self.request(
+            "POST", "/api/v1/actions", {"action": "suspend", "session_id": session_id}
+        )
+        if status != 202:
+            raise ScenarioFailure(f"suspend with an uncertain steer returned {status}")
+        suspended = self.wait_snapshot(
+            lambda value: (row := self.session(value, session_id) or {}).get("state")
+            == "suspended"
+            and not row.get("operation")
+            and bool(row.get("capabilities", {}).get("resume")),
+            "suspended session with an uncertain steer",
+        )
+        suspended_row = self.session(suspended, session_id) or {}
+        if suspended_row.get("last_error"):
+            raise ScenarioFailure(f"suspend left an error: {suspended_row!r}")
+        self.record_action("uncertain-steer-suspend", session_id=session_id,
+                           steering=steering_status(suspended))
+
+        client.quit()
+        self.record_process("stopped", "tui-1", client.process.pid)
+        self.stop_daemon()
+        self.integrity()
+        leaks = self.leak_report()
+        if leaks:
+            raise ScenarioFailure(leaks)
+        self.capture_process_tree()
+        self.trace["finished_at"] = self.timestamp()
+        self.trace["outcome"] = "passed"
+        self.write_trace()
+
     def submit_prompt(self, session_id: str, text: str) -> None:
         # A provisional session can have an idle chat phase while Create
         # still owns it. Wait until the viewer can send a prompt.
@@ -1741,7 +1956,7 @@ def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser()
     parser.add_argument(
         "--scenario",
-        choices=["multi-client-happy-path", "active-stop", "unanswered-prompt"],
+        choices=["multi-client-happy-path", "active-stop", "unanswered-prompt", "uncertain-steer"],
         required=True,
     )
     parser.add_argument("--seed", required=True, type=int)
@@ -1806,6 +2021,8 @@ def main() -> int:
             lab.run_active_stop()
         elif args.scenario == "unanswered-prompt":
             lab.run_unanswered_prompt()
+        elif args.scenario == "uncertain-steer":
+            lab.run_uncertain_steer()
         else:
             lab.run()
     except BaseException as error:

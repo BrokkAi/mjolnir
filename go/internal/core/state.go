@@ -900,6 +900,11 @@ type ManagedSessionSnapshot struct {
 	// SubagentCompletions are compact completion receipts; full tool replies
 	// remain worker-private.
 	SubagentCompletions SharedSnapshot[[]SubagentCompletion]
+	// SubagentPeerAcceptedRequests are requests a colocated target worker
+	// already accepted while they remain queued. The daemon must keep their
+	// mailbox route even before the target's relay protocol is published,
+	// instead of falling back to a turn. A BTreeSet.
+	SubagentPeerAcceptedRequests SharedSnapshot[map[string]struct{}]
 	// SubagentQueueError: delegation transport failures do not make the
 	// worker's controls unreachable.
 	SubagentQueueError *string

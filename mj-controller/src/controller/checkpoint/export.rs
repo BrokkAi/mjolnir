@@ -988,10 +988,14 @@ mod tests {
             .environment_owners
             .insert(record.id.clone(), record.id.clone());
         crate::database::save_state(&state).unwrap();
-        let controller = crate::controller::Controller {
-            state,
-            config: Default::default(),
-        };
+        let mut config = mj_core::config::Config::default();
+        let mut bundle = crate::controller::test_support::local_bundle(&fixture.source);
+        let mut second = bundle.repositories[0].clone();
+        second.id = "second".into();
+        second.destination = "second".into();
+        bundle.repositories.push(second);
+        config.bundles.insert(record.bundle_id.clone(), bundle);
+        let controller = crate::controller::Controller { state, config };
         let dir = mj_core::config::DataLayout::current().session_mirror_build_dir(SESSION, "build");
         std::fs::create_dir_all(&dir).unwrap();
         let snapshot = mj_checkpoint::snapshot::capture_live_workspace_snapshot(
@@ -1035,6 +1039,41 @@ mod tests {
                 patches: vec![],
             });
         }
+        // The secondary repository was only half captured. Its orphan part must
+        // not reach archive synthesis, while the primary remains restorable.
+        let mut orphan = files[0].clone();
+        orphan.path = "git/second/metadata.json".into();
+        files.push(orphan);
+        let fields = mj_core::relay::SyncWorkerFields {
+            ordinal: 0,
+            assessment_state: None,
+            notification_stack: None,
+            mailbox: mj_core::relay::CheckpointMailboxRead {
+                mailbox: Default::default(),
+                wake_prompts: Default::default(),
+            },
+            native_use_evidence: None,
+            pending_prompt_context: None,
+        };
+        let fields = serde_json::to_vec(&fields).unwrap();
+        std::fs::write(dir.join("fields"), &fields).unwrap();
+        files.push(mj_checkpoint::mirror::ManifestFile {
+            path: "fields.json".into(),
+            sync_type: SyncType::WholeFile,
+            inode: None,
+            storage: "build/fields".into(),
+            len: fields.len() as u64,
+            sha256: Some(mj_core::hex::lower_hex(Sha256::digest(&fields))),
+            chunk_hashes: vec![],
+            tail_sha256: None,
+            page_size: None,
+            page_hashes: vec![],
+            patches: vec![],
+        });
+        crate::database::save_materialized_session(&mj_core::state::MaterializedSession::empty(
+            SESSION,
+        ))
+        .unwrap();
         let manifest = mj_checkpoint::mirror::Manifest {
             files,
             repositories_covered: vec!["project".into()],
@@ -1055,10 +1094,47 @@ mod tests {
             &serde_json::to_string(&manifest).unwrap(),
         )
         .unwrap();
+        let selected = crate::controller::resume::select_restore_source(
+            &record,
+            &controller.config,
+            crate::controller::resume::RestoreScope::FullRestore,
+        )
+        .unwrap();
+        assert!(matches!(
+            selected.source,
+            crate::controller::resume::RestoreSource::Mirror(_)
+        ));
+        assert_eq!(selected.missing_repositories, ["second"]);
         let gate = mj_core::recovery_gate::RecoveryGate::default();
         let slot = gate.project_memory_sync_slot(SESSION);
         let runtime = tokio::runtime::Runtime::new().unwrap();
         let guard = runtime.block_on(slot.checkpoint());
+        let prepared = controller
+            .prepare_mirror_archive(&record, &selected, &guard)
+            .unwrap();
+        let workspace = fixture.temp.path().join("partial-restore");
+        std::fs::create_dir(&workspace).unwrap();
+        let checkout = workspace.join("source");
+        test_git(
+            &workspace,
+            &["clone", &fixture.origin_url, checkout.to_str().unwrap()],
+        );
+        mj_checkpoint::checkpoint::restore_repositories(
+            &prepared.archive.path,
+            &workspace,
+            &SystemGit,
+        )
+        .unwrap();
+        assert_eq!(
+            test_git(&checkout, &["rev-parse", "HEAD"]),
+            test_git(&fixture.work, &["rev-parse", "HEAD"])
+        );
+        assert_eq!(
+            std::fs::read(checkout.join("latin.txt")).unwrap(),
+            std::fs::read(fixture.work.join("latin.txt")).unwrap()
+        );
+        // Export only consumes Git and must tolerate corrupt worker fields.
+        std::fs::write(dir.join("fields"), b"corrupt").unwrap();
         let (record, _archive) = controller.checkpoint_for_export(&record, &guard).unwrap();
         drop(guard);
         let bundle = checkpoint_bundle(&record, &ProcessExecutor).unwrap();

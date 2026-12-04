@@ -256,6 +256,7 @@ func TestConcurrentSessionsShareOneVerifiedUploadAndSwapsLeaveOtherLinksUnchange
 	storeMust(t, os.Mkdir(profile, 0o777))
 	config := filepath.Join(temp, "config")
 	storeMust(t, os.WriteFile(config, []byte("{}"), 0o666))
+	storeMust(t, os.WriteFile(filepath.Join(temp, "peer.json"), []byte("{}"), 0o666))
 	storeMust(t, InstallWorkerFiles(executor, &a, first, filepath.Dir(aPath), filepath.Join(temp, "profile"),
 		WorkerInstallHost{Path: replacement}, config, config, profile, nil, nil))
 	if !bytes.Equal(storeRead(t, aPath), storeRead(t, replacement)) {
@@ -819,6 +820,7 @@ func TestCachedInstallsCollectAndLinkOnFullTargetsButUploadsAndFallbackCopiesAre
 	storeMust(t, os.Mkdir(profile, 0o777))
 	config := filepath.Join(temp, "config")
 	storeMust(t, os.WriteFile(config, []byte("{}"), 0o666))
+	storeMust(t, os.WriteFile(filepath.Join(temp, "peer.json"), []byte("{}"), 0o666))
 	storeMust(t, InstallWorkerFiles(executor, &locator, id, filepath.Join(temp, id), filepath.Join(temp, "profile"),
 		WorkerInstallHost{Path: worker}, config, config, profile, nil, nil))
 	unchecked := core.NewCommandSpec("true", nil)

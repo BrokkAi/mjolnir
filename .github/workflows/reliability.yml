@@ -49,6 +49,8 @@ jobs:
       run: MJ_CHAOS_ISOLATED=1 MJ_CHAOS_ARTIFACT_DIR=target/reliability-artifacts/worker-topology tests/e2e/session_restart_chaos.sh ./target/worker/x86_64-unknown-linux-musl/debug/mj-worker
     - name: Stop and recover an active turn without a barrier wait
       run: tests/e2e/run-reliability.sh --scenario active-stop --seed "$RELIABILITY_SEED" ./target/debug/mj
+    - name: Restart with an unconfirmed steering hold
+      run: tests/e2e/run-reliability.sh --scenario uncertain-steer --seed "$RELIABILITY_SEED" ./target/debug/mj
     - name: Run top-level quota automove with GLiDE unavailable
       run: >-
         python3 tests/e2e/delegation.py
