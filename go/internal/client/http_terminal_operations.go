@@ -99,14 +99,14 @@ func (v *RestartSessionRequest) UnmarshalJSON(data []byte) error {
 
 // CancelMoveRequest names the exact Move a move-scoped cancel may stop. The
 // daemon refuses a stale operation id instead of cancelling whatever owns
-// the session now.
+// the session now. Unknown fields are refused.
 type CancelMoveRequest struct {
 	OperationID *string `json:"operation_id,omitempty"`
 }
 
 func (v *CancelMoveRequest) UnmarshalJSON(data []byte) error {
 	type plain CancelMoveRequest
-	return daemonDecodeStruct(data, (*plain)(v), false)
+	return daemonDecodeStruct(data, (*plain)(v), true)
 }
 
 type MoveSourcesRequest struct {

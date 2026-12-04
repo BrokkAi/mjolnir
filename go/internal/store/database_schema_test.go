@@ -27,7 +27,7 @@ import (
 // minimumCompatibleVersion is the expected compatibility floor shared by
 // migration regressions. Compatible migrations advance the revision without
 // changing this contract.
-const minimumCompatibleVersion int64 = 168
+const minimumCompatibleVersion int64 = 169
 
 // forgetVerifiedSchema forgets that this process verified a database's
 // schema. Only tests need it: they simulate a store written by an older
@@ -1467,15 +1467,42 @@ func TestGithubTimelineMigrationResetsProgressAndKeepsWatches(t *testing.T) {
 	schemaTestMustFail(t, state.ensureSupportedBy(84), "a revision-84 build")
 }
 
+func TestRevision169InPlaceDestinationCommittedRoundTripsAndRefusesRevision168(t *testing.T) {
+	directory := t.TempDir()
+	path := filepath.Join(directory, "169.sqlite3")
+	record := session("cross-harness", "project")
+	schemaTestSaveSession(t, path, record)
+	stampSchemaVersion(t, path, 168)
+	connection := schemaTestWriter(t, path)
+	state := schemaTestState(t, connection)
+	schemaTestExpectState(t, state, schemaVersion, minimumCompatibleVersion)
+	schemaTestMustFail(t, state.ensureSupportedBy(168), "a revision-168 build")
+
+	operation := moveTestOperation(&record)
+	operation.InPlace = true
+	operation.InPlaceState.FenceDispatch("store-1")
+	operation.InPlaceState.MarkDestinationCommitted()
+	encoded, err := json.Marshal(&operation)
+	schemaTestMust(t, err)
+	schemaTestExec(t, connection, "INSERT INTO session_moves(session_id, operation_id, operation_json) VALUES (?1, ?2, ?3)",
+		record.ID, operation.OperationID, string(encoded))
+	stored := schemaTestText(t, connection, "SELECT operation_json FROM session_moves WHERE session_id=?1", record.ID)
+	var decoded core.MoveOperation
+	schemaTestMust(t, json.Unmarshal([]byte(stored), &decoded))
+	if !core.ValueEqual(decoded, operation) {
+		t.Fatalf("decoded %+v != %+v", decoded, operation)
+	}
+}
+
 func TestMigration168PreservesSessionsAndRefusesRevision167(t *testing.T) {
 	directory := t.TempDir()
 	path := filepath.Join(directory, "168.sqlite3")
 	schemaTestSaveSession(t, path, session("kept", "project"))
 	connection := schemaTestOpen(t, path)
-	schemaTestExec(t, connection, "DROP TABLE mailbox_delivery_state; DROP TABLE subagent_turn_handbacks; DELETE FROM schema_migrations WHERE version=168; UPDATE schema_compatibility SET minimum_compatible_version=167; PRAGMA user_version=167;")
+	schemaTestExec(t, connection, "DROP TABLE mailbox_delivery_state; DROP TABLE subagent_turn_handbacks; DELETE FROM schema_migrations WHERE version>=168; UPDATE schema_compatibility SET minimum_compatible_version=167; PRAGMA user_version=167;")
 	schemaTestMust(t, migrateSchema(connection, nil))
 	state := schemaTestState(t, connection)
-	schemaTestExpectState(t, state, 168, 168)
+	schemaTestExpectState(t, state, schemaVersion, minimumCompatibleVersion)
 	schemaTestMustFail(t, state.ensureSupportedBy(167), "a revision-167 build")
 	if count := schemaTestInt(t, connection, "SELECT count(*) FROM sessions WHERE session_id='kept'"); count != 1 {
 		t.Fatalf("sessions %d", count)
@@ -1528,7 +1555,7 @@ func TestGithubRevision167MigratesCreatorsAndSeedsToolCursors(t *testing.T) {
 			t.Fatalf("%s: %d rows, %v", insert, changed, err)
 		}
 	}
-	if floor := schemaTestFloor(schemaTestState(t, c)); floor != 168 {
+	if floor := schemaTestFloor(schemaTestState(t, c)); floor != minimumCompatibleVersion {
 		t.Fatalf("floor %d", floor)
 	}
 }
