@@ -127,11 +127,16 @@ func TestRelayWireWritesEmptyCollectionsAsSerdeDoes(t *testing.T) {
 	// Variants whose body serde requires: a null body is refused, as serde
 	// refuses it, so they are decoded from a valid body.
 	bodies := map[string]string{
-		"checkpoint_mailbox_page": `{"page":"","next_offset":null}`,
-		"checkpoint_quota_input":  `{"page":"","next_offset":null}`,
-		"begin_turn_snapshot":     `{"absorbed":null,"head_version":""}`,
-		"deliver":                 `{"id":"","version":""}`,
-		"delivered":               `{"outcome":"delivered"}`,
+		"checkpoint_mailbox_page":   `{"page":"","next_offset":null}`,
+		"checkpoint_quota_input":    `{"page":"","next_offset":null}`,
+		"begin_turn_snapshot":       `{"absorbed":null,"head_version":""}`,
+		"deliver":                   `{"id":"","version":""}`,
+		"delivered":                 `{"outcome":"delivered"}`,
+		"peer_mailbox_accepted":     `{"command_id":"","ordinal":0}`,
+		"subagent_requests_claimed": `{"claimed":[]}`,
+		"set_review_open":           `{"open":false}`,
+		"record_local_handback":     `{"handback":{"command_id":"","message":"","recorded_at_ms":0}}`,
+		"record_local_finish":       `{"receipt":{"completed_ordinal":0,"command_id":"","event_key":"","identity":{"kind":"turn","start_position":0,"completed_ordinal":0,"state":""}}}`,
 	}
 	for _, registry := range registries {
 		decoders := reflect.ValueOf(registry).MapRange()
@@ -267,6 +272,36 @@ func TestRetiredLoginWireTypesRefuseWhatSerdeRefuses(t *testing.T) {
 		if value, err := UnmarshalRelayRequestJSON([]byte(refused)); err == nil {
 			t.Fatalf("accepted %s as %+v", refused, value)
 		}
+	}
+}
+
+// Not a Rust test: the protocol 101 variants refuse a null for a field serde
+// requires, and a missing body by serde's content key (review 41).
+func TestColocatedP2PVariantsRefuseNullAndMissingFields(t *testing.T) {
+	for _, refused := range []struct {
+		text   string
+		decode func([]byte) (any, error)
+	}{
+		{`{"type":"peer_mailbox_accepted","data":{"command_id":null,"ordinal":null}}`, func(data []byte) (any, error) {
+			return UnmarshalRelayResponsePayloadJSON(data)
+		}},
+		{`{"type":"subagent_requests_claimed","data":{"claimed":null}}`, func(data []byte) (any, error) {
+			return UnmarshalRelayResponsePayloadJSON(data)
+		}},
+		{`{"method":"claim_subagent_requests","params":{"request_ids":null}}`, func(data []byte) (any, error) {
+			return UnmarshalRelayRequestJSON(data)
+		}},
+		{`{"type":"set_review_open","data":{"open":null}}`, func(data []byte) (any, error) {
+			return UnmarshalRelayCommandJSON(data)
+		}},
+	} {
+		if value, err := refused.decode([]byte(refused.text)); err == nil {
+			t.Fatalf("accepted %s as %+v", refused.text, value)
+		}
+	}
+	if value, err := UnmarshalRelayResponsePayloadJSON([]byte(`{"type":"subagent_requests_claimed"}`)); err == nil ||
+		!strings.Contains(err.Error(), "missing field `data`") {
+		t.Fatalf("%+v, %v; want missing field `data`", value, err)
 	}
 }
 

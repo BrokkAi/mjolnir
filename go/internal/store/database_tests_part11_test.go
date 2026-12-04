@@ -5,6 +5,7 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"log/slog"
@@ -1875,11 +1876,20 @@ func TestMailboxDeliveryStateInterruptedWakeWithEmptyRestartIsUnknown(t *testing
 	root := "mailbox-wake-12345678"
 	continuation := core.RestartContinuationID(root)
 	connection := dtOpen(t, path)
+	unansweredRoot := "mailbox-wake-87654321"
+	unansweredContinuation := core.RestartContinuationID(unansweredRoot)
+	unansweredEarlier2 := core.RestartContinuationID(unansweredContinuation)
+	unansweredEarlier3 := core.RestartContinuationID(unansweredEarlier2)
 	restarted := core.OutcomeReasonWorkerRestarted
 	for _, turn := range []core.MaterializedTurnOutcome{
 		mailboxTurn("ordinary-prompt", 2, core.TurnOutcomeKindCompleted{StopReason: "EndTurn"}),
 		mailboxTurn(root, 4, core.TurnOutcomeKindInterrupted{Message: "worker restarted", Reason: &restarted}),
 		mailboxTurn(continuation, 6, core.TurnOutcomeKindCompleted{StopReason: core.PromptUnansweredStopReason}),
+		// The same root with two older attempts is still an unanswered
+		// turn: neither earlier attempt was interrupted or cancelled.
+		mailboxTurn(unansweredEarlier2, 7, core.TurnOutcomeKindCompleted{StopReason: core.PromptUnansweredStopReason}),
+		mailboxTurn(unansweredEarlier3, 8, core.TurnOutcomeKindCompleted{StopReason: core.PromptUnansweredStopReason}),
+		mailboxTurn(unansweredContinuation, 10, core.TurnOutcomeKindCompleted{StopReason: core.PromptUnansweredStopReason}),
 	} {
 		mailboxInsertTurn(t, connection, "INSERT", "session-1", turn)
 	}
@@ -1893,8 +1903,27 @@ func TestMailboxDeliveryStateInterruptedWakeWithEmptyRestartIsUnknown(t *testing
 		},
 	}}
 	dtMust(applyProjectionEventTo(path, "session-1", 1, core.RelayEventGenesisDigest, EventDigest(1), &mutation))
+	mutation = core.MaterializedSessionMutation{MailboxDeliveries: []core.MaterializedMailboxDeliveryEvent{
+		core.MaterializedMailboxDeliveryEventClaimedByCommand{
+			EventKeys:        []string{"key-2"},
+			CarrierCommandID: unansweredRoot,
+			Path:             core.ProjectedMailboxPathWake,
+			Ordinal:          2,
+		},
+	}}
+	dtMust(applyProjectionEventTo(path, "session-1", 2, EventDigest(1), EventDigest(2), &mutation))
 	connection = dtOpen(t, path)
-	dtEqual(t, dtMust(LoadProjectedMailboxDeliveries(connection, "session-1"))[0].Status, core.ProjectedMailboxStatusUnknown)
+	deliveries := dtMust(LoadProjectedMailboxDeliveries(connection, "session-1"))
+	status := func(key string) core.ProjectedMailboxStatus {
+		t.Helper()
+		index := slices.IndexFunc(deliveries, func(delivery ProjectedMailboxDelivery) bool { return delivery.EventKey == key })
+		if index < 0 {
+			t.Fatalf("no delivery %s", key)
+		}
+		return deliveries[index].Status
+	}
+	dtEqual(t, status("key"), core.ProjectedMailboxStatusUnknown)
+	dtEqual(t, status("key-2"), core.ProjectedMailboxStatusUnanswered)
 	view := dtMust(LoadChildReportView(connection, "session-1"))
 	if view == nil {
 		t.Fatal("no report")
@@ -2098,4 +2127,275 @@ func TestMailboxDeliveryStateRecoversPreUpgradeOutboxAttribution(t *testing.T) {
 		dtEqual(t, peer.SenderSessionID, dtPtr("peer"))
 		dtEqual(t, peer.AcceptedOrdinal, dtPtr(uint64(7)))
 	}
+}
+
+// A correction belongs to the finish it names. A later clean local finish
+// replaces the mail record with its own exact key, and a daemon-recorded
+// finish with no mail record never falls back to an older correction.
+func TestReportMailFollowsTheCurrentFinishNotAnOlderCorrection(t *testing.T) {
+	const childEnv = "MJ_REPORT_MAIL_CURRENT_FINISH_TEST"
+	if _, ok := os.LookupEnv(childEnv); !ok {
+		root := t.TempDir()
+		targets.NewIsolatedTest(targets.TestName(
+			"mj_store::database::tests",
+			"TestReportMailFollowsTheCurrentFinishNotAnOlderCorrection",
+		)).
+			Env(childEnv, "1").
+			IsolatedStore(root).
+			Run()
+		return
+	}
+	writer := InstallIsolatedTestWriter()
+	defer writer.Shutdown()
+	parent := session("parent", "project")
+	parent.State = core.SessionStateRunning
+	dtOK(t, SaveSession(&parent))
+	child := session("child", "project")
+	child.State = core.SessionStateRunning
+	relation := testSubagent("parent", "child")
+	dtOK(t, SaveSubagentSession(&child, &relation))
+	identity := func(ordinal uint64) core.SubagentFinishIdentity {
+		start := uint64(0)
+		if ordinal > 0 {
+			start = ordinal - 1
+		}
+		return core.SubagentFinishIdentity{
+			Kind:             core.SubagentFinishIdentityTurn,
+			StartPosition:    start,
+			CompletedOrdinal: ordinal,
+			State:            "completed",
+		}
+	}
+	report := func(unanswered []string) core.SubagentFinishedReport {
+		body := dtMust(json.Marshal(map[string]any{
+			"child_session_id":      child.ID,
+			"task_name":             "probe",
+			"state":                 "completed",
+			"finished":              true,
+			"output":                "done",
+			"report_dir":            nil,
+			"unanswered_event_keys": unanswered,
+		}))
+		var decoded core.SubagentFinishedReport
+		dtOK(t, json.Unmarshal(body, &decoded))
+		return decoded
+	}
+	// Turn 1 delivered locally but left a parent message unanswered: the
+	// db-owned report is a correction under its own key.
+	reconcile := LocalFinishReconcile{PeerDeliveryPossible: map[string]struct{}{child.ID: {}}}
+	dtOK(t, EnqueueSubagentReportsWithLocallyReported(parent.ID,
+		[]SubagentFinishReport{{Identity: identity(9), Report: report([]string{"parent-mail-1"})}},
+		nil, reconcile))
+	nine := identity(9)
+	turnOneKey := core.SubagentUnansweredCorrectionKey(parent.ID, child.ID, &nine)
+	dtEqual(t, dtMust(LoadReportMail(parent.ID, child.ID)), &ReportMail{Key: turnOneKey})
+
+	// Turn 2 is a clean local finish the parent already accepted at ordinal
+	// 99; the daemon records an already-accepted row and the exact mail.
+	eleven := identity(11)
+	turnTwoKey := core.SubagentReportKey(parent.ID, child.ID, &eleven)
+	reconcile = LocalFinishReconcile{Confirmed: map[string]uint64{child.ID: 99}}
+	clean := report([]string{})
+	clean.MessageDeliveries = []json.RawMessage{json.RawMessage(`{"event_key":"parent-mail-1","status":"unanswered"}`)}
+	dtOK(t, EnqueueSubagentReportsWithLocallyReported(parent.ID,
+		[]SubagentFinishReport{{Identity: eleven, Report: clean}}, nil, reconcile))
+	dtEqual(t, dtMust(LoadReportMail(parent.ID, child.ID)), &ReportMail{Key: turnTwoKey, AcceptedOrdinal: dtPtr(uint64(99))},
+		"the current finish's mail wins over Turn 1's correction")
+	for _, row := range dtMust(PendingMailboxEvents(10)) {
+		dtTrue(t, row.EventKey != turnTwoKey, "an already-accepted local finish adds nothing pending")
+	}
+	connection := dtOpenReader(t, DatabasePath())
+	var acceptedAt *string
+	var acceptedOrdinal *int64
+	var eventJSON string
+	dtOK(t, connection.QueryRow("SELECT accepted_at, accepted_ordinal, event_json FROM mailbox_outbox WHERE event_key=?1", turnTwoKey).
+		Scan(&acceptedAt, &acceptedOrdinal, &eventJSON))
+	dtTrue(t, acceptedAt != nil, "the local finish is recorded as already accepted")
+	dtEqual(t, acceptedOrdinal, dtPtr(int64(99)))
+	var event core.MailboxEvent
+	dtOK(t, json.Unmarshal([]byte(eventJSON), &event))
+	finished, ok := event.Body.(core.MailboxEventBodySubagentFinished)
+	if !ok {
+		t.Fatal("wrong report")
+	}
+	dtTrue(t, len(finished.Report.MessageDeliveries) == 0, "the local finish carried no delivery details")
+
+	// A daemon-recorded finish that never wrote an outbox row must not
+	// resolve to the old correction.
+	nextIdentity := identity(13)
+	dtMust(submitDatabaseWrite("advance reported finish without mail", func(connection *Connection) (unitResult, error) {
+		var stored string
+		if err := connection.QueryRow("SELECT record_json FROM subagent_sessions WHERE child_session_id=?1", child.ID).Scan(&stored); err != nil {
+			return unitResult{}, err
+		}
+		var relation core.SubagentRecord
+		if err := json.Unmarshal([]byte(stored), &relation); err != nil {
+			return unitResult{}, err
+		}
+		relation.ReportedFinish = &nextIdentity
+		encoded, err := databaseMarshalJSON(relation)
+		if err != nil {
+			return unitResult{}, err
+		}
+		_, err = connection.Exec("UPDATE subagent_sessions SET record_json=?2 WHERE child_session_id=?1", child.ID, string(encoded))
+		return unitResult{}, err
+	}))
+	dtEqual(t, dtMust(LoadReportMail(parent.ID, child.ID)), (*ReportMail)(nil))
+}
+
+// A stale reconciliation of Turn 1 must not enqueue a second plain report or
+// move reported_finish back after Turn 2 advanced it, even though Turn 1's
+// unanswered keys were already advised by its correction row and are
+// therefore filtered out here as previously told.
+func TestAStaleReconciliationNeverReinsertsAFinishAlreadyAdvisedByItsCorrection(t *testing.T) {
+	const childEnv = "MJ_REPORT_MAIL_STALE_RECONCILE_TEST"
+	if _, ok := os.LookupEnv(childEnv); !ok {
+		root := t.TempDir()
+		targets.NewIsolatedTest(targets.TestName(
+			"mj_store::database::tests",
+			"TestAStaleReconciliationNeverReinsertsAFinishAlreadyAdvisedByItsCorrection",
+		)).
+			Env(childEnv, "1").
+			IsolatedStore(root).
+			Run()
+		return
+	}
+	writer := InstallIsolatedTestWriter()
+	defer writer.Shutdown()
+	parent := session("parent", "project")
+	parent.State = core.SessionStateRunning
+	dtOK(t, SaveSession(&parent))
+	child := session("child", "project")
+	child.State = core.SessionStateRunning
+	relation := testSubagent("parent", "child")
+	dtOK(t, SaveSubagentSession(&child, &relation))
+	identity := func(ordinal uint64) core.SubagentFinishIdentity {
+		start := uint64(0)
+		if ordinal > 0 {
+			start = ordinal - 1
+		}
+		return core.SubagentFinishIdentity{
+			Kind:             core.SubagentFinishIdentityTurn,
+			StartPosition:    start,
+			CompletedOrdinal: ordinal,
+			State:            "completed",
+		}
+	}
+	report := func(unanswered []string) core.SubagentFinishedReport {
+		body := dtMust(json.Marshal(map[string]any{
+			"child_session_id":      child.ID,
+			"task_name":             "probe",
+			"state":                 "completed",
+			"finished":              true,
+			"output":                "done",
+			"report_dir":            nil,
+			"unanswered_event_keys": unanswered,
+		}))
+		var decoded core.SubagentFinishedReport
+		dtOK(t, json.Unmarshal(body, &decoded))
+		return decoded
+	}
+	// Turn 1 delivered locally but left a parent message unanswered, so its
+	// correction row names that message under the correction key.
+	turnOne := identity(9)
+	turnOneCorrection := core.SubagentUnansweredCorrectionKey(parent.ID, child.ID, &turnOne)
+	dtOK(t, EnqueueSubagentReportsWithLocallyReported(parent.ID,
+		[]SubagentFinishReport{{Identity: turnOne, Report: report([]string{"parent-mail-1"})}},
+		nil, LocalFinishReconcile{PeerDeliveryPossible: map[string]struct{}{child.ID: {}}}))
+	dtTrue(t, slices.ContainsFunc(dtMust(PendingMailboxEvents(10)), func(row MailboxOutboxEntry) bool {
+		return row.EventKey == turnOneCorrection
+	}))
+
+	// Turn 2 advanced the stored marker with an accepted local finish.
+	turnTwo := identity(11)
+	turnTwoKey := core.SubagentReportKey(parent.ID, child.ID, &turnTwo)
+	dtOK(t, EnqueueSubagentReportsWithLocallyReported(parent.ID,
+		[]SubagentFinishReport{{Identity: turnTwo, Report: report([]string{})}},
+		nil, LocalFinishReconcile{Confirmed: map[string]uint64{child.ID: 99}}))
+	dtEqual(t, storedReportedFinish(t, child.ID), &turnTwo)
+
+	// The late Turn 1 reconciliation filters out the key its correction
+	// already advised, which would otherwise make it look like a plain,
+	// unenqueued report.
+	dtOK(t, EnqueueSubagentReportsWithLocallyReported(parent.ID,
+		[]SubagentFinishReport{{Identity: turnOne, Report: report([]string{"parent-mail-1"})}},
+		nil, LocalFinishReconcile{PeerDeliveryPossible: map[string]struct{}{child.ID: {}}}))
+
+	turnOnePlain := core.SubagentReportKey(parent.ID, child.ID, &turnOne)
+	dtTrue(t, !dtMust(MailboxEventExists(turnOnePlain)), "a stale reconciliation must not insert a plain Turn 1 report")
+	dtTrue(t, dtMust(MailboxEventExists(turnOneCorrection)), "Turn 1's correction row remains the only report for that finish")
+	dtEqual(t, storedReportedFinish(t, child.ID), &turnTwo, "the stale reconciliation must not move the marker back")
+	dtEqual(t, dtMust(LoadReportMail(parent.ID, child.ID)), &ReportMail{Key: turnTwoKey, AcceptedOrdinal: dtPtr(uint64(99))},
+		"the current finish's mail stays the accepted Turn 2 row")
+}
+
+func storedReportedFinish(t *testing.T, child string) *core.SubagentFinishIdentity {
+	t.Helper()
+	var stored string
+	dtOK(t, dtOpenReader(t, DatabasePath()).QueryRow("SELECT record_json FROM subagent_sessions WHERE child_session_id=?1", child).Scan(&stored))
+	var record core.SubagentRecord
+	dtOK(t, json.Unmarshal([]byte(stored), &record))
+	return record.ReportedFinish
+}
+
+// syncSubagentHandbacksTo is SyncSubagentHandbacks against the store at
+// path (Rust: cfg(test)).
+func syncSubagentHandbacksTo(path string, childSessionID string, handbacks []core.SubagentHandback) (int, error) {
+	missing, err := func() ([]core.SubagentHandback, error) {
+		reader, err := openReader(path)
+		if err != nil {
+			return nil, err
+		}
+		defer reader.Close()
+		return missingSubagentHandbacks(reader, childSessionID, handbacks)
+	}()
+	if err != nil {
+		return 0, err
+	}
+	if len(missing) == 0 {
+		return 0, nil
+	}
+	return writeMissingSubagentHandbacks(path, childSessionID, missing)
+}
+
+// Steady-state handback sweeps read first: a batch whose turns are already
+// stored opens no write transaction, and a mixed batch inserts only the
+// missing turns once, in one transaction.
+func TestSyncSubagentHandbacksWritesOnlyMissingTurnsAndReadsFirst(t *testing.T) {
+	path := dtDatabase(t, "sync-handbacks.sqlite3")
+	_, child := subagentPair(t, path)
+	handback := func(commandID, message string, recordedAtMs int64) core.SubagentHandback {
+		return core.SubagentHandback{CommandID: commandID, Message: message, RecordedAtMs: recordedAtMs}
+	}
+	first := handback("turn-a", "a", 1)
+	second := handback("turn-b", "b", 2)
+	// A restart continuation carries turn-a; it is not a new turn.
+	duplicate := handback("auto-continue-restart-1-turn-a", "duplicate", 3)
+	batch := []core.SubagentHandback{first, second, duplicate}
+	dtEqual(t, dtMust(syncSubagentHandbacksTo(path, child.ID, batch)), 2, "one row per carried turn")
+	rows := func() [][2]string {
+		connection := dtOpenReader(t, path)
+		return dtMust(valuesQueryMap(connection, "SELECT root_command_id, message FROM subagent_turn_handbacks WHERE session_id=?1 ORDER BY root_command_id",
+			[]any{child.ID}, func(rows *sql.Rows) ([2]string, error) {
+				var row [2]string
+				err := rows.Scan(&row[0], &row[1])
+				return row, err
+			}))
+	}()
+	dtEqual(t, rows, [][2]string{{"turn-a", "a"}, {"turn-b", "b"}})
+
+	dataVersion := func(path string) int64 {
+		var version int64
+		dtOK(t, dtOpenReader(t, path).QueryRow("PRAGMA data_version").Scan(&version))
+		return version
+	}
+	before := dataVersion(path)
+	dtEqual(t, dtMust(syncSubagentHandbacksTo(path, child.ID, batch)), 0, "an identical repeat records nothing")
+	dtEqual(t, dataVersion(path), before, "the steady-state repeat opens no write transaction")
+
+	// Only the new turn is written; an already-known turn in the same batch
+	// is skipped.
+	third := handback("turn-c", "c", 4)
+	dtEqual(t, dtMust(syncSubagentHandbacksTo(path, child.ID, []core.SubagentHandback{first, third})), 1)
+	dtEqual(t, dtMust(syncSubagentHandbacksTo(path, child.ID, []core.SubagentHandback{second})), 0)
 }

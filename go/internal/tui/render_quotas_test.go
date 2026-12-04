@@ -141,6 +141,31 @@ func quotasLaneOf(id string) func(QuotaRow) bool {
 	}
 }
 
+func TestPreferredProfileIsMarkedInExpandedQuotaRows(t *testing.T) {
+	dashboard, now := quotaFixture(t)
+	for id := range dashboard.config.Get().Profiles {
+		if id != "claude2" {
+			delete(dashboard.config.Mut().Profiles, id)
+		}
+	}
+	dashboard.SetQuotaSnapshot(client.QuotaSnapshot{
+		Reports:           maps.Clone(dashboard.quotas),
+		PreferredProfiles: map[string]struct{}{"claude2": {}},
+	})
+	dashboard.quotaExpanded = quotasAllPoolGroups(dashboard)
+	var output strings.Builder
+	captureQuotas(&output, "preferred expanded profile", dashboard, now, 132, 30)
+	if !strings.Contains(output.String(), "claude2") || !strings.Contains(output.String(), "pinned") {
+		t.Fatal(output.String())
+	}
+	dashboard.QuotaPreferred = map[string]struct{}{}
+	output.Reset()
+	captureQuotas(&output, "unpreferred profile", dashboard, now, 132, 30)
+	if strings.Contains(output.String(), "pinned") {
+		t.Fatal(output.String())
+	}
+}
+
 // Hard-won: quota review: an indexed accent cannot be tinted, so filled and spent cells matched.
 func TestIndexedAccentMarksFilledCellsApartFromSpentOnes(t *testing.T) {
 	chat.WithSymbols(core.SymbolSetUnicode, func() {

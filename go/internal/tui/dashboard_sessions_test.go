@@ -74,4 +74,18 @@ func TestDashboardPredictionRanksUsagePricedAheadOfReserveFloorSubscription(t *t
 	if got, ok := dashboard.predictedProfileForCandidates([]string{"sub-floor", "dsf", "sub-safe"}); !ok || got != "sub-safe" {
 		t.Fatalf("prediction = %q, %v", got, ok)
 	}
+	dashboard.quotas["sub-more"] = subReport("sub-more", 90)
+	candidates := []string{"sub-safe", "sub-more"}
+	if got, ok := dashboard.predictedProfileForCandidates(candidates); !ok || got != "sub-more" {
+		t.Fatalf("prediction = %q, %v", got, ok)
+	}
+	dashboard.QuotaPreferred["sub-safe"] = struct{}{}
+	if got, ok := dashboard.predictedProfileForCandidates(candidates); !ok || got != "sub-safe" {
+		t.Fatalf("prediction = %q, %v", got, ok)
+	}
+	// A preference never promotes an exhausted tier over usable headroom.
+	dashboard.QuotaPreferred = map[string]struct{}{"sub-floor": {}}
+	if got, ok := dashboard.predictedProfileForCandidates([]string{"sub-floor", "sub-more"}); !ok || got != "sub-more" {
+		t.Fatalf("prediction = %q, %v", got, ok)
+	}
 }

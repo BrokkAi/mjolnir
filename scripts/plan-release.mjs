@@ -28,9 +28,9 @@ export const BUILDS = {
   'windows-x86_64-pc-windows-msvc': ['native-x86_64-pc-windows-msvc'],
 };
 
-export function planRelease({ available, releasePublished, freshNotices = false }) {
+export const planRelease = ({ available, releasePublished, freshNotices = false, preflight = false }) => {
   const have = new Set(available);
-  const plan = { import: [], build: [], macos: [], notices: false, package: [], publishRelease: !releasePublished };
+  const plan = { import: [], build: [], macos: [], notices: false, package: [], publishRelease: !preflight && !releasePublished };
   // A published release already carries its archives; npm reads them from it.
   if (releasePublished) return plan;
 
@@ -64,19 +64,20 @@ export function planRelease({ available, releasePublished, freshNotices = false 
   return plan;
 }
 
-// Usage: plan-release.mjs SOURCES_JSON RELEASE_PUBLISHED FRESH_NOTICES
+// Usage: plan-release.mjs SOURCES_JSON RELEASE_PUBLISHED FRESH_NOTICES [PREFLIGHT]
 // SOURCES_JSON maps each available artifact name to the run that has it.
 // Prints GitHub step outputs; import lists {artifact, run} matrix entries.
 if (import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const [sources, releasePublished, freshNotices] = process.argv.slice(2);
-  if (!sources || ![releasePublished, freshNotices].every(flag => ['true', 'false'].includes(flag))) {
-    throw new Error('usage: plan-release.mjs SOURCES_JSON true|false true|false');
+  const [sources, releasePublished, freshNotices, preflight = 'false'] = process.argv.slice(2);
+  if (!sources || ![releasePublished, freshNotices, preflight].every(flag => ['true', 'false'].includes(flag))) {
+    throw new Error('usage: plan-release.mjs SOURCES_JSON true|false true|false [true|false]');
   }
   const runs = JSON.parse(sources);
   const plan = planRelease({
     available: Object.keys(runs),
     releasePublished: releasePublished === 'true',
     freshNotices: freshNotices === 'true',
+    preflight: preflight === 'true',
   });
   process.stdout.write(
     [

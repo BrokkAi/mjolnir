@@ -6,15 +6,7 @@ package chat
 // are all incremental now, so this exists only for tests that assert on the
 // whole projection.
 func transcriptLines(chat *ChatState, width int) []Line {
-	prepareRenderCache(
-		chat.entries,
-		&chat.renderCache,
-		width,
-		chat.renderMode,
-		chat.toolDisplay,
-		chat.expandedToolCalls,
-		chat.expandedDisclosures,
-	)
+	chat.prepareEntryRowsAtWidth(width)
 	var lines []Line
 	for index := range chat.entries {
 		lines = append(lines, cachedEntryLines(chat.entries, &chat.renderCache, index)...)

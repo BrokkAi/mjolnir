@@ -1,4 +1,4 @@
-// Tests of mj-chat/src/chat/transcript.rs (chat/transcript/tests.rs) and its
+// Tests of mj-chat/src/chat/transcript.rs (mj-chat/src/chat/transcript/tests.rs) and its
 // test-only items. The tests are split over chat_transcript_test.go,
 // chat_transcript_view_test.go and chat_transcript_golden_test.go in Rust's
 // order.
@@ -17,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -1028,14 +1029,11 @@ func TestAnExpandedToolHeaderShowsWhenTheCallRan(t *testing.T) {
 		entry.ToolEndedAtMs = endedAtMs
 		return lineText(renderTranscriptEntryExpanded(&entry, 80))[0]
 	}
-	start, ok := FormatEventTime(&started)
-	if !ok {
-		t.Fatal("the start time formats")
-	}
-	end, ok := FormatEventTime(transcriptPtr(started + 5*60_000))
-	if !ok {
-		t.Fatal("the end time formats")
-	}
+	local := func(ms int64) time.Time { return time.UnixMilli(ms).Local() }
+	start := local(started).Format("2006-01-02 15:04")
+	end := local(started + 5*60_000).Format("15:04")
+	later := started + 24*60*60_000
+	datedEnd := local(later).Format("2006-01-02 15:04")
 
 	if got := header(transcriptPtr(started + 59_999)); !strings.HasSuffix(got, " · "+start) {
 		t.Fatal(got)
@@ -1044,6 +1042,9 @@ func TestAnExpandedToolHeaderShowsWhenTheCallRan(t *testing.T) {
 		t.Fatal(got)
 	}
 	if got := header(transcriptPtr(started + 5*60_000)); !strings.HasSuffix(got, " · "+start+"–"+end) {
+		t.Fatal(got)
+	}
+	if got := header(&later); !strings.HasSuffix(got, " · "+start+"–"+datedEnd) {
 		t.Fatal(got)
 	}
 
@@ -1056,11 +1057,8 @@ func TestAnExpandedToolHeaderShowsWhenTheCallRan(t *testing.T) {
 	}
 }
 
-func TestUserAndAgentHeadersShowFirstEventTimeAsLocalHoursAndMinutes(t *testing.T) {
-	expected, ok := FormatEventTime(transcriptPtr(int64(0)))
-	if !ok {
-		t.Fatal("the epoch formats")
-	}
+func TestUserAndAgentHeadersShowTheLocalDateAndTimeOfTheFirstEvent(t *testing.T) {
+	expected := time.UnixMilli(0).Local().Format("2006-01-02 15:04")
 	runtime := func(text string) json.RawMessage {
 		payload, err := json.Marshal(core.RuntimeEventSessionUpdate{Update: json.RawMessage(
 			`{"sessionUpdate":"agent_message_chunk","messageId":"message-1","content":{"type":"text","text":` + transcriptJSONString(text) + `}}`,
@@ -1298,7 +1296,7 @@ func TestACollapsedToolLabelStartsAtTheCommandName(t *testing.T) {
 
 	assertStrings(t, transcriptText(chat, 80),
 		"✓ Tool · done",
-		"│ sed, ./build.sh, ls",
+		"│ sed, build.sh, ls",
 		"",
 		"❯ You",
 		"│ continue",

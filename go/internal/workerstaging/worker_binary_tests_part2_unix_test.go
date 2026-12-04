@@ -319,7 +319,7 @@ func TestDshLaunchUsesNativeAgentsMdWithoutDuplicateSystemPrompt(t *testing.T) {
 	if err := profile.EnsureReady("dsh"); err != nil {
 		t.Fatal(err)
 	}
-	if err := StageProfile(&profile, staged); err != nil {
+	if err := StageProfile(&profile, core.SkillSourcesForHome(profile.Home), staged); err != nil {
 		t.Fatal(err)
 	}
 	if err := profile.EnsureStagedInstructionsDeliverable("dsh", staged); err != nil {
@@ -337,7 +337,7 @@ func TestDshLaunchUsesNativeAgentsMdWithoutDuplicateSystemPrompt(t *testing.T) {
 		!strings.HasSuffix(message, "Shorten the file by at least 1 byte.") {
 		t.Fatal(message)
 	}
-	if err := StageProfile(&profile, staged); err != nil {
+	if err := StageProfile(&profile, core.SkillSourcesForHome(profile.Home), staged); err != nil {
 		t.Fatal(err)
 	}
 	message = refusal(profile.EnsureStagedInstructionsDeliverable("dsh", staged))
@@ -353,7 +353,7 @@ func TestDshLaunchUsesNativeAgentsMdWithoutDuplicateSystemPrompt(t *testing.T) {
 	if err := profile.EnsureReady("dsh"); err != nil {
 		t.Fatal(err)
 	}
-	if err := StageProfile(&profile, staged); err != nil {
+	if err := StageProfile(&profile, core.SkillSourcesForHome(profile.Home), staged); err != nil {
 		t.Fatal(err)
 	}
 	if err := AppendHelTargetEnvironment(core.HarnessKindDsh, staged, &core.TargetsTargetLocator{
@@ -495,6 +495,7 @@ func TestSSHContainerInstallCarriesWorkerFilesOnTheInstallScriptStdin(t *testing
 	want := []archived{
 		{"launch.json", 0o600, readFixture(t, fixture.LaunchConfig)},
 		{"ownership.json", 0o600, readFixture(t, fixture.Ownership)},
+		{"peer.json", 0o600, readFixture(t, filepath.Join(filepath.Dir(fixture.Ownership), "peer.json"))},
 	}
 	if !slices.Equal(files, want) {
 		t.Fatalf("%+v", files)
@@ -507,7 +508,7 @@ func TestSSHContainerInstallCarriesWorkerFilesOnTheInstallScriptStdin(t *testing
 	if err := os.Mkdir(shim, 0o777); err != nil {
 		t.Fatal(err)
 	}
-	writeFixture(t, filepath.Join(shim, "podman"), []byte("#!/bin/sh\nif [ \"$1\" = cp ]; then case \"$2\" in */launch.json|*/ownership.json)\n"+
+	writeFixture(t, filepath.Join(shim, "podman"), []byte("#!/bin/sh\nif [ \"$1\" = cp ]; then case \"$2\" in */launch.json|*/ownership.json|*/peer.json)\n"+
 		"cp -- \"$2\" \"$HOME/seen-${2##*/}\"; ls -l \"$2\" | cut -c1-10 > \"$HOME/mode-${2##*/}\";; esac; fi\n"))
 	if err := os.Chmod(filepath.Join(shim, "podman"), 0o755); err != nil {
 		t.Fatal(err)
@@ -527,6 +528,7 @@ func TestSSHContainerInstallCarriesWorkerFilesOnTheInstallScriptStdin(t *testing
 	for _, file := range []struct{ name, original string }{
 		{"launch.json", fixture.LaunchConfig},
 		{"ownership.json", fixture.Ownership},
+		{"peer.json", filepath.Join(filepath.Dir(fixture.Ownership), "peer.json")},
 	} {
 		if got := readFixture(t, filepath.Join(home, "seen-"+file.name)); got != readFixture(t, file.original) {
 			t.Fatalf("%s = %q", file.name, got)

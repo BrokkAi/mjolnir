@@ -30,7 +30,6 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
-	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -308,7 +307,7 @@ func apiClientWithHTTP(baseURL, token string, httpClient *http.Client) *apiClien
 		base:       strings.TrimRight(baseURL, "/"),
 		token:      token,
 		busyRetry:  defaultBusyRetry,
-		waitNotice: func(line string) { fmt.Fprintln(os.Stderr, line) },
+		waitNotice: emitTerminalNotice,
 		http:       httpClient,
 	}
 }

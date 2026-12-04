@@ -85,6 +85,13 @@ func (e *SubagentEndpoint) enqueueMarked(request core.SubagentToolRequest) (bool
 	return e.enqueueMarkedAtOrigin(request, nil)
 }
 
+// enqueueMarkedAtOrigin is Rust's test-only enqueue_marked_at_origin:
+// enqueueMarkedAtOriginWith without a peer send.
+func (e *SubagentEndpoint) enqueueMarkedAtOrigin(request core.SubagentToolRequest, capturedOrigin *string) (bool, *core.SubagentToolResult, uint64, error) {
+	accepted, result, mark, _, err := e.enqueueMarkedAtOriginWith(request, capturedOrigin, nil)
+	return accepted, result, mark, err
+}
+
 func subagentsTestRequest(id string) core.SubagentToolRequest {
 	return core.SubagentToolRequest{RequestID: id, CreatedAtMs: 1, Action: core.SubagentToolActionListAgents{}}
 }
@@ -799,7 +806,7 @@ func TestClaudeDelegationLaunchesFromACheckoutAfterRemoteProfileRepair(t *testin
 	} {
 		// The fake server connects to the socket by its full path, so the
 		// directory is short as Rust's tempdir is (sun_path holds 108 bytes).
-		temp, err := os.MkdirTemp("", "mj-delegation")
+		temp, err := os.MkdirTemp("/tmp", "mj-delegation")
 		subagentsMust(t, err)
 		t.Cleanup(func() { os.RemoveAll(temp) })
 		root := filepath.Join(temp, "worker with spaces")
@@ -1745,7 +1752,9 @@ func TestAnUnansweredRequestIsAnsweredHereWithWhetherTheDaemonPickedItUp(t *test
 	subagentsReplyBudget = 300 * time.Millisecond
 	defer func() { subagentsReplyBudget = budget }()
 	for _, daemonReadsIt := range []bool{false, true} {
-		directory := t.TempDir()
+		directory, err := os.MkdirTemp("/tmp", "")
+		subagentsMust(t, err)
+		t.Cleanup(func() { os.RemoveAll(directory) })
 		endpoint, err := SubagentEndpointOpen(directory)
 		subagentsMust(t, err)
 		endpoint.recordCollection()
@@ -1806,6 +1815,533 @@ var subagentsReviewRules = [3]string{
 	"mcp__mj-review__request_review",
 	"mcp__mj-review__override_review",
 	"mcp__mj-review__set_baseline",
+}
+
+// subagentsStartCall serves one socket call on its own goroutine and sends
+// request on it.
+func subagentsStartCall(t *testing.T, endpoint *SubagentEndpoint, request core.SubagentToolRequest) (<-chan error, net.Conn) {
+	t.Helper()
+	client, server := subagentsSocketPair(t)
+	t.Cleanup(func() { client.Close() })
+	served := subagentsServeOnce(server, endpoint.clone())
+	body, err := json.Marshal(request)
+	subagentsMust(t, err)
+	_, err = client.Write(append(body, '\n'))
+	subagentsMust(t, err)
+	return served, client
+}
+
+// subagentsReadReply is the test's await of the worker's reply: the timers
+// the paused clock reached fire first.
+func subagentsReadReply(t *testing.T, client net.Conn, clock *pausedClock) map[string]any {
+	t.Helper()
+	if clock != nil {
+		clock.settle()
+	}
+	subagentsMust(t, client.SetReadDeadline(time.Now().Add(ioTimeout)))
+	line, err := bufio.NewReader(client).ReadString('\n')
+	subagentsMust(t, err)
+	var reply map[string]any
+	subagentsMust(t, json.Unmarshal([]byte(strings.TrimSpace(line)), &reply))
+	return reply
+}
+
+func subagentsWaitQueued(endpoint *SubagentEndpoint, requestID string) {
+	for {
+		queued, _ := endpoint.snapshot()
+		if slices.ContainsFunc(queued, func(request core.SubagentToolRequest) bool { return request.RequestID == requestID }) {
+			return
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
+func subagentsRefusalPayload(t *testing.T, reply map[string]any) map[string]any {
+	t.Helper()
+	message, ok := subagentsGet(reply, "result", "message").(string)
+	if !ok {
+		t.Fatalf("a refusal carries the structured payload: %v", reply)
+	}
+	var payload map[string]any
+	subagentsMust(t, json.Unmarshal([]byte(message), &payload))
+	return payload
+}
+
+func subagentsJoin(t *testing.T, served <-chan error) {
+	t.Helper()
+	select {
+	case err := <-served:
+		subagentsMust(t, err)
+	case <-time.After(ioTimeout):
+		t.Fatal("the socket call did not end")
+	}
+}
+
+func subagentsFinished(served <-chan error) bool {
+	return len(served) > 0
+}
+
+// The daemon has been silent for the whole grace, so a daemon-only call is
+// refused in 0 ms without joining requests, and one durable incident
+// records what was deferred.
+func TestDaemonPresenceRefusesAnUnavailableQueueBeforeEnqueue(t *testing.T) {
+	directory := t.TempDir()
+	clock := newPausedClock()
+	presence := openDaemonPresenceOn(directory, 45*time.Second, clock)
+	endpoint, err := SubagentEndpointOpen(directory)
+	subagentsMust(t, err)
+	endpoint.presence = presence
+	clock.advance(45 * time.Second)
+
+	served, client := subagentsStartCall(t, endpoint, subagentsTestRequest("refused"))
+	reply := subagentsReadReply(t, client, clock)
+	subagentsJoin(t, served)
+	if reply["accepted"] != false || reply["acknowledgment_required"] != false {
+		t.Fatalf("%v", reply)
+	}
+	payload := subagentsRefusalPayload(t, reply)
+	if payload["status"] != "daemon_unavailable" || payload["tool"] != "list_agents" || payload["accepted"] != false {
+		t.Fatalf("%v", payload)
+	}
+	if seconds, _ := payload["daemon_disconnected_seconds"].(float64); seconds < 45 {
+		t.Fatalf("%v", payload)
+	}
+	if payload["will_notify_on_return"] != true {
+		t.Fatalf("%v", payload)
+	}
+	if text, _ := payload["error"].(string); !strings.Contains(text, "was not queued or executed") {
+		t.Fatalf("%v", payload)
+	}
+	if queued, _ := endpoint.snapshot(); len(queued) != 0 {
+		t.Fatalf("nothing was queued: %v", queued)
+	}
+	if _, err := os.Stat(filepath.Join(directory, DaemonReturnNoticeFile)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A 30-second daemon restart stays transparent; a request is withdrawn only
+// after the whole 45-second grace, and its send/review bookkeeping leaves
+// with it.
+func TestDaemonPresenceWithdrawsAnUnclaimedRequestOnlyAfterTheGrace(t *testing.T) {
+	directory := t.TempDir()
+	clock := newPausedClock()
+	presence := openDaemonPresenceOn(directory, 45*time.Second, clock)
+	endpoint, err := SubagentEndpointOpen(directory)
+	subagentsMust(t, err)
+	endpoint.presence = presence
+	served, client := subagentsStartCall(t, endpoint, subagentsTestRequest("withdraw-me"))
+	subagentsWaitQueued(endpoint, "withdraw-me")
+	endpoint.state.mu.Lock()
+	state := &endpoint.state.state
+	state.unconfirmedSendOrder["child"] = append(state.unconfirmedSendOrder["child"], [2]string{"withdraw-me", "event"})
+	state.pendingLocalReviewRequests["withdraw-me"] = struct{}{}
+	endpoint.state.mu.Unlock()
+
+	clock.advance(30 * time.Second)
+	clock.settle()
+	if subagentsFinished(served) {
+		t.Fatal("a routine 30 s restart must not withdraw a request")
+	}
+	clock.advance(15 * time.Second)
+	reply := subagentsReadReply(t, client, clock)
+	subagentsJoin(t, served)
+	if reply["accepted"] != false {
+		t.Fatalf("%v", reply)
+	}
+	payload := subagentsRefusalPayload(t, reply)
+	if payload["status"] != "daemon_unavailable" {
+		t.Fatalf("%v", payload)
+	}
+	if seconds, _ := payload["daemon_disconnected_seconds"].(float64); seconds < 45 {
+		t.Fatalf("%v", payload)
+	}
+	if queued, _ := endpoint.snapshot(); len(queued) != 0 {
+		t.Fatalf("the request was withdrawn: %v", queued)
+	}
+	endpoint.state.mu.Lock()
+	defer endpoint.state.mu.Unlock()
+	if len(state.unconfirmedSendOrder) != 0 || len(state.pendingLocalReviewRequests) != 0 || len(state.answeredWithoutAck) != 0 {
+		t.Fatalf("%+v", *state)
+	}
+	if _, err := os.Stat(filepath.Join(directory, DaemonReturnNoticeFile)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func subagentsSpawnRequest(id string) core.SubagentToolRequest {
+	return core.SubagentToolRequest{
+		RequestID:   id,
+		CreatedAtMs: 1,
+		Action: core.SubagentToolActionSpawn{
+			NoGithubCredentials: false,
+			TaskName:            "upgrade-probe",
+			Instructions:        "do the work",
+			TaskType:            core.SubagentTaskTypeStraightforward,
+			WorkingDirectory:    "",
+			Files:               []core.FileSourceRanges{},
+		},
+	}
+}
+
+func subagentsTestRelay(t *testing.T, directory string) *RelayCell {
+	t.Helper()
+	relay, err := DurableRelayOpen(directory, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "test")
+	subagentsMust(t, err)
+	return NewRelayCell(relay)
+}
+
+// subagentsWoken is tokio's try_recv on the dispatch wake: whether a wake
+// is waiting, taking it.
+func subagentsWoken(wake *dispatchWakeChannel) bool {
+	select {
+	case <-wake.wakes:
+		return true
+	default:
+		return false
+	}
+}
+
+// subagentsReturnedEvents are the journaled daemon-return wakes.
+func subagentsReturnedEvents(relay *RelayCell) []core.MailboxEvent {
+	owner := relay.Lock()
+	defer owner.Unlock()
+	var returned []core.MailboxEvent
+	for _, event := range owner.pendingMailboxEvents() {
+		if strings.HasPrefix(event.Key, "daemon-returned-") {
+			returned = append(returned, event)
+		}
+	}
+	return returned
+}
+
+// A routine daemon upgrade takes up to 35 seconds and must stay invisible
+// at the worker: a daemon-only call admitted while the link is down
+// completes normally after the reconnect, and nothing arms a return notice
+// or journals a wake.
+func TestDaemonPresenceKeepsAThirtySecondUpgradeTransparentAtTheWorker(t *testing.T) {
+	directory := t.TempDir()
+	relay := subagentsTestRelay(t, directory)
+	clock := newPausedClock()
+	presence := openDaemonPresenceOn(directory, 45*time.Second, clock)
+	endpoint, err := SubagentEndpointOpen(directory)
+	subagentsMust(t, err)
+	endpoint.relay = relay
+	endpoint.presence = presence
+	served, client := subagentsStartCall(t, endpoint, subagentsSpawnRequest("upgrading"))
+	subagentsWaitQueued(endpoint, "upgrading")
+
+	// Opening SQLite plus recovery plus SSH connect takes 10-35 s.
+	clock.advance(30 * time.Second)
+	clock.settle()
+	if subagentsFinished(served) {
+		t.Fatal("a 30 s routine restart must keep the caller waiting")
+	}
+
+	wake := newDispatchWakeChannel()
+	connection := presence.connect()
+	daemonQueueResumed(presence, connection.ConnectionID(), true, relay, wake)
+	_, err = endpoint.Complete(subagentsTestDone("upgrading"))
+	subagentsMust(t, err)
+	reply := subagentsReadReply(t, client, clock)
+	subagentsJoin(t, served)
+	if reply["accepted"] != true || reply["acknowledgment_required"] != true {
+		t.Fatalf("%v", reply)
+	}
+	if subagentsGet(reply, "result", "request_id") != "upgrading" {
+		t.Fatalf("the caller receives the real completion, not a refusal: %v", reply)
+	}
+	if subagentsWoken(wake) {
+		t.Fatal("a transparent upgrade must not journal a return wake")
+	}
+	if _, err := os.Stat(filepath.Join(directory, DaemonReturnNoticeFile)); err == nil {
+		t.Fatal("no return notice is armed")
+	}
+	owner := relay.Lock()
+	pending := len(owner.pendingMailboxEvents())
+	owner.Unlock()
+	if pending != 0 {
+		t.Fatalf("pending mailbox events = %d", pending)
+	}
+}
+
+// A controller connection that stays open but sends nothing (a half-open
+// SSH proxy) is detected at the grace boundary. The unclaimed call is
+// withdrawn, the next call refuses immediately, and reconnecting drains both
+// refused tools in one coalesced wake.
+func TestDaemonPresenceWithdrawsThroughAHalfOpenLinkAndWakesOnceOnReturn(t *testing.T) {
+	directory := t.TempDir()
+	relay := subagentsTestRelay(t, directory)
+	clock := newPausedClock()
+	presence := openDaemonPresenceOn(directory, 45*time.Second, clock)
+	// The connection stays open; only heartbeats are missing.
+	connection := presence.connect()
+	presence.queueDrained(connection.ConnectionID())
+	endpoint, err := SubagentEndpointOpen(directory)
+	subagentsMust(t, err)
+	endpoint.relay = relay
+	endpoint.presence = presence
+	served, client := subagentsStartCall(t, endpoint, subagentsSpawnRequest("half-open"))
+	subagentsWaitQueued(endpoint, "half-open")
+
+	clock.advance(44 * time.Second)
+	// No settle before this check: settling would hand the reached timers
+	// their firing, and the only pending timer is the grace boundary itself.
+	if subagentsFinished(served) {
+		t.Fatal("44 s of silence is still inside the grace")
+	}
+	clock.advance(time.Second)
+	reply := subagentsReadReply(t, client, clock)
+	subagentsJoin(t, served)
+	payload := subagentsRefusalPayload(t, reply)
+	if payload["status"] != "daemon_unavailable" || payload["tool"] != "spawn_worker" || payload["accepted"] != false {
+		t.Fatalf("%v", payload)
+	}
+	noticeFile := filepath.Join(directory, DaemonReturnNoticeFile)
+	notice := readDaemonReturnNotice(t, noticeFile)
+	if !slices.Equal(notice.BlockedTools, []string{"spawn_worker"}) {
+		t.Fatalf("blocked tools = %q", notice.BlockedTools)
+	}
+
+	// A second daemon-only call is refused before it joins the queue, so it
+	// never waits out another grace period.
+	served, client = subagentsStartCall(t, endpoint, subagentsTestRequest("list-now"))
+	reply = subagentsReadReply(t, client, clock)
+	subagentsJoin(t, served)
+	queued, _ := endpoint.snapshot()
+	if slices.ContainsFunc(queued, func(request core.SubagentToolRequest) bool { return request.RequestID == "list-now" }) {
+		t.Fatal("a refused call never joins the durable queue")
+	}
+	payload = subagentsRefusalPayload(t, reply)
+	if payload["status"] != "daemon_unavailable" || payload["tool"] != "list_agents" {
+		t.Fatalf("%v", payload)
+	}
+	notice = readDaemonReturnNotice(t, noticeFile)
+	if !slices.Equal(notice.BlockedTools, []string{"list_agents", "spawn_worker"}) {
+		t.Fatalf("both refused tools belong to one incident: %q", notice.BlockedTools)
+	}
+
+	// One drain takes the whole incident and journals one wake.
+	wake := newDispatchWakeChannel()
+	reconnected := presence.connect()
+	daemonQueueResumed(presence, reconnected.ConnectionID(), true, relay, wake)
+	if noticeExists(noticeFile) {
+		t.Fatal("the flushed incident is removed")
+	}
+	if !subagentsWoken(wake) {
+		t.Fatal("the dispatcher was poked")
+	}
+	returned := subagentsReturnedEvents(relay)
+	if len(returned) != 1 {
+		t.Fatalf("returned wakes = %d", len(returned))
+	}
+	plain, ok := returned[0].Body.(core.MailboxEventBodyPlainText)
+	if !ok {
+		t.Fatal("the return wake is plain text")
+	}
+	if !strings.Contains(plain.Text, "spawn_worker") || !strings.Contains(plain.Text, "list_agents") {
+		t.Fatal(plain.Text)
+	}
+	if !strings.Contains(plain.Text, "can now be retried") {
+		t.Fatal(plain.Text)
+	}
+
+	// A second drain cannot journal the taken incident again.
+	daemonQueueResumed(presence, reconnected.ConnectionID(), true, relay, wake)
+	if subagentsWoken(wake) {
+		t.Fatal("a second drain pokes nothing")
+	}
+	if got := len(subagentsReturnedEvents(relay)); got != 1 {
+		t.Fatalf("returned wakes = %d", got)
+	}
+}
+
+// A request behind a healthy connected daemon's busy lane is never
+// withdrawn: the ordinary 110-second worker wait still applies.
+func TestDaemonPresenceKeepsWaitingBehindAConnectedBusyLane(t *testing.T) {
+	directory := t.TempDir()
+	clock := newPausedClock()
+	presence := openDaemonPresenceOn(directory, 45*time.Second, clock)
+	queue := presence.connect()
+	presence.queueDrained(queue.ConnectionID())
+	endpoint, err := SubagentEndpointOpen(directory)
+	subagentsMust(t, err)
+	endpoint.presence = presence
+	served, client := subagentsStartCall(t, endpoint, subagentsTestRequest("busy-lane"))
+	subagentsWaitQueued(endpoint, "busy-lane")
+
+	// The observer keeps refreshing its live connection while the daemon's
+	// busy lane holds the request. Five 15-second steps prove the 60-second
+	// mark is crossed, not merely approached.
+	for range 5 {
+		clock.advance(15 * time.Second)
+		presence.queueWaitSeen(queue.ConnectionID())
+		presence.requestSeen(queue.ConnectionID())
+		clock.settle()
+		if subagentsFinished(served) {
+			t.Fatal("a fresh connected link must keep today's wait for lane queueing")
+		}
+		queued, _ := endpoint.snapshot()
+		if !slices.ContainsFunc(queued, func(request core.SubagentToolRequest) bool { return request.RequestID == "busy-lane" }) {
+			t.Fatalf("an unclaimed request behind a connected lane stays queued past 60 s: %v", queued)
+		}
+	}
+	if presence.isQueueUnavailableNow() {
+		t.Fatal("a connected lane keeps the queue available")
+	}
+	_, err = endpoint.Complete(subagentsTestDone("busy-lane"))
+	subagentsMust(t, err)
+	reply := subagentsReadReply(t, client, clock)
+	subagentsJoin(t, served)
+	if subagentsGet(reply, "result", "request_id") != "busy-lane" {
+		t.Fatalf("%v", reply)
+	}
+	if reply["acknowledgment_required"] != true {
+		t.Fatalf("%v", reply)
+	}
+}
+
+// The queue wait can wake just before a daemon poll takes the queue lock.
+// The serialized decision must then observe that live poll and keep waiting
+// instead of withdrawing a request the daemon is already reading.
+func TestDaemonPresenceKeepsWaitingWhenAPollReconnectsBeforeWithdrawal(t *testing.T) {
+	directory := t.TempDir()
+	clock := newPausedClock()
+	presence := openDaemonPresenceOn(directory, 45*time.Second, clock)
+	endpoint, err := SubagentEndpointOpen(directory)
+	subagentsMust(t, err)
+	endpoint.presence = presence
+	_, err = endpoint.enqueue(subagentsTestRequest("still-connected"))
+	subagentsMust(t, err)
+	clock.advance(45 * time.Second)
+	if !presence.isQueueUnavailableNow() {
+		t.Fatal("the queue is unavailable after the grace")
+	}
+
+	// The daemon's poll started between the wait waking and this decision.
+	poll := presence.connect()
+	presence.queuePollStarted(poll.ConnectionID())
+	reply, err := endpoint.answerUnavailable("still-connected", "list_agents", presence)
+	subagentsMust(t, err)
+	if _, ok := reply.(unavailableReplyStillConnected); !ok {
+		t.Fatalf("%#v", reply)
+	}
+	endpoint.state.mu.Lock()
+	defer endpoint.state.mu.Unlock()
+	state := &endpoint.state.state
+	_, queued := state.requests["still-connected"]
+	_, answered := state.answeredWithoutAck["still-connected"]
+	_, claimed := state.claimedRequests["still-connected"]
+	if !queued || answered || claimed {
+		t.Fatalf("queued %v answered %v claimed %v", queued, answered, claimed)
+	}
+}
+
+// A claimed request survives a worker restart, is never withdrawn, and its
+// outcome-unknown answer transfers the caller receipt so the reply retires
+// once the daemon acknowledges it.
+func TestDaemonPresenceNeverWithdrawsAClaimedRequestAndRetiresItsReceipt(t *testing.T) {
+	directory := t.TempDir()
+	endpoint, err := SubagentEndpointOpen(directory)
+	subagentsMust(t, err)
+	_, err = endpoint.enqueue(subagentsTestRequest("claimed"))
+	subagentsMust(t, err)
+	claims, err := endpoint.claimRequests([]string{"claimed"})
+	subagentsMust(t, err)
+	if !slices.Equal(claims.claimed, []string{"claimed"}) || len(claims.peerAcceptedRequestIDs) != 0 {
+		t.Fatalf("%+v", claims)
+	}
+	endpoint, err = SubagentEndpointOpen(directory)
+	subagentsMust(t, err)
+	endpoint.state.mu.Lock()
+	_, durable := endpoint.state.state.claimedRequests["claimed"]
+	endpoint.state.mu.Unlock()
+	if !durable {
+		t.Fatal("a claim is durable across a worker restart")
+	}
+	relay := subagentsTestRelay(t, directory)
+	endpoint.relay = relay
+	clock := newPausedClock()
+	presence := openDaemonPresenceOn(directory, 45*time.Second, clock)
+	endpoint.presence = presence
+	clock.advance(45 * time.Second)
+
+	served, client := subagentsStartCall(t, endpoint, subagentsTestRequest("claimed"))
+	reply := subagentsReadReply(t, client, clock)
+	subagentsJoin(t, served)
+	if reply["accepted"] != true || reply["acknowledgment_required"] != false {
+		t.Fatalf("%v", reply)
+	}
+	payload := subagentsRefusalPayload(t, reply)
+	if payload["status"] != "daemon_unavailable_outcome_unknown" || payload["accepted"] != true ||
+		payload["claimed"] != true || payload["request_id"] != "claimed" {
+		t.Fatalf("%v", payload)
+	}
+	queued, _ := endpoint.snapshot()
+	if !slices.ContainsFunc(queued, func(request core.SubagentToolRequest) bool { return request.RequestID == "claimed" }) {
+		t.Fatal("a claimed request stays queued for the returning daemon")
+	}
+	endpoint.state.mu.Lock()
+	_, answered := endpoint.state.state.answeredWithoutAck["claimed"]
+	endpoint.state.mu.Unlock()
+	if !answered {
+		t.Fatal("the outcome-unknown answer is recorded")
+	}
+	// The return notice says the outcome is unknown, not that the call is
+	// safe to blind-retry.
+	noticeFile := filepath.Join(directory, DaemonReturnNoticeFile)
+	notice := readDaemonReturnNotice(t, noticeFile)
+	if len(notice.BlockedTools) != 0 {
+		t.Fatalf("blocked tools = %q", notice.BlockedTools)
+	}
+	if !slices.Equal(notice.UnknownOutcomeTools, []string{"list_agents"}) {
+		t.Fatalf("unknown-outcome tools = %q", notice.UnknownOutcomeTools)
+	}
+	if !notice.NeedsSubagentQueue {
+		t.Fatal("the notice needs the sub-agent queue")
+	}
+
+	_, err = endpoint.Complete(subagentsTestDone("claimed"))
+	subagentsMust(t, err)
+	endpoint.state.mu.Lock()
+	_, acknowledged := endpoint.state.state.callerAcknowledged["claimed"]
+	_, stillAnswered := endpoint.state.state.answeredWithoutAck["claimed"]
+	remainingClaims := len(endpoint.state.state.claimedRequests)
+	endpoint.state.mu.Unlock()
+	if !acknowledged || stillAnswered || remainingClaims != 0 {
+		t.Fatalf("acknowledged %v, answered %v, claims %d", acknowledged, stillAnswered, remainingClaims)
+	}
+	subagentsMust(t, endpoint.acknowledgeReplies([]string{"claimed"}, false))
+	if _, err := os.Stat(endpoint.resultPath("claimed")); err == nil {
+		t.Fatal("the receipt retires once both acknowledgements are present")
+	}
+
+	// The returning daemon delivers exactly one coalesced wake and its file
+	// is removed only after that wake is journaled.
+	wake := newDispatchWakeChannel()
+	reconnected := presence.connect()
+	daemonQueueResumed(presence, reconnected.ConnectionID(), true, relay, wake)
+	if noticeExists(noticeFile) {
+		t.Fatal("the flushed incident is removed")
+	}
+	if !subagentsWoken(wake) {
+		t.Fatal("the dispatcher was poked")
+	}
+	returned := subagentsReturnedEvents(relay)
+	if len(returned) != 1 {
+		t.Fatalf("returned wakes = %d", len(returned))
+	}
+	plain, ok := returned[0].Body.(core.MailboxEventBodyPlainText)
+	if !ok {
+		t.Fatal("the return wake is plain text")
+	}
+	if !strings.Contains(plain.Text, "list_agents") || !strings.Contains(plain.Text, "outcome is unknown") {
+		t.Fatal(plain.Text)
+	}
+	daemonQueueResumed(presence, reconnected.ConnectionID(), true, relay, wake)
+	if subagentsWoken(wake) {
+		t.Fatal("a second drain pokes nothing")
+	}
 }
 
 func reviewGateStagedProfile(t *testing.T) (string, string) {

@@ -19,6 +19,7 @@ import (
 	"github.com/BrokkAi/acp-go/jsonvalue"
 
 	"github.com/BrokkAi/acp-go/schema"
+	"github.com/BrokkAi/acp-go/schema/unstable"
 )
 
 // PlanReviewIDPrefix is the identity prefix every normalized plan decision
@@ -403,6 +404,34 @@ func SessionUpdateIsCompactionBanner(update *schema.SessionUpdate) bool {
 		}
 	}
 	return false
+}
+
+// ToolCallIsContextCompaction is whether this tool call is the adapter's
+// record of a context compaction. Claude's AIR bridge marks it with
+// `_meta.jetbrains.air.contextCompaction`; the Codex bridge and Muse put
+// `contextCompaction` directly in `_meta`.
+func ToolCallIsContextCompaction(call *unstable.ToolCall) bool {
+	if _, direct := call.Meta.Get("contextCompaction"); direct {
+		return true
+	}
+	jetbrains, ok := call.Meta.Get("jetbrains")
+	if !ok {
+		return false
+	}
+	jetbrainsObject, ok := jetbrains.(jsonvalue.Object)
+	if !ok {
+		return false
+	}
+	air, ok := jetbrainsObject.Get("air")
+	if !ok {
+		return false
+	}
+	airObject, ok := air.(jsonvalue.Object)
+	if !ok {
+		return false
+	}
+	_, compaction := airObject.Get("contextCompaction")
+	return compaction
 }
 
 // ContextCommand says whether this prompt is Mjolnir forwarding a request to

@@ -6763,7 +6763,7 @@ async fn outbox_fails_queued_parent_message_for_protocol_33_and_reports_it() {
     let exports = ParkingExports::new(SessionState::Running, None);
     let exports_trait: Arc<dyn ExportRuntime> = exports.clone();
     let pending = mj_controller::database::pending_mailbox_events(10).unwrap();
-    crate::daemon::mailbox_delivery::deliver_session_events(
+    let _ = crate::daemon::mailbox_delivery::deliver_session_events(
         exports_trait,
         remote.control.clone(),
         tokio_util::sync::CancellationToken::new(),
@@ -9111,7 +9111,17 @@ async fn report_reconcile_fails_while_the_parent_queue_connects_and_a_retry_reco
         .reconcile_parent_reports("parent-1")
         .await
         .unwrap_err();
-    assert!(format!("{error:#}").contains("connecting"), "{error:#}");
+    assert!(error.is::<DelegationQueueConnecting>(), "{error:#}");
+    let mut failed = active_parent_view("working");
+    failed.snapshot.as_mut().unwrap().subagent_queue_error =
+        Some("delegation queue synchronization failed: hello timed out".into());
+    let (backend, _) = report_backend(failed);
+    let failure = backend
+        .reconcile_parent_reports("parent-1")
+        .await
+        .unwrap_err();
+    assert!(!failure.is::<DelegationQueueConnecting>());
+    assert!(format!("{failure:#}").contains("hello timed out"));
     assert!(
         mj_controller::database::pending_mailbox_events(10)
             .unwrap()

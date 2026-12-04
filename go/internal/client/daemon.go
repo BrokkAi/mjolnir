@@ -2754,6 +2754,16 @@ func (c *DaemonClient) RecordAbandonedPrompt(ctx context.Context, sessionID, bun
 	return api.RecordAbandonedPrompt(ctx, sessionID, request)
 }
 
+// SetQuotaPreferred pins or unpins a profile as preferred for load
+// balancing until its weekly quota hits the floor.
+func (c *DaemonClient) SetQuotaPreferred(ctx context.Context, profileID string, preferred bool) error {
+	api, err := c.HTTP(ctx)
+	if err != nil {
+		return err
+	}
+	return api.SetQuotaPreferred(ctx, profileID, preferred)
+}
+
 // SetQuotaPreferences is a compatibility no-op for older servers and
 // clients.
 func (c *DaemonClient) SetQuotaPreferences(ctx context.Context, prefer []string) error {
@@ -3077,6 +3087,14 @@ func (c *DaemonClient) CancelLifecycle(ctx context.Context, sessionID string) er
 		return err
 	}
 	return api.CancelLifecycle(ctx, sessionID)
+}
+
+func (c *DaemonClient) CancelMove(ctx context.Context, sessionID string, operationID *string) error {
+	api, err := c.HTTP(ctx)
+	if err != nil {
+		return err
+	}
+	return api.CancelMove(ctx, sessionID, operationID)
 }
 
 func (c *DaemonClient) Stop(ctx context.Context) error {

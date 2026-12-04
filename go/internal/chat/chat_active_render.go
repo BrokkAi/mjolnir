@@ -283,7 +283,7 @@ func renderComposerBand(frame *Frame, promptArea uv.Rectangle, chat *ChatState, 
 	if feedback, ok := composerFeedback(chat); ok && promptArea.Dy() > 3 {
 		feedbackArea := uv.Rect(promptArea.Min.X, promptArea.Min.Y, promptArea.Dx(), 1)
 		frame.RenderWidget(
-			NewParagraph(TextFrom(TruncateLineToWidth(RawLine(sanitizeTerminalText(feedback)), promptArea.Dx()))).
+			NewParagraph(TextFrom(TruncateLineToWidth(RawLine(core.SanitizeTerminalLine(feedback)), promptArea.Dx()))).
 				WithStyle(Muted()),
 			feedbackArea,
 		)

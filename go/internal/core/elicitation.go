@@ -6,7 +6,8 @@
 // enforce request size limits, reject malformed supported fields with a
 // reason, and preserve extension formats and harness metadata. The SDK
 // `StringFormat` is a closed enum, and SDK defaults silently drop malformed
-// values. Claude and Codex metadata conventions share this one interpretation.
+// values. Claude, Codex, and Antigravity conventions share this one
+// interpretation.
 
 package core
 
@@ -281,6 +282,7 @@ func ElicitationRequestFromACPParams(id string, params json.RawMessage) (Elicita
 		}
 		fields = append(fields, field)
 	}
+	pairAntigravityCompanions(fields)
 	return ElicitationRequest{
 		ID:          id,
 		Message:     message,
@@ -308,11 +310,14 @@ func (r *ElicitationRequest) ValidateResponse(response *ElicitationResponse) err
 //   - CompanionRoleAlongside (claude-agent-acp's "Other") goes beside any
 //     pick: the bridge joins a multi-select's picks with the text and
 //     attaches the text to a single pick as a note, so both are forwarded.
-//   - CompanionRoleAlternative (codex-acp's note) is the answer in place of
-//     a pick. Its text becomes the select's own value, the Air convention
-//     codex-acp reads on both its question paths (typedChoiceAnswer and the
-//     async answer), and a pick sent with it is refused: codex-acp's async
-//     path would read the note in place of the pick.
+//   - CompanionRoleAlternative (codex-acp's note and Antigravity's
+//     `qN_other`) is the answer in place of a pick, so a pick sent with it
+//     is refused. On a required select (codex-acp), its text becomes the
+//     select's own value, the Air convention codex-acp reads on both its
+//     question paths (typedChoiceAnswer and the async answer). On an
+//     optional select (Antigravity), its text stays under the companion's
+//     own key (`qN_other`), because `agy` filters `qN` strictly against
+//     option IDs and decodes write-ins only from `qN_other`.
 //   - CompanionRoleDetail (plan-review feedback on Revise) goes with its
 //     option.
 //
@@ -372,9 +377,12 @@ func (r *ElicitationRequest) HarnessResponse(response ElicitationResponse) (Elic
 			}
 			continue
 		}
-		// Detail belongs to its option and never answers the select; text
-		// beside a pick answers an optional select as it is.
-		if role == CompanionRoleDetail || (role == CompanionRoleAlongside && !field.Required) {
+		// Detail belongs to its option and never answers the select; an
+		// optional select's companion answers under its own field id
+		// (Claude's "Other" and Antigravity's `qN_other` both read write-ins
+		// there, while a required select like Codex's `user_note` moves the
+		// text into the select's own field).
+		if role == CompanionRoleDetail || ((role == CompanionRoleAlongside || role == CompanionRoleAlternative) && !field.Required) {
 			continue
 		}
 		delete(content, companion.ID)
@@ -758,7 +766,7 @@ type CompanionRole int
 const (
 	// CompanionRoleAlternative is the answer in place of any pick:
 	// codex-acp's user_note, which its async question path reads instead of
-	// the pick.
+	// the pick, and Antigravity's `qN_other` free-form alternative.
 	CompanionRoleAlternative CompanionRole = iota
 	// CompanionRoleAlongside is beside any pick, or the whole answer when
 	// nothing is picked: claude-agent-acp's "Other" ("Type your own answer,
@@ -1349,6 +1357,63 @@ func elicitationParseField(fieldID string, value any, required bool) (Elicitatio
 		CustomAnswerOption: customAnswerOption,
 		Kind:               kind,
 	}, nil
+}
+
+// pairAntigravityCompanions: Antigravity's `ask_question` emits optional
+// select fields `q1`, `q2`, ... paired with `q1_other`, `q2_other`, ...
+// (`title: "Other"`, `description: "Optional free-form answer to:
+// <question>"`) without `_meta` markers. Pair each such companion as a
+// CompanionRoleAlternative of its select so every surface presents the
+// choices and free-form write-in on one page, matching Codex.
+func pairAntigravityCompanions(fields []ElicitationField) {
+	const otherDescriptionPrefix = "Optional free-form answer to: "
+
+	alreadyPaired := map[string]struct{}{}
+	for i := range fields {
+		if fields[i].CustomAnswerFor != nil {
+			alreadyPaired[*fields[i].CustomAnswerFor] = struct{}{}
+		}
+	}
+	eligibleSelects := map[string]struct{}{}
+	for i := range fields {
+		field := &fields[i]
+		if field.Required || !isAntigravityQuestionID(field.ID) {
+			continue
+		}
+		switch field.Kind.(type) {
+		case ElicitationFieldKindSingleSelect, ElicitationFieldKindMultiSelect:
+		default:
+			continue
+		}
+		if _, paired := alreadyPaired[field.ID]; !paired {
+			eligibleSelects[field.ID] = struct{}{}
+		}
+	}
+	if len(eligibleSelects) == 0 {
+		return
+	}
+	for i := range fields {
+		field := &fields[i]
+		if _, isText := field.Kind.(ElicitationFieldKindText); field.Required || field.CustomAnswerFor != nil || !isText ||
+			field.Title != "Other" || field.Description == nil || !strings.HasPrefix(*field.Description, otherDescriptionPrefix) {
+			continue
+		}
+		parentID, ok := strings.CutSuffix(field.ID, "_other")
+		if !ok {
+			continue
+		}
+		if _, eligible := eligibleSelects[parentID]; eligible {
+			field.CustomAnswerFor = &parentID
+		}
+	}
+}
+
+func isAntigravityQuestionID(id string) bool {
+	digits, ok := strings.CutPrefix(id, "q")
+	if !ok {
+		return false
+	}
+	return digits != "" && !strings.HasPrefix(digits, "0") && strings.Trim(digits, "0123456789") == ""
 }
 
 // recommendedOptions are options labelled "(Recommended)", the way Claude's

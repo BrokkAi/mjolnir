@@ -132,7 +132,7 @@ docker run
 git future-verb
 
 === absolute git with attached directory (transcript row) ===
-/usr/bin/git status
+git status
 
 === git short global option (transcript row) ===
 git status
@@ -225,7 +225,7 @@ ssh builder cd && git status | cat
 ssh builder git status && cargo test
 
 === ssh connection options (transcript row) ===
-/usr/bin/ssh builder git status
+ssh builder git status
 
 === ssh attached options after destination (transcript row) ===
 ssh builder uv run pytest

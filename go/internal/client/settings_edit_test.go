@@ -23,6 +23,36 @@ func settingsJSON(t *testing.T, text string) any {
 	return value
 }
 
+func TestProfileToggleNoticeIdentifiesSelectionsThatMustBeRemoved(t *testing.T) {
+	config := core.DefaultConfig()
+	profile := core.NewHarnessProfile(core.HarnessKindGrok, "/profiles/grok1")
+	capabilities := core.ProfileCapabilitiesSnapshot{Profiles: map[string]core.ProfileCapabilities{
+		profile.CapabilitiesKey("grok1"): {
+			Choices: core.CapabilityState[core.ProfileConfig]{Kind: core.CapabilityStateReady, Value: core.ProfileConfig{
+				Models:  []core.SessionConfigChoice{{Value: "grok-4.7", Name: "Grok"}},
+				Efforts: []core.SessionConfigChoice{},
+			}},
+		},
+	}}
+	config.Profiles = map[string]core.HarnessProfile{"grok1": profile}
+	config.Subagents.Straightforward = []core.SubagentChoice{{Model: "grok-4.7"}}
+	_, before := DraftOpen(&config)
+	after := settingsClone(before)
+	if _, err := Toggle(&after, []string{"profiles", "grok1", "enabled"}); err != nil {
+		t.Fatal(err)
+	}
+	notice := ProfileChangeNotice(before, after, &capabilities)
+	if notice == nil || *notice != "Remove \"grok-4.7\" from Sub-agents › Straightforward before saving." {
+		t.Fatalf("notice %v", notice)
+	}
+	if !settingsPointerMut(&after, Pointer([]string{"subagents", "straightforward"}), func(value *any) { *value = []any{} }) {
+		t.Fatal("the draft has subagents.straightforward")
+	}
+	if notice := ProfileChangeNotice(before, after, &capabilities); notice != nil {
+		t.Fatalf("notice %q", *notice)
+	}
+}
+
 // Reviewers are load-balanced across enabled profiles, so disabling one
 // leaves `[review]` as it was.
 func TestDisablingAProfileLeavesReviewUnchanged(t *testing.T) {
@@ -52,38 +82,6 @@ func TestAddingAReviewerToLegacyDraftClearsOldFields(t *testing.T) {
 	for _, field := range []string{"count", "profile", "effort"} {
 		if settingsHas(settingsGet(draft, "review"), field) {
 			t.Errorf("%s survived", field)
-		}
-	}
-}
-
-func TestGeminiSubagentEditsLeaveDraftUnchangedExceptPrimary(t *testing.T) {
-	for _, task := range []string{"straightforward", "subtle", "oracle", "primary"} {
-		for _, model := range []string{"gemini-4-neon", "Gemini 4 Neon", "google/gemini-2.5-pro", "argon-4"} {
-			for _, choice := range []bool{false, true} {
-				draft := settingsJSON(t, `{"subagents": {"`+task+`": [{"model": "old", "effort": null}]}}`)
-				original := settingsClone(draft)
-				path := []string{"subagents", task, "0", "model"}
-				var input SettingInput = SettingInputText{Value: model}
-				if choice {
-					input = SettingInputChoice{Value: model}
-				}
-				_, err := ApplyValue(&draft, path, input)
-				if task == "primary" {
-					if err != nil {
-						t.Fatalf("%s %q: %v", task, model, err)
-					}
-					if got := settingsPath(settingsAt(settingsPath(draft, "subagents", task), 0), "model"); !settingsEqual(got, model) {
-						t.Fatalf("%s %q: model %s", task, model, settingsDisplay(got))
-					}
-				} else {
-					if err == nil || err.Error() != GeminiSubagentTosWarning {
-						t.Fatalf("%s %q: %v", task, model, err)
-					}
-					if !settingsEqual(draft, original) {
-						t.Fatalf("%s %q: draft %s", task, model, settingsDisplay(draft))
-					}
-				}
-			}
 		}
 	}
 }

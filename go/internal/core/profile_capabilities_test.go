@@ -8,6 +8,283 @@ import (
 	"testing"
 )
 
+func orphanModelChoice(value string) SessionConfigChoice {
+	return SessionConfigChoice{Value: value, Name: value}
+}
+
+func orphanReady(models ...SessionConfigChoice) CapabilityState[ProfileConfig] {
+	return CapabilityState[ProfileConfig]{Kind: CapabilityStateReady, Value: ProfileConfig{
+		Models:  models,
+		Efforts: []SessionConfigChoice{},
+	}}
+}
+
+func orphanFixture() (Config, ProfileCapabilitiesSnapshot) {
+	config := DefaultConfig()
+	config.Profiles = map[string]HarnessProfile{
+		"grok1": NewHarnessProfile(HarnessKindGrok, "/profiles/grok1"),
+	}
+	config.Subagents.Straightforward = []SubagentChoice{{Model: "grok-4.7"}}
+	entry := ProfileCapabilities{
+		Choices: orphanReady(orphanModelChoice("grok-4.7"), orphanModelChoice("other")),
+		Efforts: map[string]CapabilityState[[]SessionConfigChoice]{
+			"grok-4.7": {Kind: CapabilityStateReady, Value: []SessionConfigChoice{orphanModelChoice("xhigh")}},
+		},
+	}
+	snapshot := ProfileCapabilitiesSnapshot{Profiles: map[string]ProfileCapabilities{
+		config.Profiles["grok1"].CapabilitiesKey("grok1"): entry,
+	}}
+	return config, snapshot
+}
+
+func orphanSetProfile(config *Config, id string, edit func(profile *HarnessProfile)) {
+	profile := config.Profiles[id]
+	edit(&profile)
+	config.Profiles[id] = profile
+}
+
+func orphanExpectNone(t *testing.T, snapshot *ProfileCapabilitiesSnapshot, before, after *Config) {
+	t.Helper()
+	if lost := snapshot.OrphanedModelUses(before, after); len(lost) != 0 {
+		t.Fatalf("lost = %+v", lost)
+	}
+}
+
+func TestProfileEditsOnlyRefuseKnownLossesStillSelectedInTheDraft(t *testing.T) {
+	before, snapshot := orphanFixture()
+	after := DeepClone(before)
+	orphanSetProfile(&after, "grok1", func(profile *HarnessProfile) { profile.Enabled = false })
+	lost := snapshot.OrphanedModelUses(&before, &after)
+	want := []OrphanedModelUse{{
+		Profiles: []ProfileChange{{ID: "grok1", Kind: ProfileChangeKindDisabled}},
+		Section:  "Sub-agents › Straightforward",
+		Model:    "grok-4.7",
+	}}
+	if !ValueEqual(lost, want) {
+		t.Fatalf("lost = %+v", lost)
+	}
+	if got := FormatOrphanedModelUsesRefusal(lost); got != "Cannot disable profile \"grok1\": model \"grok-4.7\" is still used by Sub-agents › Straightforward and no other enabled profile offers it. Remove it there or keep a profile offering it enabled." {
+		t.Fatal(got)
+	}
+	after.Subagents.Straightforward = nil
+	orphanExpectNone(t, &snapshot, &before, &after)
+	after.Subagents = DeepClone(before.Subagents)
+	other := NewHarnessProfile(HarnessKindGrok, "/profiles/other")
+	key := other.CapabilitiesKey("other")
+	after.Profiles["other"] = other
+	originalEntry := snapshot.Profiles[before.Profiles["grok1"].CapabilitiesKey("grok1")]
+	for _, state := range []CapabilityState[ProfileConfig]{{Kind: CapabilityStatePending}, originalEntry.Choices} {
+		entry := DeepClone(originalEntry)
+		entry.Choices = state
+		snapshot.Profiles[key] = entry
+		orphanExpectNone(t, &snapshot, &before, &after)
+	}
+	delete(snapshot.Profiles, key)
+	orphanExpectNone(t, &snapshot, &before, &after)
+	snapshot.Profiles[key] = ProfileCapabilities{Choices: CapabilityState[ProfileConfig]{Kind: CapabilityStateFailed, Error: "offline"}}
+	if got := snapshot.OrphanedModelUses(&before, &after); !ValueEqual(got, lost) {
+		t.Fatalf("lost = %+v", got)
+	}
+	stale := DeepClone(before)
+	stale.Subagents.Straightforward[0].Model = "stale"
+	orphanExpectNone(t, &snapshot, &before, &stale)
+	orphanSetProfile(&stale, "grok1", func(profile *HarnessProfile) { profile.Enabled = false })
+	orphanExpectNone(t, &snapshot, &before, &stale)
+}
+
+func TestRemovedProfilesCoverEveryModelSelectionSectionAndDeduplicate(t *testing.T) {
+	before, snapshot := orphanFixture()
+	choice := before.Subagents.Straightforward[0]
+	before.Subagents.Primary = []SubagentChoice{choice}
+	before.Subagents.Subtle = []SubagentChoice{choice}
+	before.Subagents.Oracle = []SubagentChoice{choice}
+	before.Review.Reviewers = []SubagentChoice{choice, choice}
+	before.Review.BriefWriter = &BriefWriterConfig{Enabled: true, Model: choice.Model}
+	after := DeepClone(before)
+	after.Profiles = map[string]HarnessProfile{}
+	lost := snapshot.OrphanedModelUses(&before, &after)
+	var sections []string
+	for _, use := range lost {
+		sections = append(sections, use.Section)
+	}
+	if !slices.Equal(sections, []string{
+		"Sub-agents › Primary",
+		"Sub-agents › Straightforward",
+		"Sub-agents › Subtle",
+		"Sub-agents › Oracle",
+		"Code Review › Reviewers",
+		"Code Review › Brief writer",
+	}) {
+		t.Fatalf("sections = %q", sections)
+	}
+	for _, use := range lost {
+		if !ValueEqual(use.Profiles, []ProfileChange{{ID: "grok1", Kind: ProfileChangeKindRemoved}}) {
+			t.Fatalf("%+v", use)
+		}
+	}
+	if !strings.HasPrefix(FormatOrphanedModelUsesRefusal(lost), "Cannot remove profile") {
+		t.Fatal(FormatOrphanedModelUsesRefusal(lost))
+	}
+}
+
+func TestUnsavedAllowListRestrictionsReuseDiscoveryAndPreserveEfforts(t *testing.T) {
+	before, snapshot := orphanFixture()
+	after := DeepClone(before)
+	orphanSetProfile(&after, "grok1", func(profile *HarnessProfile) { profile.Models = []string{"other"} })
+	lost := snapshot.OrphanedModelUses(&before, &after)
+	if len(lost) == 0 || !ValueEqual(lost[0].Profiles, []ProfileChange{{ID: "grok1", Kind: ProfileChangeKindRestricted}}) {
+		t.Fatalf("lost = %+v", lost)
+	}
+	orphanSetProfile(&after, "grok1", func(profile *HarnessProfile) { profile.Models = []string{"grok-4.7"} })
+	xhigh := "xhigh"
+	after.Subagents.Straightforward[0].Effort = &xhigh
+	orphanExpectNone(t, &snapshot, &before, &after)
+}
+
+func TestBroadeningAnotherProfilesAllowListInSameEditIsNotRefused(t *testing.T) {
+	before, snapshot := orphanFixture()
+	other := NewHarnessProfile(HarnessKindGrok, "/profiles/grok2")
+	other.Models = []string{"other"}
+	snapshot.Profiles[other.CapabilitiesKey("grok2")] = ProfileCapabilities{Choices: orphanReady(orphanModelChoice("other"))}
+	before.Profiles["grok2"] = other
+	for _, models := range [][]string{{"other", "grok-4.7"}, {}} {
+		after := DeepClone(before)
+		orphanSetProfile(&after, "grok1", func(profile *HarnessProfile) { profile.Enabled = false })
+		orphanSetProfile(&after, "grok2", func(profile *HarnessProfile) { profile.Models = models })
+		orphanExpectNone(t, &snapshot, &before, &after)
+	}
+
+	antigravity := NewHarnessProfile(HarnessKindAntigravity, "/profiles/antigravity")
+	antigravity.ThirdPartyModels = false
+	snapshot.Profiles[antigravity.CapabilitiesKey("antigravity")] = ProfileCapabilities{Choices: orphanReady(orphanModelChoice("gemini-4-carbon"))}
+	delete(before.Profiles, "grok2")
+	before.Profiles["antigravity"] = antigravity
+	before.Subagents.Straightforward[0].Model = "claude-sonnet-5-5"
+	key := before.Profiles["grok1"].CapabilitiesKey("grok1")
+	entry := snapshot.Profiles[key]
+	if entry.Choices.Kind == CapabilityStateReady {
+		entry.Choices.Value.Models = []SessionConfigChoice{orphanModelChoice("claude-sonnet-5-5")}
+	}
+	snapshot.Profiles[key] = entry
+	after := DeepClone(before)
+	orphanSetProfile(&after, "grok1", func(profile *HarnessProfile) { profile.Enabled = false })
+	// Without broadening, complete discovery proves the model was lost.
+	if lost := snapshot.OrphanedModelUses(&before, &after); len(lost) != 1 {
+		t.Fatalf("lost = %+v", lost)
+	}
+	orphanSetProfile(&after, "antigravity", func(profile *HarnessProfile) { profile.ThirdPartyModels = true })
+	orphanExpectNone(t, &snapshot, &before, &after)
+}
+
+func TestDisabledNewerAliasProviderAllowsMovingAliasButRefusesExplicitVersionPin(t *testing.T) {
+	before := DefaultConfig()
+	before.Profiles = map[string]HarnessProfile{}
+	snapshot := ProfileCapabilitiesSnapshot{Profiles: map[string]ProfileCapabilities{}}
+	for _, entry := range []struct{ id, name string }{{"claude-new", "Sonnet 5.5"}, {"claude-old", "Sonnet 5"}} {
+		profile := NewHarnessProfile(HarnessKindClaude, "/profiles/"+entry.id)
+		snapshot.Profiles[profile.CapabilitiesKey(entry.id)] = ProfileCapabilities{
+			Choices: orphanReady(SessionConfigChoice{Value: "sonnet", Name: entry.name}),
+		}
+		before.Profiles[entry.id] = profile
+	}
+	for _, entry := range []struct {
+		model    string
+		orphaned bool
+	}{{"sonnet", false}, {"claude-sonnet-5-5", true}} {
+		before.Subagents.Straightforward = []SubagentChoice{{Model: entry.model}}
+		after := DeepClone(before)
+		orphanSetProfile(&after, "claude-new", func(profile *HarnessProfile) { profile.Enabled = false })
+		lost := snapshot.OrphanedModelUses(&before, &after)
+		if (len(lost) != 0) != entry.orphaned {
+			t.Fatalf("%s: lost = %+v", entry.model, lost)
+		}
+		if entry.orphaned {
+			if lost[0].Model != entry.model ||
+				!ValueEqual(lost[0].Profiles, []ProfileChange{{ID: "claude-new", Kind: ProfileChangeKindDisabled}}) {
+				t.Fatalf("%s: lost = %+v", entry.model, lost)
+			}
+		}
+	}
+}
+
+func TestEffortLossRequiresKnownPreviousSupportAndCompleteRemainingDiscovery(t *testing.T) {
+	before, snapshot := orphanFixture()
+	xhigh := "xhigh"
+	before.Subagents.Straightforward[0].Effort = &xhigh
+	other := NewHarnessProfile(HarnessKindGrok, "/profiles/other")
+	key := other.CapabilitiesKey("other")
+	before.Profiles["other"] = other
+	entry := DeepClone(snapshot.Profiles[before.Profiles["grok1"].CapabilitiesKey("grok1")])
+	entry.Efforts["grok-4.7"] = CapabilityState[[]SessionConfigChoice]{Kind: CapabilityStateReady, Value: []SessionConfigChoice{orphanModelChoice("high")}}
+	snapshot.Profiles[key] = entry
+	after := DeepClone(before)
+	orphanSetProfile(&after, "grok1", func(profile *HarnessProfile) { profile.Enabled = false })
+	lost := snapshot.OrphanedModelUses(&before, &after)
+	if len(lost) == 0 || lost[0].Effort == nil || *lost[0].Effort != "xhigh" {
+		t.Fatalf("lost = %+v", lost)
+	}
+	if notice := FormatOrphanedModelUsesNotice(lost); notice == nil ||
+		*notice != "Remove \"grok-4.7\" (effort \"xhigh\") from Sub-agents › Straightforward before saving." {
+		t.Fatalf("notice = %v", notice)
+	}
+	for _, state := range []CapabilityState[[]SessionConfigChoice]{
+		{Kind: CapabilityStatePending},
+		{Kind: CapabilityStateFailed, Error: "offline"},
+	} {
+		snapshot.Profiles[key].Efforts["grok-4.7"] = state
+		orphanExpectNone(t, &snapshot, &before, &after)
+	}
+	clear(snapshot.Profiles[key].Efforts)
+	orphanExpectNone(t, &snapshot, &before, &after)
+	adaptive := "adaptive"
+	after.Subagents.Straightforward[0].Effort = &adaptive
+	orphanExpectNone(t, &snapshot, &before, &after)
+}
+
+func TestCombinedProfileChangesAreAttributedInProfileIDOrder(t *testing.T) {
+	before, snapshot := orphanFixture()
+	profile := before.Profiles["grok1"]
+	entry := snapshot.Profiles[profile.CapabilitiesKey("grok1")]
+	before.Profiles["another"] = profile
+	snapshot.Profiles[profile.CapabilitiesKey("another")] = DeepClone(entry)
+	after := DeepClone(before)
+	orphanSetProfile(&after, "grok1", func(profile *HarnessProfile) { profile.Enabled = false })
+	orphanSetProfile(&after, "another", func(profile *HarnessProfile) { profile.Models = []string{"other"} })
+	lost := snapshot.OrphanedModelUses(&before, &after)
+	if len(lost) != 1 || !ValueEqual(lost[0].Profiles, []ProfileChange{
+		{ID: "another", Kind: ProfileChangeKindRestricted},
+		{ID: "grok1", Kind: ProfileChangeKindDisabled},
+	}) {
+		t.Fatalf("lost = %+v", lost)
+	}
+	if got := FormatOrphanedModelUsesRefusal(lost); !strings.HasPrefix(got,
+		"Cannot restrict models on profile \"another\" and disable profile \"grok1\":") {
+		t.Fatal(got)
+	}
+}
+
+func TestRemainingAliasProviderKeepsAConfiguredModelAvailable(t *testing.T) {
+	recorded := loadRecordedModels(t, "testdata/profile_capabilities/claude-antigravity-models.json")
+	before := DefaultConfig()
+	before.Profiles = map[string]HarnessProfile{}
+	snapshot := ProfileCapabilitiesSnapshot{Profiles: map[string]ProfileCapabilities{}}
+	for _, entry := range []struct {
+		id   string
+		kind HarnessKind
+	}{{"claude", HarnessKindClaude}, {"antigravity", HarnessKindAntigravity}} {
+		profile := NewHarnessProfile(entry.kind, "/profiles/"+entry.id)
+		snapshot.Profiles[profile.CapabilitiesKey(entry.id)] = ProfileCapabilities{
+			Choices: orphanReady(slices.Clone(recorded[entry.id])...),
+			Efforts: map[string]CapabilityState[[]SessionConfigChoice]{},
+		}
+		before.Profiles[entry.id] = profile
+	}
+	before.Subagents.Straightforward = []SubagentChoice{{Model: "sonnet"}}
+	after := DeepClone(before)
+	delete(after.Profiles, "claude")
+	orphanExpectNone(t, &snapshot, &before, &after)
+}
+
 // Hard-won: #1534: settings ignored equivalent harness IDs when collecting efforts.
 func TestAliasEffortsUseProfileLaunchKeysAndExcludeStaleVersions(t *testing.T) {
 	recorded := loadRecordedModels(t, "testdata/profile_capabilities/claude-antigravity-models.json")

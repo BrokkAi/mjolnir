@@ -123,9 +123,8 @@ type SteeringDeliveryMode int
 
 const (
 	SteeringDeliveryModeAcp SteeringDeliveryMode = iota
-	// SteeringDeliveryModeAcpWithMailbox: the harness has no mailbox hook;
-	// carry waking events through its ordinary durable prompt queue and
-	// safe-boundary steering instead.
+	// SteeringDeliveryModeAcpWithMailbox delivers waking events through the
+	// durable prompt queue and ACP steering.
 	SteeringDeliveryModeAcpWithMailbox
 	SteeringDeliveryModeHookPostToolBatch
 	SteeringDeliveryModeHookTurnEnd
@@ -133,13 +132,12 @@ const (
 
 // steeringDeliveryModeForHarness is SteeringDeliveryMode::for_harness.
 func steeringDeliveryModeForHarness(harness core.HarnessKind, boundaryHook bool) SteeringDeliveryMode {
-	hookHarness := harness == core.HarnessKindClaude || harness == core.HarnessKindAntigravity
 	switch {
-	case harness == core.HarnessKindDsh:
+	case harness == core.HarnessKindDsh || harness == core.HarnessKindAntigravity:
 		return SteeringDeliveryModeAcpWithMailbox
-	case hookHarness && boundaryHook:
+	case harness == core.HarnessKindClaude && boundaryHook:
 		return SteeringDeliveryModeHookPostToolBatch
-	case hookHarness:
+	case harness == core.HarnessKindClaude:
 		return SteeringDeliveryModeHookTurnEnd
 	default:
 		return SteeringDeliveryModeAcp
@@ -438,6 +436,18 @@ type DurableRelay struct {
 	// classified here; nil never permits a PostToolUse delivery.
 	mailboxDeliveryMode *core.MailboxDeliveryMode
 	snapshot            core.RelaySnapshot
+	// localTurn is the running turn's report span and last assistant
+	// message segment. Process-local: a restart reconstructs what it can
+	// from hotEvents, and defers a turn whose start is no longer retained.
+	localTurn localTurnReport
+	// handbackTool is whether this worker's child was given the handback
+	// tool. Set from the accepted launch; a child without it reports its
+	// last message instead.
+	handbackTool bool
+	// pendingLocalFinish is the reportability decision computed by the
+	// latest completion transition, taken by the dispatcher under the same
+	// relay lock.
+	pendingLocalFinish *ReportableLocalFinish
 	// journalSpans are canonical, non-overlapping slices of the durable
 	// journal. Event bodies stay on disk; only enough metadata to locate a
 	// requested ordinal is retained in memory.
@@ -1107,6 +1117,12 @@ func upgradeRelaySnapshot(snapshot *core.RelaySnapshot) bool {
 	if snapshot.FormatVersion < 32 {
 		core.SeedLegacyDelegatedParentInstructions(snapshot)
 	}
+	if snapshot.FormatVersion < 35 {
+		// These fields were not written before revision 35.
+		snapshot.ReviewOpen = false
+		snapshot.RecordedHandbacks = nil
+		snapshot.LocallyReportedFinishes = nil
+	}
 	seedMissingNotificationTime(snapshot)
 	upgraded := snapshot.FormatVersion < core.RelayStateVersion
 	snapshot.FormatVersion = core.RelayStateVersion
@@ -1375,6 +1391,7 @@ func durableRelayOpenWithHarness(root, sessionID, relayVersion string, checkpoin
 	if _, _, err := relay.promoteNextQueuedCommand(); err != nil {
 		return nil, err
 	}
+	relay.rebuildLocalTurn()
 	if !checkpointOnly {
 		// No locator task survives a worker process. Record the final
 		// no-result observation for any request interrupted by the restart.
@@ -2522,13 +2539,29 @@ func (r *DurableRelay) settleHarnessTurn(origin *string, stopReason string) erro
 			WorkFacts:    workFacts,
 		}
 	}
-	if _, err := r.appendRelayEvent(nil, core.RelayObservationHarnessTurnSettled{
+	// The reportability decision needs the turn's own reason and facts after
+	// the event applies; the event consumes them.
+	type settledReport struct {
+		startOrdinal uint64
+		stopReason   string
+		workFacts    *core.WorkFacts
+	}
+	var settled *settledReport
+	if autonomous != nil {
+		settled = &settledReport{
+			startOrdinal: autonomous.StartOrdinal,
+			stopReason:   autonomous.StopReason,
+			workFacts:    core.DeepClone(autonomous.WorkFacts),
+		}
+	}
+	ordinal, err := r.appendRelayEvent(nil, core.RelayObservationHarnessTurnSettled{
 		Autonomous: autonomous,
 		Origin:     origin,
 		// The projection cannot see active_prompt, so the event has to carry
 		// whether a prompt of ours is still running.
 		PromptInFlight: r.snapshot.ActivePrompt != nil,
-	}); err != nil {
+	})
+	if err != nil {
 		return err
 	}
 	// Settlement and detachment share the relay owner lock. Keep task IDs as
@@ -2544,7 +2577,16 @@ func (r *DurableRelay) settleHarnessTurn(origin *string, stopReason string) erro
 			entry.state.TurnOrdinal = nil
 		}
 	}
-	return r.persistActivityTransition()
+	if err := r.persistActivityTransition(); err != nil {
+		return err
+	}
+	// Strictly after any promotion the append performed: an autonomous turn
+	// is reportable only when nothing newer took over the session.
+	r.pendingLocalFinish = nil
+	if settled != nil {
+		r.pendingLocalFinish = r.autonomousLocalFinish(settled.startOrdinal, settled.stopReason, settled.workFacts, ordinal)
+	}
+	return nil
 }
 
 // outputOutsideAnyTurn is whether agent output arriving now belongs to no

@@ -186,6 +186,35 @@ async fn durable_session_outcome(
     .flatten()
 }
 
+// Classification is observational: it must not reserve the session while
+// the record is read, or prevent a foreground operation from starting.
+async fn reachability_warnable(
+    gate: &crate::recovery_gate::RecoveryGate,
+    session_id: &str,
+    integrity: bool,
+    outcome: impl std::future::Future<Output = Option<(mj_core::state::SessionState, Option<String>)>>,
+) -> bool {
+    if integrity {
+        return true;
+    }
+    let outcome = outcome.await;
+    gate.background_refusal(
+        session_id,
+        crate::recovery_gate::BackgroundWork::WorkerObservation,
+    )
+    .is_none_or(|refusal| {
+        refusal.cause == crate::recovery_gate::RefusalCause::SessionHeld && !refusal.worker_owned
+    }) && outcome.as_ref().is_some_and(|(state, _)| {
+        !terminal_for_reconnect(*state)
+            && matches!(
+                state,
+                mj_core::state::SessionState::Running
+                    | mj_core::state::SessionState::Disconnected
+                    | mj_core::state::SessionState::Error
+            )
+    })
+}
+
 /// What an unreachable session on a full disk says: the disk first, because
 /// that is what the user can fix, then the transport failure behind it.
 fn storage_wait_detail(problem: &str, error: &anyhow::Error) -> String {
@@ -270,6 +299,70 @@ fn apply_worker_recovery_update(
 mod recovery_update_tests {
     use super::*;
     use mj_core::targets::CommandPlan;
+
+    #[tokio::test]
+    async fn reachability_classification_does_not_block_foreground_admission() {
+        let gate = Arc::new(crate::recovery_gate::RecoveryGate::default());
+        let (send, receive) = tokio::sync::oneshot::channel();
+        let classification = reachability_warnable(&gate, "session", false, async {
+            receive.await.unwrap();
+            Some((mj_core::state::SessionState::Running, None))
+        });
+        tokio::pin!(classification);
+        assert!(futures::poll!(&mut classification).is_pending());
+        let admission = gate
+            .try_enter_foreground(
+                "session",
+                "test foreground",
+                crate::recovery_gate::LifecycleOrigin::Person,
+            )
+            .expect("classification must not claim the session");
+        send.send(()).unwrap();
+        assert!(!classification.await, "foreground owner is observed");
+        assert!(
+            reachability_warnable(&gate, "session", true, async {
+                Some((mj_core::state::SessionState::Running, None))
+            })
+            .await,
+            "integrity failures remain warnings under a lifecycle owner"
+        );
+        drop(admission);
+        let quota = gate
+            .try_start(
+                "session",
+                crate::recovery_gate::BackgroundWork::QuotaScheduling,
+            )
+            .unwrap();
+        assert!(
+            reachability_warnable(&gate, "session", false, async {
+                Some((mj_core::state::SessionState::Running, None))
+            })
+            .await,
+            "quota scheduling does not own the worker"
+        );
+        drop(quota);
+        let replacement = gate
+            .try_start(
+                "session",
+                crate::recovery_gate::BackgroundWork::WorkerReplacement,
+            )
+            .unwrap();
+        assert!(
+            !reachability_warnable(&gate, "session", false, async {
+                Some((mj_core::state::SessionState::Running, None))
+            })
+            .await,
+            "worker replacement owns the worker"
+        );
+        drop(replacement);
+        assert!(
+            !reachability_warnable(&gate, "session", false, async {
+                Some((mj_core::state::SessionState::Error, None))
+            })
+            .await,
+            "terminal errors have already been reported"
+        );
+    }
 
     // Hard-won: 39b578023: a watch wake could consume a plan update without releasing storage wait.
     #[tokio::test]
@@ -416,6 +509,8 @@ async fn run_session_actor_inner(
     let mut profile_connection_usable = false;
     let mut failures = 0_u32;
     let mut unreachable = false;
+    let mut unreachable_warned = false;
+    let mut integrity_warned = false;
     let mut harness_readiness = HarnessStartupWatch::default();
     let mut next_cpu_read = tokio::time::Instant::now();
     let mut last_recovery_probe = None;
@@ -1010,8 +1105,13 @@ async fn run_session_actor_inner(
                 match result {
                     Ok((snapshot, observed_at)) => {
                         if std::mem::replace(&mut unreachable, false) {
-                            tracing::warn!(session_id = %target.session_id, "session worker is reachable again");
+                            if std::mem::replace(&mut unreachable_warned, false) {
+                                tracing::info!(session_id = %target.session_id, "session worker is reachable again");
+                            } else {
+                                tracing::debug!(session_id = %target.session_id, "session worker is reachable again");
+                            }
                         }
+                        integrity_warned = false;
                         failures = 0;
                         recovery_waiting = None;
                         // A repair deferred by an owning lifecycle retries when
@@ -1113,13 +1213,30 @@ async fn run_session_actor_inner(
                         // the unreachable threshold.
                         let integrity = projection_integrity_failure(&error);
                         if !std::mem::replace(&mut unreachable, true) {
-                            tracing::warn!(session_id = %target.session_id,
-                                projection_integrity = integrity,
-                                error = %format!("{error:#}"), "session worker is unreachable");
+                            tracing::debug!(session_id = %target.session_id,
+                                error = %format!("{error:#}"), "session worker connection lost");
                         } else {
                             tracing::debug!(session_id = %target.session_id,
                                 consecutive_failures = failures,
                                 error = %format!("{error:#}"), "session relay sync retry failed");
+                        }
+                        // This is a snapshot for logging, not an admission to act.
+                        if (!unreachable_warned || (integrity && !integrity_warned))
+                            && (integrity || !*retirement.borrow())
+                            && reachability_warnable(
+                                &updates.session_gate,
+                                &target.session_id,
+                                integrity,
+                                durable_session_outcome(&target.session_id),
+                            )
+                            .await
+                            && (integrity || !*retirement.borrow())
+                        {
+                            tracing::warn!(session_id = %target.session_id,
+                                projection_integrity = integrity,
+                                error = %format!("{error:#}"), "session worker is unreachable");
+                            unreachable_warned = true;
+                            integrity_warned |= integrity;
                         }
                         let recovery_eligible = !integrity
                             && recovery_waiting.is_none()

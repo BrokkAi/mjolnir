@@ -1092,7 +1092,7 @@ func TestSSHBareInstallsUploadTheWorkerOncePerHostAndLinkItPerSession(t *testing
 	if !slices.ContainsFunc(lines, func(line string) bool { return strings.Contains(line, "ln --") && strings.Contains(line, "mv -f --") }) {
 		t.Fatalf("%q", lines)
 	}
-	for _, name := range []string{"launch.json", "ownership.json"} {
+	for _, name := range []string{"launch.json", "ownership.json", "peer.json"} {
 		destination := sessionWorkerRoot(second) + "/" + name
 		if !slices.ContainsFunc(lines, func(line string) bool {
 			return strings.HasPrefix(line, "ssh ") && strings.Contains(line, "mj-upload") && strings.Contains(line, destination)

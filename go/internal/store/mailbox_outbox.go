@@ -6,9 +6,6 @@
 package store
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
-
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
@@ -85,9 +82,8 @@ func SessionMessageProtocolError(protocol *uint32) (string, bool) {
 	return "", false
 }
 
-// MailboxCommandID is the relay command id that delivers the outbox event
-// eventKey: "mailbox-" and the key's SHA-256 in lowercase hex.
+// MailboxCommandID is core.MailboxCommandID, re-exported as Rust's store
+// does.
 func MailboxCommandID(eventKey string) string {
-	digest := sha256.Sum256([]byte(eventKey))
-	return "mailbox-" + hex.EncodeToString(digest[:])
+	return core.MailboxCommandID(eventKey)
 }

@@ -124,6 +124,8 @@ func RelayCommandAcceptsPromptContext(command RelayCommand) bool {
 
 func RelayCommandMinimumProtocol(command RelayCommand) uint32 {
 	switch command := command.(type) {
+	case RelayCommandSetReviewOpen, RelayCommandRecordLocalHandback, RelayCommandRecordLocalFinish:
+		return RelayColocatedP2PProtocol
 	case RelayCommandDismissQuestion:
 		return RelayDismissQuestionProtocol
 	case RelayCommandClearNotifications, RelayCommandNotificationsRead:
@@ -215,7 +217,8 @@ func RelayCommandIsQueueEntry(command RelayCommand) bool {
 
 func RelayCommandIsRelayLocal(command RelayCommand) bool {
 	switch command.(type) {
-	case RelayCommandResolveSteering, RelayCommandSetSubagentWait, RelayCommandRemoveQueuedPrompt,
+	case RelayCommandSetReviewOpen, RelayCommandRecordLocalHandback, RelayCommandRecordLocalFinish,
+		RelayCommandResolveSteering, RelayCommandSetSubagentWait, RelayCommandRemoveQueuedPrompt,
 		RelayCommandClearQueuedPrompts, RelayCommandCompleteCheckpoint, RelayCommandReleaseCheckpoint,
 		RelayCommandAdvanceRecoveryFloor, RelayCommandRecordNotice, RelayCommandSetQuotaRecovery,
 		RelayCommandSeedAssessmentContext, RelayCommandDismissQuestion, RelayCommandClearNotifications,
@@ -287,7 +290,8 @@ func RelayCommandKindOf(command RelayCommand) RelayCommandKind {
 		return RelayCommandKindReleaseCheckpoint
 	case RelayCommandAdvanceRecoveryFloor:
 		return RelayCommandKindAdvanceRecoveryFloor
-	case RelayCommandRecordNotice, RelayCommandSetSubagentWait, RelayCommandSetQuotaRecovery,
+	case RelayCommandSetReviewOpen, RelayCommandRecordLocalHandback, RelayCommandRecordLocalFinish,
+		RelayCommandRecordNotice, RelayCommandSetSubagentWait, RelayCommandSetQuotaRecovery,
 		RelayCommandSeedAssessmentContext, RelayCommandDismissQuestion, RelayCommandClearNotifications,
 		RelayCommandNotificationsRead, RelayCommandInstallPromptContext, RelayCommandDeliverMailboxEvent:
 		return RelayCommandKindRecordNotice
@@ -666,6 +670,10 @@ func (h InPlaceMoveHold) MarshalJSON() ([]byte, error) {
 // they are plain values. Slices without omitempty must be non-nil to encode
 // as [] rather than null.
 type RelayOperationalState struct {
+	ReviewOpen              bool                 `json:"review_open,omitempty"`
+	RecordedHandbacks       []SubagentHandback   `json:"recorded_handbacks,omitempty"`
+	LocallyReportedFinishes []LocalFinishReceipt `json:"locally_reported_finishes,omitempty"`
+
 	InPlaceMoveHold *InPlaceMoveHold `json:"in_place_move_hold,omitempty"`
 	Assessment      *TurnAssessment  `json:"assessment,omitempty"`
 	OpenRequest     *OpenRequest     `json:"open_request,omitempty"`
@@ -1678,6 +1686,10 @@ func (u *NativeSessionUse) UnmarshalJSON(data []byte) error {
 // refused. Maps and slices without omitempty must be non-nil to encode as {}
 // or [] rather than null; NewRelaySnapshot makes them so.
 type RelaySnapshot struct {
+	ReviewOpen              bool                 `json:"review_open,omitempty"`
+	RecordedHandbacks       []SubagentHandback   `json:"recorded_handbacks,omitempty"`
+	LocallyReportedFinishes []LocalFinishReceipt `json:"locally_reported_finishes,omitempty"`
+
 	// Final reply of the latest completed turn, retained for its late assessment.
 	CompletedReplyMessage *string `json:"completed_reply_message,omitempty"`
 	ManagedSubagent       bool    `json:"managed_subagent"`
@@ -2105,6 +2117,9 @@ func (s *RelaySnapshot) OperationalState() RelayOperationalState {
 		inPlaceMoveHold = &hold
 	}
 	return RelayOperationalState{
+		ReviewOpen:                    s.ReviewOpen,
+		RecordedHandbacks:             DeepClone(s.RecordedHandbacks),
+		LocallyReportedFinishes:       DeepClone(s.LocallyReportedFinishes),
 		InPlaceMoveHold:               inPlaceMoveHold,
 		Assessment:                    s.Assessment,
 		OpenRequest:                   openRequest,
@@ -2201,6 +2216,42 @@ func retainedEventOrdinal(protocol uint32, acknowledged, recoveryFloor uint64) u
 type RelayCommand interface {
 	json.Marshaler
 	isRelayCommand()
+}
+
+type RelayCommandSetReviewOpen struct {
+	Open bool `json:"open"`
+}
+
+func (RelayCommandSetReviewOpen) isRelayCommand() {}
+
+// MarshalJSON writes the serde-tagged form of RelayCommandSetReviewOpen.
+func (v RelayCommandSetReviewOpen) MarshalJSON() ([]byte, error) {
+	type plain RelayCommandSetReviewOpen
+	return relayAdjacentJSON("type", "data", "set_review_open", plain(v))
+}
+
+type RelayCommandRecordLocalHandback struct {
+	Handback SubagentHandback `json:"handback"`
+}
+
+func (RelayCommandRecordLocalHandback) isRelayCommand() {}
+
+// MarshalJSON writes the serde-tagged form of RelayCommandRecordLocalHandback.
+func (v RelayCommandRecordLocalHandback) MarshalJSON() ([]byte, error) {
+	type plain RelayCommandRecordLocalHandback
+	return relayAdjacentJSON("type", "data", "record_local_handback", plain(v))
+}
+
+type RelayCommandRecordLocalFinish struct {
+	Receipt LocalFinishReceipt `json:"receipt"`
+}
+
+func (RelayCommandRecordLocalFinish) isRelayCommand() {}
+
+// MarshalJSON writes the serde-tagged form of RelayCommandRecordLocalFinish.
+func (v RelayCommandRecordLocalFinish) MarshalJSON() ([]byte, error) {
+	type plain RelayCommandRecordLocalFinish
+	return relayAdjacentJSON("type", "data", "record_local_finish", plain(v))
 }
 
 // Durable installation of hidden context before the first prompt.
@@ -2699,6 +2750,9 @@ func (v RelayCommandRecordNotice) MarshalJSON() ([]byte, error) {
 
 // relayCommandVariants decodes each RelayCommand variant by its wire name.
 var relayCommandVariants = map[string]func(json.RawMessage) (RelayCommand, error){
+	"set_review_open":          relayContentVariant[RelayCommandSetReviewOpen, RelayCommand]("data", true),
+	"record_local_handback":    relayContentVariant[RelayCommandRecordLocalHandback, RelayCommand]("data", true),
+	"record_local_finish":      relayContentVariant[RelayCommandRecordLocalFinish, RelayCommand]("data", true),
 	"install_prompt_context":   relayVariant[RelayCommandInstallPromptContext, RelayCommand](true),
 	"seed_assessment_context":  relayVariant[RelayCommandSeedAssessmentContext, RelayCommand](true),
 	"dismiss_question":         relayVariant[RelayCommandDismissQuestion, RelayCommand](true),

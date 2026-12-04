@@ -1086,11 +1086,81 @@ func TestAutomaticSteeringStopsForATurnThatReturnedASteer(t *testing.T) {
 	rtEqual(t, claimed[0].CommandID, "prompt-second")
 }
 
+func TestAntigravityAutomaticSteeringWaitsForElicitationResolution(t *testing.T) {
+	temp := t.TempDir()
+	relay := relaySteeringAutomatically(t, temp)
+	setVerdictHarness(t, relay, core.HarnessKindAntigravity)
+	relay.steeringDeliveryMode = SteeringDeliveryModeAcpWithMailbox
+	question := rtMust(core.ElicitationRequestFromACPParams("question", json.RawMessage(fmt.Sprintf(`{
+		"mode":"form", "sessionId":%q, "message":"Which option?", "requestedSchema":{"type":"object","properties":{}}
+	}`, session))))
+	rtMust(relay.RecordObservation(core.RelayObservationElicitationRequested{Request: question}))
+	queuePrompt(t, relay, "prompt-second", "also this")
+	if claimed := rtMust(relay.ClaimPendingCommands(true)); len(claimed) != 0 {
+		t.Fatalf("%#v", claimed)
+	}
+	rtMust(relay.RecordObservation(core.RelayObservationElicitationResolved{ElicitationID: "question", Action: "accept"}))
+	claimedSteerOf(t, rtMust(relay.ClaimPendingCommands(true)), "prompt-second")
+}
+
+func TestAcpMailboxOwnsActivePromptButHookDrainsAutonomousTurn(t *testing.T) {
+	temp := t.TempDir()
+	relay := rtMust(DurableRelayOpenForHarness(temp, session, "test", core.HarnessKindDsh, nil))
+	relay.SetSteeringSupported(rtBool(true))
+	relay.SetAutomaticSteering(true)
+	queuePrompt(t, relay, "prompt-first", "work")
+	rtEqual(t, len(rtMust(relay.ClaimPendingCommands(true))), 1)
+	event := mailboxFixtureEvent("mailbox", true)
+	submitRelay(relay, "mailbox-command", core.RelayCommandDeliverMailboxEvent{Event: event})
+	if _, count := drainMailboxForTest(t, relay, "active-hook"); count != 0 {
+		t.Fatalf("drained %d", count)
+	}
+	finishPrompt(relay, "prompt-first")
+	if _, count := drainMailboxForTest(t, relay, "autonomous-hook"); count != 1 {
+		t.Fatalf("drained %d", count)
+	}
+}
+
+func TestAntigravityAutonomousMailboxLeaseBlocksWakingSteerUntilAck(t *testing.T) {
+	temp := t.TempDir()
+	relay := rtMust(DurableRelayOpenForHarness(temp, session, "test", core.HarnessKindAntigravity, nil))
+	relay.SetSteeringSupported(rtBool(true))
+	relay.SetAutomaticSteering(true)
+	queuePrompt(t, relay, "prompt-first", "work")
+	rtEqual(t, len(rtMust(relay.ClaimPendingCommands(true))), 1)
+	submitRelay(relay, "first-mail", core.RelayCommandDeliverMailboxEvent{Event: mailboxFixtureEvent("first", false)})
+	_, count, lease := requestMailboxDrainForTest(t, relay, "active")
+	rtEqual(t, count, 1)
+	if lease == nil {
+		t.Fatal("the drain leased no mail")
+	}
+	submitRelay(relay, "second-mail", core.RelayCommandDeliverMailboxEvent{Event: mailboxFixtureEvent("second", true)})
+	if claimed := rtMust(relay.ClaimPendingCommands(true)); len(claimed) != 0 {
+		t.Fatalf("%#v", claimed)
+	}
+	if _, count := drainMailboxForTest(t, relay, "waking-hook"); count != 0 {
+		t.Fatalf("drained %d", count)
+	}
+	rtMust(relay.ackMailbox(*lease))
+	claimed := rtMust(relay.ClaimPendingCommands(true))
+	if len(claimed) != 1 || claimed[0].SteeringPrompt == nil {
+		t.Fatalf("%#v", claimed)
+	}
+}
+
 // Hard-won: #1473: DSH held ready oracle answers until the lead's hours-long turn ended.
 func TestDshMailboxUsesDurableSteeringAndKeepsReturnedInputQueued(t *testing.T) {
+	exerciseMailboxSteering(t, core.HarnessKindDsh)
+}
+
+func TestAntigravityMailboxUsesDurableSteeringAndKeepsReturnedInputQueued(t *testing.T) {
+	exerciseMailboxSteering(t, core.HarnessKindAntigravity)
+}
+
+func exerciseMailboxSteering(t *testing.T, harness core.HarnessKind) {
 	for _, returned := range []bool{false, true} {
 		temp := t.TempDir()
-		relay := rtMust(DurableRelayOpenForHarness(temp, session, "test", core.HarnessKindDsh, nil))
+		relay := rtMust(DurableRelayOpenForHarness(temp, session, "test", harness, nil))
 		relay.SetSteeringSupported(rtBool(true))
 		relay.SetAutomaticSteering(true)
 		queuePrompt(t, relay, "prompt-first", "work continues")
@@ -8695,15 +8765,47 @@ func TestRestoredSchema15SeedPreservesLoadBeforeReplaceAndUsedOrUnknownEvidence(
 	}
 }
 
-func TestAntigravityHookSteeringAndConversationIDFiltering(t *testing.T) {
+func TestAntigravityReturnedSteerAllowsWakingMailboxAtToolBoundary(t *testing.T) {
 	temp := t.TempDir()
 	relay := rtMust(DurableRelayOpen(temp, session, "test"))
 	setVerdictHarness(t, relay, core.HarnessKindAntigravity)
 	relay.SetSteeringDeliveryMode(core.HarnessKindAntigravity, true)
 	relay.SetMailboxDeliveryMode(core.MailboxDeliveryModeToolBoundary)
 	relay.setAcpReady(true)
-	unsupported := false
-	relay.SetSteeringSupported(&unsupported)
+	relay.SetSteeringSupported(rtBool(true))
+	relay.SetAutomaticSteering(true)
+	submitRelay(relay, "agy-first-prompt", prompt("initial"))
+	rtMust(relay.ClaimPendingCommands(true))
+	submitRelay(relay, "agy-second-prompt", prompt("steer"))
+	steer := rtMust(relay.ClaimPendingCommands(true))[0].CommandID
+	rtMust(relay.RecordCommandCompleted(steer, core.RelayCommandOutcomeSteeringReturned{QueuedCommandID: "agy-second-prompt"}))
+	submitRelay(relay, "agy-remove-prompt", core.RelayCommandRemoveQueuedPrompt{QueuedCommandID: "agy-second-prompt"})
+	if len(relay.snapshot.QueuedPrompts) != 0 {
+		t.Fatalf("%#v", relay.snapshot.QueuedPrompts)
+	}
+	event := core.MailboxEvent{
+		Key:         "wake",
+		Source:      "api",
+		Wake:        true,
+		CreatedAtMs: 2,
+		Body:        core.MailboxEventBodyPlainText{Text: "wake message"},
+	}
+	submitRelay(relay, "agy-mail-event", core.RelayCommandDeliverMailboxEvent{Event: event})
+	drained, ok := rtMust(relay.DrainMailbox("PostToolBatch", nil)).(core.RelayResponsePayloadMailboxDrained)
+	if !ok || drained.Count != 1 {
+		t.Fatalf("%#v", drained)
+	}
+}
+
+func TestAntigravityAcpSteeringAndConversationIDFiltering(t *testing.T) {
+	temp := t.TempDir()
+	relay := rtMust(DurableRelayOpen(temp, session, "test"))
+	setVerdictHarness(t, relay, core.HarnessKindAntigravity)
+	relay.SetSteeringDeliveryMode(core.HarnessKindAntigravity, true)
+	relay.SetMailboxDeliveryMode(core.MailboxDeliveryModeToolBoundary)
+	relay.setAcpReady(true)
+	supported := true
+	relay.SetSteeringSupported(&supported)
 	effective := relay.EffectiveSteeringSupported()
 	automatic := effective != nil && *effective
 	relay.SetAutomaticSteering(automatic)
@@ -8720,9 +8822,10 @@ func TestAntigravityHookSteeringAndConversationIDFiltering(t *testing.T) {
 	rtEqual(t, len(rtMust(relay.ClaimPendingCommands(true))), 1)
 
 	submitRelay(relay, "agy-steer-prompt", prompt("change direction now"))
-	// Automatic steering should queue a hook steer without claiming an ACP
-	// steer dispatch.
-	rtEqual(t, len(rtMust(relay.ClaimPendingCommands(true))), 0)
+	claimed := rtMust(relay.ClaimPendingCommands(true))
+	rtEqual(t, len(claimed), 1)
+	steer := claimed[0].CommandID
+	rtEqual(t, claimed[0].SteeringPrompt.QueuedCommandID, "agy-steer-prompt")
 
 	drained := func(answer core.RelayResponsePayload) core.RelayResponsePayloadMailboxDrained {
 		t.Helper()
@@ -8732,29 +8835,12 @@ func TestAntigravityHookSteeringAndConversationIDFiltering(t *testing.T) {
 		}
 		return payload
 	}
-	// Mismatched conversation_id (internal sub-agent) must return empty and
-	// not consume the lease.
-	subagent := drained(rtMust(relay.DrainMailbox("PostToolBatch", rtString("agy-subagent-99"))))
-	if subagent.LeaseID != nil || subagent.Text != nil || subagent.Count != 0 {
-		t.Fatalf("a sub-agent drain leased mail: %#v", subagent)
+	for _, conversation := range []string{"agy-subagent-99", "agy-conv-1"} {
+		if payload := drained(rtMust(relay.DrainMailbox("PostToolBatch", rtString(conversation)))); payload.LeaseID != nil || payload.Count != 0 {
+			t.Fatalf("%s drained: %#v", conversation, payload)
+		}
 	}
-
-	// Matching conversation_id drains the steer and acks it to Applied.
-	root := drained(rtMust(relay.DrainMailbox("PostToolBatch", rtString("agy-conv-1"))))
-	if root.LeaseID == nil || root.Text == nil {
-		t.Fatalf("expected Antigravity steer lease, got %#v", root)
-	}
-	rtEqual(t, root.Count, 1)
-	if !strings.Contains(*root.Text, "change direction now") {
-		t.Fatal(*root.Text)
-	}
-	ack := rtMust(relay.ackMailbox(*root.LeaseID))
-	if acknowledged, ok := ack.(core.RelayResponsePayloadMailboxAcknowledged); !ok || !acknowledged.Acknowledged {
-		t.Fatalf("ack = %#v", ack)
-	}
-	if relay.snapshot.Steering == nil || relay.snapshot.Steering.Status != core.SteeringStatusApplied {
-		t.Fatalf("steering = %#v, want applied", relay.snapshot.Steering)
-	}
+	rtMust(relay.RecordCommandCompleted(steer, core.RelayCommandOutcomeSteered{QueuedCommandID: "agy-steer-prompt"}))
 
 	// Finish turn 1 and /clear to a new native_session_id.
 	finishPrompt(relay, "agy-initial-prompt")
@@ -8781,4 +8867,238 @@ func TestAntigravityHookSteeringAndConversationIDFiltering(t *testing.T) {
 		!strings.Contains(*current.Text, "post-clear mailbox note") {
 		t.Fatalf("the current conversation did not drain its mail: %#v", current)
 	}
+}
+
+func TestSubmitPeerMailboxAdmissionOrderingAndDeduplication(t *testing.T) {
+	root := t.TempDir()
+	relay := rtMust(DurableRelayOpen(root, session, "test"))
+	relay.SetMailboxDeliveryMode(core.MailboxDeliveryModeTurnBoundary)
+	first := mailboxFixtureEvent("peer-first", false)
+	firstID := core.MailboxCommandID(first.Key)
+	_, missing, err := relay.submitPeerMailbox(firstID, first, []string{"earlier"})
+	rtNoErr(err)
+	if missing == nil || !missing.Retryable {
+		t.Fatalf("a missing predecessor is a retryable refusal: %#v", missing)
+	}
+	submitRelay(relay, "predecessor", core.RelayCommandDeliverMailboxEvent{Event: mailboxFixtureEvent("earlier", false)})
+	accepted, refusal, err := relay.submitPeerMailbox(firstID, first, []string{"earlier"})
+	rtNoErr(err)
+	peer, ok := accepted.(core.RelayResponsePayloadPeerMailboxAccepted)
+	if refusal != nil || !ok {
+		t.Fatalf("peer response: %#v %#v", accepted, refusal)
+	}
+	if peer.MailboxDelivery == nil || *peer.MailboxDelivery != core.MailboxDeliveryModeTurnBoundary {
+		t.Fatalf("%#v", peer.MailboxDelivery)
+	}
+	retried, refusal, err := relay.submitPeerMailbox(firstID, first, nil)
+	rtNoErr(err)
+	if retry, ok := retried.(core.RelayResponsePayloadPeerMailboxAccepted); refusal != nil || !ok || retry.Ordinal != peer.Ordinal {
+		t.Fatalf("%#v %#v", retried, refusal)
+	}
+	if _, count := drainMailboxForTest(t, relay, "drain-predecessor"); count != 2 {
+		t.Fatalf("drained %d", count)
+	}
+	if _, refusal, err := relay.submitPeerMailbox(core.MailboxCommandID("peer-next"), mailboxFixtureEvent("peer-next", false), []string{"earlier"}); err != nil || refusal != nil {
+		t.Fatalf("%v %#v", err, refusal)
+	}
+	for _, execution := range []core.RelayExecutionState{core.RelayExecutionStateClosing, core.RelayExecutionStateClosed} {
+		relay.snapshot.Execution = execution
+		_, refusal, err := relay.submitPeerMailbox("peer-closed", mailboxFixtureEvent("closed", false), nil)
+		rtNoErr(err)
+		if refusal == nil || refusal.Retryable {
+			t.Fatalf("%s: %#v", execution, refusal)
+		}
+	}
+	relay.snapshot.Execution = core.RelayExecutionStateIdle
+	relay.checkpointOnly = true
+	_, refusal, err = relay.submitPeerMailbox("peer-checkpoint-only", mailboxFixtureEvent("checkpoint-only", false), nil)
+	rtNoErr(err)
+	if refusal == nil || refusal.Retryable {
+		t.Fatalf("%#v", refusal)
+	}
+	relay.checkpointOnly = false
+	barrier := "barrier"
+	relay.snapshot.CheckpointBarrier = &barrier
+	_, refusal, err = relay.submitPeerMailbox("peer-held", mailboxFixtureEvent("held", false), nil)
+	rtNoErr(err)
+	if refusal == nil || !refusal.Retryable {
+		t.Fatalf("%#v", refusal)
+	}
+	relay.snapshot.CheckpointBarrier = nil
+	relay.snapshot.InPlaceMoveHold = &core.InPlaceMoveHold{
+		OperationID:               "move",
+		CapturedPendingCommandIDs: []string{},
+	}
+	_, refusal, err = relay.submitPeerMailbox("peer-moving", mailboxFixtureEvent("moving", false), nil)
+	rtNoErr(err)
+	if refusal == nil || !refusal.Retryable {
+		t.Fatalf("%#v", refusal)
+	}
+	relay.snapshot.InPlaceMoveHold = nil
+	relay.snapshot.Execution = core.RelayExecutionStateRunning
+	if _, refusal, err := relay.submitPeerMailbox("peer-running", mailboxFixtureEvent("running", false), nil); err != nil || refusal != nil {
+		t.Fatalf("%v %#v", err, refusal)
+	}
+}
+
+func TestSubmitPeerMailboxSnapshotMigrationAndLocalRecordsReplay(t *testing.T) {
+	root := t.TempDir()
+	relay := rtMust(DurableRelayOpen(root, session, "test"))
+	old := relay.snapshot.Clone()
+	old.FormatVersion = core.RelayStateVersion - 1
+	rtNoErr(persistRelaySnapshot(root, &old))
+	relay = rtMust(DurableRelayOpen(root, session, "new"))
+	if relay.snapshot.ReviewOpen || len(relay.snapshot.RecordedHandbacks) != 0 || len(relay.snapshot.LocallyReportedFinishes) != 0 {
+		t.Fatalf("%#v", relay.snapshot)
+	}
+	submitRelay(relay, "review-open", core.RelayCommandSetReviewOpen{Open: true})
+	for n := range 33 {
+		submitRelay(relay, fmt.Sprintf("handback-%d", n), core.RelayCommandRecordLocalHandback{Handback: core.SubagentHandback{
+			CommandID:    fmt.Sprintf("turn-%d", n),
+			Message:      fmt.Sprintf("report-%d", n),
+			RecordedAtMs: int64(n),
+		}})
+		submitRelay(relay, fmt.Sprintf("finish-%d", n), core.RelayCommandRecordLocalFinish{Receipt: core.LocalFinishReceipt{
+			ParentAcceptedOrdinal: nil,
+			CompletedOrdinal:      uint64(n),
+			CommandID:             fmt.Sprintf("turn-%d", n),
+			EventKey:              fmt.Sprintf("key-%d", n),
+			Identity: core.SubagentFinishIdentity{
+				Kind:             core.SubagentFinishIdentityTurn,
+				StartPosition:    uint64(n),
+				CompletedOrdinal: uint64(n),
+				State:            "completed",
+			},
+		}})
+	}
+	last := relay.snapshot.RecordedHandbacks[len(relay.snapshot.RecordedHandbacks)-1]
+	last.CommandID = core.RestartContinuationID(last.CommandID)
+	submitRelay(relay, "duplicate-handback", core.RelayCommandRecordLocalHandback{Handback: last})
+	lastFinish := relay.snapshot.LocallyReportedFinishes[len(relay.snapshot.LocallyReportedFinishes)-1]
+	submitRelay(relay, "duplicate-finish", core.RelayCommandRecordLocalFinish{Receipt: lastFinish})
+	rtEqual(t, len(relay.snapshot.RecordedHandbacks), 32)
+	rtEqual(t, relay.snapshot.RecordedHandbacks[0].CommandID, "turn-1")
+	rtEqual(t, len(relay.snapshot.LocallyReportedFinishes), 32)
+	rtEqual(t, relay.snapshot.LocallyReportedFinishes[0].CompletedOrdinal, uint64(1))
+	expected := relay.snapshot.OperationalState()
+	reloaded := rtMust(DurableRelayOpen(root, session, "reload"))
+	if actual := reloaded.snapshot.OperationalState(); !reflect.DeepEqual(actual, expected) {
+		t.Fatalf("reloaded state differs:\n%#v\n%#v", actual, expected)
+	}
+	rtNoErr(os.Remove(filepath.Join(root, core.RelayStateFile)))
+	replayed := rtMust(DurableRelayOpen(root, session, "replay"))
+	actual := replayed.snapshot.OperationalState()
+	rtEqual(t, actual.ReviewOpen, expected.ReviewOpen)
+	if !reflect.DeepEqual(actual.RecordedHandbacks, expected.RecordedHandbacks) {
+		t.Fatalf("%#v", actual.RecordedHandbacks)
+	}
+	if !reflect.DeepEqual(actual.LocallyReportedFinishes, expected.LocallyReportedFinishes) {
+		t.Fatalf("%#v", actual.LocallyReportedFinishes)
+	}
+	future := replayed.snapshot.Clone()
+	future.FormatVersion = core.RelayStateVersion + 1
+	rtNoErr(persistRelaySnapshot(root, &future))
+	_, err := DurableRelayOpen(root, session, "older")
+	if err == nil || !strings.Contains(err.Error(), "newer than supported") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+// A sender that lost the target's acknowledgement resubmits the same command
+// ID. The retry must be accepted even after the target entered a checkpoint
+// barrier, an in-place-move hold, or closing: an earlier accepted delivery is
+// already durable, and refusing it would let the sender withdraw and
+// double-deliver on the next daemon pass.
+func TestSubmitPeerMailboxLostAckRetryIsAcceptedAcrossBarriers(t *testing.T) {
+	root := t.TempDir()
+	relay := rtMust(DurableRelayOpen(root, session, "test"))
+	event := mailboxFixtureEvent("lost-ack", true)
+	commandID := core.MailboxCommandID(event.Key)
+	payload, refusal, err := relay.submitPeerMailbox(commandID, event, nil)
+	rtNoErr(err)
+	first, ok := payload.(core.RelayResponsePayloadPeerMailboxAccepted)
+	if refusal != nil || !ok {
+		t.Fatalf("first submission must be accepted: %#v %#v", payload, refusal)
+	}
+	retry := func() {
+		t.Helper()
+		payload, refusal, err := relay.submitPeerMailbox(commandID, event, nil)
+		rtNoErr(err)
+		retried, ok := payload.(core.RelayResponsePayloadPeerMailboxAccepted)
+		if refusal != nil || !ok {
+			t.Fatalf("a lost-ACK retry must be accepted, got %#v %#v", payload, refusal)
+		}
+		rtEqual(t, retried.Ordinal, first.Ordinal)
+	}
+	barrier := "barrier"
+	relay.snapshot.CheckpointBarrier = &barrier
+	retry()
+	relay.snapshot.CheckpointBarrier = nil
+	relay.snapshot.InPlaceMoveHold = &core.InPlaceMoveHold{
+		OperationID:               "move",
+		CapturedPendingCommandIDs: []string{},
+	}
+	retry()
+	relay.snapshot.InPlaceMoveHold = nil
+	relay.snapshot.Execution = core.RelayExecutionStateClosing
+	relay.checkpointOnly = true
+	retry()
+}
+
+func TestSubmitPeerMailboxConcurrentRetriesWakeIdleWorkerOnce(t *testing.T) {
+	root := t.TempDir()
+	relay := rtMust(DurableRelayOpen(root, session, "test"))
+	rtMust(relay.RecordObservation(core.RelayObservationSessionConfigured{ConfigOptions: []schema.SessionConfigOption{}}))
+	var mu sync.Mutex
+	event := mailboxFixtureEvent("concurrent-peer", true)
+	id := core.MailboxCommandID(event.Key)
+	start := make(chan struct{})
+	type submitted struct {
+		payload core.RelayResponsePayload
+		refusal *core.RelayProtocolError
+		err     error
+	}
+	results := make(chan submitted, 2)
+	for range 2 {
+		go func() {
+			<-start
+			mu.Lock()
+			defer mu.Unlock()
+			payload, refusal, err := relay.submitPeerMailbox(id, event, nil)
+			results <- submitted{payload, refusal, err}
+		}()
+	}
+	close(start)
+	var ordinals []uint64
+	for range 2 {
+		result := <-results
+		rtNoErr(result.err)
+		accepted, ok := result.payload.(core.RelayResponsePayloadPeerMailboxAccepted)
+		if result.refusal != nil || !ok {
+			t.Fatalf("unexpected response %#v %#v", result.payload, result.refusal)
+		}
+		ordinals = append(ordinals, accepted.Ordinal)
+	}
+	rtEqual(t, ordinals[0], ordinals[1])
+	mu.Lock()
+	defer mu.Unlock()
+	claimed := rtMust(relay.ClaimPendingCommands(true))
+	rtEqual(t, len(claimed), 1)
+	wake, ok := claimed[0].Command.(core.RelayCommandMailboxWake)
+	if !ok || !reflect.DeepEqual(wake.Events, []core.MailboxEvent{event}) {
+		t.Fatalf("%#v", claimed[0].Command)
+	}
+}
+
+func TestSubmitPeerMailboxRejectsPendingContextClear(t *testing.T) {
+	root := t.TempDir()
+	relay := clearableRelay(t, root)
+	submitRelay(relay, "clear-peer-test", core.RelayCommandClearContext{})
+	_, refusal, err := relay.submitPeerMailbox("after-clear", mailboxFixtureEvent("after-clear", false), nil)
+	rtNoErr(err)
+	if refusal == nil {
+		t.Fatal("a pending clear refuses peer mail")
+	}
+	rtEqual(t, refusal.Code, core.RelayErrorCodeInvalidState)
+	rtEqual(t, refusal.Retryable, false)
 }

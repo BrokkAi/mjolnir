@@ -100,18 +100,48 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 │  Idle  pod  │You can resume this session later.                                    │  o open.    │
 ╰───────────  │Raw checkout is kept in place; untracked files do not travel with the │  ───────────╯
 ╭ Targets ▾   │snapshot.                                                             │  ──── ▁   ▄ ╮
-│  Host / fl  │                                                                      │             │
-╰───────────  │c Cancel  ·  a Continue anyway                                        │  ───────────╯
-╭ Profiles ▾  │                                                                      │  ──── ▁   ▄ ╮
-│ANTHROPIC    │                                                                      │             │
-│ + refreshi  │                                                                      │             │
-│OPENAI       │                                                                      │             │
-│ + 2 refres  │                                                                      │             │
+│  Host / fl  │7 untracked files stay in the raw checkout:                           │             │
+╰───────────  │  scratch-1.txt                                                       │  ───────────╯
+╭ Profiles ▾  │  scratch-2.txt                                                       │  ──── ▁   ▄ ╮
+│ANTHROPIC    │  scratch-3.txt                                                       │             │
+│ + refreshi  │  scratch-4.txt                                                       │             │
+│OPENAI       │  scratch-5.txt                                                       │             │
+│ + 2 refres  │  and 2 more (v to view all)                                          │             │
 ╰───────────  │                                                                      │  ───────────╯
-╭ Notificati  │                                                                      │  ──── ▁   ▄ ╮
+╭ Notificati  │c Cancel  ·  s Suspend                                                │  ──── ▁   ▄ ╮
 │Nothing nee  │                                                                      │             │
 │             │                                                                      │             │
-│             │  Cancel     Continue anyway                                          │             │
+│             │  Cancel     Suspend                                                  │             │
+│             ╰──────────────────────────────────────────────────────────────────────╯             │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b then : / ? palette
+
+=== raw checkout files expanded (100x28) ===
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Browse | Conversation ────────────────────────── ◇   ⋯───╮
+│ default                            ≡ ││                                                          │
+╰───────────                                                                                       │
+╭ Sessions ─                                                                                       │
+│ Create   O  ╭ × Suspend session? ──────────────────────────────────────────────────╮  ───────────╯
+│hel ───────  │Session: session-1                                                    │  ───────────╮
+│› · ACP pre  │Save a recovery copy and release the environment.                     │             │
+│  Idle  pod  │You can resume this session later.                                    │  o open.    │
+╰───────────  │Raw checkout is kept in place; untracked files do not travel with the │  ───────────╯
+╭ Targets ▾   │snapshot.                                                             │  ──── ▁   ▄ ╮
+│  Host / fl  │7 untracked files stay in the raw checkout:                           │             │
+╰───────────  │  scratch-1.txt                                                       │  ───────────╯
+╭ Profiles ▾  │  scratch-2.txt                                                       │  ──── ▁   ▄ ╮
+│ANTHROPIC    │  scratch-3.txt                                                       │             │
+│ + refreshi  │  scratch-4.txt                                                       │             │
+│OPENAI       │  scratch-5.txt                                                       │             │
+│ + 2 refres  │  scratch-6.txt                                                       │             │
+╰───────────  │  scratch-7.txt                                                       │  ───────────╯
+╭ Notificati  │                                                                      │  ──── ▁   ▄ ╮
+│Nothing nee  │c Cancel  ·  s Suspend                                                │             │
+│             │                                                                      │             │
+│             │  Cancel     Suspend                                                  │             │
 │             ╰──────────────────────────────────────────────────────────────────────╯             │
 │                                                                                                  │
 │                                                                                                  │

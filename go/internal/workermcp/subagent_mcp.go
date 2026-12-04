@@ -118,53 +118,14 @@ func daemonContactFromReply(reply any) *DaemonContact {
 	return &contact
 }
 
-// notPickedUp is one sentence naming a daemon that has not picked the
-// request up; false when it has.
-func (c DaemonContact) notPickedUp() (string, bool) {
-	if c.PickedUp {
-		return "", false
-	}
-	last := "Its daemon has not collected this session's requests since this session's worker started"
-	if c.LastCollectedSecondsAgo != nil {
-		last = fmt.Sprintf("Its daemon last collected this session's requests %d seconds ago", *c.LastCollectedSecondsAgo)
-	}
-	return fmt.Sprintf("Mjolnir has not picked up this request. %s, so the daemon is probably restarting, stalled, or unreachable.", last), true
-}
-
-// notPickedUpAdvice is what to do about a request the daemon has not picked
-// up. It stays saved and runs once a daemon reads the queue, which can be
-// long after this call.
-func notPickedUpAdvice(action core.SubagentToolAction) string {
-	if isSpawn(action) {
-		return "The request is saved and may still run, so do not repeat it. " + spawnLookupAdvice
-	}
-	switch action.(type) {
-	case core.SubagentToolActionHandback:
-		return handbackUnansweredAdvice
-	case core.SubagentToolActionFetch:
-		return "The fetch is safe to repeat; call fetch again later."
-	case core.SubagentToolActionListAgents, core.SubagentToolActionListTargets, core.SubagentToolActionListProfiles:
-		return "It changes nothing, so call it again later."
-	}
-	return "The request is saved and runs when the daemon picks it up, which can be much later, so do not repeat it. Call list_agents later to see whether it ran."
-}
-
 // pendingReply is the degraded answer when the worker has taken the request
 // but the daemon has not completed it in time. The request stays queued; the
 // model must check on it itself, because nothing is ever pushed into its
-// conversation. When the worker says the daemon has not even picked the
-// request up, the answer says so and is an error: nothing is working on it.
+// conversation.
+//
+// A daemon that has not collected the queue for the whole presence grace no
+// longer reaches this path: the worker answers daemon_unavailable itself.
 func pendingReply(requestID string, action core.SubagentToolAction, daemon *DaemonContact) (any, bool) {
-	if daemon != nil {
-		if reason, ok := daemon.notPickedUp(); ok {
-			return subagentObject(
-				"request_id", requestID,
-				"accepted", true,
-				"status", "not_picked_up",
-				"error", reason+" "+notPickedUpAdvice(action),
-			), true
-		}
-	}
 	status := "Mjolnir has not answered this request yet."
 	if daemon != nil {
 		status = "Mjolnir picked up this request but has not finished it."
@@ -733,13 +694,8 @@ func subagentMCPExecute(socket string, action core.SubagentToolAction, progress 
 	}
 	daemon := daemonContactFromReply(reply)
 	if closing, ok := request.Action.(core.SubagentToolActionCloseAgent); ok {
-		reason := "Mjolnir took this close but has not confirmed it, so this child is not known to be gone."
-		if daemon != nil {
-			if notPicked, ok := daemon.notPickedUp(); ok {
-				reason = notPicked + " The close is saved and runs when the daemon picks it up, so this child is not known to be gone."
-			}
-		}
-		return stillClosingReply(requestID, closing.ChildSessionID, reason), false, nil
+		return stillClosingReply(requestID, closing.ChildSessionID,
+			"Mjolnir took this close but has not confirmed it, so this child is not known to be gone."), false, nil
 	}
 	value, isError := pendingReply(requestID, request.Action, daemon)
 	return value, isError, nil
@@ -838,9 +794,9 @@ const spawnOneTaskType = "Start a child in your target and filesystem using the 
 // spawnTool is the parent's spawn tool. With only the straightforward type
 // configured there is no choice to make, so it has no task_type.
 func spawnTool(subtleSubagents bool) jsonvalue.Object {
-	lead, selection := spawnOneTaskType, "the configured model and effort"
+	lead := spawnOneTaskType
 	if subtleSubagents {
-		lead, selection = spawnTwoTaskTypes, "the task type's configured model and effort"
+		lead = spawnTwoTaskTypes
 	}
 	properties := subagentObject(
 		"no_github_credentials", subagentObject("type", "boolean", "description", "Withhold GitHub credentials from this child and its descendants. A parent's credential opt-out is always inherited."),
@@ -855,13 +811,13 @@ func spawnTool(subtleSubagents bool) jsonvalue.Object {
 		properties.Set("task_type", subagentObject(
 			"type", "string",
 			"enum", []any{"straightforward", "subtle"},
-			"description", "`straightforward` is for bounded work with a single clear path, such as locating and mapping code, running exact build, test, or gate commands, and small mechanical edits. `subtle` gets a smarter, more expensive agent for multi-file implementation, multi-stage operational runs or troubleshooting, ambiguous diagnosis, design choices, or work with a high risk of subtle bugs.",
+			"description", "Task complexity tier: straightforward (bounded single path) or subtle (multi-file, ambiguous, or high-risk).",
 		))
 		required = append(required, "task_type")
 	}
 	return tool(
 		"spawn_worker",
-		lead+" Returns child_session_id and report_dir immediately; registration does not mean startup succeeded. Reports and startup errors arrive as messages from Mjolnir; use list_agents for status. Reports are short and point to files in report_dir. Supply the assignment and file, symbol, line-range or earlier-report pointers in instructions. Use send_message for follow-up work when an idle child's context helps. Mjolnir selects an enabled profile with the most quota, API-priced profiles last, supporting "+selection+". An unavailable model, effort or login is an error, never replaced by another selection. Only children holding processes count against the live children limit; finished children are parked. Close children you no longer need, including failed children after reading the error. Failed-start cleanup must finish before a replacement can use its slot. A child whose record is in error, lost or stopped cannot be re-prompted; a child whose last turn failed can: send_message resumes it. A login the provider has refused stays unavailable until repaired with `mj login`.",
+		lead+" Returns child_session_id and report_dir immediately; registration does not mean startup succeeded. Reports and startup errors arrive as messages from Mjolnir; use list_agents for status. Reports are short and point to files in report_dir. Supply the assignment and file, symbol, line-range or earlier-report pointers in instructions. Use send_message for follow-up work when an idle child's context helps. Only children holding processes count against the live children limit; finished children are parked.",
 		subagentObject(
 			"type", "object",
 			"properties", properties,
@@ -901,7 +857,7 @@ func roleToolDefinitions(role core.SubagentMcpRole, options ParentTools) []jsonv
 		case "list_agents":
 			definition = readOnly(tool(
 				"list_agents",
-				"List this parent's Mjolnir child sessions and status, including each resolved effort, pending_messages and recent message_deliveries. Each delivery says whether it used mailbox or turn routing. A failed delivery does not change the child's state. A child whose last turn failed and whose entry has promptable true can be resumed with send_message. A finished child has parked true when its worker was stopped; parking stops the harness and the processes under it, and a detached process may keep running. An entry has facts when Mjolnir recorded what the child's worker observed: facts.finish lists the processes the child's agent had left running and its working tree when its turn ended. The facts are Mjolnir's observation, not the child's claim; read them against its report. A refused login reports failure kind login_invalid; its output names `mj login` and is not about the task.",
+				"List this parent's Mjolnir child sessions and status, including resolved effort, pending_messages, and recent message_deliveries (mailbox or turn routing; a failed delivery does not change the child's state). A child whose last turn failed with promptable true can be resumed with send_message. A finished child has parked true when its worker was stopped (stopping its harness and child processes; a detached process may keep running). facts.finish lists worker-observed running processes and working tree at turn end (Mjolnir's observation, not the child's claim).",
 				subagentObject("type", "object", "additionalProperties", false),
 			))
 		case "list_targets":
@@ -1197,7 +1153,7 @@ func runReview(reader io.Reader, writer io.Writer, socket string, harness *core.
 func sendMessageTool() jsonvalue.Object {
 	return tool(
 		"send_message",
-		"Send a message to another Mjolnir session, including managed children, by `session_id`, using its full ID or a unique case-insensitive hexadecimal prefix of at least 8 characters. Mjolnir refuses your own session, an unknown or destroyed target, and a stopped (suspended) target. A parked child is restarted before delivery. The parked child starts a turn and can take tens of seconds. Peer mailbox delivery requires a protocol-36 worker. Supported mid-turn harnesses, including OpenAI-backed Codex, deliver to a busy recipient at the next tool boundary without turn cancellation. Codex using the DeepSeek API receives the message after the current turn ends to preserve provider tool-call ordering. An idle recipient wakes. When mailbox delivery is unavailable, Mjolnir queues a turn. A session that is still starting accepts the message and queues it until startup ends. If startup fails, you are told the message was not delivered. The response includes the resolved full session ID and delivery timing when the worker reports it. The recipient sees your full session ID and a reply instruction; they can use send_message with that ID or its unique prefix. Do not poll, and do not resend an acknowledged message.",
+		"Send a message to another Mjolnir session, including managed children, by `session_id`, using its full ID or a unique case-insensitive hexadecimal prefix of at least 8 characters. Mjolnir refuses your own session, an unknown or destroyed target, and a stopped (suspended) target. A parked child is restarted before delivery. The parked child starts a turn and can take tens of seconds. Supported mid-turn harnesses, including OpenAI-backed Codex, deliver to a busy recipient at the next tool boundary without turn cancellation. An idle recipient wakes. When mailbox delivery is unavailable, Mjolnir queues a turn. A session that is still starting accepts the message and queues it until startup ends. If startup fails, you are told the message was not delivered. The response includes the resolved full session ID and delivery timing when the worker reports it. The recipient sees your full session ID and a reply instruction; they can use send_message with that ID or its unique prefix. Do not poll, and do not resend an acknowledged message.",
 		subagentObject(
 			"type", "object",
 			"properties", subagentObject(
@@ -1217,7 +1173,7 @@ func fetchTool() jsonvalue.Object {
 		subagentObject(
 			"type", "object",
 			"properties", subagentObject(
-				"session_id", subagentObject("type", "string", "description", "Source session's full ID."),
+				"session_id", subagentObject("type", "string", "description", "Full ID or unique case-insensitive hexadecimal prefix (at least 8 characters) of the source Mjolnir session."),
 				"path", subagentObject("type", "string", "description", "File or directory on the source session's target."),
 				"ls", subagentObject("type", "boolean", "description", "List the path instead of copying its content.", "default", false),
 			),

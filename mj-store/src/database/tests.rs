@@ -3416,6 +3416,222 @@ fn agent_message_mutation(ordinal: u64) -> MaterializedSessionMutation {
 }
 
 #[test]
+fn projection_page_records_steering_at_its_frontier_and_a_full_replace_clears_it() {
+    let directory = tempfile::tempdir().unwrap();
+    let database = directory.path().join("hel.sqlite3");
+    save_session_to(&database, &session("session-1", "project-1")).unwrap();
+
+    // A page that observed no steering lifecycle does not claim to know it.
+    apply_projection_page_to(&database, "session-1", |page| {
+        page.apply(
+            1,
+            RELAY_EVENT_GENESIS_DIGEST,
+            &event_digest(1),
+            &agent_message_mutation(1),
+        )?;
+        page.apply_steering(None);
+        Ok(())
+    })
+    .unwrap();
+    assert!(
+        load_session_steering_from(&database, "session-1")
+            .unwrap()
+            .is_none(),
+        "an unobserved steering state stays unknown"
+    );
+
+    // An interrupted steer this projection never saw queued says nothing about
+    // which prompt is held, so it must not claim a state either.
+    apply_projection_page_to(&database, "session-1", |page| {
+        page.apply(
+            2,
+            &event_digest(1),
+            &event_digest(2),
+            &agent_message_mutation(2),
+        )?;
+        page.apply_steering(Some(&mj_core::relay::SteeringEvent::Interrupted {
+            command_id: "steer-from-an-older-build".into(),
+            message: "connection lost".into(),
+        }));
+        Ok(())
+    })
+    .unwrap();
+    assert!(
+        load_session_steering_from(&database, "session-1")
+            .unwrap()
+            .is_none(),
+        "an unknown operation stays unknown"
+    );
+
+    let held = MaterializedQueuedPrompt {
+        accepted_ordinal: None,
+        command_id: "held-prompt".into(),
+        kind: Default::default(),
+        content: vec![serde_json::json!({"type": "text", "text": "held"})],
+        queued_at_ms: 1_000,
+    };
+    let steering = mj_core::relay::SteeringOperation {
+        command_id: "steer-held".into(),
+        active_prompt_id: "first".into(),
+        queued_prompt_id: held.command_id.clone(),
+        status: mj_core::relay::SteeringStatus::Pending,
+        message: None,
+    };
+    apply_projection_page_to(&database, "session-1", |page| {
+        page.apply(
+            3,
+            &event_digest(2),
+            &event_digest(3),
+            &MaterializedSessionMutation {
+                queued_prompts: Some(vec![held]),
+                ..agent_message_mutation(3)
+            },
+        )?;
+        page.apply_steering(Some(&mj_core::relay::SteeringEvent::Queued(steering)));
+        page.apply_steering(Some(&mj_core::relay::SteeringEvent::DeliveryUnconfirmed {
+            command_id: "steer-held".into(),
+            message: "connection lost".into(),
+        }));
+        Ok(())
+    })
+    .unwrap();
+
+    let projected = load_session_steering_from(&database, "session-1")
+        .unwrap()
+        .expect("an observed steering lifecycle is recorded");
+    assert_eq!(projected.through_ordinal, 3);
+    assert_eq!(projected.through_digest, event_digest(3));
+    let steering = projected.steering.expect("the hold is recorded");
+    assert_eq!(steering.status, mj_core::relay::SteeringStatus::Unconfirmed);
+    assert_eq!(steering.message.as_deref(), Some("connection lost"));
+
+    // A later page with no steering event keeps the known state at the new
+    // frontier.
+    apply_projection_page_to(&database, "session-1", |page| {
+        page.apply(
+            4,
+            &event_digest(3),
+            &event_digest(4),
+            &agent_message_mutation(4),
+        )?;
+        page.apply_steering(None);
+        Ok(())
+    })
+    .unwrap();
+    let advanced = load_session_steering_from(&database, "session-1")
+        .unwrap()
+        .expect("the known state advances with the frontier");
+    assert_eq!(advanced.through_ordinal, 4);
+    assert_eq!(
+        advanced
+            .steering
+            .expect("the hold survives an ordinary event")
+            .status,
+        mj_core::relay::SteeringStatus::Unconfirmed
+    );
+
+    // A page whose events were applied without their steering transition must
+    // leave the sidecar at its previous frontier rather than claim the new one.
+    apply_projection_page_to(&database, "session-1", |page| {
+        page.apply(
+            5,
+            &event_digest(4),
+            &event_digest(5),
+            &agent_message_mutation(5),
+        )
+    })
+    .unwrap();
+    assert_eq!(
+        load_session_steering_from(&database, "session-1")
+            .unwrap()
+            .expect("the sidecar stays at the last observed frontier")
+            .through_ordinal,
+        4
+    );
+
+    // A value this build cannot read is advisory only; the caller falls back.
+    {
+        let connection = open(&database).unwrap();
+        connection
+            .execute(
+                "UPDATE session_steering SET steering_json = 'not json' WHERE session_id = 'session-1'",
+                [],
+            )
+            .unwrap();
+    }
+    assert!(
+        load_session_steering_from(&database, "session-1")
+            .unwrap()
+            .is_none(),
+        "unreadable steering falls back to unknown"
+    );
+
+    // A full projection replacement invalidates the recorded state.
+    let materialized = load_materialized_session_from(&database, "session-1")
+        .unwrap()
+        .unwrap();
+    save_materialized_session_to(&database, &materialized).unwrap();
+    assert!(
+        load_session_steering_from(&database, "session-1")
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[test]
+fn session_notices_wait_for_delivery_and_are_removed_with_their_session() {
+    let directory = tempfile::tempdir().unwrap();
+    let database = directory.path().join("hel.sqlite3");
+    save_session_to(&database, &session("session-1", "project-1")).unwrap();
+    save_session_to(&database, &session("session-2", "project-1")).unwrap();
+    let mut connection = open(&database).unwrap();
+    let tx = connection.transaction().unwrap();
+    let first =
+        notices::enqueue_session_notice_with(&tx, "session-1", "Restart failed: nope").unwrap();
+    let second =
+        notices::enqueue_session_notice_with(&tx, "session-1", "Suspend failed: nope").unwrap();
+    notices::enqueue_session_notice_with(&tx, "session-2", "Move failed: nope").unwrap();
+    tx.commit().unwrap();
+
+    assert_ne!(first.command_id, second.command_id);
+    let pending = notices::load_session_notices_from(&connection, "session-1").unwrap();
+    assert_eq!(pending.len(), 2);
+    assert_eq!(pending[0].text, "Restart failed: nope");
+    assert_eq!(
+        notices::load_all_session_notices_from(&connection)
+            .unwrap()
+            .len(),
+        3
+    );
+
+    let tx = connection.transaction().unwrap();
+    notices::delete_session_notice_with(&tx, &first.command_id).unwrap();
+    notices::delete_session_notice_with(&tx, "action-notice-missing").unwrap();
+    tx.commit().unwrap();
+    assert_eq!(
+        notices::load_session_notices_from(&connection, "session-1")
+            .unwrap()
+            .len(),
+        1
+    );
+
+    connection
+        .execute("DELETE FROM sessions WHERE session_id = 'session-1'", [])
+        .unwrap();
+    assert!(
+        notices::load_session_notices_from(&connection, "session-1")
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        notices::load_all_session_notices_from(&connection)
+            .unwrap()
+            .len(),
+        1
+    );
+}
+
+#[test]
 fn projection_page_advances_the_frontier_only_when_the_whole_page_commits() {
     let directory = tempfile::tempdir().unwrap();
     let database = directory.path().join("hel.sqlite3");
@@ -9256,6 +9472,13 @@ fn live_baseline_install_rolls_back_and_retries_without_overwriting_a_winner() {
     let mut state = RelaySnapshot::new("session-1".into()).operational_state();
     state.latest_ordinal = 7;
     state.latest_digest = event_digest(7);
+    state.steering = Some(mj_core::relay::SteeringOperation {
+        command_id: "hook-steer".into(),
+        active_prompt_id: "active".into(),
+        queued_prompt_id: "held".into(),
+        status: mj_core::relay::SteeringStatus::Unconfirmed,
+        message: Some("hook lease lost".into()),
+    });
     let child = NativeAgent {
         owner_session_id: "session-1".into(),
         session_id: "child".into(),
@@ -9329,6 +9552,16 @@ fn live_baseline_install_rolls_back_and_retries_without_overwriting_a_winner() {
             .unwrap()
             .unwrap(),
         projection
+    );
+    // The baseline is the worker's full state at this cut, so its steering is
+    // projected with it.
+    let steering = materialized::load_session_steering_from(&database, "session-1")
+        .unwrap()
+        .expect("the baseline records its steering");
+    assert_eq!(steering.through_ordinal, 7);
+    assert_eq!(
+        steering.steering.expect("the hold is recorded").command_id,
+        "hook-steer"
     );
 }
 

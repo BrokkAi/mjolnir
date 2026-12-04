@@ -23,7 +23,7 @@ var RootGroups = []struct {
 	Keys    []string
 }{
 	{"Setup", []string{"profiles", "bundles", "targets", "machines", "daemon"}},
-	{"Sessions", []string{"guardian", "review", "subagents", "quota", "sessionwiki", "phone"}},
+	{"Sessions", []string{"guardian", "review", "subagents", "sessionwiki", "phone"}},
 	{"Display", []string{"interface", "notify", "advanced"}},
 	{"Privacy", []string{"jev"}},
 }

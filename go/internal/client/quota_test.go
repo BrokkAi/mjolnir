@@ -11,6 +11,45 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
+func TestQuotaSnapshotAcceptsOlderWireDataAndRoundTripsPreferences(t *testing.T) {
+	var snapshot QuotaSnapshot
+	if err := json.Unmarshal([]byte(`{"reports": {}, "probing": [], "cycles": 7}`), &snapshot); err != nil {
+		t.Fatal(err)
+	}
+	if len(snapshot.PreferredProfiles) != 0 {
+		t.Fatalf("preferred = %v", snapshot.PreferredProfiles)
+	}
+	encoded, err := json.Marshal(snapshot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var value map[string]any
+	if err := json.Unmarshal(encoded, &value); err != nil {
+		t.Fatal(err)
+	}
+	if _, present := value["preferred_profiles"]; present {
+		t.Fatalf("an empty set is written: %s", encoded)
+	}
+	snapshot.PreferredProfiles = sortedStringSet{"pinned": {}}
+	wire, err := json.Marshal(snapshot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(wire, &value); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := json.Marshal(value["preferred_profiles"]); string(got) != `["pinned"]` {
+		t.Fatalf("preferred_profiles = %s", got)
+	}
+	var decoded QuotaSnapshot
+	if err := json.Unmarshal(wire, &decoded); err != nil {
+		t.Fatal(err)
+	}
+	if !core.ValueEqual(decoded, snapshot) {
+		t.Fatalf("decoded %+v != %+v", decoded, snapshot)
+	}
+}
+
 func TestResetDisplayMatchesSharedBrowserCases(t *testing.T) {
 	data, err := os.ReadFile("testdata/quota/reset_display_cases.json")
 	if err != nil {

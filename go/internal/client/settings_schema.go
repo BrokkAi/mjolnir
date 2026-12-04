@@ -53,7 +53,6 @@ func Defaults(path []string, value any) any {
 			{Key: "github", Value: jsonvalue.Object{}},
 			{Key: "guardian", Value: jsonvalue.Object{}},
 			{Key: "jev", Value: jsonvalue.Object{}},
-			{Key: "quota", Value: jsonvalue.Object{}},
 			{Key: "daemon", Value: jsonvalue.Object{}},
 			{Key: "sessionwiki", Value: jsonvalue.Object{}},
 			{Key: "subagents", Value: jsonvalue.Object{}},
@@ -109,8 +108,6 @@ func Defaults(path []string, value any) any {
 		}
 	case first == "jev" && len(path) == 1:
 		return jsonvalue.Object{{Key: "enabled", Value: true}, {Key: "fastino_key", Value: nil}}
-	case first == "quota":
-		return jsonvalue.Object{}
 	case first == "daemon":
 		return jsonvalue.Object{{Key: "runtime", Value: "host"}, {Key: "image", Value: nil}, {Key: "mounts", Value: []any{}}}
 	case first == "sessionwiki":
@@ -408,7 +405,6 @@ var settingsLabels = map[string]string{
 	"watch":                              "Watcher",
 	"jev":                                "Jev (hosted service)",
 	"fastino_key":                        "Fastino key",
-	"quota":                              "Quota checks",
 	"daemon":                             "Daemon",
 	"mounts":                             "Extra host directories",
 	"runtime":                            "Run in",
@@ -708,8 +704,6 @@ func SectionSummary(key string, draft any, theme func(value, draft any) string) 
 			return "On · utility/ACP only", true
 		}
 		return "On · local classifier", true
-	case "quota":
-		return "Host", true
 	case "daemon":
 		runtimeName, _ := settingsString(settingsGet(section, "runtime"))
 		switch runtimeName {
@@ -1146,8 +1140,6 @@ func SpecificHelp(path []string) (string, bool) {
 		return "Set either a local repository directory or a GitHub source for each repository.", true
 	case last == "review":
 		return "Reviewers for code review before push. With no reviewers, review is off.", true
-	case last == "quota":
-		return "Quota checks run on this machine, using an installed harness or Mjolnir's pinned installation.", true
 	case last == "daemon":
 		return "Where the background daemon runs. Saving a change moves it there; running sessions keep going.", true
 	case last == "runtime" && first == "daemon":

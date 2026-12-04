@@ -4,6 +4,7 @@ package tui
 
 import (
 	"fmt"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -331,7 +332,7 @@ func TestRuntimesPageJumpsToMachinesKeepingTheDraft(t *testing.T) {
 	dashboard.beginSettingsSection("targets", nil)
 	dialog := setupDialog(t, dashboard)
 	// An unsaved edit anywhere in the draft must survive the jump.
-	dialog.togglePath([]string{"profiles", "codex-1", "enabled"})
+	dialog.togglePath([]string{"profiles", "codex-1", "enabled"}, &dashboard.profileCapabilities)
 	if !dialog.isDirty() {
 		t.Fatal("the toggle is an edit")
 	}
@@ -490,5 +491,85 @@ func TestWheelScrollsSettingsBodyWithoutMovingFocus(t *testing.T) {
 	}
 	if path, ok := setupDialog(t, dashboard).focusedPath(); ok != focusOK || !slices.Equal(path, focus) {
 		t.Fatalf("focus moved from %v to %v", focus, path)
+	}
+}
+
+func TestDisablingASelectedModelsProfileWarnsAndDefersRefusalToMergedSave(t *testing.T) {
+	dashboard := dashboardWithSession(stoppedSession())
+	directory := t.TempDir()
+	path := filepath.Join(directory, "config.toml")
+	dashboard.config.Mut().Profiles = map[string]core.HarnessProfile{
+		"grok1": core.NewHarnessProfile(core.HarnessKindGrok, filepath.Join(directory, "grok1")),
+	}
+	dashboard.config.Mut().Subagents.Straightforward = []core.SubagentChoice{{Model: "grok-4.7"}}
+	if err := dashboard.config.Get().SaveTo(path); err != nil {
+		t.Fatal(err)
+	}
+	profiles := map[string]core.ProfileCapabilities{}
+	for id, profile := range dashboard.config.Get().EnabledProfiles() {
+		models := []core.SessionConfigChoice{}
+		if id == "grok1" {
+			models = []core.SessionConfigChoice{{Value: "grok-4.7", Name: "Grok"}}
+		}
+		profiles[profile.CapabilitiesKey(id)] = core.ProfileCapabilities{
+			Choices: core.CapabilityState[core.ProfileConfig]{Kind: core.CapabilityStateReady, Value: core.ProfileConfig{
+				Models:  models,
+				Efforts: []core.SessionConfigChoice{},
+			}},
+		}
+	}
+	capabilities := core.ProfileCapabilitiesSnapshot{Profiles: profiles}
+	dashboard.SetProfileCapabilities(core.DeepClone(capabilities))
+	dashboard.beginSettingsSection("profiles", nil)
+	dialog := setupDialog(t, dashboard)
+	dialog.togglePath([]string{"profiles", "grok1", "enabled"}, &capabilities)
+	if dialog.notice == nil || *dialog.notice != "Disabled profile \"grok1\". Remove \"grok-4.7\" from Sub-agents › Straightforward before saving." {
+		t.Fatalf("notice %v", dialog.notice)
+	}
+	action, ok := dialog.save(&capabilities).(DashboardActionSaveSetup)
+	if !ok {
+		t.Fatal("saving dispatches the draft for the merged settings save")
+	}
+	save := func() (core.Config, error) {
+		return client.SaveAtWithCapabilities(path, action.Original, action.Updated, &core.StateState{}, &capabilities)
+	}
+	_, err := save()
+	if err == nil || !strings.Contains(err.Error(), "Cannot disable profile \"grok1\"") {
+		t.Fatalf("%v", err)
+	}
+	loaded, loadErr := core.ConfigLoadFrom(path)
+	if loadErr != nil {
+		t.Fatal(loadErr)
+	}
+	if !loaded.Profiles["grok1"].Enabled {
+		t.Fatal("a refused save leaves the profile enabled")
+	}
+	dashboard.SetupSaved(action.Generation, core.Config{}, err)
+	dialog = setupDialog(t, dashboard)
+	if want := fmt.Sprintf("Could not save: %s", err.Error()); dialog.notice == nil || *dialog.notice != want {
+		t.Fatalf("notice %v, want %q", dialog.notice, want)
+	}
+
+	concurrent, loadErr := core.ConfigLoadFrom(path)
+	if loadErr != nil {
+		t.Fatal(loadErr)
+	}
+	concurrent.Subagents.Straightforward = nil
+	if err := concurrent.SaveTo(path); err != nil {
+		t.Fatal(err)
+	}
+	saved, err := save()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if saved.Profiles["grok1"].Enabled || len(saved.Subagents.Straightforward) != 0 {
+		t.Fatalf("saved %+v", saved.Profiles["grok1"])
+	}
+	disk, loadErr := core.ConfigLoadFrom(path)
+	if loadErr != nil {
+		t.Fatal(loadErr)
+	}
+	if disk.Profiles["grok1"].Enabled || len(disk.Subagents.Straightforward) != 0 {
+		t.Fatalf("disk %+v", disk.Profiles["grok1"])
 	}
 }

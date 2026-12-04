@@ -25,6 +25,7 @@ import (
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"lukechampine.com/blake3"
@@ -3818,6 +3819,34 @@ func SessionInventory(inner GitCommandRunner, repositories []RepositoryInput) (m
 		if err != nil {
 			return nil, err
 		}
+		if inventory.InPlaceOnly {
+			paths, err := untrackedPathsWithSubmodules(runner, repository.Checkout)
+			if err != nil {
+				return nil, err
+			}
+			inventory.Untracked = make([]UntrackedPath, 0, len(paths))
+			for _, path := range paths {
+				inventory.Untracked = append(inventory.Untracked, UntrackedPath{
+					Checkout: inventory.Checkout,
+					Path:     path,
+					// Retained paths only need a display name. Never make
+					// them depend on a successful stat or use them for consent.
+					Bytes:    0,
+					Identity: core.NewFileIdentity(""),
+				})
+			}
+		}
+		if inventory.Raw {
+			// These paths are display-only. Escape non-UTF-8 names before
+			// sending the inventory over the JSON preflight interface.
+			for _, entries := range [][]UntrackedPath{inventory.Untracked, inventory.NestedRepositories} {
+				for i := range entries {
+					if !utf8.ValidString(entries[i].Path) {
+						entries[i].Path = core.RustOsStrDebug(entries[i].Path)
+					}
+				}
+			}
+		}
 		result[repository.ID] = &inventory
 	}
 	deletionRoots, err := sessionTeardownRoots(runner, repositories)
@@ -4358,7 +4387,7 @@ func inventoryOriginDependencies(runner GitCommandRunner, checkout string, inven
 // inventoryCollect inventories one checkout (the inner `collect` of
 // Rust's workspace_inventory_scoped).
 func inventoryCollect(runner GitCommandRunner, checkout string, raw bool, nested []string, key CheckoutKey, originOverride *string, historyCutoff bool) (WorkspaceInventory, error) {
-	listed, err := gitBytes(runner, checkout, []string{"ls-files", "--others", "--exclude-standard", "-z"}, nil, "list untracked files")
+	paths, err := untrackedPaths(runner, checkout)
 	if err != nil {
 		return WorkspaceInventory{}, err
 	}
@@ -4377,14 +4406,6 @@ func inventoryCollect(runner GitCommandRunner, checkout string, raw bool, nested
 		if _, err := slashPath(path); err != nil {
 			return WorkspaceInventory{}, fmt.Errorf("snapshot paths must be UTF-8; rename %s before suspending: %w", path, err)
 		}
-	}
-	var paths []string
-	for _, raw := range snapshotNonEmptyFields(listed, 0) {
-		path, err := core.FromGitBytes(raw)
-		if err != nil {
-			return WorkspaceInventory{}, err
-		}
-		paths = append(paths, path)
 	}
 	paths = append(paths, submodules.untracked...)
 	slices.SortStableFunc(paths, checkpointPathCompare)

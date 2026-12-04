@@ -73,6 +73,7 @@ func (f *subagentFeed) Poll(endpoint *SubagentEndpoint, acknowledged *uint64) (c
 		f.pending = nil
 	}
 	current := map[string]core.SubagentQueueChange{}
+	var peerAcceptedRequestIDs []string
 	f.pendingGeneration = nil
 	if endpoint != nil {
 		endpoint.state.mu.Lock()
@@ -82,15 +83,39 @@ func (f *subagentFeed) Poll(endpoint *SubagentEndpoint, acknowledged *uint64) (c
 		state.collections.last = &now
 		generation := state.generation
 		f.pendingGeneration = &generation
+		// A peer-routed request keeps its mailbox route until the daemon
+		// completes it, so publish it with every page, including an
+		// unchanged one: generation bumped when it was accepted, and the
+		// daemon may reconnect only after that page was acknowledged. A
+		// brand-new in-flight peer send is hidden until its guard settles,
+		// so the daemon cannot claim it with a stale route.
+		routed := map[string]struct{}{}
+		maps.Copy(routed, state.peerAcceptedRequests)
+		maps.Copy(routed, state.peerMailboxRoutedRequests)
+		for _, id := range slices.Sorted(maps.Keys(routed)) {
+			_, queued := state.requests[id]
+			_, inFlight := state.peerSendInFlight[id]
+			_, known := f.known[id]
+			if queued && (!inFlight || known) {
+				peerAcceptedRequestIDs = append(peerAcceptedRequestIDs, id)
+			}
+		}
 		if f.knownGeneration != nil && *f.knownGeneration == generation {
 			endpoint.state.mu.Unlock()
-			page := core.SubagentQueuePage{Sequence: f.sequence + 1, Changes: []core.SubagentQueueChange{}, HasMore: false}
+			page := core.SubagentQueuePage{Sequence: f.sequence + 1, Changes: []core.SubagentQueueChange{}, HasMore: false, PeerAcceptedRequestIDs: peerAcceptedRequestIDs}
 			f.sequence = page.Sequence
 			pending := subagentFeedClonePage(&page)
 			f.pending = &pending
 			return page, nil
 		}
 		for _, request := range state.requests {
+			_, inFlight := state.peerSendInFlight[request.RequestID]
+			if _, known := f.known[request.RequestID]; inFlight && !known {
+				// Hide a brand-new peer submission until its durable route
+				// commitment settles; the guard's generation bump
+				// republishes it.
+				continue
+			}
 			current[request.RequestID] = core.SubagentQueueChangeRequest{Request: request}
 		}
 		for _, receipt := range state.completions {
@@ -109,7 +134,7 @@ func (f *subagentFeed) Poll(endpoint *SubagentEndpoint, acknowledged *uint64) (c
 			changes = append(changes, core.SubagentQueueChangeRetired{RequestIDValue: id})
 		}
 	}
-	page := core.SubagentQueuePage{Sequence: f.sequence + 1, Changes: []core.SubagentQueueChange{}, HasMore: false}
+	page := core.SubagentQueuePage{Sequence: f.sequence + 1, Changes: []core.SubagentQueueChange{}, HasMore: false, PeerAcceptedRequestIDs: peerAcceptedRequestIDs}
 	bytes := 1024
 	for _, change := range changes {
 		encoded, err := workerRuntimeMarshalJSON(change)
@@ -138,6 +163,7 @@ func (f *subagentFeed) Poll(endpoint *SubagentEndpoint, acknowledged *uint64) (c
 func subagentFeedClonePage(page *core.SubagentQueuePage) core.SubagentQueuePage {
 	clone := *page
 	clone.Changes = slices.Clone(page.Changes)
+	clone.PeerAcceptedRequestIDs = slices.Clone(page.PeerAcceptedRequestIDs)
 	if clone.Changes == nil {
 		clone.Changes = []core.SubagentQueueChange{}
 	}

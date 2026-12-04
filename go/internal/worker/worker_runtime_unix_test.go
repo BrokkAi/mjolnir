@@ -2009,7 +2009,7 @@ func TestWaitForChangeSubscribesToLazilyStartedSubagents(t *testing.T) {
 	owner := &sharedSubagents{}
 	shutdown := &sharedSubagentsShutdownGuard{owner: owner}
 	defer shutdown.Release()
-	endpoint, err := owner.ensureServing(core.CurrentRuntime(), root, relay, core.HarnessKindAntigravity, nil, preparation)
+	endpoint, err := owner.ensureServing(core.CurrentRuntime(), root, relay, core.HarnessKindAntigravity, nil, false, preparation)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2564,5 +2564,230 @@ func TestInPlaceHarnessRestartGuardClearsReservationWhenCompleteFails(t *testing
 	guard.Unlock()
 	if refusal != nil || decision != InPlaceHarnessRestartProceed {
 		t.Fatalf("retry admission = %v %#v", decision, refusal)
+	}
+}
+
+// One drained queue at a time: the wake is taken only when every queue the
+// armed incident depends on is collecting again, and the file is removed
+// only after the wake is journaled.
+func TestADaemonReturnWakeIsJournaledOnceWhenBothQueuesResume(t *testing.T) {
+	temp := t.TempDir()
+	durable, err := DurableRelayOpen(temp, "return-wake", "1.0.0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	relay := NewRelayCell(durable)
+	guard := relay.Lock()
+	_, err = guard.RecordObservation(core.RelayObservationSessionConfigured{ConfigOptions: []acpschema.SessionConfigOption{}})
+	guard.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	clock := newPausedClock()
+	presence := openDaemonPresenceOn(temp, 45*time.Second, clock)
+	endpoint, err := SubagentEndpointOpen(temp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	endpoint.presence = presence
+	clock.advance(45 * time.Second)
+	if seconds, unavailable := presence.checkOrArmQueueUnavailable("spawn_worker"); !unavailable || seconds != 45 {
+		t.Fatalf("%d %v", seconds, unavailable)
+	}
+	presence.armBlockedTool("search_history", false, true)
+	noticeFile := filepath.Join(temp, DaemonReturnNoticeFile)
+	if _, err := os.Stat(noticeFile); err != nil {
+		t.Fatal(err)
+	}
+
+	server, client := runtimeUnixStreamPair(t)
+	wake := newDispatchWakeChannel()
+	fatal := make(chan error, 1)
+	runtime := defaultConnectionRuntime()
+	runtime.subagents = endpoint
+	runtime.presence = presence
+	ctx, abort := context.WithCancel(context.Background())
+	task := core.Spawn(func() error {
+		return serveClientWithMemory(ctx, server, relay, wake,
+			credentialEndpointResult{err: errors.New("no credentials")}, runtime, fatal)
+	})
+	reader := bufio.NewReader(client)
+
+	runtimeUnixSend(t, client, "request", core.RelayRequestPollSubagentQueue{})
+	if _, ok := runtimeUnixPayload(t, runtimeUnixReceive(t, reader, client)).(core.RelayResponsePayloadSubagentQueue); !ok {
+		t.Fatal("a sub-agent queue page")
+	}
+	if _, err := os.Stat(noticeFile); err != nil {
+		t.Fatalf("history is still owed a drain before the wake: %v", err)
+	}
+	select {
+	case <-wake.receive():
+		t.Fatal("no wake is due before history resumes")
+	default:
+	}
+
+	runtimeUnixSend(t, client, "request", core.RelayRequestHistoryRequests{})
+	if _, ok := runtimeUnixPayload(t, runtimeUnixReceive(t, reader, client)).(core.RelayResponsePayloadHistoryRequests); !ok {
+		t.Fatal("history requests")
+	}
+	if _, err := os.Stat(noticeFile); err == nil {
+		t.Fatal("the flushed incident is removed")
+	}
+	select {
+	case <-wake.receive():
+	default:
+		t.Fatal("the dispatcher was poked")
+	}
+	// noticeFlushed runs only after DeliverAgentWake succeeds, so the
+	// removed file also proves the wake was journaled.
+	client.Close()
+	abort()
+	_, _ = task.Join(context.Background())
+}
+
+// waitForChangeConnection serves one connection with a default runtime and
+// builds a change wait at the relay's current state.
+func waitForChangeConnection(t *testing.T, name string) (*core.JoinHandle[error], *net.UnixConn, core.RelayRequestEnvelope) {
+	t.Helper()
+	durable, err := DurableRelayOpen(t.TempDir(), name, "1.0.0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	relay := NewRelayCell(durable)
+	server, client := runtimeUnixStreamPair(t)
+	wake := newDispatchWakeChannel()
+	fatal := make(chan error, 1)
+	task := core.Spawn(func() error {
+		return serveClientWithMemory(context.Background(), server, relay, wake,
+			credentialEndpointResult{err: errors.New("no credentials")}, defaultConnectionRuntime(), fatal)
+	})
+	observer := relay.Observe()
+	state := observer.OperationalState()
+	observer.Unlock()
+	digest, err := core.RelayStateDigest(&state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return task, client, core.RelayRequestEnvelope{
+		RequestID:       "wait",
+		ProtocolVersion: core.RelayProtocolVersion,
+		Request: core.RelayRequestWaitForChange{
+			AfterOrdinal: state.LatestOrdinal,
+			StateDigest:  &digest,
+		},
+	}
+}
+
+// A controller that closes while its change wait is held must end the wait
+// immediately, and the worker must not try to answer the closed connection.
+// Before the EOF select, a wait held the socket for its whole ten-second
+// bound after the peer was gone.
+func TestWaitForChangeEndsCleanlyWhenTheControllerCloses(t *testing.T) {
+	task, client, envelope := waitForChangeConnection(t, "wait-eof")
+	body, err := json.Marshal(envelope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.Write(append(body, '\n')); err != nil {
+		t.Fatal(err)
+	}
+	// Let the worker consume the frame and reach the wait before the peer
+	// disappears.
+	time.Sleep(50 * time.Millisecond)
+	if err := client.CloseWrite(); err != nil {
+		t.Fatal(err)
+	}
+	if err := client.SetReadDeadline(time.Now().Add(2 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	line, err := bufio.NewReader(client).ReadString('\n')
+	if err == nil || line != "" {
+		t.Fatalf("a clean close must not write the wait response: %q %v", line, err)
+	}
+	if errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Fatal("the wait did not end when the controller closed")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), ioTimeout)
+	defer cancel()
+	result, joinErr := task.Join(ctx)
+	if joinErr != nil {
+		t.Fatal(joinErr)
+	}
+	if result != nil {
+		t.Fatal(result)
+	}
+}
+
+// A peer that pipelines another request while a wait is held is a protocol
+// error, not a second request to serve out of order.
+func TestWaitForChangeRejectsAPipelinedRequest(t *testing.T) {
+	task, client, envelope := waitForChangeConnection(t, "wait-pipelined")
+	body, err := json.Marshal(envelope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body = append(body, '\n')
+	next, err := json.Marshal(core.RelayRequestEnvelope{
+		RequestID:       "next",
+		ProtocolVersion: core.RelayProtocolVersion,
+		Request:         core.RelayRequestStatus{},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	body = append(append(body, next...), '\n')
+	if _, err := client.Write(body); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	result, joinErr := task.Join(ctx)
+	if joinErr != nil {
+		t.Fatal(joinErr)
+	}
+	if result == nil || !strings.Contains(result.Error(), "received a request before the wait_for_change response") {
+		t.Fatalf("a pipelined request is a protocol error: %v", result)
+	}
+}
+
+// The wake must never invite a blind retry of a call the daemon already
+// claimed. Retryable refusals and unknown outcomes stay in separate
+// sentences.
+func TestDaemonReturnWakeSeparatesRetryableAndUnknownOutcomeTools(t *testing.T) {
+	both := DaemonReturnNotice{
+		IncidentID:          "incident",
+		ArmedAtMs:           1,
+		BlockedTools:        []string{"spawn_worker"},
+		UnknownOutcomeTools: []string{"send_message"},
+		NeedsSubagentQueue:  true,
+		NeedsHistoryQueue:   false,
+	}
+	text := daemonReturnNoticeText(&both)
+	if !strings.Contains(text, "not queued or executed") || !strings.Contains(text, "can now be retried") {
+		t.Fatal(text)
+	}
+	if !strings.Contains(text, "claimed before collection stopped") || !strings.Contains(text, "outcome is unknown") ||
+		!strings.Contains(text, "check state") || !strings.Contains(text, "list_agents") {
+		t.Fatal(text)
+	}
+	if strings.Contains(text, "Retry any") {
+		t.Fatal(text)
+	}
+	spawn, send := strings.Index(text, "spawn_worker"), strings.Index(text, "send_message")
+	if spawn == -1 || send == -1 || spawn >= send {
+		t.Fatalf("the retryable refusal is named before the unknown outcome: %s", text)
+	}
+
+	unknownOnly := both
+	unknownOnly.BlockedTools = nil
+	text = daemonReturnNoticeText(&unknownOnly)
+	if !strings.Contains(text, "send_message") {
+		t.Fatal(text)
+	}
+	if strings.Contains(text, "can now be retried") {
+		t.Fatal(text)
+	}
+	if !strings.Contains(text, "before retrying a mutation") {
+		t.Fatal(text)
 	}
 }

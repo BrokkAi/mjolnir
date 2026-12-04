@@ -7,6 +7,7 @@ package tui
 import (
 	"fmt"
 	"maps"
+	"math"
 	"slices"
 	"strings"
 
@@ -69,6 +70,13 @@ type PaneOperationRefreshProfile string
 // profile.
 type PaneOperationProfileUsage string
 
+// PaneOperationSetPreferredProfile pins (Preferred) or unpins a profile for
+// load balancing.
+type PaneOperationSetPreferredProfile struct {
+	ProfileID string
+	Preferred bool
+}
+
 // PaneOperationSessionCommand runs a session command for the session whose
 // row was right-clicked, through the same entry point its menu row uses.
 type PaneOperationSessionCommand struct {
@@ -95,6 +103,7 @@ func (PaneOperationInformation) isPaneOperation()                 {}
 func (PaneOperationWorkspace) isPaneOperation()                   {}
 func (PaneOperationRefreshProfile) isPaneOperation()              {}
 func (PaneOperationProfileUsage) isPaneOperation()                {}
+func (PaneOperationSetPreferredProfile) isPaneOperation()         {}
 func (PaneOperationSessionCommand) isPaneOperation()              {}
 func (PaneOperationNewSessionLike) isPaneOperation()              {}
 func (PaneOperationClearWorkspaceNotifications) isPaneOperation() {}
@@ -259,18 +268,41 @@ func (d *DashboardState) beginSupportPaneMenu(pane SupportPane) {
 	}
 }
 
-// beginQuotaRowMenu is the right-click menu on a Quota profile row: refresh
-// and usage for that profile.
+// beginQuotaRowMenu is the right-click menu on a Quota profile row.
 func (d *DashboardState) beginQuotaRowMenu(profileID string, at uv.Position) {
 	entries := []paneMenuEntry{
 		{"Refresh", PaneOperationRefreshProfile(profileID)},
 		{"Usage…", PaneOperationProfileUsage(profileID)},
+	}
+	if _, preferred := d.QuotaPreferred[profileID]; preferred {
+		entries = append(entries, paneMenuEntry{"Unpin preferred", PaneOperationSetPreferredProfile{ProfileID: profileID, Preferred: false}})
+	} else if d.canPreferQuotaProfile(profileID) {
+		entries = append(entries, paneMenuEntry{"Pin as preferred", PaneOperationSetPreferredProfile{ProfileID: profileID, Preferred: true}})
 	}
 	d.showPaneMenu(profileID, entries, false)
 	if d.paneMenu != nil {
 		anchor := uv.Rect(at.X, at.Y, 1, 1)
 		d.paneMenu.anchor = &anchor
 	}
+}
+
+func (d *DashboardState) canPreferQuotaProfile(profileID string) bool {
+	profile, ok := d.config.Get().Profiles[profileID]
+	if !ok {
+		return false
+	}
+	var quota *client.ProfileQuota
+	if report, ok := d.quotas[profileID]; ok {
+		quota = &report
+	}
+	if !profile.Enabled || client.ProfileQuotaBillingFor(profile.Kind, quota) == client.QuotaBillingUsage {
+		return false
+	}
+	now := int64(min(core.EpochSeconds(), math.MaxInt64))
+	if quota != nil && quota.Error == nil && quota.PrimaryWeeklyAtFloor(now) {
+		return false
+	}
+	return true
 }
 
 // beginSessionRowMenu is the right-click menu on a session row. Its entries
@@ -537,6 +569,8 @@ func (d *DashboardState) handlePaneMenuEvent(event tea.Msg) DashboardAction {
 		return DashboardActionNone{}
 	case PaneOperationRefreshProfile:
 		return DashboardActionProbeQuotaProfile{ProfileID: string(operation)}
+	case PaneOperationSetPreferredProfile:
+		return DashboardActionSetQuotaPreferredProfile{ProfileID: operation.ProfileID, Preferred: operation.Preferred}
 	case PaneOperationProfileUsage:
 		profile := string(operation)
 		d.beginSessionUsageReport(&profile)

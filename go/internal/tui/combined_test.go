@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"unicode"
 
 	tea "charm.land/bubbletea/v2"
 	uv "github.com/charmbracelet/ultraviolet"
@@ -299,6 +300,37 @@ func TestComposerFooterKeepsTheChordLabelAndFirstChordApart(t *testing.T) {
 	})
 	if index < 0 {
 		t.Fatal("direct palette footer is connected to the host command list")
+	}
+}
+
+func TestFailedTranscriptSanitizesMultilineErrorCells(t *testing.T) {
+	buffer, _ := combinedDraw(100, 16, func(frame *chat.Frame) {
+		failure := "target\n\x1b[31mfailed\x1b[0m\twith\rreason"
+		renderEmptyTranscript(
+			frame,
+			frame.Area(),
+			EmptyConversationFailed,
+			core.DefaultSpinnerStyle(),
+			&failure,
+			0,
+			false,
+			false,
+		)
+	})
+	var text strings.Builder
+	for y := range buffer.Height() {
+		for x := range buffer.Width() {
+			text.WriteString(renderCellSymbol(buffer, x, y))
+		}
+	}
+	if !strings.Contains(text.String(), "failed with") {
+		t.Fatal(text.String())
+	}
+	if !strings.Contains(text.String(), "reason") {
+		t.Fatal(text.String())
+	}
+	if strings.IndexFunc(text.String(), unicode.IsControl) >= 0 {
+		t.Fatalf("the failed transcript carries a control character: %q", text.String())
 	}
 }
 

@@ -254,7 +254,7 @@ func TestADisconnectedViewWithoutASnapshotStopsStaleAnimation(t *testing.T) {
 	if !chat.NeedsAnimation() {
 		t.Fatal("a running turn animates")
 	}
-	applySessionView(chat, client.ManagedSessionView{Snapshot: nil, Connected: false, Error: nil}, nil)
+	applySessionView(chat, client.ManagedSessionView{Snapshot: nil, Connected: false, ConnectionGeneration: 0, Error: nil}, nil)
 	if chat.NeedsAnimation() {
 		t.Fatal("a disconnected view stops the animation")
 	}
@@ -412,8 +412,9 @@ func managedView(session core.MaterializedSession) client.ManagedSessionView {
 				ActiveAgentTerminals:        []core.ActiveAgentTerminal{},
 			}),
 		},
-		Connected: true,
-		Error:     nil,
+		Connected:            true,
+		ConnectionGeneration: 1,
+		Error:                nil,
 	}
 }
 
@@ -599,9 +600,10 @@ func TestATransientErrorBeforeTheFirstSnapshotKeepsTheLoadingRow(t *testing.T) {
 	chat := activeTestSnapshotChat()
 	chat.setTranscriptLoading(true)
 	view := client.ManagedSessionView{
-		Snapshot:  nil,
-		Connected: false,
-		Error:     &client.ViewError{Kind: client.ViewErrorKindUnreachable, Message: "database is busy"},
+		Snapshot:             nil,
+		Connected:            false,
+		ConnectionGeneration: 0,
+		Error:                &client.ViewError{Kind: client.ViewErrorKindUnreachable, Message: "database is busy"},
 	}
 
 	if !applySessionView(chat, view, nil) {
@@ -4396,5 +4398,19 @@ func TestToolCallDetailRawModeQueuesOnlyToolsInTheDrawnViewport(t *testing.T) {
 	}
 	if slices.ContainsFunc(chat.pendingToolDetailRequests, func(entry core.ChatEntry) bool { return entry.StartSeq >= 10 }) {
 		t.Fatal("only the drawn beginning is requested")
+	}
+}
+
+func TestFeedbackBarDoesNotRenderTerminalControls(t *testing.T) {
+	initial := snapshot()
+	chat := NewChatState(&initial, nil)
+	chat.operationFeedback["test"] = "waiting\n\t\x1b[31merror\x1b[0m\rnow"
+	buffer := activeDraw(100, 24, func(frame *Frame) { renderFullFrame(frame, chat, false) })
+	text := activeBufferText(buffer)
+	if !strings.Contains(text, "waiting error now") {
+		t.Fatal(text)
+	}
+	if strings.IndexFunc(text, unicode.IsControl) >= 0 {
+		t.Fatalf("the frame carries a control character: %q", text)
 	}
 }

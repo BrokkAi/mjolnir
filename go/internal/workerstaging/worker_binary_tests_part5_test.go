@@ -5,6 +5,7 @@
 package workerstaging
 
 import (
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -124,7 +125,7 @@ func TestStageKimiProfilePreservesDeviceIdentity(t *testing.T) {
 	staged := t.TempDir()
 	profile := core.NewHarnessProfile(core.HarnessKindKimi, home)
 
-	if err := StageProfile(&profile, staged); err != nil {
+	if err := StageProfile(&profile, core.SkillSourcesForHome(profile.Home), staged); err != nil {
 		t.Fatal(err)
 	}
 
@@ -151,7 +152,7 @@ func TestStagedKimiProfileBindsHistoryToolsToTheTargetRuntime(t *testing.T) {
 	writeFixture(t, filepath.Join(home, "mcp.json"), originalBody)
 	staged := t.TempDir()
 	profile := core.NewHarnessProfile(core.HarnessKindKimi, home)
-	if err := StageProfile(&profile, staged); err != nil {
+	if err := StageProfile(&profile, core.SkillSourcesForHome(profile.Home), staged); err != nil {
 		t.Fatal(err)
 	}
 	socket := "/var/lib/hel/workers/session/control.sock"
@@ -226,7 +227,7 @@ func TestKimiGuidanceUsesAgentsMdWithoutMutatingTheSystemOverride(t *testing.T) 
 	staged := t.TempDir()
 	profile := core.NewHarnessProfile(core.HarnessKindKimi, home)
 
-	if err := StageProfile(&profile, staged); err != nil {
+	if err := StageProfile(&profile, core.SkillSourcesForHome(profile.Home), staged); err != nil {
 		t.Fatal(err)
 	}
 	if err := AppendHelTargetEnvironment(profile.Kind, staged, &core.TargetsTargetLocator{
@@ -668,7 +669,7 @@ func TestAStagedHomeGetsTheLoginAndSettingsAndNoNativeHistory(t *testing.T) {
 		}
 		profile := core.NewHarnessProfile(kind, home)
 
-		if err := StageProfile(&profile, staged); err != nil {
+		if err := StageProfile(&profile, core.SkillSourcesForHome(profile.Home), staged); err != nil {
 			t.Fatal(err)
 		}
 
@@ -1000,7 +1001,7 @@ func TestGoldenSessionInstructionsAreAppendedOnceToEachFreshNativeStage(t *testi
 		// stage.
 		for range 2 {
 			stage := t.TempDir()
-			if err := StageProfile(&profile, stage); err != nil {
+			if err := StageProfile(&profile, core.SkillSourcesForHome(profile.Home), stage); err != nil {
 				t.Fatal(err)
 			}
 			if err := AppendStagedInstructions(harness, stage, "Existing environment guidance"); err != nil {
@@ -1040,7 +1041,7 @@ func TestGoldenSessionInstructionsAreAppendedOnceToEachFreshNativeStage(t *testi
 			t.Fatal("the source instructions lost their read-only mode")
 		}
 		stage := t.TempDir()
-		if err := StageProfile(&profile, stage); err != nil {
+		if err := StageProfile(&profile, core.SkillSourcesForHome(profile.Home), stage); err != nil {
 			t.Fatal(err)
 		}
 		if err := AppendComposedSessionInstructions(&launch, stage, "index <unavailable> & unreadable", true); err != nil {
@@ -1323,6 +1324,7 @@ func checkLocalReloadCandidateFiles(t *testing.T) {
 	launch := filepath.Join(dir, "launch.json")
 	manifest := filepath.Join(dir, "manifest.json")
 	writeFixture(t, launch, []byte("candidate"))
+	writeFixture(t, filepath.Join(dir, "peer.json"), []byte("peer"))
 	writeFixture(t, manifest, []byte("manifest"))
 	locator := core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalBare, WorkerRoot: root}
 	if err := InstallReloadCandidate(core.ProcessExecutor{}, &locator, "test-session", root, "candidate", manifest, StagedWorkerProfile{
@@ -1335,7 +1337,7 @@ func checkLocalReloadCandidateFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 	candidate := filepath.Join(root, "reload-candidates/candidate")
-	for _, name := range []string{"launch.json", "ownership.json", "manifest.json", "profile/config.toml"} {
+	for _, name := range []string{"launch.json", "ownership.json", "peer.json", "manifest.json", "profile/config.toml"} {
 		info, err := os.Stat(filepath.Join(candidate, name))
 		if err != nil || !info.Mode().IsRegular() {
 			t.Fatalf("%s: %v", name, err)
@@ -1357,5 +1359,271 @@ func checkLocalReloadCandidateFiles(t *testing.T) {
 	}
 	if got := readFixture(t, filepath.Join(root, "launch.json")); got != "live" {
 		t.Fatal(got)
+	}
+}
+
+func TestStageSecondaryProfileUsesLayeredCanonicalSkills(t *testing.T) {
+	root := t.TempDir()
+	shared := filepath.Join(root, ".agents/skills")
+	canonical := filepath.Join(root, ".claude")
+	secondary := filepath.Join(root, ".claude2")
+	staged := filepath.Join(root, "staged")
+	for _, file := range []struct{ path, content string }{
+		{filepath.Join(shared, "same/old"), "old"},
+		{filepath.Join(shared, "shared/file"), "shared"},
+		{filepath.Join(canonical, "skills/same/new"), "canonical"},
+		{filepath.Join(secondary, "skills/wrong/file"), "wrong"},
+	} {
+		if err := os.MkdirAll(filepath.Dir(file.path), 0o777); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(file.path, []byte(file.content), 0o666); err != nil {
+			t.Fatal(err)
+		}
+	}
+	profile := core.NewHarnessProfile(core.HarnessKindClaude, secondary)
+	sources := core.SkillSourcesLayered(shared, canonical)
+	if err := StageProfile(&profile, sources, staged); err != nil {
+		t.Fatal(err)
+	}
+	expected, err := core.SessionSkillsFromSources(profile.Kind, sources, core.SkillsArchiveFormatGzip, core.SkillsScopeIsolated)
+	if err != nil {
+		t.Fatal(err)
+	}
+	actual, err := core.SessionSkills(profile.Kind, staged, core.SkillsArchiveFormatGzip, core.SkillsScopeIsolated)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(expected.Entries(), actual.Entries()) {
+		t.Fatalf("staged %v, collected %v", actual.Entries(), expected.Entries())
+	}
+	for _, absent := range []string{"skills/wrong", "skills/same/old"} {
+		if _, err := os.Stat(filepath.Join(staged, absent)); !os.IsNotExist(err) {
+			t.Fatalf("%s was staged: %v", absent, err)
+		}
+	}
+}
+
+func TestLayeredStagingPreservesExecutableScriptsAndLargeOverride(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("executable bits need Unix")
+	}
+	root := t.TempDir()
+	shared := filepath.Join(root, "shared")
+	home := filepath.Join(root, "canonical")
+	secondary := filepath.Join(root, "claude2")
+	staged := filepath.Join(root, "staged")
+	for _, path := range []string{
+		filepath.Join(shared, "common/run"),
+		filepath.Join(home, "skills/private/run"),
+		filepath.Join(shared, "viz/shared"),
+	} {
+		if err := os.MkdirAll(filepath.Dir(path), 0o777); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte("script"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(path, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	asset := filepath.Join(home, "skills/viz/demos/large.bin")
+	if err := os.MkdirAll(filepath.Dir(asset), 0o777); err != nil {
+		t.Fatal(err)
+	}
+	bytes := make([]byte, core.MaxSkillsFileBytes+200_000)
+	if _, err := rand.Read(bytes); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(asset, bytes, 0o666); err != nil {
+		t.Fatal(err)
+	}
+	profile := core.NewHarnessProfile(core.HarnessKindClaude, secondary)
+	sources := core.SkillSourcesLayered(shared, home)
+	if err := StageProfile(&profile, sources, staged); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{"skills/common/run", "skills/private/run"} {
+		info, err := os.Stat(filepath.Join(staged, path))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if info.Mode().Perm()&0o111 == 0 {
+			t.Fatalf("%s lost its executable bits: %v", path, info.Mode())
+		}
+	}
+	if info, err := os.Stat(filepath.Join(staged, "skills/viz/demos/large.bin")); err != nil || !info.Mode().IsRegular() {
+		t.Fatalf("the large override was not staged: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(staged, "skills/viz/shared")); !os.IsNotExist(err) {
+		t.Fatalf("the overridden shared entry was staged: %v", err)
+	}
+	expected, err := core.SessionSkillsFromSources(profile.Kind, sources, core.SkillsArchiveFormatGzip, core.SkillsScopeIsolated)
+	if err != nil {
+		t.Fatal(err)
+	}
+	installed, err := core.CollectSkills(profile.Kind, staged)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(installed.Entries(), expected.Entries()) {
+		t.Fatalf("staged %v, collected %v", installed.Entries(), expected.Entries())
+	}
+}
+
+func TestLayeredSkillsCycleStopsAtSourceRoot(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symbolic links need Unix")
+	}
+	for _, sharedLayer := range []bool{true, false} {
+		root := t.TempDir()
+		shared := filepath.Join(root, "shared")
+		home := filepath.Join(root, "home")
+		staged := filepath.Join(root, "staged")
+		layer := filepath.Join(home, "skills")
+		if sharedLayer {
+			layer = shared
+		}
+		for _, directory := range []string{"first", "sibling"} {
+			if err := os.MkdirAll(filepath.Join(layer, directory), 0o777); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for path, content := range map[string]string{"first/file": "first", "sibling/file": "sibling"} {
+			if err := os.WriteFile(filepath.Join(layer, path), []byte(content), 0o666); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := os.Symlink(layer, filepath.Join(layer, "first/back")); err != nil {
+			t.Fatal(err)
+		}
+		profile := core.NewHarnessProfile(core.HarnessKindClaude, filepath.Join(root, "secondary"))
+		sources := core.SkillSourcesLayered(shared, home)
+		if err := StageProfile(&profile, sources, staged); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := os.Stat(filepath.Join(staged, "skills/first/back/sibling")); !os.IsNotExist(err) {
+			t.Fatalf("the cycle was followed past its root (shared layer %t): %v", sharedLayer, err)
+		}
+		expected, err := core.SessionSkillsFromSources(profile.Kind, sources, core.SkillsArchiveFormatGzip, core.SkillsScopeIsolated)
+		if err != nil {
+			t.Fatal(err)
+		}
+		installed, err := core.CollectSkills(profile.Kind, staged)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(installed.Entries(), expected.Entries()) {
+			t.Fatalf("shared layer %t: staged %v, collected %v", sharedLayer, installed.Entries(), expected.Entries())
+		}
+	}
+}
+
+func TestStagingAndSyncSkipNonDirectorySkillRoots(t *testing.T) {
+	for _, sharedIsFile := range []bool{true, false} {
+		for _, symlink := range []bool{false, true} {
+			if symlink && runtime.GOOS == "windows" {
+				continue
+			}
+			root := t.TempDir()
+			shared := filepath.Join(root, "shared")
+			home := filepath.Join(root, "home")
+			staged := filepath.Join(root, "staged")
+			if err := os.MkdirAll(home, 0o777); err != nil {
+				t.Fatal(err)
+			}
+			fileRoot, validRoot := filepath.Join(home, "skills"), shared
+			if sharedIsFile {
+				fileRoot, validRoot = shared, filepath.Join(home, "skills")
+			}
+			if err := os.MkdirAll(filepath.Join(validRoot, "skill"), 0o777); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(validRoot, "skill/file"), []byte("valid"), 0o666); err != nil {
+				t.Fatal(err)
+			}
+			if symlink {
+				target := filepath.Join(root, "file-target")
+				if err := os.WriteFile(target, []byte("not a directory"), 0o666); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink(target, fileRoot); err != nil {
+					t.Fatal(err)
+				}
+			} else if err := os.WriteFile(fileRoot, []byte("not a directory"), 0o666); err != nil {
+				t.Fatal(err)
+			}
+			profile := core.NewHarnessProfile(core.HarnessKindClaude, filepath.Join(root, "secondary"))
+			sources := core.SkillSourcesLayered(shared, home)
+			if err := StageProfile(&profile, sources, staged); err != nil {
+				t.Fatal(err)
+			}
+			expected, err := core.SessionSkillsFromSources(profile.Kind, sources, core.SkillsArchiveFormatGzip, core.SkillsScopeIsolated)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(expected.Entries()) != 1 {
+				t.Fatalf("sharedIsFile=%t symlink=%t: %v", sharedIsFile, symlink, expected.Entries())
+			}
+			installed, err := core.CollectSkills(profile.Kind, staged)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(installed.Entries(), expected.Entries()) {
+				t.Fatalf("sharedIsFile=%t symlink=%t: staged %v, collected %v", sharedIsFile, symlink, installed.Entries(), expected.Entries())
+			}
+		}
+	}
+}
+
+func TestNonUtf8SkillNamesStageAndSyncWithoutBlockingValidSkills(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("a file name that is not UTF-8 needs Unix")
+	}
+	root := t.TempDir()
+	shared := filepath.Join(root, "shared")
+	home := filepath.Join(root, "home")
+	staged := filepath.Join(root, "staged")
+	bad := "bad-\xff"
+	for _, directory := range []string{filepath.Join(shared, "valid"), filepath.Join(home, "skills")} {
+		if err := os.MkdirAll(directory, 0o777); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for path, content := range map[string]string{
+		filepath.Join(shared, "valid/file"): "valid",
+		filepath.Join(shared, "valid", bad): "nested",
+		filepath.Join(shared, bad):          "shared",
+		filepath.Join(home, "skills", bad):  "harness",
+	} {
+		if err := os.WriteFile(path, []byte(content), 0o666); err != nil {
+			t.Fatal(err)
+		}
+	}
+	profile := core.NewHarnessProfile(core.HarnessKindClaude, filepath.Join(root, "secondary"))
+	sources := core.SkillSourcesLayered(shared, home)
+	if err := StageProfile(&profile, sources, staged); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.ReadFile(filepath.Join(staged, "skills", bad)); err != nil || string(got) != "harness" {
+		t.Fatalf("the harness entry with a non-UTF-8 name was staged as %q: %v", got, err)
+	}
+	if info, err := os.Stat(filepath.Join(staged, "skills/valid", bad)); err != nil || !info.Mode().IsRegular() {
+		t.Fatalf("the nested non-UTF-8 name was not staged: %v", err)
+	}
+	expected, err := core.SessionSkillsFromSources(profile.Kind, sources, core.SkillsArchiveFormatGzip, core.SkillsScopeIsolated)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(expected.Entries()) != 1 {
+		t.Fatalf("%v", expected.Entries())
+	}
+	installed, err := core.CollectSkills(profile.Kind, staged)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(installed.Entries(), expected.Entries()) {
+		t.Fatalf("staged %v, collected %v", installed.Entries(), expected.Entries())
 	}
 }

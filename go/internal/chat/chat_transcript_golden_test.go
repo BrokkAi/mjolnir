@@ -1,4 +1,4 @@
-// Tests of mj-chat/src/chat/transcript.rs (chat/transcript/tests.rs),
+// Tests of mj-chat/src/chat/transcript.rs (mj-chat/src/chat/transcript/tests.rs),
 // continued: the golden surfaces and copying wrapped rows.
 
 package chat
@@ -1157,6 +1157,14 @@ func TestGoldenRichTranscriptToolPresentation(t *testing.T) {
 		core.ChatEntryPlain(3, core.ChatRoleAgent, "I will address that item.").WithRecordedAt(&deliveryTime),
 	)
 	incoming.latestSeq = 3
+	narrowReceipt, _, _ := renderDisclosureEntry(&incoming.entries[1], 16, map[TranscriptDisclosureId]struct{}{})
+	narrowText := lineText(narrowReceipt)
+	if got := strings.TrimSpace(narrowText[1]); got != "2026-10-09" {
+		t.Fatalf("narrow receipt %#v", narrowText)
+	}
+	if got := strings.TrimSpace(narrowText[2]); got != "15:00" {
+		t.Fatalf("narrow receipt %#v", narrowText)
+	}
 	assertIncomingOpen := func(entry int) {
 		t.Helper()
 		id := TranscriptDisclosureIdMessage{MessageID: *incoming.entries[entry].MessageID}

@@ -1,5 +1,8 @@
 //! Durable controller-side state for Hel-managed sessions.
 
+/// The delegation queue has not yet been read; its contents are unknown.
+pub const DELEGATION_QUEUE_CONNECTING: &str = "delegation queue is connecting";
+
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;

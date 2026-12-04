@@ -643,7 +643,7 @@ func collectNativeTree(harness core.HarnessKind, home string, path string, sessi
 	if info.IsDir() {
 		if harness == core.HarnessKindAntigravity {
 			if relative, ok := checkpointStripPrefix(path, home); ok &&
-				checkpointPathEqual(relative, antigravityScratch(sessionID)) {
+				!shouldDescendAntigravityDir(relative, sessionID) {
 				return nil
 			}
 		}
@@ -764,33 +764,117 @@ func isOpencodeNativeArtifact(relativePath string) bool {
 }
 
 // antigravityConversations is where agy keeps one SQLite database per
-// conversation, named by the ACP session ID, and antigravityBrain the
-// directory per conversation beside it.
-const (
-	antigravityConversations = "antigravity-cli/conversations"
-	antigravityBrain         = "antigravity-cli/brain"
-)
+// conversation, named by the ACP session ID, and the directory per
+// conversation beside it.
+const antigravityConversations = "antigravity-cli/conversations"
 
-// isAntigravityNativeArtifact: a native session's own agy files: its
-// conversation database, and everything under its `brain` directory (the
-// full text of long tool output, which the conversation points the model
-// at, and agy's artifacts). Never the login, the logs, the indexes shared by
-// all conversations, or another conversation's files. The walk never enters
-// the conversation's antigravityScratch directory. The database's `-wal` and
-// `-shm` files are not selected: the snapshot taken of the database already
-// holds their pages.
-func isAntigravityNativeArtifact(relativePath string, sessionID string) bool {
-	return checkpointPathEqual(relativePath, core.Join(antigravityConversations, sessionID+".db")) ||
-		checkpointPathEqual(relativePath, core.Join(antigravityConversations, sessionID+".pb")) ||
-		checkpointPathStartsWith(relativePath, core.Join(antigravityBrain, sessionID))
+// checkpointNormalNamed is whether component is the normal component name.
+func checkpointNormalNamed(component checkpointComponent, name string) bool {
+	return component.kind == checkpointComponentNormal && component.text == name
 }
 
-// antigravityScratch is the agent's own working directory inside a
-// conversation's `brain`, kept out of checkpoints like `/tmp`, so
-// collectNativeTree does not descend into it. Agents fill it with throwaway
-// copies: one held 101 copies of a project tree, 260,000 files in 11 GB.
-func antigravityScratch(sessionID string) string {
-	return core.Join(core.Join(antigravityBrain, sessionID), "scratch")
+// checkpointAnyNormalNamed is whether any of components is the normal
+// component name.
+func checkpointAnyNormalNamed(components []checkpointComponent, name string) bool {
+	for _, component := range components {
+		if checkpointNormalNamed(component, name) {
+			return true
+		}
+	}
+	return false
+}
+
+// isAntigravityNativeArtifact: a native session's own agy files: its
+// conversation database, user-facing artifacts directly under its `brain`
+// directory, and the two top-level transcript logs under
+// `.system_generated/logs/` that Mjolnir reads for handoff and indexing.
+// Never the login, shared indexes, another conversation's files, the
+// conversation's `scratch` directory, or agy's unbounded `.system_generated/`
+// runtime clutter (`steps/`, `logs/chunks/`, `tasks/`, `messages/`,
+// `subagents/`, or nested task `.system_generated/`). The database's `-wal`
+// and `-shm` files are not selected: the snapshot taken of the database
+// already holds their pages.
+func isAntigravityNativeArtifact(relativePath string, sessionID string) bool {
+	components := checkpointComponents(relativePath)
+	if len(components) < 2 || !checkpointNormalNamed(components[0], "antigravity-cli") {
+		return false
+	}
+	switch {
+	case checkpointNormalNamed(components[1], "conversations"):
+		rest := components[2:]
+		if len(rest) != 1 || rest[0].kind != checkpointComponentNormal {
+			return false
+		}
+		return rest[0].text == sessionID+".db" || rest[0].text == sessionID+".pb"
+	case checkpointNormalNamed(components[1], "brain"):
+		rest := components[2:]
+		if len(rest) == 0 || rest[0].kind != checkpointComponentNormal {
+			return false
+		}
+		return rest[0].text == sessionID && antigravityBrainFileSelected(rest[1:])
+	}
+	return false
+}
+
+// shouldDescendAntigravityDir is whether collectNativeTree should descend
+// into a directory under an Antigravity harness home. Mirrors
+// isAntigravityNativeArtifact so the walk skips unrelated conversations,
+// `scratch/` (where agents can stash throwaway project copies), and agy's
+// unbounded `.system_generated/` subtrees (such as `steps/`, which holds one
+// `output.txt` per tool call and can push the checkpoint manifest past its
+// 8 MiB cap) without even calling ReadDir on them.
+func shouldDescendAntigravityDir(relative string, sessionID string) bool {
+	components := checkpointComponents(relative)
+	if len(components) < 2 || !checkpointNormalNamed(components[0], "antigravity-cli") {
+		return false
+	}
+	switch {
+	case checkpointNormalNamed(components[1], "conversations"):
+		return len(components) == 2
+	case checkpointNormalNamed(components[1], "brain"):
+		rest := components[2:]
+		if len(rest) == 0 {
+			return true
+		}
+		if checkpointNormalNamed(rest[0], sessionID) {
+			return antigravityBrainDirSelected(rest[1:])
+		}
+		return false
+	}
+	return false
+}
+
+func antigravityBrainDirSelected(sub []checkpointComponent) bool {
+	if len(sub) == 0 {
+		return true
+	}
+	switch {
+	case checkpointNormalNamed(sub[0], "scratch"):
+		return false
+	case checkpointNormalNamed(sub[0], ".system_generated"):
+		switch {
+		case len(sub) == 1:
+			return true
+		case checkpointNormalNamed(sub[1], "logs"):
+			return len(sub) == 2
+		}
+		return false
+	}
+	return !checkpointAnyNormalNamed(sub, ".system_generated")
+}
+
+func antigravityBrainFileSelected(sub []checkpointComponent) bool {
+	if len(sub) == 0 {
+		return false
+	}
+	switch {
+	case checkpointNormalNamed(sub[0], "scratch"):
+		return false
+	case checkpointNormalNamed(sub[0], ".system_generated"):
+		return len(sub) == 3 && checkpointNormalNamed(sub[1], "logs") &&
+			(checkpointNormalNamed(sub[2], "transcript.jsonl") || checkpointNormalNamed(sub[2], "transcript_full.jsonl"))
+	}
+	return !checkpointAnyNormalNamed(sub, ".system_generated")
 }
 
 func isAntigravityLegacyConversation(path string) bool {

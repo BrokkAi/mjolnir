@@ -43,7 +43,7 @@ const unnamedCommandSummary = "…"
 
 // ToolSummaryVersion is the parser-rule version stored with cached tool
 // summaries.
-const ToolSummaryVersion uint8 = 12
+const ToolSummaryVersion uint8 = 13
 
 const errorLineBytes = 256
 const editSnippetBytes = 512
@@ -580,16 +580,49 @@ func commandSource(raw json.RawMessage) toolSummarySource {
 	return nil
 }
 
-func isShellInterpreter(value string) bool {
-	executable := value
-	if index := strings.LastIndexByte(value, '/'); index >= 0 {
-		executable = value[index+1:]
+// executableBasename is the name an executable path ends in. A path with a
+// `/` is POSIX, where a backslash is an ordinary character; otherwise a
+// backslash that is not followed by whitespace (which would be an escaped
+// space) makes it a Windows path.
+func executableBasename(executable string) string {
+	lastSegment := func(separator byte) string {
+		trimmed := strings.TrimRight(executable, string(separator))
+		name := trimmed[strings.LastIndexByte(trimmed, separator)+1:]
+		if name == "" {
+			return executable
+		}
+		return name
 	}
-	switch executable {
+	if strings.Contains(executable, "/") {
+		return lastSegment('/')
+	}
+	for index := 0; index+1 < len(executable); index++ {
+		if executable[index] == '\\' && !transcriptASCIIWhitespace(executable[index+1]) {
+			return lastSegment('\\')
+		}
+	}
+	return executable
+}
+
+// transcriptASCIIWhitespace is Rust's u8::is_ascii_whitespace.
+func transcriptASCIIWhitespace(b byte) bool {
+	switch b {
+	case ' ', '\t', '\n', '\f', '\r':
+		return true
+	}
+	return false
+}
+
+func isShellInterpreterName(basename string) bool {
+	switch basename {
 	case "sh", "bash", "dash", "zsh":
 		return true
 	}
 	return false
+}
+
+func isShellInterpreter(value string) bool {
+	return isShellInterpreterName(executableBasename(value))
 }
 
 func shellScriptArgument(arguments []string) (string, bool) {
@@ -1187,15 +1220,12 @@ func summarizeInvocationWithLiterals(executable string, arguments []invocationAr
 	// than growing the call stack for long chains of nested commands.
 invocations:
 	for {
-		basename := executable
-		if index := strings.LastIndexAny(executable, `/\`); index >= 0 {
-			basename = executable[index+1:]
-		}
-		if isShellInterpreter(basename) {
+		basename := executableBasename(executable)
+		if isShellInterpreterName(basename) {
 			words = append(words, summarizeShellInvocation(basename, arguments, nesting))
 			break invocations
 		}
-		words = append(words, executable)
+		words = append(words, basename)
 		if !isSummaryExecutable(basename) {
 			break invocations
 		}
@@ -1306,10 +1336,7 @@ invocations:
 				// `uv run` is followed by a program, which may be given as a
 				// path.
 				if basename == "uv" && firstVerb == "run" {
-					name := argument.value
-					if slash := strings.LastIndexByte(name, '/'); slash >= 0 {
-						name = name[slash+1:]
-					}
+					name := executableBasename(argument.value)
 					inner, ok := normalizeCommandName(name)
 					if !ok {
 						break invocations

@@ -440,4 +440,11 @@ wait "$lease_output_pid"
     exit 1
 }
 
+if [[ -n $artifact_dir ]]; then
+    python3 "$repo_root/tests/e2e/relay_sqlite_torture.py" --worker "$hel_binary" --kills 8 \
+        --evidence "$artifact_dir/relay-sqlite-torture"
+else
+    python3 "$repo_root/tests/e2e/relay_sqlite_torture.py" --worker "$hel_binary" --kills 8
+fi
+
 echo "chaos: passed; five real worker/bridge generations produced five durable markers and supervisor lease handoff survived"

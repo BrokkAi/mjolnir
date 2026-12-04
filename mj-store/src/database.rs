@@ -32,7 +32,7 @@ use mj_core::workspace::{
 };
 
 const MIRROR_SEAL_REVISION: i64 = 173;
-const SCHEMA_VERSION: i64 = 174;
+const SCHEMA_VERSION: i64 = 176;
 /// The schema revision this build reads and writes, for migration peers to compare.
 pub const STORE_SCHEMA_VERSION: i64 = SCHEMA_VERSION;
 
@@ -117,6 +117,9 @@ pub use review_delivery::partial_review_events;
 mod startup;
 pub use startup::StartFollowup;
 pub use startup::*;
+
+mod notices;
+pub use notices::*;
 mod delegation;
 pub use delegation::*;
 mod worker_restart;

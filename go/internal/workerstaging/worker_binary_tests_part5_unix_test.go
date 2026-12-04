@@ -89,7 +89,7 @@ func TestClosingALocalSessionRemovesItsStagedHomeAndMemoryReplica(t *testing.T) 
 			t.Fatalf("commit = %v, %v", outcome, err)
 		}
 		stage := t.TempDir()
-		if err := StageProfile(&profile, stage); err != nil {
+		if err := StageProfile(&profile, core.SkillSourcesForHome(profile.Home), stage); err != nil {
 			t.Fatal(err)
 		}
 		seedStage := t.TempDir()

@@ -84,8 +84,16 @@ func presentationManagedView(operational core.RelayOperationalState, connected b
 			Materialized: materialized,
 			Operational:  core.NewSharedSnapshot(operational),
 		},
-		Connected: connected,
+		Connected:            connected,
+		ConnectionGeneration: presentationConnectionGeneration(connected),
 	}
+}
+
+func presentationConnectionGeneration(connected bool) uint64 {
+	if connected {
+		return 1
+	}
+	return 0
 }
 
 // presentationDashboardText draws the dashboard with the Sessions pane
@@ -196,5 +204,39 @@ func TestActivityProjectionCapturesCurrentStepAndConnectivity(t *testing.T) {
 // The runtime feed can update the count without publishing changed records.
 // Hard-won: 6b8110e29c: the parent footer stayed at 0/M through a child turn.
 func TestARuntimeVerdictUpdatesTheParentFooterWorkingCount(t *testing.T) {
-	t.Skip("needs mj-cli's dashboard/drains.rs (not yet ported): refresh_subagent_counts")
+	config, state := presentationDashboardParts()
+	dashboard := tui.NewDashboardState(config, state, map[string]client.ProfileQuota{})
+	parent, _ := state.Sessions.Get("session-1")
+	child := parent
+	child.ID = "child-1"
+	child.Title = "child"
+	state.Subagents.Insert(child.ID, core.SubagentMetadata{
+		Kind:             core.SubagentKindWorker,
+		ChildSessionID:   child.ID,
+		ParentSessionID:  "session-1",
+		TaskName:         "Inspect parser",
+		ProfileID:        child.LastProfile,
+		WorkingDirectory: "",
+		RequestKey:       "request-1",
+		CreatedAt:        child.CreatedAt,
+	})
+	state.Sessions.Insert(child.ID, child)
+	dashboard.SetState(state)
+	fixture := client.NewReplacementSessionTestFixture("session-1", 1)
+	chats := map[string]*chat.ActiveChat{
+		"session-1": chat.ActiveChatOpen(fixture.Stopped, "bundle-1", nil, fixture.Control, chat.SessionHeaderIdentity{}, "", chat.NewNotices()),
+	}
+	refreshSubagentCounts(chats, dashboard)
+	if got := chats["session-1"].SubagentWorkingCount(); got != 0 {
+		t.Fatalf("working count %d, want 0", got)
+	}
+
+	verdicts := core.NewSnapshotMap[string, client.SessionVerdict]()
+	verdicts.Insert("session-1", client.SessionVerdict{LiveDashboard: true, WorkingChildren: 1, WorkingDescendants: 3})
+	dashboard.SetSessionVerdicts(verdicts)
+	refreshSubagentCounts(chats, dashboard)
+
+	if got := chats["session-1"].SubagentWorkingCount(); got != 3 {
+		t.Fatalf("working count %d, want 3", got)
+	}
 }

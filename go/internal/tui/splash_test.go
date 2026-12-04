@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode"
 
 	uv "github.com/charmbracelet/ultraviolet"
 
@@ -34,6 +35,30 @@ func splashTestFrame(elapsed time.Duration, timeline SplashTimeline) SplashFrame
 		Timeline:   timeline,
 		Status:     nil,
 		Background: chat.ColorReset,
+	}
+}
+
+func TestSplashStatusDoesNotWriteControlsOrOverflowWideText(t *testing.T) {
+	status := "等待\n\x1b[31merror\x1b[0m\tend\rnow"
+	frame := splashTestFrame(5*time.Second, SplashTimeline{})
+	frame.Status = &status
+	buffer := splashRendered(60, 20, &frame)
+	var text strings.Builder
+	for y := range buffer.Height() {
+		for x := range buffer.Width() {
+			cell := buffer.CellAt(x, y)
+			if cell == nil || cell.Content == "" {
+				text.WriteString(" ")
+			} else {
+				text.WriteString(cell.Content)
+			}
+		}
+	}
+	if !strings.Contains(text.String(), "error end now") {
+		t.Fatal(text.String())
+	}
+	if strings.IndexFunc(text.String(), unicode.IsControl) >= 0 {
+		t.Fatalf("the splash carries a control character: %q", text.String())
 	}
 }
 

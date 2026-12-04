@@ -407,7 +407,7 @@ func TestReloadCommitSessionFaultReturnsTypedFailureAndWorkerStartupExit(t *test
 		startup := newHarnessStartup()
 		if _, err := observeAndRecord(context.Background(), relay, map[string]core.RelayCommand{},
 			core.RuntimeEventHarnessRestarting{Message: "reload", Reload: harnessReload},
-			eventQueue.receiver(), &[]core.RuntimeEvent{}, &configuration, shells, &taskMonitors{}, nil, &startup); err != nil {
+			eventQueue.receiver(), &[]core.RuntimeEvent{}, &configuration, shells, &taskMonitors{}, nil, &startup, nil); err != nil {
 			return err
 		}
 		outcome := <-applied

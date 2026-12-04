@@ -244,6 +244,7 @@ func (c PaidSpillCounters) clone() PaidSpillCounters {
 }
 
 type QuotaTelemetrySnapshot struct {
+	PreferredProfiles map[string]struct{}
 	Projections       []core.ProfileQuotaProjection
 	PaidSpillCounters PaidSpillCounters
 	Windows           map[WindowKey]WindowTelemetry
@@ -1570,6 +1571,7 @@ type pendingReservation struct {
 }
 
 type quotaTelemetryStoreInner struct {
+	preferredProfiles map[string]struct{}
 	projections       []stampedQuotaProjection
 	paidSpillCounters PaidSpillCounters
 	windows           map[WindowKey]WindowTelemetry
@@ -1652,6 +1654,7 @@ func (i *quotaTelemetryStoreInner) buildSnapshot() QuotaTelemetrySnapshot {
 		categoryStats[key] = value
 	}
 	return QuotaTelemetrySnapshot{
+		PreferredProfiles:   maps.Clone(i.preferredProfiles),
 		Projections:         projections,
 		PaidSpillCounters:   i.paidSpillCounters.clone(),
 		Windows:             windows,
@@ -1755,6 +1758,7 @@ type QuotaTelemetryStore struct {
 
 func NewQuotaTelemetryStore() *QuotaTelemetryStore {
 	return &QuotaTelemetryStore{inner: quotaTelemetryStoreInner{
+		preferredProfiles: map[string]struct{}{},
 		windows:           map[WindowKey]WindowTelemetry{},
 		ratioLedgers:      map[[2]string]ratioLedger{},
 		durablePlacements: map[string][]RecentPlacement{},
@@ -1764,6 +1768,45 @@ func NewQuotaTelemetryStore() *QuotaTelemetryStore {
 		committedPending:  map[committedPlacementKey]profilePlacement{},
 		weeklyReserves:    &CrossRoleReservePlan{},
 	}}
+}
+
+func (s *QuotaTelemetryStore) ReplacePreferredProfiles(profiles map[string]struct{}) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.inner.preferredProfiles = maps.Clone(profiles)
+	if s.inner.preferredProfiles == nil {
+		s.inner.preferredProfiles = map[string]struct{}{}
+	}
+}
+
+// SetPreferredProfile pins or unpins profileID, reporting whether the set
+// changed (Rust's BTreeSet insert or remove).
+func (s *QuotaTelemetryStore) SetPreferredProfile(profileID string, preferred bool) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, present := s.inner.preferredProfiles[profileID]
+	if preferred {
+		if s.inner.preferredProfiles == nil {
+			s.inner.preferredProfiles = map[string]struct{}{}
+		}
+		s.inner.preferredProfiles[profileID] = struct{}{}
+		return !present
+	}
+	delete(s.inner.preferredProfiles, profileID)
+	return present
+}
+
+func (s *QuotaTelemetryStore) PreferredProfiles() map[string]struct{} {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return maps.Clone(s.inner.preferredProfiles)
+}
+
+func (s *QuotaTelemetryStore) IsPreferred(profileID string) bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	_, preferred := s.inner.preferredProfiles[profileID]
+	return preferred
 }
 
 func (s *QuotaTelemetryStore) Snapshot() QuotaTelemetrySnapshot {

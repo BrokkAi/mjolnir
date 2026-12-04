@@ -827,6 +827,28 @@ func applyCommandQueued(snapshot *RelaySnapshot, event *RelayEvent, queued *Rela
 		snapshot.LatestPromptAcceptedOrdinal = &ordinal
 	}
 	switch command := command.(type) {
+	case RelayCommandSetReviewOpen:
+		snapshot.ReviewOpen = command.Open
+	case RelayCommandRecordLocalHandback:
+		recorded := slices.ContainsFunc(snapshot.RecordedHandbacks, func(old SubagentHandback) bool {
+			return ReportAnswers(old.CommandID, command.Handback.CommandID)
+		})
+		if !recorded {
+			snapshot.RecordedHandbacks = append(snapshot.RecordedHandbacks, DeepClone(command.Handback))
+			if len(snapshot.RecordedHandbacks) > 32 {
+				snapshot.RecordedHandbacks = slices.Delete(snapshot.RecordedHandbacks, 0, 1)
+			}
+		}
+	case RelayCommandRecordLocalFinish:
+		recorded := slices.ContainsFunc(snapshot.LocallyReportedFinishes, func(old LocalFinishReceipt) bool {
+			return old.CompletedOrdinal == command.Receipt.CompletedOrdinal
+		})
+		if !recorded {
+			snapshot.LocallyReportedFinishes = append(snapshot.LocallyReportedFinishes, DeepClone(command.Receipt))
+			if len(snapshot.LocallyReportedFinishes) > 32 {
+				snapshot.LocallyReportedFinishes = slices.Delete(snapshot.LocallyReportedFinishes, 0, 1)
+			}
+		}
 	case RelayCommandDeliverMailboxEvent:
 		mailboxEvent := command.Event
 		if strings.TrimSpace(mailboxEvent.Key) == "" || strings.TrimSpace(mailboxEvent.Source) == "" ||
@@ -1416,8 +1438,21 @@ func applyCommandCompleted(snapshot *RelaySnapshot, event *RelayEvent, completed
 		if _, ok := outcome.(RelayCommandOutcomeConfigured); !ok {
 			return incompatible()
 		}
+	case RelayCommandRecordLocalHandback:
+		switch outcome := outcome.(type) {
+		case RelayCommandOutcomeNoticeRecorded:
+			settleHandbackQuota(snapshot, &command.Handback)
+		case RelayCommandOutcomeQueueChanged:
+			if err := terminalizeRemovedPrompts(snapshot, outcome.RemovedCommandIds, ordinal); err != nil {
+				return err
+			}
+			settleHandbackQuota(snapshot, &command.Handback)
+		default:
+			return incompatible()
+		}
 	case RelayCommandSeedAssessmentContext, RelayCommandDismissQuestion, RelayCommandClearNotifications,
-		RelayCommandNotificationsRead, RelayCommandInstallPromptContext, RelayCommandRecordNotice,
+		RelayCommandNotificationsRead, RelayCommandInstallPromptContext, RelayCommandSetReviewOpen,
+		RelayCommandRecordLocalFinish, RelayCommandRecordNotice,
 		RelayCommandSetQuotaRecovery, RelayCommandSetSubagentWait, RelayCommandDeliverMailboxEvent:
 		if _, ok := outcome.(RelayCommandOutcomeNoticeRecorded); !ok {
 			return incompatible()
@@ -2185,6 +2220,17 @@ func ReleasesHistory(command RelayCommand) bool {
 		return true
 	}
 	return false
+}
+
+func settleHandbackQuota(snapshot *RelaySnapshot, handback *SubagentHandback) {
+	if recovery := snapshot.Continuation.QuotaRecovery; recovery != nil && recovery.RetryAtMs != nil &&
+		handback.Answers(recovery.CompletedCommandID) {
+		// A copy: the previous snapshot may share the pointer.
+		cleared := *recovery
+		cleared.ResetAtMs = nil
+		cleared.RetryAtMs = nil
+		snapshot.Continuation.QuotaRecovery = &cleared
+	}
 }
 
 func terminalizeRemovedPrompts(snapshot *RelaySnapshot, removedCommandIDs []string, terminalOrdinal uint64) error {

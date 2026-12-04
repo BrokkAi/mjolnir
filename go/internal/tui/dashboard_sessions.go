@@ -161,10 +161,12 @@ type CompatibleProfile struct {
 // profilePrediction is the sort key load balancing would rank a profile
 // by; smaller is preferred.
 type profilePrediction struct {
-	tier     uint8
-	primary  uint8
-	fiveHour uint8
-	id       string
+	tier uint8
+	// unpreferred ranks a pinned profile ahead within its tier.
+	unpreferred bool
+	primary     uint8
+	fiveHour    uint8
+	id          string
 }
 
 func (d *DashboardState) commandSessionID() (string, bool) {
@@ -1550,6 +1552,12 @@ func (p profilePrediction) compare(other profilePrediction) int {
 	if c := cmp.Compare(p.tier, other.tier); c != 0 {
 		return c
 	}
+	if p.unpreferred != other.unpreferred {
+		if p.unpreferred {
+			return 1
+		}
+		return -1
+	}
 	if c := cmp.Compare(p.primary, other.primary); c != 0 {
 		return c
 	}
@@ -1626,8 +1634,10 @@ func windowRemainingPercent(window *client.QuotaWindow) (uint8, bool) {
 }
 
 func (d *DashboardState) profilePredictionKey(id string) (profilePrediction, bool) {
+	_, preferred := d.QuotaPreferred[id]
+	unpreferred := !preferred
 	unknown := func(tier uint8) (profilePrediction, bool) {
-		return profilePrediction{tier: tier, primary: math.MaxUint8, fiveHour: math.MaxUint8, id: id}, true
+		return profilePrediction{tier: tier, unpreferred: unpreferred, primary: math.MaxUint8, fiveHour: math.MaxUint8, id: id}, true
 	}
 	if _, refreshing := d.quotaRefreshing[id]; refreshing {
 		return unknown(1)
@@ -1661,10 +1671,11 @@ func (d *DashboardState) profilePredictionKey(id string) (profilePrediction, boo
 		tier = 3
 	}
 	return profilePrediction{
-		tier:     tier,
-		primary:  100 - min(primary, 100),
-		fiveHour: fiveHourUsed,
-		id:       id,
+		tier:        tier,
+		unpreferred: unpreferred,
+		primary:     100 - min(primary, 100),
+		fiveHour:    fiveHourUsed,
+		id:          id,
 	}, true
 }
 
@@ -1782,7 +1793,7 @@ func (d *DashboardState) ApplySuspendPreflight(requestID uint64, preflight core.
 	if suspend.SessionID != preflight.SessionID || suspend.RequestID != requestID {
 		return DashboardActionNone{}
 	}
-	if !suspend.ResolvingBlockers && !preflight.HasBlockers() && !preflight.HasWarnings() {
+	if !suspend.ResolvingBlockers && !preflight.RequiresConfirmation() {
 		d.CancelModal()
 		return DashboardActionSuspend{SessionID: preflight.SessionID, Consent: core.SuspendConsent{}}
 	}

@@ -5711,6 +5711,106 @@ fn direct_move_persisted_hold_reaches_deferred_restore_seed() {
 }
 
 #[test]
+fn missing_parent_repair_prefers_the_projection_steering_hold() {
+    const CHILD: &str = "MJ_TEST_PROJECTED_STEERING_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let directory = tempfile::tempdir().unwrap();
+        IsolatedTest::new(test_name(
+            module_path!(),
+            "missing_parent_repair_prefers_the_projection_steering_hold",
+        ))
+        .env(CHILD, "1")
+        .isolated_store(directory.path())
+        .run();
+        return;
+    }
+    let _writer = crate::database::install_isolated_test_writer();
+    let directory = tempfile::tempdir().unwrap();
+    let session_id = "0123456789abcdef0123456789abcdef";
+    let (session, _) = missing_native_history_session(directory.path(), session_id);
+    crate::database::save_session(&session).unwrap();
+
+    let mut archived = Arc::unwrap_or_clone(claude_prior_snapshot());
+    archived.queued_prompts = vec![mj_core::archive::CanonicalQueuedPrompt {
+        command_id: "held-prompt".into(),
+        kind: Default::default(),
+        content: vec![serde_json::json!({"type":"text","text":"held"})],
+        queued_at_ms: 1,
+    }];
+    archived.uncertain_steering = Some(mj_core::archive::CanonicalUncertainSteering {
+        command_id: "steer-archive".into(),
+        active_prompt_id: "first".into(),
+        queued_prompt_id: "held-prompt".into(),
+        message: Some("archived hold".into()),
+    });
+    let projection = materialized_session_from_canonical(session_id, &archived).unwrap();
+    crate::database::save_materialized_session(&projection).unwrap();
+
+    let ordinal = projection.applied_event_ordinal + 1;
+    let previous_digest = projection.applied_event_digest.clone();
+    let first_digest = "1".repeat(64);
+    let digest = first_digest.clone();
+    let projected = mj_core::relay::SteeringOperation {
+        command_id: "steer-projected".into(),
+        active_prompt_id: "first".into(),
+        queued_prompt_id: "held-prompt".into(),
+        status: mj_core::relay::SteeringStatus::Pending,
+        message: None,
+    };
+    crate::database::apply_projection_page(session_id, move |page| {
+        page.apply(
+            ordinal,
+            &previous_digest,
+            &digest,
+            &mj_core::storage::MaterializedSessionMutation::default(),
+        )?;
+        page.apply_steering(Some(&mj_core::relay::SteeringEvent::Queued(projected)));
+        page.apply_steering(Some(&mj_core::relay::SteeringEvent::DeliveryUnconfirmed {
+            command_id: "steer-projected".into(),
+            message: "worker reported uncertain".into(),
+        }));
+        Ok(())
+    })
+    .unwrap();
+
+    let (recovered, lost) = repair::current_parent_projection(
+        session_id,
+        Some(&archived),
+        mj_checkpoint::checkpoint::QueueRestorePolicy::Restore,
+    )
+    .unwrap();
+    assert!(lost.is_empty());
+    let hold = recovered
+        .uncertain_steering
+        .expect("the projection hold replaces the older copy");
+    assert_eq!(hold.command_id, "steer-projected");
+    assert_eq!(hold.message.as_deref(), Some("worker reported uncertain"));
+
+    // A projected resolution suppresses the archive's stale hold.
+    let ordinal = ordinal + 1;
+    let previous_digest = first_digest;
+    let digest = "2".repeat(64);
+    crate::database::apply_projection_page(session_id, move |page| {
+        page.apply(
+            ordinal,
+            &previous_digest,
+            &digest,
+            &mj_core::storage::MaterializedSessionMutation::default(),
+        )?;
+        page.apply_steering(Some(&mj_core::relay::SteeringEvent::ResolveCompleted));
+        Ok(())
+    })
+    .unwrap();
+    let (resolved, _) = repair::current_parent_projection(
+        session_id,
+        Some(&archived),
+        mj_checkpoint::checkpoint::QueueRestorePolicy::Restore,
+    )
+    .unwrap();
+    assert!(resolved.uncertain_steering.is_none());
+}
+
+#[test]
 fn resume_running_remote_missing_container_enters_retained_checkout_repair() {
     if !isolated_restore_source_test(
         "resume_running_remote_missing_container_enters_retained_checkout_repair",

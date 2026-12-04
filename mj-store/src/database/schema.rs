@@ -4092,10 +4092,52 @@ PRAGMA user_version=171;"#)?;
         PRAGMA user_version={MIRROR_SEAL_REVISION};"))?;
         transaction.commit()?;
     }
-    // Revision 174 is compatible: 173 never starts a history-only mirror suspend,
-    // so existing intents default to full capture. An older reader refuses a
-    // history-only Git mirror as incomplete; it cannot destroy from missing Git.
+    // Revision 174 is compatible: an additive sidecar that records the
+    // worker-owned steering state at the projection frontier, so a dead
+    // worker's uncertain hold is known without re-deriving its state machine.
+    // Older writers leave it untouched; a stale frontier falls back.
     if version < 174 {
+        let transaction =
+            Transaction::new_unchecked(connection, rusqlite::TransactionBehavior::Immediate)?;
+        transaction.execute_batch(
+            "CREATE TABLE IF NOT EXISTS session_steering (
+                 session_id TEXT PRIMARY KEY REFERENCES materialized_sessions(session_id) ON DELETE CASCADE,
+                 through_ordinal INTEGER NOT NULL CHECK(through_ordinal >= 0),
+                 through_digest TEXT NOT NULL
+                     CHECK(length(through_digest) = 64 AND through_digest NOT GLOB '*[^0-9a-f]*'),
+                 steering_json TEXT NOT NULL
+             ) STRICT;
+             INSERT INTO schema_migrations(version, applied_at)
+                 VALUES (174, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
+             PRAGMA user_version=174;",
+        )?;
+        transaction.commit()?;
+    }
+    // Revision 175 is compatible: an additive queue of public failure
+    // notices that survives worker replacement. Older builds ignore it; the
+    // rows remain for a newer build to deliver.
+    if version < 175 {
+        let transaction =
+            Transaction::new_unchecked(connection, rusqlite::TransactionBehavior::Immediate)?;
+        transaction.execute_batch(
+            "CREATE TABLE IF NOT EXISTS session_notices (
+                 command_id TEXT PRIMARY KEY,
+                 session_id TEXT NOT NULL REFERENCES sessions(session_id) ON DELETE CASCADE,
+                 text TEXT NOT NULL,
+                 created_at_ms INTEGER NOT NULL
+             ) STRICT;
+             CREATE INDEX IF NOT EXISTS session_notices_session
+                 ON session_notices(session_id, created_at_ms);
+             INSERT INTO schema_migrations(version, applied_at)
+                 VALUES (175, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
+             PRAGMA user_version=175;",
+        )?;
+        transaction.commit()?;
+    }
+    // Revision 176 is compatible: builds before it never start a history-only
+    // mirror suspend, so existing intents default to full capture. An older reader refuses a
+    // history-only Git mirror as incomplete; it cannot destroy from missing Git.
+    if version < 176 {
         let transaction =
             Transaction::new_unchecked(connection, rusqlite::TransactionBehavior::Immediate)?;
         if !super::legacy_schema::table_has_column(
@@ -4105,8 +4147,8 @@ PRAGMA user_version=171;"#)?;
         )? {
             transaction.execute_batch("ALTER TABLE session_suspend_generations ADD COLUMN history_only INTEGER NOT NULL DEFAULT 0;")?;
         }
-        transaction.execute_batch("INSERT INTO schema_migrations(version, applied_at) VALUES (174, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
-             PRAGMA user_version=174;")?;
+        transaction.execute_batch("INSERT INTO schema_migrations(version, applied_at) VALUES (176, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
+             PRAGMA user_version=176;")?;
         transaction.commit()?;
     }
     let recorded: Option<i64> =

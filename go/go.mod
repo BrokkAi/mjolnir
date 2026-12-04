@@ -7,6 +7,7 @@ require (
 	github.com/BrokkAi/acp-go v0.15.0
 	github.com/BurntSushi/toml v1.6.0
 	github.com/JohannesKaufmann/html-to-markdown/v2 v2.4.0
+	github.com/andybalholm/brotli v1.3.0
 	github.com/benbjohnson/immutable v0.4.3
 	github.com/charmbracelet/ultraviolet v0.0.0-20261008173134-6b8d4baf91b4
 	github.com/charmbracelet/x/ansi v0.11.9
