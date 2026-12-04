@@ -45,7 +45,7 @@ impl ClaudeProbe {
             managed_subagent: false,
             instruction_role: None,
             subagent_mcp_socket: None,
-            claude_mcp_socket: None,
+            util_mcp_socket: None,
             clear_context_request: None,
             context_restore: None,
             goal_recovery: Default::default(),
@@ -991,6 +991,7 @@ async fn a_move_checkpoint_waits_for_the_cancelled_claude_prompt_response() {
             "move-cut",
             RelayCommand::BeginCheckpoint {
                 reason: Some("Move".into()),
+                preserves_uncertain_steering: false,
             },
         );
         submit_relay(&mut durable, "cancel-1", RelayCommand::CancelTurn);

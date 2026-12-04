@@ -897,6 +897,8 @@ func (r *DurableRelay) appendRelayEventAfterCheckpointHold(commandID *string, ob
 		// which RelayEventDigest already validated.
 		return 0, err
 	}
+	// A journaled event moves the frontier, which ends every cut.
+	r.checkpointMailboxText = nil
 	if update, ok := event.Observation.(core.RelayObservationSessionUpdate); ok {
 		r.observeCommittedTools(&update.Update, event.RecordedAtMs)
 	}
@@ -1199,6 +1201,7 @@ func (r *DurableRelay) commitSnapshot(nextSnapshot core.RelaySnapshot) error {
 		return err
 	}
 	r.snapshot = nextSnapshot
+	r.checkpointMailboxText = nil
 	r.unpersistedJournalBytes = 0
 	if cutChanged {
 		return r.spoilCheckpointCut()

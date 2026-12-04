@@ -196,6 +196,7 @@ pub fn checkpoint_archive_input(
             primary_repository: "project".into(),
         },
         canonical_session: mj_checkpoint::archive::CanonicalSessionSnapshot {
+            uncertain_steering: None,
             pending_prompt_context: None,
             command_ledger: None,
             notification_stack: None,
@@ -244,6 +245,8 @@ pub fn resume_compatibility_config() -> Config {
         "podman".into(),
         TargetTemplate::LocalPodman {
             container: ConfigContainer {
+                gpus: None,
+                shm_size: None,
                 memory_hard_limit: None,
                 build_cache: None,
                 image: "example.invalid/hel-test:latest".into(),

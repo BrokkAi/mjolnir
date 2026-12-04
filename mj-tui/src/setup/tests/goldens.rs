@@ -814,6 +814,8 @@ fn golden_machines_without_runtimes() {
                                 TargetTemplate::SshDocker {
                                     ssh: builder.clone(),
                                     container: mj_core::config::ContainerTemplate {
+                                        gpus: None,
+                                        shm_size: None,
                                         memory_hard_limit: None,
                                         build_cache: None,
                                         image: mj_client::target::DEFAULT_IMAGE.into(),

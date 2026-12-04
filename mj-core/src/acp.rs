@@ -500,7 +500,8 @@ pub fn error_reports_missing_native_session(
         | HarnessKind::Muse
         | HarnessKind::OpenCode
         | HarnessKind::Dsh
-        | HarnessKind::Antigravity => false,
+        | HarnessKind::Antigravity
+        | HarnessKind::Mcode => false,
     }
 }
 

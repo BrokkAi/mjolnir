@@ -102,6 +102,8 @@ impl IdleWorkspaceLease {
                         command_id.clone(),
                         RelayCommand::BeginCheckpoint {
                             reason: Some("idle worker replacement".into()),
+                            preserves_uncertain_steering: protocol
+                                >= mj_core::relay::RELAY_CHECKPOINT_UNCERTAIN_STEERING_PROTOCOL,
                         },
                     )
                     .await?;
@@ -244,12 +246,15 @@ impl IdleWorkspaceLease {
                 "session must be live and idle with no queued or background work"
             );
             let command_id = new_command_id("workspace-write")?;
+            let preserves_uncertain_steering = lease.connection_mut().protocol_version()
+                >= mj_core::relay::RELAY_CHECKPOINT_UNCERTAIN_STEERING_PROTOCOL;
             lease
                 .connection_mut()
                 .submit(
                     command_id.clone(),
                     RelayCommand::BeginCheckpoint {
                         reason: Some("API workspace file write".into()),
+                        preserves_uncertain_steering,
                     },
                 )
                 .await?;

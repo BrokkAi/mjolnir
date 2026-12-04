@@ -100,6 +100,35 @@ func controllerStoreGuardTryAcquireAt(directory string) (*ControllerStoreGuard, 
 	return &ControllerStoreGuard{file: lock, instanceIdentity: instanceIdentity}, nil
 }
 
+// AcquireMigrationLockAt takes `controller.lock` for a migration that
+// publishes a store into directory. Unlike ControllerStoreGuardAcquire this
+// does not create `instance-identity`: the migration brings the source
+// store's identity, and a random one made here would have to be
+// overwritten.
+func AcquireMigrationLockAt(directory string) (*core.FileLock, error) {
+	if err := core.EnsureMayControlStore(directory, "own this data store"); err != nil {
+		return nil, err
+	}
+	if err := core.CreateOwnerOnlyDirectory(directory); err != nil {
+		return nil, fmt.Errorf("create controller data directory %s: %w", directory, err)
+	}
+	path := core.DataLayoutAt(directory).ControllerLock()
+	file, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return nil, fmt.Errorf("open controller lock %s: %w", path, err)
+	}
+	locked, err := core.TryLockFile(file, false)
+	if err != nil {
+		file.Close()
+		return nil, fmt.Errorf("lock controller store %s: %w", directory, err)
+	}
+	if !locked {
+		file.Close()
+		return nil, &StoreAlreadyOwnedError{DataDir: directory}
+	}
+	return core.NewFileLock(file), nil
+}
+
 // InstanceIdentity is the ownership identity of this store, from
 // `<data_dir>/instance-identity`.
 func (g *ControllerStoreGuard) InstanceIdentity() core.InstanceIdentity {

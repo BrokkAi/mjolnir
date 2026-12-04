@@ -711,7 +711,7 @@ pub trait SubagentBackend: Send + Sync {
         Box::pin(async move {
             let models = mj_profile_catalog::profile_config::advertised_models();
             mj_core::runtime::spawn_blocking(move || {
-                mj_store::database::load_session_usage_report(&query, models)
+                mj_store::database::load_session_usage_report(&query, models, Default::default())
             })
             .await?
         })

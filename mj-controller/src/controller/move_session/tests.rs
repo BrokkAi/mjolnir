@@ -403,6 +403,7 @@ fn cross_target_move_route_preview_and_commit_point_ownership() {
         manifest: None,
         queued_prompts: Vec::new(),
         mailbox: None,
+        uncertain_steering: None,
     }));
     let sealed = failed.recovery_session.as_ref().unwrap();
     let mut reopened = sealed.clone();
@@ -986,6 +987,7 @@ fn retrying_partially_started_move_without_queue_preserves_original_choice() {
         manifest: None,
         queued_prompts: Vec::new(),
         mailbox: None,
+        uncertain_steering: None,
     }));
     let catalog =
         crate::profile_catalog::ProfileCatalog::new(tokio_util::sync::CancellationToken::new());
@@ -1350,6 +1352,7 @@ fn cross_target_move_yields_handoff_admission_during_source_stop_and_transfer() 
             manifest: None,
             queued_prompts: Vec::new(),
             mailbox: None,
+        uncertain_steering: None,
         }));
         crate::database::save_move_operation(&transferring).unwrap();
         let gate3 = std::sync::Arc::new(crate::upgrade::Gate::default());

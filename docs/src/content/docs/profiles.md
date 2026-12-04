@@ -1086,7 +1086,7 @@ The configuration lives under `[mcp.servers.<name>]` in `config.toml`, with
 same literal, `{ from_env = "NAME" }`, and `{ from_secret = "NAME" }` forms as
 a profile, so keys belong in `secrets.toml` rather than the configuration file.
 Names are limited to ASCII letters, digits, `-`, and `_`; `mj-agents`,
-`mj-memory`, `mj-review`, and `mj-claude` are reserved for Mjolnir's servers.
+`mj-memory`, `mj-review`, and `mj-util` are reserved for Mjolnir's servers.
 
 Mjolnir passes a configured server to Codex, DSH, OpenCode, Grok, Muse, and
 Antigravity over ACP, and writes it into the staged `.claude.json` or Kimi

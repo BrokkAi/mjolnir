@@ -765,13 +765,17 @@ impl DurableRelay {
         // projection.
         let stage_snapshot = self.stages_snapshot(&event.observation);
         let staged = if stage_snapshot {
+            let start = std::time::Instant::now();
             let mut next_snapshot = self.snapshot.clone();
             apply_relay_event(&mut next_snapshot, &event)?;
+            self.timing.stage_clone_us += start.elapsed().as_micros();
+            let start = std::time::Instant::now();
             ensure_serialized_budget(
                 &next_snapshot.operational_state(),
                 RELAY_STATE_BYTE_BUDGET,
                 "relay operational state",
             )?;
+            self.timing.budget_serialize_us += start.elapsed().as_micros();
             Some(next_snapshot)
         } else {
             None
@@ -779,7 +783,15 @@ impl DurableRelay {
         self.seal_active_segment_if_needed()?;
         let journal = self.root.join(RELAY_JOURNAL_DIR);
         let path = journal.join(RELAY_ACTIVE_SEGMENT);
-        self.commit_journal_append(&journal, &path, ordinal, &encoded)?;
+        let start = std::time::Instant::now();
+        let committed = self.commit_journal_append(&journal, &path, ordinal, &encoded);
+        self.timing.journal_sync_us += start.elapsed().as_micros();
+        committed?;
+        self.timing.journal_appends += 1;
+        if matches!(&event.observation, RelayObservation::SessionUpdate { update } if matches!(update.as_ref(), SessionUpdate::AgentMessageChunk(_)))
+        {
+            self.timing.agent_message_chunk_appends += 1;
+        }
         mj_core::test_hooks::reach_test_hook("journal_append_before_snapshot_publication")?;
 
         // A delivered steer terminalizes its queued prompt. Capture the summary
@@ -1143,7 +1155,11 @@ impl DurableRelay {
     }
 
     pub(crate) fn persist_snapshot(&mut self) -> Result<()> {
-        persist_relay_snapshot(&self.root, &self.snapshot)?;
+        let start = std::time::Instant::now();
+        let result = persist_relay_snapshot(&self.root, &self.snapshot);
+        self.timing.snapshot_persist_us += start.elapsed().as_micros();
+        result?;
+        self.timing.snapshot_persists += 1;
         self.unpersisted_journal_bytes = 0;
         Ok(())
     }
@@ -1165,7 +1181,11 @@ impl DurableRelay {
                     .as_ref()
                     .map(|c| &c.text)
                 || self.snapshot.native_use_evidence != next_snapshot.native_use_evidence);
-        persist_relay_snapshot(&self.root, &next_snapshot)?;
+        let start = std::time::Instant::now();
+        let result = persist_relay_snapshot(&self.root, &next_snapshot);
+        self.timing.snapshot_persist_us += start.elapsed().as_micros();
+        result?;
+        self.timing.snapshot_persists += 1;
         self.snapshot = next_snapshot;
         self.checkpoint_mailbox_text = None;
         self.unpersisted_journal_bytes = 0;
@@ -1191,7 +1211,9 @@ impl DurableRelay {
         // Sealing moves the active segment's events into a new file, so any
         // replay plan already captured stops describing the journal here.
         self.invalidate_replay_plans();
-        seal_active_relay_segment(&journal, &mut self.journal_spans[index])
+        seal_active_relay_segment(&journal, &mut self.journal_spans[index])?;
+        self.timing.segment_seals += 1;
+        Ok(())
     }
 
     fn record_journal_append(&mut self, active: &Path, event: &RelayEvent) {

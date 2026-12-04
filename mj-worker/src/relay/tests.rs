@@ -750,11 +750,6 @@ fn uncertain_steering_survives_restart_and_requires_explicit_retry() {
             prompt: vec![ContentBlock::from("next")],
         },
     );
-    submit_relay(
-        &mut relay,
-        "checkpoint-earlier",
-        RelayCommand::BeginCheckpoint { reason: None },
-    );
     let steer = RelayCommand::Steer {
         active_prompt_id: "prompt-first".into(),
         queued_prompt_id: "prompt-queued".into(),
@@ -777,6 +772,14 @@ fn uncertain_steering_survives_restart_and_requires_explicit_retry() {
             .queued_command_id,
         "prompt-queued"
     );
+    submit_relay(
+        &mut relay,
+        "checkpoint-earlier",
+        RelayCommand::BeginCheckpoint {
+            reason: None,
+            preserves_uncertain_steering: false,
+        },
+    );
     relay
         .record_command_interrupted(
             "steer-first",
@@ -792,16 +795,89 @@ fn uncertain_steering_survives_restart_and_requires_explicit_retry() {
         )
         .unwrap();
     assert!(relay.claim_pending_commands(true).unwrap().is_empty());
+    let legacy: RelayCommand = serde_json::from_value(
+        serde_json::json!({"type":"begin_checkpoint", "data": {"reason": null}}),
+    )
+    .unwrap();
+    assert_eq!(
+        legacy.minimum_protocol(),
+        mj_core::relay::RELAY_MIN_PROTOCOL_VERSION
+    );
+    assert!(
+        relay
+            .submit_command("checkpoint-legacy", legacy)
+            .unwrap()
+            .is_err()
+    );
     assert!(
         relay
             .submit_command(
                 "checkpoint-held",
-                RelayCommand::BeginCheckpoint { reason: None }
+                RelayCommand::BeginCheckpoint {
+                    reason: None,
+                    preserves_uncertain_steering: false
+                }
             )
             .unwrap()
             .is_err()
     );
+    submit_relay(
+        &mut relay,
+        "prompt-behind",
+        RelayCommand::Prompt {
+            prompt: vec![ContentBlock::from("behind")],
+        },
+    );
+    assert_eq!(relay.operational_state().facts().queued_commands, 0);
+    assert!(relay.claim_pending_commands(true).unwrap().is_empty());
     drop(relay);
+    let mut relay = DurableRelay::open(temp.path(), SESSION, "test").unwrap();
+    assert_eq!(
+        relay.operational_state().steering.unwrap().status,
+        mj_core::relay::SteeringStatus::Unconfirmed
+    );
+    assert!(relay.claim_pending_commands(true).unwrap().is_empty());
+    let capable = RelayCommand::BeginCheckpoint {
+        reason: None,
+        preserves_uncertain_steering: true,
+    };
+    assert_eq!(
+        capable.minimum_protocol(),
+        mj_core::relay::RELAY_CHECKPOINT_UNCERTAIN_STEERING_PROTOCOL
+    );
+    submit_relay(&mut relay, "checkpoint-capable", capable);
+    assert_eq!(
+        relay.claim_pending_commands(true).unwrap()[0].command_id,
+        "checkpoint-capable"
+    );
+    relay.record_checkpoint_ready("checkpoint-capable").unwrap();
+    submit_release(&mut relay, "release-capable", "checkpoint-capable");
+    submit_relay(
+        &mut relay,
+        "resolve-steering",
+        RelayCommand::ResolveSteering {
+            steering_id: "steer-first".into(),
+        },
+    );
+    let claimed = relay.claim_pending_commands(true).unwrap();
+    assert_eq!(claimed.len(), 1);
+    assert_eq!(claimed[0].command_id, "prompt-queued");
+}
+
+#[test]
+fn archive_seed_keeps_uncertain_steering_until_explicit_retry() {
+    let temp = tempfile::tempdir().unwrap();
+    let seed = serde_json::json!({
+        "event_frontier": 0,
+        "event_frontier_digest": RELAY_EVENT_GENESIS_DIGEST,
+        "queued_prompts": [{"command_id":"prompt-queued", "queued_at_ms": 1, "content":[{"type":"text", "text":"next"}]}],
+        "uncertain_steering": {"command_id":"steer-first", "active_prompt_id":"prompt-first", "queued_prompt_id":"prompt-queued", "message":"connection lost"}
+    });
+    fs::write(
+        mj_core::relay::restored_relay_seed_path(temp.path()),
+        serde_json::to_vec(&seed).unwrap(),
+    )
+    .unwrap();
     let mut relay = DurableRelay::open(temp.path(), SESSION, "test").unwrap();
     assert_eq!(
         relay.operational_state().steering.unwrap().status,
@@ -815,9 +891,29 @@ fn uncertain_steering_survives_restart_and_requires_explicit_retry() {
             steering_id: "steer-first".into(),
         },
     );
-    let claimed = relay.claim_pending_commands(true).unwrap();
-    assert_eq!(claimed.len(), 1);
-    assert_eq!(claimed[0].command_id, "prompt-queued");
+    assert_eq!(
+        relay.claim_pending_commands(true).unwrap()[0].command_id,
+        "prompt-queued"
+    );
+    let second = tempfile::tempdir().unwrap();
+    fs::write(
+        mj_core::relay::restored_relay_seed_path(second.path()),
+        serde_json::to_vec(&seed).unwrap(),
+    )
+    .unwrap();
+    let mut relay = DurableRelay::open(second.path(), SESSION, "test").unwrap();
+    submit_relay(
+        &mut relay,
+        "remove-queued",
+        RelayCommand::RemoveQueuedPrompt {
+            queued_command_id: "prompt-queued".into(),
+        },
+    );
+    assert!(relay.operational_state().queued_prompts.is_empty());
+    assert_eq!(
+        relay.operational_state().steering.unwrap().status,
+        mj_core::relay::SteeringStatus::Resolved
+    );
 }
 
 /// A relay whose bridge advertises steering, with `prompt-first` running.
@@ -1532,7 +1628,10 @@ fn slash_commands_and_waiting_checkpoints_are_not_steered() {
     submit_relay(
         &mut relay,
         "checkpoint-1",
-        RelayCommand::BeginCheckpoint { reason: None },
+        RelayCommand::BeginCheckpoint {
+            reason: None,
+            preserves_uncertain_steering: false,
+        },
     );
     queue_prompt(&mut relay, "prompt-second", "/home/me/notes.txt is wrong");
     assert!(
@@ -2485,6 +2584,7 @@ fn restored_prompt_context_waits_for_a_prompt_and_survives_an_interruption() {
     let temp = tempfile::tempdir().unwrap();
     let text = "<hel-background>memory</hel-background>";
     let seed = mj_core::relay::RestoredRelaySeed {
+        uncertain_steering: None,
         pending_prompt_context: Some(text.into()),
         command_ledger: None,
         assessment_state: None,
@@ -2529,7 +2629,10 @@ fn restored_prompt_context_waits_for_a_prompt_and_survives_an_interruption() {
     submit_relay(
         &mut relay,
         "during-prompt-barrier",
-        RelayCommand::BeginCheckpoint { reason: None },
+        RelayCommand::BeginCheckpoint {
+            reason: None,
+            preserves_uncertain_steering: false,
+        },
     );
     assert!(relay.claim_pending_commands(true).unwrap().is_empty());
     relay
@@ -3213,6 +3316,7 @@ fn checkpoint_barrier_pauses_offline_prompt_promotion_until_release() {
         "barrier-command",
         RelayCommand::BeginCheckpoint {
             reason: Some("test".into()),
+            preserves_uncertain_steering: false,
         },
     );
     submit_relay(&mut relay, "after-barrier", prompt("later"));
@@ -3242,7 +3346,10 @@ fn controller_disconnect_cannot_leave_checkpoint_barrier_paused() {
     submit_relay(
         &mut relay,
         "barrier-disconnect",
-        RelayCommand::BeginCheckpoint { reason: None },
+        RelayCommand::BeginCheckpoint {
+            reason: None,
+            preserves_uncertain_steering: false,
+        },
     );
     submit_relay(&mut relay, "queued-offline", prompt("continue"));
     assert_eq!(relay.claim_pending_commands(true).unwrap().len(), 1);
@@ -3318,7 +3425,10 @@ fn releasing_a_checkpoint_requires_that_exact_ready_barrier() {
     submit_relay(
         &mut relay,
         "unready-barrier",
-        RelayCommand::BeginCheckpoint { reason: None },
+        RelayCommand::BeginCheckpoint {
+            reason: None,
+            preserves_uncertain_steering: false,
+        },
     );
     assert_eq!(relay.claim_pending_commands(true).unwrap().len(), 1);
     let unready = submit_release(&mut relay, "release-unready", "unready-barrier");
@@ -3463,12 +3573,18 @@ fn checkpoint_barriers_are_serialized_and_only_exact_completion_releases_them() 
     submit_relay(
         &mut relay,
         "first-barrier",
-        RelayCommand::BeginCheckpoint { reason: None },
+        RelayCommand::BeginCheckpoint {
+            reason: None,
+            preserves_uncertain_steering: false,
+        },
     );
     submit_relay(
         &mut relay,
         "second-barrier",
-        RelayCommand::BeginCheckpoint { reason: None },
+        RelayCommand::BeginCheckpoint {
+            reason: None,
+            preserves_uncertain_steering: false,
+        },
     );
 
     let first = relay.claim_pending_commands(true).unwrap();
@@ -3523,7 +3639,10 @@ fn checkpoint_waits_for_earlier_queued_control_and_freezes_later_control() {
     submit_relay(
         &mut relay,
         "control-barrier",
-        RelayCommand::BeginCheckpoint { reason: None },
+        RelayCommand::BeginCheckpoint {
+            reason: None,
+            preserves_uncertain_steering: false,
+        },
     );
 
     let control = relay.claim_pending_commands(true).unwrap();
@@ -4781,7 +4900,10 @@ fn a_harness_turn_holds_the_checkpoint_barrier_until_it_settles() {
     submit_relay(
         &mut relay,
         "barrier-command",
-        RelayCommand::BeginCheckpoint { reason: None },
+        RelayCommand::BeginCheckpoint {
+            reason: None,
+            preserves_uncertain_steering: false,
+        },
     );
     assert!(
         relay.claim_pending_commands(true).unwrap().is_empty(),
@@ -4858,7 +4980,10 @@ fn a_prompt_queued_during_a_harness_turn_waits_then_dispatches_once() {
     submit_relay(
         &mut relay,
         "barrier-command",
-        RelayCommand::BeginCheckpoint { reason: None },
+        RelayCommand::BeginCheckpoint {
+            reason: None,
+            preserves_uncertain_steering: false,
+        },
     );
     submit_relay(&mut relay, "typed-after-barrier", prompt("wait for me"));
 
@@ -7801,7 +7926,10 @@ fn an_in_flight_prompt_blocks_checkpoint_barrier_admission() {
     submit_relay(
         &mut relay,
         "barrier-command",
-        RelayCommand::BeginCheckpoint { reason: None },
+        RelayCommand::BeginCheckpoint {
+            reason: None,
+            preserves_uncertain_steering: false,
+        },
     );
     assert!(
         relay.claim_pending_commands(true).unwrap().is_empty(),
@@ -7894,12 +8022,33 @@ fn cancel_turn_bypasses_a_pending_checkpoint_without_steering_the_queue() {
         relay.claim_pending_commands(true).unwrap()[0].command_id,
         "active-prompt"
     );
+    submit_relay(&mut relay, "queued-prompt", prompt("leave queued"));
+    submit_relay(
+        &mut relay,
+        "steer-first",
+        RelayCommand::Steer {
+            active_prompt_id: "active-prompt".into(),
+            queued_prompt_id: "queued-prompt".into(),
+        },
+    );
+    assert_eq!(
+        relay.claim_pending_commands(true).unwrap()[0].command_id,
+        "steer-first"
+    );
+    assert_eq!(
+        relay
+            .operational_state()
+            .routine_checkpoint_wait(HarnessKind::Antigravity),
+        Some(mj_core::activity::CheckpointWait::SteeringSettling),
+    );
     submit_relay(
         &mut relay,
         "pending-checkpoint",
-        RelayCommand::BeginCheckpoint { reason: None },
+        RelayCommand::BeginCheckpoint {
+            reason: None,
+            preserves_uncertain_steering: false,
+        },
     );
-    submit_relay(&mut relay, "queued-prompt", prompt("leave queued"));
     submit_relay(&mut relay, "cancel-turn", RelayCommand::CancelTurn);
 
     let claimed = relay.claim_pending_commands(true).unwrap();
@@ -7917,6 +8066,30 @@ fn cancel_turn_bypasses_a_pending_checkpoint_without_steering_the_queue() {
     assert!(state.harness_turn.is_none());
     assert_eq!(queued_command_ids(&relay), vec!["queued-prompt"]);
     assert!(state.checkpoint_barrier.is_none());
+    relay
+        .record_command_completed(
+            "steer-first",
+            RelayCommandOutcome::SteeringReturned {
+                queued_command_id: "queued-prompt".into(),
+            },
+        )
+        .unwrap();
+    relay
+        .record_command_completed(
+            "active-prompt",
+            RelayCommandOutcome::Prompt {
+                work_facts: None,
+                diagnostic: None,
+                stop_reason: "cancelled".into(),
+                usage: None,
+            },
+        )
+        .unwrap();
+    let claimed = relay.claim_pending_commands(true).unwrap();
+    assert_eq!(claimed.len(), 1);
+    assert_eq!(claimed[0].command_id, "pending-checkpoint");
+    relay.record_checkpoint_ready("pending-checkpoint").unwrap();
+    assert_eq!(queued_command_ids(&relay), vec!["queued-prompt"]);
 }
 
 #[test]
@@ -7928,7 +8101,10 @@ fn cancel_turn_bypasses_a_pending_checkpoint_for_an_autonomous_turn() {
     submit_relay(
         &mut relay,
         "pending-checkpoint",
-        RelayCommand::BeginCheckpoint { reason: None },
+        RelayCommand::BeginCheckpoint {
+            reason: None,
+            preserves_uncertain_steering: false,
+        },
     );
     submit_relay(&mut relay, "queued-prompt", prompt("leave queued"));
     submit_relay(&mut relay, "cancel-turn", RelayCommand::CancelTurn);
@@ -7962,7 +8138,10 @@ fn cancel_turn_never_bypasses_an_admitted_checkpoint() {
     submit_relay(
         &mut relay,
         "admitted-checkpoint",
-        RelayCommand::BeginCheckpoint { reason: None },
+        RelayCommand::BeginCheckpoint {
+            reason: None,
+            preserves_uncertain_steering: false,
+        },
     );
     assert_eq!(
         relay.claim_pending_commands(true).unwrap()[0].command_id,
@@ -8317,7 +8496,10 @@ fn goal_controls_bypass_work_and_checkpoints_without_consuming_prompts() {
         submit_relay(
             &mut relay,
             "checkpoint",
-            RelayCommand::BeginCheckpoint { reason: None },
+            RelayCommand::BeginCheckpoint {
+                reason: None,
+                preserves_uncertain_steering: false,
+            },
         );
         submit_relay(&mut relay, "queued-work", prompt("leave queued"));
         for action in GoalControlAction::ALL {
@@ -10060,6 +10242,52 @@ fn mailbox_fixture_event(key: &str, wake: bool) -> mj_core::mailbox::MailboxEven
     }
 }
 
+#[test]
+fn relay_timing_persistence_counters_track_mailbox_chunks_and_acknowledgements() {
+    let root = tempfile::tempdir().unwrap();
+    let mut relay = DurableRelay::open(root.path(), SESSION, "test").unwrap();
+    let before = relay.timing;
+    let (_, count, _) = request_mailbox_drain_for_test(&mut relay, "empty");
+    assert_eq!(count, 0);
+    assert_eq!(
+        relay.timing.drain_mailbox_persists,
+        before.drain_mailbox_persists
+    );
+    relay
+        .record_session_update(agent_text_chunk("chunk"))
+        .unwrap();
+    assert_eq!(
+        relay.timing.agent_message_chunk_appends,
+        before.agent_message_chunk_appends + 1
+    );
+    submit_relay(
+        &mut relay,
+        "timing-deliver-command",
+        RelayCommand::DeliverMailboxEvent {
+            event: mailbox_fixture_event("timing", false),
+        },
+    );
+    let (_, count, lease) = request_mailbox_drain_for_test(&mut relay, "drain");
+    assert_eq!(count, 1);
+    assert!(relay.timing.drain_mailbox_persists > before.drain_mailbox_persists);
+    acknowledge_mailbox_for_test(&mut relay, "ack-mailbox", &lease.unwrap());
+    assert!(relay.timing.ack_mailbox_persists > before.ack_mailbox_persists);
+    let ordinal = relay.snapshot.latest_ordinal;
+    let digest = relay.snapshot.latest_digest.clone();
+    let response = relay.handle(relay_request(
+        "ack",
+        RelayRequest::Acknowledge {
+            through_ordinal: ordinal,
+            through_digest: digest,
+        },
+    ));
+    assert!(matches!(response.body, RelayResponseBody::Ok { .. }));
+    assert_eq!(
+        relay.timing.acknowledge_snapshot_persists,
+        before.acknowledge_snapshot_persists + 1
+    );
+}
+
 fn request_mailbox_drain_for_test(
     relay: &mut DurableRelay,
     request_id: &str,
@@ -11195,7 +11423,10 @@ fn mailbox_wake_waits_for_checkpoint_close_and_cancellation() {
     submit_relay(
         &mut relay,
         "wake-checkpoint",
-        RelayCommand::BeginCheckpoint { reason: None },
+        RelayCommand::BeginCheckpoint {
+            reason: None,
+            preserves_uncertain_steering: false,
+        },
     );
     let event = mailbox_fixture_event("barrier-wake-event", true);
     submit_relay(
@@ -12148,6 +12379,7 @@ fn offline_queue_discard_precedes_reopen_promotion_and_requires_exclusive_root_o
     drop(repeated);
     let seed_root = tempfile::tempdir().unwrap();
     let seed = mj_core::relay::RestoredRelaySeed {
+        uncertain_steering: None,
         pending_prompt_context: None,
         command_ledger: None,
         assessment_state: None,
@@ -13925,7 +14157,10 @@ fn checkpoint_native_use_returns_worker_evidence_at_cut_and_refuses_off_cut() {
     submit_relay(
         &mut recovered,
         "recovered-barrier",
-        RelayCommand::BeginCheckpoint { reason: None },
+        RelayCommand::BeginCheckpoint {
+            reason: None,
+            preserves_uncertain_steering: false,
+        },
     );
     recovered.dispatch_checkpoint_only().unwrap();
     let recovered_cut = recovered.operational_state().checkpoint_ready.unwrap();
@@ -13980,6 +14215,7 @@ fn restored_schema_15_seed_preserves_load_before_replace_and_used_or_unknown_evi
     //    record replaced_unused_native_session_id and reset evidence to the fresh ID.
     let temp = tempfile::tempdir().unwrap();
     let unused_seed = mj_core::relay::RestoredRelaySeed {
+        uncertain_steering: None,
         pending_prompt_context: None,
         command_ledger: None,
         assessment_state: None,
@@ -14032,6 +14268,7 @@ fn restored_schema_15_seed_preserves_load_before_replace_and_used_or_unknown_evi
     for usage in [NativeSessionUse::Unknown, NativeSessionUse::Used] {
         let dir = tempfile::tempdir().unwrap();
         let seed = mj_core::relay::RestoredRelaySeed {
+            uncertain_steering: None,
             pending_prompt_context: None,
             command_ledger: None,
             assessment_state: None,

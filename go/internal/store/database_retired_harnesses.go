@@ -314,8 +314,12 @@ func retiredContainerAllocationsWith(connection Queryer, sessionID string) (*ret
 		return nil, err
 	}
 	allocation := retiredResourceAllocation(sessionID, stored)
-	rows, err := connection.Query(`SELECT w.target_template_id, w.kind, w.host, w.resource_id, w.address, w.workspace,
-                w.worker_id, w.workspace_storage, w.borrowed_from
+	extra, err := environmentWorkersDataRoot(connection, "w.data_root")
+	if err != nil {
+		return nil, err
+	}
+	rows, err := connection.Query(`SELECT w.target_template_id, w.worker_session_id, w.kind, w.host, w.resource_id, w.address, w.workspace,
+                w.worker_id, w.workspace_storage, w.borrowed_from, `+extra+`
          FROM environments e JOIN environment_workers w ON w.lease_id=e.target_lease_id
          WHERE e.owner_session_id=?1 AND e.phase<>'reclaimed' ORDER BY e.environment_id`, sessionID)
 	if err != nil {
@@ -324,11 +328,15 @@ func retiredContainerAllocationsWith(connection Queryer, sessionID string) (*ret
 	defer rows.Close()
 	containers := retiredContainerAllocations{}
 	for rows.Next() {
-		row, err := scanSQLRow(rows, 9)
+		row, err := scanSQLRow(rows, 11)
 		if err != nil {
 			return nil, err
 		}
-		target, err := decodeTarget(row, 1)
+		workerSessionID, err := sqlRowText(row, 1)
+		if err != nil {
+			return nil, err
+		}
+		target, err := decodeTarget(row, 2, workerSessionID)
 		if err != nil {
 			return nil, err
 		}

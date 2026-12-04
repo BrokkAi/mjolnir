@@ -1094,6 +1094,7 @@ fn managed_harness_description(kind: mj_core::config::HarnessKind) -> &'static s
         HarnessKind::OpenCode => "OpenCode provider login or an API key",
         HarnessKind::Dsh => "DeepSeek API key",
         HarnessKind::Antigravity => "Google OAuth login",
+        HarnessKind::Mcode => "MiniMax OAuth login",
     }
 }
 

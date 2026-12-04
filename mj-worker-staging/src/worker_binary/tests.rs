@@ -4253,7 +4253,8 @@ fn staging_leaves_harness_owned_skills_to_the_harness() {
             | HarnessKind::Muse
             | HarnessKind::OpenCode
             | HarnessKind::Dsh
-            | HarnessKind::Antigravity => &[],
+            | HarnessKind::Antigravity
+            | HarnessKind::Mcode => &[],
         };
         let home = tempfile::tempdir().unwrap();
         let skill = format!("{}/review/SKILL.md", kind.synced_skill_dirs()[0]);
@@ -4453,6 +4454,8 @@ fn the_jev_switch_reaches_the_worker_and_removes_the_key() {
     };
     let template = mj_core::config::TargetTemplate::LocalPodman {
         container: mj_core::config::ContainerTemplate {
+            gpus: None,
+            shm_size: None,
             memory_hard_limit: None,
             build_cache: None,
             image: "ubuntu:24.04".to_owned(),
@@ -4722,6 +4725,8 @@ fn launches_on_every_target(
     let bundle = crate::database::test_fixtures::local_bundle(Path::new("/src/project"));
     let container = mj_core::config::TargetTemplate::LocalPodman {
         container: mj_core::config::ContainerTemplate {
+            gpus: None,
+            shm_size: None,
             memory_hard_limit: None,
             build_cache: None,
             image: "ubuntu:24.04".to_owned(),
@@ -4908,6 +4913,8 @@ fn podman_harnesses_inherit_container_home_and_claude_gets_the_sandbox_marker() 
     session.container_workspace = Some(workspace.clone());
     let docker = mj_core::config::TargetTemplate::LocalDocker {
         container: mj_core::config::ContainerTemplate {
+            gpus: None,
+            shm_size: None,
             memory_hard_limit: None,
             build_cache: None,
             image: mj_core::config::DEFAULT_SESSION_IMAGE.to_owned(),
@@ -4952,6 +4959,8 @@ fn a_cached_container_launch_pins_the_recorded_target_root_and_container_policy(
     let workspace = targets::new_container_workspace(session_id).unwrap();
     let docker = mj_core::config::TargetTemplate::LocalDocker {
         container: mj_core::config::ContainerTemplate {
+            gpus: None,
+            shm_size: None,
             memory_hard_limit: None,
             build_cache: None,
             image: mj_core::config::DEFAULT_SESSION_IMAGE.to_owned(),
@@ -5256,6 +5265,8 @@ fn a_child_in_a_remote_container_takes_its_login_in_its_own_staged_home() {
             extra_args: Vec::new(),
         },
         container: mj_core::config::ContainerTemplate {
+            gpus: None,
+            shm_size: None,
             memory_hard_limit: None,
             build_cache: None,
             image: "ghcr.io/brokkai/mjolnir/session-base:latest".to_owned(),
@@ -5842,6 +5853,7 @@ fn remote_upgrade_prepares_managed_harness_without_touching_running_worker() {
         accepted_reload_operation_id: None,
         cpu_accounting: Default::default(),
         no_github_credentials: false,
+        github_subscribe: false,
         oracle: false,
         orchestrator: false,
         orchestrators_enabled: false,
@@ -6020,6 +6032,7 @@ fn local_upgrade_preflight_uses_current_binary_and_preserves_launch_policy() {
         accepted_reload_operation_id: None,
         cpu_accounting: Default::default(),
         no_github_credentials: false,
+        github_subscribe: false,
         oracle: false,
         orchestrator: false,
         orchestrators_enabled: false,
@@ -6298,6 +6311,14 @@ fn fixture_home_entries(kind: HarnessKind) -> &'static [(&'static str, bool)] {
             ("antigravity-cli/conversations/old.db", false),
             ("settings.json", false),
         ],
+        HarnessKind::Mcode => &[
+            ("config.yaml", true),
+            ("preferences/mcode-region.json", true),
+            ("AGENTS.md", true),
+            ("skills/review/SKILL.md", true),
+            ("sessions/native/session.json", false),
+            ("auth/prod/en/mcode-public/auth.json", false),
+        ],
         // dsh-acp keeps only its sessions, written atomically through a
         // temporary file beside each record.
         HarnessKind::Dsh => &[
@@ -6381,6 +6402,12 @@ fn a_staged_home_gets_the_login_and_settings_and_no_native_history() {
             .filter(|(_, staged)| *staged)
             .map(|(path, _)| (*path).to_owned())
             .collect::<std::collections::BTreeSet<_>>();
+        if kind == HarnessKind::Mcode {
+            let config = std::fs::read_to_string(staged.path().join("config.yaml")).unwrap();
+            assert!(config.contains("minimaxModelSource: minimax_api_key"));
+            assert!(config.contains("${MINIMAX_API_KEY}"));
+            assert!(config.contains("defaultModel: minimax_api/MiniMax-M4"));
+        }
         if kind == HarnessKind::OpenCode {
             expected.insert(kind.credential_file_name().to_owned());
             let logins: serde_json::Value = serde_json::from_slice(

@@ -806,7 +806,8 @@ pub struct CreateSessionRequest {
     /// With `at`, start the workspace with `at`, `base` and their ancestors
     /// only: no `origin` remote, remote-tracking refs, tags, or clone-cache
     /// objects. `base` must then be a full commit object ID, and the bundle
-    /// must hold one repository. The session cannot be resumed or moved.
+    /// must hold one repository. Resume and Move keep this limit: the
+    /// workspace gets back only that history and the session's own work.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub no_later_history: bool,
     /// Omitted uses the selected profile's subagent setting.

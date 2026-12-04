@@ -183,10 +183,10 @@ fn cli_login_targets_only_the_selected_profile_home_for_every_harness() {
             .output()
             .unwrap();
 
-        if kind == HarnessKind::Dsh {
+        if matches!(kind, HarnessKind::Dsh | HarnessKind::Mcode) {
             assert!(
                 !output.status.success(),
-                "dsh login should refuse without invoking dsh"
+                "API-key harness login should refuse without invoking its CLI"
             );
             continue;
         }

@@ -1843,6 +1843,7 @@ fn fixture(temp: &Path) -> (CheckpointExportSpec, PathBuf) {
                 origin_override: None,
             }],
             canonical_session: CanonicalSessionSnapshot {
+                uncertain_steering: None,
                 command_ledger: None,
                 assessment_state: None,
                 notification_stack: None,
@@ -2583,6 +2584,7 @@ fn checkpoint_collects_the_configured_memory_replica_for_non_claude_harnesses() 
         accepted_reload_operation_id: None,
         cpu_accounting: Default::default(),
         no_github_credentials: false,
+        github_subscribe: false,
         oracle: false,
         orchestrator: false,
         orchestrators_enabled: false,
@@ -4584,8 +4586,71 @@ fn a_native_restore_says_whether_the_continued_session_ever_received_a_prompt() 
 #[test]
 fn restore_seeds_the_relay_frontier_and_can_discard_queued_prompts() {
     let temp = tempfile::tempdir().unwrap();
-    let (spec, _) = fixture(temp.path());
+    let (mut spec, _) = fixture(temp.path());
+    let steering = mj_core::archive::CanonicalUncertainSteering {
+        command_id: "steer-first".into(),
+        active_prompt_id: "prompt-first".into(),
+        queued_prompt_id: spec.canonical_session.queued_prompts[0].command_id.clone(),
+        message: Some("connection lost".into()),
+    };
+    spec.canonical_session.uncertain_steering = Some(steering.clone());
+    spec.canonical_session.mailbox = Some(mj_core::archive::CanonicalMailbox {
+        quota_input: mj_core::archive::CanonicalQuotaInput {
+            pending: vec![json!({"type":"text", "text":"retained"})],
+            ..Default::default()
+        },
+        ..Default::default()
+    });
     export_checkpoint(&spec).unwrap();
+
+    assert_eq!(
+        read_archive_verified(&spec.output_path)
+            .unwrap()
+            .manifest
+            .schema_version,
+        crate::archive::ARCHIVE_SCHEMA_VERSION_UNCERTAIN_STEERING
+    );
+    let mismatched = temp.path().join("uncertain-schema-17.zip");
+    copy_archive_with_schema(
+        &spec.output_path,
+        &mismatched,
+        crate::archive::ARCHIVE_SCHEMA_VERSION_QUOTA_INPUT,
+    );
+    assert!(
+        format!("{:#}", read_archive_verified(&mismatched).unwrap_err())
+            .contains("uncertain steering requires archive schema")
+    );
+    let mut legacy = spec.canonical_session.clone();
+    legacy.uncertain_steering = None;
+    let missing = temp.path().join("uncertain-missing.zip");
+    copy_archive_with_canonical_session(&spec.output_path, &missing, &legacy);
+    assert!(
+        format!("{:#}", read_archive_verified(&missing).unwrap_err())
+            .contains("requires uncertain steering")
+    );
+    let legacy_archive = temp.path().join("legacy-17.zip");
+    copy_archive_with_schema(
+        &missing,
+        &legacy_archive,
+        crate::archive::ARCHIVE_SCHEMA_VERSION_QUOTA_INPUT,
+    );
+    let legacy_root = temp.path().join("legacy-relay");
+    restore_checkpoint(
+        &CheckpointRestoreSpec {
+            report_root: None,
+            archive_path: legacy_archive,
+            workspace_root: spec.workspace_root.clone(),
+            relay_root: legacy_root.clone(),
+            harness_home: temp.path().join("legacy-harness"),
+            restore_repositories: false,
+            restore_native: false,
+            queue_policy: QueueRestorePolicy::Restore,
+            primary_repository_root: None,
+        },
+        &SystemGit,
+    )
+    .unwrap();
+    assert!(restored_seed(&legacy_root).uncertain_steering.is_none());
 
     let kept = restored_seed(&restore_into(temp.path(), &spec, false));
     assert_eq!(kept.event_frontier, spec.canonical_session.event_frontier);
@@ -4595,6 +4660,12 @@ fn restore_seeds_the_relay_frontier_and_can_discard_queued_prompts() {
     );
     assert_eq!(kept.queued_prompts, spec.canonical_session.queued_prompts);
 
+    assert_eq!(kept.uncertain_steering, Some(steering.clone()));
+    let deferred =
+        relay_seed_for_restore(&spec.canonical_session, true, QueueRestorePolicy::Defer).unwrap();
+    assert_eq!(deferred.uncertain_steering, Some(steering));
+    assert_eq!(deferred.queued_prompts.len(), 1);
+
     let relay_root = restore_into(temp.path(), &spec, true);
     let discarded = restored_seed(&relay_root);
     assert_eq!(
@@ -4602,6 +4673,7 @@ fn restore_seeds_the_relay_frontier_and_can_discard_queued_prompts() {
         spec.canonical_session.event_frontier
     );
     assert!(discarded.queued_prompts.is_empty());
+    assert!(discarded.uncertain_steering.is_none());
     assert!(!relay_root.join("events.jsonl").exists());
 }
 
@@ -4944,7 +5016,7 @@ fn incompatible_schema_is_rejected_before_restore_mutates_target() {
     for schema_version in [
         1,
         crate::archive::ARCHIVE_SCHEMA_VERSION + 1,
-        crate::archive::ARCHIVE_SCHEMA_VERSION_QUOTA_INPUT + 1,
+        crate::archive::ARCHIVE_SCHEMA_VERSION_UNCERTAIN_STEERING + 1,
     ] {
         let incompatible = temp
             .path()
@@ -6100,6 +6172,7 @@ fn restore_checkpoint_with_notices_uses_primary_repository_root_for_origin_delta
 #[test]
 fn native_use_evidence_overrides_empty_transcript_and_content_matches_detects_change() {
     let base_empty = CanonicalSessionSnapshot {
+        uncertain_steering: None,
         command_ledger: None,
         assessment_state: None,
         notification_stack: None,

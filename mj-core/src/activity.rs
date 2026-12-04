@@ -55,6 +55,9 @@ pub struct ActivityFacts {
     pub turn_started_at_ms: Option<i64>,
     /// Commands accepted and waiting behind the one in flight.
     pub queued_commands: usize,
+    /// A steering request is still settling.
+    #[serde(default)]
+    pub steering_settling: bool,
     /// Tool calls the agent has open, oldest first.
     pub tools_in_flight: Vec<InFlightToolCall>,
     /// Oldest start among background commands and user shells.
@@ -123,6 +126,7 @@ impl Default for ActivityFacts {
             harness_turn_started_at_ms: None,
             turn_started_at_ms: None,
             queued_commands: 0,
+            steering_settling: false,
             tools_in_flight: Vec::new(),
             background_started_at_ms: None,
             background_commands: 0,
@@ -827,6 +831,8 @@ pub fn checkpoint_blocker(facts: &ActivityFacts, harness: HarnessKind) -> Option
 /// Why a routine checkpoint has to wait.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CheckpointWait {
+    /// A steering request is still settling.
+    SteeringSettling,
     /// Provider-owned work that a checkpoint cut would capture half done. The
     /// text is [`checkpoint_blocker`]'s reason.
     ProviderWork(&'static str),
@@ -851,6 +857,9 @@ pub fn routine_checkpoint_wait(
     facts: &ActivityFacts,
     harness: HarnessKind,
 ) -> Option<CheckpointWait> {
+    if facts.steering_settling {
+        return Some(CheckpointWait::SteeringSettling);
+    }
     if let Some(reason) = checkpoint_blocker(facts, harness) {
         return Some(CheckpointWait::ProviderWork(reason));
     }

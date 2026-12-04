@@ -71,6 +71,11 @@ pub trait GithubWatchHost: Send + Sync + 'static {
     /// Check the live setting so disabling delivery stops an in-flight poll.
     fn github_events_enabled(&self) -> bool;
 
+    fn github_token_for_session(
+        &self,
+        session_id: &str,
+    ) -> impl Future<Output = Result<Option<String>>> + Send;
+
     fn github_token_for_repository(
         &self,
         owner: &str,
@@ -84,6 +89,155 @@ pub struct GithubWatchSnapshot {
     pub enabled: bool,
     pub config: GithubWatchConfig,
     pub state: State,
+}
+
+/// The issue or pull request registered for a session.
+#[derive(Debug, serde::Serialize)]
+pub struct GithubSubscribeResult {
+    pub owner: String,
+    pub repo: String,
+    pub number: i64,
+    pub kind: String,
+    pub title: String,
+    pub url: String,
+    pub subscribed_at: String,
+}
+
+pub async fn subscribe_session(
+    host: &Arc<impl GithubWatchHost>,
+    session_id: &str,
+    target: &str,
+) -> Result<GithubSubscribeResult> {
+    subscribe_session_at(host, session_id, target, None).await
+}
+
+pub async fn subscribe_session_at(
+    host: &Arc<impl GithubWatchHost>,
+    session_id: &str,
+    target: &str,
+    requested_at_ms: Option<i64>,
+) -> Result<GithubSubscribeResult> {
+    let snapshot = host.github_watch_snapshot();
+    ensure!(
+        snapshot.enabled,
+        "GitHub Watch is disabled in Mjolnir configuration."
+    );
+    let session = snapshot
+        .state
+        .sessions
+        .get(session_id)
+        .context("session not found")?;
+    ensure!(
+        session.state != SessionState::DestroyedWithDataLoss,
+        "session was destroyed"
+    );
+    ensure!(
+        !session.no_github_events,
+        "session has --no-github-events enabled"
+    );
+    ensure!(
+        is_subscription_owner(&snapshot.state, session),
+        "subagents cannot own GitHub subscriptions"
+    );
+    let target = target.trim();
+    let normalized = if !target.is_empty() && target.bytes().all(|b| b.is_ascii_digit()) {
+        format!("#{target}")
+    } else {
+        target.to_owned()
+    };
+    let refs = mj_core::github_reference::github_references(&normalized);
+    let valid_ref = refs.len() == 1 && refs[0].start == 0 && refs[0].number > 0 && {
+        let suffix = &normalized[refs[0].text.len()..];
+        suffix.is_empty()
+            || (refs[0].text.to_ascii_lowercase().starts_with("https://")
+                && matches!(suffix.as_bytes()[0], b'/' | b'?' | b'#')
+                && !suffix.chars().any(char::is_whitespace))
+    };
+    ensure!(
+        valid_ref,
+        "expected one GitHub issue or pull request reference"
+    );
+    let reference = &refs[0];
+    let number = i64::try_from(reference.number).context("GitHub item number is too large")?;
+    let (owner, repo) = match (&reference.owner, &reference.repo) {
+        (Some(owner), Some(repo)) => (owner.to_ascii_lowercase(), repo.to_ascii_lowercase()),
+        _ => {
+            let repos = session_github_repositories(session);
+            ensure!(
+                repos.len() == 1,
+                "specify owner/repo#number or a full GitHub URL when the session does not have exactly one GitHub repository"
+            );
+            repos.into_iter().next().unwrap()
+        }
+    };
+    let id = session_id.to_owned();
+    let clear = blocking_db(move || database::load_session_clear_state(&id))
+        .await?
+        .context("session not found")?;
+    // Capture before hydration (preferring the durable request timestamp so
+    // daemon handoff replay keeps the original cutoff) so comments or state
+    // changes arriving while hydration is in flight remain eligible.
+    let requested_at = requested_at_ms
+        .filter(|&ms| ms > 0)
+        .and_then(|ms| DateTime::from_timestamp_millis(ms.div_euclid(1000) * 1000))
+        .unwrap_or_else(Utc::now)
+        .to_rfc3339_opts(SecondsFormat::Secs, true);
+    let control_host = host.clone();
+    let control = PollControl::new(move || control_host.github_events_enabled());
+    let token = if session.no_github_credentials {
+        None
+    } else {
+        host.github_token_for_session(&session.id).await?
+    };
+    let api =
+        GithubApi::new_with_control(&snapshot.config.api_base, token.clone(), control.clone())?;
+    let mut item = hydrate_item(&api, &owner, &repo, number).await;
+    if token.is_some() && item.as_ref().is_err_and(is_access_denied) {
+        let public_api = GithubApi::new_with_control(&snapshot.config.api_base, None, control)?;
+        item = hydrate_item(&public_api, &owner, &repo, number).await;
+    }
+    let item = match item {
+        Ok(item) => item,
+        Err(error) if is_access_denied(&error) => bail!(
+            "GitHub issue or pull request {owner}/{repo}#{number} was not found or is not accessible with this session's GitHub credentials"
+        ),
+        Err(error) => return Err(error),
+    };
+    let subscribed_at = if timestamp_millis(&requested_at) < timestamp_millis(&item.created_at) {
+        item.created_at.clone()
+    } else {
+        requested_at
+    };
+    let result = GithubSubscribeResult {
+        owner: owner.clone(),
+        repo: repo.clone(),
+        number,
+        kind: item.kind.clone(),
+        title: item.title.clone(),
+        url: item.url.clone(),
+        subscribed_at: subscribed_at.clone(),
+    };
+    let reg = registration(
+        &owner,
+        &repo,
+        session,
+        clear.clear_ordinal,
+        item,
+        database::GithubSubscriptionRole::Participant,
+        subscribed_at,
+        None,
+    );
+    ensure!(
+        blocking_db(move || database::commit_github_watch_registration(reg)).await?,
+        "session was cleared or closed before the subscription could be saved"
+    );
+    Ok(result)
+}
+
+fn is_subscription_owner(state: &State, session: &SessionRecord) -> bool {
+    session.state != SessionState::DestroyedWithDataLoss
+        && !session.no_github_events
+        && (!state.is_subagent_session(&session.id) || is_orchestrator_subagent(state, &session.id))
 }
 
 /// Cancellable periodic poller. Poll progress lives only in the database; a
@@ -235,7 +389,12 @@ async fn poll_cycle(
                 let token = host
                     .github_token_for_repository(&owner, &repo, &session)
                     .await?;
-                let api = GithubApi::new_with_control(&config.api_base, token, control)?;
+                let mut authenticated = token.is_some();
+                let mut api = GithubApi::new_with_control(
+                    &config.api_base,
+                    token,
+                    control.clone(),
+                )?;
                 if !repos.contains_key(&key) {
                     // A live session can watch an item in a repository that is
                     // not its project: hydrate those items so their timeline
@@ -243,7 +402,22 @@ async fn poll_cycle(
                     let o = owner.clone();
                     let r = repo.clone();
                     for watch in blocking_db(move || database::load_github_watches(&o, &r)).await? {
-                        if let Err(e) = hydrate_item(&api, &owner, &repo, watch.number).await {
+                        let mut hydrated = hydrate_item(&api, &owner, &repo, watch.number).await;
+                        if authenticated && hydrated.as_ref().is_err_and(is_access_denied) {
+                            let public_api = GithubApi::new_with_control(
+                                &config.api_base,
+                                None,
+                                control.clone(),
+                            )?;
+                            let retry =
+                                hydrate_item(&public_api, &owner, &repo, watch.number).await;
+                            if retry.is_ok() {
+                                api = public_api;
+                                authenticated = false;
+                            }
+                            hydrated = retry;
+                        }
+                        if let Err(e) = hydrated {
                             if is_github_events_disabled(&e) {
                                 return Err(e);
                             }
@@ -253,7 +427,18 @@ async fn poll_cycle(
                         }
                     }
                 }
-                poll_repository_timelines(&owner, &repo, &api, &stop, active_workers_by_owner).await
+                let public_api = authenticated
+                    .then(|| GithubApi::new_with_control(&config.api_base, None, control))
+                    .transpose()?;
+                poll_repository_timelines_with_fallback(
+                    &owner,
+                    &repo,
+                    &api,
+                    public_api.as_ref(),
+                    &stop,
+                    active_workers_by_owner,
+                )
+                .await
             }
         })
         .buffer_unordered(REPOSITORY_CONCURRENCY)
@@ -298,9 +483,15 @@ fn resolve_subscription_owner(state: &State, actor: &str) -> Option<SessionRecor
         return state
             .sessions
             .get(id)
-            .filter(|s| s.state != SessionState::DestroyedWithDataLoss && !s.no_github_events)
+            .filter(|s| is_subscription_owner(state, s))
             .cloned();
     }
+}
+
+fn is_access_denied(error: &anyhow::Error) -> bool {
+    error
+        .downcast_ref::<GithubHttpStatus>()
+        .is_some_and(|s| matches!(s.status.as_u16(), 403 | 404 | 410))
 }
 
 fn is_gone(error: &anyhow::Error) -> bool {
@@ -572,10 +763,7 @@ fn registration(
 
 fn is_live_github_session(state: &State, session: &SessionRecord) -> bool {
     // A session started with `--no-github-events` is never a delivery target.
-    session.state.has_live_worker()
-        && !(state.is_subagent_session(&session.id)
-            && !is_orchestrator_subagent(state, &session.id))
-        && !session.no_github_events
+    session.state.has_live_worker() && is_subscription_owner(state, session)
 }
 
 fn sessions_by_github_repo(state: &State) -> BTreeMap<(String, String), Vec<SessionRecord>> {
@@ -758,10 +946,23 @@ async fn acquire_repository(
     Ok(())
 }
 
+#[cfg(test)]
 async fn poll_repository_timelines(
     owner: &str,
     repo: &str,
     api: &GithubApi,
+    stop: &CancellationToken,
+    active_workers_by_owner: Arc<BTreeMap<String, Vec<String>>>,
+) -> Result<()> {
+    poll_repository_timelines_with_fallback(owner, repo, api, None, stop, active_workers_by_owner)
+        .await
+}
+
+async fn poll_repository_timelines_with_fallback(
+    owner: &str,
+    repo: &str,
+    api: &GithubApi,
+    public_fallback: Option<&GithubApi>,
     stop: &CancellationToken,
     active_workers_by_owner: Arc<BTreeMap<String, Vec<String>>>,
 ) -> Result<()> {
@@ -771,11 +972,13 @@ async fn poll_repository_timelines(
         move || database::load_github_watches(&owner, &repo)
     })
     .await?;
+    let mut active_api = api;
+    let mut fallback = public_fallback;
     for watch in watches {
         if stop.is_cancelled() {
             break;
         }
-        api.control.check_enabled()?;
+        active_api.control.check_enabled()?;
         let Some(updated_at) = &watch.recorded_updated_at else {
             continue;
         };
@@ -783,7 +986,20 @@ async fn poll_repository_timelines(
             continue;
         }
         let number = watch.number;
-        if let Err(error) = poll_item_timeline(watch, api, active_workers_by_owner.clone()).await {
+        let mut polled =
+            poll_item_timeline(watch.clone(), active_api, active_workers_by_owner.clone()).await;
+        if polled.as_ref().is_err_and(is_access_denied)
+            && let Some(public_api) = fallback
+        {
+            let retry =
+                poll_item_timeline(watch, public_api, active_workers_by_owner.clone()).await;
+            if retry.is_ok() {
+                active_api = public_api;
+                fallback = None;
+            }
+            polled = retry;
+        }
+        if let Err(error) = polled {
             if is_github_events_disabled(&error) {
                 return Err(error);
             }
@@ -2110,6 +2326,456 @@ mod tests {
         item
     }
 
+    struct SubscribeHost {
+        state: mj_core::state::State,
+        config: GithubWatchConfig,
+        enabled: bool,
+    }
+    impl GithubWatchHost for SubscribeHost {
+        fn github_watch_snapshot(&self) -> GithubWatchSnapshot {
+            GithubWatchSnapshot {
+                enabled: self.enabled,
+                config: self.config.clone(),
+                state: self.state.clone(),
+            }
+        }
+        fn github_events_enabled(&self) -> bool {
+            self.enabled
+        }
+        async fn github_token_for_session(&self, _: &str) -> Result<Option<String>> {
+            Ok(Some("test-token".into()))
+        }
+        async fn github_token_for_repository(
+            &self,
+            _: &str,
+            _: &str,
+            _: &str,
+        ) -> Result<Option<String>> {
+            Ok(Some("test-token".into()))
+        }
+    }
+
+    #[tokio::test]
+    async fn subscribe_hydrates_and_registers_without_demoting_creator() {
+        if !run_isolated_child("subscribe_hydrates_and_registers_without_demoting_creator") {
+            return;
+        }
+        let _writer = database::install_isolated_test_writer();
+        let mut session = database::test_session("subscribe", "project");
+        with_project_repo(&mut session, "acme", "repo");
+        database::save_session(&session).unwrap();
+        let fake = FakeGithub::default();
+        fake.data.lock().await.items.push(github_item(
+            42,
+            42,
+            "PR",
+            "2020-01-01T00:00:00Z".into(),
+            true,
+        ));
+        fake.data.lock().await.items.push(github_item(
+            43,
+            43,
+            "Issue",
+            "2020-01-01T00:00:00Z".into(),
+            false,
+        ));
+        let (api, server) = start_fake_github(fake.clone()).await;
+        let mut state = mj_core::state::State::default();
+        state.sessions.insert(session.id.clone(), session.clone());
+        let config = GithubWatchConfig {
+            api_base: api.base.clone(),
+            ..Default::default()
+        };
+        let host = Arc::new(SubscribeHost {
+            state: state.clone(),
+            config: config.clone(),
+            enabled: true,
+        });
+        for target in [
+            "https://github.com/Acme/Repo/pull/42",
+            "https://github.com/Acme/Repo/pull/42/files",
+            "https://github.com/Acme/Repo/pull/42#issuecomment-99",
+            "https://github.com/Acme/Repo/pull/42/",
+            "Acme/Repo#42",
+            "#42",
+            "42",
+        ] {
+            let result = subscribe_session(&host, &session.id, target).await.unwrap();
+            assert_eq!(
+                (
+                    &result.owner[..],
+                    &result.repo[..],
+                    result.number,
+                    &result.kind[..]
+                ),
+                ("acme", "repo", 42, "pull_request")
+            );
+            assert!(result.subscribed_at.as_str() >= "2020-01-01T00:00:00Z");
+        }
+        assert!(
+            subscribe_session(
+                &host,
+                &session.id,
+                "https://github.com/Acme/Repo/pull/42 extra"
+            )
+            .await
+            .is_err()
+        );
+        assert_eq!(
+            subscribe_session(&host, &session.id, "acme/repo#43")
+                .await
+                .unwrap()
+                .kind,
+            "issue"
+        );
+        let watches = database::load_github_watches("acme", "repo").unwrap();
+        assert!(watches[0].recorded_updated_at.is_some());
+        let subs = database::load_github_watch_subscriptions("acme", "repo", 42).unwrap();
+        assert_eq!(subs[0].role, database::GithubSubscriptionRole::Participant);
+        {
+            let mut data = fake.data.lock().await;
+            data.timelines.insert(42, vec![
+                json!({"event":"commented","id":1,"created_at":"2020-01-02T00:00:00Z","user":{"login":"other"},"body":"old"}),
+                json!({"event":"commented","id":2,"created_at":"2090-01-01T00:00:00Z","user":{"login":"other"},"body":"new"}),
+                json!({"event":"closed","id":3,"created_at":"2090-01-01T00:00:01Z","actor":{"login":"other"}}),
+            ]);
+            data.pulls
+                .insert(42, json!({"merged_at":"2090-01-01T00:00:01Z"}));
+            data.observed_at = Some("2090-01-01T00:00:02Z".into());
+        }
+        let mut seen = database::load_github_seen_item("acme", "repo", 42)
+            .unwrap()
+            .unwrap();
+        seen.updated_at = "2090-01-01T00:00:01Z".into();
+        database::upsert_github_seen_item("acme".into(), "repo".into(), seen).unwrap();
+        poll_repository_timelines(
+            "acme",
+            "repo",
+            &api,
+            &CancellationToken::new(),
+            Arc::new(BTreeMap::new()),
+        )
+        .await
+        .unwrap();
+        let events = database::pending_mailbox_events(100).unwrap();
+        assert_eq!(events.len(), 2);
+        assert!(
+            events
+                .iter()
+                .any(|event| event.event_key.contains("comment:2"))
+        );
+        assert!(
+            events
+                .iter()
+                .any(|event| event.event_json.contains("merged"))
+        );
+        assert!(
+            !events
+                .iter()
+                .any(|event| event.event_key.contains("comment:1"))
+        );
+        let clear = database::load_session_clear_state(&session.id)
+            .unwrap()
+            .unwrap();
+        let item = database::load_github_seen_item("acme", "repo", 42)
+            .unwrap()
+            .unwrap();
+        let reg = registration(
+            "acme",
+            "repo",
+            &session,
+            clear.clear_ordinal,
+            item,
+            database::GithubSubscriptionRole::Creator,
+            "2020-01-01T00:00:00Z".into(),
+            None,
+        );
+        assert!(database::commit_github_watch_registration(reg).unwrap());
+        subscribe_session(&host, &session.id, "#42").await.unwrap();
+        assert_eq!(
+            database::load_github_watch_subscriptions("acme", "repo", 42).unwrap()[0].role,
+            database::GithubSubscriptionRole::Creator
+        );
+        assert!(
+            subscribe_session(&host, &session.id, "garbage #42 extra")
+                .await
+                .is_err()
+        );
+        assert!(
+            subscribe_session(&host, &session.id, "acme/repo#999")
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("not found or is not accessible")
+        );
+        assert!(
+            database::load_github_watch_subscriptions("acme", "repo", 999)
+                .unwrap()
+                .is_empty()
+        );
+        let mut ambiguous_state = state.clone();
+        ambiguous_state
+            .sessions
+            .get_mut(&session.id)
+            .unwrap()
+            .project = None;
+        let ambiguous = Arc::new(SubscribeHost {
+            state: ambiguous_state,
+            config: config.clone(),
+            enabled: true,
+        });
+        assert!(
+            subscribe_session(&ambiguous, &session.id, "#42")
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("owner/repo#number")
+        );
+        assert!(
+            subscribe_session(&host, &session.id, "acme/repo#42 acme/repo#43")
+                .await
+                .is_err()
+        );
+        let mut child_state = state.clone();
+        child_state.subagents.insert(session.id.clone(), serde_json::from_value(json!({"kind":"worker", "child_session_id":session.id, "parent_session_id":"parent", "task_name":"task", "profile_id":"profile", "working_directory":"", "request_key":"key", "created_at":"2020-01-01T00:00:00Z"})).unwrap());
+        let child = Arc::new(SubscribeHost {
+            state: child_state,
+            config: config.clone(),
+            enabled: true,
+        });
+        assert!(
+            subscribe_session(&child, &session.id, "42")
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("subagents")
+        );
+        let disabled = Arc::new(SubscribeHost {
+            state: state.clone(),
+            config: config.clone(),
+            enabled: false,
+        });
+        assert!(
+            subscribe_session(&disabled, &session.id, "42")
+                .await
+                .is_err()
+        );
+        state
+            .sessions
+            .get_mut(&session.id)
+            .unwrap()
+            .no_github_events = true;
+        let opted_out = Arc::new(SubscribeHost {
+            state,
+            config,
+            enabled: true,
+        });
+        assert!(
+            subscribe_session(&opted_out, &session.id, "42")
+                .await
+                .is_err()
+        );
+        server.abort();
+    }
+
+    struct SessionCredentialHost {
+        state: mj_core::state::State,
+        config: GithubWatchConfig,
+        session_token: Option<String>,
+        session_calls: Arc<AtomicUsize>,
+    }
+    impl GithubWatchHost for SessionCredentialHost {
+        fn github_watch_snapshot(&self) -> GithubWatchSnapshot {
+            GithubWatchSnapshot {
+                enabled: true,
+                config: self.config.clone(),
+                state: self.state.clone(),
+            }
+        }
+        fn github_events_enabled(&self) -> bool {
+            true
+        }
+        async fn github_token_for_session(&self, _: &str) -> Result<Option<String>> {
+            self.session_calls.fetch_add(1, Ordering::SeqCst);
+            Ok(self.session_token.clone())
+        }
+        async fn github_token_for_repository(
+            &self,
+            _: &str,
+            _: &str,
+            _: &str,
+        ) -> Result<Option<String>> {
+            Ok(Some("repo-secret".into()))
+        }
+    }
+
+    #[tokio::test]
+    async fn subscribe_uses_session_credentials_and_falls_back_only_for_public_items() {
+        if !run_isolated_child(
+            "subscribe_uses_session_credentials_and_falls_back_only_for_public_items",
+        ) {
+            return;
+        }
+        let _writer = database::install_isolated_test_writer();
+        let requests = Arc::new(tokio::sync::Mutex::new(
+            Vec::<(String, Option<String>)>::new(),
+        ));
+        let seen = requests.clone();
+        let updated_at = Arc::new(tokio::sync::Mutex::new("2020-01-01T00:00:00Z".to_owned()));
+        let item_updated = updated_at.clone();
+        let app = Router::new()
+            .route(
+                "/repos/{owner}/{repo}/issues/{number}",
+                get(
+                    move |Path((_, repo, number)): Path<(String, String, u64)>,
+                          headers: HeaderMap| {
+                        let seen = seen.clone();
+                        let item_updated = item_updated.clone();
+                        async move {
+                            let auth = headers
+                                .get(header::AUTHORIZATION)
+                                .and_then(|value| value.to_str().ok())
+                                .map(str::to_owned);
+                            seen.lock().await.push((repo.clone(), auth.clone()));
+                            let updated = item_updated.lock().await.clone();
+                            match (repo.as_str(), auth.as_deref()) {
+                                ("private", Some("Bearer repo-secret")) | ("public", None) => {
+                                    let mut item = github_item(
+                                        number,
+                                        number,
+                                        "visible",
+                                        "2020-01-01T00:00:00Z".into(),
+                                        false,
+                                    );
+                                    item["updated_at"] = json!(updated);
+                                    Json(item).into_response()
+                                }
+                                ("public", Some(_)) => StatusCode::FORBIDDEN.into_response(),
+                                _ => StatusCode::NOT_FOUND.into_response(),
+                            }
+                        }
+                    },
+                ),
+            )
+            .route(
+                "/repos/{owner}/{repo}/issues/{number}/timeline",
+                get(
+                    move |Path((_, repo, _)): Path<(String, String, u64)>, headers: HeaderMap| async move {
+                        let auth = headers.get(header::AUTHORIZATION);
+                        match (repo.as_str(), auth) {
+                            ("public", None) => Json(json!([{
+                                "event": "commented",
+                                "id": 777,
+                                "actor": {"login": "bob"},
+                                "body": "public follow-up",
+                                "created_at": "2099-01-01T00:00:00Z",
+                                "html_url": "https://github.com/acme/public/issues/12#issuecomment-777"
+                            }]))
+                            .into_response(),
+                            ("public", Some(_)) => StatusCode::FORBIDDEN.into_response(),
+                            _ => StatusCode::NOT_FOUND.into_response(),
+                        }
+                    },
+                ),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let server =
+            mj_core::runtime::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        for (id, disabled) in [("no-credentials", true), ("scoped-token", false)] {
+            let mut session = database::test_session(id, "project");
+            session.no_github_credentials = disabled;
+            database::save_session(&session).unwrap();
+            let mut state = mj_core::state::State::default();
+            state.sessions.insert(id.into(), session);
+            let calls = Arc::new(AtomicUsize::new(0));
+            let host = Arc::new(SessionCredentialHost {
+                state,
+                config: GithubWatchConfig {
+                    api_base: base.clone(),
+                    ..Default::default()
+                },
+                session_token: Some("wrong-scope".into()),
+                session_calls: calls.clone(),
+            });
+            let error = subscribe_session(&host, id, "acme/private#11")
+                .await
+                .unwrap_err();
+            assert!(
+                error.to_string().contains(
+                    "not found or is not accessible with this session's GitHub credentials"
+                )
+            );
+            assert!(
+                database::load_github_watch_subscriptions("acme", "private", 11)
+                    .unwrap()
+                    .is_empty()
+            );
+            assert_eq!(
+                subscribe_session(&host, id, "acme/public#12")
+                    .await
+                    .unwrap()
+                    .number,
+                12
+            );
+            assert_eq!(calls.load(Ordering::SeqCst), if disabled { 0 } else { 2 });
+        }
+        let requests = requests.lock().await;
+        assert!(
+            !requests
+                .iter()
+                .any(|(_, token)| token.as_deref() == Some("Bearer repo-secret"))
+        );
+        assert!(
+            requests
+                .iter()
+                .any(|(repo, token)| repo == "public" && token.is_none())
+        );
+        assert!(requests.iter().any(
+            |(repo, token)| repo == "public" && token.as_deref() == Some("Bearer wrong-scope")
+        ));
+        drop(requests);
+        // Subsequent watch polling uses repository credentials; when that token
+        // is rejected on a public repo, polling must fall back anonymously so
+        // notifications still arrive.
+        *updated_at.lock().await = "2099-01-01T00:00:00Z".into();
+        let mut poll_state = mj_core::state::State::default();
+        let mut live = database::test_session("scoped-token", "project");
+        live.state = SessionState::Running;
+        poll_state.sessions.insert(live.id.clone(), live);
+        let poll_host = Arc::new(SessionCredentialHost {
+            state: poll_state.clone(),
+            config: GithubWatchConfig {
+                api_base: base.clone(),
+                ..Default::default()
+            },
+            session_token: Some("wrong-scope".into()),
+            session_calls: Arc::new(AtomicUsize::new(0)),
+        });
+        poll_cycle(
+            poll_host.clone(),
+            poll_host.github_watch_snapshot(),
+            &CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+        let outbox = database::pending_mailbox_events(100).unwrap();
+        assert!(outbox.iter().any(|entry| {
+            entry.target_session_id == "scoped-token" && entry.event_key.contains("777")
+        }));
+        // Durable request timestamps are preserved across daemon handoff replay.
+        let replayed = subscribe_session_at(
+            &poll_host,
+            "scoped-token",
+            "acme/public#12",
+            Some(1_700_000_000_999),
+        )
+        .await
+        .unwrap();
+        assert_eq!(replayed.subscribed_at, "2023-11-14T22:13:20Z");
+        server.abort();
+    }
+
     struct TestHost;
     impl GithubWatchHost for TestHost {
         fn github_watch_snapshot(&self) -> GithubWatchSnapshot {
@@ -2121,6 +2787,9 @@ mod tests {
         }
         fn github_events_enabled(&self) -> bool {
             true
+        }
+        async fn github_token_for_session(&self, _: &str) -> Result<Option<String>> {
+            Ok(Some("test-token".into()))
         }
         async fn github_token_for_repository(
             &self,
@@ -2140,6 +2809,9 @@ mod tests {
         }
         fn github_events_enabled(&self) -> bool {
             true
+        }
+        async fn github_token_for_session(&self, _: &str) -> Result<Option<String>> {
+            Ok(Some("test-token".into()))
         }
         async fn github_token_for_repository(
             &self,

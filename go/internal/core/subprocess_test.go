@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"os"
@@ -311,6 +312,108 @@ func TestSupervisedChildDropReapsProcessGroup(t *testing.T) {
 	pid := subprocessReadPID(t, pidFile)
 	child.Close()
 	subprocessWaitGone(t, pid)
+}
+
+func TestSupervisedPipeChildStreamsMegabytesBothWaysWithoutDeadlock(t *testing.T) {
+	// Stderr output before and during echo would stall `cat` if it were not
+	// drained.
+	child, err := SupervisedPipeChildSpawn(exec.Command("sh", "-c", "head -c 262144 /dev/zero >&2; exec cat"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer child.Close()
+	stdin := child.TakeStdin()
+	stdout := child.TakeStdout()
+	payload := make([]byte, 3*1024*1024+17)
+	for index := range payload {
+		payload[index] = byte(index % 251)
+	}
+	expected := bytes.Clone(payload)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	finished := make(chan error, 1)
+	go func() {
+		// Write everything before reading anything would deadlock; do both
+		// at once.
+		writer := make(chan error, 1)
+		go func() {
+			for chunk := range slices.Chunk(payload, 100_000) {
+				if _, err := stdin.Write(chunk); err != nil {
+					writer <- err
+					return
+				}
+			}
+			writer <- stdin.Close()
+		}()
+		received, err := io.ReadAll(stdout)
+		if err != nil {
+			finished <- err
+			return
+		}
+		if err := <-writer; err != nil {
+			finished <- err
+			return
+		}
+		if len(received) != len(expected) {
+			finished <- fmt.Errorf("received %d bytes, want %d", len(received), len(expected))
+			return
+		}
+		if !bytes.Equal(received, expected) {
+			finished <- errors.New("the echoed bytes differ")
+			return
+		}
+		finished <- nil
+	}()
+	select {
+	case err := <-finished:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-ctx.Done():
+		t.Fatal("the pipes deadlocked")
+	}
+	status, err := child.Wait(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !status.Success() {
+		t.Fatalf("status %v", status)
+	}
+	if got := len(child.Stderr()); got != 262144 {
+		t.Fatalf("stderr %d bytes", got)
+	}
+	if _, _, exited := child.TryExited(); !exited {
+		t.Fatal("a reaped child is not reported as exited")
+	}
+}
+
+func TestSupervisedPipeChildTerminateAndDropReapProcessGroup(t *testing.T) {
+	temp := t.TempDir()
+	for _, terminate := range []bool{true, false} {
+		pidFile := filepath.Join(temp, fmt.Sprintf("pid-%t", terminate))
+		child, err := SupervisedPipeChildSpawn(exec.Command("sh", "-c", "sleep 60 & echo $! > \"$1\"; wait", "fixture", pidFile))
+		if err != nil {
+			t.Fatal(err)
+		}
+		pid := subprocessReadPID(t, pidFile)
+		if _, _, exited := child.TryExited(); exited {
+			t.Fatal("a running child is reported as exited")
+		}
+		if terminate {
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			status, err := child.Terminate(ctx)
+			cancel()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if status.Success() {
+				t.Fatal("a terminated child does not succeed")
+			}
+		} else {
+			child.Close()
+		}
+		subprocessWaitGone(t, pid)
+	}
 }
 
 func TestBoundedTimeoutReapsTheChildBeforeReturning(t *testing.T) {

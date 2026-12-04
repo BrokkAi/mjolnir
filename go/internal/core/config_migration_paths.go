@@ -1,0 +1,126 @@
+// Port of mj-core/src/config/migration_paths.rs.
+//
+// Component-aware relocation of connection files during host migration.
+
+package core
+
+import "strings"
+
+// StripNormalPrefix is path relative to root when it is lexically inside
+// it. A path such as `<root>/../shared` has root as a textual prefix but
+// names a place outside it, so any relative part other than plain names is
+// refused.
+func StripNormalPrefix(path, root string) (string, bool) {
+	relative, ok := pathStripPrefix(path, root)
+	if !ok {
+		return "", false
+	}
+	for _, component := range pathComponents(relative) {
+		if component.kind != pathComponentNormal {
+			return "", false
+		}
+	}
+	return relative, true
+}
+
+// RelocateEc2Path moves a path under the old configuration's `ec2`
+// directory to the same place under the new one.
+func RelocateEc2Path(path *string, oldConfig, newConfig string) {
+	if relative, ok := StripNormalPrefix(*path, rustPathPush(oldConfig, "ec2")); ok {
+		*path = rustPathPush(rustPathPush(newConfig, "ec2"), relative)
+	}
+}
+
+// RelocateSSHIdentityPath moves an identity file under the old
+// configuration directory (except its nested instances) to the new one, or
+// else one under the old home to the new home.
+func RelocateSSHIdentityPath(path *string, oldConfig, newConfig, oldHome, newHome string) {
+	if relative, ok := StripNormalPrefix(*path, oldConfig); ok && !pathStartsWith(relative, "instances") {
+		*path = rustPathPush(newConfig, relative)
+	} else if relative, ok := StripNormalPrefix(*path, oldHome); ok {
+		*path = rustPathPush(newHome, relative)
+	}
+}
+
+// forEachSSHPath visits each path ssh arguments name, saying whether it is
+// an identity file, and writes back a path the visit changed.
+func forEachSSHPath(args []string, visit func(path *string, identity bool)) {
+	identityNext := false
+	for index, arg := range args {
+		var prefix string
+		var identity bool
+		switch {
+		case identityNext:
+			prefix, identity = "", true
+		case arg == "-i":
+			identityNext = true
+			continue
+		case strings.HasPrefix(arg, "-i"):
+			prefix, identity = "-i", true
+		case strings.HasPrefix(arg, "IdentityFile="):
+			prefix, identity = "IdentityFile=", true
+		case strings.HasPrefix(arg, "-oIdentityFile="):
+			prefix, identity = "-oIdentityFile=", true
+		case strings.HasPrefix(arg, "UserKnownHostsFile="):
+			prefix = "UserKnownHostsFile="
+		case strings.HasPrefix(arg, "-oUserKnownHostsFile="):
+			prefix = "-oUserKnownHostsFile="
+		default:
+			continue
+		}
+		identityNext = false
+		path := arg[len(prefix):]
+		previous := path
+		visit(&path, identity)
+		if !statePathEqual(path, previous) {
+			args[index] = prefix + path
+		}
+	}
+}
+
+// ExtractSSHIdentityArgPaths is the identity files ssh arguments name.
+func ExtractSSHIdentityArgPaths(args []string) []string {
+	var paths []string
+	forEachSSHPath(append([]string{}, args...), func(path *string, identity bool) {
+		if identity {
+			paths = append(paths, *path)
+		}
+	})
+	return paths
+}
+
+// RelocateEc2SSHArgs relocates the files ssh arguments name under the old
+// configuration's `ec2` directory.
+func RelocateEc2SSHArgs(args []string, oldConfig, newConfig string) {
+	forEachSSHPath(args, func(path *string, _ bool) {
+		RelocateEc2Path(path, oldConfig, newConfig)
+	})
+}
+
+// RelocateSSHArgs relocates the identity files ssh arguments name as
+// RelocateSSHIdentityPath does, and their known-hosts files under the old
+// configuration's `ec2` directory.
+func RelocateSSHArgs(args []string, oldConfig, newConfig, oldHome, newHome string) {
+	forEachSSHPath(args, func(path *string, identity bool) {
+		if identity {
+			RelocateSSHIdentityPath(path, oldConfig, newConfig, oldHome, newHome)
+		} else {
+			RelocateEc2Path(path, oldConfig, newConfig)
+		}
+	})
+}
+
+// PathParent is Rust's Path::parent; false for a path that ends in its root
+// or prefix, or is empty.
+func PathParent(path string) (string, bool) { return pathParent(path) }
+
+// PathFileName is Rust's Path::file_name; false when the last component is
+// not a normal name.
+func PathFileName(path string) (string, bool) { return pathFileName(path) }
+
+// PathPush is Rust's PathBuf::push (and Path::join) on this machine.
+func PathPush(base, part string) string { return rustPathPush(base, part) }
+
+// PathStartsWith is Rust's Path::starts_with: whether base is a component
+// prefix of path.
+func PathStartsWith(path, base string) bool { return pathStartsWith(path, base) }

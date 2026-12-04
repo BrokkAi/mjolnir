@@ -3588,7 +3588,10 @@ async fn cancel_turn_interrupts_a_running_prompt_without_steering_or_cutting_a_c
     submit(
         &mut relay.lock().unwrap(),
         "pending-checkpoint",
-        RelayCommand::BeginCheckpoint { reason: None },
+        RelayCommand::BeginCheckpoint {
+            reason: None,
+            preserves_uncertain_steering: false,
+        },
     );
     submit(
         &mut relay.lock().unwrap(),
@@ -4552,6 +4555,7 @@ async fn config_cancel_and_close_commands_have_durable_terminal_outcomes() {
         "barrier-before-close",
         RelayCommand::BeginCheckpoint {
             reason: Some("close test".into()),
+            preserves_uncertain_steering: false,
         },
     );
     wake_tx.try_send(()).unwrap();
@@ -4770,6 +4774,7 @@ fn harness_restarting_interrupts_in_flight_commands() {
                 "queued-checkpoint",
                 RelayCommand::BeginCheckpoint {
                     reason: Some("wait for the current turn".into()),
+                    preserves_uncertain_steering: false,
                 },
             ),
         }
@@ -5251,6 +5256,7 @@ async fn a_self_started_turn_holds_prompt_promotion_and_checkpoint_admission() {
         "barrier-mid-turn",
         RelayCommand::BeginCheckpoint {
             reason: Some("recovery copy".into()),
+            preserves_uncertain_steering: false,
         },
     );
     wake_tx.try_send(()).unwrap();
@@ -5764,6 +5770,7 @@ async fn checkpoint_waits_for_current_session_configuration_then_stays_local() {
         "checkpoint-1",
         RelayCommand::BeginCheckpoint {
             reason: Some("test".into()),
+            preserves_uncertain_steering: false,
         },
     );
     let relay = Arc::new(RelayCell::new(durable));
@@ -5834,6 +5841,7 @@ async fn checkpoint_waits_for_an_in_flight_config_command() {
         "barrier-after-config",
         RelayCommand::BeginCheckpoint {
             reason: Some("after config".into()),
+            preserves_uncertain_steering: false,
         },
     );
     let relay = Arc::new(RelayCell::new(durable));
@@ -5932,6 +5940,7 @@ async fn a_released_checkpoint_barrier_is_not_cancelled_when_its_connection_drop
         "released-barrier",
         RelayCommand::BeginCheckpoint {
             reason: Some("early release".into()),
+            preserves_uncertain_steering: false,
         },
     );
     submit(
@@ -6045,6 +6054,7 @@ async fn checkpoint_wake_records_already_queued_runtime_events_first() {
         "checkpoint-after-queued-event",
         RelayCommand::BeginCheckpoint {
             reason: Some("ordering test".into()),
+            preserves_uncertain_steering: false,
         },
     );
     wake_tx.try_send(()).unwrap();
@@ -6093,6 +6103,7 @@ async fn checkpoint_wake_is_not_starved_by_a_runtime_event_flood() {
         "checkpoint-during-event-flood",
         RelayCommand::BeginCheckpoint {
             reason: Some("event flood fairness".into()),
+            preserves_uncertain_steering: false,
         },
     );
     let relay = Arc::new(RelayCell::new(durable));
@@ -6174,6 +6185,7 @@ async fn checkpoint_freezes_effectful_commands_submitted_after_the_barrier() {
         "barrier-before-config",
         RelayCommand::BeginCheckpoint {
             reason: Some("freeze later work".into()),
+            preserves_uncertain_steering: false,
         },
     );
     submit(
@@ -6429,6 +6441,7 @@ async fn client_disconnect_during_memory_io_releases_checkpoint_and_runs_queued_
                 command_id: "checkpoint-1".into(),
                 command: RelayCommand::BeginCheckpoint {
                     reason: Some("test disconnect".into()),
+                    preserves_uncertain_steering: false,
                 },
             },
         };
@@ -6809,6 +6822,7 @@ async fn disconnect_between_close_and_checkpoint_completion_dispatches_close() {
             command_id: "barrier-before-close".into(),
             command: RelayCommand::BeginCheckpoint {
                 reason: Some("disconnect race".into()),
+                preserves_uncertain_steering: false,
             },
         },
     };
@@ -6947,6 +6961,7 @@ async fn closed_relay_stays_attachable_after_the_acp_runtime_stops() {
         "barrier-before-close",
         RelayCommand::BeginCheckpoint {
             reason: Some("close test".into()),
+            preserves_uncertain_steering: false,
         },
     );
     let claimed = durable.claim_pending_commands(true).unwrap();
@@ -7054,6 +7069,7 @@ async fn daemon_restart_serves_a_closed_relay_without_starting_acp() {
         "barrier-before-restart-close",
         RelayCommand::BeginCheckpoint {
             reason: Some("closed restart test".into()),
+            preserves_uncertain_steering: false,
         },
     );
     let barrier = durable.claim_pending_commands(true).unwrap();
@@ -7244,6 +7260,7 @@ async fn restored_relay_seed_records_a_restart_marker() {
     std::fs::write(
         mj_core::relay::restored_relay_seed_path(&root),
         serde_json::to_vec(&mj_core::relay::RestoredRelaySeed {
+            uncertain_steering: None,
             pending_prompt_context: None,
             command_ledger: None,
             assessment_state: None,
@@ -7282,6 +7299,7 @@ fn a_restored_relay_seed_supplies_the_accepted_model_and_effort() {
     std::fs::write(
         mj_core::relay::restored_relay_seed_path(&root),
         serde_json::to_vec(&mj_core::relay::RestoredRelaySeed {
+            uncertain_steering: None,
             pending_prompt_context: None,
             command_ledger: None,
             assessment_state: None,
@@ -7325,6 +7343,7 @@ fn a_restored_never_prompted_session_may_replace_its_native_session() {
         std::fs::write(
             mj_core::relay::restored_relay_seed_path(&root),
             serde_json::to_vec(&mj_core::relay::RestoredRelaySeed {
+                uncertain_steering: None,
                 pending_prompt_context: None,
                 command_ledger: None,
                 assessment_state: None,
@@ -9874,7 +9893,10 @@ async fn checkpoint_only_daemon_preserves_work_and_seals_without_a_harness() {
             &mut writer,
             RelayRequest::Submit {
                 command_id: "recovery-barrier".into(),
-                command: RelayCommand::BeginCheckpoint { reason: None },
+                command: RelayCommand::BeginCheckpoint {
+                    reason: None,
+                    preserves_uncertain_steering: false
+                },
             }
         )
         .await,
@@ -9962,7 +9984,10 @@ fn checkpoint_only_restart_releases_an_abandoned_barrier_and_preserves_an_accept
     submit(
         &mut relay,
         "abandoned-barrier",
-        RelayCommand::BeginCheckpoint { reason: None },
+        RelayCommand::BeginCheckpoint {
+            reason: None,
+            preserves_uncertain_steering: false,
+        },
     );
     relay.dispatch_checkpoint_only().unwrap();
     assert!(relay.operational_state().checkpoint_ready.is_some());
@@ -9972,7 +9997,10 @@ fn checkpoint_only_restart_releases_an_abandoned_barrier_and_preserves_an_accept
     submit(
         &mut relay,
         "verified-barrier",
-        RelayCommand::BeginCheckpoint { reason: None },
+        RelayCommand::BeginCheckpoint {
+            reason: None,
+            preserves_uncertain_steering: false,
+        },
     );
     relay.dispatch_checkpoint_only().unwrap();
     let cursor = relay.operational_state().checkpoint_ready.unwrap();
@@ -10495,7 +10523,10 @@ async fn coordinator_behind_a_ready_barrier(
     submit(
         &mut durable,
         "checkpoint-barrier",
-        RelayCommand::BeginCheckpoint { reason: None },
+        RelayCommand::BeginCheckpoint {
+            reason: None,
+            preserves_uncertain_steering: false,
+        },
     );
     let relay = Arc::new(RelayCell::new(durable));
     let (event_tx, event_rx) = mpsc::channel(capacity);

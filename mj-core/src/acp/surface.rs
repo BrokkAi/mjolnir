@@ -318,6 +318,7 @@ impl AcpSessionSurface {
                 })
             }
             Some(HarnessKind::Grok) => Err(PlanControlError::GrokIncompatible),
+            Some(HarnessKind::Mcode) => Err(PlanControlError::Incompatible),
             None => {
                 if self.config_has_plan_pair("mode") {
                     Ok(PlanControl::SetConfig {

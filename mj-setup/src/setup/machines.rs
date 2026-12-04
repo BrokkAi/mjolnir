@@ -503,6 +503,8 @@ fn machine_runtime(
     kind: RuntimeKind,
 ) -> Option<(String, TargetTemplate)> {
     let container = |machine: &Machine| ContainerTemplate {
+        gpus: None,
+        shm_size: None,
         memory_hard_limit: None,
         // In memory a container runtime carries its machine's cache settings.
         build_cache: machine.build_cache().cloned(),

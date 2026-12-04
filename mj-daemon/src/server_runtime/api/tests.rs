@@ -236,6 +236,20 @@ struct RecordingExports {
 }
 
 impl ExportRuntime for RecordingExports {
+    fn subscribe_github(
+        self: Arc<Self>,
+        session: String,
+        target: String,
+        requested_at_ms: i64,
+    ) -> BoxFuture<'static, Result<serde_json::Value>> {
+        Box::pin(async move {
+            Ok(serde_json::json!({
+                "session": session,
+                "target": target,
+                "requested_at_ms": requested_at_ms,
+            }))
+        })
+    }
     fn set_review_baseline(
         &self,
         session_id: String,
@@ -584,6 +598,30 @@ async fn legacy_list_profiles_is_refused() {
         )
         .await;
     assert!(result.is_error && result.message.contains("no longer available"));
+}
+
+#[tokio::test]
+async fn subscribe_dispatch_forwards_session_and_target() {
+    let (backend, _) = selection_backend(SAME_MODELS, None).await;
+    let result = backend
+        .execute_subagent_tool(
+            "parent-1".into(),
+            mj_core::subagent::SubagentToolRequest {
+                originating_command_id: None,
+                request_id: "subscribe".into(),
+                created_at_ms: 1_700_000_000_123,
+                action: mj_core::subagent::SubagentToolAction::SubscribeGithub {
+                    target: "acme/repo#42".into(),
+                },
+            },
+        )
+        .await;
+    assert!(!result.is_error, "{}", result.message);
+    let value: serde_json::Value = serde_json::from_str(&result.message).unwrap();
+    assert_eq!(
+        value,
+        serde_json::json!({"session":"parent-1", "target":"acme/repo#42", "requested_at_ms": 1_700_000_000_123i64})
+    );
 }
 
 #[tokio::test]

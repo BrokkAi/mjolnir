@@ -12,10 +12,16 @@
 use std::cell::Ref;
 use std::collections::HashMap;
 use std::ops::{Deref, DerefMut};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::*;
 use crate::dashboard_sessions::presentation_attention;
+
+type ResumeFacts = (
+    Arc<HashMap<String, AttentionLevel>>,
+    Arc<HashMap<String, u64>>,
+);
 
 /// Revisions come from one counter, so a replaced value never repeats a
 /// revision an earlier value had.
@@ -107,7 +113,8 @@ pub(crate) struct SessionFacts {
     /// the first derivation.
     inputs: Option<[u64; 7]>,
     /// Served attention with this terminal's unread receipt applied.
-    own: HashMap<String, AttentionLevel>,
+    own: Arc<HashMap<String, AttentionLevel>>,
+    activity: Arc<HashMap<String, u64>>,
     /// Live records, and records an operation keeps on screen, by id.
     listed: Vec<String>,
     /// How many times the facts were derived, for tests to count.
@@ -143,7 +150,16 @@ impl SessionFacts {
             .collect();
         Self {
             inputs: Some(inputs),
-            own,
+            own: Arc::new(own),
+            activity: Arc::new(
+                dashboard
+                    .session_details
+                    .iter()
+                    .filter_map(|(id, detail)| {
+                        detail.last_activity_at_ms.map(|at| (id.clone(), at))
+                    })
+                    .collect(),
+            ),
             listed,
             #[cfg(test)]
             derivations: 0,
@@ -155,6 +171,10 @@ impl SessionFacts {
             .get(session_id)
             .copied()
             .unwrap_or(AttentionLevel::Inactive)
+    }
+
+    pub(crate) fn resume_facts(&self) -> ResumeFacts {
+        (self.own.clone(), self.activity.clone())
     }
 
     pub(crate) fn listed(&self) -> &[String] {
@@ -453,7 +473,7 @@ impl SessionOrder {
 }
 
 impl DashboardState {
-    fn session_facts_inputs(&self) -> [u64; 7] {
+    pub(crate) fn session_facts_inputs(&self) -> [u64; 7] {
         [
             self.state.revision(),
             self.session_details.revision(),

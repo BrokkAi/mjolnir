@@ -694,6 +694,27 @@ pub async fn refresh_claude_grant(
     }
 }
 
+pub(crate) fn minimax_profile_quota(
+    profile_id: String,
+    refreshed_at_epoch_seconds: u64,
+    windows: Vec<QuotaWindow>,
+) -> ProfileQuota {
+    ProfileQuota {
+        paid_credits: None,
+        monthly_price_usd: None,
+        banked_resets: None,
+        profile_id,
+        harness: HarnessKind::Mcode,
+        windows,
+        extra: None,
+        error: None,
+        refreshed_at_epoch_seconds,
+        rate_limited_until_epoch_seconds: None,
+        next_check_at_epoch_seconds: None,
+        account_identity_hash: None,
+    }
+}
+
 async fn refresh_profile_with_cache_root(
     request: QuotaRefreshRequest,
     mut codex_client: Option<CodexUsageClient>,
@@ -1138,6 +1159,11 @@ async fn refresh_profile_with_cache_root(
         }),
         // dsh-acp talks to DeepSeek's API, which bills by usage.
         HarnessKind::Dsh => Ok(usage_priced()),
+        HarnessKind::Mcode => crate::minimax_usage::query(&environment)
+            .await
+            .map(|windows| {
+                minimax_profile_quota(profile_id.clone(), refreshed_at_epoch_seconds, windows)
+            }),
         HarnessKind::Antigravity => crate::antigravity_usage::query(&source_home, &environment)
             .await
             .map(|windows| ProfileQuota {

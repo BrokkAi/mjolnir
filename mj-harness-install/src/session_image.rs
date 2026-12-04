@@ -377,7 +377,11 @@ exec '{}' -e 'require("vm").runInNewContext(process.argv[1], {{process: {{versio
             for kind in HarnessKind::ALL {
                 assert!(text.contains(&format!("dev.mj.harnesses.{}=", kind.id())));
             }
-            assert_eq!(text.matches("COPY --from").count(), 9);
+            // Node, then one layer per harness.
+            assert_eq!(
+                text.matches("COPY --from").count(),
+                1 + HarnessKind::ALL.len()
+            );
             assert_eq!(text.matches("LABEL dev.mj.harnesses.").count(), 1);
             for (kind, install) in [
                 (HarnessKind::Codex, "npm ci"),
@@ -636,6 +640,8 @@ fn harness_stage(
     let key = format!("linux-{}", platform_arch(platform)?);
     let min_node = if kinds.contains(&HarnessKind::Dsh) {
         DSH_ACP_MINIMUM_NODE_VERSION
+    } else if kinds.contains(&HarnessKind::Mcode) {
+        mj_core::harness_runtime::harness_node_minimum_version(HarnessKind::Mcode)
     } else {
         NODE_MINIMUM_VERSION
     };
@@ -684,7 +690,10 @@ fn harness_stage(
             &serde_json::to_vec(&BakedNodeManifest::current())?,
         );
         let command = if let Some(interpreter) = &node.interpreter {
-            let node_check = node_version_check_script(min_node);
+            let mut node_check = node_version_check_script(min_node);
+            if harnesses.contains(&HarnessKind::Mcode) {
+                node_check.push_str(r#" && node -e 'const major = Number(process.versions.node.split(".")[0]); process.exit(major === 23 || major >= 27 ? 1 : 0)'"#);
+            }
             format!(
                 "if [ -f '{interpreter}' ]; then {install}; else rm -f /tmp/mj-node.tar.gz && mkdir -p {node_dir} && (command -v node >/dev/null 2>&1 && {node_check} && command -v npm >/dev/null 2>&1 && command -v npx >/dev/null 2>&1 || {{ echo 'Mjolnir pinned Node.js requires glibc loader {interpreter}; install Node.js {min_node}+, npm, and npx in this base image' >&2; exit 1; }}); fi"
             )
@@ -704,7 +713,7 @@ fn harness_stage(
             selected.install_id
         );
         let command = match kind {
-            HarnessKind::Codex | HarnessKind::Claude | HarnessKind::Dsh => {
+            HarnessKind::Codex | HarnessKind::Claude | HarnessKind::Dsh | HarnessKind::Mcode => {
                 let (package, lock): (&[u8], &[u8]) = if kind == HarnessKind::Codex {
                     (
                         include_bytes!("../assets/harnesses/codex/package.json"),
@@ -714,6 +723,11 @@ fn harness_stage(
                     (
                         include_bytes!("../assets/harnesses/claude/package.json"),
                         include_bytes!("../assets/harnesses/claude/package-lock.json"),
+                    )
+                } else if kind == HarnessKind::Mcode {
+                    (
+                        include_bytes!("../assets/harnesses/mcode/package.json"),
+                        include_bytes!("../assets/harnesses/mcode/package-lock.json"),
                     )
                 } else {
                     (

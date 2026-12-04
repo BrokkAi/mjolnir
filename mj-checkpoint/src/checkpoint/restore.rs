@@ -67,6 +67,10 @@ pub fn relay_seed_for_restore(
         }
     }
     let seed = mj_core::relay::RestoredRelaySeed {
+        uncertain_steering: queue_policy
+            .keeps_queue()
+            .then(|| canonical.uncertain_steering.clone())
+            .flatten(),
         command_ledger: None,
         assessment_state: native_continuity
             .then(|| canonical.assessment_state.clone())
@@ -78,6 +82,18 @@ pub fn relay_seed_for_restore(
         event_frontier_digest: canonical.event_frontier_digest.clone(),
         queued_prompts: if queue_policy == QueueRestorePolicy::Restore {
             canonical.queued_prompts.clone()
+        } else if queue_policy == QueueRestorePolicy::Defer {
+            canonical
+                .queued_prompts
+                .iter()
+                .filter(|p| {
+                    canonical
+                        .uncertain_steering
+                        .as_ref()
+                        .is_some_and(|s| s.queued_prompt_id == p.command_id)
+                })
+                .cloned()
+                .collect()
         } else {
             Vec::new()
         },
@@ -1248,7 +1264,8 @@ pub(super) fn restored_native_relative_path(
         | HarnessKind::Muse
         | HarnessKind::OpenCode
         | HarnessKind::Dsh
-        | HarnessKind::Antigravity => Ok(relative_path.to_path_buf()),
+        | HarnessKind::Antigravity
+        | HarnessKind::Mcode => Ok(relative_path.to_path_buf()),
     }
 }
 

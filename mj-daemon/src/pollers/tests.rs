@@ -81,6 +81,8 @@ fn podman_controller(state: SessionState) -> Controller {
         "podman".into(),
         mj_core::config::TargetTemplate::LocalPodman {
             container: mj_core::config::ContainerTemplate {
+                gpus: None,
+                shm_size: None,
                 memory_hard_limit: None,
                 build_cache: None,
                 image: "ubuntu:24.04".into(),
@@ -2376,6 +2378,8 @@ fn every_live_session_of_a_profile_is_synced_including_a_child_in_a_remote_conta
                 extra_args: Vec::new(),
             },
             container: mj_core::config::ContainerTemplate {
+                gpus: None,
+                shm_size: None,
                 memory_hard_limit: None,
                 build_cache: None,
                 image: "ghcr.io/brokkai/mjolnir/session-base:latest".into(),

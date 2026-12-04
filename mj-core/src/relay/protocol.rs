@@ -1327,7 +1327,7 @@ pub enum RelayResponsePayload {
         subagent_queue_changed: bool,
         #[serde(default, skip_serializing_if = "crate::transcript::is_false")]
         guardian_queue_changed: bool,
-        /// Connection-only, coalesced ref-change notification (protocol 103).
+        /// Connection-only, coalesced ref-change notification (protocol 104).
         #[serde(default, skip_serializing_if = "crate::transcript::is_false")]
         git_refs_changed: bool,
     },

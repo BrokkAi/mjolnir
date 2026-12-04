@@ -115,6 +115,21 @@ func relayStagedSnapshot(snapshot *core.RelaySnapshot) core.RelaySnapshot {
 	next.Config = maps.Clone(snapshot.Config)
 	next.DeliveredMailboxEventKeys = maps.Clone(snapshot.DeliveredMailboxEventKeys)
 	next.MailboxPromptContexts = maps.Clone(snapshot.MailboxPromptContexts)
+	next.QuotaInterruptedInput = slices.Clone(snapshot.QuotaInterruptedInput)
+	if snapshot.QuotaPromptContexts != nil {
+		next.QuotaPromptContexts = make(map[string][]acpschema.ContentBlock, len(snapshot.QuotaPromptContexts))
+		for commandID, blocks := range snapshot.QuotaPromptContexts {
+			next.QuotaPromptContexts[commandID] = slices.Clone(blocks)
+		}
+	}
+	if snapshot.SteeredPromptContexts != nil {
+		next.SteeredPromptContexts = make(map[string][]acpschema.ContentBlock, len(snapshot.SteeredPromptContexts))
+		for commandID, blocks := range snapshot.SteeredPromptContexts {
+			next.SteeredPromptContexts[commandID] = slices.Clone(blocks)
+		}
+	}
+	next.FrozenPromptContexts = maps.Clone(snapshot.FrozenPromptContexts)
+	next.CancelSteerReceivers = maps.Clone(snapshot.CancelSteerReceivers)
 	next.ActiveUserShells = maps.Clone(snapshot.ActiveUserShells)
 	next.HandledCommands = maps.Clone(snapshot.HandledCommands)
 	next.Dispatches = maps.Clone(snapshot.Dispatches)
@@ -1839,27 +1854,8 @@ func (r *DurableRelay) ClaimPendingCommandsUpTo(acpSessionConfigured bool, maxim
 			if context, ok := next.MailboxPromptContexts[commandID]; ok {
 				contexts = append(contexts, context)
 			}
-			if context := next.PendingPromptContext; context != nil {
-				if context.AttachedCommandID == nil {
-					attached := commandID
-					context.AttachedCommandID = &attached
-				}
-				if *context.AttachedCommandID == commandID {
-					contexts = append(contexts, context.Text)
-				}
-			}
-			for i := range next.PendingUserShellContexts {
-				context := &next.PendingUserShellContexts[i]
-				if context.AcceptedOrdinal >= acceptedOrdinal {
-					continue
-				}
-				if context.AttachedCommandID == nil {
-					attached := commandID
-					context.AttachedCommandID = &attached
-				}
-				if *context.AttachedCommandID == commandID {
-					contexts = append(contexts, context.Text)
-				}
+			if context, ok := next.FrozenPromptContexts[commandID]; ok {
+				contexts = append(contexts, context)
 			}
 			if len(contexts) > 0 {
 				joined := strings.Join(contexts, "\n\n")
@@ -1867,11 +1863,12 @@ func (r *DurableRelay) ClaimPendingCommandsUpTo(acpSessionConfigured bool, maxim
 			}
 		}
 		claimed = append(claimed, core.ClaimedRelayCommand{
-			CommandID:           commandID,
-			AcceptedOrdinal:     acceptedOrdinal,
-			Command:             dispatch.Command,
-			HiddenPromptContext: hiddenPromptContext,
-			SteeringPrompt:      steeringPrompt,
+			CommandID:             commandID,
+			AcceptedOrdinal:       acceptedOrdinal,
+			Command:               dispatch.Command,
+			HiddenPromptContext:   hiddenPromptContext,
+			QuotaInterruptedInput: slices.Clone(next.QuotaPromptContexts[commandID]),
+			SteeringPrompt:        steeringPrompt,
 		})
 	}
 	if len(claimed) > 0 {
@@ -3182,12 +3179,5 @@ func (r *DurableRelay) pendingCheckpointBarrier() bool {
 }
 
 func mailboxPromptEligible(command core.RelayCommand) bool {
-	prompt, ok := core.RelayCommandPromptBlocks(command)
-	if !ok {
-		return false
-	}
-	if _, _, isContext := core.ContextCommandOf(prompt); isContext {
-		return false
-	}
-	return !core.PromptRequestsCompaction(prompt) && !core.PromptIsSlashCommand(prompt)
+	return core.RelayCommandAcceptsPromptContext(command)
 }

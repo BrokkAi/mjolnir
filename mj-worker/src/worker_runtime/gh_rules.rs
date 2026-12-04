@@ -72,7 +72,8 @@ pub(super) fn configure_native_rules(
                 | HarnessKind::Muse
                 | HarnessKind::OpenCode
                 | HarnessKind::Dsh
-                | HarnessKind::Antigravity => Ok(()),
+                | HarnessKind::Antigravity
+                | HarnessKind::Mcode => Ok(()),
             }
         }
     }

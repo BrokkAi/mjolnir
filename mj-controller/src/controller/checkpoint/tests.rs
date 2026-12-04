@@ -1105,7 +1105,10 @@ async fn latch_a_live_checkpoint(
     connection
         .submit(
             barrier_command_id.clone(),
-            RelayCommand::BeginCheckpoint { reason: None },
+            RelayCommand::BeginCheckpoint {
+                reason: None,
+                preserves_uncertain_steering: false,
+            },
         )
         .await
         .unwrap();
@@ -1206,6 +1209,42 @@ async fn worker_upgrade_defers_a_busy_turn_and_keeps_steering_on_the_same_connec
         1,
         "busy deferral must return without detaching or restarting the connection"
     );
+    let mut lease = handle
+        .lease_connection(&crate::controller::test_support::session_admission(
+            handle.session_id(),
+        ))
+        .await
+        .unwrap();
+    let connection = lease.connection_mut();
+    let barrier_id = new_command_id("checkpoint").unwrap();
+    connection
+        .submit(
+            barrier_id.clone(),
+            RelayCommand::BeginCheckpoint {
+                reason: None,
+                preserves_uncertain_steering: false,
+            },
+        )
+        .await
+        .unwrap();
+    let cut = wait_for_checkpoint_barrier(
+        connection,
+        LATCH_RELAY_SESSION,
+        &barrier_id,
+        CHECKPOINT_BARRIER_TIMEOUT,
+        BarrierBusyPolicy::InterruptWhileRunning,
+        HarnessKind::Codex,
+    )
+    .await
+    .unwrap();
+    assert!(cut.operational.checkpoint_ready.is_some());
+    assert!(
+        cut.operational
+            .queued_prompts
+            .iter()
+            .any(|p| p.command_id == "steering-input")
+    );
+    lease.release();
     channels.shutdown.shutdown().await.unwrap();
 }
 
@@ -3129,6 +3168,10 @@ async fn a_deferred_routine_checkpoint_leaves_no_stage_on_its_target() {
         );
         IsolatedTest::new(test_name)
             .env(STAGE_CLEANUP_TEST_CHILD, "1")
+            .env(
+                LATCH_RELAY_MAX_PROTOCOL,
+                mj_core::relay::RELAY_PROTOCOL_VERSION.to_string(),
+            )
             .env("MJ_DATA_DIR", directory.path())
             .run();
         return;
@@ -3278,11 +3321,31 @@ async fn a_deferred_routine_checkpoint_leaves_no_stage_on_its_target() {
             true,
         )])
         .unwrap();
-    channels
+    let handle = channels
         .control
         .wait_for_session(LATCH_RELAY_SESSION, Duration::from_secs(10))
         .await
         .unwrap();
+    handle
+        .submit(
+            "steering-input".into(),
+            RelayCommand::Prompt {
+                prompt: vec![ContentBlock::from("change direction")],
+            },
+        )
+        .await
+        .unwrap();
+    handle
+        .submit(
+            "steer-running".into(),
+            RelayCommand::Steer {
+                active_prompt_id: "seed-running-prompt".into(),
+                queued_prompt_id: "steering-input".into(),
+            },
+        )
+        .await
+        .unwrap();
+    handle.sync_now().await.unwrap();
 
     let executor = StagingExecutor::default();
     let deferred = controller
@@ -3303,6 +3366,10 @@ async fn a_deferred_routine_checkpoint_leaves_no_stage_on_its_target() {
         panic!("a working session was checkpointed");
     };
     assert!(checkpoint_was_deferred(&error), "{error:#}");
+    assert!(
+        format!("{error:#}").contains("steering delivery is still settling"),
+        "{error:#}"
+    );
     assert!(
         executor
             .purposes()

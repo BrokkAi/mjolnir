@@ -209,6 +209,7 @@ fn profile_configuration_entries(harness: HarnessKind) -> Vec<(&'static str, boo
         // generated instructions and inert skills tree below. Its API key is
         // resolved into the launch environment, not copied from DSH's store.
         mj_core::config::HarnessKind::Dsh => &[],
+        mj_core::config::HarnessKind::Mcode => &[],
     };
     harness_files
         .iter()
@@ -276,6 +277,18 @@ pub fn stage_profile(
         }
         Ok(())
     })?;
+    if harness == HarnessKind::Mcode {
+        std::fs::write(
+            destination.join("config.yaml"),
+            "minimax_api:\n  apiKey: '${MINIMAX_API_KEY}'\nminimaxModelSource: minimax_api_key\ndefaultModel: minimax_api/MiniMax-M4\n",
+        )?;
+        let preferences = destination.join("preferences");
+        std::fs::create_dir_all(&preferences)?;
+        std::fs::write(
+            preferences.join("mcode-region.json"),
+            r#"{"version":1,"regions":{"prod":"en"},"updatedAtMs":0}"#,
+        )?;
+    }
     stage_layered_skills(harness, skill_sources, destination)?;
     strip_staged_refresh_token(harness, destination)?;
     // `codex app-server` refuses `--profile`, so a Codex profile overlay

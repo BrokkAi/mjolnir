@@ -204,6 +204,14 @@ pub(super) fn nitro_run_args(
     mbx_remote: Option<&NitroMbxRemote<'_>>,
 ) -> Result<Vec<String>> {
     ensure!(
+        template.gpus.is_none(),
+        "Nitro sandboxes do not support GPU passthrough"
+    );
+    ensure!(
+        template.shm_size.is_none(),
+        "Nitro sandboxes do not support shm_size"
+    );
+    ensure!(
         additional_mounts.is_empty(),
         "Nitro sandboxes cannot attach host directories"
     );

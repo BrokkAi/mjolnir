@@ -3312,9 +3312,9 @@ const (
 	// policy.
 	OrchestratorsProtocol         = SupervisorsProtocol + 1
 	preHTTPSessionActionsProtocol = OrchestratorsProtocol + 1
-	// ProtocolVersion: terminal operations, including streaming and
-	// interactive requests, use HTTP.
-	ProtocolVersion = preHTTPSessionActionsProtocol + 6
+	// ProtocolVersion: SshHostBare adds a locator variant that older
+	// clients cannot decode.
+	ProtocolVersion = preHTTPSessionActionsProtocol + 7
 	MaxFrameBytes   = 8 * 1024 * 1024
 	// StopTimeout is how long a daemon is given to exit after it accepts a
 	// stop.

@@ -181,7 +181,9 @@ pub(crate) fn pin_notification_ages(lines: &mut [String]) {
             .trim_end_matches(|ch: char| ch.is_ascii_digit())
             .len();
         if start == end
-            || line[..start].matches(" · ").count() < 2
+            || ![" · ", " - "]
+                .iter()
+                .any(|separator| line[..start].matches(separator).count() >= 2)
             || !["│? ", "│! ", "|? ", "|! "]
                 .iter()
                 .any(|header| line[..start].contains(header))
@@ -422,6 +424,8 @@ pub(crate) fn config() -> Config {
             "podman".into(),
             TargetTemplate::LocalPodman {
                 container: ContainerTemplate {
+                    gpus: None,
+                    shm_size: None,
                     memory_hard_limit: None,
                     build_cache: None,
                     image: "ubuntu:24.04".into(),

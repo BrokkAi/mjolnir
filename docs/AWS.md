@@ -27,6 +27,18 @@ host registered and prints a warning; the daemon can retry the download.
 Raw SSH sessions are disabled for this host; SSH is still used to manage Podman.
 The VM stays running across session suspension and destruction. Its on-demand
 compute, storage, and network charges continue until you stop or destroy it.
+
+Add `--spot` to request a one-time Spot host. Optionally pass
+`--spot-max-price <USD/h>`; without it the On-Demand price is the cap.
+Capacity refusals advance through the requested type and zone preferences.
+A maximum price below the Spot price stops the search instead, because AWS
+keeps that request open and may still fill it; run `mj ec2 destroy` on the
+operation to cancel it. Spot hosts cannot be stopped or started. AWS may reclaim them
+with approximately two minutes of best-effort notice; sessions lose work since
+their last checkpoint. `mj ec2 destroy` also cancels an outstanding Spot
+request. Tagging the request requires EC2 RunInstances and CreateTags
+permissions for the `spot-instances-request` resource.
+
 Create also raises the host's kernel limits for many containers at once
 (`/etc/sysctl.d/90-mj-limits.conf`: inotify instances and watches, keyring
 quota); `mj ec2 tune <name>` re-applies that file to an existing host.
@@ -90,7 +102,13 @@ resources. If bootstrap, target registration, or a cloud request fails, the
 owned resources and SSH key remain available for inspection. Use `list`, then
 `destroy <operation-id>` to clean up before retrying. A lost launch response is
 recoverable through the same operation's AWS tags; do not manually retry an
-uncertain launch with a fresh client token.
+uncertain launch with a fresh client token. An uncertain launch remains in `list`
+with its client token and the discovery searches. Each `destroy` retry searches
+again by instance client token and operation tags (and spot request tags for a
+Spot launch). If AWS still returns no instance, the record and keys are retained.
+After checking the AWS console yourself, `mj ec2 destroy <operation-id>
+--forget-uncertain` deletes only the local operation record and its keys; it does
+not verify or delete AWS resources or remove configuration.
 
 `destroy` accepts a target name, instance ID, or operation ID. It permanently
 terminates the selected managed VM, including all sessions and its EBS disks,

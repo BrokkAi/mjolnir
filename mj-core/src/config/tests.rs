@@ -39,6 +39,8 @@ fn a_container_target_without_an_image_uses_the_default_and_names_unknown_keys()
 
     // The list of known keys is every setting a container table can carry.
     let every_setting = ContainerTemplate {
+        gpus: Some("all".into()),
+        shm_size: Some("1g".into()),
         memory_hard_limit: Some(true),
         image: "a:1".into(),
         pull_policy: ImagePullPolicy::Never,
@@ -906,6 +908,8 @@ fn sample_config() -> Config {
             "podman-default".into(),
             TargetTemplate::LocalPodman {
                 container: ContainerTemplate {
+                    gpus: None,
+                    shm_size: None,
                     memory_hard_limit: None,
                     build_cache: None,
                     image: "ubuntu:24.04".into(),
@@ -4123,4 +4127,63 @@ env = { CONTEXT7_KEY = { from_secret = "MCP_TEST_KEY" } }
     );
     let error = reserved.validate().unwrap_err().to_string();
     assert!(error.contains("reserved by Mjolnir"), "{error}");
+}
+
+#[test]
+fn container_gpu_and_shm_parsing() {
+    assert_eq!(parse_container_gpus(" ALL ").unwrap(), ContainerGpus::All);
+    assert_eq!(
+        parse_container_gpus("0, GPU-abc,0:0").unwrap(),
+        ContainerGpus::Devices(vec!["0".into(), "GPU-abc".into(), "0:0".into()])
+    );
+    for invalid in [
+        "", ",", "0,", "all,0", "0,0", "-1", ".", "..", "0 1", "x/y", "x=y", "\"0\"",
+    ] {
+        assert!(parse_container_gpus(invalid).is_err(), "{invalid}");
+    }
+    assert_eq!(container_shm_size("16g").unwrap(), 16_i64 << 30);
+    for invalid in ["0", "invalid", "999999999999999999999999g"] {
+        assert!(container_shm_size(invalid).is_err(), "{invalid}");
+    }
+}
+
+#[test]
+fn container_gpu_and_shm_target_validation_and_retention() {
+    let container: ContainerTemplate =
+        serde_json::from_value(serde_json::json!({"image":"test", "gpus":"0,2", "shm_size":"16g"}))
+            .unwrap();
+    for target in [
+        TargetTemplate::LocalPodman {
+            container: container.clone(),
+        },
+        TargetTemplate::LocalDocker {
+            container: container.clone(),
+        },
+    ] {
+        target.validate("gpu").unwrap();
+        let retained = target.without_launch_only_settings();
+        assert_eq!(retained.container().unwrap().gpus.as_deref(), Some("0,2"));
+        assert_eq!(
+            retained.container().unwrap().shm_size.as_deref(),
+            Some("16g")
+        );
+    }
+    let ssh = SshConnection {
+        host: "example".into(),
+        user: None,
+        identity_file: None,
+        extra_args: vec![],
+    };
+    for target in [
+        TargetTemplate::AppleContainer {
+            container: container.clone(),
+        },
+        TargetTemplate::SshAppleContainer {
+            ssh: ssh.clone(),
+            container: container.clone(),
+        },
+        TargetTemplate::SshNitro { ssh, container },
+    ] {
+        assert!(target.validate("gpu").is_err());
+    }
 }

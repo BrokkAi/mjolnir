@@ -501,6 +501,9 @@ pub enum SubagentToolAction {
         ls: bool,
     },
     ListProfiles,
+    SubscribeGithub {
+        target: String,
+    },
     /// Review the worktrees in `paths` together. Empty means the repository
     /// that contains the session's working directory.
     RequestReview {
@@ -600,6 +603,9 @@ enum SubagentToolActionWire {
         ls: bool,
     },
     ListProfiles,
+    SubscribeGithub {
+        target: String,
+    },
     RequestReview {
         #[serde(default)]
         paths: Vec<String>,
@@ -691,6 +697,7 @@ impl SubagentToolAction {
         match self {
             Self::Fetch { .. } => "fetch",
             Self::ListProfiles => "list_profiles",
+            Self::SubscribeGithub { .. } => "gh_subscribe",
             Self::RequestReview { .. } => "request_review",
             Self::AskOracle { .. } => "ask_oracle",
             Self::OverrideReview { .. } => "override_review",
@@ -715,7 +722,8 @@ impl SubagentToolAction {
     pub const fn mutates_child_state(&self) -> bool {
         matches!(
             self,
-            Self::Spawn { .. }
+            Self::SubscribeGithub { .. }
+                | Self::Spawn { .. }
                 | Self::SpawnOrchestrator { .. }
                 | Self::RequestReview { .. }
                 | Self::AskOracle { .. }
@@ -770,6 +778,7 @@ impl<'de> Deserialize<'de> for SubagentToolAction {
                 ls,
             },
             SubagentToolActionWire::ListProfiles => Self::ListProfiles,
+            SubagentToolActionWire::SubscribeGithub { target } => Self::SubscribeGithub { target },
             SubagentToolActionWire::RequestReview { mut paths, path } => {
                 paths.extend(path);
                 Self::RequestReview { paths }
@@ -1238,7 +1247,7 @@ pub const SUBAGENT_MCP_SERVER: &str = "mj-agents";
 /// The name of the separate MCP server that offers the before-push review
 /// tools, so they reach the model as `mcp__mj-review__<tool>`. Claude loads
 /// its tools on demand because they are needed only when a push is near.
-pub use crate::claude_mcp::CLAUDE_MCP_SERVER;
+pub use crate::util_mcp::UTIL_MCP_SERVER;
 pub const REVIEW_MCP_SERVER: &str = "mj-review";
 
 /// The tools the review server lists, in the order it lists them.

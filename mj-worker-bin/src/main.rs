@@ -234,7 +234,9 @@ enum WorkerCommand {
         destination: PathBuf,
     },
     /// Serve selective worker utility tools over MCP stdio.
-    ClaudeMcp {
+    UtilMcp {
+        #[arg(long)]
+        github_subscribe: bool,
         #[arg(long)]
         socket: PathBuf,
         #[arg(long)]
@@ -956,9 +958,11 @@ async fn run_command(command: Command, owner: Option<&WorkerRootOwner>) -> Resul
         WorkerCommand::InstallResource { destination } => {
             mj_checkpoint::resources::install_resource_stream(std::io::stdin(), &destination)
         }
-        WorkerCommand::ClaudeMcp { socket, harness } => {
-            mj_worker_mcp::claude_mcp::serve_stdio(&socket, harness)
-        }
+        WorkerCommand::UtilMcp {
+            socket,
+            harness,
+            github_subscribe,
+        } => mj_worker_mcp::util_mcp::serve_stdio(&socket, harness, github_subscribe),
         WorkerCommand::MemoryMcp {
             _root: _,
             history_socket,

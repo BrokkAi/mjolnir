@@ -101,6 +101,7 @@ pub(crate) fn launch_config(profile_home: &str) -> mj_core::worker_launch::Worke
         parked_move: None,
         cpu_accounting: Default::default(),
         no_github_credentials: false,
+        github_subscribe: false,
         oracle: false,
         initial_commands: Vec::new(),
         reviewer_launch: None,

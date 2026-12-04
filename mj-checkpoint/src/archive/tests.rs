@@ -281,6 +281,7 @@ pub(super) fn input() -> ArchiveInput {
             primary_repository: "hel".into(),
         },
         canonical_session: CanonicalSessionSnapshot {
+            uncertain_steering: None,
             command_ledger: None,
             assessment_state: None,
             notification_stack: None,

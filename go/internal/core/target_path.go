@@ -12,6 +12,7 @@
 package core
 
 import (
+	"errors"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -25,6 +26,29 @@ func IsAbsolute(path string) bool {
 	}
 	// Rust's first component is RootDir only without a drive or UNC prefix.
 	return filepath.VolumeName(path) == "" && (strings.HasPrefix(path, "/") || strings.HasPrefix(path, `\`))
+}
+
+// ValidateHostBare validates the recorded root of an SSH host's data layout
+// and a session id.
+func ValidateHostBare(dataRoot, sessionID string) error {
+	components := pathComponents(dataRoot)
+	hasParent, hasNormal := false, false
+	for _, component := range components {
+		switch component.kind {
+		case pathComponentParentDir:
+			hasParent = true
+		case pathComponentNormal:
+			hasNormal = true
+		}
+	}
+	if !IsAbsolute(dataRoot) || hasParent || !hasNormal {
+		return errors.New("invalid host-bare data root")
+	}
+	parts := pathComponents(sessionID)
+	if len(parts) != 1 || parts[0].kind != pathComponentNormal {
+		return errors.New("invalid host-bare session id")
+	}
+	return nil
 }
 
 // IsAbsoluteOnHostOrTarget is whether `path` is absolute on this controller

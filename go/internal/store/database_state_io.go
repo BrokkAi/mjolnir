@@ -11,6 +11,7 @@ import (
 	"maps"
 	"path/filepath"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -321,10 +322,11 @@ func LoadStateFrom(path string) (core.StateState, error) {
 		return core.StateState{}, err
 	}
 	defer connection.Rollback()
-	return loadStateWith(connection, sessionsRootFor(path))
+	return LoadStateWith(connection, sessionsRootFor(path))
 }
 
-func loadStateWith(connection Queryer, sessionsRoot string) (core.StateState, error) {
+// LoadStateWith loads the controller state through connection.
+func LoadStateWith(connection Queryer, sessionsRoot string) (core.StateState, error) {
 	state := core.NewStateState()
 	if err := connection.QueryRow("SELECT away,revision FROM operator_away WHERE singleton=1").
 		Scan(&state.OperatorPresence.Away, &state.OperatorPresence.Revision); err != nil {
@@ -1465,6 +1467,7 @@ type storedTargetColumns struct {
 	WorkerID         *string
 	WorkspaceStorage *string
 	BorrowedFrom     *string
+	DataRoot         []byte
 }
 
 // podmanStorageJSON serializes a Podman workspace locator; an unset one is
@@ -1510,6 +1513,9 @@ func storedTargetValues(target core.TargetLocator) (storedTargetColumns, error) 
 	case core.TargetLocatorAwsEc2:
 		instanceID := target.InstanceID
 		return storedTargetColumns{Kind: "aws-ec2", Resource: &instanceID, Address: target.Address}, nil
+	case core.TargetLocatorSshHostBare:
+		host := target.Host
+		return storedTargetColumns{Kind: "ssh-host-bare", Host: &host, DataRoot: pathToBlob(target.DataRoot)}, nil
 	case core.TargetLocatorSshBare:
 		host := target.Host
 		return storedTargetColumns{Kind: "ssh-bare", Host: &host, Workspace: pathToBlob(target.Workspace), WorkerID: target.WorkerID}, nil
@@ -1524,23 +1530,54 @@ func storedTargetValues(target core.TargetLocator) (storedTargetColumns, error) 
 	return storedTargetColumns{}, fmt.Errorf("unknown target locator %T", target)
 }
 
-func insertTarget(tx *sql.Tx, sessionID string, target core.TargetLocator, machineID *core.MachineID) error {
-	values, err := storedTargetValues(target)
+// validateTargetForStore refuses a placement whose stored columns could not
+// be read back.
+func validateTargetForStore(target core.TargetLocator, sessionID string) error {
+	fields, err := storedTargetValues(target)
 	if err != nil {
 		return err
 	}
-	var workspace any
-	if values.Workspace != nil {
-		workspace = values.Workspace
+	if host := fields.Host; host != nil && (strings.TrimSpace(*host) == "" || strings.HasPrefix(*host, "-")) {
+		return fmt.Errorf("empty or invalid target host for session %s", sessionID)
+	}
+	if resource := fields.Resource; resource != nil && strings.TrimSpace(*resource) == "" {
+		return fmt.Errorf("empty target resource for session %s", sessionID)
+	}
+	if fields.Workspace != nil && len(fields.Workspace) == 0 {
+		return fmt.Errorf("empty target workspace for session %s", sessionID)
+	}
+	if hostBare, ok := target.(core.TargetLocatorSshHostBare); ok {
+		if err := core.ValidateHostBare(hostBare.DataRoot, sessionID); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// blobColumn is a byte column's SQL value: NULL for nil.
+func blobColumn(value []byte) any {
+	if value == nil {
+		return nil
+	}
+	return value
+}
+
+func insertTarget(tx *sql.Tx, sessionID string, target core.TargetLocator, machineID *core.MachineID) error {
+	if err := validateTargetForStore(target, sessionID); err != nil {
+		return err
+	}
+	values, err := storedTargetValues(target)
+	if err != nil {
+		return err
 	}
 	var machine any
 	if machineID != nil {
 		machine = machineID.String()
 	}
-	_, err = tx.Exec(`INSERT INTO session_targets(session_id, kind, host, resource_id, address, workspace, worker_id, workspace_storage, borrowed_from, machine_id)
-         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)`,
-		sessionID, values.Kind, values.Host, values.Resource, values.Address, workspace, values.WorkerID,
-		values.WorkspaceStorage, values.BorrowedFrom, machine)
+	_, err = tx.Exec(`INSERT INTO session_targets(session_id, kind, host, resource_id, address, workspace, worker_id, workspace_storage, borrowed_from, machine_id, data_root)
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)`,
+		sessionID, values.Kind, values.Host, values.Resource, values.Address, blobColumn(values.Workspace), values.WorkerID,
+		values.WorkspaceStorage, values.BorrowedFrom, machine, blobColumn(values.DataRoot))
 	return err
 }
 
@@ -1619,7 +1656,13 @@ func readTargets(connection Queryer, id *string) (map[string]core.TargetLocator,
 		predicate = " WHERE session_id=?1"
 		arguments = append(arguments, *id)
 	}
-	rows, err := connection.Query(`SELECT session_id, kind, host, resource_id, address, workspace, worker_id, workspace_storage, borrowed_from
+	extra := "NULL"
+	if present, err := tableHasColumn(connection, "session_targets", "data_root"); err != nil {
+		return nil, err
+	} else if present {
+		extra = "data_root"
+	}
+	rows, err := connection.Query(`SELECT session_id, kind, host, resource_id, address, workspace, worker_id, workspace_storage, borrowed_from, `+extra+`
          FROM session_targets`+predicate, arguments...)
 	if err != nil {
 		return nil, err
@@ -1627,7 +1670,7 @@ func readTargets(connection Queryer, id *string) (map[string]core.TargetLocator,
 	defer rows.Close()
 	targets := map[string]core.TargetLocator{}
 	for rows.Next() {
-		row, err := scanSQLRow(rows, 9)
+		row, err := scanSQLRow(rows, 10)
 		if err != nil {
 			return nil, err
 		}
@@ -1635,7 +1678,7 @@ func readTargets(connection Queryer, id *string) (map[string]core.TargetLocator,
 		if err != nil {
 			return nil, err
 		}
-		target, err := decodeTarget(row, 1)
+		target, err := decodeTarget(row, 1, sessionID)
 		if err != nil {
 			return nil, err
 		}
@@ -1662,11 +1705,21 @@ func sortedTargetIDs(targets map[string]core.TargetLocator) []string {
 	return slices.Sorted(maps.Keys(targets))
 }
 
-// decodeTarget decodes the eight target columns (kind, host, resource_id,
-// address, workspace, worker_id, workspace_storage, borrowed_from) that start
-// at column start of a scanned row. row holds the row's column values as
-// scanned (rusqlite's Row); a NULL column is nil.
-func decodeTarget(row []any, start int) (core.TargetLocator, error) {
+// decodeTarget decodes the nine target columns (kind, host, resource_id,
+// address, workspace, worker_id, workspace_storage, borrowed_from,
+// data_root) that start at column start of a scanned row, for session
+// sessionID. row holds the row's column values as scanned (rusqlite's Row);
+// a NULL column is nil. Any failure names the session.
+func decodeTarget(row []any, start int, sessionID string) (core.TargetLocator, error) {
+	target, err := decodeTargetInner(row, start, sessionID)
+	if err != nil {
+		return nil, sqlConversionFailure(start,
+			fmt.Errorf("invalid target for session %s: %w", core.RustDebugString(sessionID), err))
+	}
+	return target, nil
+}
+
+func decodeTargetInner(row []any, start int, sessionID string) (core.TargetLocator, error) {
 	kind, err := sqlRowText(row, start)
 	if err != nil {
 		return nil, err
@@ -1696,13 +1749,13 @@ func decodeTarget(row []any, start int) (core.TargetLocator, error) {
 	if err != nil {
 		return nil, err
 	}
-	serializedStorage, err := sqlRowOptText(row, start+6)
+	storageText, err := sqlRowOptText(row, start+6)
 	if err != nil {
 		return nil, err
 	}
 	var workspaceStorage core.PodmanWorkspaceLocator = core.PodmanWorkspaceLocatorContainerLayer{}
-	if serializedStorage != nil {
-		workspaceStorage, err = core.UnmarshalPodmanWorkspaceLocatorJSON([]byte(*serializedStorage))
+	if storageText != nil {
+		workspaceStorage, err = core.UnmarshalPodmanWorkspaceLocatorJSON([]byte(*storageText))
 		if err != nil {
 			return nil, sqlConversionFailure(start+6, err)
 		}
@@ -1711,36 +1764,77 @@ func decodeTarget(row []any, start int) (core.TargetLocator, error) {
 	if err != nil {
 		return nil, err
 	}
-	// The schema constrains which columns each kind fills; Rust unwraps them.
-	required := func(value *string, column string) string {
-		if value == nil {
-			panic(fmt.Sprintf("session target of kind %s has no %s", kind, column))
-		}
-		return *value
+	dataRootBlob, dataRootPresent, err := blobOrNull(row[start+8])
+	if err != nil {
+		return nil, err
+	}
+	var dataRoot *string
+	if dataRootPresent {
+		path := blobToPath(dataRootBlob)
+		dataRoot = &path
+	}
+	invalid := sqlConversionFailure(start,
+		fmt.Errorf("invalid target columns for session %s, kind %s", core.RustDebugString(sessionID), kind))
+	hostPresent, resourcePresent, workspacePresent := host != nil, resource != nil, workspace != nil
+	var baseValid bool
+	switch kind {
+	case "local-bare":
+		baseValid = !hostPresent && !resourcePresent && address == nil && workspacePresent && workerID == nil &&
+			storageText == nil && borrowedFrom == nil
+	case "local-podman":
+		baseValid = !hostPresent && resourcePresent && address == nil && !workspacePresent && workerID == nil
+	case "local-docker", "apple-container":
+		baseValid = !hostPresent && resourcePresent && address == nil && !workspacePresent && workerID == nil &&
+			storageText == nil
+	case "aws-ec2":
+		baseValid = !hostPresent && resourcePresent && !workspacePresent && workerID == nil && storageText == nil &&
+			borrowedFrom == nil
+	case "ssh-bare":
+		baseValid = hostPresent && !resourcePresent && address == nil && workspacePresent && storageText == nil &&
+			borrowedFrom == nil
+	case "ssh-host-bare":
+		baseValid = hostPresent && !resourcePresent && address == nil && !workspacePresent && workerID == nil &&
+			storageText == nil && borrowedFrom == nil
+	case "ssh-podman":
+		baseValid = hostPresent && resourcePresent && address == nil && !workspacePresent && workerID == nil
+	case "ssh-docker", "ssh-apple-container", "ssh-nitro":
+		baseValid = hostPresent && resourcePresent && address == nil && !workspacePresent && workerID == nil &&
+			storageText == nil
+	}
+	var extraValid bool
+	if kind == "ssh-host-bare" {
+		extraValid = dataRoot != nil && core.ValidateHostBare(*dataRoot, sessionID) == nil
+	} else {
+		extraValid = dataRoot == nil
+	}
+	if !baseValid || !extraValid {
+		return nil, invalid
 	}
 	switch kind {
 	case "local-bare":
-		return core.TargetLocatorLocalBare{WorkerRoot: required(workspace, "workspace")}, nil
+		return core.TargetLocatorLocalBare{WorkerRoot: *workspace}, nil
 	case "local-podman":
-		return core.TargetLocatorLocalPodman{BorrowedFrom: borrowedFrom, ContainerID: required(resource, "resource_id"), WorkspaceStorage: workspaceStorage}, nil
+		return core.TargetLocatorLocalPodman{BorrowedFrom: borrowedFrom, ContainerID: *resource, WorkspaceStorage: workspaceStorage}, nil
 	case "local-docker":
-		return core.TargetLocatorLocalDocker{BorrowedFrom: borrowedFrom, ContainerID: required(resource, "resource_id")}, nil
+		return core.TargetLocatorLocalDocker{BorrowedFrom: borrowedFrom, ContainerID: *resource}, nil
 	case "apple-container":
-		return core.TargetLocatorAppleContainer{BorrowedFrom: borrowedFrom, ContainerID: required(resource, "resource_id")}, nil
+		return core.TargetLocatorAppleContainer{BorrowedFrom: borrowedFrom, ContainerID: *resource}, nil
 	case "aws-ec2":
-		return core.TargetLocatorAwsEc2{InstanceID: required(resource, "resource_id"), Address: address}, nil
+		return core.TargetLocatorAwsEc2{InstanceID: *resource, Address: address}, nil
+	case "ssh-host-bare":
+		return core.TargetLocatorSshHostBare{Host: *host, DataRoot: *dataRoot}, nil
 	case "ssh-bare":
-		return core.TargetLocatorSshBare{Host: required(host, "host"), Workspace: required(workspace, "workspace"), WorkerID: workerID}, nil
+		return core.TargetLocatorSshBare{Host: *host, Workspace: *workspace, WorkerID: workerID}, nil
 	case "ssh-docker":
-		return core.TargetLocatorSshDocker{BorrowedFrom: borrowedFrom, Host: required(host, "host"), ContainerID: required(resource, "resource_id")}, nil
+		return core.TargetLocatorSshDocker{BorrowedFrom: borrowedFrom, Host: *host, ContainerID: *resource}, nil
 	case "ssh-apple-container":
-		return core.TargetLocatorSshAppleContainer{BorrowedFrom: borrowedFrom, Host: required(host, "host"), ContainerID: required(resource, "resource_id")}, nil
+		return core.TargetLocatorSshAppleContainer{BorrowedFrom: borrowedFrom, Host: *host, ContainerID: *resource}, nil
 	case "ssh-nitro":
-		return core.TargetLocatorSshNitro{BorrowedFrom: borrowedFrom, Host: required(host, "host"), ContainerID: required(resource, "resource_id")}, nil
+		return core.TargetLocatorSshNitro{BorrowedFrom: borrowedFrom, Host: *host, ContainerID: *resource}, nil
 	case "ssh-podman":
-		return core.TargetLocatorSshPodman{BorrowedFrom: borrowedFrom, Host: required(host, "host"), ContainerID: required(resource, "resource_id"), WorkspaceStorage: workspaceStorage}, nil
+		return core.TargetLocatorSshPodman{BorrowedFrom: borrowedFrom, Host: *host, ContainerID: *resource, WorkspaceStorage: workspaceStorage}, nil
 	}
-	panic("target kind constrained by schema")
+	return nil, invalid
 }
 
 // replaceMounts rewrites a session's attached directories.
@@ -1972,7 +2066,7 @@ const localTargetKinds = "'local-bare','local-podman','local-docker','apple-cont
 
 // remoteTargetKinds are the target kinds on another host, whose machine only
 // the target template names.
-const remoteTargetKinds = "'ssh-bare','ssh-podman','ssh-docker','ssh-apple-container','ssh-nitro','aws-ec2'"
+const remoteTargetKinds = "'ssh-bare','ssh-host-bare','ssh-podman','ssh-docker','ssh-apple-container','ssh-nitro','aws-ec2'"
 
 // BackfillMachineIDs fills the machine on stored placements that have none,
 // and returns the session placements filled so the caller can update its

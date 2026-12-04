@@ -1012,6 +1012,7 @@ fn golden_dashboard_dialogs() {
     let mut targets = dashboard_with_session(running_session());
     targets.cycle_focus(false);
     targets.cycle_focus(false);
+    targets.cycle_focus(false);
     let action = targets.handle_key(key(KeyCode::Char('e')));
     writeln!(output, "action: {action:?}").unwrap();
     let lines = drawn(&mut targets, 120, 34);
@@ -1221,21 +1222,6 @@ fn golden_dashboard_dialogs() {
         36,
         &drawn(&mut usage, 120, 36),
     );
-    let claude_profile = usage.config.profiles["claude-1"].clone();
-    let codex_profile = usage.config.profiles["codex-1"].clone();
-    usage
-        .config
-        .profiles
-        .insert("claude".into(), claude_profile.clone());
-    usage.config.profiles.insert("codex".into(), codex_profile);
-    usage
-        .config
-        .profiles
-        .insert("claude-idle".into(), claude_profile);
-    for (id, profile) in &mut usage.config.profiles {
-        profile.enabled = matches!(id.as_str(), "claude" | "claude-idle" | "codex");
-    }
-    usage.quota_providers = crate::render::quota_pools::ProviderDiscovery::start(&usage.config);
     usage.handle_key(key(KeyCode::Char('3')));
     append_dialog_render(
         &mut output,
@@ -1254,6 +1240,14 @@ fn golden_dashboard_dialogs() {
     };
     let mut report = SessionUsageReport {
         profiles: vec!["claude".into(), "codex".into()],
+        profile_providers: [
+            ("claude", "Anthropic"),
+            ("claude-idle", "Anthropic"),
+            ("codex", "OpenAI"),
+        ]
+        .into_iter()
+        .map(|(id, name)| (id.into(), name.into()))
+        .collect(),
         cost_usd_ticks: Err(UnknownCost),
         sessions: vec![
             SessionUsageEstimate {
@@ -1479,23 +1473,21 @@ fn golden_dashboard_dialogs() {
             ..Default::default()
         },
     ]);
-    usage.quota_providers = Default::default();
     usage.apply_session_usage_result(first, Ok(retained));
     append_dialog_render(
         &mut output,
-        "Usage unresolved and retained provider labels",
+        "Usage unattributed and retained provider labels",
         120,
         36,
         &drawn(&mut usage, 120, 36),
     );
     append_dialog_render(
         &mut output,
-        "Usage unresolved and retained providers",
+        "Usage unattributed and retained providers",
         70,
         17,
         &drawn(&mut usage, 70, 17),
     );
-    usage.quota_providers = crate::render::quota_pools::ProviderDiscovery::start(&usage.config);
     let now = mj_core::clock::epoch_seconds() as i64;
     let mut forecast_report = report.clone();
     forecast_report.quota_projections = vec![mj_core::usage::ProfileQuotaProjection {
@@ -1638,9 +1630,31 @@ fn golden_dashboard_dialogs() {
         dialog
             .form
             .get_mut()
-            .focus(crate::session_usage_report::UsageControl::Profile);
+            .focus(crate::session_usage_report::UsageControl::Provider);
     }
     drawn(&mut usage, 120, 36);
+    usage.handle_key(key(KeyCode::Enter));
+    append_dialog_render(
+        &mut output,
+        "Usage provider dropdown",
+        120,
+        36,
+        &drawn(&mut usage, 120, 36),
+    );
+    usage.handle_key(key(KeyCode::End));
+    let mut refreshed = report.clone();
+    refreshed
+        .profile_providers
+        .insert("deepseek".into(), "DeepSeek".into());
+    usage.apply_session_usage_result(first, Ok(refreshed));
+    drawn(&mut usage, 120, 36);
+    usage.handle_key(key(KeyCode::Enter));
+    let (provider_request, query) = usage.session_usage_request().unwrap();
+    assert_eq!(query.provider.as_deref(), Some("OpenAI"));
+    assert_eq!(query.profile, None);
+    assert_ne!(provider_request, first);
+    drawn(&mut usage, 120, 36);
+    usage.handle_key(key(KeyCode::Tab));
     usage.handle_key(key(KeyCode::Enter));
     append_dialog_render(
         &mut output,
@@ -1649,15 +1663,10 @@ fn golden_dashboard_dialogs() {
         36,
         &drawn(&mut usage, 120, 36),
     );
-    let Mode::SessionUsageReport(dialog) = &usage.mode else {
-        panic!("usage dialog closed");
-    };
-    let codex_index = dialog.profiles.iter().position(|p| p == "codex").unwrap() + 1;
-    for _ in 0..codex_index {
-        usage.handle_key(key(KeyCode::Down));
-    }
+    usage.handle_key(key(KeyCode::Down));
     usage.handle_key(key(KeyCode::Enter));
     let (profile_request, query) = usage.session_usage_request().unwrap();
+    assert_eq!(query.provider.as_deref(), Some("OpenAI"));
     assert_eq!(query.profile.as_deref(), Some("codex"));
     // The old All result cannot replace the filtered loading state.
     usage.apply_session_usage_result(first, Ok(report.clone()));
@@ -1931,6 +1940,8 @@ fn golden_dashboard_dialogs() {
         .draw(|frame| crate::render::render_modal(frame, frame.area(), &mut usage))
         .unwrap();
     let narrow = buffer_lines(narrow_terminal.backend().buffer());
+    assert!(narrow.iter().any(|line| line.contains("Provider OpenAI ▾")));
+    assert!(narrow.iter().any(|line| line.contains("Profile codex ▾")));
     let narrow_row = narrow.iter().position(|line| line.contains("$0 ")).unwrap();
     let last_bar = narrow[narrow_row]
         .chars()
@@ -1979,6 +1990,30 @@ fn golden_dashboard_dialogs() {
         36,
         &drawn(&mut usage, 120, 36),
     );
+    if let Mode::SessionUsageReport(dialog) = &mut usage.mode {
+        dialog
+            .form
+            .get_mut()
+            .focus(crate::session_usage_report::UsageControl::Provider);
+    }
+    drawn(&mut usage, 120, 36);
+    usage.handle_key(key(KeyCode::Enter));
+    drawn(&mut usage, 120, 36);
+    usage.handle_key(key(KeyCode::Up));
+    usage.handle_key(key(KeyCode::Enter));
+    let (anthropic_request, query) = usage.session_usage_request().unwrap();
+    assert_eq!(query.provider.as_deref(), Some("Anthropic"));
+    assert_eq!(query.profile, None);
+    let mut refreshed = report.clone();
+    refreshed
+        .profile_providers
+        .retain(|_, name| name != "Anthropic");
+    usage.apply_session_usage_result(anthropic_request, Ok(refreshed));
+    let (fallback_request, query) = usage.session_usage_request().unwrap();
+    assert_ne!(fallback_request, anthropic_request);
+    assert_eq!(query.provider, None);
+    assert!(matches!(&usage.mode, Mode::SessionUsageReport(dialog) if dialog.report.is_none()));
+    drawn(&mut usage, 120, 36);
     usage.handle_key(key(KeyCode::Esc));
     assert!(usage.session_usage_request().is_none());
     usage.dispatch_command(crate::CommandId::SessionUsageReport);
@@ -2762,11 +2797,6 @@ fn usage_timeline_range_and_provider_interactions() {
         ProfileRoleUsageEstimate, RoleAssignmentChange, SessionUsageReport, UsageAgentRole,
     };
     let mut usage = dashboard_with_session(running_session());
-    let codex = usage.config.profiles["codex-1"].clone();
-    usage.config.profiles.insert("codex".into(), codex.clone());
-    usage.config.profiles.insert("payg-codex".into(), codex);
-    usage.quota_providers = crate::render::quota_pools::ProviderDiscovery::start(&usage.config);
-    usage.quota_providers.settle();
     usage.begin_session_usage_report(None);
     let first = usage.session_usage_request().unwrap().0;
     let hours: Vec<_> = (0..24)
@@ -2780,6 +2810,11 @@ fn usage_timeline_range_and_provider_interactions() {
         since_ms: hours[0].start_ms,
         until_ms: hours[23].start_ms + HOUR_MS,
         hours: hours.clone(),
+        profile_providers: [
+            ("codex".into(), "OpenAI".into()),
+            ("payg-codex".into(), "OpenAI".into()),
+        ]
+        .into(),
         quota_usage: vec![ProfileQuotaUsage {
             profile: "codex".into(),
             consumed_basis_points: Some(2000),
@@ -3088,6 +3123,11 @@ fn usage_dry_forecast_at_a_safe_pace_is_styled_as_a_warning() {
     let first = usage.session_usage_request().unwrap().0;
     let now = mj_core::clock::epoch_seconds() as i64;
     let report = SessionUsageReport {
+        profile_providers: [
+            ("claude".into(), "Anthropic".into()),
+            ("codex".into(), "OpenAI".into()),
+        ]
+        .into(),
         quota_usage: vec![
             // Anthropic sorts ahead of OpenAI so OpenAI is not the selected
             // row (row 0) whose selection highlight overrides cell foreground.

@@ -135,6 +135,16 @@ func closePlanScoped(locator *core.TargetsTargetLocator, sessionID string, remov
 			return WorkerControlPlan{}, err
 		}
 		command = ControlCommandFromCommandSpec(terminate)
+	case core.TargetsTargetLocatorSshHostBare:
+		script := stopScript().MapScript(func(kill string) string {
+			return fmt.Sprintf("%s\nrm -rf -- %s %s\n", kill,
+				core.PosixQuote(sessionWorkerRoot),
+				core.PosixQuote(core.Text(filepath.Join(core.DataLayoutAt(locator.DataRoot).ProfilesDir(), sessionID))))
+		})
+		command = script.IntoCommand(func(script string) core.CommandSpec {
+			return core.SSHCommand(core.SshTrafficClassControl, locator.SSH, []string{"sh", "-c", script}).
+				WithPurpose("stop the remote worker and remove its exact host-bare state")
+		})
 	case core.TargetsTargetLocatorSshBare:
 		// Same ordering constraint as the local bare target: stop the daemon
 		// before deleting the root it keeps writing to.

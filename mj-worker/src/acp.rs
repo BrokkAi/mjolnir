@@ -27,12 +27,12 @@ pub(crate) use launch::TOOL_CACHE_DIRECTORY_VARIABLES;
 pub(crate) use launch::read_claude_login_fingerprint;
 use launch::*;
 pub use launch::{
-    ClaudeLoginIdentity, ClaudeMcpSocket, ContextReset, LaunchSpec, ReviewerMcpServer,
-    SubagentMcpSocket,
+    ClaudeLoginIdentity, ContextReset, LaunchSpec, ReviewerMcpServer, SubagentMcpSocket,
+    UtilMcpSocket,
 };
-#[cfg(unix)]
-pub(crate) use launch::{launch_claude_mcp_socket, launch_subagent_mcp_socket};
 pub(crate) use launch::{launch_extra_mcp_servers, launch_subagent_policy};
+#[cfg(unix)]
+pub(crate) use launch::{launch_subagent_mcp_socket, launch_util_mcp_socket};
 pub use opencode_logins::ImportedLogins;
 use permissions::*;
 use session::*;
@@ -352,7 +352,7 @@ pub enum CommandRequest {
     ReloadLaunchConfig {
         launch_config: Box<mj_core::worker_launch::WorkerLaunchConfig>,
         subagent_mcp_socket: Option<SubagentMcpSocket>,
-        claude_mcp_socket: Option<crate::acp::ClaudeMcpSocket>,
+        util_mcp_socket: Option<crate::acp::UtilMcpSocket>,
         managed_subagent: bool,
         environment: BTreeMap<String, String>,
         command: Option<PathBuf>,
@@ -467,7 +467,7 @@ pub(super) enum SessionRestart {
     ReloadLaunchConfig {
         launch_config: Box<mj_core::worker_launch::WorkerLaunchConfig>,
         subagent_mcp_socket: Option<SubagentMcpSocket>,
-        claude_mcp_socket: Option<crate::acp::ClaudeMcpSocket>,
+        util_mcp_socket: Option<crate::acp::UtilMcpSocket>,
         managed_subagent: bool,
         environment: BTreeMap<String, String>,
         command: Option<PathBuf>,
@@ -519,7 +519,7 @@ impl Eq for SessionRestart {}
 struct LaunchConfigReload {
     launch_config: Box<mj_core::worker_launch::WorkerLaunchConfig>,
     subagent_mcp_socket: Option<SubagentMcpSocket>,
-    claude_mcp_socket: Option<crate::acp::ClaudeMcpSocket>,
+    util_mcp_socket: Option<crate::acp::UtilMcpSocket>,
     managed_subagent: bool,
     environment: BTreeMap<String, String>,
     command: Option<PathBuf>,
@@ -631,7 +631,7 @@ async fn run_inner(
                             pending_supervisor_spec = None;
                             spec.environment = runtime.environment;
                             spec.subagent_mcp_socket = runtime.subagent_mcp_socket;
-                            spec.claude_mcp_socket = runtime.claude_mcp_socket;
+                            spec.util_mcp_socket = runtime.util_mcp_socket;
                             spec.managed_subagent = runtime.managed_subagent;
                             Ok(())
                         }
@@ -778,7 +778,7 @@ async fn run_inner(
         if let Some(LaunchConfigReload {
             launch_config,
             subagent_mcp_socket,
-            claude_mcp_socket,
+            util_mcp_socket,
             managed_subagent,
             environment,
             command,
@@ -818,7 +818,7 @@ async fn run_inner(
                     spec.instruction_role = InstructionRole::from_launch(&launch_config);
                     spec.project_memory = launch_config.project_memory.clone();
                     spec.subagent_mcp_socket = subagent_mcp_socket;
-                    spec.claude_mcp_socket = claude_mcp_socket;
+                    spec.util_mcp_socket = util_mcp_socket;
                     spec.managed_subagent = managed_subagent;
                     spec.subagent_policy = launch_subagent_policy(&launch_config);
                     spec.extra_mcp_servers = launch_extra_mcp_servers(&launch_config);
@@ -884,10 +884,63 @@ async fn run_bridge(
         .await
         .context("finalize ACP bridge launch task failed")??;
     }
+    let instruction_file = if spec.harness == HarnessKind::Mcode {
+        use std::io::Write;
+        let mut text = instructions::compose(&spec, true, events).await?;
+        if let Some(home) = spec.environment.get(spec.harness.home_env()) {
+            let path = PathBuf::from(home).join("AGENTS.md");
+            match tokio::fs::read_to_string(&path).await {
+                Ok(staged) => {
+                    text.insert_str(0, &format!("{staged}\n\n"));
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error).context("read mcode session instructions"),
+            }
+        }
+        if text.trim().is_empty() {
+            None
+        } else {
+            let parent = spec
+                .subagent_mcp_socket
+                .as_ref()
+                .and_then(|socket| socket.path.parent());
+            let mut file = match parent {
+                Some(parent) => tempfile::NamedTempFile::new_in(parent)?,
+                None => tempfile::NamedTempFile::new()?,
+            };
+            file.write_all(text.as_bytes())?;
+            Some(file)
+        }
+    } else {
+        None
+    };
     let spec = &spec;
     let mut command = Command::new(&spec.command);
+    command.args(&spec.args);
+    if spec.harness == HarnessKind::Mcode {
+        if let Some(supervisor_path) = &spec.bridge_spec_path {
+            let mut supervisor = crate::worker_runtime::AcpSupervisorSpec::read(supervisor_path)?;
+            if let Some(index) = supervisor
+                .args
+                .iter()
+                .position(|arg| arg == "--append-system-prompt-file")
+            {
+                supervisor
+                    .args
+                    .drain(index..(index + 2).min(supervisor.args.len()));
+            }
+            if let Some(file) = &instruction_file {
+                supervisor.args.push("--append-system-prompt-file".into());
+                supervisor
+                    .args
+                    .push(file.path().to_string_lossy().into_owned());
+            }
+            supervisor.write_spec(supervisor_path)?;
+        } else if let Some(file) = &instruction_file {
+            command.arg("--append-system-prompt-file").arg(file.path());
+        }
+    }
     command
-        .args(&spec.args)
         .env_clear()
         .envs(&spec.environment)
         .current_dir(&spec.cwd)
@@ -1124,7 +1177,7 @@ async fn run_bridge(
         Ok(Some(SessionRestart::ReloadLaunchConfig {
             launch_config,
             subagent_mcp_socket,
-            claude_mcp_socket,
+            util_mcp_socket,
             managed_subagent,
             environment,
             command,
@@ -1142,7 +1195,7 @@ async fn run_bridge(
             reload_launch_config: Some(LaunchConfigReload {
                 launch_config,
                 subagent_mcp_socket,
-                claude_mcp_socket,
+                util_mcp_socket,
                 managed_subagent,
                 environment,
                 command,

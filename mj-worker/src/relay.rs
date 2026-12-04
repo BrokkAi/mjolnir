@@ -383,6 +383,8 @@ pub enum NativeSessionHistory {
 /// observations newer than the durable controller acknowledgement. Operation-owned
 /// command receipts survive separately until their consumers finish.
 pub struct DurableRelay {
+    // Process-local measurements; relay mutations are serialized by RelayCell.
+    pub(crate) timing: RelayTiming,
     /// Immutable input supplied when this worker was created; execution and
     /// completion live exclusively in the ordinary durable command queue.
     initial_commands: Vec<mj_core::worker_launch::InitialWorkerCommand>,
@@ -597,6 +599,23 @@ pub struct DurableRelay {
     /// policies can be timed in one process.
     #[cfg(test)]
     stage_snapshot_every_append: bool,
+}
+
+#[derive(Default, Clone, Copy)]
+/// Counts persistence calls, not individual sync syscalls. On Unix each snapshot
+/// persist syncs file and directory; each fresh journal append also syncs its directory.
+pub(crate) struct RelayTiming {
+    pub(crate) stage_clone_us: u128,
+    pub(crate) budget_serialize_us: u128,
+    pub(crate) journal_sync_us: u128,
+    pub(crate) snapshot_persist_us: u128,
+    pub(crate) journal_appends: u64,
+    pub(crate) snapshot_persists: u64,
+    pub(crate) segment_seals: u64,
+    pub(crate) acknowledge_snapshot_persists: u64,
+    pub(crate) drain_mailbox_persists: u64,
+    pub(crate) ack_mailbox_persists: u64,
+    pub(crate) agent_message_chunk_appends: u64,
 }
 
 impl DurableRelay {
@@ -1148,6 +1167,16 @@ impl DurableRelay {
                         created_at_ms: queued.queued_at_ms,
                     });
                 }
+                snapshot.steering =
+                    restored
+                        .uncertain_steering
+                        .map(|s| mj_core::relay::SteeringOperation {
+                            command_id: s.command_id,
+                            active_prompt_id: s.active_prompt_id,
+                            queued_prompt_id: s.queued_prompt_id,
+                            status: mj_core::relay::SteeringStatus::Unconfirmed,
+                            message: s.message,
+                        });
                 // The archived worker's mail, as the restore policy selected
                 // it. A claimed context may name a prompt the controller
                 // admits later under the same command ID; dispatch finds it
@@ -1282,6 +1311,7 @@ impl DurableRelay {
         )?;
 
         let mut relay = Self {
+            timing: RelayTiming::default(),
             in_place_harness_restart_in_flight: None,
             operator_away: Default::default(),
             root,
@@ -1892,7 +1922,18 @@ impl DurableRelay {
             turn_started_at_ms: self.snapshot.activity_turn_started_at_ms,
             expected_continuation: None,
             inferred_idle_since_ms: None,
-            queued_commands: self.snapshot.queued_prompts.len(),
+            queued_commands: mj_core::relay::SteeringOperation::queued_work_count(
+                self.snapshot.steering.as_ref(),
+                self.snapshot
+                    .queued_prompts
+                    .iter()
+                    .map(|queued| queued.command_id.as_str()),
+            ),
+            steering_settling: self
+                .snapshot
+                .steering
+                .as_ref()
+                .is_some_and(mj_core::relay::SteeringOperation::is_settling),
             tools_in_flight: self.foreground_tools.snapshot(),
             background_started_at_ms: background
                 .iter()
@@ -3303,7 +3344,10 @@ pub(crate) mod test_support {
         submit_relay(
             relay,
             command_id,
-            RelayCommand::BeginCheckpoint { reason: None },
+            RelayCommand::BeginCheckpoint {
+                reason: None,
+                preserves_uncertain_steering: false,
+            },
         );
         let claimed = relay.claim_pending_commands(true).unwrap();
         assert_eq!(claimed.len(), 1);

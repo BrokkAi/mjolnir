@@ -1666,7 +1666,7 @@ impl Controller {
         if preserves_session_checkpoint {
             if let Some((operation, _)) = move_intent.as_mut() {
                 if artifact.on_source_target {
-                    let (queued_prompts, mailbox) =
+                    let (queued_prompts, mailbox, uncertain_steering) =
                         artifact.captured_queue.clone().unwrap_or_default();
                     operation.source_snapshot = Some(Box::new(mj_core::state::MoveSourceSnapshot {
                         archive_path: artifact.metadata.archive_path.clone(),
@@ -1674,6 +1674,7 @@ impl Controller {
                         manifest: artifact.manifest.clone(),
                         queued_prompts,
                         mailbox,
+                        uncertain_steering,
                     }));
                     operation.checkpoint = None;
                 } else {

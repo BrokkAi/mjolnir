@@ -1,5 +1,5 @@
 === machines without a runtime say why (140x34) ===
-╭ Workspaces ───────                                                                                                    ────────── ◇   ⋯───╮
+╭ Workspaces ───────                                                                                                    ──────────── ▁   ▄ ╮
 │ default                                                                                                                                  │
 ╰───────────────────  ╭ × Settings ──────────────────────────────────────────────────────────────────────────────────╮                     │
 ╭ Sessions ─────────  │ Settings › Machines                                                                          │                     │
@@ -7,26 +7,26 @@
 │hel ───────────────  │ build cache settings.                                                                        │                     │
 │› ■ ACP pretty name  │                                                                                              │                     │
 │  Stopped  podman    │   nas                             No runtime  ›                                        Add   │                     │
-│  │ No messages yet  │ No runtime: it did not answer. `ssh nas true` failed: Connection timed out. Check            │                     │
-│  │                  │ that nas is up.                                                                              │                     │
-│                     │   local                           1 setting  ›                                               │  ───────────────────╯
-│                     │   builder                         No runtime  ›                                              │  ───────────────────╮
+│  │ No messages yet  │ No runtime: it did not answer. `ssh nas true` failed: Connection timed out. Check            │  ───────────────────╯
+│  │                  │ that nas is up.                                                                              │  ────────── ◇   ⋯───╮
+│                     │   local                           1 setting  ›                                               │                     │
+│                     │   builder                         No runtime  ›                                              │                     │
 │                     │ Save it; opening New session then finds what it can run and adds those runtimes.             │                     │
 │                     │                                                                                              │                     │
-│                     │                                                                                              │  ───────────────────╯
-│                     │                                                                                              │  ──────────── ▁   ▄ ╮
 │                     │                                                                                              │                     │
-│                     │                                                                                              │  ───────────────────╯
-│                     │                                                                                              │  ──────────── ▁   ▄ ╮
 │                     │                                                                                              │                     │
 │                     │                                                                                              │                     │
 │                     │                                                                                              │                     │
 │                     │                                                                                              │                     │
 │                     │                                                                                              │  ───────────────────╯
+│                     │                                                                                              │  ───────────────────╮
+│                     │                                                                                              │                     │
+│                     │                                                                                              │                     │
+│                     │                                                                                              │  ───────────────────╯
 │                     │                                                                                              │  ──────────── ▁   ▄ ╮
 │                     │                                                                                              │                     │
-│                     │                                                                                              │                     │
-│                     │                                                                                              │                     │
+│                     │                                                                                              │  ───────────────────╯
+│                     │                                                                                              │  ──────────── ▁   ▄ ╮
 │                     │                                                                                              │                     │
 │                     │                                                                                              │                     │
 │                     │   Back     Save and Close                                                                    │                     │
@@ -35,17 +35,26 @@
 Enter open · / searc                                                                                                     : / ? palette
 
 === detection adds each machine's runtimes under it (140x34) ===
-╭ Workspaces ───────                                                                                                    ────────── ◇   ⋯───╮
+╭ Workspaces ───────                                                                                                    ──────────── ▁   ▄ ╮
 │ default                                                                                                                                  │
 ╰───────────────────  ╭ × Settings ──────────────────────────────────────────────────────────────────────────────────╮                     │
 ╭ Sessions ─────────  │ Settings › Runtimes                                                                          │                     │
 │ Create   Open   Fi  │ Add a runtime and choose its machine, or use Detect runtimes to probe every machine. Add SSH │                     │
 │hel ───────────────  │ hosts under Machines.                                                                        │                     │
 │› ■ ACP pretty name  │                                                                                              │                     │
-│  Stopped  podman    │   podman                          11 settings  ›                         Add                 │                     │
-│  │ No messages yet  │   builder                         4 settings  ›                          Detect runtimes     │                     │
-│  │                  │   builder-docker                  11 settings  ›                         Machines            │                     │
-│                     │                                                                          Detection results   │  ───────────────────╯
+│  Stopped  podman    │   podman                          13 settings  ›                         Add                 │                     │
+│  │ No messages yet  │   builder                         4 settings  ›                          Detect runtimes     │  ───────────────────╯
+│  │                  │   builder-docker                  13 settings  ›                         Machines            │  ────────── ◇   ⋯───╮
+│                     │                                                                          Detection results   │                     │
+│                     │                                                                                              │                     │
+│                     │                                                                                              │                     │
+│                     │                                                                                              │                     │
+│                     │                                                                                              │                     │
+│                     │                                                                                              │                     │
+│                     │                                                                                              │                     │
+│                     │                                                                                              │                     │
+│                     │                                                                                              │                     │
+│                     │                                                                                              │  ───────────────────╯
 │                     │                                                                                              │  ───────────────────╮
 │                     │                                                                                              │                     │
 │                     │                                                                                              │                     │
@@ -54,15 +63,6 @@ Enter open · / searc                                                           
 │                     │                                                                                              │                     │
 │                     │                                                                                              │  ───────────────────╯
 │                     │                                                                                              │  ──────────── ▁   ▄ ╮
-│                     │                                                                                              │                     │
-│                     │                                                                                              │                     │
-│                     │                                                                                              │                     │
-│                     │                                                                                              │                     │
-│                     │                                                                                              │  ───────────────────╯
-│                     │                                                                                              │  ──────────── ▁   ▄ ╮
-│                     │                                                                                              │                     │
-│                     │                                                                                              │                     │
-│                     │                                                                                              │                     │
 │                     │ Added runtimes: builder, builder-docker. 2 were left out; Detection results says why. Review │                     │
 │                     │ them, then Save.                                                                             │                     │
 │                     │   Back     Save and Close                                                                    │                     │
@@ -71,7 +71,7 @@ Enter open · / searc                                                           
 Enter open · / searc                                                                                                     : / ? palette
 
 === detection results lists each refusal and its fix (140x34) ===
-╭ Workspaces ───────                                                                                                    ────────── ◇   ⋯───╮
+╭ Workspaces ───────                                                                                                    ──────────── ▁   ▄ ╮
 │ default                                                                                                                                  │
 ╰───────────────────  ╭ × Settings ─────────────────────────────────────────────────────────────── Detection results ╮                     │
 ╭ Sessions ─────────  │ Why the last Detect runtimes left each one out. Esc returns to Runtimes.                     │                     │
@@ -79,45 +79,18 @@ Enter open · / searc                                                           
 │hel ───────────────  │                                                                                              │                     │
 │› ■ ACP pretty name  │ Podman on builder                                                                            │                     │
 │  Stopped  podman    │ Podman is not installed.                                                                     │                     │
-│  │ No messages yet  │                                                                                              │                     │
-│  │                  │ nas                                                                                          │                     │
-│                     │ `ssh dev@nas.example.test true` failed: Connection timed out                                 │  ───────────────────╯
-│                     │   Fix: Check that nas.example.test is up.                                                    │  ───────────────────╮
+│  │ No messages yet  │                                                                                              │  ───────────────────╯
+│  │                  │ nas                                                                                          │  ────────── ◇   ⋯───╮
+│                     │ `ssh dev@nas.example.test true` failed: Connection timed out                                 │                     │
+│                     │   Fix: Check that nas.example.test is up.                                                    │                     │
 │                     │                                                                                              │                     │
 │                     │                                                                                              │                     │
-│                     │                                                                                              │  ───────────────────╯
-│                     │                                                                                              │  ──────────── ▁   ▄ ╮
 │                     │                                                                                              │                     │
-│                     │                                                                                              │  ───────────────────╯
-│                     │                                                                                              │  ──────────── ▁   ▄ ╮
 │                     │                                                                                              │                     │
 │                     │                                                                                              │                     │
 │                     │                                                                                              │                     │
 │                     │                                                                                              │                     │
 │                     │                                                                                              │  ───────────────────╯
-│                     │                                                                                              │  ──────────── ▁   ▄ ╮
-│                     │                                                                                              │                     │
-│                     │                                                                                              │                     │
-│                     │                                                                                              │                     │
-│                     │                                                                                              │                     │
-│                     │                                                                                              │                     │
-│                     │   Back     Save and Close                                                                    │                     │
-│                     ╰ ↑/↓ scroll · PgUp/PgDn · Home/End · Esc back ────────────────────────────────────────────────╯                     │
-╰───────────────────                                                                                                    ───────────────────╯
-Enter open · / searc                                                                                                     : / ? palette
-
-=== esc from detection results returns to runtimes (140x34) ===
-╭ Workspaces ───────                                                                                                    ────────── ◇   ⋯───╮
-│ default                                                                                                                                  │
-╰───────────────────  ╭ × Settings ──────────────────────────────────────────────────────────────────────────────────╮                     │
-╭ Sessions ─────────  │ Settings › Runtimes                                                                          │                     │
-│ Create   Open   Fi  │ Add a runtime and choose its machine, or use Detect runtimes to probe every machine. Add SSH │                     │
-│hel ───────────────  │ hosts under Machines.                                                                        │                     │
-│› ■ ACP pretty name  │                                                                                              │                     │
-│  Stopped  podman    │   podman                          11 settings  ›                         Add                 │                     │
-│  │ No messages yet  │   builder                         4 settings  ›                          Detect runtimes     │                     │
-│  │                  │   builder-docker                  11 settings  ›                         Machines            │                     │
-│                     │                                                                          Detection results   │  ───────────────────╯
 │                     │                                                                                              │  ───────────────────╮
 │                     │                                                                                              │                     │
 │                     │                                                                                              │                     │
@@ -128,13 +101,40 @@ Enter open · / searc                                                           
 │                     │                                                                                              │  ──────────── ▁   ▄ ╮
 │                     │                                                                                              │                     │
 │                     │                                                                                              │                     │
+│                     │   Back     Save and Close                                                                    │                     │
+│                     ╰ ↑/↓ scroll · PgUp/PgDn · Home/End · Esc back ────────────────────────────────────────────────╯                     │
+╰───────────────────                                                                                                    ───────────────────╯
+Enter open · / searc                                                                                                     : / ? palette
+
+=== esc from detection results returns to runtimes (140x34) ===
+╭ Workspaces ───────                                                                                                    ──────────── ▁   ▄ ╮
+│ default                                                                                                                                  │
+╰───────────────────  ╭ × Settings ──────────────────────────────────────────────────────────────────────────────────╮                     │
+╭ Sessions ─────────  │ Settings › Runtimes                                                                          │                     │
+│ Create   Open   Fi  │ Add a runtime and choose its machine, or use Detect runtimes to probe every machine. Add SSH │                     │
+│hel ───────────────  │ hosts under Machines.                                                                        │                     │
+│› ■ ACP pretty name  │                                                                                              │                     │
+│  Stopped  podman    │   podman                          13 settings  ›                         Add                 │                     │
+│  │ No messages yet  │   builder                         4 settings  ›                          Detect runtimes     │  ───────────────────╯
+│  │                  │   builder-docker                  13 settings  ›                         Machines            │  ────────── ◇   ⋯───╮
+│                     │                                                                          Detection results   │                     │
+│                     │                                                                                              │                     │
+│                     │                                                                                              │                     │
+│                     │                                                                                              │                     │
+│                     │                                                                                              │                     │
+│                     │                                                                                              │                     │
+│                     │                                                                                              │                     │
+│                     │                                                                                              │                     │
+│                     │                                                                                              │                     │
+│                     │                                                                                              │  ───────────────────╯
+│                     │                                                                                              │  ───────────────────╮
 │                     │                                                                                              │                     │
 │                     │                                                                                              │                     │
 │                     │                                                                                              │  ───────────────────╯
 │                     │                                                                                              │  ──────────── ▁   ▄ ╮
 │                     │                                                                                              │                     │
-│                     │                                                                                              │                     │
-│                     │                                                                                              │                     │
+│                     │                                                                                              │  ───────────────────╯
+│                     │                                                                                              │  ──────────── ▁   ▄ ╮
 │                     │ Added runtimes: builder, builder-docker. 2 were left out; Detection results says why. Review │                     │
 │                     │ them, then Save.                                                                             │                     │
 │                     │   Back     Save and Close                                                                    │                     │
@@ -143,7 +143,7 @@ Enter open · / searc                                                           
 Enter open · / searc                                                                                                     : / ? palette
 
 === only the unreachable machine still lacks a runtime (140x34) ===
-╭ Workspaces ───────                                                                                                    ────────── ◇   ⋯───╮
+╭ Workspaces ───────                                                                                                    ──────────── ▁   ▄ ╮
 │ default                                                                                                                                  │
 ╰───────────────────  ╭ × Settings ──────────────────────────────────────────────────────────────────────────────────╮                     │
 ╭ Sessions ─────────  │ Settings › Machines                                                                          │                     │
@@ -151,10 +151,19 @@ Enter open · / searc                                                           
 │hel ───────────────  │ build cache settings.                                                                        │                     │
 │› ■ ACP pretty name  │                                                                                              │                     │
 │  Stopped  podman    │   nas                             No runtime  ›                                        Add   │                     │
-│  │ No messages yet  │ No runtime: it did not answer. `ssh nas true` failed: Connection timed out. Check            │                     │
-│  │                  │ that nas is up.                                                                              │                     │
-│                     │   local                           1 setting  ›                                               │  ───────────────────╯
-│                     │   builder                         7 settings  ›                                              │  ───────────────────╮
+│  │ No messages yet  │ No runtime: it did not answer. `ssh nas true` failed: Connection timed out. Check            │  ───────────────────╯
+│  │                  │ that nas is up.                                                                              │  ────────── ◇   ⋯───╮
+│                     │   local                           1 setting  ›                                               │                     │
+│                     │   builder                         7 settings  ›                                              │                     │
+│                     │                                                                                              │                     │
+│                     │                                                                                              │                     │
+│                     │                                                                                              │                     │
+│                     │                                                                                              │                     │
+│                     │                                                                                              │                     │
+│                     │                                                                                              │                     │
+│                     │                                                                                              │                     │
+│                     │                                                                                              │  ───────────────────╯
+│                     │                                                                                              │  ───────────────────╮
 │                     │                                                                                              │                     │
 │                     │                                                                                              │                     │
 │                     │                                                                                              │  ───────────────────╯
@@ -162,15 +171,6 @@ Enter open · / searc                                                           
 │                     │                                                                                              │                     │
 │                     │                                                                                              │  ───────────────────╯
 │                     │                                                                                              │  ──────────── ▁   ▄ ╮
-│                     │                                                                                              │                     │
-│                     │                                                                                              │                     │
-│                     │                                                                                              │                     │
-│                     │                                                                                              │                     │
-│                     │                                                                                              │  ───────────────────╯
-│                     │                                                                                              │  ──────────── ▁   ▄ ╮
-│                     │                                                                                              │                     │
-│                     │                                                                                              │                     │
-│                     │                                                                                              │                     │
 │                     │                                                                                              │                     │
 │                     │                                                                                              │                     │
 │                     │   Back     Save and Close                                                                    │                     │

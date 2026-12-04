@@ -148,6 +148,7 @@ impl Controller {
                                             "close sub-agent without archiving its parent's workspace"
                                                 .into(),
                                         ),
+                                        preserves_uncertain_steering: false,
                                     },
                                 )
                                 .await?;

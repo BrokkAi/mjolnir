@@ -8579,8 +8579,11 @@ func TestCheckpointNativeUseReturnsWorkerEvidenceAtCutAndRefusesOffCut(t *testin
 	submitRelay(source, "interrupted-prompt", prompt("start"))
 	rtEqual(t, rtMust(source.ClaimPendingCommands(true))[0].HiddenPromptContext, rtString("interrupted handoff"))
 	recovered := rtMust(DurableRelayOpenForCheckpoint(recoveredRoot, session, "checkpoint-only"))
-	if pending := recovered.snapshot.PendingPromptContext; pending == nil || pending.AttachedCommandID != nil {
+	if pending := recovered.snapshot.PendingPromptContext; pending != nil {
 		t.Fatalf("recovered context %#v", pending)
+	}
+	if !slices.Contains(slices.Collect(maps.Values(recovered.snapshot.FrozenPromptContexts)), "interrupted handoff") {
+		t.Fatalf("frozen contexts %#v", recovered.snapshot.FrozenPromptContexts)
 	}
 	submitRelay(recovered, "recovered-barrier", core.RelayCommandBeginCheckpoint{Reason: nil})
 	if err := recovered.DispatchCheckpointOnly(); err != nil {
@@ -8596,8 +8599,29 @@ func TestCheckpointNativeUseReturnsWorkerEvidenceAtCutAndRefusesOffCut(t *testin
 	}))
 	ok, isOk = response.Body.(core.RelayResponseBodyOk)
 	answer, isNativeUse = ok.Payload.(core.RelayResponsePayloadCheckpointNativeUse)
-	if !isOk || !isNativeUse || answer.PendingPromptContext == nil || *answer.PendingPromptContext != "interrupted handoff" {
+	if !isOk || !isNativeUse || answer.PendingPromptContext != nil {
 		t.Fatalf("unexpected recovered response: %#v", response.Body)
+	}
+	recoveredCut = recovered.OperationalState().CheckpointReady
+	if recoveredCut == nil {
+		t.Fatal("the checkpoint-only barrier is not ready")
+	}
+	response = recovered.Handle(relayRequest("read-recovered-frozen-context", core.RelayRequestReadCheckpointQuotaInput{
+		BarrierCommandID: "recovered-barrier",
+		Cut:              *recoveredCut,
+		Offset:           0,
+	}))
+	ok, isOk = response.Body.(core.RelayResponseBodyOk)
+	page, isQuotaInput := ok.Payload.(core.RelayResponsePayloadCheckpointQuotaInput)
+	if !isOk || !isQuotaInput || page.NextOffset != nil {
+		t.Fatalf("missing frozen context page: %#v", response.Body)
+	}
+	var input core.CanonicalQuotaInput
+	if err := json.Unmarshal([]byte(page.Page), &input); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(slices.Collect(maps.Values(input.FrozenPromptContexts)), "interrupted handoff") {
+		t.Fatalf("frozen contexts %#v", input.FrozenPromptContexts)
 	}
 }
 

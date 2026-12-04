@@ -228,7 +228,7 @@ fn an_installed_harness_is_offered_before_its_first_login() {
     let directory = tempfile::tempdir().unwrap();
     let executor = FakeExecutor {
         commands: RefCell::new(Vec::new()),
-        statuses: vec![1, 1, 1, 1, 1, 0, 1, 1],
+        statuses: vec![1, 1, 1, 1, 1, 0, 1, 1, 1],
     };
     let mut homes = Vec::new();
 
@@ -268,7 +268,7 @@ fn an_installed_dsh_is_offered_before_its_first_login() {
     let directory = tempfile::tempdir().unwrap();
     let executor = FakeExecutor {
         commands: RefCell::new(Vec::new()),
-        statuses: vec![1, 1, 1, 1, 1, 1, 0, 1],
+        statuses: vec![1, 1, 1, 1, 1, 1, 0, 1, 1],
     };
     let mut homes = Vec::new();
 
@@ -305,38 +305,43 @@ fn an_installed_dsh_is_offered_before_its_first_login() {
 #[test]
 fn a_deepseek_api_key_offers_dsh_without_a_cli_or_home() {
     let directory = tempfile::tempdir().unwrap();
-    let executor = FakeExecutor {
-        commands: RefCell::new(Vec::new()),
-        statuses: vec![1; HarnessKind::ALL.len()],
-    };
-    let mut homes = Vec::new();
+    for (key, kind, leaf, cli) in [
+        ("DEEPSEEK_API_KEY", HarnessKind::Dsh, ".dsh", "dsh"),
+        ("MINIMAX_API_KEY", HarnessKind::Mcode, ".minimax", "mcode"),
+    ] {
+        let executor = FakeExecutor {
+            commands: RefCell::new(Vec::new()),
+            statuses: vec![1; HarnessKind::ALL.len()],
+        };
+        let mut homes = Vec::new();
 
-    discover_installed_harnesses(
-        Some(directory.path()),
-        &BTreeMap::new(),
-        &mut homes,
-        &executor,
-        |key| key == "DEEPSEEK_API_KEY",
-    );
+        discover_installed_harnesses(
+            Some(directory.path()),
+            &BTreeMap::new(),
+            &mut homes,
+            &executor,
+            |candidate| candidate == key,
+        );
 
-    assert_eq!(
-        homes,
-        [DiscoveredHome {
-            kind: HarnessKind::Dsh,
-            path: directory.path().join(".dsh"),
-            conventional: true,
-            codex_profile: None,
-            authenticated: true,
-        }]
-    );
-    assert!(
-        executor
-            .commands
-            .borrow()
-            .iter()
-            .all(|command| command.program != "dsh"),
-        "the key alone is enough; no installed DeepSeek CLI is required"
-    );
+        assert_eq!(
+            homes,
+            [DiscoveredHome {
+                kind,
+                path: directory.path().join(leaf),
+                conventional: true,
+                codex_profile: None,
+                authenticated: true,
+            }]
+        );
+        assert!(
+            executor
+                .commands
+                .borrow()
+                .iter()
+                .all(|command| command.program != cli),
+            "the key alone is enough; no installed CLI is required"
+        );
+    }
 }
 
 #[test]

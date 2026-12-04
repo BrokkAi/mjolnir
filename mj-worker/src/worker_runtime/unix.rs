@@ -103,35 +103,45 @@ impl SharedSubagents {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn ensure_serving(
+    fn ensure_endpoint(
         &self,
         runtime: &tokio::runtime::Handle,
         root: &std::path::Path,
         relay: Arc<RelayCell>,
-        harness: HarnessKind,
         subagent_kind: Option<mj_core::subagent::SubagentKind>,
         handback_tool: bool,
+        serve_socket: bool,
         preparation: Option<&watch::Sender<PreparationSnapshot>>,
     ) -> Result<super::subagents::SubagentEndpoint> {
         let endpoint = {
             let mut state = self.state.lock().expect("sub-agent owner lock poisoned");
-            if let Some(endpoint) = &state.endpoint {
-                return Ok(endpoint.clone());
-            }
             if state.closed {
-                bail!("worker is closing; cannot start sub-agent socket");
+                bail!("worker is closing; cannot start sub-agent endpoint");
             }
-            let (endpoint, guard) = super::subagents::serve(
-                runtime,
-                root,
-                relay,
-                harness,
-                subagent_kind,
-                handback_tool,
-                self.presence.clone(),
-            )?;
-            state.endpoint = Some(endpoint.clone());
-            state.guard = Some(guard);
+            let endpoint = match &state.endpoint {
+                Some(endpoint) => endpoint.clone(),
+                None => {
+                    let endpoint = super::subagents::open_endpoint(
+                        root,
+                        relay,
+                        subagent_kind,
+                        handback_tool,
+                        self.presence.clone(),
+                    )?;
+                    state.endpoint = Some(endpoint.clone());
+                    endpoint
+                }
+            };
+            if serve_socket && state.guard.is_none() {
+                state.guard = Some(super::subagents::serve(runtime, root, &endpoint)?);
+            } else if !serve_socket {
+                drop(state.guard.take());
+                match std::fs::remove_file(root.join(super::subagents::SUBAGENT_SOCKET)) {
+                    Ok(()) => {}
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(error) => return Err(error.into()),
+                }
+            }
             endpoint
         };
         if let Some(preparation) = preparation {
@@ -144,6 +154,39 @@ impl SharedSubagents {
             });
         }
         Ok(endpoint)
+    }
+
+    #[cfg(test)]
+    #[allow(clippy::too_many_arguments)]
+    fn ensure_serving(
+        &self,
+        runtime: &tokio::runtime::Handle,
+        root: &std::path::Path,
+        relay: Arc<RelayCell>,
+        _harness: HarnessKind,
+        subagent_kind: Option<mj_core::subagent::SubagentKind>,
+        handback_tool: bool,
+        preparation: Option<&watch::Sender<PreparationSnapshot>>,
+    ) -> Result<super::subagents::SubagentEndpoint> {
+        self.ensure_endpoint(
+            runtime,
+            root,
+            relay,
+            subagent_kind,
+            handback_tool,
+            true,
+            preparation,
+        )
+    }
+
+    fn close_socket(&self, root: &std::path::Path) -> Result<()> {
+        let mut state = self.state.lock().expect("sub-agent owner lock poisoned");
+        drop(state.guard.take());
+        match std::fs::remove_file(root.join(super::subagents::SUBAGENT_SOCKET)) {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(error.into()),
+        }
     }
 
     fn stop(&self) {
@@ -171,7 +214,7 @@ struct RunningHarness {
     commands: mpsc::Sender<CommandRequest>,
     _reviewer: Arc<ReviewCapture>,
     subagent_socket_guard: Option<SharedSubagentsShutdownGuard>,
-    claude_mcp_guard: Option<super::claude_mcp::ClaudeMcpControllerGuard>,
+    util_mcp_guard: Option<super::util_mcp::UtilMcpControllerGuard>,
     _subagents: Option<super::subagents::SubagentEndpoint>,
     harness_gc: Option<tokio::task::JoinHandle<()>>,
     shell_cleanup: tokio_util::task::TaskTracker,
@@ -281,7 +324,7 @@ struct PreparedAcpSetup {
     reviewer: Arc<ReviewCapture>,
     subagents: Option<super::subagents::SubagentEndpoint>,
     subagent_socket_guard: Option<SharedSubagentsShutdownGuard>,
-    claude_mcp_guard: Option<super::claude_mcp::ClaudeMcpControllerGuard>,
+    util_mcp_guard: Option<super::util_mcp::UtilMcpControllerGuard>,
     acp_spec: LaunchSpec,
     shell_cleanup: tokio_util::task::TaskTracker,
     managed_cache_root: Option<PathBuf>,
@@ -296,7 +339,7 @@ struct StartedBridgeTasks {
     commands: Option<mpsc::Sender<CommandRequest>>,
     reviewer: Option<Arc<ReviewCapture>>,
     subagent_socket_guard: Option<SharedSubagentsShutdownGuard>,
-    claude_mcp_guard: Option<super::claude_mcp::ClaudeMcpControllerGuard>,
+    util_mcp_guard: Option<super::util_mcp::UtilMcpControllerGuard>,
     subagents: Option<super::subagents::SubagentEndpoint>,
     shell_cleanup: Option<tokio_util::task::TaskTracker>,
 }
@@ -317,7 +360,7 @@ impl StartedBridgeTasks {
                 .expect("ACP command sender was prepared"),
             _reviewer: self.reviewer.take().expect("reviewer was prepared"),
             subagent_socket_guard: self.subagent_socket_guard.take(),
-            claude_mcp_guard: self.claude_mcp_guard.take(),
+            util_mcp_guard: self.util_mcp_guard.take(),
             _subagents: self.subagents.take(),
             shell_cleanup: self
                 .shell_cleanup
@@ -389,29 +432,36 @@ fn build_acp_setup(setup: AcpPreparationSetup) -> Result<PreparedAcpSetup> {
         primary_relay: relay.clone(),
         operation: tokio::sync::Mutex::new(()),
     });
-    let controller = super::claude_mcp::ClaudeMcpController::new(
+    let controller = super::util_mcp::UtilMcpController::new(
         root.clone(),
         config.cwd.clone(),
         relay.clone(),
         dispatch_wake,
         runtime.clone(),
     );
-    let claude_mcp_active = controller.reconcile(config.harness, session_environment.clone())?;
-    let claude_mcp_guard = Some(super::claude_mcp::ClaudeMcpControllerGuard(controller));
+    let util_mcp_guard = Some(super::util_mcp::UtilMcpControllerGuard(controller.clone()));
     let subagent_socket_guard = Some(SharedSubagentsShutdownGuard(shared_subagents.clone()));
-    let subagents = if subagent_role.is_some() {
-        Some(shared_subagents.ensure_serving(
+    let subagents = if subagent_role.is_some() || config.github_subscribe {
+        Some(shared_subagents.ensure_endpoint(
             &runtime,
             &root,
             relay.clone(),
-            config.harness,
             config.subagent_kind,
             config.handback_tool,
+            subagent_role.is_some(),
             None,
         )?)
     } else {
+        shared_subagents.close_socket(&root)?;
         None
     };
+
+    let util_mcp_active = controller.reconcile(
+        config.harness,
+        session_environment.clone(),
+        config.github_subscribe,
+        subagents.clone(),
+    )?;
 
     let (
         acp_activity,
@@ -493,9 +543,14 @@ fn build_acp_setup(setup: AcpPreparationSetup) -> Result<PreparedAcpSetup> {
         subagent_policy: crate::acp::launch_subagent_policy(&config),
         managed_subagent,
         instruction_role,
-        claude_mcp_socket: claude_mcp_active
+        util_mcp_socket: util_mcp_active
             .then(|| {
-                crate::acp::launch_claude_mcp_socket(&root, config.harness, profile_registration)
+                crate::acp::launch_util_mcp_socket(
+                    &root,
+                    config.harness,
+                    config.github_subscribe,
+                    profile_registration,
+                )
             })
             .flatten(),
         subagent_mcp_socket: crate::acp::launch_subagent_mcp_socket(
@@ -530,7 +585,7 @@ fn build_acp_setup(setup: AcpPreparationSetup) -> Result<PreparedAcpSetup> {
         reviewer,
         subagents,
         subagent_socket_guard,
-        claude_mcp_guard,
+        util_mcp_guard,
         acp_spec,
         shell_cleanup,
         managed_cache_root,
@@ -605,7 +660,7 @@ fn start_bridge(
         reviewer,
         subagents,
         subagent_socket_guard,
-        claude_mcp_guard,
+        util_mcp_guard,
         acp_spec,
         shell_cleanup,
         managed_cache_root,
@@ -622,7 +677,7 @@ fn start_bridge(
             subagents: subagents.clone(),
         },
     )?;
-    task_monitors.claude_mcp = claude_mcp_guard.as_ref().map(|guard| guard.0.clone());
+    task_monitors.util_mcp = util_mcp_guard.as_ref().map(|guard| guard.0.clone());
     let acp_shutdown = CancellationToken::new();
     let mut started = StartedBridgeTasks {
         acp_shutdown: Some(acp_shutdown.clone()),
@@ -633,7 +688,7 @@ fn start_bridge(
         commands: Some(commands_tx.clone()),
         reviewer: Some(reviewer),
         subagent_socket_guard,
-        claude_mcp_guard,
+        util_mcp_guard,
         subagents,
         shell_cleanup: Some(shell_cleanup),
     };
@@ -897,6 +952,7 @@ struct ProfileCapabilities {
 }
 
 pub(crate) struct CommittedReloadAction {
+    shared_subagents: SharedSubagents,
     root: PathBuf,
     capabilities: ProfileCapabilities,
     pending: mj_core::worker_launch::PendingInPlaceReload,
@@ -912,7 +968,7 @@ pub struct AppliedReloadRuntime {
     pub committed: bool,
     pub environment: BTreeMap<String, String>,
     pub subagent_mcp_socket: Option<crate::acp::SubagentMcpSocket>,
-    pub claude_mcp_socket: Option<crate::acp::ClaudeMcpSocket>,
+    pub util_mcp_socket: Option<crate::acp::UtilMcpSocket>,
     pub managed_subagent: bool,
 }
 
@@ -1239,14 +1295,15 @@ async fn restart_harness_in_place_response(
             };
         }
     };
-    if subagent_role.is_some()
-        && let Err(error) = shared_subagents.ensure_serving(
+    if (subagent_role.is_some() || launch_config.github_subscribe)
+        && shared_subagents.endpoint().is_none()
+        && let Err(error) = shared_subagents.ensure_endpoint(
             &tokio::runtime::Handle::current(),
             relay_root,
             relay.clone(),
-            launch_config.harness,
             launch_config.subagent_kind,
             launch_config.handback_tool,
+            false,
             preparation_tx,
         )
     {
@@ -1267,6 +1324,7 @@ async fn restart_harness_in_place_response(
 
     let transition = HarnessReloadTransition {
         commit: Some(CommittedReloadAction {
+            shared_subagents: shared_subagents.clone(),
             root: relay_root.to_owned(),
             capabilities: ProfileCapabilities {
                 managed_subagent,
@@ -1299,7 +1357,7 @@ async fn restart_harness_in_place_response(
     let body = match commands
         .send(CommandRequest::ReloadLaunchConfig {
             // The coordinator reconciles the service at committed reload admission.
-            claude_mcp_socket: None,
+            util_mcp_socket: None,
             subagent_mcp_socket: crate::acp::launch_subagent_mcp_socket(
                 relay_root,
                 &launch_config,
@@ -2613,7 +2671,7 @@ pub async fn run_daemon_owned(
         acp_shutdown,
         commands: acp_commands_tx,
         subagent_socket_guard,
-        claude_mcp_guard,
+        util_mcp_guard,
         harness_gc,
         shell_cleanup,
         _managed_harness,
@@ -2733,7 +2791,7 @@ pub async fn run_daemon_owned(
     shell_cleanup.close();
     shell_cleanup.wait().await;
     drop(subagent_socket_guard);
-    drop(claude_mcp_guard);
+    drop(util_mcp_guard);
     if let Some(task) = harness_gc {
         task.abort();
     }
@@ -3339,6 +3397,7 @@ async fn apply_profile_configuration(
             let policy = config.execution_policy;
             let subtle_subagents = config.subtle_subagents;
             let sandbox = harness_sandbox(config, base_environment);
+            let github_subscribe = config.github_subscribe;
             let (registered, environment, mode) =
                 bounded_blocking_preparation_step(&budget, cancel, move |step_cancel| {
                     if step_cancel.is_cancelled() {
@@ -3355,6 +3414,7 @@ async fn apply_profile_configuration(
                         review_tools,
                         managed_subagent,
                         &sandbox,
+                        github_subscribe,
                     )?;
                     // The staged home holds the configuration Codex runs
                     // with, overlay included. An unreadable one fails startup
@@ -3419,12 +3479,13 @@ async fn apply_profile_configuration(
                 .or_else(|| base_environment.get("HOME"))
                 .map(PathBuf::from);
             let extra_mcp_servers = config.mcp_servers.clone();
+            let github_subscribe = config.github_subscribe;
             let (registered, mailbox_hook_available) =
                 bounded_blocking_preparation_step(&budget, cancel, move |step_cancel| {
                     if step_cancel.is_cancelled() {
                         bail!("preparation cancelled before configuring the Claude profile");
                     }
-                    let registered = super::subagents::configure_claude_subagent_mcp(
+                    let registered = super::subagents::configure_claude_subagent_mcp_with_github(
                         &root,
                         &session_id,
                         &home,
@@ -3432,6 +3493,7 @@ async fn apply_profile_configuration(
                         capabilities,
                         subtle_subagents,
                         review_tools,
+                        github_subscribe,
                     )?;
                     super::subagents::configure_extra_mcp_profile(
                         &root,
@@ -3558,16 +3620,18 @@ async fn apply_profile_configuration(
                 let session_id = config.session_id.clone();
                 let role = subagent_role;
                 let extra_mcp_servers = config.mcp_servers.clone();
+                let github_subscribe = config.github_subscribe;
                 bounded_blocking_preparation_step(&budget, cancel, move |step_cancel| {
                     if step_cancel.is_cancelled() {
                         bail!("preparation cancelled before configuring the Kimi profile");
                     }
-                    super::subagents::configure_kimi_subagent_mcp(
+                    super::subagents::configure_kimi_subagent_mcp_with_github(
                         &root,
                         &session_id,
                         &home,
                         role,
                         review_tools,
+                        github_subscribe,
                     )?;
                     super::subagents::configure_extra_mcp_profile(
                         &root,
@@ -3614,6 +3678,38 @@ async fn apply_profile_configuration(
             .await
             .context("prepare DSH profile")?;
             false // DSH receives its MCP servers through ACP.
+        }
+        HarnessKind::Mcode => {
+            let budget = preparation_step(
+                root,
+                status,
+                "harness-profile",
+                LOCAL_PREPARATION_STEP_TIMEOUT,
+                cancel,
+            )
+            .await?;
+            let home = credentials
+                .as_ref()
+                .map_err(|message| anyhow::anyhow!("{message}"))?
+                .home
+                .clone();
+            let root = root.to_owned();
+            let session_id = config.session_id.clone();
+            let suppress_native = config.subagents.suppresses_native();
+            bounded_blocking_preparation_step(&budget, cancel, move |step_cancel| {
+                if step_cancel.is_cancelled() {
+                    bail!("preparation cancelled before configuring the mcode profile");
+                }
+                super::subagents::configure_mcode_native_subagents(
+                    &root,
+                    &session_id,
+                    &home,
+                    suppress_native,
+                )
+            })
+            .await
+            .context("prepare mcode profile")?;
+            false
         }
         HarnessKind::Grok | HarnessKind::Muse => false,
     };
@@ -4087,7 +4183,7 @@ async fn shutdown_running_harness(mut running: RunningHarness) {
     running.shell_cleanup.close();
     running.shell_cleanup.wait().await;
     drop(running.subagent_socket_guard);
-    drop(running.claude_mcp_guard);
+    drop(running.util_mcp_guard);
     if let Some(task) = running.harness_gc {
         task.abort();
     }
@@ -5361,6 +5457,69 @@ mod preparation_tests {
         assert_eq!(first_connection, 2);
     }
 
+    #[tokio::test]
+    async fn subscription_only_endpoint_does_not_expose_subagent_socket() {
+        let root = tempfile::tempdir().unwrap();
+        let relay = test_relay(root.path());
+        let shared = SharedSubagents::default();
+        let endpoint = shared
+            .ensure_endpoint(
+                &tokio::runtime::Handle::current(),
+                root.path(),
+                relay.clone(),
+                None,
+                false,
+                false,
+                None,
+            )
+            .unwrap();
+        let path = root.path().join(super::super::subagents::SUBAGENT_SOCKET);
+        assert!(!path.exists());
+        let mut changes = endpoint.generations();
+        let caller = endpoint.clone();
+        let pending = mj_core::runtime::spawn(async move {
+            caller
+                .execute(mj_core::subagent::SubagentToolAction::SubscribeGithub {
+                    target: "#42".into(),
+                })
+                .await
+        });
+        changes.changed().await.unwrap();
+        let requests = endpoint.snapshot().0;
+        assert_eq!(requests.len(), 1);
+        let request_id = requests[0].request_id.clone();
+        endpoint
+            .claim_requests(std::slice::from_ref(&request_id))
+            .unwrap();
+        endpoint
+            .complete(mj_core::subagent::SubagentToolResult {
+                request_id,
+                completed_at_ms: mj_core::clock::epoch_millis(),
+                is_error: false,
+                message: "{}".into(),
+            })
+            .unwrap();
+        assert!(!pending.await.unwrap().unwrap().is_error);
+        assert!(!path.exists());
+        let same = shared
+            .ensure_serving(
+                &tokio::runtime::Handle::current(),
+                root.path(),
+                relay,
+                HarnessKind::Claude,
+                None,
+                false,
+                None,
+            )
+            .unwrap();
+        assert!(path.exists());
+        assert_eq!(same.snapshot(), endpoint.snapshot());
+        shared.close_socket(root.path()).unwrap();
+        assert!(!path.exists());
+        shared.stop();
+
+    }
+
     async fn start_control_server(
         root: &std::path::Path,
         relay: Arc<RelayCell>,
@@ -5467,6 +5626,44 @@ mod preparation_tests {
                 mj_core::harness_runtime::dsh_native_subagents_patch(policy.suppresses_native()),
                 "{policy:?}"
             );
+        }
+        config.harness = HarnessKind::Mcode;
+        config.environment = BTreeMap::from([(
+            HarnessKind::Mcode.home_env().to_owned(),
+            home.to_str().unwrap().to_owned(),
+        )]);
+        let mcode_config = home.join("config.yaml");
+        std::fs::write(&mcode_config, "defaultModel: minimax_api/MiniMax-M4\n").unwrap();
+        assert_eq!(
+            mj_core::subagent::SubagentPolicy::default_for(HarnessKind::Mcode),
+            mj_core::subagent::SubagentPolicy::Native
+        );
+        for policy in [
+            mj_core::subagent::SubagentPolicy::None,
+            mj_core::subagent::SubagentPolicy::Native,
+            mj_core::subagent::SubagentPolicy::Mjolnir {
+                orchestrators: false,
+                straightforward: None,
+                subtle: None,
+            },
+        ] {
+            config.subagents = policy.clone();
+            apply(&mut config).await;
+            let config = yaml_rust2::YamlLoader::load_from_str(
+                &std::fs::read_to_string(&mcode_config).unwrap(),
+            )
+            .unwrap();
+            assert_eq!(
+                config[0]["defaultModel"].as_str(),
+                Some("minimax_api/MiniMax-M4")
+            );
+            for feature in ["delegation", "mavis"] {
+                assert_eq!(
+                    config[0]["agents"]["default"]["features"][feature].as_bool(),
+                    Some(!policy.suppresses_native()),
+                    "{feature} under {policy:?}"
+                );
+            }
         }
     }
 
@@ -6141,7 +6338,10 @@ mod preparation_tests {
                 "checkpoint-before-close",
                 RelayRequest::Submit {
                     command_id: "close-barrier".into(),
-                    command: RelayCommand::BeginCheckpoint { reason: None },
+                    command: RelayCommand::BeginCheckpoint {
+                        reason: None,
+                        preserves_uncertain_steering: false,
+                    },
                 },
             )
             .await;
@@ -6297,7 +6497,10 @@ mod preparation_tests {
             "checkpoint-before-close",
             RelayRequest::Submit {
                 command_id: "close-barrier".into(),
-                command: RelayCommand::BeginCheckpoint { reason: None },
+                command: RelayCommand::BeginCheckpoint {
+                    reason: None,
+                    preserves_uncertain_steering: false,
+                },
             },
         )
         .await;
@@ -7324,7 +7527,7 @@ mod preparation_tests {
         let acceptor = mj_core::runtime::spawn(async move {
             let Some(CommandRequest::ReloadLaunchConfig {
                 subagent_mcp_socket,
-                claude_mcp_socket: _,
+                util_mcp_socket: _,
                 managed_subagent,
                 resolved,
                 ..
@@ -7356,7 +7559,7 @@ mod preparation_tests {
             "{response:?}"
         );
         acceptor.await.unwrap();
-        assert!(socket_path.exists());
+        assert!(!socket_path.exists()); // The test receiver does not apply the committed transition.
         assert!(shared_subagents.endpoint().is_some());
         assert!(
             preparation_rx

@@ -115,6 +115,7 @@ func CarriesMailboxWake(commandID string) bool {
 const UserBytes = 32 * 1024
 const AssistantBytes = 16 * 1024
 const MaxBodyBytes = 64 * 1024
+const QuotaReplayNote = "Your previous turn stopped early, possibly before you saw all of its input. The input follows; skip anything you already handled."
 const Prompt = "Continue the unfinished work already requested by the user, following their latest instructions. This message supplies no new approval or missing information. If a genuine decision, required approval, or external action remains necessary, explain it and stop."
 
 // ParentWaitPromptText is the historical sub-agent reminder, retained to

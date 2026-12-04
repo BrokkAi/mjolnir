@@ -6,6 +6,7 @@ use anyhow::{Result, bail};
 use serde_json::json;
 use std::io::{Read, Write};
 use std::path::Path;
+use std::time::{Duration, Instant};
 
 /// Let a harness retain leased input before acknowledging it. Reuse the same
 /// framed IPC, request deadline, and long Unix socket path handling as hooks.
@@ -21,7 +22,13 @@ pub fn request(socket: &Path) -> Result<()> {
     );
     write_output(
         &mut std::io::stdout().lock(),
-        &serde_json::to_value(send_request(socket, request)?)?,
+        &serde_json::to_value(send_request(
+            socket,
+            request,
+            Instant::now() + hook_timeout(),
+            &mut None,
+            &mut None,
+        )?)?,
     )
 }
 
@@ -51,31 +58,132 @@ pub fn run_with_format(socket: &Path, hook_event: &str, format: HookOutputFormat
     )
 }
 
+fn hook_timeout() -> Duration {
+    Duration::from_secs(mj_core::mailbox::MAILBOX_HOOK_REQUEST_TIMEOUT_SECS)
+}
+
+#[derive(serde::Serialize)]
+struct HookTiming<'a> {
+    ts_ms: i64,
+    hook_event: &'a str,
+    format: &'static str,
+    outcome: &'static str,
+    delivered_count: usize,
+    leased: bool,
+    stdin_eof_us: Option<u128>,
+    drain_connect_us: Option<u128>,
+    drain_rpc_us: Option<u128>,
+    stdout_flush_us: Option<u128>,
+    ack_connect_us: Option<u128>,
+    ack_rpc_us: Option<u128>,
+    total_us: u128,
+    #[serde(skip)]
+    start: Instant,
+    #[serde(skip)]
+    socket: &'a Path,
+}
+
+impl Drop for HookTiming<'_> {
+    fn drop(&mut self) {
+        self.total_us = self.start.elapsed().as_micros();
+        let Some(root) = self.socket.parent().filter(|path| path.is_dir()) else {
+            return;
+        };
+        let path = root.join("mailbox-hook-timing.jsonl");
+        if path.metadata().is_ok_and(|m| m.len() > 1024 * 1024) {
+            let _ = std::fs::rename(&path, root.join("mailbox-hook-timing.jsonl.1"));
+        }
+        let mut options = std::fs::OpenOptions::new();
+        options.create(true).append(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        if let (Ok(mut file), Ok(mut line)) = (options.open(path), serde_json::to_vec(self)) {
+            line.push(b'\n');
+            let _ = file.write_all(&line);
+        }
+    }
+}
+
+fn remaining(deadline: Instant) -> Result<Duration> {
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    anyhow::ensure!(!remaining.is_zero(), "mailbox hook deadline timed out");
+    Ok(remaining)
+}
+
+fn timed_empty(stdout: &mut impl Write, message: &str, timing: &mut HookTiming<'_>) -> Result<()> {
+    let start = Instant::now();
+    let result = write_empty_with_diagnostic(stdout, message);
+    timing.stdout_flush_us = Some(start.elapsed().as_micros());
+    result
+}
+
 fn run_hook(
+    socket: &Path,
+    hook_event: &str,
+    format: HookOutputFormat,
+    stdin: impl Read,
+    stdout: &mut impl Write,
+) -> Result<()> {
+    run_hook_with_timeout(socket, hook_event, format, stdin, stdout, hook_timeout())
+}
+
+fn run_hook_with_timeout(
     socket: &Path,
     hook_event: &str,
     format: HookOutputFormat,
     mut stdin: impl Read,
     stdout: &mut impl Write,
+    timeout: Duration,
 ) -> Result<()> {
+    let start = Instant::now();
+    let mut timing = HookTiming {
+        ts_ms: mj_core::clock::epoch_millis(),
+        hook_event,
+        format: match format {
+            HookOutputFormat::Standard => "standard",
+            HookOutputFormat::Antigravity => "antigravity",
+        },
+        outcome: "error",
+        delivered_count: 0,
+        leased: false,
+        stdin_eof_us: None,
+        drain_connect_us: None,
+        drain_rpc_us: None,
+        stdout_flush_us: None,
+        ack_connect_us: None,
+        ack_rpc_us: None,
+        total_us: 0,
+        start,
+        socket,
+    };
     let hook_input = match serde_json::from_reader::<_, HookInput>(&mut stdin) {
         Ok(input) => input,
         Err(error) if error.is_io() => {
-            return write_empty_with_diagnostic(
+            return timed_empty(
                 stdout,
                 &format!("could not consume hook input: {error}"),
+                &mut timing,
             );
         }
         Err(_) => HookInput::default(),
     };
     if let Err(error) = std::io::copy(&mut stdin, &mut std::io::sink()) {
-        return write_empty_with_diagnostic(
+        return timed_empty(
             stdout,
             &format!("could not consume hook input: {error}"),
+            &mut timing,
         );
     }
+    timing.stdin_eof_us = Some(start.elapsed().as_micros());
     if is_subagent_hook_input(&hook_input) {
-        return write_output(stdout, &json!({}));
+        timing.outcome = "skipped_subagent";
+        let flush = Instant::now();
+        let result = write_output(stdout, &json!({}));
+        timing.stdout_flush_us = Some(flush.elapsed().as_micros());
+        return result;
     }
 
     if format == HookOutputFormat::Antigravity && hook_event == "Stop" {
@@ -86,15 +194,33 @@ fn run_hook(
                 fully_idle: hook_input.fully_idle,
                 termination_reason: hook_input.termination_reason,
             },
+            Instant::now() + timeout,
+            &mut timing.drain_connect_us,
+            &mut timing.drain_rpc_us,
         ) {
             Ok(mj_core::relay::RelayResponsePayload::AntigravityStopObserved) => {
-                write_output(stdout, &json!({}))
+                timing.outcome = "stop_observed";
+                let flush = Instant::now();
+                let result = write_output(stdout, &json!({}));
+                timing.stdout_flush_us = Some(flush.elapsed().as_micros());
+                result
             }
-            Ok(other) => {
-                write_empty_with_diagnostic(stdout, &format!("worker refused Stop: {other:?}"))
-            }
+            Ok(other) => timed_empty(
+                stdout,
+                &format!("worker refused Stop: {other:?}"),
+                &mut timing,
+            ),
             Err(error) => {
-                write_empty_with_diagnostic(stdout, &format!("could not observe Stop: {error:#}"))
+                timing.outcome = if is_timeout(&error) {
+                    "timeout"
+                } else {
+                    "error"
+                };
+                timed_empty(
+                    stdout,
+                    &format!("could not observe Stop: {error:#}"),
+                    &mut timing,
+                )
             }
         };
     }
@@ -107,7 +233,15 @@ fn run_hook(
         ),
     };
 
-    match drain(socket, hook_event, conversation_id, initial_num_steps) {
+    match drain(
+        socket,
+        hook_event,
+        conversation_id,
+        initial_num_steps,
+        Instant::now() + timeout,
+        &mut timing.drain_connect_us,
+        &mut timing.drain_rpc_us,
+    ) {
         Ok((Some(text), count, Some(lease_id))) if count > 0 => {
             let output = match format {
                 HookOutputFormat::Standard => json!({
@@ -126,18 +260,54 @@ fn run_hook(
                     ]
                 }),
             };
-            write_output(stdout, &output)?;
-            if let Err(error) = acknowledge(socket, &lease_id) {
+            timing.delivered_count = count;
+            timing.leased = true;
+            timing.outcome = "delivered";
+            let flush = Instant::now();
+            let result = write_output(stdout, &output);
+            timing.stdout_flush_us = Some(flush.elapsed().as_micros());
+            result?;
+            if let Err(error) = acknowledge(
+                socket,
+                &lease_id,
+                Instant::now() + timeout,
+                &mut timing.ack_connect_us,
+                &mut timing.ack_rpc_us,
+            ) {
+                timing.outcome = if is_timeout(&error) {
+                    "ack_timeout"
+                } else {
+                    "ack_error"
+                };
                 mj_core::diagnostic_stderr!(
                     "Mjolnir mailbox hook: could not acknowledge delivered events: {error:#}"
                 );
             }
             Ok(())
         }
-        Ok((None, 0, None)) => write_output(stdout, &json!({})),
-        Ok(_) => write_empty_with_diagnostic(stdout, "worker returned an incomplete mailbox lease"),
+        Ok((None, 0, None)) => {
+            timing.outcome = "empty";
+            let flush = Instant::now();
+            let result = write_output(stdout, &json!({}));
+            timing.stdout_flush_us = Some(flush.elapsed().as_micros());
+            result
+        }
+        Ok(_) => timed_empty(
+            stdout,
+            "worker returned an incomplete mailbox lease",
+            &mut timing,
+        ),
         Err(error) => {
-            write_empty_with_diagnostic(stdout, &format!("could not drain mailbox: {error:#}"))
+            timing.outcome = if is_timeout(&error) {
+                "timeout"
+            } else {
+                "error"
+            };
+            let flush = Instant::now();
+            let result =
+                write_empty_with_diagnostic(stdout, &format!("could not drain mailbox: {error:#}"));
+            timing.stdout_flush_us = Some(flush.elapsed().as_micros());
+            result
         }
     }
 }
@@ -168,6 +338,9 @@ fn drain(
     hook_event: &str,
     conversation_id: Option<&str>,
     initial_num_steps: Option<i64>,
+    deadline: Instant,
+    connect_us: &mut Option<u128>,
+    rpc_us: &mut Option<u128>,
 ) -> Result<(Option<String>, usize, Option<String>)> {
     anyhow::ensure!(
         matches!(hook_event, "PostToolUse" | "PostToolBatch"),
@@ -180,6 +353,9 @@ fn drain(
             conversation_id: conversation_id.map(str::to_owned),
             initial_num_steps,
         },
+        deadline,
+        connect_us,
+        rpc_us,
     )? {
         mj_core::relay::RelayResponsePayload::MailboxDrained {
             lease_id,
@@ -191,12 +367,21 @@ fn drain(
     }
 }
 
-fn acknowledge(socket: &Path, lease_id: &str) -> Result<()> {
+fn acknowledge(
+    socket: &Path,
+    lease_id: &str,
+    deadline: Instant,
+    connect_us: &mut Option<u128>,
+    rpc_us: &mut Option<u128>,
+) -> Result<()> {
     match send_request(
         socket,
         mj_core::relay::RelayRequest::AckMailbox {
             lease_id: lease_id.to_owned(),
         },
+        deadline,
+        connect_us,
+        rpc_us,
     )? {
         mj_core::relay::RelayResponsePayload::MailboxAcknowledged { acknowledged: true } => Ok(()),
         mj_core::relay::RelayResponsePayload::MailboxAcknowledged {
@@ -206,41 +391,102 @@ fn acknowledge(socket: &Path, lease_id: &str) -> Result<()> {
     }
 }
 
+fn is_timeout(error: &anyhow::Error) -> bool {
+    error.chain().any(|e| {
+        e.downcast_ref::<std::io::Error>().is_some_and(|e| {
+            matches!(
+                e.kind(),
+                std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
+            )
+        })
+    }) || error.to_string().contains("deadline timed out")
+}
+
+#[cfg(unix)]
+struct DeadlineStream<'a> {
+    stream: &'a mut std::os::unix::net::UnixStream,
+    deadline: Instant,
+}
+
+#[cfg(unix)]
+impl DeadlineStream<'_> {
+    fn remaining(&self) -> std::io::Result<Duration> {
+        remaining(self.deadline)
+            .map_err(|error| std::io::Error::new(std::io::ErrorKind::TimedOut, error))
+    }
+}
+
+#[cfg(unix)]
+impl Read for DeadlineStream<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        self.stream.set_read_timeout(Some(self.remaining()?))?;
+        self.stream.read(buf)
+    }
+}
+
+#[cfg(unix)]
+impl Write for DeadlineStream<'_> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.stream.set_write_timeout(Some(self.remaining()?))?;
+        self.stream.write(buf)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.stream.flush()
+    }
+}
+
 #[cfg(unix)]
 fn send_request(
     socket: &Path,
     request: mj_core::relay::RelayRequest,
+    deadline: Instant,
+    connect_us: &mut Option<u128>,
+    rpc_us: &mut Option<u128>,
 ) -> Result<mj_core::relay::RelayResponsePayload> {
-    const REQUEST_TIMEOUT: std::time::Duration =
-        std::time::Duration::from_secs(mj_core::mailbox::MAILBOX_HOOK_REQUEST_TIMEOUT_SECS);
     let request_id = mj_core::state::new_session_id()?;
-    let mut stream = mj_core::local_sockets::connect_unix_stream(socket)
-        .with_context(|| format!("connect to worker control socket {}", socket.display()))?;
-    stream.set_read_timeout(Some(REQUEST_TIMEOUT))?;
-    stream.set_write_timeout(Some(REQUEST_TIMEOUT))?;
-    let envelope = mj_core::relay::RelayRequestEnvelope {
-        request_id: request_id.clone(),
-        protocol_version: mj_core::relay::RELAY_PROTOCOL_VERSION,
-        request,
-    };
-    serde_json::to_writer(&mut stream, &envelope)?;
-    stream.write_all(b"\n")?;
+    remaining(deadline)?;
+    let connect = Instant::now();
+    // The shared connect helper is blocking; its elapsed time is recorded here.
+    let stream = mj_core::local_sockets::connect_unix_stream(socket)
+        .with_context(|| format!("connect to worker control socket {}", socket.display()));
+    *connect_us = Some(connect.elapsed().as_micros());
+    let mut stream = stream?;
+    let rpc = Instant::now();
+    let result = (|| {
+        let mut stream = DeadlineStream {
+            stream: &mut stream,
+            deadline,
+        };
+        let envelope = mj_core::relay::RelayRequestEnvelope {
+            request_id: request_id.clone(),
+            protocol_version: mj_core::relay::RELAY_PROTOCOL_VERSION,
+            request,
+        };
+        serde_json::to_writer(&mut stream, &envelope)?;
+        stream.write_all(b"\n")?;
 
-    let mut reader = std::io::BufReader::new(stream);
-    let mut line = Vec::new();
-    let (read, complete) =
-        mj_core::relay::read_bounded_line(&mut reader, &mut line, mj_core::relay::MAX_FRAME_BYTES)?;
-    anyhow::ensure!(read > 0, "worker closed the mailbox hook connection");
-    anyhow::ensure!(complete, "worker returned an incomplete mailbox hook frame");
-    let response: mj_core::relay::RelayResponseEnvelope = serde_json::from_slice(&line)?;
-    anyhow::ensure!(
-        response.request_id == request_id,
-        "mailbox hook reply identity mismatch"
-    );
-    match response.body {
-        mj_core::relay::RelayResponseBody::Ok { payload } => Ok(payload),
-        other => bail!("worker refused mailbox hook request: {other:?}"),
-    }
+        let mut reader = std::io::BufReader::new(stream);
+        let mut line = Vec::new();
+        let (read, complete) = mj_core::relay::read_bounded_line(
+            &mut reader,
+            &mut line,
+            mj_core::relay::MAX_FRAME_BYTES,
+        )?;
+        anyhow::ensure!(read > 0, "worker closed the mailbox hook connection");
+        anyhow::ensure!(complete, "worker returned an incomplete mailbox hook frame");
+        let response: mj_core::relay::RelayResponseEnvelope = serde_json::from_slice(&line)?;
+        anyhow::ensure!(
+            response.request_id == request_id,
+            "mailbox hook reply identity mismatch"
+        );
+        match response.body {
+            mj_core::relay::RelayResponseBody::Ok { payload } => Ok(payload),
+            other => bail!("worker refused mailbox hook request: {other:?}"),
+        }
+    })();
+    *rpc_us = Some(rpc.elapsed().as_micros());
+    result
 }
 
 /// Workers run on Unix; the hook command compiles everywhere so the CLI stays
@@ -249,6 +495,9 @@ fn send_request(
 fn send_request(
     socket: &Path,
     _request: mj_core::relay::RelayRequest,
+    _deadline: Instant,
+    _connect_us: &mut Option<u128>,
+    _rpc_us: &mut Option<u128>,
 ) -> Result<mj_core::relay::RelayResponsePayload> {
     anyhow::bail!(
         "the mailbox hook socket {} needs a Unix platform",
@@ -278,6 +527,259 @@ mod tests {
     };
     use std::io::{BufRead, BufReader};
     use std::os::unix::net::UnixListener;
+
+    #[test]
+    fn mailbox_hook_timing_deadline_and_json_output() {
+        let root = tempfile::tempdir().unwrap();
+        let socket = root.path().join("control.sock");
+        let listener = UnixListener::bind(&socket).unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut line = String::new();
+            BufReader::new(&stream).read_line(&mut line).unwrap();
+            let envelope: RelayRequestEnvelope = serde_json::from_str(&line).unwrap();
+            serde_json::to_writer(
+                &mut stream,
+                &RelayResponseEnvelope {
+                    request_id: envelope.request_id,
+                    protocol_version: envelope.protocol_version,
+                    body: RelayResponseBody::Ok {
+                        payload: RelayResponsePayload::MailboxDrained {
+                            lease_id: None,
+                            text: None,
+                            count: 0,
+                            contexts: Vec::new(),
+                        },
+                    },
+                },
+            )
+            .unwrap();
+            stream.write_all(b"\n").unwrap();
+        });
+        let mut output = Vec::new();
+        run_hook(
+            &socket,
+            "PostToolBatch",
+            HookOutputFormat::Standard,
+            b"{}".as_slice(),
+            &mut output,
+        )
+        .unwrap();
+        server.join().unwrap();
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&output).unwrap(),
+            json!({})
+        );
+        let record: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(root.path().join("mailbox-hook-timing.jsonl")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(record["outcome"], "empty");
+        assert!(record["stdin_eof_us"].as_u64().unwrap() <= record["total_us"].as_u64().unwrap());
+        assert!(record["drain_connect_us"].is_number());
+        assert!(record["drain_rpc_us"].is_number());
+        assert!(record["stdout_flush_us"].is_number());
+        assert!(record["ack_connect_us"].is_null());
+        assert!(remaining(Instant::now() - Duration::from_secs(1)).is_err());
+        assert!(
+            remaining(Instant::now() + Duration::from_secs(1)).unwrap() <= Duration::from_secs(1)
+        );
+    }
+
+    #[test]
+    fn mailbox_hook_timing_delivered_and_acknowledged() {
+        let root = tempfile::tempdir().unwrap();
+        let socket = root.path().join("control.sock");
+        let listener = UnixListener::bind(&socket).unwrap();
+        let server = std::thread::spawn(move || {
+            for payload in [
+                RelayResponsePayload::MailboxDrained {
+                    lease_id: Some("lease".into()),
+                    text: Some("message".into()),
+                    count: 1,
+                    contexts: Vec::new(),
+                },
+                RelayResponsePayload::MailboxAcknowledged { acknowledged: true },
+            ] {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut line = String::new();
+                BufReader::new(&stream).read_line(&mut line).unwrap();
+                let request: RelayRequestEnvelope = serde_json::from_str(&line).unwrap();
+                serde_json::to_writer(
+                    &mut stream,
+                    &RelayResponseEnvelope {
+                        request_id: request.request_id,
+                        protocol_version: request.protocol_version,
+                        body: RelayResponseBody::Ok { payload },
+                    },
+                )
+                .unwrap();
+                stream.write_all(b"\n").unwrap();
+            }
+        });
+        let mut output = Vec::new();
+        run_hook(
+            &socket,
+            "PostToolBatch",
+            HookOutputFormat::Standard,
+            b"{}".as_slice(),
+            &mut output,
+        )
+        .unwrap();
+        server.join().unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&output).unwrap();
+        assert_eq!(json["hookSpecificOutput"]["additionalContext"], "message");
+        assert!(json.get("total_us").is_none());
+        let record: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(root.path().join("mailbox-hook-timing.jsonl")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(record["outcome"], "delivered");
+        assert_eq!(record["delivered_count"], 1);
+        assert_eq!(record["leased"], true);
+        assert!(record["ack_connect_us"].is_number());
+        assert!(record["ack_rpc_us"].is_number());
+    }
+
+    #[test]
+    fn mailbox_hook_timing_timeout_fails_open() {
+        let root = tempfile::tempdir().unwrap();
+        let socket = root.path().join("control.sock");
+        let listener = UnixListener::bind(&socket).unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut line = String::new();
+            BufReader::new(&stream).read_line(&mut line).unwrap();
+            for _ in 0..10 {
+                if stream.write_all(b" ").is_err() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(8));
+            }
+        });
+        let mut output = Vec::new();
+        let timeout = Duration::from_millis(20);
+        run_hook_with_timeout(
+            &socket,
+            "PostToolBatch",
+            HookOutputFormat::Standard,
+            b"{}".as_slice(),
+            &mut output,
+            timeout,
+        )
+        .unwrap();
+        server.join().unwrap();
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&output).unwrap(),
+            json!({})
+        );
+        let record: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(root.path().join("mailbox-hook-timing.jsonl")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(record["outcome"], "timeout");
+        assert!(record["drain_connect_us"].is_number());
+        assert!(record["drain_rpc_us"].is_number());
+        assert!(record["total_us"].as_u64().unwrap() >= timeout.as_micros() as u64);
+    }
+
+    #[test]
+    fn mailbox_hook_slow_input_and_output_do_not_consume_rpc_deadlines() {
+        struct SlowInput {
+            inner: std::io::Cursor<&'static [u8]>,
+            delayed: bool,
+        }
+        impl Read for SlowInput {
+            fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+                if !self.delayed {
+                    self.delayed = true;
+                    std::thread::sleep(Duration::from_millis(550));
+                }
+                self.inner.read(buffer)
+            }
+        }
+        struct SlowOutput(Vec<u8>);
+        impl Write for SlowOutput {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                self.0.write(buf)
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                std::thread::sleep(Duration::from_millis(550));
+                Ok(())
+            }
+        }
+        let root = tempfile::tempdir().unwrap();
+        let socket = root.path().join("control.sock");
+        let listener = UnixListener::bind(&socket).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let server = std::thread::spawn(move || {
+            let deadline = Instant::now() + Duration::from_secs(3);
+            for payload in [
+                RelayResponsePayload::MailboxDrained {
+                    lease_id: Some("lease".into()),
+                    text: Some("message".into()),
+                    count: 1,
+                    contexts: Vec::new(),
+                },
+                RelayResponsePayload::MailboxAcknowledged { acknowledged: true },
+            ] {
+                let mut stream = loop {
+                    match listener.accept() {
+                        Ok((stream, _)) => break stream,
+                        Err(error)
+                            if error.kind() == std::io::ErrorKind::WouldBlock
+                                && Instant::now() < deadline =>
+                        {
+                            std::thread::sleep(Duration::from_millis(1))
+                        }
+                        Err(error) => panic!("waiting for hook request: {error}"),
+                    }
+                };
+                stream.set_nonblocking(false).unwrap();
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(1)))
+                    .unwrap();
+                let mut line = String::new();
+                BufReader::new(&stream).read_line(&mut line).unwrap();
+                let request: RelayRequestEnvelope = serde_json::from_str(&line).unwrap();
+                if matches!(request.request, RelayRequest::DrainMailbox { .. }) {
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                serde_json::to_writer(
+                    &mut stream,
+                    &RelayResponseEnvelope {
+                        request_id: request.request_id,
+                        protocol_version: request.protocol_version,
+                        body: RelayResponseBody::Ok { payload },
+                    },
+                )
+                .unwrap();
+                stream.write_all(b"\n").unwrap();
+            }
+        });
+        let mut output = SlowOutput(Vec::new());
+        run_hook_with_timeout(
+            &socket,
+            "PostToolBatch",
+            HookOutputFormat::Standard,
+            SlowInput {
+                inner: std::io::Cursor::new(b"{}"),
+                delayed: false,
+            },
+            &mut output,
+            Duration::from_millis(500),
+        )
+        .unwrap();
+        server.join().unwrap();
+        let output: serde_json::Value = serde_json::from_slice(&output.0).unwrap();
+        assert_eq!(output["hookSpecificOutput"]["additionalContext"], "message");
+        let record: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(root.path().join("mailbox-hook-timing.jsonl")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(record["outcome"], "delivered");
+        assert!(record["ack_rpc_us"].is_number());
+    }
 
     // Hard-won: eab4bed08: macOS inherited nonblocking mode on the fake Stop socket.
     #[test]

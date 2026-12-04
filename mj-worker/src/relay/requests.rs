@@ -45,6 +45,8 @@ impl DurableRelay {
         envelope: RelayRequestEnvelope,
         observed_baseline_digest: Option<Option<[u8; 32]>>,
     ) -> RelayResponseEnvelope {
+        let before = self.timing;
+        let method = envelope.request.method_name();
         let request_id = envelope.request_id.clone();
         let body = self
             .handle_inner(&envelope, observed_baseline_digest)
@@ -64,6 +66,20 @@ impl DurableRelay {
                 session_id = %self.snapshot.session_id,
                 "could not journal writes held behind a checkpoint barrier: {error:#}"
             );
+        }
+        let persists = self.timing.journal_appends - before.journal_appends
+            + self.timing.snapshot_persists
+            - before.snapshot_persists
+            + self.timing.segment_seals
+            - before.segment_seals;
+        match method {
+            "drain_mailbox" => self.timing.drain_mailbox_persists += persists,
+            "ack_mailbox" => self.timing.ack_mailbox_persists += persists,
+            "acknowledge" => {
+                self.timing.acknowledge_snapshot_persists +=
+                    self.timing.snapshot_persists - before.snapshot_persists;
+            }
+            _ => {}
         }
         let protocol_version = match &body {
             RelayResponseBody::Ok {
@@ -574,12 +590,28 @@ impl DurableRelay {
                 if !self.reviewer_admissions.is_empty() || (!already_accepted && !idle) {
                     RelayResponsePayload::IdleReservation { ordinal: None }
                 } else {
-                    match self.submit_command(
-                        command_id,
-                        RelayCommand::BeginCheckpoint {
+                    // Confirming a barrier the controller already submitted
+                    // (its legacy-goal path) repeats that exact command under
+                    // its ID. A fresh reservation takes the shape this
+                    // protocol allows: only a controller that can carry an
+                    // uncertain steer may checkpoint over one.
+                    let barrier = match self.snapshot.dispatches.get(command_id) {
+                        Some(dispatch)
+                            if already_accepted
+                                && matches!(
+                                    dispatch.command,
+                                    RelayCommand::BeginCheckpoint { .. }
+                                ) =>
+                        {
+                            dispatch.command.clone()
+                        }
+                        _ => RelayCommand::BeginCheckpoint {
                             reason: Some("idle worker replacement".into()),
+                            preserves_uncertain_steering: envelope.protocol_version
+                                >= mj_core::relay::RELAY_CHECKPOINT_UNCERTAIN_STEERING_PROTOCOL,
                         },
-                    )? {
+                    };
+                    match self.submit_command(command_id, barrier)? {
                         Ok(RelayResponsePayload::Accepted { ordinal, .. }) => {
                             RelayResponsePayload::IdleReservation {
                                 ordinal: Some(ordinal),

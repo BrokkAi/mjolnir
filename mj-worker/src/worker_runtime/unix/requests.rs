@@ -140,6 +140,8 @@ pub(crate) async fn handle_request(
     envelope: RelayRequestEnvelope,
     harness_preparation: Option<mj_core::relay::HarnessPreparation>,
 ) -> Result<RelayResponseEnvelope> {
+    let started = std::time::Instant::now();
+    let method = envelope.request.method_name();
     // Sealing and garbage collection can move the segments a plan named
     // while it is being read. That is not the controller's fault and not
     // its problem: plan again against the journal as it now stands. The
@@ -147,39 +149,138 @@ pub(crate) async fn handle_request(
     // acknowledgement, so a couple of attempts always outrun it.
     const REPLAN_ATTEMPTS: usize = 3;
 
+    let mut lock_wait_us = 0u64;
+    let mut replans = 0u64;
+    let mut counters;
+    macro_rules! log_deferred {
+        ($error:expr) => {{
+            let total_us = started.elapsed().as_micros() as u64;
+            let error = $error;
+            macro_rules! log {
+                ($level:ident) => {
+                    tracing::$level!(
+                        method,
+                        total_us,
+                        lock_wait_us,
+                        replans,
+                        error,
+                        stage_clone_us = 0u64,
+                        budget_serialize_us = 0u64,
+                        journal_sync_us = 0u64,
+                        snapshot_persist_us = 0u64,
+                        journal_appends = counters.journal_appends,
+                        snapshot_persists = counters.snapshot_persists,
+                        segment_seals = counters.segment_seals,
+                        acknowledge_snapshot_persists = counters.acknowledge_snapshot_persists,
+                        drain_mailbox_persists = counters.drain_mailbox_persists,
+                        ack_mailbox_persists = counters.ack_mailbox_persists,
+                        agent_message_chunk_appends = counters.agent_message_chunk_appends,
+                        "relay request timing"
+                    );
+                };
+            }
+            if total_us >= 100_000 || error {
+                log!(info);
+            } else {
+                log!(debug);
+            }
+        }};
+    }
     let mut deferred = {
+        let lock_started = std::time::Instant::now();
         let mut guard = relay.lock().expect("relay state lock poisoned");
+        lock_wait_us += lock_started.elapsed().as_micros() as u64;
+        counters = guard.timing;
         match guard.take_deferred_attach(&envelope) {
             Some(deferred) => deferred,
-            None => return Ok(guard.handle(envelope)),
+            None => {
+                let before = guard.timing;
+                let response = guard.handle(envelope);
+                let after = guard.timing;
+                drop(guard);
+                let total_us = started.elapsed().as_micros() as u64;
+                let error = matches!(response.body, RelayResponseBody::Error { .. });
+                macro_rules! log_timing {
+                    ($level:ident) => {
+                        tracing::$level!(
+                            method,
+                            total_us,
+                            lock_wait_us,
+                            stage_clone_us = (after.stage_clone_us - before.stage_clone_us) as u64,
+                            budget_serialize_us =
+                                (after.budget_serialize_us - before.budget_serialize_us) as u64,
+                            journal_sync_us =
+                                (after.journal_sync_us - before.journal_sync_us) as u64,
+                            snapshot_persist_us =
+                                (after.snapshot_persist_us - before.snapshot_persist_us) as u64,
+                            journal_appends = after.journal_appends,
+                            snapshot_persists = after.snapshot_persists,
+                            segment_seals = after.segment_seals,
+                            acknowledge_snapshot_persists = after.acknowledge_snapshot_persists,
+                            drain_mailbox_persists = after.drain_mailbox_persists,
+                            ack_mailbox_persists = after.ack_mailbox_persists,
+                            agent_message_chunk_appends = after.agent_message_chunk_appends,
+                            error,
+                            "relay request timing"
+                        );
+                    };
+                }
+                if total_us >= 100_000 || error {
+                    log_timing!(info);
+                } else {
+                    log_timing!(debug);
+                }
+                return Ok(response);
+            }
         }
     };
     for _ in 0..REPLAN_ATTEMPTS {
         deferred.set_harness_preparation(harness_preparation.clone());
         let generation = deferred.journal_generation();
-        let response = mj_core::runtime::spawn_blocking(move || deferred.finish())
+        let response = match mj_core::runtime::spawn_blocking(move || deferred.finish())
             .await
-            .context("assemble relay replay page")?;
+            .context("assemble relay replay page")
+        {
+            Ok(response) => response,
+            Err(error) => {
+                log_deferred!(true);
+                return Err(error);
+            }
+        };
         if !matches!(response.body, RelayResponseBody::Error { .. }) {
+            let lock_started = std::time::Instant::now();
             let mut guard = relay.lock().expect("relay state lock poisoned");
+            lock_wait_us += lock_started.elapsed().as_micros() as u64;
+            counters = guard.timing;
             if guard.journal_generation() == generation {
                 guard.remember_replay_cursor(&response);
             }
+            drop(guard);
+            log_deferred!(false);
             return Ok(response);
         }
         let replanned = {
+            let lock_started = std::time::Instant::now();
             let guard = relay.lock().expect("relay state lock poisoned");
+            lock_wait_us += lock_started.elapsed().as_micros() as u64;
+            counters = guard.timing;
             if guard.journal_generation() == generation {
                 // The journal never moved, so this really is the answer.
+                drop(guard);
+                log_deferred!(true);
                 return Ok(response);
             }
             guard.take_deferred_attach(&envelope)
         };
         match replanned {
-            Some(next) => deferred = next,
+            Some(next) => {
+                replans += 1;
+                deferred = next;
+            }
             None => break,
         }
     }
+    log_deferred!(true);
     Ok(DeferredRelayAttach::stale_journal_response(
         envelope.request_id,
         envelope.protocol_version,

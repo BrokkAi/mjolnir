@@ -219,7 +219,7 @@ struct Control<K> {
     popup_row_map: Vec<Option<usize>>,
     activation: ListActivation,
     contents: Vec<String>,
-    identity: String,
+    identity: std::sync::Arc<str>,
     revision: u64,
 }
 
@@ -256,7 +256,7 @@ impl<K> Control<K> {
             popup_row_map: Vec::new(),
             activation: ListActivation::default(),
             contents: Vec::new(),
-            identity: String::new(),
+            identity: std::sync::Arc::from(""),
             revision: 0,
         }
     }
@@ -439,7 +439,12 @@ impl<K: Copy + Eq> Form<K> {
 
     /// Identifies domain items when distinct items can have identical visible labels.
     pub fn set_list_identity(&mut self, id: K, identity: String) {
+        self.set_shared_list_identity(id, identity.into());
+    }
+
+    pub fn set_shared_list_identity(&mut self, id: K, identity: std::sync::Arc<str>) {
         if let Some(control) = self.control_mut(id)
+            && !std::sync::Arc::ptr_eq(&control.identity, &identity)
             && control.identity != identity
         {
             control.revision = control.revision.wrapping_add(1);

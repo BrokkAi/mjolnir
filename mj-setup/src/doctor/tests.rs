@@ -549,6 +549,8 @@ kind = "podman"
 
 fn container(image: &str) -> ContainerTemplate {
     ContainerTemplate {
+        gpus: None,
+        shm_size: None,
         build_cache: None,
         image: image.to_owned(),
         pull_policy: Default::default(),
@@ -1740,7 +1742,7 @@ fn missing_harness_homes_name_every_supported_agent() {
 
     assert_eq!(
         check.detail,
-        "No Codex, Claude Code, Kimi Code, Grok Build, Muse Code, OpenCode, DSH, or Antigravity home was found in the default or environment-overridden locations."
+        "No Codex, Claude Code, Kimi Code, Grok Build, Muse Code, OpenCode, DSH, Antigravity, or MiniMax Code home was found in the default or environment-overridden locations."
     );
 }
 

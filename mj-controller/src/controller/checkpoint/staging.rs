@@ -621,6 +621,7 @@ pub(super) fn reusable_installed_checkpoint(
         captured_queue: Some((
             verified.canonical_session.queued_prompts,
             verified.canonical_session.mailbox,
+            verified.canonical_session.uncertain_steering,
         )),
     })
 }

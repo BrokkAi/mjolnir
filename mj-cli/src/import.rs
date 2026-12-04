@@ -25,7 +25,7 @@ use mj_controller::import::{
     native_source_import_issue, read_native_transcript, resolve_bundle, scan_native_sessions,
     session_edit_targets,
 };
-use mj_tui::{ImportProfileOption, ImportSessionOption};
+use mj_tui::{ImportProfileOption, ImportScan, ImportSessionOption};
 
 const IMPORT_CANCELLED_MESSAGE: &str = "Import cancelled; no Mjolnir files were changed.";
 const DIRTY_IMPORT_WARNING: &str = "These Git checkouts have uncommitted changes:";
@@ -346,6 +346,7 @@ const fn import_label(harness: HarnessKind) -> &'static str {
         HarnessKind::OpenCode => "OpenCode",
         HarnessKind::Dsh => "DSH",
         HarnessKind::Antigravity => "Antigravity",
+        HarnessKind::Mcode => "MiniMax Code",
     }
 }
 
@@ -715,43 +716,93 @@ pub(crate) fn discover_client_import_profile(
     profile_id: String,
     profile: mj_core::config::HarnessProfile,
     cache: &NativeScanCache,
+    publish: impl FnMut(&ImportProfileOption),
+) -> ImportProfileOption {
+    let homes = daemon_shares_this_machine()
+        .and_then(|shares| client_native_homes(profile.kind, Some(&profile.home), shares));
+    match homes {
+        Ok(homes) => discover_import_homes(profile_id, profile.kind, homes, cache, publish),
+        Err(error) => ImportProfileOption {
+            profile_id,
+            harness_kind: profile.kind,
+            sessions: Vec::new(),
+            scan: ImportScan::Failed(format!("{error:#}")),
+        },
+    }
+}
+
+fn discover_import_homes(
+    profile_id: String,
+    harness_kind: mj_core::config::HarnessKind,
+    homes: Vec<PathBuf>,
+    cache: &NativeScanCache,
     mut publish: impl FnMut(&ImportProfileOption),
 ) -> ImportProfileOption {
     let mut combined = ImportProfileOption {
         profile_id: profile_id.clone(),
-        harness_kind: profile.kind,
+        harness_kind,
         sessions: Vec::new(),
-        scan_progress: None,
-        error: None,
+        scan: ImportScan::Pending,
     };
-    let homes = daemon_shares_this_machine()
-        .and_then(|shares| client_native_homes(profile.kind, Some(&profile.home), shares));
-    match homes {
-        Err(error) => combined.error = Some(format!("{error:#}")),
-        Ok(homes) => {
-            for home in homes {
-                let scanned = discover_import_profile(
-                    profile_id.clone(),
-                    profile.kind,
-                    home,
-                    cache,
-                    |partial| {
-                        let mut view = partial.clone();
-                        for session in &combined.sessions {
-                            push_unique_session(&mut view.sessions, session.clone());
-                        }
-                        publish(&view);
-                    },
-                );
-                for session in scanned.sessions {
-                    push_unique_session(&mut combined.sessions, session);
+    let mut finished_total = 0;
+    let mut error = None;
+    let count = homes.len();
+    for (index, home) in homes.into_iter().enumerate() {
+        let mut home_total = 0;
+        let scanned =
+            discover_import_profile(profile_id.clone(), harness_kind, home, cache, |partial| {
+                let mut view = partial.clone();
+                match &partial.scan {
+                    ImportScan::Running { scanned, total } => {
+                        home_total = *total;
+                        view.scan = ImportScan::Running {
+                            scanned: finished_total + scanned,
+                            total: finished_total + total,
+                        };
+                    }
+                    ImportScan::Done { total } => {
+                        home_total = *total;
+                        view.scan = ImportScan::Running {
+                            scanned: finished_total + total,
+                            total: finished_total + total,
+                        };
+                    }
+                    ImportScan::Failed(_) | ImportScan::Pending => {
+                        view.scan = ImportScan::Running {
+                            scanned: finished_total,
+                            total: finished_total + home_total,
+                        };
+                    }
                 }
-                if let Some(error) = scanned.error {
-                    combined.error = Some(error);
+                for session in &combined.sessions {
+                    push_unique_session(&mut view.sessions, session.clone());
                 }
-                publish(&combined);
-            }
+                publish(&view);
+            });
+        finished_total += home_total;
+        for session in scanned.sessions {
+            push_unique_session(&mut combined.sessions, session);
         }
+        if let ImportScan::Failed(home_error) = scanned.scan {
+            error = Some(home_error);
+        }
+        combined.scan = if index + 1 < count {
+            ImportScan::Running {
+                scanned: finished_total,
+                total: finished_total,
+            }
+        } else if let Some(error) = error.take() {
+            ImportScan::Failed(error)
+        } else {
+            ImportScan::Done {
+                total: finished_total,
+            }
+        };
+        publish(&combined);
+    }
+    if count == 0 {
+        combined.scan = ImportScan::Done { total: 0 };
+        publish(&combined);
     }
     combined
 }
@@ -767,13 +818,15 @@ pub(crate) fn discover_import_profile(
         profile_id,
         harness_kind,
         sessions: Vec::new(),
-        scan_progress: None,
-        error: None,
+        scan: ImportScan::Pending,
     };
     let mut last_publish: Option<Instant> = None;
     let mut git_availability = HashMap::new();
     let discovered = scan_native_sessions(harness_kind, &home, cache, |progress| {
-        profile.scan_progress = Some((progress.scanned, progress.total));
+        profile.scan = ImportScan::Running {
+            scanned: progress.scanned,
+            total: progress.total,
+        };
         if let Some(session) = progress.session {
             let cwd = session.cwd.clone();
             let mut option = import_session_option(session);
@@ -794,9 +847,15 @@ pub(crate) fn discover_import_profile(
             publish(&profile);
         }
     });
-    if let Err(error) = discovered {
-        profile.error = Some(format!("{error:#}"));
-    }
+    profile.scan = match discovered {
+        Err(error) => ImportScan::Failed(format!("{error:#}")),
+        Ok(_) => ImportScan::Done {
+            total: match profile.scan {
+                ImportScan::Running { total, .. } => total,
+                _ => 0,
+            },
+        },
+    };
     // The last state always reaches the dialog, whatever the throttle skipped.
     publish(&profile);
     profile
@@ -1231,6 +1290,7 @@ mod tests {
     }
 
     // Hard-won: 9ca25dbd2: Sessions Open kept scanning forever after skipping DSH's native store.
+    // Hard-won: 9913663aa: the multi-home Import scan never reported completion, so "scanning 0/0" stayed forever.
     #[test]
     fn native_discovery_settles_the_dialog_without_local_history() {
         use std::collections::BTreeMap;
@@ -1243,6 +1303,8 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let home = directory.path().join("profile");
         std::fs::create_dir(&home).unwrap();
+        let home2 = directory.path().join("profile2");
+        std::fs::create_dir(&home2).unwrap();
         let profiles = [
             ("bedrock-claude".to_owned(), HarnessKind::Claude),
             ("dsh".to_owned(), HarnessKind::Dsh),
@@ -1288,25 +1350,50 @@ mod tests {
         assert!(render(&mut dashboard).contains("scanning"));
         let cache = NativeScanCache::new();
         for (profile_id, kind) in profiles {
-            let completed = discover_import_profile(profile_id, kind, home.clone(), &cache, |_| {});
-            assert!(completed.error.is_none(), "{completed:?}");
+            let completed = discover_import_homes(
+                profile_id,
+                kind,
+                vec![home.clone(), home2.clone()],
+                &cache,
+                |partial| {
+                    dashboard.apply_resume_profile(1, partial.clone());
+                    if matches!(partial.scan, ImportScan::Running { .. }) {
+                        assert!(render(&mut dashboard).contains("scanning"));
+                    }
+                },
+            );
+            assert!(
+                matches!(completed.scan, ImportScan::Done { .. }),
+                "{completed:?}"
+            );
             dashboard.apply_resume_profile(1, completed);
         }
         let rendered = render(&mut dashboard);
         assert!(rendered.contains("No importable sessions"), "{rendered}");
         assert!(!rendered.to_lowercase().contains("scanning"), "{rendered}");
         assert!(!rendered.contains("Scan failed"), "{rendered}");
+        let tab_tail = rendered
+            .split_once("Import")
+            .unwrap()
+            .1
+            .split_once("Archived")
+            .unwrap()
+            .0;
+        assert!(
+            tab_tail.trim().is_empty(),
+            "unexpected Import tab indicator: {tab_tail:?}"
+        );
 
         // An absent store is empty; an existing, unreadable store still fails visibly.
         std::fs::write(home.join("projects"), "not a directory").unwrap();
-        let failed = discover_import_profile(
+        let failed = discover_import_homes(
             "bedrock-claude".into(),
             HarnessKind::Claude,
-            home,
+            vec![home2, home],
             &cache,
             |_| {},
         );
-        assert!(failed.error.is_some());
+        assert!(matches!(failed.scan, ImportScan::Failed(_)));
         dashboard.apply_resume_profile(1, failed);
         let rendered = render(&mut dashboard);
         assert!(
@@ -1365,12 +1452,20 @@ mod tests {
             )
         };
         let profile = scan();
-        assert!(profile.error.is_none(), "{:?}", profile.error);
+        assert!(
+            matches!(profile.scan, ImportScan::Done { .. }),
+            "{:?}",
+            profile.scan
+        );
         // Hard-won: DSH campaign 2026-10-23: Import tab reported unsupported DSH scans as failures
         for kind in [HarnessKind::Dsh, HarnessKind::OpenCode] {
             let skipped =
                 discover_import_profile("empty".into(), kind, home.clone(), &cache, |_| {});
-            assert!(skipped.error.is_none(), "{kind:?}: {:?}", skipped.error);
+            assert!(
+                matches!(skipped.scan, ImportScan::Done { .. }),
+                "{kind:?}: {:?}",
+                skipped.scan
+            );
             assert!(skipped.sessions.is_empty());
         }
         assert_eq!(profile.sessions.len(), 1);

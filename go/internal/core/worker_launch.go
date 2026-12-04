@@ -45,28 +45,35 @@ func InstalledHarnessHome(launchPath string) (home string, ok bool, err error) {
 	if err := json.Unmarshal(body, &launch); err != nil {
 		return "", false, err
 	}
+	home, ok = InstalledHarnessHomeFromJSON(launch)
+	return home, ok, nil
+}
+
+// InstalledHarnessHomeFromJSON decodes the home from a launch file read on
+// either host.
+func InstalledHarnessHomeFromJSON(launch any) (string, bool) {
 	fields, _ := launch.(map[string]any)
 	if stated, ok := fields["harness_home"].(string); ok && stated != "" {
-		return stated, true, nil
+		return stated, true
 	}
 	rawHarness, present := fields["harness"]
 	if !present {
-		return "", false, nil
+		return "", false
 	}
 	encoded, err := json.Marshal(rawHarness)
 	if err != nil {
-		return "", false, nil
+		return "", false
 	}
 	var harness HarnessKind
 	if err := json.Unmarshal(encoded, &harness); err != nil {
-		return "", false, nil
+		return "", false
 	}
 	environment, _ := fields["environment"].(map[string]any)
 	value, ok := environment[harness.HomeEnv()].(string)
 	if !ok {
-		return "", false, nil
+		return "", false
 	}
-	return harness.HomeFromEnvironment(value), true, nil
+	return harness.HomeFromEnvironment(value), true
 }
 
 // HarnessRuntimePolicy is where a worker's ACP adapter and harness executable

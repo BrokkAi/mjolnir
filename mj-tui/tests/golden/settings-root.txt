@@ -1,6 +1,6 @@
 === grouped Settings root (140x42) ===
-╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮╭ Browse | Conversation ──────────────────────────────────────────────────────────── ◇   ⋯───╮
-│ default                                  ≡ ││                                                                                            │
+╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮╭ Notifications (0) ────────────────────────────────────────────────────────────────── ▁   ▄ ╮
+│ default                                  ≡ ││Nothing needs you                                                                           │
 ╰───────────────────                                                                                                                       │
 ╭ Sessions ─────────                                                                                                                       │
 │ Create   Open   Fi  ╭ × Settings ──────────────────────────────────────────────────────────────────────────────────╮                     │
@@ -8,37 +8,37 @@
 │› ■ ACP pretty name  │                                                                                              │                     │
 │  Stopped  podman    │                                                                                              │                     │
 │  │ No messages yet  │   Setup                                                                                      │                     │
-│  │                  │   Agent Profiles                  claude-1, codex-1, codex-2                                 │                     │
-│                     │   Projects                        hel                                                        │                     │
+│  │                  │   Agent Profiles                  claude-1, codex-1, codex-2                                 │  ───────────────────╯
+│                     │   Projects                        hel                                                        │  ────────── ◇   ⋯───╮
 │                     │   Runtimes                        podman                                                     │                     │
 │                     │   Machines                        local                                                      │                     │
 │                     │   Daemon                          Host                                                       │                     │
 │                     │                                                                                              │                     │
 │                     │   Sessions                                                                                   │                     │
 │                     │   Guardian                        On · local classifier                                      │                     │
-│                     │   Code Review                     Off                                                        │  ───────────────────╯
-│                     │   Sub-agents                      Up to 8 at once                                            │  ───────────────────╮
+│                     │   Code Review                     Off                                                        │                     │
+│                     │   Sub-agents                      Up to 8 at once                                            │                     │
 │                     │   Session History                 Keeps every session                                        │                     │
 │                     │   Web Access                      On · 127.0.0.1:3765                                        │                     │
-│                     │                                                                                              │  ───────────────────╯
-│                     │   Display                                                                                    │  ──────────── ▁   ▄ ╮
+│                     │                                                                                              │                     │
+│                     │   Display                                                                                    │                     │
 │                     │   Interface                       Monochrome (NO_COLOR; configured: Midnight) · sidebar left │                     │
-│                     │   Notifications                   Terminal                                                   │  ───────────────────╯
-│                     │   Advanced                        All off                                                    │  ──────────── ▁   ▄ ╮
+│                     │   Notifications                   Terminal                                                   │                     │
+│                     │   Advanced                        All off                                                    │                     │
 │                     │                                                                                              │                     │
-│                     │   Privacy                                                                                    │                     │
-│                     │   Jev (hosted service)            On · sends turn text for classification                    │                     │
+│                     │   Privacy                                                                                    │  ───────────────────╯
+│                     │   Jev (hosted service)            On · sends turn text for classification                    │  ───────────────────╮
 │                     │                                                                                              │                     │
-│                     │   Other                                                                                      │  ───────────────────╯
-│                     │   GitHub events                   On · GitHub activity                                       │  ──────────── ▁   ▄ ╮
+│                     │   Other                                                                                      │                     │
+│                     │   GitHub events                   On · GitHub activity                                       │  ───────────────────╯
+│                     │                                                                                              │  ──────────── ▁   ▄ ╮
 │                     │                                                                                              │                     │
-│                     │                                                                                              │                     │
-│                     │                                                                                              │                     │
-│                     │   Save and Close                                                                             │                     │
+│                     │                                                                                              │  ───────────────────╯
+│                     │   Save and Close                                                                             │  ──────────── ▁   ▄ ╮
 │                     ╰ ↑/↓ move · Enter apply/open · Tab moves · Esc back ──────────────────────────────────────────╯                     │
 │                                                                                                                                          │
 │                                                                                                                                          │
-│                                            ││                                                                                            │
+│                                            ││ + 2 refreshing…                                                                            │
 ╰────────────────────────────────────────────╯╰────────────────────────────────────────────────────────────────────────────────────────────╯
 Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b then c create · g sessions · a read · b panes · : / ? palette
 root footer alignment: save=(24,35); body=(26,11)
@@ -378,7 +378,7 @@ modal body: Rect { x: 3, y: 3, width: 94, height: 24 }
   │ Add a runtime and choose its machine, or use Detect runtimes to probe every machine. Add SSH │
   │ hosts under Machines.                                                                        │
   │                                                                                              │
-  │   podman                          11 settings  ›                           Add               │
+  │   podman                          13 settings  ›                           Add               │
   │                                                                            Detect runtimes   │
   │                                                                            Machines          │
   │                                                                                              │
@@ -531,30 +531,30 @@ modal body: Rect { x: 3, y: 3, width: 94, height: 24 }
 
 
 === Podman runtime RAM admission (120x30) ===
-╭ Workspac                                                                                                     ◇   ⋯───╮
+╭ Workspac                                                                                                    ── ▁   ▄ ╮
 │ default                                                                                                              │
 ╰─────────  ╭ × Settings ──────────────────────────────────────────────────────────────────────────────────╮           │
 ╭ Sessions  │ Settings › Runtimes › podman                                                                 │           │
 │ Create    │ Enter opens or edits a setting. Changes stay in this draft until you save.                   │           │
 │hel ─────  │                                                                                              │           │
-│› ■ ACP p  │                                                                                              │  ─────────╯
-│  Stopped  │ ☒ Enabled                                                                           Remove   │  ─────────╮
-│  │ No me  │ Type                              Podman ▾                                                   │           │
-│  │        │ Machine                           local ▾                                                    │           │
-│           │ Container image                   ubuntu:24.04                                               │  ─────────╯
-│           │ Download image policy             Pull if missing ▾                                          │  ── ▁   ▄ ╮
+│› ■ ACP p  │                                                                                              │           │
+│  Stopped  │ ☒ Enabled                                                                           Remove   │           │
+│  │ No me  │ Type                              Podman ▾                                                   │  ─────────╯
+│  │        │ Machine                           local ▾                                                    │   ◇   ⋯───╮
+│           │ Container image                   ubuntu:24.04                                               │           │
+│           │ Download image policy             Pull if missing ▾                                          │           │
 │           │ CPU platform                      Default                                                    │           │
-│           │ CPU limit                         Default                                                    │  ─────────╯
-│           │ Memory limit                      Default                                                    │  ── ▁   ▄ ╮
-│           │   Environment variables           0 settings  ›                                              │           │
-│           │   Workspace storage               1 setting  ›                                               │           │
-│           │ ☐ Enforce host RAM budget                                                                    │           │
+│           │ CPU limit                         Default                                                    │           │
+│           │ Memory limit                      Default                                                    │           │
+│           │   Environment variables           0 settings  ›                                              │  ─────────╯
+│           │   Workspace storage               1 setting  ›                                               │  ─────────╮
+│           │ GPUs                              Default                                                    │           │
+│           │ Shared memory (/dev/shm)          Default                                                    │           │
+│           │ ☐ Enforce host RAM budget                                                                    │  ─────────╯
+│           │                                                                                              │  ── ▁   ▄ ╮
 │           │                                                                                              │           │
 │           │                                                                                              │  ─────────╯
 │           │                                                                                              │  ── ▁   ▄ ╮
-│           │                                                                                              │           │
-│           │                                                                                              │           │
-│           │                                                                                              │           │
 │           │                                                                                              │           │
 │           │                                                                                              │           │
 │           │   Back     Save and Close                                                                    │           │
@@ -570,7 +570,7 @@ Enter open                                                                      
   │ Add a runtime and choose its machine, or use Detect runtimes to probe every machine. Add SSH │
   │ hosts under Machines.                                                                        │
   │                                                                                              │
-  │   podman                          11 settings  ›                           Add               │
+  │   podman                          13 settings  ›                           Add               │
   │                                                                            Detect runtimes   │
   │                                                                            Machines          │
   │                                                                                              │
@@ -602,7 +602,7 @@ Enter open                                                                      
   │ Add a runtime and choose its machine, or use Detect runtimes to probe every machine. Add SSH │
   │ hosts under Machines.                                                                        │
   │                                                                                              │
-  │   podman                          11 settings  ›                           Add               │
+  │   podman                          13 settings  ›                           Add               │
   │                                                                            Detect runtimes   │
   │                                                                            Machines          │
   │                                                                                              │
@@ -782,6 +782,15 @@ saved theme: Light
 rendered colors: text fg=Rgb(239, 237, 232) bg=Rgb(32, 39, 43); accent fg=Rgb(157, 229, 202)
 
 === Light theme after save acknowledgement (100x30) ===
+╭ Notifications (0) ──────────────────────────────────────────────────────────────────────── ▁   ▄ ╮
+│Nothing needs you                                                                                 │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 ╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Browse | Conversation ────────────────────────── ◇   ⋯───╮
 │ default                            ≡ ││                     ✦  M J O L N I R                     │
 ╰──────────────────────────────────────╯│                                                          │
@@ -801,15 +810,6 @@ rendered colors: text fg=Rgb(239, 237, 232) bg=Rgb(32, 39, 43); accent fg=Rgb(15
 │ + refreshing…                                                                                    │
 │OPENAI                                                                                            │
 │ + 2 refreshing…                                                                                  │
-╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
-╭ Notifications (0) ──────────────────────────────────────────────────────────────────────── ▁   ▄ ╮
-│Nothing needs you                                                                                 │
-│                                                                                                  │
-│                                                                                                  │
-│                                                                                                  │
-│                                                                                                  │
-│                                                                                                  │
-│                                                                                                  │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 Settings saved. New sessions use these defaults. Web listener changes apply on its next start.
 rendered colors: text fg=Rgb(38, 51, 46) bg=Rgb(251, 250, 247); accent fg=Rgb(35, 104, 77)

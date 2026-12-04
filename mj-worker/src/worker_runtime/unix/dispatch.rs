@@ -179,7 +179,7 @@ impl HarnessStartup {
 
 #[derive(Default)]
 pub(super) struct TaskMonitors {
-    pub(super) claude_mcp: Option<super::super::claude_mcp::ClaudeMcpController>,
+    pub(super) util_mcp: Option<super::super::util_mcp::UtilMcpController>,
     pub(super) project_memory: ProjectMemoryEndpoint,
     ref_monitor: Option<RefMonitor>,
     kimi: Option<KimiTaskMonitor>,
@@ -205,14 +205,14 @@ impl TaskMonitors {
             HarnessKind::Kimi => Self {
                 kimi: Some(KimiTaskMonitor::new(home())),
                 antigravity: None,
-                claude_mcp: None,
+                util_mcp: None,
                 project_memory: ProjectMemoryEndpoint::default(),
                 ref_monitor: None,
             },
             HarnessKind::Antigravity => Self {
                 kimi: None,
                 antigravity: Some(AntigravityTaskMonitor::new(home())),
-                claude_mcp: None,
+                util_mcp: None,
                 project_memory: ProjectMemoryEndpoint::default(),
                 ref_monitor: None,
             },
@@ -1262,6 +1262,7 @@ pub(super) async fn apply_harness_reload_transition(
     let runtime = if let Some(action) = transition.commit.take() {
         let CommittedReloadAction {
             root,
+            shared_subagents,
             capabilities,
             mut pending,
             git_setup,
@@ -1324,6 +1325,22 @@ pub(super) async fn apply_harness_reload_transition(
             }
             disk_launch.write(&root.join("launch.json"))?;
         }
+        // The listener follows the committed launch; a refused reload leaves
+        // the previous harness's socket unchanged.
+        let subagents = if capabilities.subagent_role.is_some() || launch_config.github_subscribe {
+            Some(shared_subagents.ensure_endpoint(
+                &tokio::runtime::Handle::current(),
+                &root,
+                relay.clone(),
+                launch_config.subagent_kind,
+                launch_config.handback_tool,
+                capabilities.subagent_role.is_some(),
+                None,
+            )?)
+        } else {
+            shared_subagents.close_socket(&root)?;
+            None
+        };
         // Both paths have committed the launch. A crash before this line is
         // settled when the next worker start adopts the same launch.
         relay
@@ -1345,18 +1362,30 @@ pub(super) async fn apply_harness_reload_transition(
             capabilities.subagent_role,
             registered,
         );
-        let claude_mcp_active = task_monitors
-            .claude_mcp
+        let util_mcp_active = task_monitors
+            .util_mcp
             .as_ref()
-            .map(|controller| controller.reconcile(launch_config.harness, environment.clone()))
+            .map(|controller| {
+                controller.reconcile(
+                    launch_config.harness,
+                    environment.clone(),
+                    launch_config.github_subscribe,
+                    subagents.clone(),
+                )
+            })
             .transpose()?
             .unwrap_or(false);
         Some(AppliedReloadRuntime {
             committed: staged,
             environment,
             subagent_mcp_socket: socket,
-            claude_mcp_socket: if claude_mcp_active {
-                crate::acp::launch_claude_mcp_socket(&root, launch_config.harness, registered)
+            util_mcp_socket: if util_mcp_active {
+                crate::acp::launch_util_mcp_socket(
+                    &root,
+                    launch_config.harness,
+                    launch_config.github_subscribe,
+                    registered,
+                )
             } else {
                 None
             },
@@ -1395,11 +1424,11 @@ pub(super) async fn apply_harness_reload_transition(
     } else {
         login_identity.observe_file(None);
     }
-    let claude_mcp = task_monitors.claude_mcp.take();
+    let util_mcp = task_monitors.util_mcp.take();
     let ref_monitor = task_monitors.ref_monitor.take();
     let project_memory = task_monitors.project_memory.clone();
     *task_monitors = TaskMonitors::new(harness, &credentials);
-    task_monitors.claude_mcp = claude_mcp;
+    task_monitors.util_mcp = util_mcp;
     task_monitors.project_memory = project_memory;
     task_monitors.ref_monitor = ref_monitor;
     if let Some(root) = next_ref_root {
@@ -2624,7 +2653,10 @@ mod startup_tests {
                 submit(
                     &relay,
                     "startup-cut",
-                    RelayCommand::BeginCheckpoint { reason: None },
+                    RelayCommand::BeginCheckpoint {
+                        reason: None,
+                        preserves_uncertain_steering: false,
+                    },
                 );
                 relay
                     .lock()
@@ -2810,7 +2842,10 @@ mod startup_tests {
                     submit(
                         &relay,
                         "handoff-checkpoint",
-                        RelayCommand::BeginCheckpoint { reason: None },
+                        RelayCommand::BeginCheckpoint {
+                            reason: None,
+                            preserves_uncertain_steering: false,
+                        },
                     );
                     wake.send(()).await.unwrap();
                 }

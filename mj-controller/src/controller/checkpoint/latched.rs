@@ -502,11 +502,14 @@ impl Controller {
             };
             let result = {
                 let connection = relay.connection_mut();
+                let preserves_uncertain_steering = connection.protocol_version()
+                    >= mj_core::relay::RELAY_CHECKPOINT_UNCERTAIN_STEERING_PROTOCOL;
                 connection
                     .submit(
                         barrier_command_id.clone(),
                         RelayCommand::BeginCheckpoint {
                             reason: Some("controller archive checkpoint".into()),
+                            preserves_uncertain_steering,
                         },
                     )
                     .await?;
@@ -644,6 +647,12 @@ impl Controller {
         );
         ensure_exact_checkpoint_cut(&cursor, expected_ordinal, &expected_digest)?;
         let mut canonical_session = canonical_session_from_materialized_owned(materialized)?;
+        canonical_session.uncertain_steering = barrier
+            .operational
+            .steering
+            .as_ref()
+            .filter(|steering| steering.uncertain_held_prompt().is_some())
+            .map(mj_core::archive::CanonicalUncertainSteering::from);
         if barrier
             .operational
             .relay_protocol_version
@@ -1021,6 +1030,7 @@ impl Controller {
             let captured_queue = Some((
                 spec.canonical_session.queued_prompts.clone(),
                 spec.canonical_session.mailbox.clone(),
+                spec.canonical_session.uncertain_steering.clone(),
             ));
             let exported_manifest = target_checkpoint.manifest.clone();
 
