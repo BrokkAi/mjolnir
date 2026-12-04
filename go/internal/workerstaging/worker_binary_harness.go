@@ -386,10 +386,7 @@ func stageLayeredSkills(harness core.HarnessKind, sources core.SkillSources, des
 			}
 			for _, child := range children {
 				name := child.Name()
-				if !utf8.ValidString(name) {
-					return fmt.Errorf("skills file name %s is not valid UTF-8", pathJoin(layer.root, name))
-				}
-				if slices.Contains(owned, name) {
+				if utf8.ValidString(name) && slices.Contains(owned, name) {
 					continue
 				}
 				if _, replaced := overridden[name]; layer.shared && replaced {

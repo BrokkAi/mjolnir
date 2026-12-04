@@ -882,6 +882,41 @@ func TestNonDirectorySkillRootsLeaveTheOtherLayerAvailable(t *testing.T) {
 	}
 }
 
+func TestNonUtf8SkillsEntriesAreSkippedWithoutLosingValidSkills(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("a file name that is not UTF-8 needs Unix")
+	}
+	root := t.TempDir()
+	shared := filepath.Join(root, "shared")
+	home := filepath.Join(root, "home")
+	bad := "bad-\xff"
+	for _, directory := range []string{filepath.Join(shared, "valid"), filepath.Join(home, "skills/other")} {
+		if err := os.MkdirAll(directory, 0o777); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for path, content := range map[string]string{
+		filepath.Join(shared, bad):               "invalid name",
+		filepath.Join(shared, "other-\xfe"):      "unoverridden",
+		filepath.Join(shared, "valid", bad):      "invalid nested name",
+		filepath.Join(shared, "valid/file"):      "shared",
+		filepath.Join(home, "skills/other/file"): "home",
+		filepath.Join(home, "skills", bad):       "override",
+	} {
+		if err := os.WriteFile(path, []byte(content), 0o666); err != nil {
+			t.Fatal(err)
+		}
+	}
+	archive := skillsMust(SessionSkillsFromSources(HarnessKindClaude, SkillSourcesLayered(shared, home), SkillsArchiveFormatGzip, SkillsScopeIsolated))
+	var paths []string
+	for _, entry := range archive.entries {
+		paths = append(paths, entry.Path)
+	}
+	if want := []string{"skills/other/file", "skills/valid/file"}; !slices.Equal(paths, want) {
+		t.Fatalf("paths %q, want %q", paths, want)
+	}
+}
+
 func TestCollectionEnforcesTheFileCountCap(t *testing.T) {
 	home := t.TempDir()
 	for index := range MaxSkillsFiles + 1 {

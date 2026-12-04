@@ -1576,3 +1576,54 @@ func TestStagingAndSyncSkipNonDirectorySkillRoots(t *testing.T) {
 		}
 	}
 }
+
+func TestNonUtf8SkillNamesStageAndSyncWithoutBlockingValidSkills(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("a file name that is not UTF-8 needs Unix")
+	}
+	root := t.TempDir()
+	shared := filepath.Join(root, "shared")
+	home := filepath.Join(root, "home")
+	staged := filepath.Join(root, "staged")
+	bad := "bad-\xff"
+	for _, directory := range []string{filepath.Join(shared, "valid"), filepath.Join(home, "skills")} {
+		if err := os.MkdirAll(directory, 0o777); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for path, content := range map[string]string{
+		filepath.Join(shared, "valid/file"): "valid",
+		filepath.Join(shared, "valid", bad): "nested",
+		filepath.Join(shared, bad):          "shared",
+		filepath.Join(home, "skills", bad):  "harness",
+	} {
+		if err := os.WriteFile(path, []byte(content), 0o666); err != nil {
+			t.Fatal(err)
+		}
+	}
+	profile := core.NewHarnessProfile(core.HarnessKindClaude, filepath.Join(root, "secondary"))
+	sources := core.SkillSourcesLayered(shared, home)
+	if err := StageProfile(&profile, sources, staged); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.ReadFile(filepath.Join(staged, "skills", bad)); err != nil || string(got) != "harness" {
+		t.Fatalf("the harness entry with a non-UTF-8 name was staged as %q: %v", got, err)
+	}
+	if info, err := os.Stat(filepath.Join(staged, "skills/valid", bad)); err != nil || !info.Mode().IsRegular() {
+		t.Fatalf("the nested non-UTF-8 name was not staged: %v", err)
+	}
+	expected, err := core.SessionSkillsFromSources(profile.Kind, sources, core.SkillsArchiveFormatGzip, core.SkillsScopeIsolated)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(expected.Entries()) != 1 {
+		t.Fatalf("%v", expected.Entries())
+	}
+	installed, err := core.CollectSkills(profile.Kind, staged)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(installed.Entries(), expected.Entries()) {
+		t.Fatalf("staged %v, collected %v", installed.Entries(), expected.Entries())
+	}
+}

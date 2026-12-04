@@ -510,10 +510,7 @@ func HarnessOverriddenSkillNames(kind HarnessKind, dir string, harnessRoot strin
 	}
 	for _, child := range children {
 		name := child.Name()
-		if !utf8.ValidString(name) {
-			return nil, fmt.Errorf("skills file name %s is not valid UTF-8", filepath.Join(harnessRoot, name))
-		}
-		if slices.Contains(kind.HarnessOwnedSkillPaths(), dir+"/"+name) {
+		if utf8.ValidString(name) && slices.Contains(kind.HarnessOwnedSkillPaths(), dir+"/"+name) {
 			continue
 		}
 		if _, err := os.Stat(filepath.Join(harnessRoot, name)); err == nil {
@@ -628,7 +625,8 @@ func collectTree(root string, prefix string, entries *[]SkillsEntry, walk walk, 
 			continue
 		}
 		if !utf8.ValidString(name) {
-			return fmt.Errorf("skills file name %s is not valid UTF-8", path)
+			skipSkillFile(path, "name is not valid UTF-8")
+			continue
 		}
 		relative := prefix + "/" + name
 		if slices.Contains(walk.harnessOwned, relative) {
