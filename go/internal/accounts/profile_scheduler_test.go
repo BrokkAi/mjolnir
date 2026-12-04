@@ -789,6 +789,37 @@ func TestPaidAndAPITiersOrderByTasksPer200AndCreditBalance(t *testing.T) {
 	if candidates[0].ProfileID != "unknown" {
 		t.Fatalf("%v", scheduledIDs(candidates))
 	}
+
+	// The same paid profile offering two models where live cost
+	// observations reverse benchmark throughput must keep the empirically
+	// cheaper model.
+	learnedTelemetry := QuotaTelemetrySnapshot{
+		CellCosts: map[store.CellCostKey]store.CellCostObservation{
+			{Category: "subtle", Model: "cheap-model", Effort: "high", HasEffort: true}:     {TotalAPIUsd: 500.0 * 2.0, SampleCount: 500},
+			{Category: "subtle", Model: "expensive-model", Effort: "high", HasEffort: true}: {TotalAPIUsd: 500.0 * 0.05, SampleCount: 500},
+		},
+	}
+	learnedCtx := SchedulingContext{
+		Placement:    PlacementChild,
+		Category:     schedulerText("subtle"),
+		Telemetry:    &learnedTelemetry,
+		PowerRanking: &ranking,
+		NowSeconds:   now,
+	}
+	paidEntry := func(model string) *ScheduledCandidate {
+		return &ScheduledCandidate{
+			ProfileID: "dsh",
+			Harness:   core.HarnessKindDsh,
+			Model:     model,
+			Effort:    schedulerText("high"),
+			Quota:     CandidateQuota{Kind: CandidateQuotaUsagePriced},
+		}
+	}
+	sameProfile := []*ScheduledCandidate{paidEntry("cheap-model"), paidEntry("expensive-model")}
+	OrderScheduledCandidatesByDraw(&sameProfile, []float64{0.5, 0.5}, &learnedCtx)
+	if len(sameProfile) != 1 || sameProfile[0].Model != "expensive-model" {
+		t.Fatalf("same paid profile = %+v", sameProfile)
+	}
 }
 
 func TestOrchestratorPlacementExcludesHarnessesWithoutDelegationTools(t *testing.T) {

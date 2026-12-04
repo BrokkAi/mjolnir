@@ -1356,7 +1356,10 @@ func (s *QuotaTelemetryStore) RefreshProjectionsWithLoader(reports []QuotaProjec
 			if !ok {
 				continue
 			}
-			remainingPercent := saturatingU8(math.Round(100 - used))
+			// Keep fractional headroom for the forecast math; round only the
+			// displayed percentage.
+			remaining := schedulerClamp(100-used, 0, 100)
+			remainingPercent := saturatingU8(math.Round(remaining))
 			kind := WindowKindFromWindow(window)
 			observedAt := now
 			if report.RefreshedAtEpochSeconds <= math.MaxInt64 {
@@ -1412,7 +1415,7 @@ func (s *QuotaTelemetryStore) RefreshProjectionsWithLoader(reports []QuotaProjec
 			// drifts its predicted exhaustion forward on later ticks.
 			var sustainable *float64
 			if reset := window.ResetsAtEpochSeconds; !staleReading && reset != nil && *reset > now && *reset > observedAt {
-				value := float64(remainingPercent) / (float64(*reset-observedAt) / 3600.0)
+				value := remaining / (float64(*reset-observedAt) / 3600.0)
 				sustainable = &value
 			}
 			var pace *float64
@@ -1422,7 +1425,7 @@ func (s *QuotaTelemetryStore) RefreshProjectionsWithLoader(reports []QuotaProjec
 			}
 			var exhaustion *int64
 			if observed != nil && *observed > 0 && pace != nil && *pace > 1 {
-				value := museSaturatingAddInt64(observedAt, quotaF64ToInt64(math.Round(float64(remainingPercent) / *observed * 3600.0)))
+				value := museSaturatingAddInt64(observedAt, quotaF64ToInt64(math.Round(remaining / *observed * 3600.0)))
 				exhaustion = &value
 			}
 			if exhaustion != nil && *exhaustion <= now {

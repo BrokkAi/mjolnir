@@ -930,16 +930,26 @@ func prepareScoredPools[T ScheduledCandidateRef](rawCandidates []T, ctx *Schedul
 		return *value, true
 	}
 
-	// 1. Hard guardian filter + pool-first deduplication.
-	type poolKey struct {
-		profileID string
-		scope     telemetryScope
+	category := "primary"
+	if ctx.Category != nil {
+		category = *ctx.Category
 	}
-	type poolEntry struct {
-		tasksPer200 float64
-		item        T
+	catStats := ctx.Telemetry.CategoryStatsFor(category)
+	canonicalCategory, ok := store.CanonicalObservedCategory(category)
+	if !ok {
+		canonicalCategory = category
 	}
-	pools := map[poolKey]poolEntry{}
+
+	// 1. Price every eligible candidate before pool-first deduplication so
+	//    live cost observations can beat benchmark throughput on paid pools.
+	type eligibleCandidate struct {
+		item             T
+		lookup           *PowerRankingLookup
+		entryTasksPer200 float64
+		bench            *float64
+		observation      *store.CellCostObservation
+	}
+	var eligible []eligibleCandidate
 	for _, item := range rawCandidates {
 		candidate := item.AsScheduledCandidate()
 		if ctx.Placement == PlacementOrchestrator && !candidate.Harness.SupportsDelegationTools() {
@@ -950,21 +960,122 @@ func prepareScoredPools[T ScheduledCandidateRef](rawCandidates []T, ctx *Schedul
 		if rate := tasksPer200(lookup, candidate.Quota.Kind == CandidateQuotaUsagePriced); rate != nil {
 			entryTasksPer200 = *rate
 		}
+		var bench *float64
+		if lookup != nil {
+			bench = benchmarkTaskUsd(lookup)
+		}
+		eligible = append(eligible, eligibleCandidate{
+			item:             item,
+			lookup:           lookup,
+			entryTasksPer200: entryTasksPer200,
+			bench:            bench,
+			observation:      ctx.Telemetry.CellCostObservation(category, candidate.Model, candidate.Effort),
+		})
+	}
+	// Each (model, effort) cell counts once toward the calibration.
+	type seenCell struct {
+		model  string
+		effort telemetryScope
+	}
+	seenCells := map[seenCell]bool{}
+	var priorCells []priorCell
+	for _, entry := range eligible {
+		if entry.bench == nil {
+			continue
+		}
+		candidate := entry.item.AsScheduledCandidate()
+		cell := seenCell{
+			model:  core.UsagePricingNormalizeModel(strings.TrimSpace(candidate.Model)),
+			effort: telemetryScopeOf(normalizedCellEffort(candidate.Effort)),
+		}
+		if seenCells[cell] {
+			continue
+		}
+		seenCells[cell] = true
+		priorCells = append(priorCells, priorCell{bench: *entry.bench, observation: entry.observation})
+	}
+	priorScale := calibratedPriorScale(catStats.MeanAPIUsd, priorCells)
+
+	type poolKey struct {
+		profileID string
+		scope     telemetryScope
+	}
+	type poolEntry struct {
+		entryTasksPer200 float64
+		paidEstimate     float64
+		isPaidPool       bool
+		item             T
+		lookup           *PowerRankingLookup
+		priorUsd         float64
+		estimateUsd      float64
+	}
+	pools := map[poolKey]poolEntry{}
+	for _, entry := range eligible {
+		candidate := entry.item.AsScheduledCandidate()
+		priorUsd := cellPriorUsd(entry.bench, priorScale, catStats.MeanAPIUsd)
+		estimateUsd := shrinkCellCostUsd(entry.observation, priorUsd)
+		// The per-task cost when the pool spills to paid use: the learned
+		// estimate when a benchmark or a positive observation backs it, else
+		// 200 / tasks-per-200 (API first), else infinity.
+		paidEstimate := math.Inf(1)
+		if entry.bench != nil || (entry.observation != nil && positiveCostObservation(entry.observation)) {
+			paidEstimate = estimateUsd
+		} else if entry.lookup != nil {
+			if tasks, ok := usable(entry.lookup.TasksPer200API); ok {
+				paidEstimate = 200.0 / tasks
+			} else if tasks, ok := usable(entry.lookup.TasksPer200Sub); ok {
+				paidEstimate = 200.0 / tasks
+			}
+		}
+		isPaidPool := false
+		switch quota := &candidate.Quota; quota.Kind {
+		case CandidateQuotaUsagePriced:
+			isPaidPool = true
+		case CandidateQuotaSubscription:
+			evals := evaluateApplyingWindows(quota.Windows, candidate.Model, ctx.NowSeconds)
+			exhausted := len(evals) == 0 || slices.ContainsFunc(evals, func(eval windowEval) bool { return eval.remainingPct <= 0 })
+			_, credits := paidWeight(quota.PaidCredits)
+			isPaidPool = exhausted && credits
+		}
 		key := poolKey{profileID: candidate.ProfileID, scope: telemetryScopeOf(bindingWindowScope(candidate))}
+		next := poolEntry{
+			entryTasksPer200: entry.entryTasksPer200,
+			paidEstimate:     paidEstimate,
+			isPaidPool:       isPaidPool,
+			item:             entry.item,
+			lookup:           entry.lookup,
+			priorUsd:         priorUsd,
+			estimateUsd:      estimateUsd,
+		}
 		existing, occupied := pools[key]
 		if !occupied {
-			pools[key] = poolEntry{tasksPer200: entryTasksPer200, item: item}
+			pools[key] = next
 			continue
 		}
 		existingCandidate := existing.item.AsScheduledCandidate()
-		replace := entryTasksPer200 > existing.tasksPer200 ||
-			(entryTasksPer200 == existing.tasksPer200 &&
-				cmp.Or(
-					strings.Compare(candidate.Model, existingCandidate.Model),
-					schedulerCompareOptional(candidate.Effort, existingCandidate.Effort),
-				) < 0)
+		byThroughput := func() bool {
+			return next.entryTasksPer200 > existing.entryTasksPer200 ||
+				(next.entryTasksPer200 == existing.entryTasksPer200 &&
+					cmp.Or(
+						strings.Compare(candidate.Model, existingCandidate.Model),
+						schedulerCompareOptional(candidate.Effort, existingCandidate.Effort),
+					) < 0)
+		}
+		var replace bool
+		if isPaidPool && existing.isPaidPool {
+			switch order := schedulerTotalCmp(paidEstimate, existing.paidEstimate); {
+			case order < 0:
+				replace = true
+			case order > 0:
+				replace = false
+			default:
+				replace = byThroughput()
+			}
+		} else {
+			replace = byThroughput()
+		}
 		if replace {
-			pools[key] = poolEntry{tasksPer200: entryTasksPer200, item: item}
+			pools[key] = next
 		}
 	}
 	keys := make([]poolKey, 0, len(pools))
@@ -978,77 +1089,19 @@ func prepareScoredPools[T ScheduledCandidateRef](rawCandidates []T, ctx *Schedul
 			strings.Compare(left.scope.scope, right.scope.scope),
 		)
 	})
-	category := "primary"
-	if ctx.Category != nil {
-		category = *ctx.Category
-	}
-	catStats := ctx.Telemetry.CategoryStatsFor(category)
-	canonicalCategory, ok := store.CanonicalObservedCategory(category)
-	if !ok {
-		canonicalCategory = category
-	}
-	poolItems := make([]pricedPool[T], 0, len(keys))
-	benches := make([]*float64, 0, len(keys))
-	observations := make([]*store.CellCostObservation, 0, len(keys))
-	for _, key := range keys {
-		item := pools[key].item
-		candidate := item.AsScheduledCandidate()
-		lookup := ctx.PowerRanking.Lookup(candidate.Model, candidate.Effort, candidate.Harness)
-		var bench *float64
-		if lookup != nil {
-			bench = benchmarkTaskUsd(lookup)
-		}
-		poolItems = append(poolItems, pricedPool[T]{item: item, lookup: lookup})
-		benches = append(benches, bench)
-		observations = append(observations, ctx.Telemetry.CellCostObservation(category, candidate.Model, candidate.Effort))
-	}
-	// Each (model, effort) cell counts once toward the calibration.
-	type seenCell struct {
-		model  string
-		effort telemetryScope
-	}
-	seenCells := map[seenCell]bool{}
-	var priorCells []priorCell
-	for index, pool := range poolItems {
-		if benches[index] == nil {
-			continue
-		}
-		candidate := pool.item.AsScheduledCandidate()
-		cell := seenCell{
-			model:  core.UsagePricingNormalizeModel(strings.TrimSpace(candidate.Model)),
-			effort: telemetryScopeOf(normalizedCellEffort(candidate.Effort)),
-		}
-		if seenCells[cell] {
-			continue
-		}
-		seenCells[cell] = true
-		priorCells = append(priorCells, priorCell{bench: *benches[index], observation: observations[index]})
-	}
-	priorScale := calibratedPriorScale(catStats.MeanAPIUsd, priorCells)
 
 	// 2. Price subscriptions in tasks per week and use the same units for
 	//    peers.
-	for index := range poolItems {
-		pool := &poolItems[index]
-		priorUsd := cellPriorUsd(benches[index], priorScale, catStats.MeanAPIUsd)
-		pool.estimateUsd = shrinkCellCostUsd(observations[index], priorUsd)
-		if quota := &pool.item.AsScheduledCandidate().Quota; quota.Kind == CandidateQuotaSubscription {
-			pricing := newSubscriptionPricing(quota.MonthlyPriceUsd, pool.lookup)
+	poolItems := make([]pricedPool[T], 0, len(keys))
+	for _, key := range keys {
+		entry := pools[key]
+		pool := pricedPool[T]{item: entry.item, lookup: entry.lookup, estimateUsd: entry.estimateUsd, paidEstimate: entry.paidEstimate}
+		if quota := &entry.item.AsScheduledCandidate().Quota; quota.Kind == CandidateQuotaSubscription {
+			pricing := newSubscriptionPricing(quota.MonthlyPriceUsd, entry.lookup)
 			pool.subscription = &pricing
-			pool.capacity = pricing.pricedCapacity(pool.estimateUsd, priorUsd, priorScale)
+			pool.capacity = pricing.pricedCapacity(entry.estimateUsd, entry.priorUsd, priorScale)
 		}
-		if benches[index] != nil || (observations[index] != nil && positiveCostObservation(observations[index])) {
-			pool.paidEstimate = pool.estimateUsd
-		} else {
-			pool.paidEstimate = math.Inf(1)
-			if pool.lookup != nil {
-				if tasks, ok := usable(pool.lookup.TasksPer200API); ok {
-					pool.paidEstimate = 200.0 / tasks
-				} else if tasks, ok := usable(pool.lookup.TasksPer200Sub); ok {
-					pool.paidEstimate = 200.0 / tasks
-				}
-			}
-		}
+		poolItems = append(poolItems, pool)
 	}
 	logSum, pricedCount := 0.0, 0
 	for _, pool := range poolItems {

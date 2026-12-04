@@ -470,6 +470,35 @@ func TestStaleLastGoodAnchorsExhaustionAndStampMatchingDropsMismatchedReadings(t
 	if stale.ProjectedExhaustionEpochSeconds != nil || stale.PaceRatio != nil {
 		t.Fatalf("stale forecast = %+v", stale)
 	}
+
+	// Count-based headroom below 0.5% (rounds to 0% for display) must keep
+	// fractional headroom in forecast math instead of dropping the warning.
+	countRow := func(at int64, used int64) client.ProfileQuota {
+		report := telemetrySampleReport("p", uint64(at), nil, &telemetryRemaining{0, schedulerI64(reset)})
+		report.Windows[0].RemainingPercent = nil
+		report.Windows[0].Used = &used
+		limit := int64(1000)
+		report.Windows[0].Limit = &limit
+		return report
+	}
+	countHistory := []client.ProfileQuota{countRow(observedAt-10*3600, 900), countRow(observedAt, 998)}
+	countLoader := func(string, string, uint64) ([]client.ProfileQuota, error) { return slices.Clone(countHistory), nil }
+	if err := telemetryStore.RefreshProjectionsWithLoader([]QuotaProjectionInput{{ProfileID: "p", Identity: "acct-a", Report: countHistory[1]}}, observedAt, countLoader); err != nil {
+		t.Fatal(err)
+	}
+	fractional := telemetryStore.Snapshot().Projections[0]
+	if fractional.RemainingPercent != 0 {
+		t.Fatalf("remaining percent = %d", fractional.RemainingPercent)
+	}
+	if fractional.SustainablePctPerHour == nil || !(*fractional.SustainablePctPerHour > 0) {
+		t.Fatalf("sustainable = %v", fractional.SustainablePctPerHour)
+	}
+	if fractional.PaceRatio == nil || !(*fractional.PaceRatio > 1.0) {
+		t.Fatalf("pace = %v", fractional.PaceRatio)
+	}
+	if fractional.ProjectedExhaustionEpochSeconds == nil {
+		t.Fatal("no projected exhaustion")
+	}
 }
 
 func TestDroppedPaidReservationDoesNotIncrementPaidSpillCounters(t *testing.T) {
