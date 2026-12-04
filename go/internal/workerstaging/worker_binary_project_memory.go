@@ -135,6 +135,10 @@ func InstallMemorySeed(executor core.CommandExecutor, locator *core.TargetsTarge
 	// Rust's as_nanos since the epoch; a clock before the epoch reads 0.
 	nonce := max(time.Now().UnixNano(), 0)
 	stagingName := fmt.Sprintf(".memory-seed-stage-%d-%d-%d", os.Getpid(), counter, nonce)
+	// The sweep below is race-free by construction: every production caller
+	// runs under the per-session exclusive worker_lifecycle owner, and parent
+	// is a session-private replica directory (hel-<project>-<session_id>), so
+	// no concurrent transfer can be using a sibling staging directory here.
 	command, err := core.CommandOnLocator(core.SshTrafficClassBulk, locator, sessionID, []string{
 		"sh",
 		"-c",
@@ -145,6 +149,10 @@ case "$1" in
     *) parent=. ;;
 esac
 mkdir -p -- "$parent"
+for stale in "${parent%/}"/.memory-seed-stage-* "${parent%/}"/.memory-seed-stage.*; do
+    [ -e "$stale" ] || [ -L "$stale" ] || continue
+    rm -rf -- "$stale"
+done
 tmp="${parent%/}/$2"
 mkdir -- "$tmp"
 trap 'rm -rf -- "$tmp"' EXIT

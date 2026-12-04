@@ -2153,15 +2153,41 @@ pub(super) fn current_parent_projection(
         lost.push(queued.command_id.clone());
         false
     });
-    canonical.uncertain_steering = archived
-        .and_then(|archive| archive.uncertain_steering.as_ref())
-        .filter(|steering| {
-            canonical
-                .queued_prompts
-                .iter()
-                .any(|queued| queued.command_id == steering.queued_prompt_id)
-        })
-        .cloned();
+    // The recovery copy's hold describes the frontier it was cut at, which can
+    // be older than the queue restored from the projection. Use the steering
+    // the projection recorded for this exact frontier when it has one; fall
+    // back to the copy only when no projection covered that frontier.
+    let projected = crate::database::load_session_steering(session_id)?;
+    let projected = projected.filter(|steering| {
+        steering.through_ordinal == canonical.event_frontier
+            && steering.through_digest == canonical.event_frontier_digest
+    });
+    canonical.uncertain_steering = match projected {
+        Some(projected) => projected
+            .steering
+            .filter(mj_core::relay::SteeringOperation::holds_queue)
+            .filter(|steering| {
+                canonical
+                    .queued_prompts
+                    .iter()
+                    .any(|queued| queued.command_id == steering.queued_prompt_id)
+            })
+            .map(|steering| mj_core::archive::CanonicalUncertainSteering {
+                command_id: steering.command_id,
+                active_prompt_id: steering.active_prompt_id,
+                queued_prompt_id: steering.queued_prompt_id,
+                message: steering.message,
+            }),
+        None => archived
+            .and_then(|archive| archive.uncertain_steering.as_ref())
+            .filter(|steering| {
+                canonical
+                    .queued_prompts
+                    .iter()
+                    .any(|queued| queued.command_id == steering.queued_prompt_id)
+            })
+            .cloned(),
+    };
     Ok((canonical, lost))
 }
 

@@ -1223,13 +1223,20 @@ type SubagentQueuePage struct {
 	Sequence uint64                `json:"sequence"`
 	Changes  []SubagentQueueChange `json:"changes"`
 	HasMore  bool                  `json:"has_more"`
+	// PeerAcceptedRequestIDs are requests a colocated target worker already
+	// accepted while they remain queued for the daemon's catch-up. The
+	// daemon must keep their mailbox route even before the target's relay
+	// protocol is published, so it can never fall back to a turn that would
+	// duplicate the message.
+	PeerAcceptedRequestIDs []string `json:"peer_accepted_request_ids,omitempty"`
 }
 
 func (p *SubagentQueuePage) UnmarshalJSON(data []byte) error {
 	var v struct {
-		Sequence uint64            `json:"sequence"`
-		Changes  []json.RawMessage `json:"changes"`
-		HasMore  bool              `json:"has_more"`
+		Sequence               uint64            `json:"sequence"`
+		Changes                []json.RawMessage `json:"changes"`
+		HasMore                bool              `json:"has_more"`
+		PeerAcceptedRequestIDs []string          `json:"peer_accepted_request_ids" serde:"default"`
 	}
 	if err := transcriptStrictDecode(data, &v, false); err != nil {
 		return err
@@ -1242,7 +1249,7 @@ func (p *SubagentQueuePage) UnmarshalJSON(data []byte) error {
 		}
 		changes = append(changes, change)
 	}
-	*p = SubagentQueuePage{Sequence: v.Sequence, Changes: changes, HasMore: v.HasMore}
+	*p = SubagentQueuePage{Sequence: v.Sequence, Changes: changes, HasMore: v.HasMore, PeerAcceptedRequestIDs: v.PeerAcceptedRequestIDs}
 	return nil
 }
 

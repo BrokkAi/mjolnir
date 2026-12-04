@@ -85,6 +85,13 @@ func (e *SubagentEndpoint) enqueueMarked(request core.SubagentToolRequest) (bool
 	return e.enqueueMarkedAtOrigin(request, nil)
 }
 
+// enqueueMarkedAtOrigin is Rust's test-only enqueue_marked_at_origin:
+// enqueueMarkedAtOriginWith without a peer send.
+func (e *SubagentEndpoint) enqueueMarkedAtOrigin(request core.SubagentToolRequest, capturedOrigin *string) (bool, *core.SubagentToolResult, uint64, error) {
+	accepted, result, mark, _, err := e.enqueueMarkedAtOriginWith(request, capturedOrigin, nil)
+	return accepted, result, mark, err
+}
+
 func subagentsTestRequest(id string) core.SubagentToolRequest {
 	return core.SubagentToolRequest{RequestID: id, CreatedAtMs: 1, Action: core.SubagentToolActionListAgents{}}
 }
@@ -1826,7 +1833,9 @@ func subagentsStartCall(t *testing.T, endpoint *SubagentEndpoint, request core.S
 // the paused clock reached fire first.
 func subagentsReadReply(t *testing.T, client net.Conn, clock *pausedClock) map[string]any {
 	t.Helper()
-	clock.settle()
+	if clock != nil {
+		clock.settle()
+	}
 	subagentsMust(t, client.SetReadDeadline(time.Now().Add(ioTimeout)))
 	line, err := bufio.NewReader(client).ReadString('\n')
 	subagentsMust(t, err)
@@ -2037,10 +2046,10 @@ func TestDaemonPresenceNeverWithdrawsAClaimedRequestAndRetiresItsReceipt(t *test
 	subagentsMust(t, err)
 	_, err = endpoint.enqueue(subagentsTestRequest("claimed"))
 	subagentsMust(t, err)
-	claimed, err := endpoint.claimRequests([]string{"claimed"})
+	claims, err := endpoint.claimRequests([]string{"claimed"})
 	subagentsMust(t, err)
-	if !slices.Equal(claimed, []string{"claimed"}) {
-		t.Fatalf("%v", claimed)
+	if !slices.Equal(claims.claimed, []string{"claimed"}) || len(claims.peerAcceptedRequestIDs) != 0 {
+		t.Fatalf("%+v", claims)
 	}
 	endpoint, err = SubagentEndpointOpen(directory)
 	subagentsMust(t, err)
@@ -2082,10 +2091,10 @@ func TestDaemonPresenceNeverWithdrawsAClaimedRequestAndRetiresItsReceipt(t *test
 	endpoint.state.mu.Lock()
 	_, acknowledged := endpoint.state.state.callerAcknowledged["claimed"]
 	_, stillAnswered := endpoint.state.state.answeredWithoutAck["claimed"]
-	claims := len(endpoint.state.state.claimedRequests)
+	remainingClaims := len(endpoint.state.state.claimedRequests)
 	endpoint.state.mu.Unlock()
-	if !acknowledged || stillAnswered || claims != 0 {
-		t.Fatalf("acknowledged %v, answered %v, claims %d", acknowledged, stillAnswered, claims)
+	if !acknowledged || stillAnswered || remainingClaims != 0 {
+		t.Fatalf("acknowledged %v, answered %v, claims %d", acknowledged, stillAnswered, remainingClaims)
 	}
 	subagentsMust(t, endpoint.acknowledgeReplies([]string{"claimed"}, false))
 	if _, err := os.Stat(endpoint.resultPath("claimed")); err == nil {

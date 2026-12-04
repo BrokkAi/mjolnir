@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -152,5 +153,79 @@ func TestSeedTransferPublishesOnlyAfterExtractionAndCleansCorruptTar(t *testing.
 		if strings.HasPrefix(entry.Name(), ".memory-seed-stage") {
 			t.Fatalf("a staging directory was left: %s", entry.Name())
 		}
+	}
+}
+
+func TestInstallMemorySeedSweepsAbandonedStagingDirectories(t *testing.T) {
+	temp := t.TempDir()
+	seed := filepath.Join(temp, "source")
+	parent := filepath.Join(temp, "profile/projects/replica")
+	destination := filepath.Join(parent, ".hel-memory-seed")
+	write := func(path, body string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(path), 0o777); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(body), 0o666); err != nil {
+			t.Fatal(err)
+		}
+	}
+	read := func(path string) string {
+		t.Helper()
+		body, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(body)
+	}
+	write(filepath.Join(seed, "note.md"), "new")
+	write(filepath.Join(seed, "nested/deep.md"), "deep")
+	write(filepath.Join(destination, "old.md"), "old")
+	for _, stale := range []string{".memory-seed-stage-1234-0-5678", ".memory-seed-stage.deadbeef"} {
+		write(filepath.Join(parent, stale, "nested", "partial.md"), strings.Repeat("x", 1024))
+	}
+	memory := filepath.Join(parent, "memory")
+	write(filepath.Join(memory, "index.md"), "keep")
+	write(filepath.Join(memory, "topic/topic.md"), "keep topic")
+	baseline := filepath.Join(parent, ".hel-memory-baseline")
+	if err := os.MkdirAll(filepath.Join(baseline, "topic"), 0o777); err != nil {
+		t.Fatal(err)
+	}
+	write(filepath.Join(baseline, "index.md"), "keep baseline")
+	locator := core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalBare, WorkerRoot: filepath.Join(temp, "session-1")}
+
+	if err := InstallMemorySeed(core.ProcessExecutor{}, &locator, "session-1", seed, destination); err != nil {
+		t.Fatal(err)
+	}
+
+	if got := read(filepath.Join(destination, "note.md")); got != "new" {
+		t.Fatal(got)
+	}
+	if got := read(filepath.Join(destination, "nested/deep.md")); got != "deep" {
+		t.Fatal(got)
+	}
+	if _, err := os.Stat(filepath.Join(destination, "old.md")); !os.IsNotExist(err) {
+		t.Fatalf("the old seed survived: %v", err)
+	}
+	if got := read(filepath.Join(memory, "index.md")); got != "keep" {
+		t.Fatal(got)
+	}
+	if got := read(filepath.Join(memory, "topic/topic.md")); got != "keep topic" {
+		t.Fatal(got)
+	}
+	if got := read(filepath.Join(baseline, "index.md")); got != "keep baseline" {
+		t.Fatal(got)
+	}
+	entries, err := os.ReadDir(parent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, entry := range entries {
+		names = append(names, entry.Name())
+	}
+	slices.Sort(names)
+	if want := []string{".hel-memory-baseline", ".hel-memory-seed", "memory"}; !slices.Equal(names, want) {
+		t.Fatalf("%q", names)
 	}
 }

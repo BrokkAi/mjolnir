@@ -1194,3 +1194,14 @@ func ParentMessageEventKey(requestID string) string {
 func SessionMessageEventKey(requestID string) string {
 	return "session-message-" + requestID
 }
+
+// MailboxDeliveryNote is what a sender should tell the model about a
+// mailbox delivery that may wait for the recipient's turn boundary. One
+// definition, shared by the daemon's message result and a colocated worker's
+// local accelerator reply.
+func MailboxDeliveryNote(delivery *MailboxDeliveryMode) (string, bool) {
+	if delivery != nil && *delivery == MailboxDeliveryModeTurnBoundary {
+		return "If the recipient is working, delivery is deferred until its current turn ends.", true
+	}
+	return "", false
+}

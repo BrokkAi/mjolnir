@@ -456,6 +456,12 @@ pub(super) fn write_materialized_session(
                 .transpose()?,
         ],
     )?;
+    // A full replacement invalidates the steering state projected with the old
+    // rows; a later page writes the new frontier's state.
+    tx.execute(
+        "DELETE FROM session_steering WHERE session_id = ?1",
+        [&materialized.session_id],
+    )?;
     // Repair and restore can reinstall the exact compact summary from an archive.
     // Keep that row unchanged so its already-persisted full detail remains reachable.
     let mut matched_spills = BTreeSet::new();
