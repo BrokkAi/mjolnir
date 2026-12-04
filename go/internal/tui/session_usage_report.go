@@ -1609,8 +1609,13 @@ func sessionUsageReportRender(frame *chat.Frame, area uv.Rectangle, dashboard *D
 	if dialog.report != nil && dialog.report.Error == nil {
 		providerLines, providerMap, providerKeys = providerRows(dashboard, dialog, &dialog.report.Report, inner.Dx())
 	}
-	sectionGap := ifCompact(0, 1)
-	summaryBudget := max(inner.Dy()-(headerHeight+barRows+rowGap+changesHeight+footerHeight+2*sectionGap+1), 0)
+	baseSummaryBudget := max(inner.Dy()-(headerHeight+barRows+rowGap+changesHeight+footerHeight+1), 0)
+	minPaceRows := min(len(providerLines), 2)
+	sectionGap := 0
+	if !compact && baseSummaryBudget >= minPaceRows+2 {
+		sectionGap = 1
+	}
+	summaryBudget := max(baseSummaryBudget-2*sectionGap, 0)
 	providerHeight := min(len(providerLines), summaryBudget)
 	chartY := inner.Min.Y + headerHeight - 1
 	changesY := chartY + barRows + rowGap

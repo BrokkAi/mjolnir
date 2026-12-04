@@ -867,9 +867,9 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
   │    16  18  20  22  00  02  04  06  08  10  12  14              │
   │                                                                │
   │Total ? · last 24 clock hours · estimated API USD               │
-  │Session / Model                Profile        Est $       Tokens│
+  │▾ Provider Pace              Pace      Tank    Est $   Forecast │
+  │▸ Anthropic                   35%         ?  $8.200+  slack · ~6│
   │▸ Write release notes · 0 su…  claude       $8.200+   1,100,000+│
-  │▸ Investigate recovery · 2 s…  codex              ?            —│
   │Click/←→ hour · Ctrl toggle · Shift range · Ctrl+Shift add · Ent│
   │Sub-agents included · profile filters turns · + partial · ░ unpr│
   │  Refresh     Close                                             │
@@ -1113,8 +1113,8 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
   │    16  18  20  22  00  02  04  06  08  10  12  14              │
   │                                                                │
   │Total ? · last 24 clock hours · estimated API USD               │
-  │Session / Model                Profile        Est $       Tokens│
-  │▸ Write release notes · 0 su…  claude       $8.200+   1,100,000+│
+  │▾ Provider Pace              Pace      Tank    Est $   Forecast │
+  │▸ Anthropic                   47%         ?  $8.200+  slack · ~5│
   │▸ Investigate recovery · 2 s…  codex              ?            —│
   │Click/←→ hour · Ctrl toggle · Shift range · Ctrl+Shift add · Ent│
   │Sub-agents included · profile filters turns · + partial · ░ unpr│
@@ -1137,8 +1137,8 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
   │    16  18  20  22  00  02  04  06  08  10  12  14              │
   │                                                                │
   │Total ? · last 24 clock hours · estimated API USD               │
-  │Session / Model                Profile        Est $       Tokens│
-  │▸ Write release notes · 0 su…  claude       $8.200+   1,100,000+│
+  │▾ Provider Pace              Pace      Tank    Est $   Forecast │
+  │▸ Anthropic                   47%         ?  $8.200+  slack · ~5│
   │▸ Investigate recovery · 2 s…  codex              ?            —│
   │Click/←→ hour · Ctrl toggle · Shift range · Ctrl+Shift add · Ent│
   │Sub-agents included · profile filters turns · + partial · ░ unpr│
