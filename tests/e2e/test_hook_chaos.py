@@ -26,6 +26,7 @@ HOOKS = [
     "lifecycle_reservation_before_result_publication",
     "relay_projection_before_revision_publication",
     "live_sync_published_before_cleanup",
+    "live_sync_build_before_publish",
 ]
 
 
@@ -250,14 +251,24 @@ def run_hook(lab: Lab, hook: str) -> None:
 
     start_session(lab, title)
 
-    if hook == "live_sync_published_before_cleanup":
+    if hook in {"live_sync_published_before_cleanup", "live_sync_build_before_publish"}:
+        if hook == "live_sync_build_before_publish":
+            wait_hook(lab, hook)
+            with sqlite3.connect(f"file:{lab.data / 'mj.sqlite3'}?mode=ro", uri=True) as db:
+                if db.execute("SELECT 1 FROM session_mirrors").fetchone() is not None:
+                    raise ScenarioFailure("unpublished first build was already visible")
         crash_and_restart_daemon(lab, hook, port, 1)
         session = wait_session(lab, title, {"running"})
         session_id = str(session["id"])
-        with sqlite3.connect(f"file:{lab.data / 'mj.sqlite3'}?mode=ro", uri=True) as db:
-            row = db.execute("SELECT build_dir, manifest_json FROM session_mirrors WHERE session_id=?", (session_id,)).fetchone()
+        deadline = time.monotonic() + TIMEOUT
+        row = None
+        while row is None and time.monotonic() < deadline:
+            with sqlite3.connect(f"file:{lab.data / 'mj.sqlite3'}?mode=ro", uri=True) as db:
+                row = db.execute("SELECT build_dir, manifest_json FROM session_mirrors WHERE session_id=?", (session_id,)).fetchone()
+            if row is None:
+                time.sleep(0.05)
         if row is None:
-            raise ScenarioFailure("published generation disappeared after restart")
+            raise ScenarioFailure("no published generation after restart")
         build, manifest_json = row
         directory = lab.data / "session-mirrors" / session_id
         manifest = json.loads(manifest_json)

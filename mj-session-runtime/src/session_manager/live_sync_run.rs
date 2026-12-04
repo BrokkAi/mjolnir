@@ -342,6 +342,7 @@ async fn run_live_sync_inner(
             file.write_all(manifest_json.as_bytes()).await?;
             file.sync_all().await?;
         }
+        mj_core::test_hooks::reach_test_hook("live_sync_build_before_publish")?;
         let ordinal = i64::try_from(worker_fields_ordinal)?;
         #[cfg(test)]
         let publish_started = std::time::Instant::now();
