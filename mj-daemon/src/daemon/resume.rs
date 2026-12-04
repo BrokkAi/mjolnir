@@ -31,6 +31,24 @@ impl RuntimeState {
         .map(capacity::ContainerAdmission::into_lease)
     }
 
+    pub(super) async fn loss_affected_worker_is_attached(&self, session_id: &str) -> Result<bool> {
+        let id = session_id.to_owned();
+        let workers =
+            blocking(move || mj_controller::controller::environment::loss_affected_workers(&id))
+                .await?;
+        for worker in workers {
+            if self
+                .session_manager
+                .find_session(worker)
+                .await?
+                .is_some_and(|handle| handle.view().connected)
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     /// Inspect the actor's attachment before probing a target for explicit recovery.
     pub(super) async fn inspect_disconnected_target(
         self: &Arc<Self>,
@@ -43,6 +61,9 @@ impl RuntimeState {
             .await?
             .is_some_and(|handle| handle.view().connected)
         {
+            return Ok(None);
+        }
+        if self.loss_affected_worker_is_attached(&session.id).await? {
             return Ok(None);
         }
         let id = session.id.clone();
@@ -60,7 +81,11 @@ impl RuntimeState {
         })
         .await?;
         ensure!(
-            loss.is_some() || session.state == SessionState::Error,
+            loss.is_some()
+                || matches!(
+                    session.state,
+                    SessionState::Error | SessionState::Disconnected
+                ),
             "The host is reachable but its worker is disconnected. Restore the worker connection, then run the command again"
         );
         Ok(loss)
@@ -209,28 +234,24 @@ impl RuntimeState {
                                 return Ok(DaemonLifecycleResult::Done);
                             }
                         }
+                        let attached = if session.as_ref().is_some_and(|session| session.state == SessionState::Running) {
+                            state.session_manager.find_session(session_id.clone()).await?
+                                .is_some_and(|handle| handle.view().connected)
+                        } else { false };
                         let loss = if let Some(session) = session.as_ref().filter(|session| {
-                            matches!(
-                                session.state,
-                                SessionState::Running | SessionState::Disconnected
-                            )
-                        }) {
-                            let loss = if mj_controller::controller::environment::recorded_placement_is_remote(session.target.as_deref()) {
-                                state.admit_disconnected_target_loss(session, &control).await?
-                            } else { None };
-                            if loss.is_none() {
-                                accepted.send_replace(Some(Ok(())));
-                                state.resume_owned_children(&session_id, &control).await?;
-                                return Ok(DaemonLifecycleResult::Done);
-                            }
-                            loss
-                        } else if let Some(session) = session.as_ref().filter(|session| {
-                            session.state == SessionState::Error && mj_controller::controller::environment::recorded_placement_is_remote(session.target.as_deref())
+                            matches!(session.state, SessionState::Running | SessionState::Disconnected | SessionState::Error)
+                                && !attached
+                                && mj_controller::controller::environment::recorded_placement_is_remote(session.target.as_deref())
                         }) {
                             state.admit_disconnected_target_loss(session, &control).await?
                         } else {
                             None
                         };
+                        if attached && session.as_ref().is_some_and(|session| session.state == SessionState::Running) {
+                            accepted.send_replace(Some(Ok(())));
+                            state.resume_owned_children(&session_id, &control).await?;
+                            return Ok(DaemonLifecycleResult::Done);
+                        }
                         // Suspend may have produced this stopped placement while
                         // Resume waited. The admitted owner finishes its cleanup;
                         // a second lifecycle cannot acquire this session now.
@@ -440,7 +461,23 @@ impl RuntimeState {
     /// discard work. A teardown that fails leaves the row where it is, with
     /// its cause, and says so.
     pub(crate) async fn discard_lost_session(self: &Arc<Self>, session_id: String) {
+        self.discard_lost_session_with_loss(session_id, None).await;
+    }
+
+    pub(super) async fn discard_lost_session_with_loss(
+        self: &Arc<Self>,
+        session_id: String,
+        loss: Option<mj_controller::controller::environment::ConfirmedTargetLoss>,
+    ) {
         let short = mj_core::state::short_id(&session_id).to_owned();
+        match self.loss_affected_worker_is_attached(&session_id).await {
+            Ok(true) => return,
+            Err(error) => {
+                tracing::warn!(%session_id, %error, "could not inspect worker attachment before lost-session cleanup");
+                return;
+            }
+            Ok(false) => {}
+        }
         let owned_clone = blocking({
             let session_id = session_id.clone();
             move || {
@@ -498,6 +535,7 @@ impl RuntimeState {
                 LifecycleKind::DestroyStopped,
                 BranchDisposition::Keep,
                 CheckoutDisposition::KeepWhenDirty,
+                loss,
             )
             .await
         {
@@ -679,6 +717,7 @@ impl RuntimeState {
             LifecycleKind::ArchiveStopped,
             BranchDisposition::DeleteIfMerged,
             CheckoutDisposition::Remove,
+            None,
         )
         .await
         .map(|_| ())
@@ -691,6 +730,7 @@ impl RuntimeState {
         kind: LifecycleKind,
         branch: BranchDisposition,
         checkout: CheckoutDisposition,
+        loss: Option<mj_controller::controller::environment::ConfirmedTargetLoss>,
     ) -> Result<Option<PathBuf>> {
         // Preserve the root conversation before tearing down its children.
         // Children are intentionally excluded from SessionWiki.
@@ -740,6 +780,22 @@ impl RuntimeState {
             move |state, session_id, control, _session_admission| async move {
                 let _live_sync = state.session_manager.hold_live_sync(&session_id).await?;
                 let mut controller = Controller::load()?;
+                if let Some(loss) = loss.as_ref() {
+                    ensure!(
+                        !state.loss_affected_worker_is_attached(&session_id).await?,
+                        "a worker on the removed placement reconnected"
+                    );
+                    let session = controller
+                        .state
+                        .sessions
+                        .get(&session_id)
+                        .context("session disappeared before lost cleanup")?;
+                    ensure!(
+                        session.state == SessionState::Lost
+                            && loss.still_matches(session, &controller.config),
+                        "session placement changed before lost cleanup"
+                    );
+                }
                 if kind == LifecycleKind::ArchiveStopped {
                     ensure!(
                         !mj_controller::sessionwiki::archive_protects_owned_sessions(
@@ -768,11 +824,12 @@ impl RuntimeState {
                     mj_controller::targets::CommandExecutor::begin_resumable_work(&executor)?;
                     controller.cleanup_stopped_target_resumable(&session_id, &executor)?;
                 }
-                let kept = controller.destroy_session_controlled_with_checkout(
+                let kept = controller.destroy_session_controlled_with_checkout_and_loss(
                     &session_id,
                     &executor,
                     branch,
                     checkout,
+                    loss.as_ref(),
                 )?;
                 *retained.lock().unwrap_or_else(PoisonError::into_inner) = kept;
                 Ok(DaemonLifecycleResult::Done)

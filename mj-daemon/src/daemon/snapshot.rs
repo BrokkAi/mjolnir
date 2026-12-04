@@ -172,8 +172,28 @@ impl RuntimeState {
         observed_updated_at: String,
         check_removed: bool,
     ) {
+        let admission = if check_removed {
+            let Ok(admission) = self.session_gate.try_enter_foreground(
+                session_id,
+                "removed host observation",
+                mj_controller::recovery_gate::LifecycleOrigin::Automatic,
+            ) else {
+                return;
+            };
+            match self.loss_affected_worker_is_attached(session_id).await {
+                Ok(true) => return,
+                Err(error) => {
+                    tracing::warn!(%session_id, %error, "could not inspect worker attachment");
+                    return;
+                }
+                Ok(false) => {}
+            }
+            Some(admission)
+        } else {
+            None
+        };
         let mut failure_reported = false;
-        let (changed, committed_at) = loop {
+        let (changed, committed_at, loss) = loop {
             // This timestamp is the optimistic revision of this exact write.
             let updated_at = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Nanos, true);
             let result = blocking({
@@ -182,35 +202,33 @@ impl RuntimeState {
                 let observed_updated_at = observed_updated_at.clone();
                 let updated_at = updated_at.clone();
                 move || {
-                    let _guard = if check_removed {
+                    let (loss, _guard) = if check_removed {
                         let (config, guard) = Config::load_locked()?;
                         let session =
                             mj_controller::database::read_durable_session_record(&session_id)?;
-                        if !session.as_ref().is_some_and(|session| {
-                            mj_controller::controller::environment::placement_no_longer_configured(
-                                session.target.as_deref(),
-                                &session.target_template_id,
-                                session.machine_id.as_ref(),
-                                &config,
+                        let Some(loss) = session.as_ref().and_then(|session| {
+                            mj_controller::controller::environment::removed_placement_loss(
+                                session, &config,
                             )
-                        }) {
-                            return Ok(None);
-                        }
-                        Some(guard)
+                        }) else {
+                            return Ok((None, None));
+                        };
+                        (Some(loss), Some(guard))
                     } else {
-                        None
+                        (None, None)
                     };
-                    mj_controller::database::mark_session_target_missing_if_current(
+                    let changed = mj_controller::database::mark_session_target_missing_if_current(
                         &session_id,
                         &detail,
                         &updated_at,
                         &observed_updated_at,
-                    )
+                    )?;
+                    Ok((changed, loss))
                 }
             })
             .await;
             match result {
-                Ok(changed) => break (changed, updated_at),
+                Ok((changed, loss)) => break (changed, updated_at, loss),
                 Err(error) => {
                     if check_removed {
                         tracing::warn!(%session_id, %error, "removed-host observation deferred until configuration refresh");
@@ -221,6 +239,7 @@ impl RuntimeState {
                 }
             }
         };
+        drop(admission);
         // Keep the committed outcome through reload retries. Rewriting would
         // now return None and lose the one-time notice or Lost cleanup.
         loop {
@@ -248,7 +267,8 @@ impl RuntimeState {
             // offers nothing but Destroy. Report it once and discard it
             // instead of leaving a tombstone behind.
             if state == SessionState::Lost {
-                self.discard_lost_session(session_id.to_owned()).await;
+                self.discard_lost_session_with_loss(session_id.to_owned(), loss)
+                    .await;
             } else {
                 self.push_notice(session_id, detail);
             }

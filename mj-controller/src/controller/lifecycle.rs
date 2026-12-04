@@ -3222,11 +3222,24 @@ impl Controller {
         branch: BranchDisposition,
         checkout: CheckoutDisposition,
     ) -> Result<Option<PathBuf>> {
+        self.destroy_session_controlled_with_checkout_and_loss(
+            session_id, executor, branch, checkout, None,
+        )
+    }
+
+    pub fn destroy_session_controlled_with_checkout_and_loss(
+        &mut self,
+        session_id: &str,
+        executor: &(impl CommandExecutor + Sync),
+        branch: BranchDisposition,
+        checkout: CheckoutDisposition,
+        loss: Option<&super::environment::ConfirmedTargetLoss>,
+    ) -> Result<Option<PathBuf>> {
         crate::worker_lifecycle::run_blocking(
             session_id,
             "destroy stopped session",
             executor,
-            || self.destroy_stopped_session_steps(session_id, executor, branch, checkout),
+            || self.destroy_stopped_session_steps(session_id, executor, branch, checkout, loss),
         )
     }
 
@@ -3236,6 +3249,7 @@ impl Controller {
         executor: &(impl CommandExecutor + Sync),
         branch: BranchDisposition,
         checkout: CheckoutDisposition,
+        loss: Option<&super::environment::ConfirmedTargetLoss>,
     ) -> Result<Option<PathBuf>> {
         let session = self
             .state
@@ -3264,6 +3278,7 @@ impl Controller {
                 executor,
                 branch,
                 checkout,
+                loss,
             )?
         };
         if let Err(error) = self.remove_raw_launch_record(&session, executor) {

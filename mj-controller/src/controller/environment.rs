@@ -84,6 +84,44 @@ fn backend(worker: &EnvironmentWorker, config: &Config) -> Result<targets::Targe
     )
 }
 
+fn worker_shares_placement(
+    placement: &database::EnvironmentPlacement,
+    worker: &EnvironmentWorker,
+) -> bool {
+    placement
+        .target
+        .as_ref()
+        .is_some_and(|target| target.same_resource(&worker.target))
+        || placement
+            .machine_id
+            .as_ref()
+            .is_some_and(|machine| worker.machine_id.as_ref() == Some(machine))
+}
+
+/// Workers whose stops would be skipped if this environment's placement is lost.
+pub fn loss_affected_workers(session_id: &str) -> Result<Vec<String>> {
+    let mut ids = std::collections::BTreeSet::from([session_id.to_owned()]);
+    let Some(session) = database::read_durable_session_record(session_id)? else {
+        return Ok(ids.into_iter().collect());
+    };
+    for environment in database::worker_environments(session_id)? {
+        let placement = &environment.placement;
+        if environment.owner_session_id != session_id
+            || placement.target.as_ref() != session.target.as_deref()
+            || placement.machine_id != session.machine_id
+            || placement.target_template_id != session.target_template_id
+        {
+            continue;
+        }
+        for worker in database::environment_workers(&environment.id)? {
+            if worker_shares_placement(placement, &worker) {
+                ids.insert(worker.session_id);
+            }
+        }
+    }
+    Ok(ids.into_iter().collect())
+}
+
 impl Reclamation {
     pub fn acquire(
         admission: &crate::recovery_gate::SessionAdmission,
@@ -108,41 +146,15 @@ impl Reclamation {
             admission,
         )?];
         let gate = admission.gate_and_session().0;
-        let recovering = environment.phase == EnvironmentPhase::Retiring;
         let (environment, workers) = database::begin_environment_retirement(&environment.id)?;
         let placement = &environment.placement;
-        let removed_placement = placement_no_longer_configured(
-            placement.target.as_ref(),
-            &placement.target_template_id,
-            placement.machine_id.as_ref(),
-            config,
-        ) || loss.is_some_and(|loss| placement.target.as_ref() == Some(&loss.target) && placement.machine_id == loss.machine_id && placement.target_template_id == loss.target_template_id)
-        || (recovering && placement.target.as_ref().is_some_and(|target| {
-            let result = recorded_backend_locator(target, &environment.owner_session_id, &placement.target_template_id, placement.machine_id.as_ref(), placement.runtime.as_ref(), config)
-                .and_then(|backend| match mj_core::ec2_records::lookup_ec2_host_for_locator(&backend) {
-                    Some(instance) => ec2_instance_gone(&instance, executor),
-                    None => Ok(false),
-                });
-            match result {
-                Ok(gone) => gone,
-                Err(error) => { tracing::warn!(session_id = %environment.owner_session_id, %error, "could not confirm EC2 instance termination; retaining normal cleanup"); false }
-            }
-        }));
+        let removed_placement = loss.is_some_and(|loss| {
+            placement.target.as_ref() == Some(&loss.target)
+                && placement.machine_id == loss.machine_id
+                && placement.target_template_id == loss.target_template_id
+        });
         let worker_removed = |worker: &EnvironmentWorker| {
-            placement_no_longer_configured(
-                Some(&worker.target),
-                &worker.target_template_id,
-                worker.machine_id.as_ref(),
-                config,
-            ) || (removed_placement
-                && (placement
-                    .target
-                    .as_ref()
-                    .is_some_and(|target| target.same_resource(&worker.target))
-                    || placement
-                        .machine_id
-                        .as_ref()
-                        .is_some_and(|machine| worker.machine_id.as_ref() == Some(machine))))
+            removed_placement && worker_shares_placement(placement, worker)
         };
         if removed_placement {
             tracing::warn!(session_id = %environment.owner_session_id, target = ?placement.target, "retiring placement confirmed gone");
@@ -412,15 +424,6 @@ pub(super) fn stop_workers_in_environments<'a>(
             .into_iter()
             .filter(|worker| worker.session_id == session_id)
         {
-            if placement_no_longer_configured(
-                Some(&worker.target),
-                &worker.target_template_id,
-                worker.machine_id.as_ref(),
-                config,
-            ) {
-                tracing::warn!(session_id, target = ?worker.target, "retiring worker placement removed from configuration");
-                continue;
-            }
             let target = backend(&worker, config)?;
             let root = targets::worker_root(&target, session_id)?;
             super::worker_binary::stop_worker(&permit, executor, &target, &root)?;
@@ -784,15 +787,22 @@ pub(super) fn retire_inactive_environments(
     executor: &(impl CommandExecutor + Sync),
     branch: BranchDisposition,
     checkout: super::CheckoutDisposition,
+    loss: Option<&ConfirmedTargetLoss>,
 ) -> Result<Option<std::path::PathBuf>> {
     let mut retained = None;
     for environment in database::worker_environments(&session.id)?
         .into_iter()
         .filter(|environment| environment.owner_session_id == session.id)
     {
-        if let Some(path) =
-            retire_owned_environment(environment, config, executor, branch, checkout)?
-        {
+        if let Some(path) = retire_owned_environment_with_loss(
+            environment,
+            config,
+            executor,
+            branch,
+            checkout,
+            super::worktree::CloneRetirementPrerequisite::None,
+            loss,
+        )? {
             retained = Some(path);
         }
     }
@@ -822,7 +832,7 @@ pub fn recorded_placement_is_remote(locator: Option<&mj_core::state::TargetLocat
 /// A legacy placement without a machine identity cannot prove removal.
 pub fn placement_no_longer_configured(
     locator: Option<&mj_core::state::TargetLocator>,
-    target_template_id: &str,
+    _target_template_id: &str,
     machine_id: Option<&mj_core::config::MachineId>,
     config: &Config,
 ) -> bool {
@@ -833,8 +843,6 @@ pub fn placement_no_longer_configured(
         return false;
     }
     !config.machines.contains_key(machine)
-        || (!config.targets.contains_key(target_template_id)
-            && !config.disabled_targets.contains(target_template_id))
 }
 
 pub fn target_availability(
@@ -1198,6 +1206,30 @@ pub fn commit_confirmed_target_loss(
     .context("Session changed during target classification; run the command again")
 }
 
+/// Build removal evidence while the caller holds configuration and lifecycle admission.
+pub fn removed_placement_loss(
+    session: &SessionRecord,
+    config: &Config,
+) -> Option<ConfirmedTargetLoss> {
+    if !placement_no_longer_configured(
+        session.target.as_deref(),
+        &session.target_template_id,
+        session.machine_id.as_ref(),
+        config,
+    ) {
+        return None;
+    }
+    Some(ConfirmedTargetLoss {
+        target: session.target.as_deref()?.clone(),
+        machine_id: session.machine_id.clone(),
+        target_template_id: session.target_template_id.clone(),
+        ec2: None,
+        machine: None,
+        template: config.targets.get(&session.target_template_id).cloned(),
+        recovery_source: None,
+    })
+}
+
 /// Classify loss only for an explicit user operation; network failure alone is unknown.
 pub fn classify_target_loss(
     controller: &Controller,
@@ -1358,19 +1390,6 @@ fn classify_resume_environment_with_ec2_lookup(
     lookup: impl Fn(&targets::TargetLocator) -> Option<mj_core::ec2_records::Ec2InstanceRef>,
 ) -> ResumeEnvironment {
     let probe = || -> Result<ResumeEnvironment> {
-        let session = controller
-            .state
-            .sessions
-            .get(session_id)
-            .context("unknown session")?;
-        if placement_no_longer_configured(
-            session.target.as_deref(),
-            &session.target_template_id,
-            session.machine_id.as_ref(),
-            &controller.config,
-        ) {
-            return Ok(ResumeEnvironment::Absent);
-        }
         let (backend, root) = controller.worker_placement(session_id)?;
         match target_availability(controller, session_id, executor)? {
             TargetAvailability::Missing => {
@@ -1505,6 +1524,13 @@ mod tests {
             session.machine_id.as_ref(),
             &controller.config
         ));
+        controller.config.targets.clear();
+        assert!(!placement_no_longer_configured(
+            session.target.as_deref(),
+            &session.target_template_id,
+            session.machine_id.as_ref(),
+            &controller.config,
+        ));
         executor
             .fail_stops
             .store(true, std::sync::atomic::Ordering::SeqCst);
@@ -1515,11 +1541,6 @@ mod tests {
         executor.operations.lock().unwrap().clear();
         controller.config.machines.clear();
         controller.config.targets.clear();
-        assert!(matches!(
-            classify_resume_environment(&controller, &session.id, &executor),
-            ResumeEnvironment::Absent
-        ));
-        assert!(executor.operations.lock().unwrap().is_empty());
         let ec2 = mj_core::state::TargetLocator::AwsEc2 {
             instance_id: "i-0123456789abcdef0".into(),
             address: None,
@@ -1797,12 +1818,23 @@ mod tests {
                     TEST,
                     &executor,
                     || {
-                        retire_owned_environment(
+                        let loss = ConfirmedTargetLoss {
+                            target: *session.target.clone().unwrap(),
+                            machine_id: session.machine_id.clone(),
+                            target_template_id: session.target_template_id.clone(),
+                            ec2: None,
+                            machine: None,
+                            template: None,
+                            recovery_source: None,
+                        };
+                        retire_owned_environment_with_loss(
                             environment,
                             &Config::default(),
                             &executor,
                             BranchDisposition::Keep,
                             super::super::lifecycle::CheckoutDisposition::KeepWhenDirty,
+                            super::super::worktree::CloneRetirementPrerequisite::None,
+                            Some(&loss),
                         )?;
                         Ok(())
                     },
@@ -1970,8 +2002,11 @@ mod tests {
                     },
                 )
             });
-            assert_eq!(executor.calls.load(std::sync::atomic::Ordering::SeqCst), 1);
-            assert_eq!(result.is_ok(), terminated);
+            assert_eq!(executor.calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+            assert!(
+                result.is_err(),
+                "retirement without fresh evidence must attempt the worker stop"
+            );
         }
     }
 

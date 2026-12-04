@@ -1952,6 +1952,131 @@ async fn attached_running_session_skips_target_loss_classification() {
 
 #[cfg(unix)]
 #[tokio::test]
+async fn attached_child_prevents_owner_target_loss() {
+    const NAME: &str = "attached_child_prevents_owner_target_loss";
+    if !in_isolated_parked_test(NAME) {
+        return;
+    }
+    let _writer = mj_controller::database::install_isolated_test_writer();
+    let workspace = mj_controller::database::create_workspace("Shared host").unwrap();
+    let mut owner = runtime_test_session(
+        "11111111111111111111111111111111",
+        &workspace.id,
+        SessionState::Running,
+    );
+    owner.machine_id = Some(mj_core::config::MachineId::new("gone").unwrap());
+    owner.target = Some(Box::new(mj_core::state::TargetLocator::SshBare {
+        host: "gone.test".into(),
+        workspace: format!("/workspace/{}", owner.id).into(),
+        worker_id: None,
+    }));
+    mj_controller::database::save_session(&owner).unwrap();
+    let mut child = owner.clone();
+    child.id = "22222222222222222222222222222222".into();
+    child.target = Some(Box::new(mj_core::state::TargetLocator::SshBare {
+        host: "gone.test".into(),
+        workspace: format!("/workspace/{}", child.id).into(),
+        worker_id: None,
+    }));
+    mj_controller::database::register_subagent_with_startup(
+        &child,
+        &runtime_test_subagent(&child.id, &owner.id),
+        vec![],
+        None,
+        None,
+        false,
+    )
+    .unwrap();
+    let manager = TestRemoteManager::for_session(&child.id).await;
+    manager
+        .publisher
+        .publish(
+            child.id.clone(),
+            ManagedSessionView {
+                connected: true,
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if manager
+                .control
+                .find_session(&child.id)
+                .await
+                .unwrap()
+                .is_some_and(|handle| handle.view().connected)
+            {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    let recovery = manager.control.session_gate.clone();
+    let upgrades =
+        crate::worker_upgrade::WorkerUpgradeCoordinator::spawn(manager.control.clone(), &recovery);
+    let state = Arc::new(RuntimeState::new_with_controller_loader(
+        manager.control.clone(),
+        Controller::load().unwrap(),
+        recovery,
+        upgrades.observer(),
+        Vec::new(),
+        Controller::load,
+    ));
+    assert!(
+        state
+            .loss_affected_worker_is_attached(&owner.id)
+            .await
+            .unwrap()
+    );
+    assert!(
+        state
+            .inspect_disconnected_target(&owner, None)
+            .await
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn disconnected_local_resume_does_not_return_early() {
+    const NAME: &str = "disconnected_local_resume_does_not_return_early";
+    if !in_isolated_parked_test(NAME) {
+        return;
+    }
+    let _writer = mj_controller::database::install_isolated_test_writer();
+    let workspace = mj_controller::database::create_workspace("Disconnected local").unwrap();
+    let session = runtime_test_session(
+        "11111111111111111111111111111111",
+        &workspace.id,
+        SessionState::Disconnected,
+    );
+    mj_controller::database::save_session(&session).unwrap();
+    let state = test_runtime_state_loading_the_store();
+    let result = state
+        .resume_session(ResumeSessionRequest {
+            session_id: session.id,
+            workspace_id: workspace.id,
+            profile_id: "missing-profile".into(),
+            target_template_id: "missing-target".into(),
+            additional_mounts: None,
+            resource_allocation: None,
+            discard_queue: false,
+            repository_preflight: None,
+        })
+        .await;
+    assert!(
+        result.is_err(),
+        "resume should reach preflight, not return success for a disconnected local session"
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
 async fn removed_host_observation_preserves_checkpoint_as_error() {
     const CHILD: &str = "MJ_TEST_REMOVED_HOST_OBSERVATION";
     if std::env::var_os(CHILD).is_none() {
@@ -2003,7 +2128,7 @@ async fn removed_host_observation_preserves_checkpoint_as_error() {
         .unwrap(),
         Some(SessionState::Lost)
     );
-    let state = test_runtime_state_loading_the_store();
+    let (state, _manager, _upgrades) = store_runtime_with_manager(&[&session.id]).await;
     let mut tasks = tokio::task::JoinSet::new();
     let mut inflight = std::collections::HashSet::new();
     let config_path = mj_core::config::config_path();
@@ -2033,12 +2158,51 @@ async fn removed_host_observation_preserves_checkpoint_as_error() {
     inflight.clear();
     std::fs::write(&config_path, "").unwrap();
     state.reload_controller().await.unwrap();
+    let admission = state
+        .session_gate
+        .try_enter_foreground(
+            &session.id,
+            "concurrent resume",
+            mj_controller::recovery_gate::LifecycleOrigin::Person,
+        )
+        .unwrap();
     super::process::enqueue_removed_hosts(&state, &mut tasks, &mut inflight);
     assert_eq!(tasks.len(), 1);
     tasks.join_next().await.unwrap().unwrap();
     assert_eq!(
+        mj_controller::database::read_durable_session_record(&session.id)
+            .unwrap()
+            .unwrap()
+            .state,
+        SessionState::Running
+    );
+    drop(admission);
+    inflight.clear();
+    super::process::enqueue_removed_hosts(&state, &mut tasks, &mut inflight);
+    tasks.join_next().await.unwrap().unwrap();
+    assert_eq!(
         state.owner().controller().state.sessions[&session.id].state,
         SessionState::Error
+    );
+    let mut disposable = session.clone();
+    disposable.id = "removed-disposable".into();
+    disposable.checkpoint = None;
+    disposable.target = Some(Box::new(mj_core::state::TargetLocator::SshBare {
+        host: "removed.example.test".into(),
+        workspace: format!("/workspace/{}", disposable.id).into(),
+        worker_id: None,
+    }));
+    mj_controller::database::save_session(&disposable).unwrap();
+    state.reload_controller().await.unwrap();
+    inflight.clear();
+    super::process::enqueue_removed_hosts(&state, &mut tasks, &mut inflight);
+    while let Some(result) = tasks.join_next().await {
+        result.unwrap();
+    }
+    assert!(
+        mj_controller::database::read_durable_session_record(&disposable.id)
+            .unwrap()
+            .is_none()
     );
 }
 
@@ -7146,7 +7310,7 @@ async fn discarding_a_lost_session_removes_its_record_but_keeps_a_dirty_checkout
     let dirty_checkout = repository.path().join(".mj/worktrees").join(dirty_id);
     std::fs::write(dirty_checkout.join("unsaved.txt"), "work in progress\n").unwrap();
 
-    let state = test_runtime_state_loading_the_store();
+    let (state, _manager, _upgrades) = store_runtime_with_manager(&[clean_id, dirty_id]).await;
     for session in &lost {
         state.discard_lost_session(session.id.clone()).await;
     }
@@ -7564,6 +7728,28 @@ pub(crate) async fn start_test_dashboard_http_api_on(
     let task = mj_core::runtime::spawn(crate::server::run_server_on_listener(options, listener));
     let http = mj_client::http::HttpDaemonClient::new(format!("http://{address}"), token).unwrap();
     (http, shutdown, task)
+}
+
+async fn store_runtime_with_manager(
+    ids: &[&str],
+) -> (
+    Arc<RuntimeState>,
+    TestRemoteManager,
+    crate::worker_upgrade::WorkerUpgradeCoordinator,
+) {
+    let manager = TestRemoteManager::for_sessions(ids).await;
+    let gate = manager.control.session_gate.clone();
+    let upgrades =
+        crate::worker_upgrade::WorkerUpgradeCoordinator::spawn(manager.control.clone(), &gate);
+    let state = Arc::new(RuntimeState::new_with_controller_loader(
+        manager.control.clone(),
+        Controller::load().unwrap(),
+        gate,
+        upgrades.observer(),
+        Vec::new(),
+        Controller::load,
+    ));
+    (state, manager, upgrades)
 }
 
 /// A runtime whose controller comes from the real store, for the tests that
@@ -18928,7 +19114,7 @@ async fn parent_suspend_records_only_children_it_stops_and_resume_keeps_failed_c
         true,
     )
     .unwrap();
-    let state = test_runtime_state_loading_the_store();
+    let (state, manager, _upgrades) = store_runtime_with_manager(&[parent_id]).await;
     state.suspend_session(parent_id.into()).await.unwrap();
     let load_flag = |id| {
         mj_controller::database::load_subagent(id)
@@ -18954,6 +19140,33 @@ async fn parent_suspend_records_only_children_it_stops_and_resume_keeps_failed_c
 
     // An already-running parent must retry a child's Resume. With no recovery
     // archive, the failure leaves its eligibility available on the next retry.
+    manager
+        .publisher
+        .publish(
+            parent_id.into(),
+            ManagedSessionView {
+                connected: true,
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if manager
+                .control
+                .find_session(parent_id)
+                .await
+                .unwrap()
+                .is_some_and(|handle| handle.view().connected)
+            {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
     parent.state = SessionState::Running;
     mj_controller::database::save_lifecycle_session(&parent).unwrap();
     let request = ResumeSessionRequest {
