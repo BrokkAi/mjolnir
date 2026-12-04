@@ -156,6 +156,8 @@ fn isolated_restore_source_test(name: &str) -> bool {
     let test = IsolatedTest::new(test_name(module_path!(), name))
         .env(CHILD, "1")
         .isolated_store(dir.path());
+    // These tests drive the Unix stand-in worker.
+    #[cfg(unix)]
     let test = if matches!(
         name,
         "removed_raw_host_previews_the_selected_mirror_without_a_source_probe"
@@ -1169,6 +1171,7 @@ async fn repairing_an_accepted_source_preserves_repository_ids_and_layout_across
 /// move does before it happens, and a person resuming the same session in
 /// place must not be asked anything.
 // Hard-won: c77d71fc3 review: a retained failed target skipped conversion confirmation.
+#[cfg(unix)]
 #[tokio::test]
 async fn a_local_checkout_resuming_into_a_container_preflights_its_conversion() {
     if !isolated_restore_source_test(
@@ -6335,6 +6338,7 @@ fn direct_move_uses_source_snapshot_when_older_recovery_copy_fails() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn removed_raw_host_previews_the_selected_mirror_without_a_source_probe() {
     use sha2::Digest;
@@ -6733,6 +6737,7 @@ fn removed_raw_host_previews_the_selected_mirror_without_a_source_probe() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn lost_raw_legacy_archive_restores_history_on_fresh_origin() {
     if !isolated_restore_source_test("lost_raw_legacy_archive_restores_history_on_fresh_origin") {
