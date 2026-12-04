@@ -221,6 +221,29 @@ pub fn synthesize_mirror_archive(
     repository: Option<mj_core::archive::RepositoryMetadata>,
     out_dir: &Path,
 ) -> Result<TransientArchive> {
+    synthesize_mirror_archive_repositories(
+        session_mirror_dir,
+        manifest,
+        canonical,
+        session,
+        target,
+        bundle,
+        repository.into_iter().collect(),
+        out_dir,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn synthesize_mirror_archive_repositories(
+    session_mirror_dir: &Path,
+    manifest: &Manifest,
+    canonical: mj_core::archive::CanonicalSessionSnapshot,
+    session: mj_core::archive::SessionManifest,
+    target: mj_core::archive::TargetManifest,
+    bundle: mj_core::archive::BundleManifest,
+    repository_templates: Vec<mj_core::archive::RepositoryMetadata>,
+    out_dir: &Path,
+) -> Result<TransientArchive> {
     use crate::archive::{NativeArtifact, NativeArtifactData, RepositorySnapshot, StagedPayload};
     use mj_core::relay::LIVE_SYNC_NATIVE_PREFIX;
     validate_published_files(session_mirror_dir, manifest)?;
@@ -229,16 +252,28 @@ pub fn synthesize_mirror_archive(
         .prefix("mirror-")
         .tempdir_in(out_dir)?;
     let mut native = Vec::new();
-    let mut git_metadata = None;
-    let mut git_checkout = None;
-    let mut git_pack = None;
+    #[derive(Default)]
+    struct GitFiles {
+        metadata: Option<PathBuf>,
+        checkout: Option<PathBuf>,
+        pack: Option<PathBuf>,
+    }
+    let mut git = std::collections::BTreeMap::<String, GitFiles>::new();
     for (index, file) in manifest.files.iter().enumerate() {
         let is_native = file.path.starts_with(LIVE_SYNC_NATIVE_PREFIX);
-        if !is_native
-            && file.path != "git/metadata.json"
-            && file.path != "git/checkout.json"
-            && file.path != "git/pack"
-        {
+        let git_key = file.path.strip_prefix("git/").and_then(|path| {
+            let parts: Vec<_> = path.split('/').collect();
+            match parts.as_slice() {
+                [name @ ("metadata.json" | "checkout.json" | "pack")] => {
+                    Some((bundle.primary_repository.clone(), *name))
+                }
+                [id, name @ ("metadata.json" | "checkout.json" | "pack")] => {
+                    Some(((*id).to_owned(), *name))
+                }
+                _ => None,
+            }
+        });
+        if !is_native && git_key.is_none() {
             continue;
         }
         let path = directory.path().join(format!("payload-{index}"));
@@ -270,34 +305,37 @@ pub fn synthesize_mirror_archive(
                 data: NativeArtifactData::File(path),
                 mode: 0o600,
             });
-        } else if file.path == "git/metadata.json" {
+        } else if let Some((id, name)) = git_key {
+            let files = git.entry(id).or_default();
+            let slot = match name {
+                "metadata.json" => &mut files.metadata,
+                "checkout.json" => &mut files.checkout,
+                "pack" => &mut files.pack,
+                _ => unreachable!(),
+            };
             ensure!(
-                git_metadata.replace(path).is_none(),
-                "duplicate mirror Git metadata"
-            );
-        } else if file.path == "git/checkout.json" {
-            ensure!(
-                git_checkout.replace(path).is_none(),
-                "duplicate mirror checkout metadata"
-            );
-        } else {
-            ensure!(
-                git_pack.replace(path).is_none(),
-                "duplicate mirror Git pack"
+                slot.replace(path).is_none(),
+                "duplicate mirror Git file {}",
+                file.path
             );
         }
     }
     let mut repositories = Vec::new();
-    if let Some(mut metadata) = repository {
+    for mut metadata in repository_templates {
         #[derive(Deserialize)]
         struct Checkout {
             checkout_subdirectory: Option<PathBuf>,
         }
+        let files = git
+            .remove(&metadata.id)
+            .context("mirror repository Git data missing")?;
         let checkout: Checkout = serde_json::from_reader(std::fs::File::open(
-            git_checkout.context("mirror Git checkout metadata missing")?,
+            files
+                .checkout
+                .context("mirror Git checkout metadata missing")?,
         )?)?;
         metadata.checkout_subdirectory = checkout.checkout_subdirectory;
-        let path = git_metadata.context("mirror Git metadata missing")?;
+        let path = files.metadata.context("mirror Git metadata missing")?;
         let workspace: mj_core::archive::WorkspaceSnapshotMetadata =
             serde_json::from_reader(std::fs::File::open(path)?)?;
         metadata.origin = workspace.origin_url.clone().unwrap_or_default();
@@ -309,7 +347,7 @@ pub fn synthesize_mirror_archive(
         metadata.origin_delta = Some(Box::new(workspace));
         repositories.push(RepositorySnapshot::<StagedPayload> {
             metadata,
-            origin_delta_pack: git_pack,
+            origin_delta_pack: files.pack,
             committed_bundle: StagedPayload::default(),
             staged_patch: StagedPayload::default(),
             unstaged_patch: StagedPayload::default(),
@@ -317,12 +355,8 @@ pub fn synthesize_mirror_archive(
             operation_payloads: None,
             linked_worktrees: Vec::new(),
         });
-    } else {
-        ensure!(
-            git_metadata.is_none() && git_pack.is_none() && git_checkout.is_none(),
-            "mirror has Git data without a repository"
-        );
     }
+    ensure!(git.is_empty(), "mirror has Git data without a repository");
     let path = directory.path().join("archive.hel.zip");
     let (sha256, archive_manifest) = crate::archive::write_archive_hashed_repository_payloads(
         &path,

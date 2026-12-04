@@ -6335,3 +6335,198 @@ fn mirror_archive_restores_git_and_native_to_fresh_workspace() {
         b"native\n"
     );
 }
+
+#[test]
+fn multi_repo_live_mirror_archive_restores_git_and_native_to_fresh_workspace() {
+    use crate::mirror::{Manifest, ManifestFile, synthesize_mirror_archive_repositories};
+    use mj_core::relay::{GitCapture, SyncType};
+    use sha2::{Digest, Sha256};
+    let temp = tempfile::tempdir().unwrap();
+    let (spec, _) = fixture(temp.path());
+    let checkout = spec.workspace_root.join("app");
+    let origin = temp.path().join("origin.git");
+    fs::create_dir_all(&origin).unwrap();
+    git(&origin, &["init", "--bare"]);
+    git(
+        &checkout,
+        &["remote", "set-url", "origin", origin.to_str().unwrap()],
+    );
+    git(&checkout, &["push", "origin", "HEAD:master"]);
+    fs::write(checkout.join("new"), b"committed").unwrap();
+    git(&checkout, &["add", "new"]);
+    git(&checkout, &["commit", "-m", "new"]);
+    let expected = git(&checkout, &["rev-parse", "HEAD"]);
+    export_checkpoint(&spec).unwrap();
+    let repository = crate::archive::read_checkpoint_manifest(&spec.output_path)
+        .unwrap()
+        .repositories
+        .remove(0)
+        .metadata;
+    let secondary = temp.path().join("secondary");
+    git(
+        temp.path(),
+        &[
+            "clone",
+            origin.to_str().unwrap(),
+            secondary.to_str().unwrap(),
+        ],
+    );
+    git(&secondary, &["config", "user.name", "Test"]);
+    git(&secondary, &["config", "user.email", "test@example.com"]);
+    fs::write(secondary.join("other"), b"second work").unwrap();
+    git(&secondary, &["add", "other"]);
+    git(&secondary, &["commit", "-m", "second"]);
+    let secondary_head = git(&secondary, &["rev-parse", "HEAD"]);
+    let mut second_repository = repository.clone();
+    second_repository.id = "second".into();
+    second_repository.relative_destination = "second".into();
+    let mirror_dir = temp.path().join("mirror");
+    fs::create_dir_all(&mirror_dir).unwrap();
+    let snapshot = crate::snapshot::capture_live_workspace_snapshot(
+        &SystemGit,
+        &checkout,
+        &mirror_dir.join("pack"),
+        None,
+        None,
+    )
+    .unwrap();
+    if let Some(pack) = &snapshot.pack {
+        fs::copy(pack, mirror_dir.join("pack")).unwrap();
+    }
+    fs::write(
+        mirror_dir.join("metadata"),
+        serde_json::to_vec(&snapshot.metadata).unwrap(),
+    )
+    .unwrap();
+    fs::write(
+        mirror_dir.join("checkout"),
+        br#"{"checkout_subdirectory":null}"#,
+    )
+    .unwrap();
+    let second_snapshot = crate::snapshot::capture_live_workspace_snapshot(
+        &SystemGit,
+        &secondary,
+        &mirror_dir.join("second-pack"),
+        None,
+        None,
+    )
+    .unwrap();
+    if let Some(pack) = &second_snapshot.pack {
+        fs::copy(pack, mirror_dir.join("second-pack")).unwrap();
+    }
+    fs::write(
+        mirror_dir.join("second-metadata"),
+        serde_json::to_vec(&second_snapshot.metadata).unwrap(),
+    )
+    .unwrap();
+    fs::write(mirror_dir.join("native"), b"native\npartial").unwrap();
+    let mut files = Vec::new();
+    let mut add = |name: &str, storage: &str, kind| {
+        let bytes = fs::read(mirror_dir.join(storage)).unwrap();
+        let hash = lower_hex(Sha256::digest(&bytes));
+        files.push(ManifestFile {
+            path: name.into(),
+            sync_type: kind,
+            inode: None,
+            storage: storage.into(),
+            len: bytes.len() as u64,
+            sha256: (kind == SyncType::WholeFile).then(|| hash.clone()),
+            chunk_hashes: if kind == SyncType::AppendLog {
+                vec![hash]
+            } else {
+                vec![]
+            },
+            tail_sha256: None,
+            page_size: None,
+            page_hashes: vec![],
+            patches: vec![],
+        });
+    };
+    add(
+        "git/second/metadata.json",
+        "second-metadata",
+        SyncType::WholeFile,
+    );
+    add("git/second/checkout.json", "checkout", SyncType::WholeFile);
+    if second_snapshot.pack.is_some() {
+        add("git/second/pack", "second-pack", SyncType::WholeFile);
+    }
+    add("git/metadata.json", "metadata", SyncType::WholeFile);
+    add("git/checkout.json", "checkout", SyncType::WholeFile);
+    if snapshot.pack.is_some() {
+        add("git/pack", "pack", SyncType::WholeFile);
+    }
+    add(
+        &format!("native/sessions/2026/08/09/rollout-{NATIVE}.jsonl"),
+        "native",
+        SyncType::AppendLog,
+    );
+    let manifest = Manifest {
+        repositories_covered: vec![repository.id.clone(), "second".into()],
+        files,
+        worker_fields_ordinal: 0,
+        trigger: "test".into(),
+        git: GitCapture::Captured,
+        git_ordinal: None,
+        git_notices: vec![],
+    };
+    let archive = synthesize_mirror_archive_repositories(
+        &mirror_dir,
+        &manifest,
+        spec.canonical_session,
+        spec.session,
+        spec.target,
+        spec.bundle,
+        vec![repository, second_repository],
+        temp.path(),
+    )
+    .unwrap();
+    let workspace = temp.path().join("restored");
+    fs::create_dir_all(&workspace).unwrap();
+    let primary = workspace.join("app");
+    git(
+        &workspace,
+        &[
+            "clone",
+            "--no-checkout",
+            origin.to_str().unwrap(),
+            primary.to_str().unwrap(),
+        ],
+    );
+    let second_target = workspace.join("second");
+    git(
+        &workspace,
+        &[
+            "clone",
+            "--no-checkout",
+            origin.to_str().unwrap(),
+            second_target.to_str().unwrap(),
+        ],
+    );
+    let home = temp.path().join("restored-home");
+    restore_checkpoint(
+        &CheckpointRestoreSpec {
+            archive_path: archive.path.clone(),
+            workspace_root: workspace,
+            report_root: None,
+            relay_root: temp.path().join("restored-relay"),
+            harness_home: home.clone(),
+            restore_repositories: true,
+            restore_native: true,
+            queue_policy: QueueRestorePolicy::Restore,
+            primary_repository_root: Some(primary.clone()),
+        },
+        &SystemGit,
+    )
+    .unwrap();
+    assert_eq!(git(&primary, &["rev-parse", "HEAD"]), expected);
+    assert_eq!(git(&second_target, &["rev-parse", "HEAD"]), secondary_head);
+    assert_eq!(
+        fs::read(second_target.join("other")).unwrap(),
+        b"second work"
+    );
+    assert_eq!(
+        fs::read(home.join(format!("sessions/2026/08/09/rollout-{NATIVE}.jsonl"))).unwrap(),
+        b"native\n"
+    );
+}
