@@ -5517,7 +5517,6 @@ mod preparation_tests {
         shared.close_socket(root.path()).unwrap();
         assert!(!path.exists());
         shared.stop();
-
     }
 
     async fn start_control_server(
