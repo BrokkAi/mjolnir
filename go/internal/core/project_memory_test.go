@@ -380,6 +380,50 @@ func TestSwapCanonicalReportsAChangedVersionWithoutWriting(t *testing.T) {
 	}
 }
 
+// Hard-won: e0573215d: interrupted delivery could advance its record before directory changes were durable.
+func TestDeliveryRetriesSyncOfAllPotentiallyChangedDirectoriesDeepestFirst(t *testing.T) {
+	temp := t.TempDir()
+	root := filepath.Join(temp, "memory")
+	writeMemoryFixture(t, filepath.Join(root, "notes/old/remove.md"), "old")
+	handout := memorySnapshotOf(map[string]string{"/notes/old/remove.md": "old"})
+	incoming := memorySnapshotOf(map[string]string{"/notes/new/deep/note.md": "new"})
+	preparedHandout := mustMemory(PrepareMemoryTree(&handout))
+	preparedIncoming := mustMemory(PrepareMemoryTree(&incoming))
+	store := NewProjectMemoryStore(root)
+	if _, err := store.applyDeliveryWithSync(&preparedHandout, &preparedIncoming, MemoryApplyModeDelivery,
+		func(string, *ConfinedDir) error { return errors.New("injected directory sync failure") }); err == nil {
+		t.Fatal("the failed sync was not reported")
+	}
+	if _, err := os.Stat(filepath.Join(root, "notes/old/remove.md")); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("remove.md survived: %v", err)
+	}
+	if got := readMemoryFixture(t, filepath.Join(root, "notes/new/deep/note.md")); got != "new" {
+		t.Fatalf("note.md = %q", got)
+	}
+	var synced []string
+	if _, err := store.applyDeliveryWithSync(&preparedHandout, &preparedIncoming, MemoryApplyModePreserveEdits,
+		func(path string, directory *ConfinedDir) error {
+			synced = append(synced, path)
+			if directory != nil {
+				return directory.sync()
+			}
+			return SyncDirectory(path)
+		}); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{
+		filepath.Join(root, "notes/new/deep"),
+		filepath.Join(root, "notes/new"),
+		filepath.Join(root, "notes/old"),
+		filepath.Join(root, "notes"),
+		root,
+		temp,
+	}
+	if !slices.EqualFunc(synced, want, PathEqual) {
+		t.Fatalf("synced %q, want %q", synced, want)
+	}
+}
+
 // Hard-won: 518a785f0: a project merge committed an unrenderable tree before rendering.
 func TestProjectMergeRejectsUnrenderableTreeBeforeWritingDestination(t *testing.T) {
 	directory := memoryRenderTempDir(t)
@@ -579,6 +623,7 @@ func TestCanonicalInterruptedBeforeRenamePreservesPreviousFile(t *testing.T) {
 }
 
 // Hard-won: 1e7e59c0d: non-UTF-8 legacy documents blocked canonical migration.
+// Hard-won: e0573215d: unsupported names blocked canonical migration.
 func TestCanonicalMigrationAndRenderNeverReadStaleDirectory(t *testing.T) {
 	log := NewCapturedLog()
 	previous := slog.Default()
@@ -589,6 +634,7 @@ func TestCanonicalMigrationAndRenderNeverReadStaleDirectory(t *testing.T) {
 	root := filepath.Join(projects, "project/memory")
 	writeMemoryFixture(t, filepath.Join(root, "MEMORY.md"), "legacy")
 	writeMemoryFixture(t, filepath.Join(root, "sub/note.md"), "note")
+	writeMemoryFixture(t, filepath.Join(root, "skills"), "unsupported name kept in backup")
 	writeMemoryFixture(t, filepath.Join(root, "empty.md"), "")
 	writeMemoryFixture(t, filepath.Join(root, "whitespace.md"), " \n\t")
 	writeMemoryFixture(t, filepath.Join(root, ".hidden"), "hidden")
@@ -651,6 +697,14 @@ func TestCanonicalMigrationAndRenderNeverReadStaleDirectory(t *testing.T) {
 	}
 	assertMemorySnapshot(t, mustMemory(ReadCanonical(root)), expected)
 	backup := filepath.Join(filepath.Dir(root), "memory.pre-migration.1")
+	if got := readMemoryFixture(t, filepath.Join(backup, "skills")); got != "unsupported name kept in backup" {
+		t.Fatalf("backup skills = %q", got)
+	}
+	if !slices.ContainsFunc(warnings, func(line string) bool {
+		return strings.Contains(line, "project") && strings.Contains(line, "/skills") && strings.Contains(line, "name memory cannot hold")
+	}) {
+		t.Fatalf("warnings = %q", warnings)
+	}
 	for path, want := range map[string]string{".hidden": "hidden", "sub/.hidden": "nested hidden", "topic/.secret": "secret"} {
 		if got := readMemoryFixture(t, filepath.Join(backup, path)); got != want {
 			t.Fatalf("backup %s = %q", path, got)

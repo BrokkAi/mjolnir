@@ -1484,6 +1484,17 @@ func (s *ProjectMemoryStore) ReplaceTree(tree *ProjectMemorySnapshot) (bool, err
 // tree. The result is handout-based, before verification against the
 // replica.
 func (s *ProjectMemoryStore) ApplyDelivery(handout, incoming *PreparedMemoryTree, mode MemoryApplyMode) (MemoryApplyResult, error) {
+	return s.applyDeliveryWithSync(handout, incoming, mode, func(path string, directory *ConfinedDir) error {
+		if directory != nil {
+			return directory.sync()
+		}
+		return SyncDirectory(path)
+	})
+}
+
+// applyDeliveryWithSync is ApplyDelivery with the directory sync it makes
+// before returning: a directory handle, or nil and a path to sync by name.
+func (s *ProjectMemoryStore) applyDeliveryWithSync(handout, incoming *PreparedMemoryTree, mode MemoryApplyMode, sync func(string, *ConfinedDir) error) (MemoryApplyResult, error) {
 	root, err := ConfinedDirOpenRoot(s.root)
 	if err != nil {
 		return MemoryApplyResult{}, err
@@ -1593,6 +1604,46 @@ func (s *ProjectMemoryStore) ApplyDelivery(handout, incoming *PreparedMemoryTree
 			}
 		} else if differs {
 			preservedEdits[incoming.paths[relative]] = struct{}{}
+		}
+	}
+	if root != nil {
+		// A prior interrupted apply may have changed paths that already
+		// match now. Sync every potentially affected ancestor on recovery
+		// too, including parents of created or removed directories.
+		directorySet := map[string]struct{}{}
+		for _, tree := range []*PreparedMemoryTree{handout, incoming} {
+			for path := range tree.files {
+				for relative, ok := memoryPathParent(path); ok; relative, ok = memoryPathParent(relative) {
+					directorySet[relative] = struct{}{}
+				}
+			}
+		}
+		directories := sortedRelativeMemoryPaths(directorySet)
+		slices.SortStableFunc(directories, func(a, b string) int {
+			return len(PathComponents(b)) - len(PathComponents(a))
+		})
+		for _, relative := range directories {
+			directory, err := openMemoryDirectory(root, relative)
+			if err != nil {
+				return MemoryApplyResult{}, err
+			}
+			if directory == nil {
+				continue
+			}
+			err = sync(directory.Path(), directory)
+			closeConfinedDir(directory)
+			if err != nil {
+				return MemoryApplyResult{}, err
+			}
+		}
+		// The replica root itself may have been created by this apply or by
+		// an interrupted earlier attempt.
+		parent, ok := memoryPathParent(s.root)
+		if !ok || parent == "" {
+			parent = "."
+		}
+		if err := sync(parent, nil); err != nil {
+			return MemoryApplyResult{}, err
 		}
 	}
 	return MemoryApplyResult{Base: base, PreservedEdits: preservedEdits}, nil
