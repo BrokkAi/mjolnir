@@ -3482,6 +3482,9 @@ type RelayResponsePayloadChangeObserved struct {
 	StateDigest          string `json:"state_digest"`
 	SubagentQueueChanged bool   `json:"subagent_queue_changed"`
 	GuardianQueueChanged bool   `json:"guardian_queue_changed,omitempty"`
+	// GitRefsChanged is a connection-only, coalesced ref-change
+	// notification (protocol 103).
+	GitRefsChanged bool `json:"git_refs_changed,omitempty"`
 }
 
 func (RelayResponsePayloadChangeObserved) isRelayResponsePayload() {}
