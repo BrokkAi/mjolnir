@@ -71,6 +71,7 @@ mod mirror_tests {
         let source = temp.path().join("source");
         git(&source, &["config", "user.email", "test@example.com"]);
         git(&source, &["config", "user.name", "Test"]);
+        std::fs::write(source.join(".gitattributes"), b"tracked -text\n").unwrap();
         std::fs::write(source.join("tracked"), b"base\n").unwrap();
         git(&source, &["add", "tracked"]);
         git(&source, &["commit", "-m", "base"]);

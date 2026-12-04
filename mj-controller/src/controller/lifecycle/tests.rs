@@ -4333,12 +4333,14 @@ async fn lifecycle_recovers_published_suspend_and_seals_newer_destroying_generat
         session.state = SessionState::Closing;
         session.target = None;
         let worker_root = tempfile::tempdir().unwrap();
+        let project_directory = worker_root.path().join(id);
+        std::fs::create_dir_all(&project_directory).unwrap();
         if missing_file {
-            let worker_root = worker_root.path().join(id);
-            std::fs::create_dir_all(&worker_root).unwrap();
-            session.target = Some(Box::new(TargetLocator::LocalBare { worker_root }));
+            session.target = Some(Box::new(TargetLocator::LocalBare {
+                worker_root: project_directory.clone(),
+            }));
         }
-        session.project_directory = Some("/project".into());
+        session.project_directory = Some(project_directory);
         let mut controller = Controller {
             config: Config::default(),
             state: State {
