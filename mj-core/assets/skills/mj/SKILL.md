@@ -260,7 +260,8 @@ When Mjolnir itself misbehaves (the `mj` CLI, the daemon, the dashboard, the
 `mj-agents` tools, or session lifecycle), or the user asks you to report a
 problem with it, offer to file an issue on `BrokkAi/mjolnir`. Do not report
 problems in the harness, the model provider, or the user's own project.
-Nothing leaves the machine until the user says yes.
+Apart from the generic duplicate search in step 1, nothing leaves the
+machine until the user says yes.
 
 1. Look for an existing report:
    `gh issue list -R BrokkAi/mjolnir --state all --search "<keywords>"`.
@@ -268,8 +269,10 @@ Nothing leaves the machine until the user says yes.
    only generic words for the Mjolnir feature and the symptom, never raw error
    text, paths, hostnames, or repository names. If one matches, tell the user
    and offer to add a comment to that issue instead of opening a new one.
-2. Write the body to a new file, for example
-   `body=$(mktemp "${TMPDIR:-/tmp}/mj-bug-report.XXXXXX")`. Include what
+2. Create a new file with `mktemp "${TMPDIR:-/tmp}/mj-bug-report.XXXXXX"`
+   and write the body to the path it prints; use that literal path in every
+   later command, because shell variables do not survive between tool calls.
+   Include what
    happened, what you expected, steps to reproduce, the exact error text,
    `mj --version`, the operating system and architecture, the harness and
    target kind (localhost, container, SSH, EC2), and the relevant entries from
@@ -286,8 +289,8 @@ Nothing leaves the machine until the user says yes.
    and ask the user to read it and say whether to send it. Do not paste the
    body into the question. The user may edit the file before answering.
 5. Only after an explicit yes, send exactly what was approved. A new issue:
-   `gh issue create -R BrokkAi/mjolnir --title "<title>" --body-file "$body"`.
-   A comment: `gh issue comment <number> -R BrokkAi/mjolnir --body-file "$body"`.
+   `gh issue create -R BrokkAi/mjolnir --title "<title>" --body-file <path>`.
+   A comment: `gh issue comment <number> -R BrokkAi/mjolnir --body-file <path>`.
    `--body-file` picks up the user's edits. Give the user the resulting URL.
    Never send without that yes, and never send the same report twice.
 
