@@ -529,6 +529,18 @@ pub fn set_startup_delivery_accepted(command_id: &str, ordinal: Option<u64>) -> 
     })
 }
 
+/// A seeded worker's receipt can supersede a deferred startup rejection.
+pub fn accept_rejected_startup_delivery(command_id: &str, ordinal: Option<u64>) -> Result<()> {
+    let command_id = command_id.to_owned();
+    submit_database_write("reconcile rejected startup delivery", move |connection| {
+        ensure!(connection.execute(
+            "UPDATE startup_steps SET phase='accepted',accepted_ordinal=?2,error=NULL WHERE command_id=?1 AND group_id IS NOT NULL AND phase='rejecting'",
+            params![command_id, ordinal],
+        )? == 1, "startup rejection changed before receipt reconciliation");
+        Ok(())
+    })
+}
+
 pub fn fail_startup_group(session_id: &str, group_id: &str, error: &str) -> Result<()> {
     let session_id = session_id.to_owned();
     let group_id = group_id.to_owned();

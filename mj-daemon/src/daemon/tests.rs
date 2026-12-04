@@ -14635,7 +14635,7 @@ async fn initial_worker_receipts_settle_after_the_first_turn_has_already_parked(
 }
 
 #[cfg(unix)]
-async fn deferred_startup_rejection_reports_to_parent(name: &str, persisted: bool) {
+async fn deferred_startup_rejection_reports_to_parent(name: &str, persisted: bool, accepted: bool) {
     use mj_controller::controller::checkpoint::stand_in::LATCH_RELAY_SESSION as CHILD;
     use mj_controller::recovery_gate::BackgroundWork;
     const PARENT: &str = "parent-startup";
@@ -14659,26 +14659,33 @@ async fn deferred_startup_rejection_reports_to_parent(name: &str, persisted: boo
     }));
     let relation = runtime_test_subagent(CHILD, PARENT);
     let group = relation.startup_group_id();
-    let (command_id, step) = super::startup_followup::api_followup_steps(
+    let steps = super::startup_followup::api_followup_steps(
         &group,
         crate::server::api::StartFollowup {
             model: Some("requested-model".into()),
+            prompt: Some("initial brief".into()),
             ..Default::default()
         },
-    )
-    .remove(0);
+    );
+    let command_id = steps[0].0.clone();
+    let prompt_id = steps[1].0.clone();
     mj_controller::database::register_subagent_with_startup(
         &child,
         &relation,
-        vec![mj_controller::database::StartupDelivery {
-            session_id: CHILD.into(),
-            command_id: command_id.clone(),
-            step_json: serde_json::to_string(&step).unwrap(),
-            phase: "pending".into(),
-            group_id: Some(group.clone()),
-            accepted_ordinal: None,
-            error: None,
-        }],
+        steps
+            .into_iter()
+            .map(
+                |(command_id, step)| mj_controller::database::StartupDelivery {
+                    session_id: CHILD.into(),
+                    command_id,
+                    step_json: serde_json::to_string(&step).unwrap(),
+                    phase: "pending".into(),
+                    group_id: Some(group.clone()),
+                    accepted_ordinal: None,
+                    error: None,
+                },
+            )
+            .collect(),
         None,
         None,
         false,
@@ -14764,6 +14771,34 @@ async fn deferred_startup_rejection_reports_to_parent(name: &str, persisted: boo
             .is_empty()
     );
     assert!(!replacement.cancellation().load(Ordering::Acquire));
+    if accepted {
+        let db = rusqlite::Connection::open(mj_controller::database::database_path()).unwrap();
+        db.execute("INSERT INTO session_turn_usage(session_id,command_id,completed_ordinal,body) VALUES (?1,?2,9,?3)", rusqlite::params![CHILD, prompt_id, r#"{"accepted_ordinal":7}"#]).unwrap();
+        state.start_persisted_startup_delivery(row(), &CancellationToken::new());
+        drop(replacement);
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while mj_controller::database::load_startup_group(CHILD, &group)
+                .unwrap()
+                .iter()
+                .any(|step| step.phase != "done")
+            {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(state.session_state(CHILD), Some(SessionState::Running));
+        assert!(
+            mj_controller::database::pending_subagent_finished_children(PARENT)
+                .unwrap()
+                .is_empty()
+        );
+        state.cancel_and_join_startup_prompts().await.unwrap();
+        channels.shutdown.shutdown().await.unwrap();
+        recovery.close();
+        upgrades.shutdown().await.unwrap();
+        return;
+    }
     state.start_persisted_startup_delivery(row(), &CancellationToken::new());
     let targets = channels.targets.clone();
     let refresh = mj_core::runtime::spawn(async move {
@@ -14800,6 +14835,7 @@ async fn seeded_startup_rejection_survives_park_deferral() {
     deferred_startup_rejection_reports_to_parent(
         "seeded_startup_rejection_survives_park_deferral",
         false,
+        false,
     )
     .await;
 }
@@ -14809,6 +14845,18 @@ async fn seeded_startup_rejection_survives_park_deferral() {
 async fn persisted_startup_rejection_survives_park_deferral() {
     deferred_startup_rejection_reports_to_parent(
         "persisted_startup_rejection_survives_park_deferral",
+        true,
+        false,
+    )
+    .await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn deferred_rejection_observes_completed_seeded_brief() {
+    deferred_startup_rejection_reports_to_parent(
+        "deferred_rejection_observes_completed_seeded_brief",
+        false,
         true,
     )
     .await;
