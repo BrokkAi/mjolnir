@@ -313,8 +313,14 @@ pub(super) fn select_restore_source(
                     })
                     .map(|repo| repo.id.clone())
                     .collect()
+            } else if session.project_directory.is_some() || session.managed_worktree.is_some() {
+                if verified.manifest.repositories.is_empty() {
+                    vec!["project".to_owned()]
+                } else {
+                    Vec::new()
+                }
             } else {
-                Vec::new()
+                vec!["unknown repositories".to_owned()]
             };
             Ok((time, missing, verified))
         })();

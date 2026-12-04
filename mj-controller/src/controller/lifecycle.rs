@@ -3022,7 +3022,12 @@ impl Controller {
             "session {session_id} is already inactive"
         );
         let _verifying = ProvisionStageGuard::new(executor, ProvisionStage::Verifying);
-        let source = super::resume::select_restore_source(session, &self.config)?.source;
+        let selection = super::resume::select_restore_source(session, &self.config)?;
+        let source = if selection.missing_repositories.is_empty() {
+            selection.source
+        } else {
+            super::resume::RestoreSource::None
+        };
         let has_verified_source = !matches!(source, super::resume::RestoreSource::None);
         let (verified_checkpoint, clone_prerequisite) = match source {
             super::resume::RestoreSource::Mirror(_) => (
@@ -3381,12 +3386,13 @@ impl Controller {
                     "only an environment owner can retire a deferred target"
                 );
                 let cleanup = || -> Result<()> {
-                    let clone_prerequisite = match super::resume::select_restore_source(
-                        &previous,
-                        &self.config,
-                    )?
-                    .source
-                    {
+                    let selection = super::resume::select_restore_source(&previous, &self.config)?;
+                    ensure!(
+                        selection.missing_repositories.is_empty(),
+                        "deferred target cleanup kept the checkout: recovery copy is missing repositories: {}",
+                        selection.missing_repositories.join(", ")
+                    );
+                    let clone_prerequisite = match selection.source {
                         super::resume::RestoreSource::LegacyArchive(checkpoint) => {
                             super::worktree::clone_retirement_prerequisite_for_checkpoint(
                                 &checkpoint,

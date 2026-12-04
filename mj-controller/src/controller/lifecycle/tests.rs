@@ -116,11 +116,13 @@ fn deferred_cleanup_failure_is_visible_and_successful_retry_clears_it() {
         .sessions
         .get_mut(session_id)
         .unwrap()
-        .checkpoint = Some(Box::new(write_checkpoint_gate_archive(
-        archive_dir.path(),
-        session_id,
-        7,
-    )));
+        .checkpoint = Some(Box::new(
+        crate::controller::test_support::write_network_checkpoint_archive(
+            archive_dir.path(),
+            session_id,
+            7,
+        ),
+    ));
     let persisted = RefCell::new(Vec::new());
     persist_controller_fixture(&mut controller);
     let failure = crate::controller::test_support::worker_test_scope(session_id, || {
@@ -189,11 +191,13 @@ fn deferred_cleanup_persistence_failure_restores_the_stopped_record() {
         .sessions
         .get_mut(session_id)
         .unwrap()
-        .checkpoint = Some(Box::new(write_checkpoint_gate_archive(
-        archive_dir.path(),
-        session_id,
-        7,
-    )));
+        .checkpoint = Some(Box::new(
+        crate::controller::test_support::write_network_checkpoint_archive(
+            archive_dir.path(),
+            session_id,
+            7,
+        ),
+    ));
     let previous = controller.state.sessions[session_id].clone();
     persist_controller_fixture(&mut controller);
     let failure = crate::controller::test_support::worker_test_scope(session_id, || {
@@ -363,7 +367,11 @@ fn podman_close_persists_stopped_before_deferred_storage_cleanup() {
 
     let directory = tempfile::tempdir().unwrap();
     let session_id = "0123456789abcdef0123456789abcdef";
-    let checkpoint = write_checkpoint_gate_archive(directory.path(), session_id, 7);
+    let checkpoint = crate::controller::test_support::write_network_checkpoint_archive(
+        directory.path(),
+        session_id,
+        7,
+    );
     let container_id = targets::resource_name(session_id).unwrap();
     let volume = format!("{container_id}-workspace");
     let mut session = checkpoint_test_session(session_id);
@@ -378,6 +386,10 @@ fn podman_close_persists_stopped_before_deferred_storage_cleanup() {
     }));
     session.checkpoint = Some(Box::new(checkpoint.clone()));
     let mut config = Config::default();
+    config.bundles.insert(
+        session.bundle_id.clone(),
+        crate::controller::test_support::local_bundle(std::path::Path::new("/project")),
+    );
     config.targets.insert(
         "podman".into(),
         TargetTemplate::LocalPodman {
@@ -561,7 +573,11 @@ fn force_stop_reuses_verified_archive_and_leaves_session_resumable() {
     let archive_directory = tempfile::tempdir().unwrap();
     let repository = committed_repository();
     let session_id = "0123456789abcdef0123456789abcdef";
-    let checkpoint = write_checkpoint_gate_archive(archive_directory.path(), session_id, 7);
+    let checkpoint = crate::controller::test_support::write_network_checkpoint_archive(
+        archive_directory.path(),
+        session_id,
+        7,
+    );
     let mut session = managed_worktree_session(repository.path(), session_id);
     let worktree = session.managed_worktree.clone().unwrap();
     session.state = SessionState::Running;
@@ -2515,6 +2531,14 @@ fn removing_a_cached_container_releases_its_workspaces_from_the_shared_cache() {
     let executor = RecordingTargets::default();
 
     persist_controller_fixture(&mut controller);
+    let manifest = serde_json::json!({
+        "files": [], "repositories_covered": ["app", "lib"],
+        "primary_repository": "app", "worker_fields_ordinal": 0,
+        "trigger": "test", "git": {"type": "borrowed"}, "git_ordinal": null,
+        "git_notices": []
+    });
+    crate::database::publish_generation(session_id, 1, 0, "complete", &manifest.to_string())
+        .unwrap();
     crate::controller::test_support::worker_test_scope(session_id, || {
         controller.cleanup_stopped_target_with(session_id, &executor, |_| Ok(()))
     })
@@ -3788,7 +3812,8 @@ fn suspend_without_checkpoint_falls_back_to_verified_archive() {
     let mut session = checkpoint_test_session(id);
     session.state = SessionState::Running;
     session.project_directory = Some(directory.path().join("checkout"));
-    let mut archive = write_checkpoint_gate_archive(directory.path(), id, 7);
+    let mut archive =
+        crate::controller::test_support::write_network_checkpoint_archive(directory.path(), id, 7);
     archive.created_at = "2020-01-01T00:00:00Z".into();
     session.checkpoint = Some(Box::new(archive.clone()));
     let mut controller = Controller {
