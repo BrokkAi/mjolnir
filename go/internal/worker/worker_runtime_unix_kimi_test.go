@@ -80,6 +80,14 @@ func kimiMonitorTurnUsage(time int64, input, output uint64) string {
 	return fmt.Sprintf(`{"type":"usage.record","model":"kimi-code/k3","usage":{"inputOther":%d,"output":%d,"inputCacheRead":0,"inputCacheCreation":0},"usageScope":"turn","time":%d}`, input, output, time)
 }
 
+func kimiMonitorTaskStarted(taskID string, time int64) string {
+	return fmt.Sprintf(`{"type":"task.started","agentId":"main","info":{"taskId":%q,"description":"background work","status":"running","detached":true,"startedAt":%d,"kind":"process","agentId":"main","parentToolCallId":"call_bash"},"time":%d}`, taskID, time, time)
+}
+
+func kimiMonitorTaskTerminated(taskID string, time int64) string {
+	return fmt.Sprintf(`{"type":"task.terminated","agentId":"main","info":{"taskId":%q,"description":"background work","status":"completed","detached":true,"kind":"process","agentId":"main","parentToolCallId":"call_bash"},"time":%d}`, taskID, time)
+}
+
 func kimiMonitorPromptCommand(text string) core.RelayCommand {
 	return core.RelayCommandPrompt{Prompt: []acpschema.ContentBlock{acpFeaturesText(text)}}
 }
@@ -132,7 +140,7 @@ func TestAStartupNotificationTurnIsHeldUntilTheSessionOpens(t *testing.T) {
 	if err := prepareKimiRuntimeEvent(ctx, monitor, relay, &started); err != nil {
 		t.Fatal(err)
 	}
-	if monitor.startupTurns == nil || len(*monitor.startupTurns) != 1 {
+	if monitor.startupTurns == nil || len(monitor.startupTurns.turns) != 1 {
 		t.Fatalf("the startup scan captured the notification opener: %v", monitor.startupTurns)
 	}
 	if got := kimiMonitorEventCount(t, relay, kimiMonitorIsStarted); got != 0 {
@@ -188,6 +196,62 @@ func TestAStartupNotificationTurnIsHeldUntilTheSessionOpens(t *testing.T) {
 	}
 }
 
+func TestATaskThatStartsAndEndsBeforeSessionOpenArmsTheWindowAfterFlush(t *testing.T) {
+	fixture := kimiMonitorTestFixture(t, "")
+	durable, err := DurableRelayOpen(filepath.Join(fixture.temp, "relay"), kimiMonitorTestSession, "1.0.0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	durable.SetBackgroundWorkPolicy(BackgroundWorkPolicyKimiTasks)
+	durable.SetHarnessTurnPolicy(HarnessTurnPolicyKimiNative)
+	if _, err := durable.RecordObservation(rtAgentInitialized(nil)); err != nil {
+		t.Fatal(err)
+	}
+	relay := NewRelayCell(durable)
+	monitor := newKimiTaskMonitor(kimiHome{path: fixture.home})
+	ctx := context.Background()
+	var started core.RuntimeEvent = core.RuntimeEventSessionStarted{NativeSessionID: kimiMonitorTestSession}
+	if err := prepareKimiRuntimeEvent(ctx, monitor, relay, &started); err != nil {
+		t.Fatal(err)
+	}
+
+	// The task starts and terminates between two polls, so the task-level
+	// snapshot never contains it; only the follower's fresh termination id
+	// reports it. It is held until the session-opened event flushes.
+	kimiMonitorAppend(t, fixture.wire,
+		kimiMonitorTaskStarted("bash-between-scans", 1_000),
+		kimiMonitorTaskTerminated("bash-between-scans", 1_010))
+	if err := monitor.refresh(ctx, relay, true); err != nil {
+		t.Fatal(err)
+	}
+	imminent := func() bool {
+		guard := relay.Lock()
+		defer guard.Unlock()
+		facts := guard.ActivityFacts()
+		return core.TurnImminent(&facts, core.EpochMillis())
+	}
+	if imminent() {
+		t.Fatal("a termination observed during setup must not be fed before SessionOpened")
+	}
+
+	if _, err := recordRuntimeEvent(relay, map[string]core.RelayCommand{}, started); err != nil {
+		t.Fatal(err)
+	}
+	var configured core.RuntimeEvent = core.RuntimeEventSessionConfigured{ConfigOptions: []acpschema.SessionConfigOption{}}
+	if err := prepareKimiRuntimeEvent(ctx, monitor, relay, &configured); err != nil {
+		t.Fatal(err)
+	}
+	guard := relay.Lock()
+	commands := len(guard.OperationalState().BackgroundCommands)
+	guard.Unlock()
+	if commands != 0 {
+		t.Fatal("no task-level snapshot ever contained the task")
+	}
+	if !imminent() {
+		t.Fatal("the flushed termination arms the notification-turn window")
+	}
+}
+
 func TestPromptUsageAndFailureStayWithThePromptOwnedTurn(t *testing.T) {
 	fixture := kimiMonitorTestFixture(t, "")
 	durable, err := DurableRelayOpen(filepath.Join(fixture.temp, "relay"), kimiMonitorTestSession, "1.0.0")
@@ -212,11 +276,28 @@ func TestPromptUsageAndFailureStayWithThePromptOwnedTurn(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// The boundary scan ends the prompt's turn and opens (and ends) Kimi's
-	// notification successor in the same append. Its different usage and
-	// failure must not become the prompt's.
+	// An earlier poll already identifies the prompt's own turn as open, so
+	// the boundary scan below only carries its final records; the stale open
+	// view is not enough to recover either usage or the failure.
+	kimiMonitorAppend(t, fixture.wire, kimiMonitorPromptTurn(1, started+1))
+	if err := monitor.refresh(ctx, relay, true); err != nil {
+		t.Fatal(err)
+	}
+	if tracked := monitor.promptTurn(); tracked == nil || tracked.ID == nil || *tracked.ID != *KimiNativeTurnNumber(1) {
+		t.Fatalf("the prompt's own turn is tracked while it is open: %#v", tracked)
+	}
+	if monitor.promptDiagnostic() != nil {
+		t.Fatal("no failure yet")
+	}
+	if monitor.promptTracking == nil || monitor.promptTracking.usage != nil {
+		t.Fatalf("tracking %#v", monitor.promptTracking)
+	}
+
+	// The boundary scan ends the tracked prompt turn and opens (and ends)
+	// Kimi's notification successor in the same append. Its different usage
+	// and failure must not become the prompt's, and the prompt's own final
+	// usage/failure must come from the retained replacement record.
 	kimiMonitorAppend(t, fixture.wire,
-		kimiMonitorPromptTurn(1, started+1),
 		kimiMonitorTurnUsage(started+2, 10, 2),
 		kimiMonitorTurnFailed(1, started+3, "prompt provider failure"),
 		kimiMonitorNotificationTurn(2, started+4),

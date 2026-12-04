@@ -650,7 +650,7 @@ func (r *DurableRelay) promoteHeldHarnessTurn() error {
 			// A task settled while the prompt ran and no successor covers the
 			// notification turn it promises: open the bounded gap now that no
 			// prompt is in flight.
-			r.armKimiTaskSettlementWindow()
+			r.refreshKimiTaskWindow()
 			if err := r.persistActivityTransition(); err != nil {
 				return err
 			}
@@ -725,11 +725,19 @@ func (r *DurableRelay) KimiBackgroundTasksChanged(tasks []KimiBackgroundTask, ob
 	// and counting it would arm a stale 60 s window.
 	answered := r.kimiNotificationTasksThisScan
 	r.kimiNotificationTasksThisScan = map[string]struct{}{}
-	var terminatedIDs []string
-	for _, id := range slices.Sorted(maps.Keys(r.kimiActiveTaskIDs)) {
-		if _, active := activeTaskIDs[id]; active {
-			continue
+	freshTerminations := r.kimiFreshTaskTerminations
+	r.kimiFreshTaskTerminations = map[string]struct{}{}
+	candidates := maps.Clone(freshTerminations)
+	if candidates == nil {
+		candidates = map[string]struct{}{}
+	}
+	for id := range r.kimiActiveTaskIDs {
+		if _, active := activeTaskIDs[id]; !active {
+			candidates[id] = struct{}{}
 		}
+	}
+	var terminatedIDs []string
+	for _, id := range slices.Sorted(maps.Keys(candidates)) {
 		if _, done := answered[id]; done {
 			continue
 		}
@@ -744,7 +752,7 @@ func (r *DurableRelay) KimiBackgroundTasksChanged(tasks []KimiBackgroundTask, ob
 		if r.snapshot.ActivePrompt == nil && r.snapshot.HarnessTurn == nil {
 			// Nothing is running that could answer the terminations; open
 			// their bounded gap until the notification turns arrive.
-			r.armKimiTaskSettlementWindow()
+			r.refreshKimiTaskWindow()
 		}
 	}
 	r.kimiObservedTaskIDs = observedTaskIDs
@@ -1269,6 +1277,9 @@ func (r *DurableRelay) forgetHarnessProcesses() {
 	r.kimiHeldNativeTurns = nil
 	r.kimiTaskSettlementsPending = nil
 	clear(r.kimiNotificationTasksThisScan)
+	clear(r.kimiFreshTaskTerminations)
+	r.kimiDeferredNativeTurn = nil
+	r.kimiTaskWindowDeadlineAtMs = nil
 	clear(r.kimiActiveTaskIDs)
 	clear(r.agentTerminalToolCalls)
 	r.foregroundTools.Clear()

@@ -11253,3 +11253,87 @@ func TestKimiNativeTerminationAndOpenerInOneScanLeaveNoIdleGap(t *testing.T) {
 		t.Fatalf("%d starts", started)
 	}
 }
+
+func kimiWireTaskRecord(kind, taskID string, time int64) any {
+	status := "completed"
+	if kind == "started" {
+		status = "running"
+	}
+	var endedAt any
+	if kind == "terminated" {
+		endedAt = time + 1
+	}
+	return jsonvalue.Object{
+		{Key: "type", Value: "task." + kind},
+		{Key: "agentId", Value: "main"},
+		{Key: "info", Value: jsonvalue.Object{
+			{Key: "taskId", Value: taskID},
+			{Key: "description", Value: "background build"},
+			{Key: "status", Value: status},
+			{Key: "detached", Value: true},
+			{Key: "startedAt", Value: time},
+			{Key: "endedAt", Value: endedAt},
+			{Key: "kind", Value: "process"},
+			{Key: "agentId", Value: "main"},
+		}},
+		{Key: "time", Value: time},
+	}
+}
+
+func kimiWireNotificationTurnFor(taskID string, turnID uint64, time int64) any {
+	return jsonvalue.Object{
+		{Key: "type", Value: "turn.prompt"},
+		{Key: "agentId", Value: "main"},
+		{Key: "turnId", Value: turnID},
+		{Key: "trigger", Value: "notify"},
+		{Key: "origin", Value: jsonvalue.Object{
+			{Key: "kind", Value: "task"},
+			{Key: "taskId", Value: taskID},
+			{Key: "status", Value: "completed"},
+			{Key: "notificationId", Value: "task:" + taskID + ":completed"},
+		}},
+		{Key: "time", Value: time},
+	}
+}
+
+func TestKimiNativeWireTaskThatStartsAndEndsBetweenScansArmsTheGap(t *testing.T) {
+	temp := t.TempDir()
+	home, wire := kimiWireRuntimeFixture(t, temp)
+	relay := NewRelayCell(kimiNativeTestRelay(t, filepath.Join(temp, "relay")))
+	monitor := newKimiTaskMonitor(kimiHome{path: home})
+	ctx := context.Background()
+	runtimeRelayMust(t, monitor.attach(ctx, runtimeRelayTestsSessionID, relay))
+	flushKimiStartupTurns(t, ctx, monitor, relay)
+
+	// Both records arrive in one incremental append; the task level never
+	// contains the task, so only the follower's fresh termination reports
+	// it.
+	appendKimiRuntimeWire(t, wire,
+		kimiWireTaskRecord("started", "bash-one-scan", 1_000),
+		kimiWireTaskRecord("terminated", "bash-one-scan", 1_001))
+	runtimeRelayMust(t, monitor.refresh(ctx, relay, true))
+	guard := relay.Lock()
+	operational := guard.OperationalState()
+	guard.Unlock()
+	if len(operational.BackgroundCommands) != 0 {
+		t.Fatalf("background %#v", operational.BackgroundCommands)
+	}
+	if operational.TaskSettledAtMs == nil {
+		t.Fatal("the between-scans termination arms its notification gap")
+	}
+	if operational.HarnessTurn != nil {
+		t.Fatal("no turn yet")
+	}
+
+	appendKimiRuntimeWire(t, wire, kimiWireNotificationTurnFor("bash-one-scan", 1, 1_002))
+	runtimeRelayMust(t, monitor.refresh(ctx, relay, true))
+	guard = relay.Lock()
+	defer guard.Unlock()
+	operational = guard.OperationalState()
+	if operational.HarnessTurn == nil {
+		t.Fatal("the matching notification turn opens")
+	}
+	if operational.TaskSettledAtMs != nil {
+		t.Fatal("the notification turn answers the termination")
+	}
+}

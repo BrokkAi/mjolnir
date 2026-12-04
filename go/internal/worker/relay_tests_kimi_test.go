@@ -739,3 +739,198 @@ func TestKimiNativeUnmatchedTerminationExpiresInsteadOfRearming(t *testing.T) {
 		t.Fatal("an expired unmatched termination must not re-arm on a later completion")
 	}
 }
+
+func kimiPendingTaskIDs(relay *DurableRelay) []string {
+	var ids []string
+	for _, settlement := range relay.kimiTaskSettlementsPending {
+		if settlement.taskID != nil {
+			ids = append(ids, *settlement.taskID)
+		}
+	}
+	return ids
+}
+
+func kimiSettledAt(t *testing.T, facts core.ActivityFacts, want int64) {
+	t.Helper()
+	if facts.TaskSettledAtMs == nil || *facts.TaskSettledAtMs != want {
+		t.Fatalf("task settled at %v, want %d", facts.TaskSettledAtMs, want)
+	}
+}
+
+func TestKimiNativeOpenerDuringAConfigRequestIsReconciledBeforeQueueRelease(t *testing.T) {
+	relay := kimiNativeRelay(t, t.TempDir())
+	submitRelay(relay, "config-cmd", setConfig("model", "kimi-k3"))
+	rtEqual(t, len(rtMust(relay.ClaimPendingCommands(true))), 1)
+	rtNoErr(relay.KimiNativeTurnsChanged([]KimiNativeTurn{kimiNotificationTurn(1, 1_000, false)}))
+	if relay.snapshot.HarnessTurn != nil {
+		t.Fatal("a configuration request owns the boundary")
+	}
+	if relay.kimiDeferredNativeTurn == nil {
+		t.Fatal("the opener is retained")
+	}
+	submitRelay(relay, "queued-after-config", prompt("next"))
+
+	rtMust(relay.RecordCommandCompleted("config-cmd", core.RelayCommandOutcomeConfigured{}))
+	turn := relay.snapshot.AutonomousHarnessTurn()
+	if turn == nil {
+		t.Fatal("the deferred opener is reconciled at config completion")
+	}
+	configCompleted := uint64(0)
+	found := false
+	for _, event := range rtMust(relay.EventsAfter(0, core.RelayEventGenesisDigest)) {
+		if completed, ok := event.Observation.(core.RelayObservationCommandCompleted); ok && completed.CommandID == "config-cmd" {
+			configCompleted, found = event.Ordinal, true
+			break
+		}
+	}
+	if !found {
+		t.Fatal("the config completion is journaled")
+	}
+	if !(turn.FirstOrdinal > configCompleted) {
+		t.Fatalf("turn %d, config %d", turn.FirstOrdinal, configCompleted)
+	}
+	rtEqual(t, queuedCommandIDs(relay), []string{"queued-after-config"})
+	if len(rtMust(relay.ClaimPendingCommands(true))) != 0 {
+		t.Fatal("the reconciled harness turn holds queued work")
+	}
+	rtNoErr(relay.KimiNativeTurnsChanged([]KimiNativeTurn{kimiNotificationTurn(1, 1_000, true)}))
+	rtEqual(t, rtMust(relay.ClaimPendingCommands(true))[0].CommandID, "queued-after-config")
+}
+
+func TestKimiNativeOpenerEndingDuringAConfigRequestSettlesAtReconciliation(t *testing.T) {
+	relay := kimiNativeRelay(t, t.TempDir())
+	submitRelay(relay, "config-cmd", setConfig("model", "kimi-k3"))
+	rtMust(relay.ClaimPendingCommands(true))
+	rtNoErr(relay.KimiNativeTurnsChanged([]KimiNativeTurn{kimiNotificationTurn(1, 1_000, true)}))
+	rtEqual(t, len(kimiHarnessTurnEvents(relay)), 0)
+	rtMust(relay.RecordCommandCompleted("config-cmd", core.RelayCommandOutcomeConfigured{}))
+	events := kimiHarnessTurnEvents(relay)
+	rtEqual(t, len(events), 2)
+	settled, ok := events[1].observation.(core.RelayObservationHarnessTurnSettled)
+	if !kimiIsStarted(events[0].observation) || !ok || settled.Autonomous == nil ||
+		settled.Autonomous.StartOrdinal != events[0].ordinal || settled.Autonomous.StopReason != "end_turn" {
+		t.Fatalf("events %#v", events)
+	}
+	if relay.snapshot.HarnessTurn != nil {
+		t.Fatal("the turn settled")
+	}
+}
+
+func TestKimiNativeConfigFailureReconcilesTheDeferredOpener(t *testing.T) {
+	relay := kimiNativeRelay(t, t.TempDir())
+	submitRelay(relay, "config-cmd", setConfig("model", "kimi-k3"))
+	rtMust(relay.ClaimPendingCommands(true))
+	rtNoErr(relay.KimiNativeTurnsChanged([]KimiNativeTurn{kimiNotificationTurn(1, 1_000, false)}))
+	if relay.snapshot.HarnessTurn != nil {
+		t.Fatal("the request owns the boundary")
+	}
+	rtMust(relay.RecordCommandRejected("config-cmd", core.OutcomeReasonAdmissionRejected, "configuration refused"))
+	if relay.snapshot.AutonomousHarnessTurn() == nil {
+		t.Fatal("a failed configuration still reconciles the retained opener")
+	}
+}
+
+func TestKimiNativeFreshTerminationStartedAndEndedBetweenScansIsCounted(t *testing.T) {
+	relay := kimiNativeRelay(t, t.TempDir())
+	// The follower saw task.started + task.terminated in one append, so the
+	// active level never contained it.
+	rtNoErr(relay.KimiNativeTasksTerminated([]string{"bash-between-scans"}))
+	rtNoErr(relay.KimiBackgroundTasksChanged(nil, kimiIDSet(), kimiIDSet()))
+	if got := kimiPendingTaskIDs(relay); !slices.Equal(got, []string{"bash-between-scans"}) {
+		t.Fatalf("pending %v", got)
+	}
+	if relay.ActivityFacts().TaskSettledAtMs == nil {
+		t.Fatal("the gap is open")
+	}
+
+	notification := kimiNotificationTurn(1, 1_000, false)
+	named := "bash-between-scans"
+	notification.NotificationTaskID = &named
+	rtNoErr(relay.KimiNativeTurnsChanged([]KimiNativeTurn{notification}))
+	rtEqual(t, len(relay.kimiTaskSettlementsPending), 0)
+}
+
+func TestKimiNativeFixedWindowDoesNotResetOnALaterSettle(t *testing.T) {
+	relay := kimiNativeRelay(t, t.TempDir())
+	rtNoErr(relay.KimiBackgroundTasksChanged([]KimiBackgroundTask{kimiBuildTask("bash-fixed-window")}, kimiIDSet(), kimiIDSet("bash-fixed-window")))
+	rtNoErr(relay.KimiBackgroundTasksChanged(nil, kimiIDSet(), kimiIDSet("bash-fixed-window")))
+	if relay.kimiTaskWindowDeadlineAtMs == nil {
+		t.Fatal("the gap publishes a fixed deadline")
+	}
+	deadline := *relay.kimiTaskWindowDeadlineAtMs
+	facts := relay.ActivityFacts()
+	// The public settle time is derived from the deadline.
+	kimiSettledAt(t, facts, deadline-core.ImminentTurnWindowMs)
+	// A later turn ending inside the window re-publishes the same deadline;
+	// it must not move the clock to now and extend the guard.
+	relay.refreshKimiTaskWindow()
+	if relay.kimiTaskWindowDeadlineAtMs == nil || *relay.kimiTaskWindowDeadlineAtMs != deadline {
+		t.Fatalf("deadline %v, want %d", relay.kimiTaskWindowDeadlineAtMs, deadline)
+	}
+	kimiSettledAt(t, relay.ActivityFacts(), deadline-core.ImminentTurnWindowMs)
+	if !core.TurnImminent(&facts, deadline) {
+		t.Fatal("imminent at the deadline")
+	}
+	if core.TurnImminent(&facts, deadline+1) {
+		t.Fatal("expiry is exactly the fixed deadline")
+	}
+	if !core.QuietAt(&facts, deadline+1).IsYes() {
+		t.Fatal("quiet after the deadline")
+	}
+}
+
+func TestKimiNativeStaggeredWindowsHoldUntilTheLatestDeadlineAndConsumeByIdentity(t *testing.T) {
+	relay := kimiNativeRelay(t, t.TempDir())
+	now := core.EpochMillis()
+	early := now + 1_000
+	late := now + 59_000
+	earlyID, lateID := "bash-early", "bash-late"
+	relay.kimiTaskSettlementsPending = []kimiTaskSettlement{
+		{taskID: &earlyID, deadlineMs: &early},
+		{taskID: &lateID, deadlineMs: &late},
+	}
+	relay.refreshKimiTaskWindow()
+	if relay.kimiTaskWindowDeadlineAtMs == nil || *relay.kimiTaskWindowDeadlineAtMs != late {
+		t.Fatalf("the guard must last while any unmatched task is inside its window: %v", relay.kimiTaskWindowDeadlineAtMs)
+	}
+	kimiSettledAt(t, relay.ActivityFacts(), late-core.ImminentTurnWindowMs)
+
+	// An unrelated turn ending inside the window re-publishes the latest
+	// fixed deadline; it must not reset the clock to now.
+	rtNoErr(relay.KimiNativeTurnsChanged([]KimiNativeTurn{kimiPromptTurn(1, now, false)}))
+	rtNoErr(relay.KimiNativeTurnsChanged([]KimiNativeTurn{kimiPromptTurn(1, now, true)}))
+	if relay.kimiTaskWindowDeadlineAtMs == nil || *relay.kimiTaskWindowDeadlineAtMs != late {
+		t.Fatalf("deadline %v, want %d", relay.kimiTaskWindowDeadlineAtMs, late)
+	}
+	facts := relay.ActivityFacts()
+	kimiSettledAt(t, facts, late-core.ImminentTurnWindowMs)
+	if !core.TurnImminent(&facts, late) || core.TurnImminent(&facts, late+1) {
+		t.Fatal("the window ends at the late deadline")
+	}
+
+	// The notification naming the late task consumes only that settlement;
+	// the earlier task's still-live window owns the public deadline.
+	lateTurn := kimiNotificationTurn(2, now+1, false)
+	lateTurn.NotificationTaskID = &lateID
+	rtNoErr(relay.KimiNativeTurnsChanged([]KimiNativeTurn{lateTurn}))
+	rtNoErr(relay.KimiNativeTurnsChanged([]KimiNativeTurn{kimiNotificationTurn(2, now+1, true)}))
+	if got := kimiPendingTaskIDs(relay); !slices.Equal(got, []string{"bash-early"}) {
+		t.Fatalf("pending %v", got)
+	}
+	if relay.kimiTaskWindowDeadlineAtMs == nil || *relay.kimiTaskWindowDeadlineAtMs != early {
+		t.Fatalf("deadline %v, want %d", relay.kimiTaskWindowDeadlineAtMs, early)
+	}
+	facts = relay.ActivityFacts()
+	kimiSettledAt(t, facts, early-core.ImminentTurnWindowMs)
+	if !core.TurnImminent(&facts, early) || core.TurnImminent(&facts, early+1) {
+		t.Fatal("the window ends at the early deadline")
+	}
+
+	earlyTurn := kimiNotificationTurn(3, now+2, false)
+	earlyTurn.NotificationTaskID = &earlyID
+	rtNoErr(relay.KimiNativeTurnsChanged([]KimiNativeTurn{earlyTurn}))
+	rtNoErr(relay.KimiNativeTurnsChanged([]KimiNativeTurn{kimiNotificationTurn(3, now+2, true)}))
+	if len(relay.kimiTaskSettlementsPending) != 0 || relay.kimiTaskWindowDeadlineAtMs != nil || relay.ActivityFacts().TaskSettledAtMs != nil {
+		t.Fatal("every settlement was answered")
+	}
+}

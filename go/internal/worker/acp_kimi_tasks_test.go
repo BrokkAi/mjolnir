@@ -40,7 +40,7 @@ func parseComplete(bytes []byte, path string) (TaskTracker, uint64, error) {
 		return TaskTracker{}, 0, err
 	}
 	for _, line := range lines {
-		if err := parseLine(&tracker, line.line, line.number, path, &turnChanges{}); err != nil {
+		if err := parseLine(&tracker, line.line, line.number, path, &turnChanges{}, &[]string{}); err != nil {
 			return TaskTracker{}, 0, err
 		}
 		lineCount = line.number + 1
@@ -924,12 +924,30 @@ func TestRetainedScanReportsTheReplacedPromptTurnsFinalUsageAndDiagnostic(t *tes
 	if got := len(follower.TakeTurnBatch()); got != 1 {
 		t.Fatalf("batch %d", got)
 	}
+	open := kimiCurrentTurn(t, follower, "the open prompt turn")
+	if open.Ended {
+		t.Fatal("the turn is open")
+	}
+	if follower.TurnUsageFor(&open) != nil {
+		t.Fatal("no usage yet")
+	}
+
+	// Usage records alone do not change the turn identity or the retained
+	// scan, but the still-current turn has accumulated them.
+	kimiAppendLines(t, path, kimiRecords(t,
+		`{"type":"usage.record","model":"kimi-code/k3","usage":{"inputOther":10,"output":2,"inputCacheRead":0,"inputCacheCreation":0},"usageScope":"turn","time":1001}`))
+	kimiRefresh(t, follower)
+	if len(follower.TakeTurnBatch()) != 0 {
+		t.Fatal("usage alone changes no turn")
+	}
+	if usage := follower.TurnUsageFor(&open); usage == nil || usage.InputTokens != 10 || usage.OutputTokens != 2 {
+		t.Fatalf("the current turn carries its accumulated usage: %#v", usage)
+	}
 
 	// One append: the prompt's turn ends, then Kimi's notification turn
 	// opens. CurrentTurn moves to the notification turn before the monitor
 	// can read the prompt turn again.
 	kimiAppendLines(t, path, kimiRecords(t,
-		`{"type":"usage.record","model":"kimi-code/k3","usage":{"inputOther":10,"output":2,"inputCacheRead":0,"inputCacheCreation":0},"usageScope":"turn","time":1001}`,
 		`{"type":"turn.ended","agentId":"main","turnId":1,"reason":"failed","error":{"message":"prompt provider failure"},"time":1002}`,
 		`{"type":"turn.prompt","agentId":"main","input":[],"origin":{"kind":"task","taskId":"bash-1","status":"completed","notificationId":"task:bash-1:completed"},"promptId":"task:bash-1:completed","turnId":2,"trigger":"notify","time":1003}`,
 		`{"type":"usage.record","model":"kimi-code/k3","usage":{"inputOther":700,"output":70,"inputCacheRead":0,"inputCacheCreation":0},"usageScope":"turn","time":1004}`))
@@ -951,6 +969,12 @@ func TestRetainedScanReportsTheReplacedPromptTurnsFinalUsageAndDiagnostic(t *tes
 	}
 	if issued.Diagnostic == nil || issued.Diagnostic.Message != "prompt provider failure" {
 		t.Fatalf("diagnostic %#v", issued.Diagnostic)
+	}
+	if got := follower.TurnFor(issued); !reflect.DeepEqual(got, issued) {
+		t.Fatalf("the retained final view is the tracked identity's latest state: %#v", got)
+	}
+	if got := follower.TurnFor(&current); !reflect.DeepEqual(got, &current) {
+		t.Fatalf("current view %#v", got)
 	}
 	usage := follower.TurnUsageFor(issued)
 	if usage == nil || usage.InputTokens != 10 || usage.OutputTokens != 2 || usage.Scope != core.UsageScopeTurn {
@@ -1004,5 +1028,70 @@ func TestNotificationTaskIdentityMergesAndFallsBackToTheNotificationID(t *testin
 		`{"type":"turn.prompt","agentId":"main","input":[],"origin":{"kind":"user"},"trigger":"normal","promptId":"task:fake:completed","turnId":10,"time":300}`))
 	if turn := kimiCurrentTurn(t, kimiOpen(t, user), "the user turn"); turn.NotificationTaskID != nil {
 		t.Fatalf("turn %#v", turn)
+	}
+}
+
+// A task can start and terminate between two polls: no task-level snapshot
+// ever contains it, so the termination record itself must reach the caller
+// for the delayed notification turn that answers it.
+func TestATaskThatStartsAndTerminatesBetweenPollsIsEmittedForItsNotification(t *testing.T) {
+	wire := filepath.Join(t.TempDir(), "wire.jsonl")
+	if err := os.WriteFile(wire, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	follower := kimiOpen(t, wire)
+	if len(follower.TakeTaskTerminations()) != 0 {
+		t.Fatal("no terminations yet")
+	}
+
+	// Both records land in one append, so the active task level is empty
+	// before and after: the usual set difference cannot see the
+	// termination.
+	kimiAppendLines(t, wire, []any{
+		kimiLifecycle(t, taskStarted, "bash-one-scan", nil, true, "process"),
+		kimiLifecycle(t, taskTerminated, "bash-one-scan", nil, true, "process"),
+	})
+	kimiRefresh(t, follower)
+	if snapshot := follower.Snapshot(); len(snapshot.Tasks) != 0 {
+		t.Fatalf("tasks %#v", snapshot.Tasks)
+	}
+	if got := follower.TakeTaskTerminations(); !slices.Equal(got, []string{"bash-one-scan"}) {
+		t.Fatalf("terminations %v", got)
+	}
+
+	// The notification turn arrives in a later scan and names the same
+	// task, which is how the relay matches it to the held termination.
+	kimiAppendLines(t, wire, kimiRecords(t,
+		`{"type":"turn.prompt","agentId":"main","input":[],"origin":{"kind":"task","taskId":"bash-one-scan","status":"completed","notificationId":"task:bash-one-scan:completed"},"trigger":"notify","promptId":"task:bash-one-scan:completed","turnId":1,"time":1000}`))
+	kimiRefresh(t, follower)
+	if len(follower.TakeTaskTerminations()) != 0 {
+		t.Fatal("no new termination")
+	}
+	turn := kimiCurrentTurn(t, follower, "the notification turn")
+	if !turn.Notification || turn.NotificationTaskID == nil || *turn.NotificationTaskID != "bash-one-scan" {
+		t.Fatalf("turn %#v", turn)
+	}
+	kimiAssertBatch(t, follower, []KimiNativeTurn{turn})
+
+	// A complete scan is history: it must not re-emit the termination.
+	if _, err := follower.Rescan(); err != nil {
+		t.Fatal(err)
+	}
+	if len(follower.TakeTaskTerminations()) != 0 {
+		t.Fatal("a rescan re-emitted the termination")
+	}
+
+	// An append-only termination after a rescan is still fresh. Detached
+	// agents are reported the same way as processes.
+	kimiAppendLines(t, wire, []any{
+		kimiLifecycle(t, taskStarted, "bash-after-rescan", nil, true, "agent"),
+		kimiLifecycle(t, taskTerminated, "bash-after-rescan", nil, true, "agent"),
+	})
+	kimiRefresh(t, follower)
+	if got := follower.TakeTaskTerminations(); !slices.Equal(got, []string{"bash-after-rescan"}) {
+		t.Fatalf("terminations %v", got)
+	}
+	if len(follower.TakeTaskTerminations()) != 0 {
+		t.Fatal("drained")
 	}
 }

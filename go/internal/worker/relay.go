@@ -552,6 +552,21 @@ type DurableRelay struct {
 	// not counted after its successor turn already answered it. The monitor
 	// feeds turns before the task level.
 	kimiNotificationTasksThisScan map[string]struct{}
+	// kimiFreshTaskTerminations are the native `task.terminated` ids the
+	// follower reported for this scan even though no task-level snapshot
+	// ever contained them (start and end in one append). Merged with the
+	// active-level diff by the next task change.
+	kimiFreshTaskTerminations map[string]struct{}
+	// kimiDeferredNativeTurn is a native Kimi turn first seen while a
+	// configuration request was in flight. openHarnessTurnIfAllowed refuses
+	// then, so the opener is retained until the request completes or fails,
+	// before queued work runs.
+	kimiDeferredNativeTurn *KimiNativeTurn
+	// kimiTaskWindowDeadlineAtMs is the fixed deadline of the current
+	// unmatched-termination window. The public settle time is derived from
+	// this deadline, so a later turn ending inside the window cannot reset
+	// its expiry.
+	kimiTaskWindowDeadlineAtMs *int64
 	// kimiActiveTaskIDs are the native task ids active at the previous scan,
 	// so a task that vanished from Kimi's task level is a termination rather
 	// than a first level.
@@ -1294,6 +1309,7 @@ func durableRelayOpenWithHarness(root, sessionID, relayVersion string, checkpoin
 		kimiObservedToolIDs:           map[string]struct{}{},
 		kimiActiveTaskIDs:             map[string]struct{}{},
 		kimiNotificationTasksThisScan: map[string]struct{}{},
+		kimiFreshTaskTerminations:     map[string]struct{}{},
 		activeAgentTerminals:          map[string]core.ActiveAgentTerminal{},
 		closedAgentTerminals:          map[string]struct{}{},
 		agentTerminalToolCalls:        map[string]string{},
@@ -1815,10 +1831,18 @@ func (r *DurableRelay) ActivityFacts() core.ActivityFacts {
 	if at, ok := r.acpActivity.LastAtMs(); ok {
 		lastACPActivityAtMs = &at
 	}
-	// A settle only counts until the turn it promised has started: no turn
-	// open now, and none started since the settle.
+	// Kimi's unmatched-termination window publishes the actual fixed
+	// deadline: the public settle time is deadline - window, so a later turn
+	// ending inside the window cannot extend it. Claude's settle only counts
+	// until the turn it promised has started: no turn open now, and none
+	// started since the settle.
 	var taskSettledAtMs *int64
-	if settled := r.taskSettledAtMs; settled != nil &&
+	if deadline := r.kimiTaskWindowDeadlineAtMs; deadline != nil {
+		if r.snapshot.ActivePrompt == nil && r.snapshot.HarnessTurn == nil {
+			at := core.SaturatingSubInt64(*deadline, core.ImminentTurnWindowMs)
+			taskSettledAtMs = &at
+		}
+	} else if settled := r.taskSettledAtMs; settled != nil &&
 		r.snapshot.ActivePrompt == nil &&
 		r.snapshot.HarnessTurn == nil &&
 		(r.snapshot.ActivityTurnStartedAtMs == nil || *settled >= *r.snapshot.ActivityTurnStartedAtMs) {
@@ -2602,6 +2626,8 @@ func (r *DurableRelay) openHarnessTurnIfAllowed() error {
 	}
 	if r.canOpenHarnessTurn() {
 		r.taskSettledAtMs = nil
+		// The gap this window described ends when a turn opens.
+		r.kimiTaskWindowDeadlineAtMs = nil
 		if _, err := r.appendRelayEvent(nil, core.RelayObservationHarnessTurnStarted{StartedAtMs: core.EpochMillis()}); err != nil {
 			return err
 		}
@@ -2641,6 +2667,12 @@ func (r *DurableRelay) applyKimiNativeTurn(turn *KimiNativeTurn, heldAlreadyCoun
 			r.kimiHeldNativeTurns[index] = turn.clone()
 			return nil
 		}
+	}
+
+	if deferred := r.kimiDeferredNativeTurn; deferred != nil && deferred.IsSameTurn(turn) {
+		updated := turn.clone()
+		r.kimiDeferredNativeTurn = &updated
+		return nil
 	}
 
 	reclassifyAsLive := false
@@ -2779,6 +2811,67 @@ func (r *DurableRelay) openKimiHarnessTurn(turn *KimiNativeTurn) error {
 	}
 	if r.snapshot.HarnessTurn != nil {
 		r.kimiNativeTurn = &kimiNativeTurnAttribution{turn: turn.clone(), owner: kimiNativeTurnOwnerHarness}
+	} else if r.configurationRequestInFlight() {
+		// The harness turn admission refuses while a configuration request
+		// waits for its answer. Retain the opener and reconcile it when that
+		// request completes or fails, before queued work is released.
+		deferred := turn.clone()
+		r.kimiDeferredNativeTurn = &deferred
+	}
+	return nil
+}
+
+// reconcileKimiDeferredNativeTurn applies a native opener that was first
+// seen while a configuration request was in flight. Runs on the request's
+// terminal event, before queue promotion, so the harness turn it describes
+// is open (or has already settled) first.
+func (r *DurableRelay) reconcileKimiDeferredNativeTurn() error {
+	if r.harnessTurns != HarnessTurnPolicyKimiNative {
+		return nil
+	}
+	turn := r.kimiDeferredNativeTurn
+	if turn == nil {
+		return nil
+	}
+	r.kimiDeferredNativeTurn = nil
+	if r.snapshot.HarnessTurn != nil {
+		// A newer turn (including a held successor applied at this same
+		// boundary) already owns the harness boundary; the deferred opener is
+		// superseded and must not replace its attribution.
+		return nil
+	}
+	if r.snapshot.ActivePrompt != nil {
+		// The request completed while another prompt still owns the
+		// boundary; reconcile again when that prompt reaches its boundary.
+		r.kimiDeferredNativeTurn = turn
+		return nil
+	}
+	if err := r.openHarnessTurnIfAllowed(); err != nil {
+		return err
+	}
+	if r.snapshot.HarnessTurn != nil {
+		r.kimiNativeTurn = &kimiNativeTurnAttribution{turn: turn.clone(), owner: kimiNativeTurnOwnerHarness}
+		if turn.Ended {
+			return r.settleKimiNativeTurn(turn)
+		}
+	} else if r.configurationRequestInFlight() {
+		// Another configuration request still owns the boundary.
+		r.kimiDeferredNativeTurn = turn
+	}
+	return nil
+}
+
+// KimiNativeTasksTerminated records fresh `task.terminated` ids from the
+// follower, including tasks that started and ended between scans. The next
+// task-level change merges them.
+func (r *DurableRelay) KimiNativeTasksTerminated(ids []string) error {
+	if r.harnessTurns == HarnessTurnPolicyKimiNative {
+		if r.kimiFreshTaskTerminations == nil {
+			r.kimiFreshTaskTerminations = map[string]struct{}{}
+		}
+		for _, id := range ids {
+			r.kimiFreshTaskTerminations[id] = struct{}{}
+		}
 	}
 	return nil
 }
@@ -2810,7 +2903,7 @@ func (r *DurableRelay) settleKimiNativeTurn(turn *KimiNativeTurn) error {
 		// opened yet, so keep the gap covered after this settle. The deadline
 		// was fixed when the gap first opened; an expired termination is
 		// dropped here instead of re-arming forever.
-		r.armKimiTaskSettlementWindow()
+		r.refreshKimiTaskWindow()
 		if err := r.persistActivityTransition(); err != nil {
 			return err
 		}
@@ -2869,17 +2962,18 @@ func (r *DurableRelay) noteKimiNotificationTurn(turn *KimiNativeTurn) {
 	}
 }
 
-// armKimiTaskSettlementWindow opens the bounded notification-gap window for
-// every settlement that has not been answered yet. A settlement's deadline
-// is fixed when its gap first opens; later settles only re-arm while that
-// deadline is still ahead, so a failed or cancelled task whose notification
-// turn never arrives cannot keep extending the guard indefinitely.
-func (r *DurableRelay) armKimiTaskSettlementWindow() {
+// refreshKimiTaskWindow publishes the unmatched-termination gap window from
+// the fixed deadlines of its settlements. A settlement's deadline is chosen
+// when its gap first opens; a later settle re-publishes that deadline rather
+// than resetting the clock, so a failed or cancelled task whose
+// notification turn never arrives cannot extend the guard.
+func (r *DurableRelay) refreshKimiTaskWindow() {
 	now := core.EpochMillis()
 	r.kimiTaskSettlementsPending = slices.DeleteFunc(r.kimiTaskSettlementsPending, func(settlement kimiTaskSettlement) bool {
 		return settlement.deadlineMs != nil && *settlement.deadlineMs <= now
 	})
 	if len(r.kimiTaskSettlementsPending) == 0 {
+		r.kimiTaskWindowDeadlineAtMs = nil
 		return
 	}
 	for index := range r.kimiTaskSettlementsPending {
@@ -2888,7 +2982,17 @@ func (r *DurableRelay) armKimiTaskSettlementWindow() {
 			r.kimiTaskSettlementsPending[index].deadlineMs = &deadline
 		}
 	}
-	r.noteTaskSettled()
+	// Stay protected while *any* unmatched settlement is still inside its
+	// own window: the public window must end at the latest deadline, not the
+	// earliest.
+	var latest *int64
+	for index := range r.kimiTaskSettlementsPending {
+		if deadline := r.kimiTaskSettlementsPending[index].deadlineMs; deadline != nil && (latest == nil || *deadline > *latest) {
+			value := *deadline
+			latest = &value
+		}
+	}
+	r.kimiTaskWindowDeadlineAtMs = latest
 }
 
 func (r *DurableRelay) digestAt(ordinal uint64) (string, bool, error) {

@@ -37,15 +37,25 @@ type KimiTaskMonitor struct {
 	consecutiveFailures uint32
 	retryAt             time.Time
 	lastWarning         *string
-	// startupTurns are the native turn changes observed before the relay
-	// recorded SessionOpened. Feeding them earlier lets sessionSetup refuse
-	// the start and lose the turn, so they wait for the first event after
-	// the session opens. Nil is Rust's None.
-	startupTurns *[]KimiNativeTurn
+	// startupTurns are the native turn changes and fresh task terminations
+	// observed before the relay recorded SessionOpened. Feeding turns earlier
+	// lets sessionSetup refuse the start and lose the turn, so both wait for
+	// the first event after the session opens. Nil is Rust's None.
+	startupTurns *startupTurns
 	// promptTracking is the native turn the active prompt owns and the final
 	// usage/diagnostic observed for it, retained after a successor replaces
 	// it.
 	promptTracking *promptNativeTurn
+}
+
+// startupTurns is the native journal changes held back until the relay
+// records SessionOpened.
+type startupTurns struct {
+	turns []KimiNativeTurn
+	// terminations are `task.terminated` ids, including tasks that started
+	// and ended between scans and therefore appear in no task-level
+	// snapshot.
+	terminations []string
 }
 
 // promptNativeTurn is the prompt-owned native turn while a prompt runs or
@@ -108,8 +118,11 @@ func (m *KimiTaskMonitor) capturePromptTurnData() {
 		return
 	}
 	identity := tracking.turn.clone()
-	if current := follower.CurrentTurn(); current != nil && identity.IsSameTurn(current) {
-		tracking.turn = current
+	// A still-current turn has the freshest state; a turn a successor
+	// replaced in this scan only survives in the follower's retained final
+	// view, which carries the diagnostic the stale open view lacks.
+	if turn := follower.TurnFor(&identity); turn != nil {
+		tracking.turn = turn
 	}
 	if usage := follower.TurnUsageFor(&identity); usage != nil {
 		tracking.usage = usage
@@ -152,15 +165,23 @@ func (m *KimiTaskMonitor) takePromptTurnData(commandID string) *promptNativeTurn
 // readiness and releases queued prompts, so a startup notification turn is
 // open first.
 func (m *KimiTaskMonitor) flushStartupTurns(relay *RelayCell) error {
-	if m.startupTurns == nil {
+	held := m.startupTurns
+	if held == nil {
 		return nil
 	}
-	turns := *m.startupTurns
 	m.startupTurns = nil
-	if len(turns) > 0 {
-		guard := relay.Lock()
-		defer guard.Unlock()
-		return guard.KimiNativeTurnsChanged(turns)
+	if len(held.turns) == 0 && len(held.terminations) == 0 {
+		return nil
+	}
+	guard := relay.Lock()
+	defer guard.Unlock()
+	if len(held.turns) > 0 {
+		if err := guard.KimiNativeTurnsChanged(held.turns); err != nil {
+			return err
+		}
+	}
+	if len(held.terminations) > 0 {
+		return guard.KimiNativeTasksTerminated(held.terminations)
 	}
 	return nil
 }
@@ -180,7 +201,7 @@ func (m *KimiTaskMonitor) attach(ctx context.Context, nativeSessionID string, re
 	m.follower = nil
 	m.consecutiveFailures = 0
 	m.retryAt = time.Now()
-	m.startupTurns = &[]KimiNativeTurn{}
+	m.startupTurns = &startupTurns{}
 	m.promptTracking = nil
 	return m.refresh(ctx, relay, true)
 }
@@ -240,6 +261,7 @@ func (m *KimiTaskMonitor) refresh(ctx context.Context, relay *RelayCell, force b
 	// batch is what proves the new turn opened even when it has already
 	// ended by the time this scan runs.
 	nativeTurns := scanned.follower.TakeTurnBatch()
+	taskTerminations := scanned.follower.TakeTaskTerminations()
 	m.follower = scanned.follower
 	m.consecutiveFailures = 0
 	m.retryAt = time.Now().Add(kimiTaskPollInterval)
@@ -255,13 +277,21 @@ func (m *KimiTaskMonitor) refresh(ctx context.Context, relay *RelayCell, force b
 	activePrompt, err := func() (*core.ActiveRelayPrompt, error) {
 		guard := relay.Lock()
 		defer guard.Unlock()
-		if m.startupTurns != nil {
+		if held := m.startupTurns; held != nil {
 			// The relay has not recorded SessionOpened yet, so its
 			// sessionSetup gate would refuse a harness turn and the scan's
 			// opener would be lost. Hold the batch.
-			*m.startupTurns = append(*m.startupTurns, nativeTurns...)
-		} else if err := guard.KimiNativeTurnsChanged(nativeTurns); err != nil {
-			return nil, err
+			held.turns = append(held.turns, nativeTurns...)
+			held.terminations = append(held.terminations, taskTerminations...)
+		} else {
+			if err := guard.KimiNativeTurnsChanged(nativeTurns); err != nil {
+				return nil, err
+			}
+			// After the turns: a notification turn in this scan answers a
+			// termination it already accounts for.
+			if err := guard.KimiNativeTasksTerminated(taskTerminations); err != nil {
+				return nil, err
+			}
 		}
 		if err := guard.KimiNativeAgentsChanged(agents); err != nil {
 			return nil, err
