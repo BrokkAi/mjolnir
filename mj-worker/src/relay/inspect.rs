@@ -353,4 +353,42 @@ mod tests {
         let result = inspect_root(root.path(), "receipt-check", &ids).unwrap();
         assert_eq!(result["handled_commands"]["covered-command"], true);
     }
+
+    #[test]
+    fn inspect_export_events_rejects_tampered_sqlite_payload() {
+        let root = tempfile::tempdir().unwrap();
+        fs::File::create(root.path().join("worker.lock")).unwrap();
+        let mut relay = DurableRelay::open(root.path(), "inspect-test", "test").unwrap();
+        let ordinal = relay
+            .record_observation(mj_core::relay::RelayObservation::Warning {
+                message: "original".into(),
+            })
+            .unwrap();
+        drop(relay);
+
+        let conn = rusqlite::Connection::open(root.path().join("relay.db")).unwrap();
+        let payload: Vec<u8> = conn
+            .query_row(
+                "SELECT payload FROM outbox_events WHERE ordinal = ?1",
+                [ordinal],
+                |row| row.get(0),
+            )
+            .unwrap();
+        let mut event: Value = serde_json::from_slice(&payload).unwrap();
+        assert_eq!(event["observation"]["data"]["message"], json!("original"));
+        event["observation"]["data"]["message"] = json!("tampered");
+        let tampered = serde_json::to_vec(&event).unwrap();
+        conn.execute(
+            "UPDATE outbox_events SET payload = ?1 WHERE ordinal = ?2",
+            rusqlite::params![tampered, ordinal],
+        )
+        .unwrap();
+        drop(conn);
+
+        let err = inspect_root(root.path(), "export-events", &[]).unwrap_err();
+        assert!(
+            matches!(err, InspectError::Other(ref e) if format!("{e:#}").contains("digest is invalid")),
+            "expected digest validation error, got {err:?}"
+        );
+    }
 }

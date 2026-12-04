@@ -291,22 +291,51 @@ pub(crate) fn inspect_read_only(
         return Err(anyhow::anyhow!("relay database migration is incomplete").into());
     }
     let snapshot = diff::load_snapshot(&conn)?;
-    let mut events = Vec::new();
-    if include_events {
-        let mut stmt = conn
-            .prepare("SELECT payload FROM outbox_events ORDER BY ordinal")
-            .map_err(anyhow::Error::from)?;
-        let rows = stmt
-            .query_map([], |r| r.get::<_, Vec<u8>>(0))
-            .map_err(anyhow::Error::from)?;
-        for row in rows {
-            events.push(
-                serde_json::from_slice(&row.map_err(anyhow::Error::from)?)
-                    .map_err(anyhow::Error::from)?,
+    let events = if include_events {
+        read_validated_outbox_events(&conn, &snapshot)?
+    } else {
+        Vec::new()
+    };
+    Ok(Some((snapshot, events)))
+}
+
+fn read_validated_outbox_events(
+    conn: &Connection,
+    snapshot: &RelaySnapshot,
+) -> Result<Vec<RelayEvent>> {
+    use anyhow::{Context, ensure};
+    let mut stmt =
+        conn.prepare("SELECT ordinal, digest, payload FROM outbox_events ORDER BY ordinal")?;
+    let rows = stmt.query_map([], |r| {
+        Ok((
+            r.get::<_, u64>(0)?,
+            r.get::<_, String>(1)?,
+            r.get::<_, Vec<u8>>(2)?,
+        ))
+    })?;
+    let mut events: Vec<RelayEvent> = Vec::new();
+    for row in rows {
+        let (ordinal, digest, payload) = row?;
+        let event: RelayEvent = serde_json::from_slice(&payload)?;
+        mj_core::relay::validate_relay_event_self(&event)
+            .context("validate exported outbox event")?;
+        ensure!(
+            event.ordinal == ordinal && event.digest == digest,
+            "outbox event metadata mismatch at ordinal {ordinal}"
+        );
+        if event.ordinal == snapshot.latest_ordinal && event.digest != snapshot.latest_digest {
+            anyhow::bail!(
+                "outbox event conflicts with snapshot at ordinal {}",
+                event.ordinal
             );
         }
+        if let Some(prev) = events.last() {
+            mj_core::relay::validate_relay_event(prev.ordinal, &prev.digest, &event)
+                .context("validate exported outbox event chain")?;
+        }
+        events.push(event);
     }
-    Ok(Some((snapshot, events)))
+    Ok(events)
 }
 
 impl RelayDb {

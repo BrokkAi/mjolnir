@@ -61,6 +61,63 @@ fn acknowledgement_stays_in_memory_until_a_durable_commit() {
     assert_eq!(relay.db.committed_snapshot().acknowledged_through, ordinal);
 }
 
+#[test]
+fn rolled_back_write_preserves_accepted_non_syncing_acknowledgement() {
+    use mj_core::relay::{
+        RELAY_EVENT_GENESIS_DIGEST, RELAY_PROTOCOL_VERSION, RelayErrorCode, RelayObservation,
+        RelayRequest, RelayRequestEnvelope, RelayResponseBody,
+    };
+    let root = tempfile::tempdir().unwrap();
+    let mut relay =
+        super::super::DurableRelay::open(root.path(), "ack-rollback-test", "test").unwrap();
+    let ordinal = relay
+        .record_observation(RelayObservation::Warning {
+            message: "first".into(),
+        })
+        .unwrap();
+    let digest = relay.latest_digest().to_owned();
+    super::super::test_support::acknowledge_relay(&mut relay, "ack", ordinal);
+    assert_eq!(relay.snapshot.acknowledged_through, ordinal);
+    assert_eq!(relay.db.committed_snapshot().acknowledged_through, 0);
+
+    // Recoverable write failure rolls back the failed write without discarding the accepted ACK.
+    relay.inject_commit_write_fault();
+    assert!(
+        relay
+            .record_observation(RelayObservation::Warning {
+                message: "failed".into(),
+            })
+            .is_err()
+    );
+    assert_eq!(relay.snapshot.acknowledged_through, ordinal);
+    assert_eq!(relay.snapshot.acknowledged_digest, digest);
+
+    // Attaching below the accepted frontier must remain Desynchronized.
+    let response = relay.handle(RelayRequestEnvelope {
+        request_id: "attach-below".into(),
+        protocol_version: RELAY_PROTOCOL_VERSION,
+        request: RelayRequest::Attach {
+            after_ordinal: 0,
+            after_digest: RELAY_EVENT_GENESIS_DIGEST.into(),
+            known_state_digest: None,
+        },
+    });
+    assert!(matches!(
+        response.body,
+        RelayResponseBody::Error { error } if error.code == RelayErrorCode::Desynchronized
+    ));
+
+    // Once storage recovers, clean shutdown flushes the accepted acknowledgement durably.
+    relay.flush_for_clean_shutdown().unwrap();
+    assert_eq!(relay.db.committed_snapshot().acknowledged_through, ordinal);
+    drop(relay);
+
+    let reopened =
+        super::super::DurableRelay::open(root.path(), "ack-rollback-test", "test").unwrap();
+    assert_eq!(reopened.snapshot.acknowledged_through, ordinal);
+    assert_eq!(reopened.snapshot.acknowledged_digest, digest);
+}
+
 #[cfg(unix)]
 #[test]
 fn database_and_wal_are_owner_only() {

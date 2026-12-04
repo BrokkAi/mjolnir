@@ -794,7 +794,13 @@ impl DurableRelay {
                 Ok(())
             }
             Err(db::RelayCommitError::WriteRolledBack(error)) => {
+                let acknowledged_through = self.snapshot.acknowledged_through;
+                let acknowledged_digest = self.snapshot.acknowledged_digest.clone();
                 self.snapshot = (*self.db.committed_snapshot()).clone();
+                if acknowledged_through > self.snapshot.acknowledged_through {
+                    self.snapshot.acknowledged_through = acknowledged_through;
+                    self.snapshot.acknowledged_digest = acknowledged_digest;
+                }
                 Err(error)
             }
             Err(db::RelayCommitError::FsyncFatal(error)) => {
