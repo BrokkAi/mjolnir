@@ -7,7 +7,6 @@ import argparse
 import base64
 import contextlib
 import http.cookiejar
-import hashlib
 import json
 import os
 import pathlib
@@ -1338,7 +1337,7 @@ pull_policy = "never"
 
     def run_live_checkpoints(self) -> None:
         """Exercise live mirror publication and recovery with a replayable order."""
-        from test_hook_chaos import start_dashboard, login_web, one_workspace, wait_session, finish
+        from test_hook_chaos import start_dashboard, login_web, one_workspace, wait_session, finish, published_mirror
 
         port = self.prepare()
         origin = self.runtime_root / "origin.git"
@@ -1383,20 +1382,7 @@ pull_policy = "never"
                 raise ScenarioFailure("raw project was changed")
             if (checkout / "campaign.txt").read_text() != expected:
                 raise ScenarioFailure("session work changed or was not restored")
-            with sqlite3.connect(f"file:{self.data / 'mj.sqlite3'}?mode=ro", uri=True) as db:
-                row = db.execute("SELECT build_dir, manifest_json FROM session_mirrors WHERE session_id=?", (session_id,)).fetchone()
-            if row:
-                build, manifest_json = row
-                directory = self.data / "session-mirrors" / session_id
-                manifest = json.loads(manifest_json)
-                if json.loads((directory / build / "manifest.json").read_text()) != manifest:
-                    raise ScenarioFailure("published manifest differs from build")
-                for item in manifest["files"]:
-                    data = (directory / item["storage"]).read_bytes()[:item["len"]]
-                    if len(data) != item["len"] or (item["sha256"] and hashlib.sha256(data).hexdigest() != item["sha256"]):
-                        raise ScenarioFailure(f"invalid published file {item['path']}")
-                    if item["chunk_hashes"] and [hashlib.sha256(data[i:i+1048576]).hexdigest() for i in range(0, len(data), 1048576)] != item["chunk_hashes"]:
-                        raise ScenarioFailure(f"invalid published chunks {item['path']}")
+            published_mirror(self, session_id)
 
         def suspend_resume() -> None:
             status, result = self.request("POST", "/api/v1/actions", {"action": "suspend", "session_id": session_id, "discard_untracked": "None", "abort_operations": "None", "without_checkpoint": False})

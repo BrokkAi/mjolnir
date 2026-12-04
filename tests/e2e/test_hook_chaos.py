@@ -166,6 +166,48 @@ def wait_session(lab: Lab, title: str, states: set[str]) -> dict[str, object]:
     return next(item for item in snapshot["sessions"] if item["title"] == title)
 
 
+def published_mirror(lab: Lab, session_id: str) -> tuple[int, str] | None:
+    """Verify the session's published mirror and return its generation and build.
+
+    Live sync may publish a newer generation and delete the old build while it
+    is read. A failure is reported only if the generation read is still the
+    current one; otherwise the new generation is verified instead.
+    """
+    directory = lab.data / "session-mirrors" / session_id
+
+    def current() -> tuple[int, str, str] | None:
+        with sqlite3.connect(f"file:{lab.data / 'mj.sqlite3'}?mode=ro", uri=True) as db:
+            return db.execute(
+                "SELECT generation, build_dir, manifest_json FROM session_mirrors WHERE session_id=?",
+                (session_id,),
+            ).fetchone()
+
+    deadline = time.monotonic() + TIMEOUT
+    row = current()
+    while row is not None:
+        generation, build, manifest_json = row
+        try:
+            manifest = json.loads(manifest_json)
+            if json.loads((directory / build / "manifest.json").read_text()) != manifest:
+                raise ScenarioFailure("published manifest differs from durable build")
+            for entry in manifest["files"]:
+                data = (directory / entry["storage"]).read_bytes()[:entry["len"]]
+                if len(data) != entry["len"]:
+                    raise ScenarioFailure(f"truncated published file: {entry['path']}")
+                if entry["sha256"] and hashlib.sha256(data).hexdigest() != entry["sha256"]:
+                    raise ScenarioFailure(f"published hash mismatch: {entry['path']}")
+                if entry["chunk_hashes"]:
+                    chunks = [hashlib.sha256(data[i:i + 1048576]).hexdigest() for i in range(0, len(data), 1048576)]
+                    if chunks != entry["chunk_hashes"]:
+                        raise ScenarioFailure(f"published chunk mismatch: {entry['path']}")
+            return generation, build
+        except (OSError, ScenarioFailure) as failure:
+            row = current()
+            if row is None or row[0] == generation or time.monotonic() >= deadline:
+                raise ScenarioFailure(f"published generation {generation} is invalid: {failure}") from failure
+    return None
+
+
 def crash_and_restart_daemon(lab: Lab, hook: str, port: int, ordinal: int) -> object:
     pid = wait_hook(lab, hook)
     kill_hook_owner(lab, hook, pid)
@@ -301,7 +343,8 @@ def run_hook(lab: Lab, hook: str) -> None:
             status, result = lab.request("POST", "/api/v1/actions", {
                 "action": "cancel", "session_id": session_id,
             })
-            if status not in (202, 409):
+            # Suspend stays cancellable until its worker stop is requested.
+            if status != 202:
                 raise ScenarioFailure(f"cancel returned {status}: {result!r}")
             (lab.hooks / f"{hook}.continue").write_text("release after cancel\n")
             deadline = time.monotonic() + TIMEOUT
@@ -313,25 +356,26 @@ def run_hook(lab: Lab, hook: str) -> None:
                 time.sleep(0.05)
             else:
                 raise ScenarioFailure("cancelled suspend did not settle")
-            if state == "running":
-                if raw.read_text() != "raw directory survives\n" or not checkout.is_dir():
-                    raise ScenarioFailure("cancel rollback removed the checkout or changed the raw project")
-                if (checkout / "restore-sentinel").read_text() != "last published contents\n":
-                    raise ScenarioFailure("cancel rollback changed the working tree")
-                lab.record_action("cancel-validated", state=state, generation=row[0])
-                lab.wait_snapshot(
-                    lambda value: (item := lab.session(value, session_id) or {}).get("state") == "running"
-                    and item.get("operation") is None
-                    and item.get("capabilities", {}).get("suspend"),
-                    "cancelled suspend to finish",
-                )
-                status, result = lab.request("POST", "/api/v1/actions", {
-                    "action": "suspend", "session_id": session_id,
-                    "discard_untracked": "None", "abort_operations": "None",
-                    "without_checkpoint": False,
-                })
-                if status != 202:
-                    raise ScenarioFailure(f"retry suspend returned {status}: {result!r}")
+            if state != "running":
+                raise ScenarioFailure(f"cancelled suspend settled {state} instead of rolling back")
+            if raw.read_text() != "raw directory survives\n" or not checkout.is_dir():
+                raise ScenarioFailure("cancel rollback removed the checkout or changed the raw project")
+            if (checkout / "restore-sentinel").read_text() != "last published contents\n":
+                raise ScenarioFailure("cancel rollback changed the working tree")
+            lab.record_action("cancel-validated", state=state, generation=row[0])
+            lab.wait_snapshot(
+                lambda value: (item := lab.session(value, session_id) or {}).get("state") == "running"
+                and item.get("operation") is None
+                and item.get("capabilities", {}).get("suspend"),
+                "cancelled suspend to finish",
+            )
+            status, result = lab.request("POST", "/api/v1/actions", {
+                "action": "suspend", "session_id": session_id,
+                "discard_untracked": "None", "abort_operations": "None",
+                "without_checkpoint": False,
+            })
+            if status != 202:
+                raise ScenarioFailure(f"retry suspend returned {status}: {result!r}")
         else:
             crash_and_restart_daemon(lab, hook, port, 1)
         wait_session(lab, title, {"suspended"})
@@ -375,38 +419,30 @@ def run_hook(lab: Lab, hook: str) -> None:
         return
 
     if hook in {"live_sync_published_before_cleanup", "live_sync_build_before_publish"}:
+        wait_hook(lab, hook)
+        hooked = None
+        with sqlite3.connect(f"file:{lab.data / 'mj.sqlite3'}?mode=ro", uri=True) as db:
+            published = db.execute("SELECT session_id FROM session_mirrors").fetchone()
         if hook == "live_sync_build_before_publish":
-            wait_hook(lab, hook)
-            with sqlite3.connect(f"file:{lab.data / 'mj.sqlite3'}?mode=ro", uri=True) as db:
-                if db.execute("SELECT 1 FROM session_mirrors").fetchone() is not None:
-                    raise ScenarioFailure("unpublished first build was already visible")
+            if published is not None:
+                raise ScenarioFailure("unpublished first build was already visible")
+        elif published is None:
+            raise ScenarioFailure("publication hook reached without a published generation")
+        else:
+            # The daemon is held at the hook, so nothing can replace this
+            # generation before it is verified.
+            hooked = published_mirror(lab, published[0])
         crash_and_restart_daemon(lab, hook, port, 1)
         session = wait_session(lab, title, {"running"})
         session_id = str(session["id"])
         deadline = time.monotonic() + TIMEOUT
-        row = None
-        while row is None and time.monotonic() < deadline:
-            with sqlite3.connect(f"file:{lab.data / 'mj.sqlite3'}?mode=ro", uri=True) as db:
-                row = db.execute("SELECT build_dir, manifest_json FROM session_mirrors WHERE session_id=?", (session_id,)).fetchone()
-            if row is None:
-                time.sleep(0.05)
-        if row is None:
-            raise ScenarioFailure("no published generation after restart")
-        build, manifest_json = row
-        directory = lab.data / "session-mirrors" / session_id
-        manifest = json.loads(manifest_json)
-        if json.loads((directory / build / "manifest.json").read_text()) != manifest:
-            raise ScenarioFailure("published manifest differs from durable build")
-        for entry in manifest["files"]:
-            data = (directory / entry["storage"]).read_bytes()[:entry["len"]]
-            if len(data) != entry["len"]:
-                raise ScenarioFailure(f"truncated published file: {entry['path']}")
-            if entry["sha256"] and hashlib.sha256(data).hexdigest() != entry["sha256"]:
-                raise ScenarioFailure(f"published hash mismatch: {entry['path']}")
-            if entry["chunk_hashes"]:
-                chunks = [hashlib.sha256(data[i:i + 1048576]).hexdigest() for i in range(0, len(data), 1048576)]
-                if chunks != entry["chunk_hashes"]:
-                    raise ScenarioFailure(f"published chunk mismatch: {entry['path']}")
+        while (current := published_mirror(lab, session_id)) is None:
+            if time.monotonic() >= deadline:
+                raise ScenarioFailure("no published generation after restart")
+            time.sleep(0.05)
+        generation, build = current
+        if hooked is not None and (generation < hooked[0] or generation == hooked[0] and build != hooked[1]):
+            raise ScenarioFailure(f"generation {hooked} published before the crash was lost; now {current}")
         lab.record_action("restart-validated", hook=hook, build=build)
         return
 
