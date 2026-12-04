@@ -455,10 +455,12 @@ Requirements:
 - The bundle must have one repository. Others would start with their whole
   history.
 
-Resume and Move keep the limit. They rebuild the workspace from the same
-history plus the session's own commits, branches, stashes and changes to
-tracked files. Untracked files are not kept, including the untracked part of a
-`git stash -u` stash, so stage or copy new files first. Before the agent starts again, Mjolnir removes every Git remote
+Resume and Move keep the limit. When they restore the workspace from a
+checkpoint, they rebuild it from the same history plus the session's own
+commits, branches, stashes and changes to tracked files. Untracked files are not
+kept, including the untracked part of a `git stash -u` stash, so stage or copy
+new files first. A Move that keeps the existing workspace keeps everything in
+it. Before the agent starts again, Mjolnir removes every Git remote
 from the workspace, including one the agent added. It then checks that no
 remote-tracking branches or tags are left, and the Resume or Move fails if it
 finds any, including a tag the agent created. Other limits:
