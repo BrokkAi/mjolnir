@@ -26,6 +26,9 @@ mod imp {
 
     pub(in super::super) fn lookup(pid: u32) -> io::Result<Option<ProcessEntry>> {
         match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
+            // A process caught mid-exit can yield an empty stat instead of
+            // ESRCH; it is gone either way.
+            Ok(text) if text.is_empty() => Ok(None),
             Ok(text) => parse(pid, &text).map(Some),
             // A process can vanish between listing and reading it.
             Err(error)
@@ -59,8 +62,14 @@ mod imp {
     /// from the last `)`. The tail starts at field 3 (state): ppid is field 4,
     /// pgrp 5 and starttime 22.
     pub(super) fn parse(pid: u32, text: &str) -> io::Result<ProcessEntry> {
-        let invalid =
-            || io::Error::new(io::ErrorKind::InvalidData, format!("bad /proc/{pid}/stat"));
+        // Name the content so an unexpected format can be diagnosed from the log.
+        let invalid = || {
+            let shown: String = text.chars().take(200).collect();
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("bad /proc/{pid}/stat: {shown:?}"),
+            )
+        };
         let (_, tail) = text.rsplit_once(')').ok_or_else(invalid)?;
         let fields: Vec<&str> = tail.split_whitespace().collect();
         let field = |index: usize| fields.get(index).copied().ok_or_else(invalid);
