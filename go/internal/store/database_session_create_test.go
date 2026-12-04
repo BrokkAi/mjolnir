@@ -30,7 +30,7 @@ func TestCreateRetryResetsOnlyTheRetiredWorkerProjection(t *testing.T) {
 	retiredTitle, retiredNative := "Retired title", "retired-native"
 	record.ACPSessionTitle = &retiredTitle
 	record.NativeSessionID = &retiredNative
-	if err := SaveNewSession(&record, nil, nil, false); err != nil {
+	if err := SaveNewSession(&record, nil, false, false); err != nil {
 		t.Fatal(err)
 	}
 	intents, err := LoadSessionCreateIntents()
@@ -212,7 +212,7 @@ func TestSessionCreateEndReadsFailureBeforeCachePublication(t *testing.T) {
 	owner := InstallIsolatedTestWriter()
 	record := session("cancelled-create", "project")
 	record.State = core.SessionStateProvisioning
-	if err := SaveNewSession(&record, nil, nil, false); err != nil {
+	if err := SaveNewSession(&record, nil, false, false); err != nil {
 		t.Fatal(err)
 	}
 

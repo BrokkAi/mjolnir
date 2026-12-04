@@ -221,6 +221,7 @@ func (d *DashboardState) changeGoSetup() DashboardAction {
 }
 
 func (d *DashboardState) GoLaunchAction(workspaceID string, recipe core.GoRecipe) DashboardAction {
+	oracle := d.state.Get().LastOracleChoiceFor(recipe.ProfileID)
 	// Normalize explicit choices from old recipes and let admission resolve
 	// omission.
 	var subagents *core.SubagentPolicy
@@ -256,7 +257,7 @@ func (d *DashboardState) GoLaunchAction(workspaceID string, recipe core.GoRecipe
 		ProjectDirectory:      recipe.ProjectDirectory,
 		CreateManagedWorktree: recipe.CreateManagedWorktree,
 		Subagents:             subagents,
-		Oracle:                nil,
+		Oracle:                &oracle,
 		OracleChoice:          nil,
 		Review:                review,
 		AdditionalMounts:      recipe.AdditionalMounts,

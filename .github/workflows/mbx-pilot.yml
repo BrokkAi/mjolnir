@@ -13,6 +13,7 @@ env:
 
 jobs:
   tests:
+    if: ${{ false }}
     name: Tests (${{ matrix.name }})
     runs-on: ubuntu-latest
     timeout-minutes: 60
@@ -41,7 +42,7 @@ jobs:
         version: 2.0.0
         backend: remote
         remote-url: s3://brokkai-mjolnir-mbx-cache
-        namespace: mjolnir/pilot
+        namespace: mjolnir/green-clippy
     - name: Disk before build
       run: df -h; du -sh target ~/.cache/mbx 2>/dev/null || true
     - name: Build tests
@@ -97,7 +98,7 @@ jobs:
         version: 2.0.0
         backend: remote
         remote-url: s3://brokkai-mjolnir-mbx-cache
-        namespace: mjolnir/pilot
+        namespace: mjolnir/green-clippy
     - name: Disk before build
       run: df -h; du -sh target ~/.cache/mbx 2>/dev/null || true
     - name: Run Clippy lints

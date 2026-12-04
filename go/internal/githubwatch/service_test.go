@@ -950,39 +950,13 @@ func withProjectRepo(session *core.SessionRecord, owner, repo string) {
 	}
 }
 
-func TestStoppedSessionWatchesAreNotPolled(t *testing.T) {
-	if !runIsolatedChild(t) {
-		return
-	}
-	installIsolatedTestWriter(t)
-	session := store.TestSession("stopped", "project")
-	withProjectRepo(&session, "acme", "stopped")
-	mustNil(t, store.SaveSession(&session))
-	item := parsedGithubItem(t, githubItem(42, 42, "stopped issue", "2026-01-01T00:00:00Z", false))
-	mustNil(t, store.UpsertGithubSeenItem("acme", "stopped", item))
-	must(store.CommitGithubWatchRegistration(registration("acme", "stopped", &session, 0, item, store.GithubSubscriptionRoleCreator, item.CreatedAt, nil)))
-	fake := newFakeGithub(t)
-	api, server := startFakeGithub(t, fake)
-	defer server.Close()
-	config := core.DefaultGithubWatchConfig()
-	config.APIBase = api.base
-	state := core.NewStateState()
-	state.Sessions.Insert(session.ID, session)
-	mustNil(t, pollCycle(context.Background(), testHost{}, GithubWatchSnapshot{Enabled: true, Config: config, State: state}))
-	fake.mu.Lock()
-	defer fake.mu.Unlock()
-	assertEqual(t, len(fake.itemRequests), 0, "polled stopped-session items ", fake.itemRequests)
-	assertEqual(t, len(fake.timelineRequests), 0, "polled stopped-session timelines ", fake.timelineRequests)
-	assertEqual(t, len(fake.feedQueries), 0, "polled stopped-session feed ", fake.feedQueries)
-}
-
 func TestCrossRepoCommentHydratesOnlyTheItemAndDeliversReplies(t *testing.T) {
 	if !runIsolatedChild(t) {
 		return
 	}
 	installIsolatedTestWriter(t)
 	session := store.TestSession("cross-repo", "project")
-	session.State = core.SessionStateRunning
+	withProjectRepo(&session, "acme", "frontend")
 	mustNil(t, store.SaveSession(&session))
 	saveTool(t, session.ID, "gh issue comment 77 -R acme/backend --body hello", "", "completed")
 	fake := newFakeGithub(t)

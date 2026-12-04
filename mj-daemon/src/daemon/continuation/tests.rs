@@ -2885,8 +2885,6 @@ async fn quota_prepare_ignores_stale_profile_for_all_session_kinds() {
         child_controller.state.subagents.insert(
             "one".into(),
             mj_core::subagent::SubagentRecord {
-                task_type: None,
-                spawn_worktree: None,
                 resume_with_parent: false,
                 kind,
                 reviewer_launch: None,

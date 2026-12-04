@@ -31,15 +31,6 @@ import (
 // job.
 type dashboardIoUpdate interface{ isDashboardIoUpdate() }
 
-// dashboardIoUpdateGuardianStats is the daemon's Guardian review stats, or
-// why they could not be read, for the Guardian settings page's request
-// generation.
-type dashboardIoUpdateGuardianStats struct {
-	generation uint64
-	response   core.GuardianStatsResponse
-	err        error
-}
-
 type dashboardIoUpdateProviderProfileSelection struct {
 	generation uint64
 	profileID  string
@@ -399,7 +390,7 @@ type dashboardIoUpdateWikiSync struct {
 	err     error
 }
 
-// dashboardIoUpdateWikiRows is one session history search result. The request
+// dashboardIoUpdateWikiRows is one SessionWiki search result. The request
 // id is the dialog's; an answer for an older one is dropped there.
 type dashboardIoUpdateWikiRows struct {
 	requestID uint64
@@ -695,7 +686,6 @@ type dashboardIoUpdateClipboardText struct {
 // successful copy is already on screen.
 type dashboardIoUpdateClipboardWritten struct{ err error }
 
-func (dashboardIoUpdateGuardianStats) isDashboardIoUpdate()                 {}
 func (dashboardIoUpdateProviderProfileSelection) isDashboardIoUpdate()      {}
 func (dashboardIoUpdateRuntimeConfirmationMissing) isDashboardIoUpdate()    {}
 func (dashboardIoUpdateMoveCancellationRequested) isDashboardIoUpdate()     {}

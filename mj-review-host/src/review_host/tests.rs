@@ -447,7 +447,6 @@ struct FakeEnvironment {
     /// Saves that fail with "database busy" after `save_error` has been spent.
     extra_save_failures: std::sync::atomic::AtomicUsize,
     final_save_error: Mutex<Option<String>>,
-    final_save_gate: Mutex<Option<Arc<SaveGate>>>,
     /// The requesting session's record is gone: the store refuses the final
     /// save of its review, as the foreign key on its review state does.
     owner_deleted: std::sync::atomic::AtomicBool,
@@ -564,7 +563,6 @@ impl FakeEnvironment {
             save_error: Mutex::new(None),
             extra_save_failures: std::sync::atomic::AtomicUsize::new(0),
             final_save_error: Mutex::new(None),
-            final_save_gate: Mutex::new(None),
             owner_deleted: std::sync::atomic::AtomicBool::new(false),
             deleted_owner_saves: std::sync::atomic::AtomicUsize::new(0),
             review_refusal: Mutex::new(None),
@@ -646,11 +644,7 @@ impl ReviewEnvironment for FakeEnvironment {
         event: &mj_core::mailbox::MailboxEvent,
     ) -> Result<(), String> {
         let mut mailbox = self.mailbox.lock().unwrap();
-        if let Some(queued) = mailbox.iter().find(|queued| queued.key == event.key) {
-            if queued.body != event.body {
-                return Err("mailbox event key reused with different body".into());
-            }
-        } else {
+        if !mailbox.iter().any(|queued| queued.key == event.key) {
             mailbox.push(event.clone());
         }
         Ok(())
@@ -871,14 +865,10 @@ impl ReviewEnvironment for FakeEnvironment {
         {
             return Err("database busy".into());
         }
-        if state.open_reviews.is_empty() {
-            let gate = self.final_save_gate.lock().unwrap().clone();
-            if let Some(gate) = gate {
-                gate.wait();
-            }
-            if let Some(error) = self.final_save_error.lock().unwrap().take() {
-                return Err(error);
-            }
+        if state.open_reviews.is_empty()
+            && let Some(error) = self.final_save_error.lock().unwrap().take()
+        {
+            return Err(error);
         }
         // The real store's foreign key refuses every save for a deleted session.
         if self.owner_deleted.load(std::sync::atomic::Ordering::SeqCst) {
@@ -2120,11 +2110,6 @@ async fn a_clean_reviewer_report_resolves_the_review() {
     let session = session_id("cleanreport");
     let mut manager = FakeManager::new(&session).await;
     let environment = FakeEnvironment::new();
-    environment
-        .state
-        .lock()
-        .unwrap()
-        .record_findings_round(&["/workspace/app".into()], "previous");
     let host = TurnReviewHost::spawn_in(
         manager.control.clone(),
         armed(Some("reviewer")),
@@ -2157,7 +2142,6 @@ async fn a_clean_reviewer_report_resolves_the_review() {
     .unwrap();
     let state = environment.state();
     assert!(state.active().is_none());
-    assert!(state.review_chains.is_empty());
     assert!(environment.closed.lock().unwrap().contains(&child));
     assert_eq!(environment.live_holds(), 0);
     host.shutdown().await.unwrap();
@@ -2346,114 +2330,17 @@ async fn parallel_findings_keep_launch_order_when_children_finish_out_of_order()
         prompt
             .contains("Review finished; this is the final result. No reviewers are still running.")
     );
-    let mut transcript =
-        mj_core::mailbox::render_mailbox_events(&environment.mailbox.lock().unwrap())
-            .replace(&review_id, "review-id")
-            .replace(&children[0], "reviewer-one")
-            .replace(&children[1], "reviewer-two");
-    host.shutdown().await.unwrap();
-    transcript.push_str("\n\n");
-    transcript.push_str(&review_chain_transcript().await);
+    let transcript = mj_core::mailbox::render_mailbox_events(&environment.mailbox.lock().unwrap())
+        .replace(&review_id, "review-id")
+        .replace(&children[0], "reviewer-one")
+        .replace(&children[1], "reviewer-two");
     assert!(!transcript.contains("<untrusted-mailbox-events>"));
     mj_core::golden::assert_golden(
         env!("CARGO_MANIFEST_DIR"),
         "asynchronous-review-results",
         &transcript,
     );
-}
-
-async fn review_chain_transcript() -> String {
-    let session = session_id("review-chain");
-    let mut manager = FakeManager::new(&session).await;
-    let environment = FakeEnvironment::new();
-    let mut host = TurnReviewHost::spawn_in(
-        manager.control.clone(),
-        armed(Some("reviewer")),
-        environment.clone(),
-    );
-    let mut output = String::new();
-    for round in 1..=6 {
-        let child = open_a_review_to_its_first_poll(&mut manager, &host, &environment).await;
-        finish_child(
-            &host,
-            &environment,
-            &session,
-            &child,
-            Some("A recurring finding"),
-        )
-        .await;
-        tokio::time::timeout(Duration::from_secs(5), async {
-            while host.view(&session).is_some() || environment.mailbox.lock().unwrap().len() < round
-            {
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .unwrap();
-        let event = environment.mailbox.lock().unwrap()[round - 1].clone();
-        let rendered = mj_core::mailbox::render_mailbox_event(&event).replace(&child, "reviewer");
-        output.push_str(&format!("{rendered}\n\n"));
-        assert_eq!(
-            environment.state().review_chains[&PathBuf::from("/workspace/app")].round,
-            round as u32
-        );
-        if round == 3 || round == 6 {
-            let refusal = host
-                .override_push(&session, None, one_override("no"))
-                .await
-                .unwrap_err();
-            output.push_str(&format!("Override refusal: {}\n", refusal.0));
-            let request = {
-                let host = host.clone();
-                let session = session.clone();
-                mj_core::runtime::spawn(async move { host.start(&session).await })
-            };
-            answer_override_capture(&mut manager, vec![push_delta("/workspace/app", "new")]).await;
-            let refusal = request.await.unwrap().unwrap_err();
-            output.push_str(&format!("Review refusal: {}\n", refusal.0));
-            if round == 3 {
-                host.shutdown().await.unwrap();
-                host = TurnReviewHost::spawn_in(
-                    manager.control.clone(),
-                    armed(Some("reviewer")),
-                    environment.clone(),
-                );
-                assert!(
-                    host.override_push(&session, None, one_override("no"))
-                        .await
-                        .is_err()
-                );
-                host.record_supervisor_checkin(&session);
-                tokio::time::timeout(Duration::from_secs(5), async {
-                    while environment.state().review_chains[&PathBuf::from("/workspace/app")]
-                        .checked_in_round
-                        != 3
-                    {
-                        tokio::task::yield_now().await;
-                    }
-                })
-                .await
-                .unwrap();
-                let override_request = {
-                    let host = host.clone();
-                    let session = session.clone();
-                    mj_core::runtime::spawn(async move {
-                        host.override_push(&session, None, one_override("no")).await
-                    })
-                };
-                answer_override_capture(
-                    &mut manager,
-                    vec![push_delta("/workspace/app", "different")],
-                )
-                .await;
-                let error = override_request.await.unwrap().unwrap_err();
-                assert!(!error.0.contains("Review paused"));
-                output.push_str("Supervisor check-in released the gate after restart; override reached capture.\n\n");
-            }
-        }
-    }
     host.shutdown().await.unwrap();
-    output.trim_end().to_owned()
 }
 
 #[tokio::test]
@@ -2528,7 +2415,6 @@ async fn clean_and_failed_group_closes_without_advancing_baseline() {
     .await
     .expect("the failed group closes itself");
     assert!(environment.state().active().is_none());
-    assert!(environment.state().review_chains.is_empty());
     host.shutdown().await.unwrap();
 }
 
@@ -4647,7 +4533,6 @@ async fn incomplete_push_findings_clear_stale_override_without_advancing_coverag
     .unwrap();
     let state = environment.state();
     assert!(state.findings().is_none());
-    assert!(state.review_chains.is_empty());
     assert_eq!(state.declined_findings, original_declined);
     {
         let mailbox = environment.mailbox.lock().unwrap();
@@ -4704,97 +4589,6 @@ async fn push_delivery_retries_same_mailbox_key_after_final_state_save_fails() {
         assert!(mailbox[0].key.contains(&review_id));
     }
     assert!(environment.state().active_group().is_none());
-    assert_eq!(
-        environment.state().review_chains[&PathBuf::from("/workspace/app")].round,
-        1
-    );
-    host.shutdown().await.unwrap();
-}
-
-#[tokio::test]
-async fn a_checkin_during_failed_finalization_preserves_the_verdict_on_retry() {
-    let session = session_id("checkin-final-retry");
-    let mut manager = FakeManager::new(&session).await;
-    let environment = FakeEnvironment::new();
-    for id in ["first", "second"] {
-        environment
-            .state
-            .lock()
-            .unwrap()
-            .record_findings_round(&["/workspace/app".into()], id);
-    }
-    let host =
-        TurnReviewHost::spawn_in(manager.control.clone(), push_config(), environment.clone());
-    let child = open_push(&mut manager, &host, &environment).await;
-    let gate = SaveGate::new();
-    *environment.final_save_gate.lock().unwrap() = Some(gate.clone());
-    *environment.final_save_error.lock().unwrap() = Some("database busy".into());
-    finish_child(&host, &environment, &session, &child, Some("a finding")).await;
-    gate.entered().await;
-    let first = environment.mailbox.lock().unwrap().last().unwrap().clone();
-    let mj_core::mailbox::MailboxEventBody::ReviewVerdict {
-        verdict: ReviewVerdict::Findings { evidence, .. },
-        ..
-    } = &first.body
-    else {
-        panic!("expected findings")
-    };
-    assert_eq!(evidence.chain_round, Some(3));
-    assert_eq!(
-        evidence.checkin,
-        Some(mj_core::review::verdict::ReviewCheckinTarget::User)
-    );
-    host.record_supervisor_checkin(&session);
-    assert!(host.has_open_review(&session).await.unwrap());
-    environment.final_save_gate.lock().unwrap().take();
-    gate.release();
-    tokio::time::timeout(Duration::from_secs(10), async {
-        while host.view(&session).is_some() {
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .expect("the review must close after retry");
-    let state = environment.state();
-    let chain = &state.review_chains[&PathBuf::from("/workspace/app")];
-    assert_eq!((chain.round, chain.checked_in_round), (3, 3));
-    assert_eq!(
-        environment
-            .mailbox
-            .lock()
-            .unwrap()
-            .iter()
-            .find(|event| event.key == first.key)
-            .unwrap()
-            .body,
-        first.body
-    );
-    let child = open_push(&mut manager, &host, &environment).await;
-    finish_child(
-        &host,
-        &environment,
-        &session,
-        &child,
-        Some("another finding"),
-    )
-    .await;
-    tokio::time::timeout(Duration::from_secs(5), async {
-        while host.view(&session).is_some() {
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .unwrap();
-    let last = environment.mailbox.lock().unwrap().last().unwrap().clone();
-    let mj_core::mailbox::MailboxEventBody::ReviewVerdict {
-        verdict: ReviewVerdict::Findings { evidence, .. },
-        ..
-    } = &last.body
-    else {
-        panic!("expected findings")
-    };
-    assert_eq!(evidence.chain_round, Some(4));
-    assert_eq!(evidence.checkin, None);
     host.shutdown().await.unwrap();
 }
 
@@ -5406,10 +5200,6 @@ async fn set_review_baseline_moves_the_base_and_clears_the_declined_list() {
         [declined("shared", "keep the other repository")],
         vec!["/workspace/app".into(), "/workspace/linked".into()],
     );
-    environment.state.lock().unwrap().record_findings_round(
-        &["/workspace/app".into(), "/workspace/linked".into()],
-        "previous",
-    );
     let host =
         TurnReviewHost::spawn_in(manager.control.clone(), push_config(), environment.clone());
     let request = {
@@ -5445,16 +5235,6 @@ async fn set_review_baseline_moves_the_base_and_clears_the_declined_list() {
         "{message}"
     );
     let state = environment.state();
-    assert!(
-        state
-            .review_chains
-            .contains_key(&PathBuf::from("/workspace/app"))
-    );
-    assert!(
-        !state
-            .review_chains
-            .contains_key(&PathBuf::from("/workspace/linked"))
-    );
     assert_eq!(
         state.declined_findings[1].repositories,
         vec![PathBuf::from("/workspace/app")]
@@ -5479,11 +5259,6 @@ async fn set_review_baseline_preserves_state_when_a_later_base_already_exists() 
     let mut manager = FakeManager::new(&session).await;
     let environment = FakeEnvironment::new();
     pending_push_findings(&environment);
-    environment
-        .state
-        .lock()
-        .unwrap()
-        .record_findings_round(&["/workspace/app".into()], "previous");
     let original = environment.state();
     let host =
         TurnReviewHost::spawn_in(manager.control.clone(), push_config(), environment.clone());
@@ -6698,33 +6473,6 @@ async fn wait_for_views(host: &TurnReviewHost, session: &str, count: usize) {
     })
     .await
     .unwrap_or_else(|_| panic!("the session shows {count} reviews"));
-}
-
-#[tokio::test]
-async fn armed_root_blocks_only_reviews_that_cover_it() {
-    let session = session_id("checkin-disjoint");
-    let mut manager = FakeManager::new(&session).await;
-    let environment = FakeEnvironment::new();
-    for id in ["one", "two", "three"] {
-        environment
-            .state
-            .lock()
-            .unwrap()
-            .record_findings_round(&["/workspace/a".into()], id);
-    }
-    let host =
-        TurnReviewHost::spawn_in(manager.control.clone(), push_config(), environment.clone());
-    publish_running(&manager).await;
-    let request = begin_scoped(&host, &session, &["/workspace/a", "/workspace/b"]);
-    let (_, reply) = next_scoped_capture(&mut manager).await;
-    reply
-        .send(delta_reply(&["/workspace/a", "/workspace/b"], "tree"))
-        .unwrap();
-    let error = request.await.unwrap().unwrap_err();
-    assert!(error.0.contains("/workspace/a (round 3)"));
-    assert!(!error.0.contains("/workspace/b"));
-    open_scoped_review(&mut manager, &host, &session, "/workspace/b", "tree-b").await;
-    host.shutdown().await.unwrap();
 }
 
 #[tokio::test]

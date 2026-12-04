@@ -3373,8 +3373,6 @@ impl State {
             .subagents
             .get(&subagent.parent_session_id)
             .map(|parent| crate::subagent::SubagentRecord {
-                task_type: None,
-                spawn_worktree: None,
                 resume_with_parent: false,
                 kind: parent.kind,
                 reviewer_launch: None,

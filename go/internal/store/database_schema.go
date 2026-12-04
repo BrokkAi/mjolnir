@@ -4988,38 +4988,6 @@ CREATE INDEX IF NOT EXISTS idx_role_assignment_changes_time ON role_assignment_c
 			return err
 		}
 	}
-	// Revision 171 is compatible: older writers leave this additive table
-	// untouched.
-	if version < 171 {
-		if err := func() error {
-			transaction, err := connection.BeginWith(TransactionImmediate)
-			if err != nil {
-				return err
-			}
-			defer transaction.Rollback()
-			if _, err := transaction.Exec(`CREATE TABLE IF NOT EXISTS guardian_reviews (
-    id INTEGER PRIMARY KEY,
-    session_id TEXT NOT NULL,
-    request_id TEXT NOT NULL,
-    created_at_ms INTEGER NOT NULL,
-    harness TEXT NOT NULL,
-    stage TEXT NOT NULL,
-    outcome TEXT NOT NULL,
-    stage1_status TEXT NOT NULL,
-    stage1_elapsed_ms INTEGER,
-    UNIQUE(session_id, request_id)
-);
-CREATE INDEX IF NOT EXISTS idx_guardian_reviews_harness ON guardian_reviews(harness);
-CREATE INDEX IF NOT EXISTS idx_guardian_reviews_created ON guardian_reviews(created_at_ms);
-INSERT INTO schema_migrations(version, applied_at) VALUES (171, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
-PRAGMA user_version=171;`); err != nil {
-				return err
-			}
-			return transaction.Commit()
-		}(); err != nil {
-			return err
-		}
-	}
 
 	/// Trigger body that removes a gone session's rows. `gone` is `OLD` or `NEW`.
 	///

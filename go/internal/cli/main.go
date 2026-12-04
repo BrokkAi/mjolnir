@@ -52,14 +52,14 @@ type workspaceName struct {
 	// name is the workspace to work in, by name. `mj new` and `mj acp`
 	// require it. `mj sessions` and `mj events` show only that workspace
 	// when it is given, and every workspace when it is not. `mj import`, and
-	// `mj resume --history` when it imports another tool's session, put the
+	// `mj resume --wiki` when it imports another tool's session, put the
 	// session in it, and need it when the instance has more than one
 	// workspace. Flag `--workspace NAME`, clap id `workspace_name`.
 	name *string
 }
 
 // workspaceNameHelp is the help of the flattened `--workspace`.
-const workspaceNameHelp = "Workspace to work in, by name. `mj new` and `mj acp` require it. `mj sessions` and `mj events` show only that workspace when it is given, and every workspace when it is not. `mj import`, and `mj resume --history` when it imports another tool's session, put the session in it, and need it when the instance has more than one workspace"
+const workspaceNameHelp = "Workspace to work in, by name. `mj new` and `mj acp` require it. `mj sessions` and `mj events` show only that workspace when it is given, and every workspace when it is not. `mj import`, and `mj resume --wiki` when it imports another tool's session, put the session in it, and need it when the instance has more than one workspace"
 
 // bind declares the flattened `--workspace NAME` option on cmd (the clap
 // derive of WorkspaceName).
@@ -1109,8 +1109,6 @@ func commandName(parsed command) string {
 		return "hosts"
 	case commandSetConfig:
 		return "set-config"
-	case commandMcp:
-		return "mcp"
 	case commandClose:
 		return "close"
 	case commandCancelTurn:
@@ -1335,8 +1333,6 @@ func runCommand(ctx context.Context, parsed command, requestedWorkspace *string,
 		return hosts(ctx, parsed.args)
 	case commandSetConfig:
 		return setConfig(ctx, parsed.args)
-	case commandMcp:
-		return mcpRun(parsed.args)
 	case commandApiToken:
 		return apiToken(ctx)
 	case commandApiInfo:

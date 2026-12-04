@@ -1514,8 +1514,6 @@ fn parent_move_reports_only_workers_in_its_environment() {
             state.subagents.insert(
                 id.into(),
                 SubagentRecord {
-                    task_type: None,
-                    spawn_worktree: None,
                     child_session_id: id.into(),
                     parent_session_id: parent.into(),
                     task_name: id.into(),

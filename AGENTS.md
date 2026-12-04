@@ -30,7 +30,10 @@ Deliver the smallest change that satisfies the user's literal request using
 existing mechanisms before starting adjacent improvements. Avoid stopgap fixes
 when planned work will soon remove the defect's cause; record and reproduce it
 for the real fix instead, unless waiting causes wrong answers, data loss, or
-growing operational harm. Fix legitimate P2 bugs when the design is sound; never override real bugs to save a round. Three consecutive non-clean review rounds trigger a design-fragility check-in: `request_review` and `override_review` pause until the user approves how to proceed, or the parent approves after an orchestrator calls `handback`, even when a redesign is already needed.
+growing operational harm. After two or three review rounds when only P2 edge
+cases remain (no P1s, data loss, crash, hang, security, or wrong-account
+issues), override the remaining P2s as tracked follow-ups and push reviewed
+checkpoints early instead of looping.
 
 Prefer spawned children for bounded slices; create a helper session only when
 work fans out to multiple children or needs a target or bundle a child cannot

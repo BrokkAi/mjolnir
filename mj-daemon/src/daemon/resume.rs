@@ -1,24 +1,6 @@
 use super::*;
 
-pub(super) const ARCHIVE_HANDOFF_REFUSAL: &str = "archive_handoff_yield";
-
 impl RuntimeState {
-    /// One selection for both archive execution and its reclaimable preview.
-    pub(super) fn archive_selection(
-        controller: &Controller,
-        now: chrono::DateTime<chrono::Utc>,
-        days: u32,
-    ) -> Result<mj_controller::sessionwiki::ArchiveSelection> {
-        let mut selection = mj_controller::sessionwiki::select_sessions_to_archive_from_state(
-            &controller.state,
-            now,
-            days,
-        )?;
-        selection
-            .ready
-            .retain(|id| !controller.deferred_cleanup_failure_unchanged(id));
-        Ok(selection)
-    }
     /// Reserve the host resources a resume would create before its potentially
     /// long preflight begins. The lease lives until the daemon has published
     /// the resumed session as `Provisioning` or the lifecycle ends.
@@ -706,7 +688,11 @@ impl RuntimeState {
         }
         let selection = blocking(move || {
             let controller = Controller::load()?;
-            Self::archive_selection(&controller, chrono::Utc::now(), older_than_days)
+            mj_controller::sessionwiki::select_sessions_to_archive_from_state(
+                &controller.state,
+                chrono::Utc::now(),
+                older_than_days,
+            )
         })
         .await
         .context("select the stopped sessions old enough to archive")?;
@@ -727,19 +713,6 @@ impl RuntimeState {
             let child = selection.borrowed_children.contains(&session_id);
             match self.archive_stopped_session(session_id.clone()).await {
                 Ok(()) => {
-                    if blocking({
-                        let session_id = session_id.clone();
-                        move || {
-                            Ok(
-                                mj_controller::database::read_durable_session_record(&session_id)?
-                                    .is_some(),
-                            )
-                        }
-                    })
-                    .await?
-                    {
-                        continue;
-                    }
                     archived += 1;
                     tracing::info!(
                         %session_id,
@@ -748,20 +721,11 @@ impl RuntimeState {
                         "archived a stopped session; top-level conversations are retained in session history"
                     );
                 }
-                Err(error)
-                    if mj_core::refusal::Refusal::of(&error)
-                        .is_some_and(|refusal| refusal.code() == Some(ARCHIVE_HANDOFF_REFUSAL)) =>
-                {
-                    tracing::debug!(%session_id, "archive yielded to daemon handoff");
-                    break;
-                }
-                Err(error) => {
-                    if mj_core::refusal::Refusal::of(&error).is_some() {
-                        tracing::debug!(%session_id, error = %format!("{error:#}"), "archive refused");
-                        continue;
-                    }
-                    tracing::warn!(%session_id, error = %format!("{error:#}"), "could not archive a stopped session");
-                }
+                Err(error) => tracing::warn!(
+                    %session_id,
+                    error = %format!("{error:#}"),
+                    "could not archive a stopped session"
+                ),
             }
         }
         if archived > 0 {
@@ -803,20 +767,35 @@ impl RuntimeState {
         // Preserve the root conversation before tearing down its children.
         // Children are intentionally excluded from SessionWiki.
         self.index_before_destroy(&session_id).await;
-        if kind != LifecycleKind::ArchiveStopped {
-            let children = blocking({
-                let session_id = session_id.clone();
-                move || {
+        let children = blocking({
+            let session_id = session_id.clone();
+            move || {
+                if kind == LifecycleKind::ArchiveStopped {
+                    let controller = Controller::load()?;
+                    ensure!(
+                        !mj_controller::sessionwiki::archive_protects_owned_sessions(
+                            &controller.state,
+                            &session_id
+                        )?,
+                        "stopped session has an owning child to preserve"
+                    );
+                    let peers = mj_controller::database::bound_environment_member_ids(&session_id)?;
+                    Ok(mj_controller::database::list_subagents(&session_id)?
+                        .into_iter()
+                        .map(|relation| relation.child_session_id)
+                        .filter(|child| peers.contains(child))
+                        .collect())
+                } else {
                     Ok(mj_controller::database::list_subagents(&session_id)?
                         .into_iter()
                         .map(|child| child.child_session_id)
-                        .collect())
+                        .collect::<Vec<_>>())
                 }
-            })
+            }
+        })
+        .await?;
+        self.stop_subagents(children, LifecycleKind::StopSubagent, None)
             .await?;
-            self.stop_subagents(children, LifecycleKind::StopSubagent, None)
-                .await?;
-        }
         let exists = blocking({
             let session_id = session_id.clone();
             move || Ok(Controller::load()?.state.sessions.contains_key(&session_id))
@@ -865,12 +844,6 @@ impl RuntimeState {
                         "session placement changed before lost cleanup"
                     );
                 }
-                if kind == LifecycleKind::ArchiveStopped
-                    && !mj_controller::database::list_subagents(&session_id)?.is_empty()
-                {
-                    tracing::debug!(%session_id, "archive deferred until children are archived");
-                    return Ok(DaemonLifecycleResult::Done);
-                }
                 if kind == LifecycleKind::ArchiveStopped {
                     ensure!(
                         !mj_controller::sessionwiki::archive_protects_owned_sessions(
@@ -882,7 +855,7 @@ impl RuntimeState {
                 }
                 let executor = DaemonStageReportingExecutor::new(
                     control.executor(),
-                    state.clone(),
+                    state,
                     session_id.clone(),
                 );
                 // If archive won the queue before automatic cleanup, finish
@@ -902,9 +875,6 @@ impl RuntimeState {
                         &executor,
                         &_live_sync,
                     )?;
-                }
-                if kind == LifecycleKind::ArchiveStopped {
-                    controller.guard_stopped_archive_recovery(&session_id, &executor)?;
                 }
                 let kept = controller.destroy_session_controlled_with_checkout_and_loss(
                     &session_id,

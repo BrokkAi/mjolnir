@@ -5244,7 +5244,6 @@ enabled = false
             request_id: id.into(),
             created_at_ms: 1,
             action: SubagentToolAction::Spawn {
-                spawn_worktree: None,
                 no_github_credentials: false,
                 task_name: "upgrade-probe".into(),
                 instructions: "do the work".into(),
@@ -5267,7 +5266,6 @@ enabled = false
 
         let mutations = [
             SubagentToolAction::Spawn {
-                spawn_worktree: None,
                 no_github_credentials: false,
                 task_type: mj_core::subagent::SubagentTaskType::Straightforward,
                 task_name: "task".into(),
@@ -9377,7 +9375,6 @@ mod colocated_lifecycle_tests {
             request_id: id.into(),
             created_at_ms: 1,
             action: SubagentToolAction::Spawn {
-                spawn_worktree: None,
                 no_github_credentials: false,
                 task_name: "colocated-probe".into(),
                 instructions: "do the work".into(),

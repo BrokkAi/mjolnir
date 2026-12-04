@@ -560,29 +560,9 @@ pub fn describe_mailbox_event(event: &MailboxEvent) -> MailboxEventDescription {
                         "Review incomplete for commits {range}:\n{synthesis}\nA reviewer failed, so override_review is unavailable. Address valid findings and call request_review again."
                     )
                 }
-                crate::review::verdict::ReviewVerdict::Findings {
-                    synthesis,
-                    evidence,
-                } => {
-                    use crate::review::verdict::ReviewCheckinTarget;
-                    let round = evidence
-                        .chain_round
-                        .map(|n| format!(" (round {n} since last clean review or set_baseline)"))
-                        .unwrap_or_default();
-                    let footer = match evidence.checkin {
-                        None => "For each finding you will not fix, call override_review now, before committing any change, with the finding and your reason. Fix the rest, commit, and call request_review again.".to_owned(),
-                        Some(target) => {
-                            let n = evidence.chain_round.unwrap_or_default();
-                            let path = repository.display();
-                            let prefix = format!("STOP — Round {n} of this review chain without a clean verdict. Repeated rounds usually signal a fragile design, not just isolated bugs. Further `request_review` and `override_review` calls for {path} are paused until");
-                            match target {
-                                ReviewCheckinTarget::User => format!("{prefix} the user replies. Do not patch further or start a redesign on your own. Review the recurring findings across rounds, report the evidence and options to the user (even if you judge a design rethink is required), ask for approval on how to proceed, and end your turn with that report (an answer to a question tool does not resume reviews)."),
-                                ReviewCheckinTarget::Parent => format!("{prefix} your parent replies. Do not patch further or start a redesign on your own. Wait for or close any running workers, summarize the recurring findings, evidence, and recommendation (even if you judge a design rethink is required), and call `handback` to check in with your parent agent for approval."),
-                            }
-                        }
-                    };
-                    format!("Review of commits {range}{round} found:\n{synthesis}\n{footer}")
-                }
+                crate::review::verdict::ReviewVerdict::Findings { synthesis, .. } => format!(
+                    "Review of commits {range} found:\n{synthesis}\nFor each finding you will not fix, call override_review now, before committing any change, with the finding and your reason. Fix the rest, commit, and call request_review again."
+                ),
                 crate::review::verdict::ReviewVerdict::Failed { reason } => format!(
                     "Review of commits {range} failed: {reason}. Call request_review again."
                 ),
@@ -1128,7 +1108,10 @@ mod tests {
         ) -> WorktreeFacts {
             WorktreeFacts {
                 directory: "/work/task".into(),
-                head: Some(HeadCommit::new("1a2b3c4d5e6f")),
+                head: Some(HeadCommit {
+                    sha: "1a2b3c4d5e6f".into(),
+                    subject: Observed::Known("Fix parser".into()),
+                }),
                 branch: Some("task/8019-finish".into()),
                 changed: total,
                 modified,
@@ -1325,9 +1308,6 @@ mod tests {
         let events = vec![
             event(MailboxEventBody::ReviewVerdict { review_id: "clean-review".into(), repository: "/workspace/app".into(), base_commit: "aaaaaaa123".into(), head_commit: "bbbbbbb456".into(), tree: "ccccccc789".into(), verdict: crate::review::verdict::ReviewVerdict::Clean }),
             event(MailboxEventBody::ReviewVerdict { review_id: "findings-review".into(), repository: "/workspace/app".into(), base_commit: "aaaaaaa123".into(), head_commit: "bbbbbbb456".into(), tree: "ccccccc789".into(), verdict: crate::review::verdict::ReviewVerdict::Findings { synthesis: "Independent reviewer reports may overlap.\n\nReviewer 1 (session reviewer-one)\nFix the parser race.\n\nReviewer 2 (session reviewer-two)\nPreserve requests during retries.".into(), evidence: Default::default() } }),
-            event(MailboxEventBody::ReviewVerdict { review_id: "round-review".into(), repository: "/workspace/app".into(), base_commit: "aaaaaaa123".into(), head_commit: "bbbbbbb456".into(), tree: "ccccccc789".into(), verdict: crate::review::verdict::ReviewVerdict::Findings { synthesis: "Fix the parser race.".into(), evidence: crate::review::verdict::ReviewPassEvidence { chain_round: Some(2), ..Default::default() } } }),
-            event(MailboxEventBody::ReviewVerdict { review_id: "user-checkin".into(), repository: "/workspace/app".into(), base_commit: "aaaaaaa123".into(), head_commit: "bbbbbbb456".into(), tree: "ccccccc789".into(), verdict: crate::review::verdict::ReviewVerdict::Findings { synthesis: "Fix the parser race.".into(), evidence: crate::review::verdict::ReviewPassEvidence { chain_round: Some(3), checkin: Some(crate::review::verdict::ReviewCheckinTarget::User), ..Default::default() } } }),
-            event(MailboxEventBody::ReviewVerdict { review_id: "parent-checkin".into(), repository: "/workspace/app".into(), base_commit: "aaaaaaa123".into(), head_commit: "bbbbbbb456".into(), tree: "ccccccc789".into(), verdict: crate::review::verdict::ReviewVerdict::Findings { synthesis: "Fix the parser race.".into(), evidence: crate::review::verdict::ReviewPassEvidence { chain_round: Some(3), checkin: Some(crate::review::verdict::ReviewCheckinTarget::Parent), ..Default::default() } } }),
             event(MailboxEventBody::ReviewVerdict { review_id: "incomplete-review".into(), repository: "/workspace/app".into(), base_commit: "aaaaaaa123".into(), head_commit: "bbbbbbb456".into(), tree: "ccccccc789".into(), verdict: crate::review::verdict::ReviewVerdict::Findings { synthesis: "Reviewer 1 (session reviewer-one)\nFix the parser race.\n\nReviewer 2 (session reviewer-two)\nReview failed: worker disconnected".into(), evidence: crate::review::verdict::ReviewPassEvidence { reviewer_failures: vec![crate::review::verdict::ReviewerFailure { label: "Reviewer 2 (session reviewer-two)".into(), reason: "worker disconnected".into() }], ..Default::default() } } }),
             event(MailboxEventBody::ReviewVerdict { review_id: "failed-review".into(), repository: "/workspace/app".into(), base_commit: "aaaaaaa123".into(), head_commit: "bbbbbbb456".into(), tree: "ccccccc789".into(), verdict: crate::review::verdict::ReviewVerdict::Failed { reason: "reviewer disconnected".into() } }),
             event(MailboxEventBody::SubagentFinished { report: Box::new(serde_json::from_value(serde_json::json!({

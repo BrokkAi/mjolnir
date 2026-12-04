@@ -2217,8 +2217,9 @@ mod tests {
         windows,
         ignore = "#1291: local bare fixture; a Windows controller runs no local bare sessions"
     )]
-    fn a_checkout_shared_from_a_cutoff_repository_holds_exactly_the_head_and_base_ancestry() {
+    fn a_checkout_fetched_from_a_cutoff_bundle_holds_exactly_the_head_and_base_ancestry() {
         let fixture = CutoffFixture::new();
+        let cache = tempfile::tempdir().unwrap();
         let repository = tempfile::tempdir().unwrap();
         test_git(repository.path(), &["init", "--quiet", "--bare"]);
         for (commit, refname) in [
@@ -2235,11 +2236,18 @@ mod tests {
                 ],
             );
         }
+        let bundle = cache.path().join("key.bundle");
         test_git(
             repository.path(),
-            &["update-ref", "--no-deref", "HEAD", &fixture.head],
+            &[
+                "bundle",
+                "create",
+                bundle.to_str().unwrap(),
+                "refs/mj/head",
+                "refs/mj/base",
+            ],
         );
-        fixture.clone(Some(&fixture.base), Some(repository.path()));
+        fixture.clone(Some(&fixture.base), Some(&bundle));
         fixture
             .initialize(Some(&fixture.base), Some("town/run-123"))
             .unwrap();
@@ -2247,21 +2255,11 @@ mod tests {
         assert_eq!(present, reachable);
         assert_eq!(test_git(&fixture.directory, &["remote"]), "");
         assert!(
-            fixture
+            !fixture
                 .directory
                 .join(".git/objects/info/alternates")
                 .exists()
         );
-        assert_eq!(
-            test_git(
-                &fixture.directory,
-                &["rev-parse", "--is-shallow-repository"]
-            ),
-            "false"
-        );
-        for later in &fixture.later {
-            assert!(!has_object(&fixture.directory, later));
-        }
     }
 
     #[test]

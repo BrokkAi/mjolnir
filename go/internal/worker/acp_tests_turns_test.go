@@ -14,8 +14,6 @@ import (
 	"io"
 	"slices"
 	"strings"
-	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -760,31 +758,15 @@ func exerciseAntigravityPromptSteering(t *testing.T, scenario int) {
 	acpTestsReceive(t, original, ioTimeout, "the original prompt reaches the bridge")
 	temp := t.TempDir()
 	release := make(chan struct{})
-	var releaseOnce sync.Once
 	if scenario == 5 || scenario == 7 {
 		// Rust holds the steer in attachment preparation by exhausting the
 		// runtime's blocking threads; Go holds the attachment work itself.
-		//
-		// The preparation goroutine reads the seam when it calls it, so the
-		// seam is restored only once the stub has returned: the stub's
-		// return is ordered after that read, and the wait after the return.
-		var entered atomic.Bool
-		stubReturned := make(chan struct{})
-		var returnedOnce sync.Once
 		previous := steeringResolveAttachments
 		steeringResolveAttachments = func(_ string, prompt []acpschema.ContentBlock) ([]acpschema.ContentBlock, error) {
-			entered.Store(true)
-			defer returnedOnce.Do(func() { close(stubReturned) })
 			<-release
 			return prompt, nil
 		}
-		t.Cleanup(func() {
-			releaseOnce.Do(func() { close(release) })
-			if entered.Load() {
-				<-stubReturned
-			}
-			steeringResolveAttachments = previous
-		})
+		t.Cleanup(func() { steeringResolveAttachments = previous })
 	}
 	steer := func(id, text string, attachments bool) {
 		var root *string
@@ -835,7 +817,7 @@ func exerciseAntigravityPromptSteering(t *testing.T, scenario int) {
 					break
 				}
 			}
-			releaseOnce.Do(func() { close(release) })
+			close(release)
 		case scenario == 6:
 			for {
 				event := acpTestsReceive(t, events, ioTimeout, "the cancelled steer is returned")

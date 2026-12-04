@@ -285,9 +285,7 @@ pub(super) async fn submit_prompt(
     if !held.release() {
         return Err(withdrawn_prompt());
     }
-    Ok(backend
-        .submit_human_prompt_with_id(session_id, text, command_id)
-        .await?)
+    Ok(backend.prompt_with_id(session_id, text, command_id).await?)
 }
 
 fn withdrawn_prompt() -> ApiFailure {

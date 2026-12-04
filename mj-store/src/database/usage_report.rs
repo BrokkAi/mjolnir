@@ -670,8 +670,6 @@ mod tests {
             ),
         ] {
             let record = mj_core::subagent::SubagentRecord {
-                task_type: None,
-                spawn_worktree: None,
                 resume_with_parent: false,
                 kind,
                 reviewer_launch: None,

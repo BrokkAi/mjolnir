@@ -226,10 +226,6 @@ type commandHosts struct{ args hostsArgs }
 // commandSetConfig is `mj set-config`.
 type commandSetConfig struct{ args setConfigArgs }
 
-// commandMcp is `mj mcp`: add, list, or remove the MCP servers every session
-// receives.
-type commandMcp struct{ args mcpArgs }
-
 // commandClose is the removed `mj close`.
 type commandClose struct{ args removedCommandArgs }
 
@@ -290,7 +286,6 @@ func (commandModels) isCommand()           {}
 func (commandQuota) isCommand()            {}
 func (commandHosts) isCommand()            {}
 func (commandSetConfig) isCommand()        {}
-func (commandMcp) isCommand()              {}
 func (commandClose) isCommand()            {}
 func (commandCancelTurn) isCommand()       {}
 
@@ -652,11 +647,6 @@ func newCommandTree(onParsed func(cli) error) *cobra.Command {
 	setConfigCmd := subcommand("set-config", "Apply a session configuration setting")
 	add(setConfigCmd)
 	setConfigArguments.bind(setConfigCmd, func() error { return done(commandSetConfig{setConfigArguments})() })
-
-	var mcpArguments mcpArgs
-	mcpCmd := subcommand("mcp", "Add, list, or remove the MCP servers every session receives")
-	add(mcpCmd)
-	mcpArguments.bind(mcpCmd, func() error { return done(commandMcp{mcpArguments})() })
 
 	var closeArguments removedCommandArgs
 	closeCmd := subcommand("close", "Removed; kept so the old name says what replaced it")

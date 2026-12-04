@@ -897,64 +897,6 @@ print(sys.argv[sys.argv.index('--role') + 1])
 	}
 }
 
-func TestConfiguredMcpServersReplaceOnlyTheEntriesMjolnirWrote(t *testing.T) {
-	server := func(name string) core.ReviewMcpServer {
-		return core.ReviewMcpServer{Name: name, Command: "npx", Args: []string{"-y"}, Env: map[string]string{"MCP_KEY": "value"}}
-	}
-	for _, entry := range []struct {
-		harness core.HarnessKind
-		file    string
-	}{
-		{core.HarnessKindClaude, ".claude.json"},
-		{core.HarnessKindKimi, "mcp.json"},
-	} {
-		root := t.TempDir()
-		home := filepath.Join(root, "profile")
-		subagentsMust(t, os.Mkdir(home, 0o777))
-		subagentsWrite(t, filepath.Join(home, entry.file), `{"mcpServers":{"person":{"command":"keep"}}}`)
-		subagentsMust(t, configureExtraMCPProfile(root, "session", home, entry.harness, []core.ReviewMcpServer{server("context7")}))
-		config := subagentsJSONFile(t, filepath.Join(home, entry.file))
-		if got := subagentsGet(config, "mcpServers", "person", "command"); got != "keep" {
-			t.Fatalf("%v: the person's entry was lost: %v", entry.harness, config)
-		}
-		if got := subagentsGet(config, "mcpServers", "context7", "command"); got != "npx" {
-			t.Fatalf("%v: %v", entry.harness, config)
-		}
-		if got := subagentsGet(config, "mcpServers", "context7", "env", "MCP_KEY"); got != "value" {
-			t.Fatalf("%v: %v", entry.harness, config)
-		}
-		if entry.harness == core.HarnessKindKimi {
-			if subagentsGet(config, "mcpServers", "context7", "transport") != "stdio" ||
-				subagentsGet(config, "mcpServers", "context7", "runtime_id") != "local" {
-				t.Fatalf("kimi entry: %v", config)
-			}
-		} else if subagentsGet(config, "mcpServers", "context7", "type") != "stdio" {
-			t.Fatalf("claude entry: %v", config)
-		}
-
-		// A later configuration replaces the record instead of leaving the
-		// removed server behind, and the person's entry survives.
-		subagentsMust(t, configureExtraMCPProfile(root, "session", home, entry.harness, []core.ReviewMcpServer{server("playwright")}))
-		config = subagentsJSONFile(t, filepath.Join(home, entry.file))
-		if subagentsGet(config, "mcpServers", "context7") != nil {
-			t.Fatalf("%v: the removed server stayed: %v", entry.harness, config)
-		}
-		if got := subagentsGet(config, "mcpServers", "playwright", "command"); got != "npx" {
-			t.Fatalf("%v: %v", entry.harness, config)
-		}
-		if got := subagentsGet(config, "mcpServers", "person", "command"); got != "keep" {
-			t.Fatalf("%v: %v", entry.harness, config)
-		}
-
-		subagentsMust(t, configureExtraMCPProfile(root, "session", home, entry.harness, nil))
-		config = subagentsJSONFile(t, filepath.Join(home, entry.file))
-		servers, _ := subagentsGet(config, "mcpServers").(map[string]any)
-		if len(servers) != 1 || subagentsGet(config, "mcpServers", "person", "command") != "keep" {
-			t.Fatalf("%v: %v", entry.harness, config)
-		}
-	}
-}
-
 // subagentsClaudeAllow is the profile's permissions.allow rules.
 func subagentsClaudeAllow(t *testing.T, home string) []string {
 	t.Helper()

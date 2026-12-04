@@ -76,8 +76,8 @@ const (
 	ResumeTabLive ResumeTab = iota
 	ResumeTabHel
 	ResumeTabImport
-	// ResumeTabArchive lists sessions the history index kept after the tool
-	// that ran them deleted its own copy. They have no checkpoint; Enter restores
+	// ResumeTabArchive lists sessions SessionWiki kept after the tool that
+	// ran them deleted its own copy. They have no checkpoint; Enter restores
 	// one into a new session.
 	ResumeTabArchive
 )
@@ -130,7 +130,7 @@ const (
 	// harness and native id.
 	ResumeRowKeyKindNative
 	// ResumeRowKeyKindArchive is an archived session that lives only in the
-	// history index, keyed by its history index id.
+	// SessionWiki index, keyed by its SessionWiki id.
 	ResumeRowKeyKindArchive
 )
 
@@ -138,7 +138,7 @@ const (
 // selection survives an incremental scan update.
 //
 // Rust's enum is a kind and its fields: ID is the Hel session id (Live,
-// Hel), the native session id (Native) or the history index id (Archive), and
+// Hel), the native session id (Native) or the SessionWiki id (Archive), and
 // Harness is set only on a Native key. The struct is comparable, so == is
 // Rust's derived PartialEq; compare is its derived Ord.
 type ResumeRowKey struct {
@@ -213,8 +213,8 @@ const (
 	// ResumeRowStatusImportable is a native session Hel has never adopted:
 	// Enter imports it.
 	ResumeRowStatusImportable
-	// ResumeRowStatusRestorable means only the history index's copy is left:
-	// Enter restores it into a new session carrying a summary of the old
+	// ResumeRowStatusRestorable means only SessionWiki's copy is left: Enter
+	// restores it into a new session carrying a summary of the old
 	// transcript.
 	ResumeRowStatusRestorable
 	// ResumeRowStatusLost: the target vanished without a verified
@@ -288,7 +288,7 @@ type ResumeRow struct {
 	// recovery is possible. The dialog turns Enter into an explicit recovery
 	// choice.
 	moveRecovery *core.MoveOperation
-	// wikiMatch is the history index session a search matched to this live row,
+	// wikiMatch is the SessionWiki session a search matched to this live row,
 	// so the preview can show the same transcript the hit came from.
 	wikiMatch *string
 	// wikiRank is where the matching hit sat in the index's answer. A query
@@ -311,8 +311,8 @@ func (r *ResumeRow) sessionID() (string, bool) {
 	return "", false
 }
 
-// wikiID is the history index session this row previews, which an archived
-// row always has and a live row has when a search matched it.
+// wikiID is the SessionWiki session this row previews, which an archived row
+// always has and a live row has when a search matched it.
 func (r *ResumeRow) wikiID() (string, bool) {
 	if r.key.Kind == ResumeRowKeyKindArchive {
 		return r.key.ID, true
@@ -357,13 +357,13 @@ type ResumeDialog struct {
 	// generation. It is independent of the limited history page and its
 	// failures.
 	liveSearch LiveSearchState
-	// previews are briefings already fetched, by history index id, for the
+	// previews are briefings already fetched, by SessionWiki id, for the
 	// dialog's life.
 	previews map[string]string
 	// previewPending is the briefing being fetched now, so one selection asks
 	// only once.
 	previewPending *string
-	// hits are matching passages already fetched, by history index id and
+	// hits are matching passages already fetched, by SessionWiki id and
 	// query. A different query over the same session is a different answer.
 	hits map[PreviewKey]client.WikiHitTranscript
 	// hitsPending is the passages being fetched now, so one selection asks
@@ -377,7 +377,7 @@ type ResumeDialog struct {
 	// previewHit is which hit of the shown transcript the pane is sitting on,
 	// so `n` and `N` move from where the reader is.
 	previewHit int
-	// previewKey is the history index session and query the scroll offset
+	// previewKey is the SessionWiki session and query the scroll offset
 	// belongs to. Either one changing starts the pane at the top, or at the
 	// new query's first hit.
 	previewKey *PreviewKey
@@ -530,7 +530,7 @@ func resumeDialogMut(mode *Mode) *ResumeDialog {
 	return resumeDialog(*mode)
 }
 
-// PreviewKey is what the preview pane is showing: a history index session, and
+// PreviewKey is what the preview pane is showing: a SessionWiki session, and
 // the query whose passages are shown in it (Rust's `(String, String)`). The
 // query is empty when the pane is showing the briefing instead.
 type PreviewKey struct {
@@ -617,7 +617,7 @@ func (d *ResumeDialog) searchPlaceholder() (string, bool) {
 	}
 	status, ok := wikiSearchStateStatus(d.wikiSearch)
 	if ok && status.State == client.WikiIndexStateVersionMismatch {
-		return "History index is from a newer version", true
+		return "SessionWiki index is from a newer version", true
 	}
 	return "", false
 }
@@ -662,7 +662,7 @@ func (d *ResumeDialog) scanProgress() (scanned int, total int) {
 	return scanned, total
 }
 
-// previewWikiID is the history index session the preview pane is showing,
+// previewWikiID is the SessionWiki session the preview pane is showing,
 // which is the one behind the selected row. False when the row has none, and
 // the pane is then not drawn at all.
 func (d *ResumeDialog) previewWikiID(rows []ResumeRow) (string, bool) {
@@ -740,8 +740,8 @@ func (d *ResumeDialog) errors() []string {
 }
 
 // localizeBriefDate is the briefing's metadata line with its date moved to
-// zone. The history index writes `- Tool: … | Date: YYYY-MM-DD HH:MM` in UTC,
-// while every other time on screen is local. Any other line comes back unchanged.
+// zone. SessionWiki writes `- Tool: … | Date: YYYY-MM-DD HH:MM` in UTC, while
+// every other time on screen is local. Any other line comes back unchanged.
 func localizeBriefDate(line string, zone *time.Location) string {
 	const marker = " | Date: "
 	const format = "2006-01-02 15:04"
@@ -1033,57 +1033,40 @@ func mergedResumeRows(config *core.Config, state *core.StateState, history Histo
 			})
 		}
 	}
-	// History index rows either annotate a row already here or become archived
+	// SessionWiki rows either annotate a row already here or become archived
 	// rows of their own. A row is archived only when nothing on this machine
 	// still holds the session: no Mjolnir record, and no native file an
 	// import could adopt.
-	// The first row of each Mjolnir session and of each native session, so a
-	// hit finds its row without scanning the list.
-	helIndices := map[string]int{}
-	nativeIndices := map[core.HarnessKind]map[string]int{}
-	if len(wiki) > 0 {
-		for index := range rows {
-			switch key := rows[index].key; key.Kind {
-			case ResumeRowKeyKindHel:
-				if _, seen := helIndices[key.ID]; !seen {
-					helIndices[key.ID] = index
-				}
-			case ResumeRowKeyKindNative:
-				if nativeIndices[key.Harness] == nil {
-					nativeIndices[key.Harness] = map[string]int{}
-				}
-				if _, seen := nativeIndices[key.Harness][key.ID]; !seen {
-					nativeIndices[key.Harness][key.ID] = index
-				}
-			}
-		}
-	}
 	for rank := range wiki {
 		hit := &wiki[rank]
-		native := -1
+		var native *ResumeRowKey
 		if hit.NativeID != nil {
 			if harness, ok := harnessOfHit(hit); ok {
-				if index, found := nativeIndices[harness][*hit.NativeID]; found {
-					native = index
-				}
+				key := resumeRowKeyNative(harness, *hit.NativeID)
+				native = &key
 			}
 		}
-		existing := -1
+		listed := func(key ResumeRowKey) bool {
+			return slices.ContainsFunc(rows, func(row ResumeRow) bool { return row.key == key })
+		}
+		var existing *ResumeRowKey
 		if hit.HelSessionID != nil {
-			if index, found := helIndices[*hit.HelSessionID]; found {
-				existing = index
+			if key := resumeRowKeyHel(*hit.HelSessionID); listed(key) {
+				existing = &key
 			}
 		}
-		if existing < 0 {
+		if existing == nil && native != nil && listed(*native) {
 			existing = native
 		}
-		if existing >= 0 {
-			row := &rows[existing]
-			id, place := hit.ID, rank
-			row.wikiMatch = &id
-			row.wikiRank = &place
-			if snippet, ok := snippetText(hit); ok {
-				row.details = fmt.Sprintf("%s · %s", row.details, snippet)
+		if existing != nil {
+			if index := slices.IndexFunc(rows, func(row ResumeRow) bool { return row.key == *existing }); index >= 0 {
+				row := &rows[index]
+				id, place := hit.ID, rank
+				row.wikiMatch = &id
+				row.wikiRank = &place
+				if snippet, ok := snippetText(hit); ok {
+					row.details = fmt.Sprintf("%s · %s", row.details, snippet)
+				}
 			}
 			continue
 		}
@@ -1128,7 +1111,7 @@ func mergedResumeRows(config *core.Config, state *core.StateState, history Histo
 }
 
 // snippetText is the matching text a search returned, on one line and
-// without the markers the history index wraps a hit in.
+// without the markers SessionWiki wraps a hit in.
 func snippetText(hit *client.WikiRow) (string, bool) {
 	if hit.Snippet == nil {
 		return "", false
@@ -1203,7 +1186,7 @@ func archiveDetails(hit *client.WikiRow) string {
 // The dialog has two search paths, and this is the index's. With an empty
 // query a tab lists everything it owns, newest first. With a query it lists
 // only the rows the index returned, in the order the index ranked them, so
-// what the dialog shows and what the history index found are the same thing. The
+// what the dialog shows and what SessionWiki found are the same thing. The
 // Live tab takes the other path, DashboardState.liveResumeRows, so metadata
 // matches appear immediately and conversation matches are not restricted to
 // the history page.
@@ -1333,10 +1316,6 @@ func (d *DashboardState) liveResumeRows(dialog *ResumeDialog) []ResumeRow {
 // sizes, and the newest search answer. Every mutation of those inputs calls
 // this. Moving the selection only reads the rows.
 func (d *DashboardState) RebuildResumeRows() {
-	if d.resumeRowsBatch != nil {
-		*d.resumeRowsBatch = true
-		return
-	}
 	dialog := resumeDialog(d.mode)
 	if dialog == nil {
 		d.resumeRowsField = nil
@@ -1345,13 +1324,7 @@ func (d *DashboardState) RebuildResumeRows() {
 	}
 	// The Live list answers immediately from state, but the other tabs' hit
 	// counts still come from the index while Live is selected.
-	// An unfiltered Live tab shows none of the history rows, so it does not
-	// merge them.
-	var historyRows []ResumeRow
-	hits := [resumeTabCount]int{}
-	if dialog.tab != ResumeTabLive || !dialog.search.IsEmpty() {
-		historyRows, hits = buildResumeRows(d.config.Get(), d.state.Get(), dialog, d.checkpointArchiveSizes)
-	}
+	historyRows, hits := buildResumeRows(d.config.Get(), d.state.Get(), dialog, d.checkpointArchiveSizes)
 	rows := historyRows
 	if dialog.tab == ResumeTabLive {
 		rows = d.liveResumeRows(dialog)
@@ -1365,15 +1338,6 @@ func (d *DashboardState) RebuildResumeRows() {
 	}
 	d.resumeRowsField = kept
 	d.resumeHitCounts = hits[:]
-	if !dialog.search.IsEmpty() {
-		// The Live count is the Live list's own length: metadata and
-		// conversation matches.
-		if dialog.tab == ResumeTabLive {
-			d.resumeHitCounts[ResumeTabLive.index()] = len(d.resumeRowsField)
-		} else {
-			d.resumeHitCounts[ResumeTabLive.index()] = len(d.liveResumeRows(dialog))
-		}
-	}
 	for index := range d.resumeRowsField {
 		row := &d.resumeRowsField[index]
 		// Recovery is the settled record's offer; Enter on a running session
@@ -1405,27 +1369,6 @@ func (d *DashboardState) RebuildResumeRows() {
 	// and index together so the form never points outside the freshly
 	// rebuilt list.
 	d.resyncResumeSelection()
-}
-
-// BeginResumeRowsBatch defers repeated feed updates until the entire batch
-// has been applied.
-func (d *DashboardState) BeginResumeRowsBatch() {
-	// Rust's debug_assert!, which a test binary keeps.
-	if testing.Testing() && d.resumeRowsBatch != nil {
-		panic("a resume rows batch is already open")
-	}
-	dirty := false
-	d.resumeRowsBatch = &dirty
-}
-
-// EndResumeRowsBatch ends the batch with one rebuild when anything asked for
-// one.
-func (d *DashboardState) EndResumeRowsBatch() {
-	batch := d.resumeRowsBatch
-	d.resumeRowsBatch = nil
-	if batch != nil && *batch {
-		d.RebuildResumeRows()
-	}
 }
 
 // resumeRows are the rows the open dialog shows; empty when no dialog is
@@ -1653,12 +1596,6 @@ func (d *DashboardState) ApplyResumeCandidates(discoveryID uint64, candidates cl
 // ApplyResumeProfile folds one profile's scan result into the open dialog,
 // keeping the selection on the same row.
 func (d *DashboardState) ApplyResumeProfile(discoveryID uint64, profile ImportProfileOption) {
-	d.ApplyResumeProfiles(discoveryID, []ImportProfileOption{profile})
-}
-
-// ApplyResumeProfiles installs a batch from one discovery before rebuilding
-// the derived list.
-func (d *DashboardState) ApplyResumeProfiles(discoveryID uint64, updates []ImportProfileOption) {
 	mode, ok := d.mode.(ModeResumeDialog)
 	if !ok {
 		return
@@ -1667,26 +1604,19 @@ func (d *DashboardState) ApplyResumeProfiles(discoveryID uint64, updates []Impor
 	if dialog.discoveryID != discoveryID {
 		return
 	}
+	index := slices.IndexFunc(dialog.profiles, func(candidate ImportProfileOption) bool {
+		return candidate.ProfileID == profile.ProfileID
+	})
+	if index >= 0 && importProfileOptionEqual(&dialog.profiles[index], &profile) {
+		return
+	}
 	// The slice may be shared with a copy of the dialog, so it is replaced
 	// rather than changed in place (Rust's Arc::make_mut).
 	profiles := slices.Clone(dialog.profiles)
-	changed := false
-	for _, profile := range updates {
-		index := slices.IndexFunc(profiles, func(candidate ImportProfileOption) bool {
-			return candidate.ProfileID == profile.ProfileID
-		})
-		switch {
-		case index >= 0 && importProfileOptionEqual(&profiles[index], &profile):
-		case index >= 0:
-			profiles[index] = profile
-			changed = true
-		default:
-			profiles = append(profiles, profile)
-			changed = true
-		}
-	}
-	if !changed {
-		return
+	if index >= 0 {
+		profiles[index] = profile
+	} else {
+		profiles = append(profiles, profile)
 	}
 	dialog.profiles = profiles
 	d.RebuildResumeRows()
@@ -2707,9 +2637,11 @@ func renderResumeDialog(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboa
 		frame.RenderWidget(chat.RawLine(message), listArea)
 		form.Register(ResumeFocusSessions, chat.ControlKindChoiceList{Len: 0, Selected: 0}, listArea, false)
 	} else {
-		chat.ChoiceListRenderWindowed(frame, listArea, len(listRows), dialog.rowIndex, func(index int) chat.Line {
-			return resumeRowLine(&listRows[index], &layout, now)
-		}, &form.Form, ResumeFocusSessions)
+		items := make([]chat.Line, len(listRows))
+		for index := range listRows {
+			items[index] = resumeRowLine(&listRows[index], &layout, now)
+		}
+		chat.ChoiceListRender(frame, listArea, items, dialog.rowIndex, &form.Form, ResumeFocusSessions)
 	}
 	renderSessionScrollbar(
 		frame,
@@ -2909,12 +2841,9 @@ func resumeTabLabels(dashboard *DashboardState, dialog *ResumeDialog) []string {
 		{ResumeTabArchive, "Archived"},
 	} {
 		label := " " + tab.name
-		if tab.tab == ResumeTabLive && dialog.liveState != nil {
-			label += " · " + dialog.liveState.label()
-		}
-		// History counts belong to the limited index page; Live includes
-		// metadata and conversation matches from the current session feed.
-		if searching {
+		// History counts belong to the limited index page. Live also has
+		// immediate metadata matches and a separate conversation answer.
+		if searching && tab.tab != ResumeTabLive {
 			label += fmt.Sprintf(" · %d", dashboard.resumeHitCount(tab.tab))
 		}
 		if tab.tab == ResumeTabImport && dialog.isScanning() {
@@ -3002,7 +2931,7 @@ func resumeListTitle(dashboard *DashboardState, dialog *ResumeDialog, rows int, 
 	case WikiSearchStateAnswered:
 		if wiki.Value.State == client.WikiIndexStateVersionMismatch {
 			indexMismatch = true
-			spans = append(spans, chat.RawSpan(" · history index from a newer version"))
+			spans = append(spans, chat.RawSpan(" · index from a newer SessionWiki"))
 		}
 	}
 	var progress chat.Line

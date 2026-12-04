@@ -2490,7 +2490,6 @@ func applyProfileConfiguration(
 		sessionID := config.SessionID
 		oracle, orchestratorsEnabled := config.Oracle, config.OrchestratorsEnabled
 		subtleSubagents := config.SubtleSubagents
-		extraMCPServers := slices.Clone(config.McpServers)
 		policy := config.ExecutionPolicy
 		sandbox := harnessSandbox(config, baseEnvironment)
 		if managedSubagent {
@@ -2528,9 +2527,6 @@ func applyProfileConfiguration(
 			}
 			registered, err := configureClaudeSubagentMCP(root, sessionID, home, subagentRole, oracle, orchestratorsEnabled, subtleSubagents, reviewTools)
 			if err != nil {
-				return claudeProfile{}, err
-			}
-			if err := configureExtraMCPProfile(root, sessionID, home, core.HarnessKindClaude, extraMCPServers); err != nil {
 				return claudeProfile{}, err
 			}
 			mailboxHookAvailable, err := configureClaudeMailboxHook(root, sessionID, home)
@@ -2623,15 +2619,11 @@ func applyProfileConfiguration(
 		if privateStagedHome(root, config.SessionID, home) {
 			sessionID := config.SessionID
 			role := subagentRole
-			extraMCPServers := slices.Clone(config.McpServers)
 			if _, err := boundedBlockingPreparationStep(ctx, &budget, func(stepCtx context.Context) (struct{}, error) {
 				if stepCtx.Err() != nil {
 					return struct{}{}, errors.New("preparation cancelled before configuring the Kimi profile")
 				}
-				if err := configureKimiSubagentMCP(root, sessionID, home, role, reviewTools); err != nil {
-					return struct{}{}, err
-				}
-				return struct{}{}, configureExtraMCPProfile(root, sessionID, home, core.HarnessKindKimi, extraMCPServers)
+				return struct{}{}, configureKimiSubagentMCP(root, sessionID, home, role, reviewTools)
 			}); err != nil {
 				return false, false, nil, err
 			}

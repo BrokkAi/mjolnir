@@ -683,8 +683,8 @@ func (c *apiClient) setConfig(ctx context.Context, session string, request *serv
 }
 
 // sessionIfKnown is one session, or nil when the daemon knows no session
-// with that id. An id that names nothing here may still name a session
-// history row.
+// with that id. An id that names nothing here may still name a SessionWiki
+// row.
 func (c *apiClient) sessionIfKnown(ctx context.Context, sessionID string) (*server.ApiSession, error) {
 	request := newAPIRequest(http.MethodGet, c.url("/sessions/"+sessionID)).withTimeout(requestTimeout)
 	response, err := c.sendOptional(ctx, request)
@@ -698,7 +698,7 @@ func (c *apiClient) sessionIfKnown(ctx context.Context, sessionID string) (*serv
 	return &session, nil
 }
 
-// wikiSession is what the session history index knows about one row, or nil
+// wikiSession is what the SessionWiki index knows about one row, or nil
 // when the index holds no session with that id.
 func (c *apiClient) wikiSession(ctx context.Context, wikiID string) (*client.WikiSessionInfo, error) {
 	request := newAPIRequest(http.MethodGet, c.url("/wiki/sessions/"+wikiID)).withTimeout(requestTimeout)
@@ -1110,6 +1110,34 @@ func (c *apiClient) interruptTurn(ctx context.Context, sessionID string) error {
 		return err
 	}
 	return response.Body.Close()
+}
+
+// restartSession answers the daemon's JSON (a serde_json::Value, held as a
+// jsonvalue value), or `{"session_id": ..., "restarted": true}` when it
+// answered nothing readable.
+func (c *apiClient) restartSession(ctx context.Context, sessionID string) (any, error) {
+	response, err := c.send(ctx, newAPIRequest(http.MethodPost, c.url("/sessions/"+sessionID+"/restart")).withTimeout(requestTimeout))
+	if err != nil {
+		return nil, err
+	}
+	defer response.Body.Close()
+	body, err := io.ReadAll(response.Body)
+	if err != nil {
+		return nil, err
+	}
+	restarted := jsonvalue.Object{
+		{Key: "session_id", Value: sessionID},
+		{Key: "restarted", Value: true},
+	}
+	text := core.LossyUTF8(body)
+	if strings.TrimSpace(text) == "" {
+		return restarted, nil
+	}
+	parsed, err := jsonvalue.Parse([]byte(text))
+	if err != nil {
+		return restarted, nil
+	}
+	return parsed, nil
 }
 
 // startReview starts a one-off review of the turn the session just

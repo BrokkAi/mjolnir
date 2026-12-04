@@ -110,13 +110,6 @@ the one writing agent may move it.
      does. Do not go looking for other decoders that accept malformed input
      serde rejects: that is a known gap with its own planned fix (see the
      plan), not part of a replay.
-   - Library and std behaviour: when Go must reproduce what a Rust crate
-     or std does (an escaping rule, a decoder's tolerance, an ordering), read
-     that crate's source in the offline cargo registry or the toolchain's std
-     source, and where the bytes matter compile a small Rust program and
-     compare outputs. Reviews found defects where a port assumed the
-     behaviour (`OsStr` Debug escaping `'`; reqwest decoding past the first
-     compressed stream).
    - A new Rust dependency: use the Go equivalent from the plan's table. Add a
      Go module only when the commit needs one, and name it in your report.
    - Already there: an earlier Go commit may have carried part of this change.

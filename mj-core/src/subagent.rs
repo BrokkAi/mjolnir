@@ -527,8 +527,6 @@ pub enum SubagentToolAction {
         path: Option<String>,
     },
     Spawn {
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        spawn_worktree: Option<crate::worktree_observation::SpawnWorktree>,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         no_github_credentials: bool,
         task_name: String,
@@ -634,8 +632,6 @@ enum SubagentToolActionWire {
         path: Option<String>,
     },
     Spawn {
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        spawn_worktree: Option<crate::worktree_observation::SpawnWorktree>,
         #[serde(default)]
         no_github_credentials: bool,
         task_name: String,
@@ -805,7 +801,6 @@ impl<'de> Deserialize<'de> for SubagentToolAction {
                 Self::SetReviewBaseline { commit, path }
             }
             SubagentToolActionWire::Spawn {
-                spawn_worktree,
                 no_github_credentials,
                 task_name,
                 instructions,
@@ -817,7 +812,6 @@ impl<'de> Deserialize<'de> for SubagentToolAction {
                 context,
                 files,
             } => Self::Spawn {
-                spawn_worktree,
                 no_github_credentials,
                 task_name,
                 instructions,
@@ -1023,12 +1017,6 @@ impl SubagentKind {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SubagentRecord {
-    /// Resolved task category used for launch and accounting; absent historically.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub task_type: Option<String>,
-    /// Checkout observed before the spawn request; absent for historical records.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub spawn_worktree: Option<crate::worktree_observation::SpawnWorktree>,
     #[serde(default)]
     pub kind: SubagentKind,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1168,8 +1156,6 @@ impl SubagentMetadata {
     /// Build a `SubagentRecord` view for shared validation and launch helpers.
     pub fn to_record_view(&self) -> SubagentRecord {
         SubagentRecord {
-            task_type: None,
-            spawn_worktree: None,
             resume_with_parent: false,
             kind: self.kind,
             reviewer_launch: None,
@@ -2443,7 +2429,6 @@ mod tests {
     fn only_child_mutations_hold_an_in_place_move_drain() {
         let mutations = [
             SubagentToolAction::Spawn {
-                spawn_worktree: None,
                 no_github_credentials: false,
                 task_type: SubagentTaskType::Straightforward,
                 task_name: "task".into(),
@@ -2626,8 +2611,6 @@ mod tests {
             crate::config::HarnessKind::OpenCode,
         ] {
             let worker = SubagentRecord {
-                task_type: None,
-                spawn_worktree: None,
                 resume_with_parent: false,
                 kind: SubagentKind::Worker,
                 reviewer_launch: None,
@@ -3857,7 +3840,6 @@ mod tests {
             assert!(matches!(
                 action,
                 SubagentToolAction::Spawn {
-                    spawn_worktree: None,
                     task_type: SubagentTaskType::Orchestrator,
                     ..
                 }

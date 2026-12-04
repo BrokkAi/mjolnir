@@ -935,7 +935,12 @@ func usageRFC3339Seconds(seconds int64) string {
 		seconds = 0
 	}
 	t := time.Unix(seconds, 0).UTC()
-	return core.FormatChronoYear(t.Year()) + t.Format("-01-02T15:04:05Z")
+	year := t.Year()
+	rest := t.Format("-01-02T15:04:05Z")
+	if year >= 0 && year <= 9999 {
+		return fmt.Sprintf("%04d%s", year, rest)
+	}
+	return fmt.Sprintf("%+05d%s", year, rest)
 }
 
 func recentPlacementsSince(connection Queryer, sinceEpochSeconds int64) ([]RecentPlacementRow, error) {

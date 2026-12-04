@@ -174,8 +174,13 @@ func (d *DashboardState) beginNewWizard() DashboardAction {
 	if profile.AutoPrimary {
 		profileID = ""
 	}
+	state := d.state.Get()
+	var remembered *core.SubagentPolicy
+	if policy, ok := state.RememberedSubagentPolicyFor(profileID); ok {
+		remembered = &policy
+	}
 	delegation := SubagentDraft{}
-	delegation.refreshCreateFromState(profileID, newWizardProviderForProfile(d, profileID), config, d.state.Get())
+	delegation.refreshCreate(profileID, config, remembered, state.LastOracleChoiceFor(profileID))
 	expandedProviders := maps.Clone(d.newWizardExpandedProviders)
 	workspaceID := ""
 	if active := d.activeWorkspaceID.Get(); *active != nil {
@@ -279,7 +284,7 @@ func (d *DashboardState) beginResumeInWorkspace(sessionID string, workspaceID st
 	return d.skipInitialProfile()
 }
 
-// beginArchiveRestore opens the resume wizard for an archived history index
+// beginArchiveRestore opens the resume wizard for an archived SessionWiki
 // session.
 //
 // The Mjolnir record is gone, but the index carries the profile and target

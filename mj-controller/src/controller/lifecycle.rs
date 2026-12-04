@@ -3325,47 +3325,6 @@ impl Controller {
     /// Finish storage cleanup for a stopped Podman target retained by the
     /// quiescence transition. The locator stays durable until every command
     /// succeeds, making daemon restart and explicit retry idempotent.
-    pub fn deferred_cleanup_failure_unchanged(&self, session_id: &str) -> bool {
-        let Some(session) = self.state.sessions.get(session_id) else {
-            return false;
-        };
-        let Some(error) = session
-            .last_error
-            .as_deref()
-            .filter(|error| error.starts_with("deferred target cleanup failed:"))
-        else {
-            return false;
-        };
-        let Some(locator) = session.target.as_ref() else {
-            return false;
-        };
-        let Ok(backend) = backend_locator(locator, session, &self.config) else {
-            return false;
-        };
-        if error.contains("retained a non-Podman target after stopping") {
-            return matches!(targets::quiesce_plan(&backend, session_id), Ok(None));
-        }
-        if !error.contains("Identity file") {
-            return false;
-        }
-        let ssh = match &backend {
-            mj_core::targets::TargetLocator::AwsEc2 { ssh, .. }
-            | mj_core::targets::TargetLocator::SshHostBare { ssh, .. }
-            | mj_core::targets::TargetLocator::SshBare { ssh, .. }
-            | mj_core::targets::TargetLocator::SshPodman { ssh, .. }
-            | mj_core::targets::TargetLocator::SshDocker { ssh, .. }
-            | mj_core::targets::TargetLocator::SshAppleContainer { ssh, .. }
-            | mj_core::targets::TargetLocator::SshNitro { ssh, .. } => ssh,
-            _ => return false,
-        };
-        mj_core::ec2_records::ssh_identity_files(ssh)
-            .iter()
-            .any(|path| {
-                error.contains(path.to_string_lossy().as_ref())
-                    && matches!(path.try_exists(), Ok(false))
-            })
-    }
-
     pub fn cleanup_stopped_target(
         &mut self,
         session_id: &str,
@@ -3421,16 +3380,16 @@ impl Controller {
                 let Some(locator) = previous.target.as_ref() else {
                     return Ok(());
                 };
+                let backend = backend_locator(locator, &previous, &self.config)?;
+                ensure!(
+                    targets::quiesce_plan(&backend, session_id)?.is_some(),
+                    "session {session_id} retained a non-Podman target after stopping"
+                );
+                ensure!(
+                    self.state.owns_environment(session_id) == Some(true),
+                    "only an environment owner can retire a deferred target"
+                );
                 let cleanup = || -> Result<()> {
-                    let backend = backend_locator(locator, &previous, &self.config)?;
-                    ensure!(
-                        targets::quiesce_plan(&backend, session_id)?.is_some(),
-                        "session {session_id} retained a non-Podman target after stopping"
-                    );
-                    ensure!(
-                        self.state.owns_environment(session_id) == Some(true),
-                        "only an environment owner can retire a deferred target"
-                    );
                     let selection = super::resume::select_restore_source(
                         &previous,
                         &self.config,
@@ -3467,16 +3426,7 @@ impl Controller {
                 if let Err(error) = cleanup() {
                     let record = self.state.sessions.get_mut(session_id).unwrap();
                     record.updated_at = now();
-                    let detail = format!("{error:#}");
-                    let remedy = if detail.contains("Identity file") {
-                        " Restore the SSH identity before retrying cleanup."
-                    } else if detail.contains("retained a non-Podman target after stopping") {
-                        " Review the retained target placement before retrying cleanup."
-                    } else {
-                        ""
-                    };
-                    record.last_error =
-                        Some(format!("deferred target cleanup failed: {detail}{remedy}"));
+                    record.last_error = Some(format!("deferred target cleanup failed: {error:#}"));
                     let persisted = persist_session_record_transition_or_restore(
                         &mut self.state,
                         session_id,

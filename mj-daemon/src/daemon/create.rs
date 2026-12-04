@@ -348,7 +348,6 @@ impl RuntimeState {
                 .transpose()?;
             controller.register_orchestrator_with_manager(
                 RegisterSubagentRequest {
-                    spawn_worktree: None,
                     kind: SubagentKind::Worker,
                     orchestrator: true,
                     reviewer_launch: None,
@@ -595,7 +594,6 @@ impl RuntimeState {
             .context("reviewer launch configuration is missing")?
             .clone();
         self.start_subagent_session(mj_controller::controller::RegisterSubagentRequest {
-            spawn_worktree: None,
             no_github_credentials: false,
             kind: relation.kind,
             orchestrator: relation.orchestrator,
@@ -2036,7 +2034,6 @@ mod delegation_replay_tests {
             });
             let replayed = runtime
                 .start_subagent_session(mj_controller::controller::RegisterSubagentRequest {
-                    spawn_worktree: None,
                     no_github_credentials: false,
                     kind: mj_core::subagent::SubagentKind::Worker,
                     orchestrator: false,

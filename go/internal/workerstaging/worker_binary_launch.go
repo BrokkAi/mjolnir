@@ -473,7 +473,6 @@ func WorkerLaunchConfigWithCheckout(session *core.SessionRecord, checkout core.C
 		NoGithubCredentials:   session.NoGithubCredentials,
 		Oracle:                false,
 		InitialCommands:       []core.InitialWorkerCommand{},
-		McpServers:            config.Mcp.LaunchServers(),
 		TargetEnvironment:     targetEnvironment,
 		SeedImageEnvironment:  WorkerRunsInImage(backend),
 		RunMode:               core.WorkerRunModeHarness,

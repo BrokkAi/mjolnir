@@ -1737,15 +1737,8 @@ func TestNewSessionProfileStepGroupsByProviderWithPredictedProfiles(t *testing.T
 	if state.LastSubagentPolicies == nil {
 		state.LastSubagentPolicies = map[string]core.SubagentPolicy{}
 	}
-	openAIKey, _ := core.QuotaProviderOpenAI{}.LaunchPreferenceKey()
-	if state.LastOracleChoices == nil {
-		state.LastOracleChoices = map[string]bool{}
-	}
-	state.LastOracleChoices[openAIKey] = false
-	state.LastSubagentPolicies[openAIKey] = remembered
+	state.LastSubagentPolicies["codex-1"] = remembered
 	state.LastSubagentPolicies["claude-1"] = core.SubagentPolicy{Mode: core.SubagentPolicyNone}
-	state.LastSubagentPolicies[""] = core.SubagentPolicy{Mode: core.SubagentPolicyNone}
-	configuration.Subagents.Oracle = slices.Clone(configuration.Subagents.Primary)
 	dashboard := wzNewDashboard(configuration, state)
 	dashboard.SetProfileCapabilities(core.ProfileCapabilitiesSnapshot{
 		Profiles: map[string]core.ProfileCapabilities{
@@ -1768,10 +1761,6 @@ func TestNewSessionProfileStepGroupsByProviderWithPredictedProfiles(t *testing.T
 	})
 	dashboard.quotaProviders.settle()
 	readyOpenNewWizard(dashboard)
-	if create, ok := dashboard.createSessionActionWithoutClosing(newWizard(dashboard)).(DashboardActionCreateSession); !ok ||
-		create.ProfileID != "" || create.Subagents != nil || create.Oracle != nil {
-		t.Fatalf("Auto Primary submits its own defaults: %#v", create)
-	}
 
 	terminal := newWizardsTerminal(120, 30)
 	drawLines := func() []string {
@@ -1898,18 +1887,12 @@ func TestNewSessionProfileStepGroupsByProviderWithPredictedProfiles(t *testing.T
 	refreshed.Profiles["codex-0"] = core.NewHarnessProfile(core.HarnessKindCodex, "/profiles/codex-0")
 	dashboard.SetConfig(refreshed)
 	dashboard.takeSubagentDiscovery()
-	if selected := newWizard(dashboard).subagents.selected(); !wzEqual(selected, remembered) {
-		t.Fatalf("delegation %s, want the remembered one", wzDebugPolicy(selected))
-	}
-	if newWizard(dashboard).subagents.oracle {
-		t.Fatal("Oracle is on, want the provider's remembered off")
-	}
 	action := dashboard.createSessionActionWithoutClosing(newWizard(dashboard))
 	create, ok := action.(DashboardActionCreateSession)
 	if !ok || create.ProfileID != "codex-1" || create.Provider == nil ||
 		!wzEqual(*create.Provider, core.QuotaProvider(core.QuotaProviderOpenAI{})) ||
-		create.Subagents != nil || create.Oracle != nil {
-		t.Fatalf("action %s, want codex-1 leaving its provider's defaults to admission", wzDebug(action))
+		create.Subagents == nil || !wzEqual(*create.Subagents, remembered) {
+		t.Fatalf("action %s, want codex-1 with its remembered delegation", wzDebug(action))
 	}
 }
 
@@ -2264,8 +2247,8 @@ func TestNewSessionProfileStepIgnoresReplacedProviderRequestsAndRetriesFailures(
 	current = request(core.QuotaProviderAnthropic{})
 	dashboard.ApplyProviderProfileSelection(current, "claude-1", nil)
 	stepIs(WizardStepTarget)
-	if got := newWizard(dashboard).subagents.selected(); !wzEqual(got, core.SubagentPolicy{Mode: core.SubagentPolicyNone}) {
-		t.Fatalf("delegation %s, want None", wzDebugPolicy(got))
+	if got := newWizard(dashboard).subagents.createSelection(); got == nil || !wzEqual(*got, core.SubagentPolicy{Mode: core.SubagentPolicyNone}) {
+		t.Fatalf("delegation %s, want Some(None)", wzDebugOption(got, wzDebugPolicy))
 	}
 	// Target selection is another daemon decision. A replacement profile's
 	// saved policy must reach the review before Create can use it.
@@ -2303,8 +2286,8 @@ func TestNewSessionProfileStepIgnoresReplacedProviderRequestsAndRetriesFailures(
 		t.Fatal("target check")
 	}
 	dashboard.ApplyProviderProfileSelection(check.Generation, "codex-1", nil)
-	if got := newWizard(dashboard).subagents.selected(); !wzEqual(got, core.SubagentPolicy{Mode: core.SubagentPolicyNative}) {
-		t.Fatalf("delegation %s, want Native", wzDebugPolicy(got))
+	if got := newWizard(dashboard).subagents.createSelection(); got == nil || !wzEqual(*got, core.SubagentPolicy{Mode: core.SubagentPolicyNative}) {
+		t.Fatalf("delegation %s, want Some(Native)", wzDebugOption(got, wzDebugPolicy))
 	}
 	if step := newWizard(dashboard).step; step == WizardStepTarget {
 		t.Fatal("the target page advanced after the check")

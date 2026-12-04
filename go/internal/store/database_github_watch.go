@@ -647,34 +647,6 @@ func FirstGithubWatchSubscribedSession(owner string, repo string) (string, bool,
 	return session, true, nil
 }
 
-// LoadGithubWatchRepoSessions is every session subscribed to one of the
-// repository's items, in session ID order.
-func LoadGithubWatchRepoSessions(owner string, repo string) ([]string, error) {
-	c, err := openReader(DatabasePath())
-	if err != nil {
-		return nil, err
-	}
-	defer c.Close()
-	rows, err := c.Query("SELECT DISTINCT session_id FROM github_watch_subscriptions WHERE owner=?1 AND repo=?2 ORDER BY session_id", owner, repo)
-	if err != nil {
-		return nil, err
-	}
-	var sessions []string
-	for rows.Next() {
-		var session string
-		if err := rows.Scan(&session); err != nil {
-			rows.Close()
-			return nil, err
-		}
-		sessions = append(sessions, session)
-	}
-	if err := rows.Err(); err != nil {
-		rows.Close()
-		return nil, err
-	}
-	return sessions, rows.Close()
-}
-
 func HasGithubCreatorSubscription(owner string, repo string, number int64) (bool, error) {
 	c, err := openReader(DatabasePath())
 	if err != nil {

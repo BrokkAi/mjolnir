@@ -166,20 +166,14 @@ type GuardianClassifier struct {
 	supervisor   *core.JoinHandle[struct{}]
 }
 
-// DiscoverGpuDevices lists the host's CUDA devices by the ordinals ONNX
-// Runtime's CUDA provider uses.
-func DiscoverGpuDevices() []core.GuardianGpuDevice {
-	return discoverGPUDevices()
-}
-
-func NewGuardianClassifier(dataDirectory string, useGPU bool, gpuDevice *uint32) *GuardianClassifier {
+func NewGuardianClassifier(dataDirectory string, useGPU bool) *GuardianClassifier {
 	owner := &guardianClassifierInner{
 		wake:    make(chan struct{}, 1),
 		permits: make(chan struct{}, 1),
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	supervisor := core.Spawn(func() struct{} {
-		guardianClassifierSupervise(ctx, owner, dataDirectory, useGPU, gpuDevice)
+		guardianClassifierSupervise(ctx, owner, dataDirectory, useGPU)
 		return struct{}{}
 	})
 	return &GuardianClassifier{inner: owner, ctx: ctx, cancel: cancel, supervisor: supervisor}
@@ -294,7 +288,7 @@ func admitInference[E any](machine *guardianClassifierMachine[E], wake chan stru
 
 // guardianClassifierSupervise loads the engine whenever a request wakes
 // it, until ctx (the classifier's cancellation) ends.
-func guardianClassifierSupervise(ctx context.Context, inner *guardianClassifierInner, dataDirectory string, useGPU bool, gpuDevice *uint32) {
+func guardianClassifierSupervise(ctx context.Context, inner *guardianClassifierInner, dataDirectory string, useGPU bool) {
 	for {
 		// Cancellation first, as Rust's biased select checks it first.
 		if ctx.Err() != nil {
@@ -319,7 +313,7 @@ func guardianClassifierSupervise(ctx context.Context, inner *guardianClassifierI
 					if ctx.Err() != nil {
 						return struct{}{}
 					}
-					engine, err := loadGuardianClassifierEngine(directory, runtimeLibrary, useGPU, gpuDevice)
+					engine, err := loadGuardianClassifierEngine(directory, runtimeLibrary, useGPU)
 					inner.machine.mu.Lock()
 					defer inner.machine.mu.Unlock()
 					if ctx.Err() == nil {
@@ -560,7 +554,7 @@ type guardianClassifierEngine struct {
 }
 
 // loadGuardianClassifierEngine is Engine::load.
-func loadGuardianClassifierEngine(directory, runtimeLib string, useGPU bool, gpuDevice *uint32) (*guardianClassifierEngine, error) {
+func loadGuardianClassifierEngine(directory, runtimeLib string, useGPU bool) (*guardianClassifierEngine, error) {
 	environment, err := environment(runtimeLib)
 	if err != nil {
 		return nil, err
@@ -589,7 +583,7 @@ func loadGuardianClassifierEngine(directory, runtimeLib string, useGPU bool, gpu
 	if err != nil {
 		return nil, err
 	}
-	session, err := loadSession(environment, filepath.Join(directory, filepath.FromSlash(modelFile)), useGPU, gpuDevice)
+	session, err := loadSession(environment, filepath.Join(directory, filepath.FromSlash(modelFile)), useGPU)
 	if err != nil {
 		return nil, err
 	}
@@ -662,10 +656,9 @@ func (e *guardianClassifierEngine) score(request *core.GuardianReviewRequest) (G
 	return GuardianStage1ResultScored{UnsafeProb: probability, Tokens: tokens, ElapsedMs: uint64(time.Since(started).Milliseconds())}, nil
 }
 
-// loadSession loads model, on the selected GPU provider (and its device
-// index, when gpuDevice names one that fits an i32) when useGPU asks for one
-// and it loads, otherwise on the CPU.
-func loadSession(environment *ortEnvironment, model string, useGPU bool, gpuDevice *uint32) (*ortSession, error) {
+// loadSession loads model, on the selected GPU provider when useGPU asks
+// for one and it loads, otherwise on the CPU.
+func loadSession(environment *ortEnvironment, model string, useGPU bool) (*ortSession, error) {
 	builder := func() (*ortSessionBuilder, error) {
 		builder, err := newOrtSessionBuilder(environment)
 		if err != nil {
@@ -679,31 +672,14 @@ func loadSession(environment *ortEnvironment, model string, useGPU bool, gpuDevi
 		}
 		return builder, nil
 	}
-	debugDevice := "None"
-	if gpuDevice != nil {
-		debugDevice = fmt.Sprintf("Some(%d)", *gpuDevice)
-	}
-	slog.Debug("loading Wolf session", "target", "mj_guardian", "gpu_device", debugDevice, "use_gpu", useGPU)
 	if useGPU {
-		// An index that does not fit an i32 selects the default device.
-		var deviceID *int32
-		if gpuDevice != nil && *gpuDevice <= math.MaxInt32 {
-			id := int32(*gpuDevice)
-			deviceID = &id
-		}
 		// Use only providers that support Wolf's dynamic input shapes.
 		var provider *ortExecutionProvider
 		switch {
 		case cudaSelected():
 			provider = &ortExecutionProvider{name: ortCUDAProvider, options: []ortOption{{key: "use_tf32", value: "0"}}}
-			if deviceID != nil {
-				provider.options = append(provider.options, ortOption{key: "device_id", value: strconv.Itoa(int(*deviceID))})
-			}
 		case directmlSelected():
 			provider = &ortExecutionProvider{name: ortDirectMLProvider}
-			if deviceID != nil {
-				provider.options = append(provider.options, ortOption{key: "device_id", value: strconv.Itoa(int(*deviceID))})
-			}
 		}
 		if provider != nil {
 			provider.errorOnFailure = true

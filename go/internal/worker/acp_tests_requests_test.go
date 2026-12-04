@@ -178,54 +178,6 @@ func TestEveryLaunchRequestRegistersOnlyAcpDeliveredMcpServers(t *testing.T) {
 	spec.SubagentMCPSocket.ReviewTools = false
 }
 
-func TestAConfiguredMcpServerTravelsOverAcpWithItsEnvironment(t *testing.T) {
-	configured := func() ReviewerMcpServer {
-		return NewReviewerMcpServer(core.ReviewMcpServer{
-			Name:    "context7",
-			Command: "npx",
-			Args:    []string{"-y", "@upstash/context7-mcp"},
-			Env:     map[string]string{"CONTEXT7_API_KEY": "secret"},
-		})
-	}
-	spec := reloadFallbackSpec(core.HarnessKindCodex)
-	spec.ExtraMCPServers = []ReviewerMcpServer{configured()}
-	request := acpTestsPlain(t, newSessionRequest(&spec, nil, true, nil))
-	var server any
-	for _, candidate := range acpTestsArray(acpTestsGet(request, "mcpServers")) {
-		if name, _ := acpTestsString(acpTestsGet(candidate, "name")); name == "context7" {
-			server = candidate
-		}
-	}
-	if server == nil {
-		t.Fatalf("the configured server is offered over ACP: %v", request)
-	}
-	if command, _ := acpTestsString(acpTestsGet(server, "command")); command != "npx" {
-		t.Fatalf("command %v", acpTestsGet(server, "command"))
-	}
-	if !acpTestsJSONEqual(t, acpTestsGet(server, "args"), []any{"-y", "@upstash/context7-mcp"}) {
-		t.Fatalf("args %v", acpTestsGet(server, "args"))
-	}
-	environment := acpTestsArray(acpTestsGet(server, "env"))
-	if len(environment) != 1 {
-		t.Fatalf("env %v", acpTestsGet(server, "env"))
-	}
-	if name, _ := acpTestsString(acpTestsGet(environment[0], "name")); name != "CONTEXT7_API_KEY" {
-		t.Fatalf("env name %v", environment[0])
-	}
-	if value, _ := acpTestsString(acpTestsGet(environment[0], "value")); value != "secret" {
-		t.Fatalf("env value %v", environment[0])
-	}
-
-	// Claude is not given ACP servers at all; its staged `.claude.json` is
-	// written by the worker instead.
-	claude := reloadFallbackSpec(core.HarnessKindClaude)
-	claude.ExtraMCPServers = []ReviewerMcpServer{configured()}
-	request = acpTestsPlain(t, newSessionRequest(&claude, nil, true, nil))
-	if slices.Contains(acpTestsServerNames(request), "context7") {
-		t.Fatalf("Claude was offered an ACP server: %v", request)
-	}
-}
-
 // OpenCode 2.2.7 titles an MCP call `<server>_<tool>`, and server names may
 // contain `_`, so another server can produce an owned tool's exact title.
 // Hard-won: 01332d2da: a server named `mj-agents_send` could borrow `send_message`'s approval

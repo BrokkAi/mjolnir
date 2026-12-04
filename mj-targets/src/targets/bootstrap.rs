@@ -328,47 +328,21 @@ fn cutoff_checkout_commands(
             .map(|argument| (*argument).to_owned())
             .collect::<Vec<_>>()
     };
-    if let Some(snapshot) = &repository.reference {
-        let mut commands = vec![
-            (
-                vec![
-                    "git".into(),
-                    "-c".into(),
-                    format!("safe.directory={snapshot}"),
-                    "clone".into(),
-                    "--quiet".into(),
-                    "--no-tags".into(),
-                    "--no-checkout".into(),
-                    "--shared".into(),
-                    "--".into(),
-                    snapshot.clone(),
-                    destination.into(),
-                ],
-                format!(
-                    "clone {} history up to {}",
-                    repository.destination, cutoff.head
-                ),
-            ),
-            (
-                git(&["remote", "remove", "origin"]),
-                format!("remove cache remote for {}", repository.destination),
-            ),
-        ];
-        if let Some(base) = &cutoff.base {
-            commands.push((
-                git(&["update-ref", HistoryCutoff::BASE_REF, base]),
-                format!("record base commit for {}", repository.destination),
-            ));
-        }
-        commands.push((
-            git(&["checkout", "--quiet", "--detach", &cutoff.head]),
-            format!("check out {} at {}", repository.destination, cutoff.head),
-        ));
-        return commands;
-    }
-    let source = url;
-    let head = cutoff.head.as_str();
-    let base = cutoff.base.as_deref().unwrap_or_default();
+    // A bundle is fetched from by its ref names, which every Git version
+    // accepts; fetching an object ID it does not advertise is newer. The
+    // network serves the object IDs themselves.
+    let (source, head, base) = match &repository.reference {
+        Some(bundle) => (
+            bundle.as_str(),
+            HistoryCutoff::BUNDLE_HEAD_REF,
+            HistoryCutoff::BASE_REF,
+        ),
+        None => (
+            url,
+            cutoff.head.as_str(),
+            cutoff.base.as_deref().unwrap_or_default(),
+        ),
+    };
     let mut fetch = git(&["fetch", "--quiet", "--no-tags", "--", source, head]);
     if cutoff.base.is_some() {
         fetch.push(format!("{base}:{}", HistoryCutoff::BASE_REF));

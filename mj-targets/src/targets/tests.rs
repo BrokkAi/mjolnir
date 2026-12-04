@@ -3322,28 +3322,29 @@ fn a_history_cutoff_initializes_and_fetches_by_object_id_instead_of_cloning() {
             .all(|command| command.stage == Some(ProvisionStage::Cloning))
     );
 
+    // A prepared cutoff bundle replaces the network, and is never a
+    // `--reference` whose alternates would lend the checkout every object.
     let commands = clone_commands(
-        &cutoff_bundle(Some("/run/hel/git-cache/key.git")),
+        &cutoff_bundle(Some("/run/hel/git-cache/key.bundle")),
         "/workspace",
         None,
         |args| CommandSpec::new(args[0].clone(), args[1..].to_vec()),
     );
-    let argv = commands
-        .iter()
-        .map(|c| {
-            std::iter::once(c.program.as_str())
-                .chain(c.args.iter().map(String::as_str))
-                .collect::<Vec<_>>()
-                .join(" ")
-        })
-        .collect::<Vec<_>>();
-    assert_eq!(argv, [
-        "mkdir -p /workspace".to_owned(),
-        "git -c safe.directory=/run/hel/git-cache/key.git clone --quiet --no-tags --no-checkout --shared -- /run/hel/git-cache/key.git /workspace/app".to_owned(),
-        "git -C /workspace/app remote remove origin".to_owned(),
-        format!("git -C /workspace/app update-ref refs/mj/base {base}"),
-        format!("git -C /workspace/app checkout --quiet --detach {head}"),
-    ]);
+    assert!(commands.iter().all(|command| {
+        !command
+            .args
+            .iter()
+            .any(|arg| arg == "clone" || arg.starts_with("--reference"))
+    }));
+    assert_eq!(
+        commands[2].args[commands[2].args.len() - 4..],
+        [
+            "--",
+            "/run/hel/git-cache/key.bundle",
+            "refs/mj/head",
+            "refs/mj/base:refs/mj/base"
+        ]
+    );
 }
 
 #[test]
@@ -3367,14 +3368,6 @@ fn aws_cutoff_fetch_receives_github_token_on_stdin_only() {
     assert_eq!(with_token.len(), 1, "{:#?}", plan.commands);
     assert!(with_token[0].purpose.starts_with("fetch app history"));
     assert!(!format!("{:?}", plan.commands).contains(token));
-    repositories.repositories[0].reference = Some("/run/hel/git-cache/key.git".into());
-    let cached = provision_on_locator_plan(&locator, SESSION, &repositories, Some(token)).unwrap();
-    assert!(
-        cached
-            .commands
-            .iter()
-            .all(|command| !command.args.last().unwrap().contains("GH_TOKEN"))
-    );
 }
 
 #[test]

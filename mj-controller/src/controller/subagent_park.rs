@@ -881,8 +881,6 @@ pub(in crate::controller) mod tests {
         crate::database::save_subagent_session(
             &child,
             &mj_core::subagent::SubagentRecord {
-                task_type: None,
-                spawn_worktree: None,
                 resume_with_parent: false,
                 kind: mj_core::subagent::SubagentKind::Worker,
                 reviewer_launch: None,
@@ -2570,8 +2568,6 @@ pub(in crate::controller) mod tests {
         crate::database::save_subagent_session(
             &child,
             &mj_core::subagent::SubagentRecord {
-                task_type: None,
-                spawn_worktree: None,
                 resume_with_parent: false,
                 kind: mj_core::subagent::SubagentKind::Worker,
                 reviewer_launch: None,

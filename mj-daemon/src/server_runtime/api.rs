@@ -80,22 +80,6 @@ pub type SessionStateSource = Arc<dyn Fn(&str) -> Option<SessionState> + Send + 
 /// built in a test without one. Startup admission and status also go through
 /// this runtime, keeping their durable owner shared by every control surface.
 pub trait ExportRuntime: Send + Sync {
-    fn record_supervisor_checkin(&self, _session_id: &str) {}
-
-    fn submit_human_prompt<'a>(
-        &'a self,
-        handle: &'a SessionHandle,
-        command_id: String,
-        prompt: Vec<ContentBlock>,
-        _history_text: Option<String>,
-    ) -> BoxFuture<'a, Result<u64>> {
-        Box::pin(async move {
-            handle
-                .submit(command_id, RelayCommand::Prompt { prompt })
-                .await
-        })
-    }
-
     fn checkpoint_for_export(
         &self,
         record: mj_core::state::SessionRecord,
@@ -512,27 +496,6 @@ pub trait ExportRuntime: Send + Sync {
 }
 
 impl ExportRuntime for RuntimeState {
-    fn record_supervisor_checkin(&self, session_id: &str) {
-        self.review_host().record_supervisor_checkin(session_id);
-    }
-
-    fn submit_human_prompt<'a>(
-        &'a self,
-        handle: &'a SessionHandle,
-        command_id: String,
-        prompt: Vec<ContentBlock>,
-        history_text: Option<String>,
-    ) -> BoxFuture<'a, Result<u64>> {
-        Box::pin(RuntimeState::submit_human_prompt(
-            self,
-            handle.session_id(),
-            handle,
-            command_id,
-            prompt,
-            history_text,
-        ))
-    }
-
     fn checkpoint_for_export(
         &self,
         record: mj_core::state::SessionRecord,
@@ -1916,7 +1879,6 @@ impl ApiBackend {
                 anyhow::bail!("list_profiles is no longer available")
             }
             SubagentToolAction::Spawn {
-                spawn_worktree,
                 no_github_credentials,
                 task_name,
                 instructions,
@@ -2013,7 +1975,6 @@ impl ApiBackend {
                     };
                 let relation = self
                     .start_subagent(mj_controller::controller::RegisterSubagentRequest {
-                        spawn_worktree: spawn_worktree.clone(),
                         no_github_credentials: *no_github_credentials,
                         kind: mj_core::subagent::SubagentKind::Worker,
                         orchestrator: *task_type
@@ -6771,40 +6732,6 @@ impl SubagentBackend for ApiBackend {
                 .await
                 .with_context(|| format!("session {session_id} is not running"))?;
             let turn = submit_prompt_with_id(&handle, text, command_id)
-                .await
-                .map_err(super::prompt_submission_error)?;
-            self.exports
-                .dismiss_startup_status(session_id, group_id)
-                .await?;
-            Ok(turn)
-        })
-    }
-
-    fn submit_human_prompt_with_id(
-        &self,
-        session_id: String,
-        text: String,
-        command_id: Option<String>,
-    ) -> BoxFuture<'_, Result<u64>> {
-        Box::pin(async move {
-            let (group_id, status) = self.exports.startup_context(session_id.clone()).await?;
-            ensure!(
-                !matches!(status, Some(StartStatus::Pending)),
-                "session initialization is still running"
-            );
-            let handle = self
-                .sessions
-                .session(session_id.clone())
-                .await
-                .with_context(|| format!("session {session_id} is not running"))?;
-            let command_id = match command_id {
-                Some(id) => id,
-                None => new_command_id("api")?,
-            };
-            let prompt = vec![ContentBlock::Text(TextContent::new(text))];
-            let turn = self
-                .exports
-                .submit_human_prompt(&handle, command_id, prompt, None)
                 .await
                 .map_err(super::prompt_submission_error)?;
             self.exports

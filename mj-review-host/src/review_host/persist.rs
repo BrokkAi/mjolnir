@@ -67,11 +67,6 @@ impl HostState {
             .iter()
             .map(|delta| delta.root.clone())
             .collect();
-        if let Some(refusal) = self.checkin_refusal(&session_id, roots.iter()) {
-            self.publish(&session_id);
-            let _ = preparation.reply.send(Err(refusal));
-            return;
-        }
         if let Some(refusal) = self.open_refusal(&session_id, prepared.protocol, &roots) {
             self.publish(&session_id);
             let _ = preparation.reply.send(Err(refusal));

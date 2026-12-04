@@ -917,7 +917,6 @@ fn github_credentials_creation_default_is_resolved_once_and_children_can_opt_out
     crate::database::save_session(parent).unwrap();
     let child_id = controller
         .register_subagent(super::subagents::RegisterSubagentRequest {
-            spawn_worktree: None,
             no_github_credentials: true,
             kind: mj_core::subagent::SubagentKind::Worker,
             orchestrator: false,
@@ -2225,7 +2224,6 @@ fn a_subagent_of_an_isolated_session_shares_its_parents_project_memory() {
 
     let child = controller
         .register_subagent(super::subagents::RegisterSubagentRequest {
-            spawn_worktree: None,
             no_github_credentials: false,
             kind: mj_core::subagent::SubagentKind::Worker,
             orchestrator: false,
@@ -2395,7 +2393,6 @@ fn a_launch_delivers_a_childs_assignment_only_until_its_history_shows_it_started
     save_fixture_state(&mut controller);
     let child = controller
         .register_subagent(super::subagents::RegisterSubagentRequest {
-            spawn_worktree: None,
             no_github_credentials: false,
             kind: mj_core::subagent::SubagentKind::Worker,
             orchestrator: false,
@@ -2769,7 +2766,6 @@ fn a_subagent_of_an_opted_out_session_gets_no_project_memory_and_no_github_event
 
     let child_id = controller
         .register_subagent(super::subagents::RegisterSubagentRequest {
-            spawn_worktree: None,
             no_github_credentials: false,
             kind: mj_core::subagent::SubagentKind::Worker,
             orchestrator: false,
@@ -3061,7 +3057,6 @@ fn saved_target_survives_config_removal_restart_and_failed_cleanup() {
     executor.execute(&command).unwrap();
     let child = controller
         .register_subagent(super::subagents::RegisterSubagentRequest {
-            spawn_worktree: None,
             no_github_credentials: false,
             kind: mj_core::subagent::SubagentKind::Worker,
             orchestrator: false,
@@ -3678,7 +3673,6 @@ fn reviewer_children_use_the_resolved_profile_without_delegation_policy_or_capac
     launch.model = Some("resolved-model".into());
     launch.effort = Some("high".into());
     let request = RegisterSubagentRequest {
-        spawn_worktree: None,
         no_github_credentials: false,
         kind: mj_core::subagent::SubagentKind::Reviewer,
         orchestrator: false,
@@ -3753,7 +3747,6 @@ fn reviewer_children_use_the_resolved_profile_without_delegation_policy_or_capac
     );
     let oracle = controller
         .register_subagent(RegisterSubagentRequest {
-            spawn_worktree: None,
             no_github_credentials: false,
             kind: mj_core::subagent::SubagentKind::Oracle,
             orchestrator: false,
@@ -3819,7 +3812,6 @@ fn reviewer_children_use_the_resolved_profile_without_delegation_policy_or_capac
         .insert("oracle-muse".into(), muse_profile);
     let muse_oracle = controller
         .register_subagent(RegisterSubagentRequest {
-            spawn_worktree: None,
             no_github_credentials: false,
             kind: mj_core::subagent::SubagentKind::Oracle,
             orchestrator: false,
@@ -3872,7 +3864,6 @@ fn reviewer_children_use_the_resolved_profile_without_delegation_policy_or_capac
     });
     let worker = controller
         .register_subagent(RegisterSubagentRequest {
-            spawn_worktree: None,
             no_github_credentials: false,
             kind: mj_core::subagent::SubagentKind::Worker,
             orchestrator: false,
@@ -3921,7 +3912,6 @@ fn reviewer_children_use_the_resolved_profile_without_delegation_policy_or_capac
     });
     crate::database::save_session(child_record).unwrap();
     let request = RegisterSubagentRequest {
-        spawn_worktree: None,
         no_github_credentials: false,
         kind: mj_core::subagent::SubagentKind::Reviewer,
         orchestrator: false,
@@ -3949,7 +3939,6 @@ fn reviewer_children_use_the_resolved_profile_without_delegation_policy_or_capac
     );
     let error = controller
         .register_subagent(RegisterSubagentRequest {
-            spawn_worktree: None,
             no_github_credentials: false,
             kind: mj_core::subagent::SubagentKind::Worker,
             orchestrator: false,
@@ -4028,7 +4017,6 @@ fn ordinary_children_get_no_review_tools_when_the_parent_reviews() {
     let register_worker = |controller: &mut Controller, request_key: &str| {
         controller
             .register_subagent(RegisterSubagentRequest {
-                spawn_worktree: None,
                 no_github_credentials: false,
                 kind: mj_core::subagent::SubagentKind::Worker,
                 orchestrator: false,

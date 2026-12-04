@@ -2750,9 +2750,9 @@ func (v RelayCommandRecordNotice) MarshalJSON() ([]byte, error) {
 
 // relayCommandVariants decodes each RelayCommand variant by its wire name.
 var relayCommandVariants = map[string]func(json.RawMessage) (RelayCommand, error){
-	"set_review_open":          relayVariant[RelayCommandSetReviewOpen, RelayCommand](true),
-	"record_local_handback":    relayVariant[RelayCommandRecordLocalHandback, RelayCommand](true),
-	"record_local_finish":      relayVariant[RelayCommandRecordLocalFinish, RelayCommand](true),
+	"set_review_open":          relayContentVariant[RelayCommandSetReviewOpen, RelayCommand]("data", true),
+	"record_local_handback":    relayContentVariant[RelayCommandRecordLocalHandback, RelayCommand]("data", true),
+	"record_local_finish":      relayContentVariant[RelayCommandRecordLocalFinish, RelayCommand]("data", true),
 	"install_prompt_context":   relayVariant[RelayCommandInstallPromptContext, RelayCommand](true),
 	"seed_assessment_context":  relayVariant[RelayCommandSeedAssessmentContext, RelayCommand](true),
 	"dismiss_question":         relayVariant[RelayCommandDismissQuestion, RelayCommand](true),
