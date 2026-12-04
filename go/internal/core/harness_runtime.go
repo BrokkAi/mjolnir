@@ -216,7 +216,7 @@ const (
 	MuseACPVersion     = "0.26.0"
 	MuseVersion        = "1.4.25-R9361.1"
 	OpencodeVersion    = "2.2.7"
-	DshACPVersion      = "0.8.1"
+	DshACPVersion      = "0.8.2"
 	DshACPPackage      = "@brokkai/dsh-acp"
 	AntigravityVersion = "1.5.15"
 )
@@ -713,7 +713,7 @@ func Pin(kind HarnessKind) HarnessPin {
 	case HarnessKindOpenCode:
 		return HarnessPin{InstallID: "opencode-2.2.7", DisplayVersion: "OpenCode 2.2.7", Entrypoint: "opencode", CLIEntrypoint: "opencode"}
 	case HarnessKindDsh:
-		return HarnessPin{InstallID: "dsh-acp-0.8.1", DisplayVersion: "dsh-acp 0.8.1", Entrypoint: "dsh-acp", CLIEntrypoint: "dsh-acp"}
+		return HarnessPin{InstallID: "dsh-acp-0.8.2", DisplayVersion: "dsh-acp 0.8.2", Entrypoint: "dsh-acp", CLIEntrypoint: "dsh-acp"}
 	}
 	panic(fmt.Sprintf("unknown harness kind %v", kind))
 }

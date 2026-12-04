@@ -34,8 +34,8 @@ func TestDshFallbackRecognizesPersistedPreBakedLaunchScripts(t *testing.T) {
 
 func TestDshACPHostVersionGateComparesPatchInRustAndShell(t *testing.T) {
 	skipUnlessUnix(t)
-	// The pin is 0.8.1; 0.8.0 fails every turn longer than 180 s.
-	if DshACPVersion != "0.8.1" {
+	// The pin is 0.8.2; 0.8.1 omits native DSH per-turn usage.
+	if DshACPVersion != "0.8.2" {
 		t.Fatal("update the cases with the pin")
 	}
 	cases := []struct {
@@ -43,8 +43,9 @@ func TestDshACPHostVersionGateComparesPatchInRustAndShell(t *testing.T) {
 		expected bool
 	}{
 		{"dsh-acp 0.8.0", false},
-		{"dsh-acp 0.8.1", true},
+		{"dsh-acp 0.8.1", false},
 		{"dsh-acp 0.8.2", true},
+		{"dsh-acp 0.8.3", true},
 		{"dsh-acp 0.9.0", true},
 		{"dsh-acp 1.0.0", true},
 		{"dsh-acp 0.7.9", false},
@@ -53,7 +54,7 @@ func TestDshACPHostVersionGateComparesPatchInRustAndShell(t *testing.T) {
 		{"dsh-acp 0.9.0-rc.1", false},
 		{"dsh-acp ", false},
 		{"dsh-acp", false},
-		{"0.8.1", false},
+		{"0.8.2", false},
 		{"other 0.9.0", false},
 		{"", false},
 		{"garbage", false},
