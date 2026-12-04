@@ -3522,6 +3522,8 @@ fn resume_cleanup_clears_relay_state_only_for_reused_bare_roots() {
              '/var/lib/hel/workers/{SESSION}/relay-journal'"
     )));
 
+    assert!(script.contains(&format!("'/var/lib/hel/workers/{SESSION}/relay.db'")));
+
     let remote = clear_relay_state_plan(
         &TargetLocator::SshBare {
             worker_id: None,
@@ -3641,6 +3643,7 @@ fn in_place_worker_reset_plan_stops_daemon_clears_relay_state_and_old_profile_ho
         )),
         "{script}"
     );
+    assert!(script.contains(&format!("'{local_root}/relay.db'")));
     let unlinked = format!(
         "rm -f -- '{local_root}/hel' '{local_root}/launch.json' '{local_root}/ownership.json'"
     );

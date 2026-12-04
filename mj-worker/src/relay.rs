@@ -31,7 +31,6 @@ pub(crate) enum InPlaceHarnessRestartDecision {
 #[cfg(test)]
 mod checkpoint_hold_tests;
 mod commands;
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) mod db;
 #[cfg(test)]
 mod in_place_move_tests;
@@ -53,7 +52,6 @@ pub(crate) mod view;
 mod writer;
 use background::{AirTaskEntry, KimiProvisionalTask, KimiTaskEntry, is_agent_output};
 use commands::validate_identifier;
-pub use replay::{DeferredRelayAttach, RelayReplayPlan};
 pub use serving::serve_relay_json_lines;
 pub use writer::RelayWriterClosed;
 #[cfg(test)]
@@ -72,10 +70,7 @@ use std::sync::atomic::{AtomicI64, Ordering};
 use agent_client_protocol::v1::schema::{ContentBlock, SessionUpdate};
 use anyhow::{Context, Result, anyhow, bail};
 
-use journal::{
-    JournalReadMode, RelayJournalSpan, open_relay_journal, read_restored_relay_seed,
-    visit_relay_journal_file,
-};
+use journal::{JournalReadMode, read_restored_relay_seed, visit_relay_journal_file};
 use mj_checkpoint::archive::CanonicalQueuedCommandKind;
 use mj_core::clock::epoch_millis;
 /// Whether this relay models turns the harness starts on its own.
@@ -428,6 +423,7 @@ pub struct DurableRelay {
     /// permits a `PostToolUse` delivery.
     mailbox_delivery_mode: Option<mj_core::mailbox::MailboxDeliveryMode>,
     snapshot: RelaySnapshot,
+    db: db::RelayDb,
     durable_acknowledged_through: u64,
     acknowledgement_gc_pending: bool,
     pending_text_chunk: Option<BufferedSessionChunk>,
@@ -443,33 +439,9 @@ pub struct DurableRelay {
     // Shared transitions retain this on Windows; only Unix runtime and tests consume it.
     #[cfg_attr(not(any(unix, test)), allow(dead_code))]
     pending_local_finish: Option<ReportableLocalFinish>,
-    /// Canonical, non-overlapping slices of the durable journal. Event bodies
-    /// stay on disk; only enough metadata to locate a requested ordinal is
-    /// retained in memory.
-    journal_spans: Vec<RelayJournalSpan>,
-    /// A small optimization for recent cursor validation. This is never the
-    /// source of truth and is deliberately fixed-size.
+    /// Recent event bodies used to rebuild the local turn context.
     hot_events: VecDeque<RelayEvent>,
-    /// Digests proven while serving older replay pages. Controllers normally
-    /// return the previous page's frontier, so retaining those sparse cursors
-    /// avoids decompressing that segment again merely to validate the next
-    /// request. Event bodies remain on disk and authoritative.
-    replay_cursors: VecDeque<(u64, String)>,
-    /// Journal bytes appended since `relay-state.json` last matched this
-    /// snapshot. Zero means the durable file is exactly this state.
-    unpersisted_journal_bytes: usize,
-    /// Bumped whenever a captured [`RelayReplayPlan`] stops describing the
-    /// journal on disk: sealing moves the active segment's events into a new
-    /// file, and garbage collection rewrites and prunes segments. Plain
-    /// appends never bump it — they only extend the active segment, which a
-    /// lock-free reader already tolerates.
-    journal_generation: u64,
-    /// Retry physical prefix cleanup once after reopen, or after a failed GC.
-    journal_cleanup_pending: bool,
-    /// A failed rollback left the on-disk append boundary unknown.
-    journal_append_failure: Option<String>,
-    #[cfg(test)]
-    journal_append_fault: Option<journal::JournalAppendFault>,
+    fatal_sync_error: Option<String>,
     pending_live_baselines: Vec<PendingLiveBaseline>,
     pending_native_resumes: Vec<PendingNativeResume>,
     acp_activity: AcpActivityClock,
@@ -615,6 +587,15 @@ pub(crate) struct RelayTiming {
 }
 
 impl DurableRelay {
+    #[cfg(test)]
+    pub(crate) fn inject_commit_write_fault(&mut self) {
+        self.db.set_fault(db::RelayCommitFault::Write);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn inject_commit_sync_fault(&mut self) {
+        self.db.set_fault(db::RelayCommitFault::Sync);
+    }
     /// The connection owns this queue hold until its cut or disconnection.
     pub fn reserve_live_baseline(
         &mut self,
@@ -932,7 +913,7 @@ impl DurableRelay {
     ) -> Result<Self> {
         let root = root.into();
         anyhow::ensure!(
-            root.join(RELAY_STATE_FILE).is_file(),
+            (root.join(RELAY_STATE_FILE).is_file() || root.join(RELAY_DB_FILE).is_file()),
             "checkpoint recovery requires existing relay state"
         );
         Self::open_with_harness(
@@ -978,32 +959,19 @@ impl DurableRelay {
         let root = root.into();
         let session_id = session_id.into();
         validate_identifier(&session_id, "session ID")?;
-        mj_core::config::create_owner_only_directory(&root.join(RELAY_JOURNAL_DIR))
+        mj_core::config::create_owner_only_directory(&root)
             .with_context(|| format!("create relay state directory {}", root.display()))?;
-
-        let state_path = root.join(RELAY_STATE_FILE);
-        let mut upgraded_state = false;
-        let mut snapshot = if state_path.exists() {
-            let bytes =
-                fs::read(&state_path).with_context(|| format!("read {}", state_path.display()))?;
-            let mut snapshot: RelaySnapshot = serde_json::from_slice(&bytes)
-                .with_context(|| format!("parse {}", state_path.display()))?;
-            if snapshot.format_version > RELAY_STATE_VERSION {
-                bail!(
-                    "relay state schema {} is newer than supported schema {RELAY_STATE_VERSION}",
-                    snapshot.format_version
+        let (db, mut snapshot) = db::RelayDb::open_or_migrate(&root, &session_id)?;
+        let hot_events: VecDeque<_> = match db.recent_outbox_events(RELAY_HOT_EVENT_CAPACITY) {
+            Ok(events) => events.into(),
+            Err(error) => {
+                tracing::warn!(
+                    session_id = %session_id,
+                    error = %format!("{error:#}"),
+                    "could not warm relay hot events from outbox; starting with empty turn-context cache"
                 );
+                VecDeque::new()
             }
-            upgraded_state = upgrade_legacy_snapshot(&mut snapshot);
-            if snapshot.session_id != session_id {
-                bail!(
-                    "relay state belongs to session {}, not {session_id}",
-                    snapshot.session_id
-                );
-            }
-            snapshot
-        } else {
-            snapshot_from_restored_seed(&root, session_id)?
         };
 
         // Startup pins live until destroy. Upgrade from the lifetime prompt
@@ -1013,7 +981,6 @@ impl DurableRelay {
         // Without it, retain only accepted receipt IDs and complete a crashed
         // selector prefix normally. Missing selectors are idempotent settings.
         // This also finishes migration first opened without launch arguments.
-        let startup_owner_count = snapshot.initial_command_ids.len();
         for initial in initial_commands {
             if snapshot.latest_prompt_accepted_ordinal.is_some()
                 || snapshot.native_session_used
@@ -1024,44 +991,6 @@ impl DurableRelay {
                     .insert(initial.command_id.clone());
             }
         }
-        let registered_startup_owners = snapshot.initial_command_ids.len() != startup_owner_count;
-        let compacted_terminal_commands = snapshot.compact_terminal_commands()?;
-        let assigned_store_id = ensure_store_id(&mut snapshot)?;
-        validate_relay_snapshot_frontiers(&snapshot)?;
-        // Upgrade native-use evidence before discarding the old retained prefix.
-        let upgrading_native =
-            snapshot.native_session_id.is_some() && snapshot.native_use_evidence.is_none();
-        let upgrading_questions = snapshot
-            .assessment_questions
-            .iter()
-            .any(|id| !snapshot.pending_elicitations.contains_key(id));
-        let upgrading_history = upgrading_native || upgrading_questions;
-        let retained_through = if upgrading_history {
-            snapshot
-                .acknowledged_through
-                .min(snapshot.recovery_floor_ordinal)
-        } else {
-            snapshot.retained_through()
-        };
-        let retained_digest = if upgrading_history
-            && snapshot.recovery_floor_ordinal < snapshot.acknowledged_through
-        {
-            snapshot.recovery_floor_digest.clone()
-        } else {
-            snapshot.retained_digest().to_owned()
-        };
-        let snapshot_ordinal = snapshot.latest_ordinal;
-        let missing_native_history = upgrading_native;
-        let (journal_spans, hot_events) = open_relay_journal(
-            &root.join(RELAY_JOURNAL_DIR),
-            retained_through,
-            &retained_digest,
-            snapshot_ordinal,
-            &mut snapshot,
-        )?;
-        // Shipped retry records were command-bound. Read them forward once;
-        // all new transitions use the turn-owned assessment state machine.
-        let migrated_assessment = migrate_legacy_retry_assessment(&mut snapshot);
         ensure_serialized_budget(
             &snapshot.operational_state(),
             RELAY_STATE_BYTE_BUDGET,
@@ -1102,19 +1031,13 @@ impl DurableRelay {
             acknowledgement_gc_pending: snapshot.acknowledged_through > 0,
             pending_text_chunk: None,
             snapshot,
+            db,
             active_hook_lease: None,
             local_turn: LocalTurnReport::default(),
             handback_tool: false,
             pending_local_finish: None,
-            journal_spans,
             hot_events,
-            replay_cursors: VecDeque::new(),
-            unpersisted_journal_bytes: 0,
-            journal_generation: 0,
-            journal_cleanup_pending: true,
-            journal_append_failure: None,
-            #[cfg(test)]
-            journal_append_fault: None,
+            fatal_sync_error: None,
             pending_live_baselines: Vec::new(),
             pending_native_resumes: Vec::new(),
             acp_activity: AcpActivityClock::default(),
@@ -1159,9 +1082,6 @@ impl DurableRelay {
             #[cfg(test)]
             stage_snapshot_every_append: false,
         };
-        let recovered_native_history =
-            missing_native_history && relay.recover_native_history_evidence();
-        let recovered_questions = upgrading_questions && relay.recover_pending_elicitations();
         // Startup already reads the active journal into the bounded hot window.
         // Reuse it: old sealed history must not make worker startup slow or fail.
         if !checkpoint_only {
@@ -1304,7 +1224,6 @@ impl DurableRelay {
             .set_prior_guardian_reviews(relay.snapshot.prior_guardian_reviews());
         // Live-only work cannot be reconstructed on reopen. Nor can replay
         // prove an idle transition that was not yet saved with the snapshot.
-        let replayed = relay.snapshot.latest_ordinal > snapshot_ordinal;
         let idle = relay.activity_is_idle();
         if relay.snapshot.activity_was_idle != Some(idle) {
             relay.snapshot.idle_since_ms = None;
@@ -1313,30 +1232,10 @@ impl DurableRelay {
         if idle {
             relay.snapshot.activity_turn_started_at_ms = None;
         }
-        if !state_path.exists()
-            || upgraded_state
-            || replayed
-            || assigned_store_id
-            || recovered_native_history
-            || recovered_questions
-            || migrated_assessment
-            || compacted_terminal_commands
-            || registered_startup_owners
-        {
-            relay.persist_snapshot().with_context(|| {
-                if recovered_questions {
-                    format!(
-                        "save upgraded worker pending questions {:?}",
-                        relay
-                            .snapshot
-                            .pending_elicitations
-                            .keys()
-                            .collect::<Vec<_>>()
-                    )
-                } else {
-                    "save recovered worker snapshot".to_owned()
-                }
-            })?;
+        if *relay.db.committed_snapshot() != relay.snapshot {
+            relay
+                .persist_snapshot()
+                .context("save recovered worker snapshot")?;
         }
         // Complete an ACK's interrupted file collection before any startup
         // append can try sealing an acknowledged active file with no live span.
@@ -1961,10 +1860,12 @@ impl DurableRelay {
     }
 
     pub fn events_after(&self, after_ordinal: u64, after_digest: &str) -> Result<Vec<RelayEvent>> {
-        let plan = self.replay_plan();
-        plan.validate_cursor(after_ordinal, after_digest)?;
-        plan.read_events_after(after_ordinal, after_digest, usize::MAX)
-            .map(|page| page.events)
+        self.db.events_after(
+            after_ordinal,
+            after_digest,
+            self.snapshot.retained_through(),
+            self.snapshot.retained_digest(),
+        )
     }
 
     pub fn native_session_may_have_history(&self) -> bool {
@@ -2058,13 +1959,6 @@ impl DurableRelay {
             self.spoil_checkpoint_cut()?;
         }
         self.persist_snapshot()
-    }
-
-    /// How many times the journal's files stopped matching a captured
-    /// [`RelayReplayPlan`]. A lock-free reader compares this before and after
-    /// its read to tell a stale plan from a real desynchronization.
-    pub fn journal_generation(&self) -> u64 {
-        self.journal_generation
     }
 
     /// Journal an observation. While a checkpoint barrier holds its cut, one
@@ -3034,14 +2928,96 @@ impl DurableRelay {
             .max();
     }
 
+    fn validate_db_cursor(&self, ordinal: u64, digest: &str) -> Result<()> {
+        self.db.validate_cursor(
+            ordinal,
+            digest,
+            self.snapshot.retained_through(),
+            self.snapshot.retained_digest(),
+            self.snapshot.latest_ordinal,
+            &self.snapshot.latest_digest,
+        )
+    }
+
+    fn db_desynchronized_detail(&self, ordinal: u64, digest: &str) -> RelayErrorDetail {
+        RelayErrorDetail::Desynchronized {
+            requested_after: ordinal,
+            requested_digest: digest.to_owned(),
+            earliest_available: self.snapshot.retained_through(),
+            earliest_digest: self.snapshot.retained_digest().to_owned(),
+            latest: self.snapshot.latest_ordinal,
+            latest_digest: self.snapshot.latest_digest.clone(),
+        }
+    }
+
     fn digest_at(&self, ordinal: u64) -> Result<Option<String>> {
-        self.replay_plan().digest_at(ordinal)
+        if ordinal == 0 {
+            return Ok(Some(RELAY_EVENT_GENESIS_DIGEST.to_owned()));
+        }
+        if ordinal == self.snapshot.acknowledged_through {
+            return Ok(Some(self.snapshot.acknowledged_digest.clone()));
+        }
+        if ordinal == self.snapshot.recovery_floor_ordinal {
+            return Ok(Some(self.snapshot.recovery_floor_digest.clone()));
+        }
+        if ordinal == self.snapshot.retained_through() {
+            return Ok(Some(self.snapshot.retained_digest().to_owned()));
+        }
+        if ordinal == self.snapshot.latest_ordinal {
+            return Ok(Some(self.snapshot.latest_digest.clone()));
+        }
+        self.db.digest_at(ordinal)
+    }
+
+    pub(crate) fn mutate_snapshot_for_stand_in(
+        &mut self,
+        mutate: impl FnOnce(&mut RelaySnapshot),
+    ) -> Result<()> {
+        let mut next = self.snapshot.clone();
+        mutate(&mut next);
+        self.commit_snapshot(next)
     }
 }
 
 #[cfg(test)]
 pub(crate) mod test_support {
     use super::*;
+
+    pub(crate) fn export_legacy_root(relay: DurableRelay) {
+        use std::io::Write;
+        let root = relay.root().to_path_buf();
+        let mut snapshot = relay.snapshot.clone();
+        snapshot.format_version = RELAY_STATE_VERSION;
+        let events = relay
+            .db
+            .events_after(
+                snapshot.retained_through(),
+                snapshot.retained_digest(),
+                snapshot.retained_through(),
+                snapshot.retained_digest(),
+            )
+            .unwrap();
+        drop(relay);
+        for suffix in ["", "-wal", "-shm", "-journal"] {
+            match fs::remove_file(root.join(format!("{RELAY_DB_FILE}{suffix}"))) {
+                Ok(()) => (),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
+                Err(error) => panic!("remove legacy fixture database: {error}"),
+            }
+        }
+        fs::create_dir_all(root.join(RELAY_JOURNAL_DIR)).unwrap();
+        let mut journal =
+            fs::File::create(root.join(RELAY_JOURNAL_DIR).join(RELAY_ACTIVE_SEGMENT)).unwrap();
+        for event in events {
+            serde_json::to_writer(&mut journal, &event).unwrap();
+            writeln!(journal).unwrap();
+        }
+        fs::write(
+            root.join(RELAY_STATE_FILE),
+            serde_json::to_vec(&snapshot).unwrap(),
+        )
+        .unwrap();
+    }
 
     pub(crate) const SESSION: &str = "018f9dd2-a3b4-7c8d-9000-123456789abc";
 
@@ -3262,6 +3238,8 @@ pub(super) fn upgrade_legacy_snapshot(snapshot: &mut RelaySnapshot) -> bool {
     {
         turn.autonomous = snapshot.continuation.autonomous_turn_started == Some(turn.first_ordinal);
     }
+    // This legacy field is read for the upgrade but is never serialized.
+    snapshot.continuation.autonomous_turn_started = None;
     // An older worker recorded a withdrawn continuation only as the quota
     // flag, so a retry stays blocked for a session already in that state at
     // upgrade.

@@ -14,6 +14,13 @@ const NATIVE: &str = "conversation";
 const IDLE: &str = "CASCADE_RUN_STATUS_IDLE";
 const RUNNING: &str = "CASCADE_RUN_STATUS_RUNNING";
 
+fn wake_coordinator(wake_tx: &mpsc::Sender<()>) {
+    match wake_tx.try_send(()) {
+        Ok(()) | Err(mpsc::error::TrySendError::Full(())) => {}
+        Err(error) => panic!("coordinator wake channel closed: {error}"),
+    }
+}
+
 struct Databases {
     summary: Connection,
     steps: Connection,
@@ -322,7 +329,7 @@ async fn antigravity_coordinator_orders_stop_after_buffered_output_and_preserves
             .await,
         RelayResponsePayload::Accepted { .. },
     ));
-    wake_tx.try_send(()).unwrap();
+    wake_coordinator(&wake_tx);
     assert!(matches!(
         tokio::time::timeout(Duration::from_secs(5), command_rx.recv()).await.unwrap(),
         Some(CommandRequest::Prompt { request_id, .. }) if request_id == "test-prompt"
@@ -398,7 +405,7 @@ async fn antigravity_coordinator_orders_stop_after_buffered_output_and_preserves
             assert!(!reserve_idle(state));
         })
         .await;
-    wake_tx.try_send(()).unwrap();
+    wake_coordinator(&wake_tx);
     wait_state(&relay, |state| state.harness_turn.is_none()).await;
     let event_tx_for_relay = event_tx.clone();
     relay
@@ -422,7 +429,7 @@ async fn antigravity_coordinator_orders_stop_after_buffered_output_and_preserves
             assert!(!reserve_idle(state));
         })
         .await;
-    wake_tx.try_send(()).unwrap();
+    wake_coordinator(&wake_tx);
     wait_state(&relay, |state| state.harness_turn.is_none()).await;
     relay.write(|state| {
         let events = state.events_after(0, RELAY_EVENT_GENESIS_DIGEST).unwrap();

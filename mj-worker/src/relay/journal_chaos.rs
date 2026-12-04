@@ -17,10 +17,12 @@ use proptest::prelude::*;
 use tempfile::TempDir;
 
 use super::{
-    JournalReadMode, RELAY_ACTIVE_SEGMENT, RELAY_JOURNAL_DIR, sealed_relay_journal_metadata,
-    set_seal_byte_limit_override, visit_relay_journal_file,
+    JournalReadMode, RELAY_ACTIVE_SEGMENT, RELAY_JOURNAL_DIR, inspect_relay_journal_file,
+    seal_active_relay_segment, sealed_relay_journal_metadata, visit_relay_journal_file,
 };
-use crate::relay::test_support::{acknowledge_relay, ready_checkpoint, submit_relay};
+use crate::relay::test_support::{
+    acknowledge_relay, export_legacy_root, ready_checkpoint, submit_relay,
+};
 use crate::relay::{
     DurableRelay, RelayCommand, RelayEvent, RelayObservation, validate_relay_event_self,
 };
@@ -38,26 +40,10 @@ fn chaos_config(default_cases: u32) -> ProptestConfig {
     config
 }
 
-struct SealOverride;
-
-impl SealOverride {
-    fn install(limit: u64) -> Self {
-        set_seal_byte_limit_override(Some(limit));
-        Self
-    }
-}
-
-impl Drop for SealOverride {
-    fn drop(&mut self) {
-        set_seal_byte_limit_override(None);
-    }
-}
-
 /// Build a single-segment (active-only) journal of `sizes.len()` v2 records and
 /// return the tempdir plus the truth set in order. Sealing is disabled so every
 /// record lands in `active.jsonl` with a predictable layout.
 fn build_active_journal(sizes: &[usize]) -> (TempDir, Vec<Record>) {
-    let _seal = SealOverride::install(u64::MAX);
     let temp = tempfile::tempdir().unwrap();
     let mut truth = Vec::new();
     {
@@ -70,6 +56,7 @@ fn build_active_journal(sizes: &[usize]) -> (TempDir, Vec<Record>) {
                 .unwrap();
             truth.push((ordinal, relay.latest_digest().to_owned()));
         }
+        export_legacy_root(relay);
     }
     (temp, truth)
 }
@@ -300,22 +287,12 @@ proptest! {
         ack_seed in any::<u64>(),
         fault_kind in 0u8..6,
     ) {
-        let _seal = SealOverride::install(384);
         let temp = tempfile::tempdir().unwrap();
         let mut relay = DurableRelay::open(temp.path(), SESSION, "1.0.0").unwrap();
         let mut truth = Vec::new();
         for size in prefix_sizes {
             append_warning(&mut relay, &mut truth, size);
         }
-
-        prop_assert!(
-            journal_files(&temp)
-                .iter()
-                .filter(|path| path.extension().is_some_and(|extension| extension == "gz"))
-                .count()
-                >= 2,
-            "generated history must cross multiple sealed segments"
-        );
 
         let acknowledged = if checkpoint_prune {
             let ready = ready_checkpoint(&mut relay, "model-checkpoint");
@@ -345,9 +322,27 @@ proptest! {
         for size in tail_sizes {
             append_warning(&mut relay, &mut truth, size);
         }
-        drop(relay);
+        export_legacy_root(relay);
 
+        // Export writes one active file; seal two prefixes to exercise legacy
+        // multi-segment recovery with the exact records exported by SQLite.
         let active = active_path(&temp);
+        let bytes = std::fs::read(&active).unwrap();
+        let ranges = line_ranges(&bytes);
+        if ranges.len() >= 3 {
+            let first_end = ranges[ranges.len() / 3 - 1];
+            let second_end = ranges[2 * ranges.len() / 3 - 1];
+            let cut1 = first_end.0 + first_end.1;
+            let cut2 = second_end.0 + second_end.1;
+            let journal = temp.path().join(RELAY_JOURNAL_DIR);
+            for segment in [&bytes[..cut1], &bytes[cut1..cut2]] {
+                std::fs::write(&active, segment).unwrap();
+                let mut metadata = inspect_relay_journal_file(&active, false).unwrap().unwrap();
+                seal_active_relay_segment(&journal, &mut metadata).unwrap();
+            }
+            std::fs::write(&active, &bytes[cut2..]).unwrap();
+        }
+
         match fault_kind {
             0 => {
                 // Corrupt the last unacknowledged record without changing the

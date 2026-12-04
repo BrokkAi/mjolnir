@@ -3229,9 +3229,10 @@ exit 0
             if stopped_subagents == StoppedSubagents::One {
                 // The relay holds the note for the first prompt, so the
                 // record has let the child go.
-                let relay_state =
-                    std::fs::read_to_string(worker_root.join(mj_core::relay::RELAY_STATE_FILE))
-                        .unwrap();
+                let relay_state = serde_json::to_string(
+                    &mj_worker::stand_in_relay::read_relay_snapshot(&worker_root).unwrap(),
+                )
+                .unwrap();
                 assert!(
                     relay_state.contains("<mj-stopped-subagents>")
                         && relay_state.contains("Fix the parser"),
@@ -3244,10 +3245,8 @@ exit 0
                 );
             }
             if opening == FreshNativeOpening::CrossHarness {
-                let snapshot: mj_core::relay::RelaySnapshot = serde_json::from_slice(
-                    &std::fs::read(worker_root.join(mj_core::relay::RELAY_STATE_FILE)).unwrap(),
-                )
-                .unwrap();
+                let snapshot =
+                    mj_worker::stand_in_relay::read_relay_snapshot(&worker_root).unwrap();
                 let context = snapshot.pending_prompt_context.unwrap().text;
                 assert!(context.contains(&saved_context));
                 assert_eq!(context.matches(&saved_context).count(), 1);

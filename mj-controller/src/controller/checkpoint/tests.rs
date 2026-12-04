@@ -2328,24 +2328,27 @@ async fn a_checkpoint_archives_a_queued_mailbox_wake_from_the_worker_queue() {
     // Exercise the paged cut read with input larger than one relay frame.
     let quota_text = "東京".repeat(mj_core::relay::MAX_FRAME_BYTES / 6 + 1000);
     if protocol >= mj_core::relay::RELAY_CHECKPOINT_QUOTA_INPUT_PROTOCOL {
-        let path = relay_root.join(mj_core::relay::RELAY_STATE_FILE);
-        let mut snapshot: mj_core::relay::RelaySnapshot =
-            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-        snapshot.quota_interrupted_input =
-            vec![agent_client_protocol::v1::schema::ContentBlock::from(
-                quota_text.clone(),
-            )];
-        let queued_id = snapshot.queued_prompts[0].command_id.clone();
-        snapshot.steered_prompt_contexts.insert(
-            queued_id.clone(),
-            vec![agent_client_protocol::v1::schema::ContentBlock::from(
-                "saved injected steering",
-            )],
-        );
-        snapshot
-            .mailbox_prompt_contexts
-            .insert(queued_id, claimed_context.clone());
-        std::fs::write(path, serde_json::to_vec(&snapshot).unwrap()).unwrap();
+        mj_worker::stand_in_relay::mutate_relay_snapshot(
+            &relay_root,
+            LATCH_RELAY_SESSION,
+            |snapshot| {
+                snapshot.quota_interrupted_input =
+                    vec![agent_client_protocol::v1::schema::ContentBlock::from(
+                        quota_text.clone(),
+                    )];
+                let queued_id = snapshot.queued_prompts[0].command_id.clone();
+                snapshot.steered_prompt_contexts.insert(
+                    queued_id.clone(),
+                    vec![agent_client_protocol::v1::schema::ContentBlock::from(
+                        "saved injected steering",
+                    )],
+                );
+                snapshot
+                    .mailbox_prompt_contexts
+                    .insert(queued_id, claimed_context.clone());
+            },
+        )
+        .unwrap();
     }
 
     let mut session = checkpoint_test_session(LATCH_RELAY_SESSION);
@@ -2435,10 +2438,7 @@ async fn a_checkpoint_archives_a_queued_mailbox_wake_from_the_worker_queue() {
             std::fs::read(worker_root.join("launch.json")).unwrap(),
             launch
         );
-        let retained: mj_core::relay::RelaySnapshot = serde_json::from_slice(
-            &std::fs::read(relay_root.join(mj_core::relay::RELAY_STATE_FILE)).unwrap(),
-        )
-        .unwrap();
+        let retained = mj_worker::stand_in_relay::read_relay_snapshot(&relay_root).unwrap();
         assert!(
             retained
                 .frozen_prompt_contexts
@@ -3008,9 +3008,8 @@ async fn a_close_latch_reuses_an_unchanged_archive_and_exports_after_new_content
     let after = connection.connection_mut().sync().await.unwrap();
     assert_eq!(after.operational.execution, RelayExecutionState::Running);
     assert!(after.operational.checkpoint_barrier.is_none());
-    let journal = std::fs::read_to_string(relay_root.join("relay-journal/active.jsonl")).unwrap();
-    for line in journal.lines() {
-        let event: mj_core::relay::RelayEvent = serde_json::from_str(line).unwrap();
+    let journal = mj_worker::stand_in_relay::read_relay_events(&relay_root).unwrap();
+    for event in journal {
         if event.ordinal > before.operational.latest_ordinal {
             assert!(
                 !matches!(

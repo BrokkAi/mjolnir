@@ -3153,7 +3153,7 @@ exit 0
             assert!(operation.in_place_state.handoff_complete());
             assert!(!operation.in_place_state.is_fenced());
             assert!(operation.in_place_state.held_command_ids().is_empty());
-            let snapshot: mj_core::relay::RelaySnapshot = serde_json::from_slice(&fs::read(relay_root.join(mj_core::relay::RELAY_STATE_FILE)).unwrap()).unwrap();
+            let snapshot = mj_worker::stand_in_relay::read_relay_snapshot(&relay_root).unwrap();
             assert!(snapshot.in_place_move_hold.is_none());
             assert!(!snapshot.handled_commands.contains_key("cmd-must-not-continue"));
             assert_eq!(snapshot.dispatches["cmd-existing-user"].state, mj_core::relay::RelayDispatchState::InFlight);
