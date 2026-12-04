@@ -3496,14 +3496,15 @@ func CaptureLiveWorkspaceSnapshot(inner GitCommandRunner, checkout string, packP
 	}, nil
 }
 
-// CheckoutSubdirectory is the path of directory inside its Git checkout, nil
-// at the checkout's top level.
-func CheckoutSubdirectory(runner GitCommandRunner, directory string) (*string, error) {
+// CheckoutLocation locates the Git checkout and the working directory within
+// it: the checkout's top level, and the directory's path below it, nil at the
+// top level.
+func CheckoutLocation(runner GitCommandRunner, directory string) (string, *string, error) {
 	location, err := locateCheckout(runner, directory)
 	if err != nil {
-		return nil, err
+		return "", nil, err
 	}
-	return location.subdirectory, nil
+	return location.topLevel, location.subdirectory, nil
 }
 
 // liveCutMoved reports whether refs or any HEAD changed since the cut was

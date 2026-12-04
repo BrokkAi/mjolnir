@@ -166,10 +166,12 @@ func (prepared *preparedSync) stage(root string, known []core.KnownFile, fields 
 		git = core.GitCaptureBorrowed{}
 	} else {
 		pack := filepath.Join(prepared.directory, "capture.pack")
-		snapshot, captureErr := checkpoint.CaptureLiveWorkspaceSnapshot(checkpoint.SystemGit{}, launch.Cwd, pack, nil, &launch.SessionID)
-		var subdirectory *string
+		// Git is captured from the checkout's root, not from a directory
+		// inside it.
+		var snapshot checkpoint.WorkspaceSnapshot
+		checkout, subdirectory, captureErr := checkpoint.CheckoutLocation(checkpoint.SystemGit{}, launch.Cwd)
 		if captureErr == nil {
-			subdirectory, captureErr = checkpoint.CheckoutSubdirectory(checkpoint.SystemGit{}, launch.Cwd)
+			snapshot, captureErr = checkpoint.CaptureLiveWorkspaceSnapshot(checkpoint.SystemGit{}, checkout, pack, nil, &launch.SessionID)
 		}
 		if captureErr != nil {
 			git = core.GitCaptureFailed{Error: captureErr.Error()}

@@ -4545,3 +4545,17 @@ func TestMirrorArchiveTrimsPublishedLogsAndRemovesStaging(t *testing.T) {
 	checkpointNoError(t, archive.Close())
 	archiveAssertNotExists(t, path)
 }
+
+func TestArchiveOriginRejectsAndRedactsSshPasswords(t *testing.T) {
+	origin := "ssh://git:secret@example.com/project"
+	if !OriginContainsCredentials(origin) {
+		t.Fatal("an SSH password was not recognized")
+	}
+	redacted := archiveMust[string](t)(RedactOriginCredentials(origin))
+	if redacted != "ssh://git@example.com/project" {
+		t.Fatalf("redacted %q", redacted)
+	}
+	if OriginContainsCredentials("ssh://git@example.com/project") {
+		t.Fatal("an SSH user name alone was taken for a credential")
+	}
+}
