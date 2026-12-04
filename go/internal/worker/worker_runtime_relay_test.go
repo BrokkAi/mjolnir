@@ -623,47 +623,6 @@ func fatalReports() (chan<- error, <-chan error) {
 	return reports, reports
 }
 
-// launchConfig is a Codex launch whose harness home is profileHome. The
-// worker_runtime/unix tests share it.
-func launchConfig(profileHome string) core.WorkerLaunchConfig {
-	return core.WorkerLaunchConfig{
-		CPUAccounting:         core.CpuAccountingModeProcessTree,
-		NoGithubCredentials:   false,
-		Oracle:                false,
-		InitialCommands:       []core.InitialWorkerCommand{},
-		ReviewerLaunch:        nil,
-		Subagents:             core.SubagentPolicy{Mode: core.SubagentPolicyNative},
-		HandbackTool:          false,
-		SubagentKind:          nil,
-		AgentMailboxesEnabled: true,
-		SubtleSubagents:       true,
-		InitialModel:          nil,
-		ReviewTrigger:         core.ReviewTriggerOff,
-		ReviewCapture:         false,
-		GoalResumeRequest:     nil,
-		TargetEnvironment:     map[string]string{},
-		SeedImageEnvironment:  false,
-		RunMode:               core.WorkerRunModeHarness,
-		SessionID:             runtimeRelayTestsSessionID,
-		Harness:               core.HarnessKindCodex,
-		HarnessHome:           profileHome,
-		AuthenticationMarker:  nil,
-		BridgeCommand:         "/usr/bin/false",
-		BridgeArgs:            []string{},
-		HarnessRuntime:        core.HarnessRuntimePolicyAmbient,
-		Environment:           map[string]string{"CODEX_HOME": profileHome},
-		ExcludedEnvironment:   []string{},
-		Cwd:                   ".local/share/hel/workspaces/session/repo",
-		AdditionalDirectories: []string{},
-		NativeSessionID:       nil,
-		ProjectMemory:         nil,
-		ExecutionPolicy:       core.ExecutionPolicyUnconstrained,
-		ClaudePermissionMode:  core.ClaudePermissionModeAuto,
-		MjolnirGuardian:       true,
-		ObservePolicy:         nil,
-	}
-}
-
 // expectDaemonLaunchFailure runs the worker daemon on config and waits until
 // it records a launch failure or returns the error itself.
 func expectDaemonLaunchFailure(t *testing.T, root string, config core.WorkerLaunchConfig) {
