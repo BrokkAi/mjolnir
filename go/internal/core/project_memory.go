@@ -1535,11 +1535,14 @@ func (s *ProjectMemoryStore) ApplyDelivery(handout, incoming *PreparedMemoryTree
 		delete(base.Files, handout.paths[relative])
 	}
 
-	// Only directories that held tracked handout files and now block an
-	// incoming file can be removed, and only while they are empty.
+	// Directories that block an incoming file can be removed only while
+	// they are empty: an empty directory at the incoming path itself (for
+	// example left behind when this session deleted its last note there),
+	// and directories that held tracked handout files.
 	if root != nil {
 		blockingSet := map[string]struct{}{}
 		for _, destination := range incoming.sortedPaths() {
+			blockingSet[destination] = struct{}{}
 			for _, previous := range handout.sortedPaths() {
 				if !memoryRelativeStartsWith(previous, destination) || PathEqual(previous, destination) {
 					continue

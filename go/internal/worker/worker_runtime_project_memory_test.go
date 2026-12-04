@@ -301,6 +301,26 @@ func TestDeliveryOverwritesBlankUntrackedFileWithoutRecordingADeletion(t *testin
 	}
 }
 
+// Hard-won: 4bbaf2968: an empty directory left by a deleted note blocked a canonical file at that path.
+func TestDeliveryReplacesAnEmptyDirectoryAtTheIncomingPath(t *testing.T) {
+	memory, canonical := memoryRecordSetup(t, memoryRecordTempDir(t))
+	if err := os.Mkdir(filepath.Join(memory.Root, "topic"), 0o777); err != nil {
+		t.Fatal(err)
+	}
+	handout := memoryRecordHandout(t, &memory, canonical)
+	incoming := memoryRecordClone(handout.tree)
+	incoming.Files["/topic"] = "canonical note"
+	if got := memoryRecordApply(t, &memory, handout.id, memoryRecordClone(incoming)); got != core.ProjectMemoryDeliveryOutcomeDelivered {
+		t.Fatalf("outcome = %v", got)
+	}
+	if got := memoryRecordRead(t, filepath.Join(memory.Root, "topic")); got != "canonical note" {
+		t.Fatalf("topic = %q", got)
+	}
+	if got := memoryRecordMust(t, loadMemoryRecord(&memory)).Base; !maps.Equal(got.Files, incoming.Files) {
+		t.Fatalf("base = %v, want %v", got.Files, incoming.Files)
+	}
+}
+
 // Hard-won: 7fbe96f3c: filesystem aliases let a base claim a note absent from the replica.
 func TestDeliveryVerifiesReplicaAfterAliasingWrites(t *testing.T) {
 	memory, canonical := memoryRecordSetup(t, memoryRecordTempDir(t))
