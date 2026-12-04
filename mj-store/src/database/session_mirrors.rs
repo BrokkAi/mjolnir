@@ -89,12 +89,12 @@ pub(super) const PENDING_SUSPEND_GENERATION: i64 = 0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SuspendGeneration {
-    Pending,
-    Published(i64),
+    Pending { history_only: bool },
+    Published { generation: i64, history_only: bool },
 }
 
 /// Start the final sync in the same transaction as the durable Closing state.
-pub fn begin_mirror_suspend(session: &SessionRecord) -> Result<()> {
+pub fn begin_mirror_suspend(session: &SessionRecord, history_only: bool) -> Result<()> {
     ensure!(
         session.state == SessionState::Closing,
         "mirror suspend must be closing"
@@ -103,7 +103,7 @@ pub fn begin_mirror_suspend(session: &SessionRecord) -> Result<()> {
     submit_database_write("begin mirror suspend", move |connection| {
         let tx = connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         update_lifecycle_fields(&tx, &session)?;
-        tx.execute("INSERT INTO session_suspend_generations(session_id, generation) VALUES (?1, ?2) ON CONFLICT(session_id) DO UPDATE SET generation=excluded.generation", params![session.id, PENDING_SUSPEND_GENERATION])?;
+        tx.execute("INSERT INTO session_suspend_generations(session_id, generation, history_only) VALUES (?1, ?2, ?3) ON CONFLICT(session_id) DO UPDATE SET generation=excluded.generation, history_only=excluded.history_only", params![session.id, PENDING_SUSPEND_GENERATION, history_only])?;
         tx.commit()?;
         Ok(())
     })
@@ -133,18 +133,21 @@ pub fn record_suspend_generation(session_id: &str, generation: i64) -> Result<()
 
 pub fn load_suspend_generation(session_id: &str) -> Result<Option<SuspendGeneration>> {
     let connection = open_reader(&database_path())?;
-    let generation: Option<i64> = connection
+    let generation: Option<(i64, bool)> = connection
         .query_row(
-            "SELECT generation FROM session_suspend_generations WHERE session_id=?1",
+            "SELECT generation, history_only FROM session_suspend_generations WHERE session_id=?1",
             [session_id],
-            |row| row.get(0),
+            |row| Ok((row.get(0)?, row.get(1)?)),
         )
         .optional()?;
-    Ok(generation.map(|generation| {
+    Ok(generation.map(|(generation, history_only)| {
         if generation == PENDING_SUSPEND_GENERATION {
-            SuspendGeneration::Pending
+            SuspendGeneration::Pending { history_only }
         } else {
-            SuspendGeneration::Published(generation)
+            SuspendGeneration::Published {
+                generation,
+                history_only,
+            }
         }
     }))
 }

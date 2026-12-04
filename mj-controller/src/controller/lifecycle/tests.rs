@@ -4143,7 +4143,7 @@ async fn lifecycle_rolls_back_suspend_interrupted_before_publication() {
         "hel",
         "if [ \"$1 $2\" = \"worker liveness\" ]; then echo alive; exit 0; fi\nexit 1\n",
     );
-    crate::database::begin_mirror_suspend(&controller.state.sessions[id]).unwrap();
+    crate::database::begin_mirror_suspend(&controller.state.sessions[id], false).unwrap();
     let manager = crate::session_manager::spawn_session_manager().unwrap();
     let admission = crate::controller::test_support::session_admission(id);
     let error = controller
@@ -4255,7 +4255,10 @@ async fn lifecycle_keeps_destroying_when_newer_generation_is_unusable() {
     );
     assert_eq!(
         crate::database::load_suspend_generation(id).unwrap(),
-        Some(crate::database::SuspendGeneration::Published(1))
+        Some(crate::database::SuspendGeneration::Published {
+            generation: 1,
+            history_only: false
+        })
     );
     let directory = tempfile::tempdir().unwrap();
     let archive = write_checkpoint_gate_archive(directory.path(), id, 7);
@@ -4326,11 +4329,12 @@ async fn lifecycle_recovers_published_suspend_and_seals_newer_destroying_generat
         git_notices: Vec::new(),
     };
     let manager = crate::session_manager::spawn_session_manager().unwrap();
-    for (id, newer, missing_file, direct) in [
-        ("recover-suspend-final", false, false, false),
-        ("recover-suspend-newer", true, false, false),
-        ("recover-suspend-missing-file", false, true, false),
-        ("raw-suspend-teardown", false, false, true),
+    for (id, newer, missing_file, direct, history_only) in [
+        ("recover-suspend-final", false, false, false, false),
+        ("recover-suspend-newer", true, false, false, false),
+        ("recover-suspend-missing-file", false, true, false, false),
+        ("raw-suspend-teardown", false, false, true, false),
+        ("recover-history-only", false, false, false, true),
     ] {
         let mut session = checkpoint_test_session(id);
         session.state = SessionState::Closing;
@@ -4358,12 +4362,19 @@ async fn lifecycle_recovers_published_suspend_and_seals_newer_destroying_generat
         std::fs::create_dir_all(&directory).unwrap();
         std::fs::write(directory.join("fields.json"), &fields).unwrap();
         let mut manifest = manifest.clone();
-        manifest.files.extend(
-            crate::controller::test_support::mirror_git_parts(id, &["project"])
-                .into_iter()
-                .filter(|file| file.path != "fields.json"),
-        );
+        if history_only {
+            manifest.history_only = true;
+            manifest.repositories_covered.clear();
+        } else {
+            manifest.files.extend(
+                crate::controller::test_support::mirror_git_parts(id, &["project"])
+                    .into_iter()
+                    .filter(|file| file.path != "fields.json"),
+            );
+        }
         let manifest = serde_json::to_string(&manifest).unwrap();
+        crate::database::begin_mirror_suspend(&controller.state.sessions[id], history_only)
+            .unwrap();
         crate::database::save_materialized_session(&mj_core::state::MaterializedSession::empty(id))
             .unwrap();
         crate::database::publish_generation(id, 1, 0, "first", &manifest).unwrap();
@@ -4385,8 +4396,22 @@ async fn lifecycle_recovers_published_suspend_and_seals_newer_destroying_generat
                 &controller.state.sessions[id],
                 &controller.config,
                 &mirror,
+                history_only,
             )
             .unwrap();
+            if history_only {
+                assert!(
+                    verify_published_suspend_mirror(
+                        id,
+                        &controller.state.sessions[id],
+                        &controller.config,
+                        &mirror,
+                        false,
+                    )
+                    .is_err(),
+                    "a full suspend must reject a history-only generation"
+                );
+            }
         }
         let admission = crate::controller::test_support::session_admission(id);
         let recovery = if direct {

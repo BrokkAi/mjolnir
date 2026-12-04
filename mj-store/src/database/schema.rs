@@ -4092,6 +4092,23 @@ PRAGMA user_version=171;"#)?;
         PRAGMA user_version={MIRROR_SEAL_REVISION};"))?;
         transaction.commit()?;
     }
+    // Revision 174 is compatible: 173 never starts a history-only mirror suspend,
+    // so existing intents default to full capture. An older reader refuses a
+    // history-only Git mirror as incomplete; it cannot destroy from missing Git.
+    if version < 174 {
+        let transaction =
+            Transaction::new_unchecked(connection, rusqlite::TransactionBehavior::Immediate)?;
+        if !super::legacy_schema::table_has_column(
+            &transaction,
+            "session_suspend_generations",
+            "history_only",
+        )? {
+            transaction.execute_batch("ALTER TABLE session_suspend_generations ADD COLUMN history_only INTEGER NOT NULL DEFAULT 0;")?;
+        }
+        transaction.execute_batch("INSERT INTO schema_migrations(version, applied_at) VALUES (174, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
+             PRAGMA user_version=174;")?;
+        transaction.commit()?;
+    }
     let recorded: Option<i64> =
         connection.query_row("SELECT max(version) FROM schema_migrations", [], |row| {
             row.get(0)
@@ -9085,6 +9102,30 @@ mod reader_tests {
     }
 
     #[test]
+    fn history_only_suspend_intent_migration_preserves_173_writes() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("store.sqlite");
+        let session = super::super::tests::session("history-intent", "project");
+        super::super::save_session_to(&path, &session).unwrap();
+        let connection = Connection::open(&path).unwrap();
+        connection.execute_batch("ALTER TABLE session_suspend_generations DROP COLUMN history_only;
+            INSERT INTO session_suspend_generations(session_id, generation) VALUES ('history-intent', 1);").unwrap();
+        drop(connection);
+        stamp_schema_version(&path, MIRROR_SEAL_REVISION);
+        let connection = open_writer(&path).unwrap();
+        let state = read_schema_state(&connection).unwrap();
+        assert_eq!(state.revision, SCHEMA_VERSION);
+        assert_eq!(state.minimum_compatible, Some(MIRROR_SEAL_REVISION));
+        state.ensure_supported_by(MIRROR_SEAL_REVISION).unwrap();
+        let history: bool = connection.query_row("SELECT history_only FROM session_suspend_generations WHERE session_id='history-intent'", [], |row| row.get(0)).unwrap();
+        assert!(!history);
+        connection.execute("UPDATE session_suspend_generations SET history_only=1 WHERE session_id='history-intent'", []).unwrap();
+        connection.execute("INSERT INTO session_suspend_generations(session_id, generation) VALUES ('history-intent', 2) ON CONFLICT(session_id) DO UPDATE SET generation=excluded.generation", []).unwrap();
+        let history: bool = connection.query_row("SELECT history_only FROM session_suspend_generations WHERE session_id='history-intent'", [], |row| row.get(0)).unwrap();
+        assert!(history);
+    }
+
+    #[test]
     fn mirror_only_stopped_session_survives_breaking_seal_migration() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("store.sqlite");
@@ -9105,7 +9146,7 @@ mod reader_tests {
         stamp_schema_version(&path, 172);
         let connection = open_writer(&path).unwrap();
         let state = read_schema_state(&connection).unwrap();
-        assert_eq!(state.revision, MIRROR_SEAL_REVISION);
+        assert_eq!(state.revision, SCHEMA_VERSION);
         assert_eq!(state.minimum_compatible, Some(MIRROR_SEAL_REVISION));
         assert!(state.ensure_supported_by(172).is_err());
         let stored: (i64, String) = connection

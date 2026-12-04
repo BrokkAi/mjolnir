@@ -126,6 +126,7 @@ impl Controller {
         harness_failure: Option<&mj_core::relay::WorkerHarnessStartupFailure>,
         owning_suspend: bool,
         mirror_suspend: bool,
+        history_only: bool,
         legacy_mirror_recovery: bool,
         relay_sealed: &mut bool,
     ) -> Result<Option<bool>> {
@@ -145,7 +146,7 @@ impl Controller {
                 "persist closing state before final suspend sync",
                 &|record| {
                     if record.state == SessionState::Closing {
-                        crate::database::begin_mirror_suspend(record)
+                        crate::database::begin_mirror_suspend(record, history_only)
                     } else {
                         crate::database::save_lifecycle_session(record)
                     }
@@ -537,6 +538,7 @@ impl Controller {
                 harness_failure,
                 owning_suspend,
                 true,
+                history_only,
                 legacy_mirror_recovery,
                 relay_sealed,
             )
@@ -545,7 +547,7 @@ impl Controller {
             return Ok(FinalCheckpointOutcome::LegacySealed(result));
         }
         if legacy_mirror_recovery {
-            crate::database::begin_mirror_suspend(&self.state.sessions[session_id])?;
+            crate::database::begin_mirror_suspend(&self.state.sessions[session_id], history_only)?;
         }
         let attempt = origin_delta
             .as_ref()
@@ -1952,7 +1954,7 @@ impl Controller {
         if let Some(result) = self.prepare_checkpoint_stop(
             admission, session_id, executor, manager, &mut origin_delta, &previous,
             &mut held_relay, before_close.is_some(), harness_failure, owning_suspend,
-            false, legacy_mirror_recovery, &mut relay_sealed,
+            false, false, legacy_mirror_recovery, &mut relay_sealed,
         ).await? {
             return Ok(result);
         }
@@ -2693,9 +2695,9 @@ impl Controller {
             (session.state, session.checkpoint.clone())
         };
         if let Some(intent) = crate::database::load_suspend_generation(session_id)? {
-            let mut generation = match intent {
-                crate::database::SuspendGeneration::Published(generation) => generation,
-                crate::database::SuspendGeneration::Pending => {
+            let (mut generation, history_only) = match intent {
+                crate::database::SuspendGeneration::Published { generation, history_only } => (generation, history_only),
+                crate::database::SuspendGeneration::Pending { .. } => {
                     // A dropped final-sync waiter does not cancel its owner's run.
                     // Wait for that owner before restarting the retained worker.
                     let _sync_exclusion = manager.hold_live_sync(session_id).await?;
@@ -2773,6 +2775,7 @@ impl Controller {
                     &self.state.sessions[session_id],
                     &self.config,
                     &mirror,
+                    history_only,
                 )
                 .with_context(recovery_message)?;
                 if mirror.generation > generation {
@@ -2785,6 +2788,7 @@ impl Controller {
                     &self.state.sessions[session_id],
                     &self.config,
                     mirror,
+                    history_only,
                 )
                 .err()
                 .map(|error| anyhow::anyhow!("suspend recovery copy failed verification: {error:#}")),
@@ -3569,7 +3573,7 @@ impl Controller {
                     VerifiedSuspendSource::Mirror(generation) => {
                         ensure!(
                             crate::database::load_suspend_generation(session_id)?
-                                == Some(crate::database::SuspendGeneration::Published(generation)),
+                                 .is_some_and(|intent| matches!(intent, crate::database::SuspendGeneration::Published { generation: recorded, .. } if recorded == generation)),
                             "refusing to destroy session {session_id}: suspend generation intent is stale"
                         );
                         ensure!(
@@ -4497,13 +4501,31 @@ fn verify_published_suspend_mirror(
     record: &mj_core::state::SessionRecord,
     config: &mj_core::config::Config,
     mirror: &crate::database::SessionMirrorRecord,
+    history_only: bool,
 ) -> Result<()> {
-    ensure!(
-        super::resume::mirror_missing_repositories(record, config, mirror)?.is_empty(),
-        "mirror is missing repositories"
-    );
     let verified = super::resume::verify_published_mirror(session_id, mirror)?;
     let manifest = verified.manifest();
+    ensure!(
+        manifest.history_only == history_only,
+        "mirror history-only intent does not match suspend"
+    );
+    if history_only {
+        ensure!(
+            manifest.repositories_covered.is_empty()
+                && manifest.git_ordinals.is_empty()
+                && manifest.git_ordinal.is_none()
+                && manifest
+                    .files
+                    .iter()
+                    .all(|file| !file.path.starts_with("git/")),
+            "history-only mirror contains Git"
+        );
+    } else {
+        ensure!(
+            super::resume::mirror_missing_repositories(record, config, mirror)?.is_empty(),
+            "mirror is missing repositories"
+        );
+    }
     let directory = mj_core::config::DataLayout::current().session_mirror_build_dir(session_id, "");
     let fields = super::resume::mirror_canonical::read_mirror_worker_fields(&directory, manifest)?;
     let projection = crate::database::load_materialized_session(session_id)?
