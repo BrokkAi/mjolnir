@@ -65,7 +65,7 @@ still take precedence over the instance directories.
 Every current file starts with the required schema version:
 
 ```toml
-version = 24
+version = 25
 ```
 
 The top-level keys are listed below. The legacy `[mailbox] enabled` switch is
@@ -73,7 +73,7 @@ also accepted when reading and is saved under `[github.watch] enabled`.
 
 | Key | TOML type | Required | Default | Purpose |
 | --- | --- | --- | --- | --- |
-| `version` | integer | yes | none | Configuration schema version; use `24`. |
+| `version` | integer | yes | none | Configuration schema version; use `25`. |
 | `sidebar_size` | string enum | no | `"standard"` | Shared Sessions sidebar size: `minimized`, `standard`, or `maximized`. |
 | `sessions_side` | string enum | no | `"left"` | Place the Sessions sidebar on the `left` or `right`. |
 | `show_stopped_sessions` | boolean | no | ignored | Retired. It is accepted when reading configuration files but has no effect and is omitted on the next save. Suspended sessions are listed in the resume dialog. A stopped session whose failure needs you also stays in Sessions until dismissed, resumed, or destroyed. |
@@ -84,6 +84,7 @@ also accepted when reading and is saved under `[github.watch] enabled`.
 | `notify` | table | no | default `[notify]` values | How the terminal dashboard reports sessions that need you. |
 | `guardian` | table | no | default `[guardian]` values | Tool approval guardian settings. |
 | `images` | table | no | empty | Published project image repository and bundle assignments. |
+| `mcp` | table | no | empty | Stdio MCP servers every session receives. |
 | `review` | table | no | default `[review]` values | Reviewer settings for push review. |
 | `jev` | table | no | enabled | Hosted turn classification and the quota recovery that depends on it. |
 | `daemon` | table | no | runs on the host | Where the daemon runs: on this computer, in a container, or on an SSH host. |
@@ -102,7 +103,7 @@ and `theme` under **Interface**. This is a presentation grouping: the prefix
 remains at `keys.prefix`, while the other three fields remain at the top level
 in `config.toml`.
 
-A missing or empty file is treated as the default configuration at version 24. Older
+A missing or empty file is treated as the default configuration at version 25. Older
 versions acquire defaults in memory and upgrade on the next ordinary save. Unknown
 fields in the current top-level, viewer, review, profile, bundle, and repository
 schemas are errors. If a file declares a version newer than this build
@@ -710,6 +711,44 @@ except for `permission`. For
 credential files, staging allowlists, skills, quotas, and harness limitations,
 see [Profiles and harnesses](/profiles/).
 
+## MCP servers `[mcp]`
+
+`[mcp.servers.<name>]` adds a stdio MCP server to every session Mjolnir
+starts, in addition to Mjolnir's own `mj-agents`, `mj-memory`, `mj-review`, and
+`mj-claude` servers. The name is how each harness namespaces the server's
+tools, so it may use only ASCII letters, digits, `-`, and `_`, and may not
+be one of those four reserved names.
+
+```toml
+[mcp.servers.context7]
+command = "npx"
+args = ["-y", "@upstash/context7-mcp"]
+
+[mcp.servers.linear]
+command = "npx"
+args = ["-y", "mcp-remote", "https://mcp.linear.app/mcp"]
+env = { LINEAR_API_KEY = { from_secret = "LINEAR_API_KEY" } }
+```
+
+`command` is required and is resolved on the session's target, not on the
+machine editing the configuration. `args` is optional. `env` takes the same
+literal, `{ from_env = "NAME" }`, and `{ from_secret = "NAME" }` forms as a
+profile environment (see [Secrets](#secrets-secretstoml)).
+
+The same server is delivered over ACP to Codex, DSH, OpenCode, Grok, Muse, and
+Antigravity, and written into the staged `.claude.json` or Kimi `mcp.json` for
+those two harnesses. Sub-agents and reviewer children receive it because their
+launches use the same list. A configured server is not Mjolnir-owned: Mjolnir
+adds no approval rule or Antigravity grant for it, so the harness's normal
+prompts apply.
+
+`mj mcp add`, `mj mcp list`, and `mj mcp remove` edit this section. New
+sessions receive a server automatically; a running session needs
+`mj restart <session>` and a stopped one needs `mj resume <session>`. A server
+must be installed on the session's target: a container or SSH session does not
+see a command that exists only on the host. HTTP and SSE transports are not
+configured here yet.
+
 ## Secrets `secrets.toml`
 
 `config.toml` is copied into isolated instances, pasted into bug reports, and
@@ -1303,7 +1342,7 @@ and runtime kinds from the examples above rather than mixing fields between
 variants.
 
 ```toml
-version = 24
+version = 25
 
 [phone]
 enabled = true
