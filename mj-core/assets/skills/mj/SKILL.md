@@ -291,14 +291,15 @@ Nothing leaves the machine until the user says yes.
    `--body-file` picks up the user's edits. Give the user the resulting URL.
    Never send without that yes, and never send the same report twice.
 
-If `gh` is missing or not signed in, give the user a link instead and let them
-review and submit it themselves. For a new issue, the link opens a prefilled
-form:
-`https://github.com/BrokkAi/mjolnir/issues/new?title=<title>&body=<body>`,
-with both values URL-encoded. If the body is too long for a URL, prefill only
-the title and ask the user to paste the file's contents into the form. For a
-comment, link to the existing issue and ask the user to paste the file's
-contents as a comment.
+If `gh` is missing or not signed in, follow the same steps (skip the search if
+`gh` cannot run it), and after the
+user's yes give them a link and the body file's path to submit it themselves.
+Never put the body in a URL: opening it sends the text to GitHub before the
+user submits anything. For a new issue, prefill only the approved title:
+`https://github.com/BrokkAi/mjolnir/issues/new?title=<URL-encoded title>`,
+and ask the user to paste the file's contents into the form. For a comment,
+link to the existing issue and ask the user to paste the file's contents as a
+comment.
 
 ## A delegation, end to end
 
