@@ -61,6 +61,16 @@ const run = (file, args, options = {}) => execFileSync(file, args, {
 });
 const gh = (args, options = {}) => run('gh', ['--hostname', HOST, ...args], options);
 const ghJson = endpoint => JSON.parse(gh(['api', endpoint]));
+function ghSucceeds(endpoint) {
+  try {
+    gh(['api', endpoint, '--silent']);
+    return true;
+  } catch (error) {
+    const detail = String(error.stdout || '') + String(error.stderr || '');
+    if (detail.includes('HTTP 404')) return false;
+    throw error;
+  }
+}
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 
 function metadataPackages() {
@@ -126,8 +136,8 @@ function homebrewFormula() {
 function destinationKind() {
   return plan.destinations.find(item => item.name === destination).kind;
 }
-function assertGitHubJob(runId, jobName) {
-  const jobs = ghJson(`repos/${REPO}/actions/runs/${runId}/jobs?per_page=100`).jobs;
+function assertGitHubJob(runId, jobName, runRepo = REPO) {
+  const jobs = ghJson(`repos/${runRepo}/actions/runs/${runId}/jobs?per_page=100`).jobs;
   const job = jobs.find(item => item.name === jobName);
   assert.ok(job, `run ${runId} has no job named ${jobName}`);
   assert.equal(job.status, 'completed', `${jobName} is not complete`);
@@ -228,9 +238,7 @@ async function verifyBuild() {
 
 async function verifyVersion() {
   assert.equal(run('git', ['ls-remote', '--tags', 'origin', `refs/tags/${tag}`]).trim(), '', `remote tag ${tag} already exists`);
-  let releaseExists = true;
-  try { gh(['api', `repos/${REPO}/releases/tags/${tag}`, '--silent']); } catch { releaseExists = false; }
-  assert.equal(releaseExists, false, `GitHub release ${tag} already exists`);
+  assert.equal(ghSucceeds(`repos/${REPO}/releases/tags/${tag}`), false, `GitHub release ${tag} already exists`);
   for (const crate of CRATES) {
     const records = await cratesIndex(crate);
     assert.equal(records.some(record => record.vers === version), false, `${crate} ${version} already exists on crates.io`);
@@ -256,7 +264,7 @@ async function verifyAuthorization() {
   assertGitHubJob(evidence.github_release_run_id, 'Create GitHub Release');
   assertGitHubJob(evidence.crates_run_id, 'Publish crates');
   assertGitHubJob(evidence.npm_run_id, 'Publish npm packages');
-  assertGitHubJob(evidence.homebrew_run_id, 'update');
+  assertGitHubJob(evidence.homebrew_run_id, 'update', 'BrokkAi/homebrew-tap');
   const deployments = ghJson(`repos/${REPO}/deployments?ref=v2.81.1&per_page=100`);
   assert.ok(deployments.some(item => item.environment === 'crates-io' && item.sha === plan.previous_release_commit), 'no successful crates-io environment deployment is recorded for v2.81.1');
   for (const crate of CRATES) {
