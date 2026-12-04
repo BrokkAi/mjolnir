@@ -1488,3 +1488,58 @@ fn legacy_import_recovers_retained_pending_question_despite_damaged_older_histor
         "genuinely unrecoverable older ID stays marked unavailable"
     );
 }
+
+#[test]
+fn newer_database_schema_with_changed_meta_columns_is_not_overwritten() {
+    use mj_core::relay::{RELAY_DB_FILE, RELAY_STATE_FILE};
+    // Case 1: newer `meta` table dropped `migration_state` / `import_source_digest`
+    // while keeping `schema_version = 2`, alongside a legacy `relay-state.json`.
+    let root1 = tempfile::tempdir().unwrap();
+    let conn = schema::open_connection(root1.path()).unwrap();
+    conn.execute_batch(
+        "CREATE TABLE meta (id INTEGER PRIMARY KEY, schema_version INTEGER NOT NULL);
+         INSERT INTO meta VALUES (1, 2);",
+    )
+    .unwrap();
+    drop(conn);
+    std::fs::write(
+        root1.path().join(RELAY_STATE_FILE),
+        serde_json::to_vec(&RelaySnapshot::new("test".into())).unwrap(),
+    )
+    .unwrap();
+    let err = RelayDb::open_or_migrate(root1.path(), "test")
+        .err()
+        .expect("newer schema_version must be refused even when schema-1 columns are absent");
+    assert!(
+        format!("{err:#}").contains("unsupported relay database schema 2"),
+        "unexpected error: {err:#}"
+    );
+    // Database must remain intact (still schema_version 2, not overwritten).
+    let check = rusqlite::Connection::open(root1.path().join(RELAY_DB_FILE)).unwrap();
+    let ver: u32 = check
+        .query_row("SELECT schema_version FROM meta WHERE id=1", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(ver, 2);
+
+    // Case 2: newer schema sets PRAGMA user_version = 3 and renames `meta`.
+    let root2 = tempfile::tempdir().unwrap();
+    let conn2 = schema::open_connection(root2.path()).unwrap();
+    conn2
+        .execute_batch("PRAGMA user_version = 3; CREATE TABLE meta_v3 (id INTEGER PRIMARY KEY);")
+        .unwrap();
+    drop(conn2);
+    std::fs::write(
+        root2.path().join(RELAY_STATE_FILE),
+        serde_json::to_vec(&RelaySnapshot::new("test".into())).unwrap(),
+    )
+    .unwrap();
+    let err2 = RelayDb::open_or_migrate(root2.path(), "test")
+        .err()
+        .expect("newer PRAGMA user_version must be refused even without meta table");
+    assert!(
+        format!("{err2:#}").contains("unsupported relay database schema 3"),
+        "unexpected error: {err2:#}"
+    );
+}

@@ -207,7 +207,8 @@ fn read_legacy(
     let original_ordinal = snapshot.latest_ordinal;
     let upgrading_native =
         snapshot.native_session_id.is_some() && snapshot.native_use_evidence.is_none();
-    let upgrading_questions = !native_history::missing_legacy_elicitations(&snapshot).is_empty();
+    let initial_missing_questions = native_history::missing_legacy_elicitations(&snapshot);
+    let upgrading_questions = !initial_missing_questions.is_empty();
     let needed_floor = if upgrading_native || upgrading_questions {
         snapshot
             .acknowledged_through
@@ -250,7 +251,10 @@ fn read_legacy(
                     "snapshot frontier digest conflicts"
                 );
             }
-            if let RelayObservation::ElicitationRequested { request } = &event.observation {
+            if !initial_missing_questions.is_empty()
+                && let RelayObservation::ElicitationRequested { request } = &event.observation
+                && initial_missing_questions.contains(&request.id)
+            {
                 recovered_questions.insert(request.id.clone(), request.clone());
             }
             if event.ordinal > original_ordinal {
@@ -415,33 +419,35 @@ impl RelayDb {
         };
         let complete = if let Some(conn) = &existing {
             use rusqlite::OptionalExtension;
-            let probe = (|| -> Result<Option<(u32, String, Option<String>)>, rusqlite::Error> {
+            // Check database schema version BEFORE reading schema-1-specific
+            // columns so a newer database that alters `meta` is refused loudly
+            // rather than misclassified as a corrupt partial import.
+            let version_probe = (|| -> Result<Option<u32>, rusqlite::Error> {
+                let user_version: u32 =
+                    conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+                if user_version > 1 {
+                    return Ok(Some(user_version));
+                }
                 let has_meta: bool = conn.query_row(
                     "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='meta')",
                     [],
                     |row| row.get(0),
                 )?;
                 if has_meta {
-                    conn.query_row(
-                        "SELECT schema_version,migration_state,import_source_digest FROM meta WHERE id=1",
-                        [],
-                        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-                    )
+                    conn.query_row("SELECT schema_version FROM meta WHERE id=1", [], |row| {
+                        row.get(0)
+                    })
                     .optional()
                 } else {
                     Ok(None)
                 }
             })();
-            match probe {
-                Ok(Some((version, state, digest))) => {
+            let has_schema_v1_row = match version_probe {
+                Ok(Some(version)) => {
                     anyhow::ensure!(version == 1, "unsupported relay database schema {version}");
-                    anyhow::ensure!(
-                        state == "complete" || state == "in_progress",
-                        "unknown relay database migration state {state}"
-                    );
-                    (state == "complete").then_some((state, digest))
+                    true
                 }
-                Ok(None) => None,
+                Ok(None) => false,
                 Err(error) => {
                     let wrapped = anyhow::Error::new(error);
                     if may_reinitialize && !is_sqlite_busy(&wrapped) {
@@ -450,11 +456,45 @@ impl RelayDb {
                             root = %root.display(),
                             "discarding corrupt partial relay database while recovery source exists: {wrapped:#}"
                         );
-                        None
+                        false
                     } else {
                         return Err(wrapped);
                     }
                 }
+            };
+            if has_schema_v1_row {
+                let probe = conn
+                    .query_row(
+                        "SELECT migration_state,import_source_digest FROM meta WHERE id=1",
+                        [],
+                        |row| Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?)),
+                    )
+                    .optional();
+                match probe {
+                    Ok(Some((state, digest))) => {
+                        anyhow::ensure!(
+                            state == "complete" || state == "in_progress",
+                            "unknown relay database migration state {state}"
+                        );
+                        (state == "complete").then_some((state, digest))
+                    }
+                    Ok(None) => None,
+                    Err(error) => {
+                        let wrapped = anyhow::Error::new(error);
+                        if may_reinitialize && !is_sqlite_busy(&wrapped) {
+                            tracing::warn!(
+                                session_id,
+                                root = %root.display(),
+                                "discarding corrupt partial relay database while recovery source exists: {wrapped:#}"
+                            );
+                            None
+                        } else {
+                            return Err(wrapped);
+                        }
+                    }
+                }
+            } else {
+                None
             }
         } else {
             None
