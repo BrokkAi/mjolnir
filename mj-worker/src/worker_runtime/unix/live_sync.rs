@@ -123,17 +123,6 @@ pub(super) fn prepare(
             )?;
         }
     }
-    let repositories = if repositories.is_empty() {
-        vec![SyncRepository {
-            id: String::new(),
-            checkout: launch.cwd.clone(),
-            primary: true,
-            origin_override: None,
-            cutoff: None,
-        }]
-    } else {
-        repositories
-    };
     let mut git = Vec::new();
     for repository in repositories {
         let id = repository.id;
@@ -580,11 +569,15 @@ mod tests {
         let RelayResponsePayload::SyncPrepared {
             prepare_id: second_id,
             files,
+            git,
             ..
         } = reply
         else {
             panic!()
         };
+        assert!(git.is_empty());
+        assert!(files.iter().any(|file| file.path == "fields.json"));
+        assert!(files.iter().all(|file| !file.path.starts_with("git/")));
         assert!(read(&second, &prepare_id, "fields.json", 0, 0).is_err());
         let file = files
             .iter()
@@ -628,7 +621,7 @@ mod tests {
         .unwrap();
         assert!(matches!(
             reply,
-            RelayResponsePayload::SyncPrepared { ref git, .. } if matches!(git[0].capture, GitCapture::Borrowed)
+            RelayResponsePayload::SyncPrepared { ref git, .. } if git.is_empty()
         ));
         drop(third);
         let stale = root.join("sync-staging/stale/file");

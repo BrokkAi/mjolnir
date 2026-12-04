@@ -298,14 +298,15 @@ pub(crate) async fn materialize_generation(
     let mut git_ordinals = std::collections::BTreeMap::new();
     let mut git_capture_times = std::collections::BTreeMap::new();
     let mut repositories_covered = Vec::new();
-    let mut primary_capture = GitCapture::Borrowed;
+    let mut primary_capture = GitCapture::Captured;
     ensure!(
-        answer
-            .git
-            .iter()
-            .filter(|result| result.id == answer.primary_id)
-            .count()
-            == 1,
+        answer.git.is_empty()
+            || answer
+                .git
+                .iter()
+                .filter(|result| result.id == answer.primary_id)
+                .count()
+                == 1,
         "Git capture must report the primary exactly once"
     );
     let mut git_ids = HashSet::new();
@@ -870,6 +871,34 @@ mod tests {
         )
         .await
         .unwrap()
+    }
+    #[tokio::test]
+    async fn live_sync_publishes_native_only_generation() {
+        let dir = mirror_dir();
+        let data = b"worker fields";
+        let mut request = answer(
+            SyncFileDelta::Whole {
+                len: data.len() as u64,
+                sha256: digest(data),
+            },
+            SyncType::WholeFile,
+        );
+        request.files[0].path = "fields.json".into();
+        request.git.clear();
+        let generation = materialize_generation(
+            dir.path(),
+            None,
+            &request,
+            "test".into(),
+            &mut Source(data.to_vec()),
+            &CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+        assert!(generation.manifest.repositories_covered.is_empty());
+        assert!(generation.manifest.git_ordinal.is_none());
+        assert_eq!(generation.manifest.files.len(), 1);
+        assert_eq!(generation.manifest.files[0].path, "fields.json");
     }
     #[tokio::test]
     async fn live_sync_first_generation_syncs_ancestor_entries() {

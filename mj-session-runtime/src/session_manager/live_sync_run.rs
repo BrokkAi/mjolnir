@@ -167,16 +167,11 @@ async fn run_live_sync_inner(
         "worker does not support live sync"
     );
     let bulk = &mut client;
-    let expected_ids: Vec<String> = if repositories.is_empty() {
-        vec![String::new()]
-    } else {
-        repositories
-            .iter()
-            .map(|repository| repository.id.clone())
-            .collect()
-    };
-    let unresolved = repositories.is_empty();
-    let mut primary_id = repositories
+    let expected_ids: Vec<String> = repositories
+        .iter()
+        .map(|repository| repository.id.clone())
+        .collect();
+    let primary_id = repositories
         .iter()
         .find(|repo| repo.primary)
         .map(|repo| repo.id.clone())
@@ -188,9 +183,9 @@ async fn run_live_sync_inner(
     };
     let RelayResponsePayload::SyncPrepared {
         prepare_id,
-        mut files,
+        files,
         worker_fields_ordinal,
-        mut git,
+        git,
     } = response
     else {
         bail!("unexpected live sync preparation response");
@@ -201,29 +196,6 @@ async fn run_live_sync_inner(
             .eq(expected_ids.iter()),
         "worker returned an unexpected repository capture list"
     );
-    if unresolved
-        && let Some(old) = published.as_ref()
-        && let Some(primary) = old.primary_repository.as_ref()
-    {
-        primary_id = primary.clone();
-        files.retain(|file| !file.path.starts_with("git/"));
-        git = if matches!(old.git, mj_core::relay::GitCapture::Borrowed) {
-            vec![mj_core::relay::RepositoryGitCapture {
-                id: primary.clone(),
-                capture: mj_core::relay::GitCapture::Borrowed,
-            }]
-        } else {
-            old.repositories_covered
-                .iter()
-                .map(|id| mj_core::relay::RepositoryGitCapture {
-                    id: id.clone(),
-                    capture: mj_core::relay::GitCapture::Failed {
-                        error: "repository layout unavailable".into(),
-                    },
-                })
-                .collect()
-        };
-    }
     let checkpoint_time = mj_core::runtime::spawn_blocking({
         let session_id = session_id.clone();
         move || crate::database::load_session_checkpoint(&session_id)

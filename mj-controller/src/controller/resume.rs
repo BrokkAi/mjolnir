@@ -127,6 +127,9 @@ fn mirror_missing_repositories(
     mirror: &crate::database::SessionMirrorRecord,
 ) -> Result<Vec<String>> {
     let manifest: mj_checkpoint::mirror::Manifest = serde_json::from_str(&mirror.manifest_json)?;
+    if super::checkpoint::layout::is_plain_project_directory(session) {
+        return Ok(Vec::new());
+    }
     let Some(bundle) = session.project_bundle(config) else {
         // An attached checkout is a single repository even if its synthetic
         // grouping bundle has since been removed from configuration.
@@ -364,16 +367,18 @@ impl Controller {
                 .collect();
             (bundle.primary_repo.clone(), destinations)
         };
+        let plain = super::checkpoint::layout::is_plain_project_directory(session);
         let borrowed = matches!(manifest.git, mj_core::relay::GitCapture::Borrowed);
         let repositories = destinations
             .into_iter()
             .filter(|(id, _, _)| {
-                !borrowed
-                    && if manifest.repositories_covered.is_empty() {
-                        id == &primary
-                    } else {
-                        manifest.repositories_covered.contains(id)
-                    }
+                plain
+                    || (!borrowed
+                        && if manifest.repositories_covered.is_empty() {
+                            id == &primary
+                        } else {
+                            manifest.repositories_covered.contains(id)
+                        })
             })
             .map(
                 |(id, relative_destination, base_commit)| mj_core::archive::RepositoryMetadata {
@@ -383,7 +388,7 @@ impl Controller {
                     origin: String::new(),
                     push_urls: Vec::new(),
                     remote_workspace: false,
-                    plain_directory: false,
+                    plain_directory: plain,
                     base_commit,
                     head_commit: String::new(),
                     branch: None,

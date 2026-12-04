@@ -7314,8 +7314,7 @@ while True:
             .iter()
             .any(|file| file.path == "git/primary/pack" && file.len > 64 * 1024)
     );
-    // If the daemon cannot resolve the bundle, native sync continues and the
-    // last complete multi-repository Git state remains published.
+    // An empty repository list publishes only native state.
     crate::session_manager::run_live_sync(
         &target,
         &guard,
@@ -7329,8 +7328,9 @@ while True:
         .unwrap()
         .unwrap();
     let next: mj_checkpoint::mirror::Manifest = serde_json::from_str(&next.manifest_json).unwrap();
-    assert_eq!(next.repositories_covered, manifest.repositories_covered);
-    assert_eq!(next.git_ordinals, manifest.git_ordinals);
+    assert!(next.repositories_covered.is_empty());
+    assert!(next.git_ordinals.is_empty());
+    assert!(next.files.iter().all(|file| !file.path.starts_with("git/")));
     let mut client = RelayClient::connect(&spec, SESSION_ID).await.unwrap();
     let RelayResponsePayload::SyncPrepared { prepare_id, .. } = client
         .call(RelayRequest::PrepareSync {

@@ -119,7 +119,7 @@ mod latched;
 pub(in crate::controller) use latched::{
     BarrierRecovery, BarrierRecoveryOutcome, lost_wakes_notice,
 };
-mod layout;
+pub(super) mod layout;
 mod persist;
 mod relay;
 pub use barrier::*;
