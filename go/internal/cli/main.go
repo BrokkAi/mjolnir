@@ -2789,7 +2789,7 @@ const catalogWait = 10 * time.Second
 // mj-setup's doctor::Catalogs and is declared when mj-setup is ported.
 
 // doctor runs `mj doctor`'s prerequisite checks, which are mj-setup's. Its
-// "daemon.ancestry" warning (core.DaemonAncestryWarning for a running
+// "daemon.ancestry" warning (core.DaemonAncestryWarning for a running host
 // daemon with a worker ancestor) lands with them.
 func doctor(ctx context.Context, args doctorArgs) error {
 	return fmt.Errorf("mj doctor: the prerequisite checks are mj-setup's: %w", errNotPorted)

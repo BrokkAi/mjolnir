@@ -4,12 +4,10 @@ package core
 
 import (
 	"bytes"
-	"errors"
 	"fmt"
 	"log/slog"
 	"os"
 	"strconv"
-	"strings"
 	"unicode/utf8"
 )
 
@@ -18,28 +16,15 @@ import (
 func FindWorkerAncestor(pid uint32) (WorkerAncestor, bool) {
 	for pid > 1 {
 		stat, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
-		if err == nil && !utf8.Valid(stat) {
-			// fs::read_to_string refuses what is not UTF-8.
-			err = errors.New("stream did not contain valid UTF-8")
-		}
 		if err != nil {
 			slog.Debug("could not read process ancestry", "pid", pid, "error", err.Error())
 			return WorkerAncestor{}, false
 		}
-		text := string(stat)
-		close := strings.LastIndex(text, ")")
-		if close < 0 {
+		parent, ok := parentPID(stat)
+		if !ok {
 			return WorkerAncestor{}, false
 		}
-		fields := strings.Fields(text[close+1:])
-		if len(fields) < 2 {
-			return WorkerAncestor{}, false
-		}
-		parent, err := strconv.ParseUint(fields[1], 10, 32)
-		if err != nil {
-			return WorkerAncestor{}, false
-		}
-		pid = uint32(parent)
+		pid = parent
 		if pid <= 1 {
 			break
 		}
@@ -53,6 +38,24 @@ func FindWorkerAncestor(pid uint32) (WorkerAncestor, bool) {
 		}
 	}
 	return WorkerAncestor{}, false
+}
+
+// parentPID reads the parent PID after the task name, which may hold any
+// bytes, including `)`.
+func parentPID(stat []byte) (uint32, bool) {
+	end := bytes.LastIndexByte(stat, ')')
+	if end < 0 {
+		return 0, false
+	}
+	fields := bytes.FieldsFunc(stat[end+1:], func(r rune) bool {
+		// u8::is_ascii_whitespace.
+		return r == ' ' || r == '\t' || r == '\n' || r == '\f' || r == '\r'
+	})
+	if len(fields) < 2 || !utf8.Valid(fields[1]) {
+		return 0, false
+	}
+	parent, err := strconv.ParseUint(string(fields[1]), 10, 32)
+	return uint32(parent), err == nil
 }
 
 func workerRootFromCommand(command []byte) (string, bool) {

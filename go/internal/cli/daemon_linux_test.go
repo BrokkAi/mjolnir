@@ -256,10 +256,13 @@ func TestWaiterServiceKeepsValuesOutOfArgumentsAndUsesClientInode(t *testing.T) 
 		t.Fatalf("waiter args %q", waiter.Args)
 	}
 	log := filepath.Join(directory, "daemon.log")
-	pid, _, launched, err := launchWaiterService(waiter, environment, true, systemdRun, directory, log)
+	pid, _, controlEnvironment, launched, err := launchWaiterService(waiter, environment, true, systemdRun, directory, log)
 	check(t, err)
 	if !launched || pid == nil || *pid != 123 {
 		t.Fatalf("launched %v, PID %v", launched, pid)
+	}
+	if _, ok := controlEnvironment["MJ_TEST_SECRET"]; ok {
+		t.Fatal("the control environment kept a login secret")
 	}
 	captured, err := os.ReadFile(capture)
 	check(t, err)
@@ -282,7 +285,7 @@ func TestWaiterServiceKeepsValuesOutOfArgumentsAndUsesClientInode(t *testing.T) 
 		t.Fatal("a value reached the arguments")
 	}
 	check(t, os.WriteFile(systemctl, []byte("#!/bin/sh\nprintf '0\\n'\n"), 0o755))
-	pid, _, launched, err = launchWaiterService(waiter, environment, true, systemdRun, directory, log)
+	pid, _, _, launched, err = launchWaiterService(waiter, environment, true, systemdRun, directory, log)
 	check(t, err)
 	if !launched || pid == nil || *pid != 0 {
 		t.Fatalf("an exited service reports MainPID zero: launched %v, PID %v", launched, pid)
@@ -320,7 +323,7 @@ func TestAmbiguousSystemdStartOnlyFallsBackForInactiveOrMissingUnit(t *testing.T
 		{"unparseable\n", true},
 	} {
 		check(t, os.WriteFile(state, []byte(entry.reply), 0o644))
-		pid, _, launched, err := launchWaiterService(waiter, env, true, run, dir, filepath.Join(dir, "log"))
+		pid, _, _, launched, err := launchWaiterService(waiter, env, true, run, dir, filepath.Join(dir, "log"))
 		check(t, err)
 		if launched != entry.accepted {
 			t.Fatalf("%q: launched %v", entry.reply, launched)
@@ -329,17 +332,139 @@ func TestAmbiguousSystemdStartOnlyFallsBackForInactiveOrMissingUnit(t *testing.T
 			t.Fatalf("%q: PID %d", entry.reply, *pid)
 		}
 	}
-	check(t, os.WriteFile(ctl, []byte("#!/bin/sh\nexit 1\n"), 0o755))
-	_, _, launched, err := launchWaiterService(waiter, env, true, run, dir, filepath.Join(dir, "log"))
+	check(t, os.WriteFile(ctl, []byte("#!/bin/sh\ncase \"$*\" in *show-environment*) exit 0;; *) exit 1;; esac\n"), 0o755))
+	_, _, _, launched, err := launchWaiterService(waiter, env, true, run, dir, filepath.Join(dir, "log"))
 	check(t, err)
 	if !launched {
-		t.Fatal("failed query must stay accepted")
+		t.Fatal("query failure with reachable manager stays ambiguous")
+	}
+	check(t, os.WriteFile(ctl, []byte("#!/bin/sh\ncase \"$*\" in *show-environment*) exit 0;; *) echo 'Failed to connect to user scope bus via local transport: No such file or directory' >&2; exit 1;; esac\n"), 0o755))
+	_, _, _, launched, err = launchWaiterService(waiter, env, true, run, dir, filepath.Join(dir, "log"))
+	check(t, err)
+	if launched {
+		t.Fatal("connection failure must fall back even if the bus recovers")
+	}
+	check(t, os.WriteFile(ctl, []byte("#!/bin/sh\nexit 1\n"), 0o755))
+	_, _, _, launched, err = launchWaiterService(waiter, env, true, run, dir, filepath.Join(dir, "log"))
+	check(t, err)
+	if launched {
+		t.Fatal("unreachable manager must fall back")
 	}
 	check(t, os.Remove(ctl))
-	_, _, launched, err = launchWaiterService(waiter, env, true, run, dir, filepath.Join(dir, "log"))
+	_, _, _, launched, err = launchWaiterService(waiter, env, true, run, dir, filepath.Join(dir, "log"))
 	check(t, err)
 	if !launched {
 		t.Fatal("query spawn failure must stay accepted")
+	}
+}
+
+// Hard-won: #1718: a stale user-manager socket stalled launch indefinitely.
+func TestManagerProbeDetectsDisconnectionAndBoundsWait(t *testing.T) {
+	dir := t.TempDir()
+	ctl := filepath.Join(dir, "systemctl")
+	env := map[string]string{"PATH": dir}
+	check(t, os.WriteFile(ctl, []byte("#!/bin/sh\nexit 1\n"), 0o755))
+	check(t, os.Chmod(ctl, 0o755))
+	login := map[string]string{"PATH": dir}
+	scope := &daemonScope{systemdRun: filepath.Join(dir, "systemd-run"), runtimeDir: dir}
+	if probeUserManager(env) == nil {
+		t.Fatal("a failing probe reports the manager unreachable")
+	}
+	if scopeWithLiveManager(login, true, scope) != nil {
+		t.Fatal("an unreachable manager drops the scope")
+	}
+	check(t, os.WriteFile(ctl, []byte("#!/bin/sh\nexec /bin/sleep 30\n"), 0o755))
+	started := time.Now()
+	if err := probeUserManager(env); err == nil || !strings.Contains(err.Error(), "timed out") {
+		t.Fatalf("probe error %v", err)
+	}
+	if time.Since(started) >= 5*time.Second {
+		t.Fatal("the probe wait is bounded")
+	}
+	check(t, os.WriteFile(ctl, []byte("#!/bin/sh\nexit 0\n"), 0o755))
+	check(t, probeUserManager(env))
+	if got := scopeWithLiveManager(login, true, scope); got == nil || *got != *scope {
+		t.Fatalf("a live manager keeps the scope: %v", got)
+	}
+}
+
+// Hard-won: #1718: an unknown MainPID masked a later exited unit.
+func TestUnknownWaiterRechecksUnitOnEachLivenessPoll(t *testing.T) {
+	dir := t.TempDir()
+	ctl := filepath.Join(dir, "systemctl")
+	state := filepath.Join(dir, "state")
+	check(t, os.WriteFile(ctl, []byte("#!/bin/sh\n/bin/cat \"$MJ_TEST_UNIT_STATE\"\n"), 0o755))
+	check(t, os.Chmod(ctl, 0o755))
+	environment := map[string]string{"PATH": dir, "MJ_TEST_UNIT_STATE": state}
+	launched := &launchedDaemon{
+		pid:               0,
+		logOffset:         0,
+		container:         nil,
+		serviceUnit:       &daemonServiceUnit{unit: "mj-daemon-test", runtimeDir: dir, environment: environment},
+		racingOwner:       false,
+		servicePIDUnknown: true,
+	}
+	check(t, os.WriteFile(state, []byte("LoadState=loaded\nActiveState=active\nJob=\n"), 0o644))
+	if !launched.isAlive(context.Background()) {
+		t.Fatal("an active unit is alive")
+	}
+	for _, reply := range []string{
+		"LoadState=loaded\nActiveState=inactive\nJob=\n",
+		"LoadState=loaded\nActiveState=failed\nJob=\n",
+		"LoadState=not-found\nActiveState=inactive\nJob=\n",
+	} {
+		check(t, os.WriteFile(state, []byte(reply), 0o644))
+		if launched.isAlive(context.Background()) {
+			t.Fatalf("%q is not alive", reply)
+		}
+	}
+}
+
+// Hard-won: #1718: cleanup tried stopping units already collected by systemd.
+func TestFailedWaiterStopsOnlyAStillLoadedService(t *testing.T) {
+	dir := t.TempDir()
+	ctl := filepath.Join(dir, "systemctl")
+	state := filepath.Join(dir, "state")
+	stopped := filepath.Join(dir, "stopped")
+	check(t, os.WriteFile(ctl, []byte("#!/bin/sh\ncase \"$*\" in *show*) /bin/cat \"$MJ_TEST_UNIT_STATE\";; *stop*) : > \"$MJ_TEST_STOPPED\";; esac\n"), 0o755))
+	check(t, os.Chmod(ctl, 0o755))
+	environment := map[string]string{"PATH": dir, "MJ_TEST_UNIT_STATE": state, "MJ_TEST_STOPPED": stopped}
+	launched := &launchedDaemon{
+		pid:               0,
+		logOffset:         0,
+		container:         nil,
+		serviceUnit:       &daemonServiceUnit{unit: "mj-daemon-test", runtimeDir: dir, environment: environment},
+		racingOwner:       false,
+		servicePIDUnknown: true,
+	}
+	check(t, os.WriteFile(state, []byte("not-found\n"), 0o644))
+	launched.stopFailedService(context.Background())
+	if pathExists(stopped) {
+		t.Fatal("a collected unit is not stopped")
+	}
+	check(t, os.WriteFile(state, []byte("loaded\n"), 0o644))
+	launched.stopFailedService(context.Background())
+	if !pathExists(stopped) {
+		t.Fatal("a loaded unit is stopped")
+	}
+}
+
+// Hard-won: #1718: systemd created daemon logs with permissive default mode.
+func TestServicePreparesOwnerOnlyLogBeforeStart(t *testing.T) {
+	dir := t.TempDir()
+	log := filepath.Join(dir, "new", "daemon.log")
+	check(t, prepareDaemonLog(log))
+	info, err := os.Stat(log)
+	check(t, err)
+	if info.Mode().Perm() != 0o600 {
+		t.Fatalf("mode %o", info.Mode().Perm())
+	}
+	check(t, os.Chmod(log, 0o644))
+	check(t, prepareDaemonLog(log))
+	info, err = os.Stat(log)
+	check(t, err)
+	if info.Mode().Perm() != 0o600 {
+		t.Fatalf("mode %o", info.Mode().Perm())
 	}
 }
 
@@ -364,7 +489,7 @@ func TestUnknownSystemdMainPIDKeepsWaitingWithoutStoppingTheUnit(t *testing.T) {
 		} else {
 			check(t, os.Remove(ctl))
 		}
-		pid, unit, launched, err := launchWaiterService(waiter, env, true, run, dir, filepath.Join(dir, "log"))
+		pid, unit, environment, launched, err := launchWaiterService(waiter, env, true, run, dir, filepath.Join(dir, "log"))
 		check(t, err)
 		if !launched || pid != nil {
 			t.Fatalf("launched %v, PID %v", launched, pid)
@@ -373,7 +498,7 @@ func TestUnknownSystemdMainPIDKeepsWaitingWithoutStoppingTheUnit(t *testing.T) {
 			pid:               0,
 			logOffset:         0,
 			container:         nil,
-			serviceUnit:       &daemonServiceUnit{unit: unit, runtimeDir: dir},
+			serviceUnit:       &daemonServiceUnit{unit: unit, runtimeDir: dir, environment: environment},
 			racingOwner:       false,
 			servicePIDUnknown: true,
 		}
@@ -398,7 +523,7 @@ func TestWaiterServiceEscapesLiteralDataDirectoryArguments(t *testing.T) {
 	env := map[string]string{"PATH": dir, "MJ_TEST_CAPTURE": capture, "MJ_DATA_DIR": data}
 	waiter := exec.Command("/bin/true", "daemon-wait-exit", "--exit-dir", filepath.Join(data, "daemon-exits"))
 	waiter.Dir = dir
-	_, _, _, err := launchWaiterService(waiter, env, true, run, dir, filepath.Join(dir, "log"))
+	_, _, _, _, err := launchWaiterService(waiter, env, true, run, dir, filepath.Join(dir, "log"))
 	check(t, err)
 	captured, err := os.ReadFile(capture)
 	check(t, err)
