@@ -1090,7 +1090,7 @@ impl Controller {
                     unstaged_files: 0,
                     untracked_files: 0,
                     untracked_bytes: 0,
-                    host_checkout_retained: false,
+                    host_checkout_retained: conversion.retire.is_none(),
                     capture_description: Some(format!(
                         "Mirror captured at {}. {} Live dirty counts and untracked sizes are unknown; untracked files and submodule changes are not captured. The original checkout is not consulted.",
                         generation.published_at, tracked

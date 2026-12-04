@@ -6423,6 +6423,7 @@ fn removed_raw_host_previews_the_selected_mirror_without_a_source_probe() {
     let ResumeRepositorySourcePreflight::ConvertingRawCheckout { preview, .. } = result else {
         panic!("missing conversion preview")
     };
+    assert!(preview.host_checkout_retained);
     let without_network = controller
         .preflight_resume_repository_sources_with_token(
             &id,
