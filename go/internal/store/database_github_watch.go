@@ -215,7 +215,7 @@ func ClaimGithubReconciliation(owner string, repo string, nowMs int64) (bool, er
 	return submitDatabaseWrite("claim_github_reconciliation", func(connection *Connection) (bool, error) {
 		result, err := connection.Exec(`UPDATE github_watch_cursors SET last_reconciled_at_ms=?3
              WHERE owner=?1 AND repo=?2 AND (last_reconciled_at_ms IS NULL OR last_reconciled_at_ms <= ?4)`,
-			owner, repo, nowMs, githubSaturatingAdd(nowMs, -3_600_000))
+			owner, repo, nowMs, core.SaturatingAddInt64(nowMs, -3_600_000))
 		if err != nil {
 			return false, err
 		}
@@ -1247,16 +1247,4 @@ func LoadGithubOverlappingToolItems(sessionID string, atMs int64) ([]GithubSettl
 		return nil, err
 	}
 	return githubSettledTools(tx, path, sessionID, rows, "cannot hydrate GitHub terminal output")
-}
-
-// githubSaturatingAdd is Rust's i64::saturating_add.
-func githubSaturatingAdd(a, b int64) int64 {
-	sum := a + b
-	if b > 0 && sum < a {
-		return math.MaxInt64
-	}
-	if b < 0 && sum > a {
-		return math.MinInt64
-	}
-	return sum
 }

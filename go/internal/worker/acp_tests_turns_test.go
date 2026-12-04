@@ -548,7 +548,11 @@ func TestKimiFakeAcpPreservesTurnBoundariesAroundAnEmptyMailboxWake(t *testing.T
 		for {
 			var event core.RuntimeEvent
 			select {
-			case event = <-events:
+			case received, open := <-events:
+				if !open {
+					t.Fatalf("the event queue closed before %s finished", step.id)
+				}
+				event = received
 			case <-time.After(5 * time.Second):
 				t.Fatalf("no finish for %s", step.id)
 			}

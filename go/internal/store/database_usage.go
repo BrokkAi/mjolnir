@@ -994,18 +994,6 @@ func LoadCategoryBurnObservationsFrom(path string, minSamples, maxPerCategory in
 	return categoryBurnObservations(connection, minSamples, maxPerCategory)
 }
 
-// saturatingSub is i64::saturating_sub.
-func saturatingSub(a, b int64) int64 {
-	difference := a - b
-	if (b > 0 && difference > a) || (b < 0 && difference < a) {
-		if b > 0 {
-			return math.MinInt64
-		}
-		return math.MaxInt64
-	}
-	return difference
-}
-
 func categoryBurnObservations(connection Queryer, minSamples, maxPerCategory int) (map[string]CategoryBurnObservation, error) {
 	results := map[string]CategoryBurnObservation{}
 	limit := int64(maxPerCategory)
@@ -1034,7 +1022,7 @@ func categoryBurnObservations(connection Queryer, minSamples, maxPerCategory int
 			start, startOK := core.ParseChronoRFC3339(createdAt)
 			end, endOK := core.ParseChronoRFC3339(updatedAt)
 			if startOK && endOK {
-				seconds := max(saturatingSub(end.Unix(), start.Unix()), 60)
+				seconds := max(core.SaturatingSubInt64(end.Unix(), start.Unix()), 60)
 				durationHours = append(durationHours, float64(seconds)/3600.0)
 			}
 			type turnRow struct {
