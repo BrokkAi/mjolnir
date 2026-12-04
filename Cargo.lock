@@ -1438,6 +1438,7 @@ dependencies = [
  "tracing-subscriber",
  "tree-sitter",
  "tree-sitter-bash",
+ "yaml-rust2",
 ]
 
 [[package]]
