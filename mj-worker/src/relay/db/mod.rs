@@ -6,6 +6,8 @@ mod schema;
 #[cfg(test)]
 mod tests;
 
+pub(in crate::relay) mod legacy_journal;
+
 use anyhow::Result;
 use mj_core::relay::RelaySnapshot;
 

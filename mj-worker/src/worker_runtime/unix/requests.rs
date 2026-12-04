@@ -314,7 +314,6 @@ pub(crate) async fn handle_request_with_gate(
                     (after.snapshot_persist_us - before.snapshot_persist_us) as u64,
                 journal_appends = after.journal_appends,
                 snapshot_persists = after.snapshot_persists,
-                segment_seals = after.segment_seals,
                 acknowledge_snapshot_persists = after.acknowledge_snapshot_persists,
                 drain_mailbox_persists = after.drain_mailbox_persists,
                 ack_mailbox_persists = after.ack_mailbox_persists,

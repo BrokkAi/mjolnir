@@ -78,9 +78,7 @@ impl DurableRelay {
         }
         let persists = self.timing.journal_appends - before.journal_appends
             + self.timing.snapshot_persists
-            - before.snapshot_persists
-            + self.timing.segment_seals
-            - before.segment_seals;
+            - before.snapshot_persists;
         match method {
             "drain_mailbox" => self.timing.drain_mailbox_persists += persists,
             "ack_mailbox" => self.timing.ack_mailbox_persists += persists,

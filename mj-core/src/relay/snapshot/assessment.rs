@@ -212,7 +212,7 @@ pub fn seed_legacy_delegated_parent_instructions(snapshot: &mut RelaySnapshot) {
     }
 }
 
-pub(super) fn record_delegated_parent_instruction(
+pub(in crate::relay) fn record_delegated_parent_instruction(
     snapshot: &mut RelaySnapshot,
     mut instruction: crate::guardian::DelegatedParentInstruction,
 ) {
@@ -768,7 +768,7 @@ mod work_liveness_tests {
             observation,
         };
         event.digest = relay_event_digest(&event).unwrap();
-        apply_relay_event(snapshot, &event).unwrap();
+        crate::relay::legacy_apply::apply_relay_event(snapshot, &event).unwrap();
     }
 
     fn liveness(completed_ordinal: u64, alive: u32) -> WorkLiveness {

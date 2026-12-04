@@ -1,4 +1,5 @@
 use super::*;
+use mj_core::relay::legacy_apply::apply_relay_event;
 
 #[test]
 fn live_relay_rolls_back_write_failure_and_fences_sync_failure() {
@@ -462,9 +463,7 @@ fn mailbox_insert_remove_and_reorder_round_trip() {
 
 #[test]
 fn committed_outbox_pages_and_pruning_survive_reopen() {
-    use mj_core::relay::{
-        RelayEvent, RelayObservation, apply_relay_event, relay_event_digest, relay_state_digest,
-    };
+    use mj_core::relay::{RelayEvent, RelayObservation, relay_event_digest, relay_state_digest};
     let root = tempfile::tempdir().unwrap();
     let (mut db, mut state) = RelayDb::open_or_migrate(root.path(), "test").unwrap();
     let genesis = state.latest_digest.clone();
@@ -1440,7 +1439,7 @@ fn legacy_import_applies_shipped_snapshot_upgrades_before_fencing() {
 fn legacy_import_skips_obsolete_damaged_sealed_segment() {
     use mj_core::relay::{
         RELAY_ACTIVE_SEGMENT, RELAY_EVENT_FORMAT_V1, RELAY_JOURNAL_DIR, RELAY_STATE_FILE,
-        RelayEvent, RelayObservation, apply_relay_event, relay_event_digest,
+        RelayEvent, RelayObservation, relay_event_digest,
     };
     let root = tempfile::tempdir().unwrap();
     let mut snap = RelaySnapshot::new("test".into());
@@ -1563,7 +1562,7 @@ fn legacy_import_recovers_retained_pending_question_despite_damaged_older_histor
     use mj_core::elicitation::ElicitationRequest;
     use mj_core::relay::{
         RELAY_ACTIVE_SEGMENT, RELAY_EVENT_FORMAT_V1, RELAY_JOURNAL_DIR, RELAY_STATE_FILE,
-        RelayEvent, RelayObservation, apply_relay_event, relay_event_digest,
+        RelayEvent, RelayObservation, relay_event_digest,
     };
     let root = tempfile::tempdir().unwrap();
     let mut snap = RelaySnapshot::new("test".into());
@@ -1699,7 +1698,7 @@ fn newer_database_schema_with_changed_meta_columns_is_not_overwritten() {
 fn legacy_import_replays_journal_when_snapshot_is_absent() {
     use mj_core::relay::{
         RELAY_ACTIVE_SEGMENT, RELAY_EVENT_FORMAT_V1, RELAY_JOURNAL_DIR, RelayEvent,
-        RelayObservation, apply_relay_event, relay_event_digest,
+        RelayObservation, relay_event_digest,
     };
     // 1. Journal-only root (no relay-state.json, no relay-seed.json).
     let root = tempfile::tempdir().unwrap();
@@ -1828,7 +1827,7 @@ fn dual_engine_differential_session_lifecycle_matches_exact_digests_and_state() 
         test_support::{acknowledge_relay, prompt, relay_request, submit_relay},
     };
     use agent_client_protocol::v1::schema::{ContentBlock, ContentChunk, SessionUpdate};
-    use mj_core::relay::{RelaySnapshot, apply_relay_event, relay_state_digest};
+    use mj_core::relay::{RelaySnapshot, relay_state_digest};
 
     // 1. Drive a multi-turn lifecycle through live DurableRelay (SQLite RelayDb).
     let live_root = tempfile::tempdir().unwrap();
@@ -2262,7 +2261,7 @@ fn legacy_import_opens_past_damaged_historical_sealed_segment_and_attach_recover
         RELAY_ACTIVE_SEGMENT, RELAY_EVENT_FORMAT_V1, RELAY_EVENT_GENESIS_DIGEST, RELAY_JOURNAL_DIR,
         RELAY_PROTOCOL_VERSION, RELAY_STATE_FILE, RelayErrorCode, RelayErrorDetail, RelayEvent,
         RelayObservation, RelayRequest, RelayRequestEnvelope, RelayResponseBody,
-        RelayResponsePayload, apply_relay_event, relay_event_digest,
+        RelayResponsePayload, relay_event_digest,
     };
     let root = tempfile::tempdir().unwrap();
     let mut snap = RelaySnapshot::new("damaged-sealed".into());
