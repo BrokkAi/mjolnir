@@ -1094,6 +1094,25 @@ impl RuntimeState {
                             }
                         }
                     }
+                    // The notice's command identity is committed before the
+                    // result becomes visible. Delivery after publication can
+                    // therefore lose the worker without losing the sentence.
+                    let pending_notice = if let Some(text) = failure_notice.clone() {
+                        let id = operation_session_id.clone();
+                        match blocking(move || {
+                            mj_controller::database::enqueue_session_notice(&id, &text)
+                        })
+                        .await
+                        {
+                            Ok(notice) => Some(notice),
+                            Err(error) => {
+                                tracing::warn!(session_id = %operation_session_id, %error, "could not persist failed session action notice");
+                                None
+                            }
+                        }
+                    } else {
+                        None
+                    };
                     {
                         let mut owner = state.owner();
                         owner.complete_lifecycle(
@@ -1107,9 +1126,14 @@ impl RuntimeState {
                         result_tx.send_replace(Some(result));
                     }
                     drop(_startup_enqueue);
-                    // Keep the notice under upgrade admission, but publish the result
-                    // first: the relay actor can queue submissions behind a lease.
-                    if let Some(text) = failure_notice {
+                    // Keep the notice under upgrade admission, but publish the
+                    // result first: the relay actor can queue submissions
+                    // behind a lease. A durable row survives a worker that is
+                    // already gone; this task only shortens the wait for one
+                    // that is still attached.
+                    if pending_notice.is_none()
+                        && let Some(text) = failure_notice
+                    {
                         let recorded = async {
                             state
                                 .session_manager
@@ -1127,6 +1151,13 @@ impl RuntimeState {
                             tracing::warn!(session_id = %operation_session_id, %error, "could not record failed session action in conversation");
                         }
                     }
+                    // Also flushes notices left by an earlier failure: this
+                    // operation started a new worker or left the one that
+                    // still owes the notice.
+                    super::notices::spawn_pending_notice_delivery(
+                        Arc::clone(&state),
+                        operation_session_id.clone(),
+                    );
                     // Hand off under daemon ownership even if the requesting
                     // client disconnects. The completed close remains visible
                     // until the cleanup replaces it in the lifecycle map.
