@@ -356,6 +356,11 @@ func (c *clapCommand) declare(arg *clapArg, options []argOption) *clapArg {
 	return arg
 }
 
+// clapFlagWritten is the NoOptDefVal of a flag that takes no value, so Set
+// can tell `--flag` from `--flag=true`: pflag hands Set the text after the
+// `=` as written, and a NUL byte cannot be on a command line.
+const clapFlagWritten = "\x00written"
+
 // clapValue is the pflag value of an option at one command level: it keeps
 // the raw text so the checks clap makes run once cobra has parsed. A global
 // argument has one at each level, as clap gives each level its own matcher.
@@ -380,8 +385,13 @@ func (v clapValue) Set(raw string) error {
 		// was given.
 		arg.matchedAt = [2]int64{2 * int64(len(v.level.Flags().Args())), clapSequence.Add(1)}
 	}
-	if !arg.takesValue() && raw != "true" {
-		return &UsageError{Message: fmt.Sprintf("unexpected value '%s' for '%s' found; no more were expected", raw, arg.display(true)), Command: v.level, noUsage: true}
+	if !arg.takesValue() {
+		// A flag written bare reaches Set as its NoOptDefVal; any value
+		// attached to it, `=true` as much as `=1`, is one clap refuses.
+		if raw != clapFlagWritten {
+			return &UsageError{Message: fmt.Sprintf("unexpected value '%s' for '%s' found; no more were expected", raw, arg.display(true)), Command: v.level, noUsage: true}
+		}
+		raw = "true"
 	}
 	// clap refuses an argument given twice to one command, flags included;
 	// a global one given once to each of two levels is two arguments.
@@ -437,13 +447,13 @@ func registerFlag(level *cobra.Command, arg *clapArg) {
 	flag := flags.VarPF(clapValue{arg, level}, arg.long, arg.short, arg.help)
 	flag.Hidden = arg.hidden
 	if !arg.takesValue() {
-		flag.NoOptDefVal = "true"
+		flag.NoOptDefVal = clapFlagWritten
 	}
 	for _, alias := range arg.aliases {
 		aliasFlag := flags.VarPF(clapValue{arg, level}, alias, "", arg.help)
 		aliasFlag.Hidden = true
 		if !arg.takesValue() {
-			aliasFlag.NoOptDefVal = "true"
+			aliasFlag.NoOptDefVal = clapFlagWritten
 		}
 	}
 }

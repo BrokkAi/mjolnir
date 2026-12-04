@@ -139,6 +139,7 @@ func TestMcpAddReadsItsCommandWordsAsClapDoes(t *testing.T) {
 		{[]string{"--bogus", "ctx", "npx"}, "unexpected argument '--bogus' found"},
 		{[]string{"-x"}, "unexpected argument '-x' found"},
 		{[]string{"ctx", "--no-splash=1", "npx"}, "unexpected value '1' for '--no-splash' found; no more were expected"},
+		{[]string{"ctx", "--no-splash=true", "npx"}, "unexpected value 'true' for '--no-splash' found; no more were expected"},
 	} {
 		_, err := parse(test.arguments...)
 		var usage *UsageError
@@ -152,6 +153,33 @@ func TestMcpAddReadsItsCommandWordsAsClapDoes(t *testing.T) {
 	for _, arguments := range [][]string{{"ctx", "-h", "npx"}, {"ctx", "--help", "npx"}, {"--help"}, {"ctx", "--env", "K=V", "-h"}} {
 		if _, err := parse(arguments...); err == nil || !strings.Contains(err.Error(), "asked for help") {
 			t.Fatalf("mcp add %q: %v, want a help request", arguments, err)
+		}
+	}
+}
+
+// clap refuses any value attached to a flag that takes none, `=true` as much
+// as `=1`; the same command lines without a value parse.
+func TestAFlagThatTakesNoValueRefusesAnyAttachedValue(t *testing.T) {
+	for _, arguments := range [][]string{{"mcp", "list", "--json"}, {"--no-splash", "mcp", "list"}} {
+		if _, err := parseCommandLine(arguments); err != nil {
+			t.Fatalf("%q: %v", arguments, err)
+		}
+	}
+	for _, test := range []struct {
+		arguments []string
+		flag      string
+		value     string
+	}{
+		{[]string{"mcp", "list", "--json=true"}, "--json", "true"},
+		{[]string{"mcp", "list", "--json=false"}, "--json", "false"},
+		{[]string{"mcp", "list", "--json="}, "--json", ""},
+		{[]string{"--no-splash=true", "mcp", "list"}, "--no-splash", "true"},
+	} {
+		_, err := parseCommandLine(test.arguments)
+		var usage *UsageError
+		want := "unexpected value '" + test.value + "' for '" + test.flag + "' found; no more were expected"
+		if !errors.As(err, &usage) || usage.Message != want {
+			t.Fatalf("%q: error %v, want %q", test.arguments, err, want)
 		}
 	}
 }
