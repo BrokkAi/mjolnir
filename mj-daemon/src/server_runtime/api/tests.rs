@@ -207,8 +207,15 @@ impl ExportRuntime for RecordingExports {
         self: Arc<Self>,
         session: String,
         target: String,
+        requested_at_ms: i64,
     ) -> BoxFuture<'static, Result<serde_json::Value>> {
-        Box::pin(async move { Ok(serde_json::json!({"session": session, "target": target})) })
+        Box::pin(async move {
+            Ok(serde_json::json!({
+                "session": session,
+                "target": target,
+                "requested_at_ms": requested_at_ms,
+            }))
+        })
     }
     fn set_review_baseline(
         &self,
@@ -569,7 +576,7 @@ async fn subscribe_dispatch_forwards_session_and_target() {
             mj_core::subagent::SubagentToolRequest {
                 originating_command_id: None,
                 request_id: "subscribe".into(),
-                created_at_ms: 0,
+                created_at_ms: 1_700_000_000_123,
                 action: mj_core::subagent::SubagentToolAction::SubscribeGithub {
                     target: "acme/repo#42".into(),
                 },
@@ -580,7 +587,7 @@ async fn subscribe_dispatch_forwards_session_and_target() {
     let value: serde_json::Value = serde_json::from_str(&result.message).unwrap();
     assert_eq!(
         value,
-        serde_json::json!({"session":"parent-1", "target":"acme/repo#42"})
+        serde_json::json!({"session":"parent-1", "target":"acme/repo#42", "requested_at_ms": 1_700_000_000_123i64})
     );
 }
 

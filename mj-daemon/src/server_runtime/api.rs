@@ -74,6 +74,7 @@ pub trait ExportRuntime: Send + Sync {
         self: Arc<Self>,
         _session: String,
         _target: String,
+        _requested_at_ms: i64,
     ) -> BoxFuture<'static, Result<serde_json::Value>> {
         Box::pin(async { anyhow::bail!("GitHub Watch is unavailable") })
     }
@@ -476,10 +477,17 @@ impl ExportRuntime for RuntimeState {
         self: Arc<Self>,
         session: String,
         target: String,
+        requested_at_ms: i64,
     ) -> BoxFuture<'static, Result<serde_json::Value>> {
         Box::pin(async move {
             Ok(serde_json::to_value(
-                mj_github_watch::service::subscribe_session(&self, &session, &target).await?,
+                mj_github_watch::service::subscribe_session_at(
+                    &self,
+                    &session,
+                    &target,
+                    (requested_at_ms > 0).then_some(requested_at_ms),
+                )
+                .await?,
             )?)
         })
     }
@@ -1706,7 +1714,11 @@ impl ApiBackend {
             SubagentToolAction::SubscribeGithub { target } => {
                 self.exports
                     .clone()
-                    .subscribe_github(parent_session_id.to_owned(), target.clone())
+                    .subscribe_github(
+                        parent_session_id.to_owned(),
+                        target.clone(),
+                        request_created_at_ms,
+                    )
                     .await
             }
             SubagentToolAction::Fetch {
