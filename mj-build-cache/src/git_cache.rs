@@ -30,6 +30,7 @@ cache_lock_signal() {
 track_cache_locks() {
     held_cache_lock=
     gc_lock=
+    cutoff_lock=
     changing_cache_lock=0
     pending_cache_lock_signal=
     trap 'cache_lock_signal 129' HUP
@@ -48,6 +49,8 @@ try_cache_lock() {
     if command : 2>/dev/null > "$1"; then
         if [ "${2:-}" = gc ]; then
             gc_lock=$1
+        elif [ "${2:-}" = cutoff ]; then
+            cutoff_lock=$1
         else
             held_cache_lock=$1
         fi
@@ -61,14 +64,20 @@ release_cache_lock() {
     changing_cache_lock=1
     # The child must finish unlinking and reporting success even when the
     # same signal hits both the shell and its children.
-    (trap '' HUP INT TERM; exec rm -- "$held_cache_lock")
-    held_cache_lock=
+    if [ "${1:-}" = cutoff ]; then
+        (trap '' HUP INT TERM; exec rm -- "$cutoff_lock")
+        cutoff_lock=
+    else
+        (trap '' HUP INT TERM; exec rm -- "$held_cache_lock")
+        held_cache_lock=
+    fi
     finish_cache_lock_change
 }
 cleanup_cache_locks() {
     trap '' HUP INT TERM
     set --
     [ -z "$held_cache_lock" ] || set -- "$held_cache_lock"
+    [ -z "$cutoff_lock" ] || set -- "$@" "$cutoff_lock"
     [ -z "$gc_lock" ] || set -- "$@" "$gc_lock"
     if [ "$#" -gt 0 ]; then
         rm -f -- "$@"
@@ -392,14 +401,13 @@ fn snapshot_name(source: &str, cutoff: Option<&HistoryCutoff>, exact: Option<&st
             digest.update([0]);
             digest.update(commit);
         }
-        format!("{}.bundle", lower_hex(digest.finalize()))
     } else {
         if let Some(commit) = exact {
             digest.update([0]);
             digest.update(commit);
         }
-        format!("{}.git", lower_hex(digest.finalize()))
     }
+    format!("{}.git", lower_hex(digest.finalize()))
 }
 
 fn cache_home(host: &CacheHost, executor: &impl CommandExecutor) -> Result<PathBuf> {
@@ -461,14 +469,15 @@ source_id=$7
 host_only=$8
 exact_ref=$9
 watch_stdin=${10}
+cutoff_key=${11}
 # Any further arguments are a history cutoff: its head, then its base.
-shift 10
+shift 11
 if [ "$has_token" = 1 ]; then
     IFS= read -r GH_TOKEN || exit 1
     export GH_TOKEN
 fi
 umask 077
-mkdir -p "$cache_root/mirrors" "$cache_root/locks" "$(dirname "$snapshot")"
+mkdir -p "$cache_root/mirrors" "$cache_root/cutoffs" "$cache_root/locks" "$(dirname "$snapshot")"
 # The session root's own time is its preparation stamp: until the container
 # exists, it is what keeps the cache GC from treating the root as an orphan.
 touch -- "$(dirname "$snapshot")"
@@ -479,19 +488,18 @@ mirror="$entry/repo.git"
 # is authoritative; this optimistic read may race eviction or publication.
 observed_generation=$(cat "$entry/generation" 2>/dev/null || :)
 lock="$cache_root/locks/$key"
-preparation=$(mktemp -d "$cache_root/mirrors/$key.partial-$$-XXXXXX")
-partial="$preparation/mirror"
-snapshot_partial="$snapshot.partial-$$"
-# Full history must never enter a session's mounted subtree, even temporarily.
-pinned="$preparation/pinned.git"
-cutoff_repository="$snapshot.cutoff-$$"
+preparation=
+cutoff_partial=
+snapshot_partial=
 cleanup() {
     cleanup_cache_locks
     if [ -n "${watcher_pid:-}" ]; then
         kill "$watcher_pid" 2>/dev/null || :
         wait "$watcher_pid" 2>/dev/null || :
     fi
-    rm -rf -- "$preparation" "$snapshot_partial" "$cutoff_repository"
+    [ -z "$preparation" ] || rm -rf -- "$preparation"
+    [ -z "$cutoff_partial" ] || rm -rf -- "$cutoff_partial"
+    [ -z "$snapshot_partial" ] || rm -rf -- "$snapshot_partial"
 }
 track_cache_locks
 trap cleanup EXIT
@@ -506,15 +514,25 @@ if [ "$watch_stdin" = 1 ]; then
     watcher_pid=$!
     exec 3<&-
 fi
-attempt=0
-while ! try_cache_lock "$lock"; do
-    attempt=$((attempt + 1))
-    if [ "$attempt" -ge 1500 ]; then
-        echo "timed out waiting for clone-cache lock $key" >&2
-        exit 75
-    fi
-    sleep 0.2
-done
+acquire_lock() {
+    attempt=0
+    while ! try_cache_lock "$1" "${2:-}"; do
+        attempt=$((attempt + 1))
+        if [ "$attempt" -ge 1500 ]; then
+            echo "timed out waiting for clone-cache lock $1" >&2
+            exit 75
+        fi
+        sleep 0.2
+    done
+}
+if [ -n "$cutoff_key" ]; then
+    for commit do
+        case $commit in ''|*[!0-9a-f]*) echo "invalid history cutoff commit" >&2; exit 2 ;; esac
+    done
+    acquire_lock "$cache_root/locks/cutoff-$cutoff_key" cutoff
+    cutoff_entry="$cache_root/cutoffs/$cutoff_key"
+    cutoff_repo="$cutoff_entry/repo.git"
+fi
 export GIT_TERMINAL_PROMPT=0
 if [ -n "$ssh_command" ]; then
     export GIT_SSH_COMMAND="$ssh_command"
@@ -526,6 +544,20 @@ git_remote() {
         git "$@"
     fi
 }
+snapshot_partial="$snapshot.partial-$$"
+if [ -z "$cutoff_key" ] || [ ! -d "$cutoff_repo" ]; then
+acquire_lock "$lock"
+preparation=$(mktemp -d "$cache_root/mirrors/$key.partial-$$-XXXXXX")
+partial="$preparation/mirror"
+pinned="$preparation/pinned.git"
+refresh=1
+if [ -n "$cutoff_key" ] && [ -d "$mirror" ]; then
+    refresh=0
+    for commit do
+        git -C "$mirror" cat-file -e "$commit^{commit}" 2>/dev/null || refresh=1
+    done
+fi
+if [ "$refresh" = 1 ]; then
 generation=$(cat "$entry/generation" 2>/dev/null || :)
 next_generation="$source_id:${preparation##*/}"
 if [ ! -d "$mirror" ]; then
@@ -554,14 +586,14 @@ elif [ "${generation%%:*}" != "$source_id" ] || [ "$generation" = "$observed_gen
     fi
     printf '%s\n' "$next_generation" > "$entry/generation"
 fi
+fi
 : > "$entry/last-used"
 # Own every object and ref before releasing the mirror to refresh or eviction.
 # Git hardlinks immutable objects; this private repository needs no shared lock
-# while packing a cutoff bundle or making the mounted snapshot readable.
+# while building a cutoff repository or making the mounted snapshot readable.
 git clone --mirror --local -- "$mirror" "$pinned"
 release_cache_lock
-rm -rf -- "$snapshot" "$snapshot_partial"
-if [ "$#" -eq 0 ]; then
+if [ -z "$cutoff_key" ]; then
     if [ -n "$exact_ref" ]; then
         commit=${exact_ref##*/}
         if ! git -C "$pinned" cat-file -e "$commit^{commit}" 2>/dev/null; then
@@ -569,36 +601,40 @@ if [ "$#" -eq 0 ]; then
         fi
         git -C "$pinned" update-ref "$exact_ref" "$commit"
     fi
+    rm -rf -- "$snapshot" "$snapshot_partial"
     mv -- "$pinned" "$snapshot_partial"
 else
-    # Copy only the cutoff commits and their history out of the private pin,
-    # which holds every later commit too. A fetch sends only what the wanted
-    # commits reach.
-    git init --quiet --bare -- "$cutoff_repository"
-    # The names HistoryCutoff::BUNDLE_HEAD_REF and BASE_REF give them, which
-    # the checkout fetches by.
+    cutoff_partial=$(mktemp -d "$cache_root/cutoffs/.partial-$$-XXXXXX")
+    git init --quiet --bare -- "$cutoff_partial/repo.git"
+    git -C "$cutoff_partial/repo.git" config gc.auto 0
     refspecs=
-    refs=
     name=head
     for commit do
-        case $commit in
-            ''|*[!0-9a-f]*) echo "invalid history cutoff commit" >&2; exit 2 ;;
-        esac
         if ! git -C "$pinned" cat-file -e "$commit^{commit}" 2>/dev/null; then
             git_remote -C "$pinned" fetch --quiet --no-tags -- "$source" "$commit"
         fi
         refspecs="$refspecs $commit:refs/mj/$name"
-        refs="$refs refs/mj/$name"
         name=base
     done
-    # Object IDs and these ref names contain no spaces, so splitting is safe.
+    # Object IDs and ref names contain no spaces.
     # shellcheck disable=SC2086
-    git -C "$cutoff_repository" fetch --quiet --no-tags \
+    git -C "$cutoff_partial/repo.git" fetch --quiet --no-tags \
         --upload-pack='git -c uploadpack.allowAnySHA1InWant=true upload-pack' \
         -- "$pinned" $refspecs
-    # shellcheck disable=SC2086
-    git -C "$cutoff_repository" bundle create "$snapshot_partial" $refs
-    rm -rf -- "$cutoff_repository" "$pinned"
+    git -C "$cutoff_partial/repo.git" update-ref --no-deref HEAD "$1"
+    rm -rf -- "$preparation"
+    preparation=
+    : > "$cutoff_partial/last-used"
+    rm -rf -- "$cutoff_entry"
+    mv -- "$cutoff_partial" "$cutoff_entry"
+    cutoff_partial=
+fi
+fi
+if [ -n "$cutoff_key" ]; then
+    : > "$cutoff_entry/last-used"
+    rm -rf -- "$snapshot" "$snapshot_partial"
+    git clone --mirror --local -- "$cutoff_repo" "$snapshot_partial"
+    release_cache_lock cutoff
 fi
 mv -- "$snapshot_partial" "$snapshot"
 # A bind mount can expose the host owner as container root, while the worker
@@ -648,6 +684,16 @@ fn prepare_repository(
         u8::from(is_host_only_git_source(source)).to_string(),
         exact_ref,
         u8::from(watch_stdin).to_string(),
+        cutoff
+            .map(|cutoff| {
+                let mut digest = Sha256::new_with_prefix(key);
+                for commit in cutoff.commits() {
+                    digest.update([0]);
+                    digest.update(commit);
+                }
+                lower_hex(digest.finalize())
+            })
+            .unwrap_or_default(),
     ];
     if let Some(cutoff) = cutoff {
         cutoff.validate()?;
@@ -678,7 +724,7 @@ root=$1
 limit_kib=$2
 shift 2
 umask 077
-mkdir -p "$root/mirrors" "$root/locks" "$root/sessions"
+mkdir -p "$root/mirrors" "$root/cutoffs" "$root/locks" "$root/sessions"
 marker="$root/last-gc"
 if [ -f "$marker" ] && find "$marker" -mmin -1440 -print | grep -q .; then
     exit 0
@@ -689,14 +735,15 @@ candidates="$root/gc-candidates-$$"
 track_cache_locks
 trap 'cleanup_cache_locks; rm -f -- "$candidates"' EXIT
 try_cache_lock "$root/locks/gc" gc || exit 0
-# An interrupted eviction may leave an unpublished mirror behind.
-rm -rf -- "$root"/mirrors/.trash-*
-evict_cache_mirror() {
+# An interrupted eviction or build may leave an unpublished cache entry behind.
+rm -rf -- "$root"/mirrors/.trash-* "$root"/cutoffs/.trash-*
+find "$root/mirrors" "$root/cutoffs" -mindepth 1 -maxdepth 1 -type d -name '*.partial-*' -mmin +1440 -exec rm -rf {} \;
+evict_cache_entry() {
     trash=
     if [ -d "$1" ]; then
-        trash=$(mktemp -d "$root/mirrors/.trash-$$-XXXXXX")
-        # Rename within mirrors so a reader sees either the whole entry or no
-        # entry, even if deleting the unpublished directory is interrupted.
+        trash=$(mktemp -d "${1%/*}/.trash-$$-XXXXXX")
+        # Rename within the parent directory so a reader sees either the whole
+        # entry or no entry, even if deleting the unpublished directory is interrupted.
         mv -- "$1" "$trash/mirror"
     fi
     release_cache_lock
@@ -721,24 +768,26 @@ for snapshot in "$root"/sessions/*; do
         rm -rf -- "$snapshot"
     fi
 done
-for entry in "$root"/mirrors/*; do
+for entry in "$root"/mirrors/* "$root"/cutoffs/*; do
     [ -d "$entry" ] || continue
     key=${entry##*/}
     [ -f "$entry/last-used" ] || continue
-    if find "$entry/last-used" -mmin +43200 -print | grep -q . && try_cache_lock "$root/locks/$key"; then
-        evict_cache_mirror "$entry"
+    case $entry in "$root"/cutoffs/*) lock="$root/locks/cutoff-$key" ;; *) lock="$root/locks/$key" ;; esac
+    if find "$entry/last-used" -mmin +43200 -print | grep -q . && try_cache_lock "$lock"; then
+        evict_cache_entry "$entry"
     fi
 done
-size=$(du -sk "$root/mirrors" | awk '{print $1}')
+size=$(du -sk "$root/mirrors" "$root/cutoffs" | awk '{sum += $1} END {print sum}')
 if [ "$size" -gt "$limit_kib" ]; then
-    ls -1tr "$root"/mirrors/*/last-used > "$candidates" 2>/dev/null || true
+    ls -1tr "$root"/mirrors/*/last-used "$root"/cutoffs/*/last-used > "$candidates" 2>/dev/null || true
     while IFS= read -r used; do
         [ -n "$used" ] || continue
         entry=${used%/last-used}
         key=${entry##*/}
-        if try_cache_lock "$root/locks/$key"; then
-            evict_cache_mirror "$entry"
-            size=$(du -sk "$root/mirrors" | awk '{print $1}')
+        case $entry in "$root"/cutoffs/*) lock="$root/locks/cutoff-$key" ;; *) lock="$root/locks/$key" ;; esac
+        if try_cache_lock "$lock"; then
+            evict_cache_entry "$entry"
+            size=$(du -sk "$root/mirrors" "$root/cutoffs" | awk '{sum += $1} END {print sum}')
             [ "$size" -le "$limit_kib" ] && break
         fi
     done < "$candidates"
@@ -1293,7 +1342,7 @@ mod tests {
     // Hard-won: 020257d9f: destinations sharing a remote overwrote each other's cutoff snapshots.
     #[cfg(unix)]
     #[test]
-    fn a_cutoff_snapshot_is_a_bundle_of_the_cutoff_history_alone() {
+    fn a_cutoff_snapshot_contains_the_cutoff_history_alone() {
         let temporary = tempfile::tempdir().unwrap();
         let source = temporary.path().join("source");
         let cache_root = temporary.path().join(CACHE_RELATIVE_ROOT);
@@ -1402,21 +1451,9 @@ mod tests {
         };
         assert_ne!(snapshot, other);
         assert_eq!(std::fs::read_dir(&mounts[0].source).unwrap().count(), 3);
-        for (path, refs) in [
-            (
-                snapshot,
-                format!("{head} refs/mj/head\n{base} refs/mj/base"),
-            ),
-            (other, format!("{base} refs/mj/head")),
-        ] {
-            assert_eq!(
-                git(
-                    temporary.path(),
-                    &["bundle", "list-heads", path.to_str().unwrap()]
-                ),
-                refs
-            );
-        }
+        assert_eq!(git(snapshot, &["rev-parse", "refs/mj/head"]), head);
+        assert_eq!(git(snapshot, &["rev-parse", "refs/mj/base"]), base);
+        assert_eq!(git(other, &["rev-parse", "refs/mj/head"]), base);
         assert_eq!(git(full, &["rev-parse", "HEAD"]), later);
         let key = repository_cache_key(remote);
         let mirror = cache_root.join("mirrors").join(&key).join("repo.git");
@@ -1425,17 +1462,13 @@ mod tests {
         let checkout = temporary.path().join("checkout");
         git(
             temporary.path(),
-            &["init", "--quiet", checkout.to_str().unwrap()],
-        );
-        git(
-            &checkout,
             &[
-                "fetch",
+                "clone",
                 "--quiet",
-                "--no-tags",
-                "--",
+                "--shared",
+                "--no-checkout",
                 snapshot.to_str().unwrap(),
-                &head,
+                checkout.to_str().unwrap(),
             ],
         );
         let mut present = git(
@@ -1456,7 +1489,7 @@ mod tests {
             .collect::<Vec<_>>();
         reachable.sort();
         reachable.dedup();
-        // Fetching the head alone stored the whole bundle, base included.
+        // The cutoff repository includes both requested histories.
         assert_eq!(present, reachable);
         assert!(!present.contains(&later));
 
@@ -1478,6 +1511,61 @@ mod tests {
         .unwrap();
         assert_eq!(git(&refreshed, &["rev-parse", "HEAD"]), detached);
 
+        // Cached cutoffs and cutoff commits already in the mirror need no remote.
+        std::fs::rename(&source, source.with_extension("offline")).unwrap();
+        let warm = full.with_file_name("warm.git");
+        let original_cutoff = HistoryCutoff {
+            head: head.clone(),
+            base: Some(base.clone()),
+        };
+        prepare_repository(
+            &CacheHost::Local,
+            &cache_root,
+            &key,
+            remote,
+            &warm,
+            Some(&original_cutoff),
+            None,
+            None,
+            &executor,
+        )
+        .unwrap();
+        assert_eq!(git(&warm, &["rev-parse", "HEAD"]), head);
+        let cold = full.with_file_name("cold.git");
+        let reverse_cutoff = HistoryCutoff {
+            head: base.clone(),
+            base: Some(head.clone()),
+        };
+        prepare_repository(
+            &CacheHost::Local,
+            &cache_root,
+            &key,
+            remote,
+            &cold,
+            Some(&reverse_cutoff),
+            None,
+            None,
+            &executor,
+        )
+        .unwrap();
+        assert_eq!(git(&cold, &["rev-parse", "HEAD"]), base);
+        collect_garbage_with_limit(
+            &CacheHost::Local,
+            &cache_root,
+            &["session-12345678".into()],
+            0,
+            &executor,
+        )
+        .unwrap();
+        assert_eq!(
+            std::fs::read_dir(cache_root.join("cutoffs"))
+                .unwrap()
+                .count(),
+            0
+        );
+        assert_eq!(git(&warm, &["rev-parse", "HEAD"]), head);
+        assert_eq!(git(&cold, &["rev-parse", "HEAD"]), base);
+
         // A cutoff the host cannot fetch fails before anything is mounted.
         let missing = HistoryCutoff {
             head: "1".repeat(40),
@@ -1497,7 +1585,7 @@ mod tests {
             )
             .is_err()
         );
-        assert!(!snapshot.exists());
+        assert!(snapshot.exists());
     }
 
     // Hard-won: #1671: cancelling a remote clone left Git, the lock and its partial mirror behind.
@@ -1571,6 +1659,7 @@ exec "$REAL_GIT" "$@"
                         "0",
                         "",
                         "1",
+                        "",
                     ]
                     .map(str::to_owned),
                     "prepare isolated EOF-watched repository",
@@ -1685,6 +1774,7 @@ exec "$REAL_GIT" "$@"
                     "0".into(),
                     String::new(),
                     "0".into(),
+                    String::new(),
                 ],
                 "prepare cached Git objects",
             );
@@ -1832,8 +1922,8 @@ exec "$CACHE_TEST_SLEEP" "$@"
         first.0.insert("CACHE_TEST_PAUSE_FETCH".into(), "1".into());
         let mut second = GitExecutor(environment.clone());
         second.0.insert("CACHE_TEST_WAITER".into(), "1".into());
-        let snapshot_a = cache.join("sessions/first/repository.bundle");
-        let snapshot_b = cache.join("sessions/second/repository.bundle");
+        let snapshot_a = cache.join("sessions/first/repository.git");
+        let snapshot_b = cache.join("sessions/second/repository.git");
         let prepare = |snapshot: &Path, executor: &GitExecutor| {
             prepare_repository(
                 &CacheHost::Local,
@@ -1878,18 +1968,10 @@ exec "$CACHE_TEST_SLEEP" "$@"
                 .map(|entry| entry.unwrap().file_name().into_string().unwrap())
                 .collect::<Vec<_>>();
             assert!(
-                mounted_entries
-                    .iter()
-                    .all(|entry| entry.starts_with("repository.bundle.cutoff-")),
-                "a full-history pin entered the mounted session subtree: {mounted_entries:?}"
+                mounted_entries.is_empty(),
+                "a full-history pin entered the session subtree: {mounted_entries:?}"
             );
-            let completed = match early {
-                Ok(result) => result,
-                Err(mpsc::RecvTimeoutError::Timeout) => {
-                    done_rx.recv_timeout(Duration::from_secs(20)).unwrap()
-                }
-                Err(error) => panic!("waiter disconnected: {error}"),
-            };
+            assert!(matches!(early, Err(mpsc::RecvTimeoutError::Timeout)));
             // A private snapshot must own its files even if the shared mirror is evicted.
             collect_garbage_with_limit(
                 &CacheHost::Local,
@@ -1901,6 +1983,7 @@ exec "$CACHE_TEST_SLEEP" "$@"
             .unwrap();
             let evicted = !cache.join("mirrors/repository").exists();
             std::fs::write(root.join("release-snapshot"), []).unwrap();
+            let completed = done_rx.recv_timeout(Duration::from_secs(20)).unwrap();
             b.join().unwrap();
             let first_result = a.join().unwrap();
             completed.unwrap();
@@ -1919,10 +2002,7 @@ exec "$CACHE_TEST_SLEEP" "$@"
         );
         assert_eq!(std::fs::read_dir(cache.join("mirrors")).unwrap().count(), 0);
         for snapshot in [&snapshot_a, &snapshot_b] {
-            assert_eq!(
-                git(root, &["bundle", "list-heads", snapshot.to_str().unwrap()]),
-                format!("{head} refs/mj/head")
-            );
+            assert_eq!(git(snapshot, &["rev-parse", "refs/mj/head"]), head);
             let checkout = snapshot.with_extension("checkout");
             git(
                 root,
@@ -1955,9 +2035,10 @@ exec "$CACHE_TEST_SLEEP" "$@"
             );
         }
 
+        std::fs::remove_dir_all(cache.join("cutoffs")).unwrap();
         let mut failing = GitExecutor(environment);
         failing.0.insert("CACHE_TEST_FAIL_FETCH".into(), "1".into());
-        let failed = cache.join("sessions/failed/repository.bundle");
+        let failed = cache.join("sessions/failed/repository.git");
         assert!(
             prepare(&failed, &failing)
                 .unwrap_err()
@@ -1969,11 +2050,63 @@ exec "$CACHE_TEST_SLEEP" "$@"
             0
         );
         assert!(!cache.join("locks/repository").exists());
+        assert_eq!(std::fs::read_dir(cache.join("locks")).unwrap().count(), 0);
+        assert_eq!(std::fs::read_dir(cache.join("cutoffs")).unwrap().count(), 0);
         assert!(
             std::fs::read_dir(cache.join("mirrors"))
                 .unwrap()
                 .all(|entry| { entry.unwrap().file_name() == "repository" })
         );
+    }
+
+    #[test]
+    #[cfg_attr(windows, ignore = "runs sh and touch on the controller")]
+    fn cutoff_gc_expires_old_entries_and_shares_the_mirror_budget() {
+        let temporary = tempfile::tempdir().unwrap();
+        let root = temporary.path();
+        let cutoff = root.join("cutoffs/old");
+        let mirror = root.join("mirrors/new");
+        std::fs::create_dir_all(&cutoff).unwrap();
+        std::fs::create_dir_all(&mirror).unwrap();
+        std::fs::write(cutoff.join("objects"), vec![42; 32768]).unwrap();
+        std::fs::write(cutoff.join("last-used"), []).unwrap();
+        std::fs::write(mirror.join("objects"), vec![43; 32768]).unwrap();
+        std::fs::write(mirror.join("last-used"), []).unwrap();
+        let touch = CommandSpec::new(
+            "touch",
+            [
+                "-t",
+                "202001010000",
+                cutoff.join("last-used").to_str().unwrap(),
+            ],
+        );
+        checked(ProcessExecutor.execute(&touch).unwrap(), &touch).unwrap();
+        collect_garbage_with_limit(&CacheHost::Local, root, &[], u64::MAX, &ProcessExecutor)
+            .unwrap();
+        assert!(!cutoff.exists());
+        assert!(mirror.exists());
+        std::fs::remove_file(root.join("last-gc")).unwrap();
+        std::fs::create_dir_all(&cutoff).unwrap();
+        std::fs::write(cutoff.join("objects"), vec![42; 32768]).unwrap();
+        std::fs::write(cutoff.join("last-used"), []).unwrap();
+        checked(ProcessExecutor.execute(&touch).unwrap(), &touch).unwrap();
+        // Keep the cutoff fresh enough for the age pass, but older than the mirror.
+        let touch = CommandSpec::new(
+            "touch",
+            [
+                "-r",
+                mirror.join("last-used").to_str().unwrap(),
+                cutoff.join("last-used").to_str().unwrap(),
+            ],
+        );
+        checked(ProcessExecutor.execute(&touch).unwrap(), &touch).unwrap();
+        std::thread::sleep(std::time::Duration::from_secs(1));
+        let touch = CommandSpec::new("touch", [mirror.join("last-used").to_str().unwrap()]);
+        checked(ProcessExecutor.execute(&touch).unwrap(), &touch).unwrap();
+        let limit = directory_kib(&root.join("mirrors")) + directory_kib(&root.join("cutoffs")) - 1;
+        collect_garbage_with_limit(&CacheHost::Local, root, &[], limit, &ProcessExecutor).unwrap();
+        assert!(!cutoff.exists());
+        assert!(mirror.exists());
     }
 
     // Hard-won: 932a8969f: interrupted GC left its eviction lock.
