@@ -977,6 +977,8 @@ mod tests {
         state.subagents.insert(
             "child".into(),
             mj_core::subagent::SubagentRecord {
+                task_type: None,
+                spawn_worktree: None,
                 resume_with_parent: false,
                 kind: mj_core::subagent::SubagentKind::Reviewer,
                 reviewer_launch: None,

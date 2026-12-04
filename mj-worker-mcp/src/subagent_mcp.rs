@@ -597,6 +597,9 @@ fn call_with_budget_and_options(
                 None => bail!("missing field `task_type`"),
             };
             SubagentToolAction::Spawn {
+                spawn_worktree: Some(mj_core::worktree_observation::capture_spawn_blocking(
+                    &resolved_working_directory,
+                )),
                 no_github_credentials: args.no_github_credentials,
                 task_name: args.task_name,
                 instructions: instructions.to_owned(),
@@ -1285,6 +1288,7 @@ mod tests {
             assert!(matches!(
                 request.action,
                 SubagentToolAction::Spawn {
+                    spawn_worktree: Some(_),
                     task_type: mj_core::subagent::SubagentTaskType::Straightforward,
                     no_github_credentials: true,
                     ..

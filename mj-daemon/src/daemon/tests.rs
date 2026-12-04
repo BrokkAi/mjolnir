@@ -1820,6 +1820,8 @@ pub(crate) fn runtime_test_subagent(
     parent_session_id: &str,
 ) -> SubagentRecord {
     SubagentRecord {
+        task_type: None,
+        spawn_worktree: None,
         resume_with_parent: false,
         kind: mj_core::subagent::SubagentKind::Worker,
         reviewer_launch: None,
@@ -17091,6 +17093,7 @@ async fn a_failure_after_a_sub_agent_registers_moves_it_to_error() {
         failing_controller_loader,
     ));
     let request = |kind, request_key: &str| mj_controller::controller::RegisterSubagentRequest {
+        spawn_worktree: None,
         no_github_credentials: false,
         kind,
         orchestrator: false,

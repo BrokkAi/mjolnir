@@ -1522,7 +1522,7 @@ func TestARefusedSuspendNamesTheFlagTheUserTypes(t *testing.T) {
 }
 
 // F-11: a destroyed session that never took a prompt was offered `mj resume
-// --wiki`, which then failed with "no prompt to restore from".
+// --history`, which then failed with "no prompt to restore from".
 // Hard-won: 94305629: a never-prompted archived session was offered a resume that always failed.
 func TestAnArchivedRowIsOfferedAResumeOnlyWhenItHasSomethingToRestore(t *testing.T) {
 	row := func(nothingToRestore bool) client.WikiSessionInfo {
@@ -1538,7 +1538,7 @@ func TestAnArchivedRowIsOfferedAResumeOnlyWhenItHasSomethingToRestore(t *testing
 		}
 	}
 	restorable := row(false)
-	if !slices.ContainsFunc(wikiSessionLines(&restorable), func(line string) bool { return strings.Contains(line, "mj resume --wiki w1") }) {
+	if !slices.ContainsFunc(wikiSessionLines(&restorable), func(line string) bool { return strings.Contains(line, "mj resume --history w1") }) {
 		t.Errorf("%q", wikiSessionLines(&restorable))
 	}
 	empty := row(true)

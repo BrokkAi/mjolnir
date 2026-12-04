@@ -3000,6 +3000,8 @@ mod tests {
         d2_session.id = "depth2-worker".into();
         d2_session.state = mj_core::state::SessionState::Running;
         let d2_record = mj_core::subagent::SubagentRecord {
+            task_type: None,
+            spawn_worktree: None,
             resume_with_parent: false,
             kind: mj_core::subagent::SubagentKind::Worker,
             reviewer_launch: None,

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"net/netip"
 	"os"
 	"os/exec"
@@ -1095,10 +1096,16 @@ func TestConfiguredApprovalsPreserveOtherProfilesAndSelectGuardians(t *testing.T
 	}
 	configTestLacks(t, configTestTOML(t, config), "[guardian]")
 
-	config.Guardian = GuardianConfig{Enabled: false, LocalClassifier: false, UseGPU: false}
+	gpuDevice := uint32(2)
+	config.Guardian = GuardianConfig{Enabled: false, LocalClassifier: false, UseGPU: false, GpuDevice: &gpuDevice, ContainerPermissions: PermissionModeGuardian}
 	loaded := configTestFromTOML(t, configTestTOML(t, config))
-	if loaded.Guardian != config.Guardian {
+	if !loaded.Guardian.Equal(config.Guardian) {
 		t.Fatalf("round trip [guardian]: %+v", loaded.Guardian)
+	}
+	beyond := uint32(math.MaxInt32) + 1
+	config.Guardian.GpuDevice = &beyond
+	if config.Validate() == nil {
+		t.Fatal("a GPU device index beyond i32 validated")
 	}
 
 	profileOn := NewHarnessProfile(HarnessKindKimi, "/profiles/kimi")
@@ -2800,6 +2807,14 @@ machine = "ec2"
 	}
 	if nitro.ExecutionPolicy() != ExecutionPolicyUnconstrained || !ContainerMemoryIsHardLimit(nitro) {
 		t.Fatal("nitro policy")
+	}
+	guardian := GuardianConfig{Enabled: true, LocalClassifier: true, UseGPU: true, ContainerPermissions: PermissionModeGuardian}
+	recorded := TargetRuntimeSettingsFromTemplateWithGuardian(config.Targets["ec2-nitro"], guardian)
+	if recorded.ExecutionPolicy != ExecutionPolicyConfiguredApprovals {
+		t.Fatalf("recorded policy %v", recorded.ExecutionPolicy)
+	}
+	if TargetRuntimeSettingsFromTemplate(config.Targets["ec2-nitro"]).ExecutionPolicy != ExecutionPolicyUnconstrained {
+		t.Fatal("a template recorded without a guardian setting is unconstrained")
 	}
 	configTestWrite(t, path, source+"memory_hard_limit = false\n")
 	configTestContains(t, configTestLoadError(t, path), "cannot disable memory_hard_limit")

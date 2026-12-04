@@ -70,7 +70,7 @@ func TestTheSessionwikiPageEstimatesWhatAnArchiveWindowWouldReclaim(t *testing.T
 	}
 
 	dashboard.ArchiveSpacePreviewed(generation, nil, used, nil)
-	if never := rendered(); !strings.Contains(never, "Never · sessions use 4.8G") {
+	if never := rendered(); !strings.Contains(never, "Sessions use 4.8G (40 sessions)") {
 		t.Fatalf("the row must report the space sessions use:\n%s", never)
 	}
 
@@ -104,12 +104,12 @@ func TestTheSessionwikiPageEstimatesWhatAnArchiveWindowWouldReclaim(t *testing.T
 	dashboard.ArchiveSpacePreviewed(generation, &thirty, current, nil)
 	// The estimate follows pending text and stays under the same field after
 	// apply.
-	if editing := rendered(); !strings.Contains(editing, "would reclaim 1.2G of 4.8G (12 of 40 sessions)") ||
-		strings.Contains(editing, "30 · would reclaim") {
+	if editing := rendered(); !strings.Contains(editing, "Would reclaim 1.2G of 4.8G (12 of 40 sessions)") ||
+		strings.Contains(editing, "30 · Would reclaim") {
 		t.Fatalf("the editor must show what the typed value would reclaim:\n%s", editing)
 	}
 	dashboard.HandleKey(key(tea.KeyEnter))
-	if reclaim := rendered(); !strings.Contains(reclaim, "would reclaim 1.2G of 4.8G (12 of 40 sessions)") {
+	if reclaim := rendered(); !strings.Contains(reclaim, "Would reclaim 1.2G of 4.8G (12 of 40 sessions)") {
 		t.Fatalf("the row must report what the saved value would reclaim:\n%s", reclaim)
 	}
 }
@@ -286,5 +286,46 @@ func TestEnvironmentCollectionShortcutsRemainActiveAfterInlineEdits(t *testing.T
 	dashboard.HandleKey(key(tea.KeyBackspace))
 	if path := setupDialog(t, dashboard).path; !slices.Equal(path, []string{"profiles", "claude-1"}) {
 		t.Fatalf("Backspace must navigate from the collection's Page button: %v", path)
+	}
+}
+
+func TestSavedArchiveWindowDistinguishesPendingAndDraftReclaim(t *testing.T) {
+	configuration := config()
+	thirtyDays := uint32(30)
+	configuration.Sessionwiki.ArchiveAfterDays = &thirtyDays
+	dialog := newSetupDialog(&configuration)
+	dialog.path = []string{"sessionwiki"}
+	preview := core.ArchiveSpacePreview{
+		Sessions:            40,
+		Bytes:               5_153_960_755,
+		ReclaimableSessions: 0,
+		ReclaimableBytes:    0,
+	}
+	estimate := func(key *uint32) string {
+		dialog.archiveSpacePreview = &ArchiveSpacePreviewState{
+			key:    key,
+			result: ArchiveSpacePreviewResultReady{value: preview},
+		}
+		text, ok := dialog.archiveSpaceEstimate()
+		if !ok {
+			t.Fatal("no estimate")
+		}
+		return text
+	}
+	if got := estimate(&thirtyDays); got != "Sessions use 4.8G (40 sessions)" {
+		t.Fatalf("estimate = %q", got)
+	}
+	preview.ReclaimableSessions, preview.ReclaimableBytes = 12, 1_288_490_188
+	if got := estimate(&thirtyDays); got != "Sessions use 4.8G (40 sessions) · 1.2G (12) awaiting archive" {
+		t.Fatalf("estimate = %q", got)
+	}
+	fifteen := uint32(15)
+	setupValueInsert(&dialog.draft, []string{"sessionwiki"}, "archive_after_days", int64(15))
+	if got := estimate(&fifteen); got != "Would reclaim 1.2G of 4.8G (12 of 40 sessions)" {
+		t.Fatalf("estimate = %q", got)
+	}
+	setupValueInsert(&dialog.draft, []string{"sessionwiki"}, "archive_after_days", nil)
+	if got := estimate(nil); got != "Keeps all sessions · sessions use 4.8G (40 sessions)" {
+		t.Fatalf("estimate = %q", got)
 	}
 }

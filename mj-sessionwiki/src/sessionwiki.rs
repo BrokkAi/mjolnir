@@ -4992,6 +4992,8 @@ mod tests {
 
     fn child(child_session_id: &str, parent_session_id: &str) -> mj_core::subagent::SubagentRecord {
         mj_core::subagent::SubagentRecord {
+            task_type: None,
+            spawn_worktree: None,
             resume_with_parent: false,
             kind: mj_core::subagent::SubagentKind::Worker,
             reviewer_launch: None,
@@ -5657,6 +5659,8 @@ mod tests {
         state.subagents.insert(
             mj_child_id.to_owned(),
             mj_core::subagent::SubagentRecord {
+                task_type: None,
+                spawn_worktree: None,
                 resume_with_parent: false,
                 kind: mj_core::subagent::SubagentKind::Worker,
                 reviewer_launch: None,

@@ -1079,6 +1079,8 @@ fn startup_cleanup_fixture_on(
     crate::database::register_subagent_with_startup(
         &child,
         &mj_core::subagent::SubagentRecord {
+            task_type: None,
+            spawn_worktree: None,
             resume_with_parent: false,
             kind: mj_core::subagent::SubagentKind::Worker,
             reviewer_launch: None,
