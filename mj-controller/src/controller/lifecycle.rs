@@ -714,6 +714,7 @@ impl Controller {
             self.record_interrupted_close(session_id, &error)?;
             return Err(error.context(LifecycleFailureReason::SuspendPending));
         }
+        mj_core::test_hooks::reach_test_hook("live_suspend_worker_stopped")?;
         Ok(FinalCheckpointOutcome::Captured(FinalCheckpoint {
             generation: receipt.generation,
             sync_exclusion,

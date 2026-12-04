@@ -30,6 +30,7 @@ HOOKS = [
     "live_sync_build_before_publish",
     "live_sync_worker_prepared",
     "live_suspend_published_intent",
+    "live_suspend_worker_stopped",
 ]
 
 
@@ -278,7 +279,7 @@ def run_hook(lab: Lab, hook: str) -> None:
 
     start_session(lab, title)
 
-    if hook == "live_suspend_published_intent":
+    if hook in {"live_suspend_published_intent", "live_suspend_worker_stopped"}:
         session = wait_session(lab, title, {"running"})
         session_id = str(session["id"])
         raw = lab.project / "raw-sentinel"
