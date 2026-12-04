@@ -338,31 +338,38 @@ async fn deliver_session_events_with_machine(
     use mj_core::mailbox::delivery_machine::{
         self, AttemptResult, DeliveryEffect, DeliveryEvent, RowEvent,
     };
-    let mut entries = events.into_iter();
-    while let [
-        DeliveryEffect::Submit {
-            key: selected,
-            command_id,
-        },
-    ] = delivery_machine::step(machine, DeliveryEvent::Sweep).as_slice()
-    {
-        let command_id = command_id.clone();
-        let entry = entries
-            .next()
-            .expect("delivery machine selects a queued row");
-        debug_assert_eq!(selected, &entry.event_key);
+    for entry in events {
         if stop.is_cancelled() {
             return None;
         }
+        let attempt_id = match mj_core::relay::new_command_id("mailbox-attempt") {
+            Ok(id) => id,
+            Err(error) => {
+                tracing::warn!(%session_id, event_key = %entry.event_key, %error, "could not create mailbox attempt identifier");
+                return Some(entry.event_key);
+            }
+        };
+        let DeliveryEffect::PersistRow {
+            key: selected,
+            event: RowEvent::BeginAttempt { command_id, .. },
+        } = delivery_machine::step(
+            machine,
+            DeliveryEvent::Sweep {
+                attempt_id: attempt_id.clone(),
+            },
+        )
+        .pop()
+        .expect("delivery machine must prepare the next row")
+        else {
+            unreachable!("delivery machine must prepare the next row")
+        };
+        debug_assert_eq!(selected, entry.event_key);
         let event = match serde_json::from_str::<mj_core::mailbox::MailboxEvent>(&entry.event_json)
         {
             Ok(event) => event,
             Err(error) => {
                 tracing::error!(%session_id, event_key = %entry.event_key, %error, "mailbox outbox row contains an invalid event");
-                delivery_machine::step(
-                    machine,
-                    DeliveryEvent::AttemptResult(AttemptResult::Discarded),
-                );
+                delivery_machine::step(machine, DeliveryEvent::AttemptSkipped);
                 continue;
             }
         };
@@ -374,6 +381,7 @@ async fn deliver_session_events_with_machine(
             event,
             entry.unpark,
             machine,
+            (&command_id, &attempt_id),
         )
         .await
         {
@@ -384,6 +392,7 @@ async fn deliver_session_events_with_machine(
                         RowEvent::Accepted {
                             command_id: mark_id,
                             ordinal,
+                            attempt_id: receipt_attempt,
                         },
                 } = delivery_machine::step(
                     machine,
@@ -395,7 +404,12 @@ async fn deliver_session_events_with_machine(
                     unreachable!("accepted row effect")
                 };
                 match mj_core::runtime::spawn_blocking(move || {
-                    mj_controller::database::mark_mailbox_event_accepted(&key, &mark_id, ordinal)
+                    mj_controller::database::mark_mailbox_event_accepted_for_attempt(
+                        &key,
+                        &mark_id,
+                        ordinal,
+                        &receipt_attempt,
+                    )
                 })
                 .await
                 {
@@ -441,6 +455,7 @@ async fn deliver_session_events_with_machine(
                     event:
                         RowEvent::Failed {
                             reason: persisted_reason,
+                            attempt_id: failure_attempt,
                         },
                 } = delivery_machine::step(
                     machine,
@@ -451,8 +466,17 @@ async fn deliver_session_events_with_machine(
                 else {
                     unreachable!("failure effect")
                 };
-                match mj_core::runtime::spawn_blocking(move || {
-                    mj_controller::database::mark_mailbox_event_failed(&key, &persisted_reason)
+                match mj_core::runtime::spawn_blocking(move || match failure_attempt {
+                    Some(attempt) => {
+                        mj_controller::database::mark_mailbox_event_failed_for_attempt(
+                            &key,
+                            &persisted_reason,
+                            &attempt,
+                        )
+                    }
+                    None => {
+                        mj_controller::database::mark_mailbox_event_failed(&key, &persisted_reason)
+                    }
                 })
                 .await
                 {
@@ -462,9 +486,9 @@ async fn deliver_session_events_with_machine(
                             %session_id,
                             event_key = %entry.event_key,
                             %reason,
-                            "mailbox event cannot be delivered to this worker and was marked failed"
+                            "mailbox delivery disposition was recorded"
                         );
-                        note_settled(&session_id, &entry.event_key, created_at_ms, "failed");
+                        note_settled(&session_id, &entry.event_key, created_at_ms, "settled");
                     }
                     Ok(Err(error)) => {
                         tracing::warn!(%session_id, event_key = %entry.event_key, %error, "failed to persist mailbox delivery failure; event remains pending");
@@ -521,6 +545,21 @@ pub(crate) async fn deliver_mailbox_event(
             key: event.key.clone(),
         }],
     );
+    let attempt_id = mj_core::relay::new_command_id("mailbox-attempt")?;
+    let delivery_machine::DeliveryEffect::PersistRow {
+        event: delivery_machine::RowEvent::BeginAttempt { command_id, .. },
+        ..
+    } = delivery_machine::step(
+        &mut machine,
+        delivery_machine::DeliveryEvent::Sweep {
+            attempt_id: attempt_id.clone(),
+        },
+    )
+    .pop()
+    .expect("test delivery must prepare")
+    else {
+        unreachable!("test delivery must prepare")
+    };
     deliver_mailbox_event_with_machine(
         state,
         sessions,
@@ -528,6 +567,7 @@ pub(crate) async fn deliver_mailbox_event(
         event,
         unpark_parked,
         &mut machine,
+        (&command_id, &attempt_id),
     )
     .await
 }
@@ -539,6 +579,7 @@ async fn deliver_mailbox_event_with_machine(
     mut event: mj_core::mailbox::MailboxEvent,
     unpark_parked: bool,
     machine: &mut mj_core::mailbox::delivery_machine::RecipientDelivery,
+    (command_id, attempt_id): (&str, &str),
 ) -> Result<MailboxEventDelivery> {
     let Some(record) = state.session_record(session_id) else {
         return Ok(pending("the daemon has no record of the session"));
@@ -643,6 +684,24 @@ async fn deliver_mailbox_event_with_machine(
         [DeliveryEffect::Proceed] => {}
         _ => unreachable!("worker observation has one effect"),
     }
+    let (key, command, token) = (
+        event.key.clone(),
+        command_id.to_owned(),
+        attempt_id.to_owned(),
+    );
+    let started = mj_core::runtime::spawn_blocking(move || {
+        mj_controller::database::begin_mailbox_attempt(&key, &command, &token)
+    })
+    .await
+    .context("mailbox attempt task failed")??;
+    if !started {
+        return Ok(MailboxEventDelivery::Discarded);
+    }
+    let [DeliveryEffect::Submit { .. }] =
+        delivery_machine::step(machine, DeliveryEvent::AttemptRecorded).as_slice()
+    else {
+        unreachable!("recorded attempt must submit")
+    };
     if let Some(command_id) = quota_command {
         let result = tokio::time::timeout(
             DELIVERY_TIMEOUT,

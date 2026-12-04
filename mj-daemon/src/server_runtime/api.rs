@@ -7238,15 +7238,15 @@ async fn subagent_message_result(
             }
         )
     });
-    let accepted = if let Some(key) = &event_key {
+    let (accepted, uncertainty) = if let Some(key) = &event_key {
         let session = delivery.session_id.clone();
         let key = key.clone();
         blocking("read mailbox receipt", move || {
-            mj_controller::database::mailbox_delivery_state(&session, &key)
+            mj_controller::database::mailbox_delivery_state_and_uncertainty(&session, &key)
         })
         .await?
     } else {
-        mj_controller::database::MailboxDeliveryState::Pending
+        (mj_controller::database::MailboxDeliveryState::Pending, None)
     };
     if let mj_controller::database::MailboxDeliveryState::Failed(reason) = &accepted {
         bail!("message delivery failed: {reason}");
@@ -7257,7 +7257,9 @@ async fn subagent_message_result(
     ) {
         bail!("message was discarded by /clear");
     }
-    let status = if matches!(
+    let status = if uncertainty.is_some() {
+        "uncertain"
+    } else if matches!(
         accepted,
         mj_controller::database::MailboxDeliveryState::Accepted(_)
     ) {
@@ -7268,6 +7270,9 @@ async fn subagent_message_result(
         "submitted"
     };
     let mut result = serde_json::json!({"status": status, "via": delivery.via});
+    if let Some(reason) = uncertainty {
+        result["note"] = format!("Delivery is uncertain: {reason}. The worker may have accepted this message; do not automatically resend it.").into();
+    }
     if let Some(key) = event_key {
         result["event_key"] = key.into();
     }
@@ -7283,7 +7288,9 @@ async fn subagent_message_result(
     if let Some(mode) = delivery.mailbox_delivery {
         result["mailbox_delivery"] = serde_json::to_value(mode)?;
     }
-    if let Some(note) = delivery.note {
+    if let Some(note) = delivery.note
+        && result.get("note").is_none()
+    {
         result["note"] = note.into();
     }
     Ok(result)
