@@ -5,13 +5,6 @@
 
 use super::*;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum StartupFailureOutcome {
-    Settled,
-    Accepted,
-    Deferred,
-}
-
 /// How long a whole park may run: an idle reservation, one stop, one write.
 const PARK_TIMEOUT: Duration = Duration::from_secs(120);
 
@@ -174,7 +167,7 @@ impl RuntimeState {
         child_session_id: &str,
         group_id: &str,
         cause: &str,
-    ) -> Result<StartupFailureOutcome> {
+    ) -> Result<bool> {
         use mj_controller::controller::ParkOutcome;
 
         let (parent_session_id, is_reviewer) = self
@@ -201,9 +194,8 @@ impl RuntimeState {
                         session_id = child_session_id,
                         "child worker took work before startup rejection settled"
                     );
-                    return Ok(StartupFailureOutcome::Accepted);
+                    return Ok(false);
                 }
-                ParkOutcome::Deferred => return Ok(StartupFailureOutcome::Deferred),
                 ParkOutcome::NotRunning => ensure!(
                     startup_worker_stopped(child_session_id).await?,
                     "child worker termination is still unconfirmed"
@@ -228,7 +220,7 @@ impl RuntimeState {
                 "could not enqueue the parent's finished child reports after startup failure"
             );
         }
-        Ok(StartupFailureOutcome::Settled)
+        Ok(true)
     }
 
     /// The park lifecycle: stop an idle child's worker and record it
@@ -313,7 +305,7 @@ impl RuntimeState {
                     session_id = child_session_id,
                     "parking deferred while worker lifecycle is busy"
                 );
-                return Ok(mj_controller::controller::ParkOutcome::Deferred);
+                return Ok(mj_controller::controller::ParkOutcome::Busy);
             }
             result => result?,
         };

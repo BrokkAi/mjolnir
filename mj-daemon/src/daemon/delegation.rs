@@ -1152,8 +1152,7 @@ async fn settle_child(
         return Ok(ChildCompletion::Draining);
     };
     match backend.park_subagent(&child_id).await? {
-        mj_controller::controller::ParkOutcome::Busy
-        | mj_controller::controller::ParkOutcome::Deferred => Ok(ChildCompletion::RetryPark),
+        mj_controller::controller::ParkOutcome::Busy => Ok(ChildCompletion::RetryPark),
         mj_controller::controller::ParkOutcome::Parked
         | mj_controller::controller::ParkOutcome::NotRunning => Ok(ChildCompletion::Settled),
     }
