@@ -21,6 +21,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -215,6 +216,9 @@ func entryToolDetailRevision(entry *core.ChatEntry) (ToolDetailRevision, bool) {
 
 type TranscriptRenderCache struct {
 	theme core.UiTheme
+	// localDay is the local day the rows were drawn on: a timestamp shows its
+	// date only on another day, so a new day redraws them.
+	localDay chatLocalDay
 	// ascii is whether the rows were drawn with the ASCII symbol set; a
 	// change of set redraws them, like a change of palette.
 	ascii                    bool
@@ -229,6 +233,23 @@ type TranscriptRenderCache struct {
 	// drops them on a session switch.
 	hydratedToolDetails map[string]hydratedToolDetailState
 }
+
+// chatLocalDay is a day of the local calendar (chrono's NaiveDate of
+// Local::now()).
+type chatLocalDay struct {
+	year  int
+	month time.Month
+	day   int
+}
+
+// dayOf is the calendar day of t in its own zone.
+func dayOf(t time.Time) chatLocalDay {
+	year, month, day := t.Date()
+	return chatLocalDay{year, month, day}
+}
+
+// chatLocalToday is today's date in the local zone.
+func chatLocalToday() chatLocalDay { return dayOf(time.Now().Local()) }
 
 // hydratedToolDetailState is a value of
 // TranscriptRenderCache.hydratedToolDetails, Rust's
@@ -763,18 +784,20 @@ func resizeCachedEntries(entries []*CachedEntry, n int) []*CachedEntry {
 	return append(entries, make([]*CachedEntry, n-len(entries))...)
 }
 
-// prepareRenderCache drops rows invalidated by width, rendering mode, tool
-// display, or palette changes, and sizes the cache to the current entry
-// count.
+// prepareRenderCache drops rows invalidated by rendering settings or the
+// local day changing, and sizes the cache to the current entry count.
 func prepareRenderCache(entries []core.ChatEntry, cache *TranscriptRenderCache, width int, mode client.TranscriptRenderMode, tools ToolDisplay, expandedToolCalls map[uint64]struct{}, expandedDisclosures map[TranscriptDisclosureId]struct{}) {
+	localDay := chatLocalToday()
 	modeChanged := cache.mode != mode || cache.tools != tools
 	collapseInputFingerprint := client.CollapseRevisionFingerprint(entries)
 	if cache.width != width ||
 		modeChanged ||
+		cache.localDay != localDay ||
 		cache.theme != Current() ||
 		cache.ascii != ASCII() ||
 		!maps.Equal(cache.expandedDisclosures, expandedDisclosures) {
 		cache.theme = Current()
+		cache.localDay = localDay
 		cache.ascii = ASCII()
 		cache.width = width
 		cache.mode = mode
@@ -885,6 +908,7 @@ func cachedEntryLines(entries []core.ChatEntry, cache *TranscriptRenderCache, in
 func defaultTranscriptRenderCache() TranscriptRenderCache {
 	return TranscriptRenderCache{
 		theme:               Current(),
+		localDay:            chatLocalToday(),
 		ascii:               ASCII(),
 		mode:                client.TranscriptRenderModeRich,
 		tools:               DefaultToolDisplay(),
@@ -1426,15 +1450,7 @@ func (s *ChatState) viewport(width int, height int) TranscriptViewport {
 		}
 	}
 	trailing := s.trailingEntries()
-	prepareRenderCache(
-		s.entries,
-		&s.renderCache,
-		width,
-		s.renderMode,
-		s.toolDisplay,
-		s.expandedToolCalls,
-		s.expandedDisclosures,
-	)
+	s.prepareEntryRowsAtWidth(width)
 	top := AnchorRow{}
 	if len(s.entries) == 0 && len(trailing) == 0 {
 		return TranscriptViewport{
@@ -1630,15 +1646,29 @@ func (s *ChatState) activeTerminalFallback() (core.ChatEntry, bool) {
 // so doing the whole collapse pass again for every zero-row member would be
 // quadratic.
 func (s *ChatState) prepareEntryRows() {
+	s.prepareEntryRowsAtWidth(s.renderCache.width)
+}
+
+// transcriptDayChanged is whether the local day has moved on since the rows
+// were drawn.
+func (s *ChatState) transcriptDayChanged() bool {
+	return s.renderCache.width != 0 && s.renderCache.localDay != chatLocalToday()
+}
+
+func (s *ChatState) prepareEntryRowsAtWidth(width int) {
+	previousDay := s.renderCache.localDay
 	prepareRenderCache(
 		s.entries,
 		&s.renderCache,
-		s.renderCache.width,
+		width,
 		s.renderMode,
 		s.toolDisplay,
 		s.expandedToolCalls,
 		s.expandedDisclosures,
 	)
+	if s.renderCache.localDay != previousDay {
+		s.renderCacheGeneration++
+	}
 }
 
 // entryRows is the rendered row count for one entry after prepareEntryRows.
