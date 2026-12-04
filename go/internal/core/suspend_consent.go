@@ -754,10 +754,13 @@ func (p *SuspendPreflight) UntrackedCount() int {
 func (p *SuspendPreflight) HasWarnings() bool {
 	return p.UntrackedCount() > 0 ||
 		len(p.Operations) > 0 ||
-		p.Raw ||
 		p.Interrupting ||
 		len(p.ChildrenNotHandedBack) > 0 ||
 		p.OwningChildrenToSuspend > 0
+}
+
+func (p *SuspendPreflight) RequiresConfirmation() bool {
+	return p.HasBlockers() || p.HasWarnings() || p.Raw
 }
 
 func (p *SuspendPreflight) ShownUntrackedConsent() UntrackedConsent {
