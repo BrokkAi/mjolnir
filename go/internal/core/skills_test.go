@@ -887,6 +887,11 @@ func TestNonUtf8SkillsEntriesAreSkippedWithoutLosingValidSkills(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("a file name that is not UTF-8 needs Unix")
 	}
+	// macOS filesystems reject non-UTF-8 names with EILSEQ, so the names this
+	// test needs can only exist where the platform allows arbitrary bytes.
+	if runtime.GOOS == "darwin" {
+		t.Skip("macOS rejects a file name that is not UTF-8")
+	}
 	root := t.TempDir()
 	shared := filepath.Join(root, "shared")
 	home := filepath.Join(root, "home")
