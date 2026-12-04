@@ -80,8 +80,9 @@ type GithubWatchHost interface {
 	// stops an in-flight poll.
 	GithubEventsEnabled() bool
 
-	// GithubTokenForRepository is a GitHub credential scoped to the
-	// repository, falling back to the session's; nil polls anonymously.
+	// GithubTokenForRepository is the GitHub token for polling owner/repo
+	// on behalf of sessionID, nil when the host has none (Rust's
+	// `github_token_for_repository`, which has no doc comment).
 	GithubTokenForRepository(ctx context.Context, owner, repo, sessionID string) (*string, error)
 }
 

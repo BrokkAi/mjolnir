@@ -1241,7 +1241,7 @@ func probeUserManager(environment map[string]string) error {
 }
 
 func probeUserManagerWithTimeout(environment map[string]string, timeout time.Duration) error {
-	output, err := core.RunWithDeadline(userSystemctl(environment, "--user", "show-environment"), timeout, "systemd command")
+	output, err := runSystemdCommand(userSystemctl(environment, "--user", "show-environment"), timeout, "systemd command")
 	switch {
 	case err != nil:
 		return fmt.Errorf("start user manager probe: %w", err)
@@ -1373,7 +1373,7 @@ func launchWaiterServiceWithTimeouts(waiter *exec.Cmd, loginEnvironment map[stri
 	if err := prepareDaemonLog(absoluteLog); err != nil {
 		return nil, "", nil, false, err
 	}
-	result, err := core.RunWithDeadline(command, startTimeout, "systemd command")
+	result, err := runSystemdCommand(command, startTimeout, "systemd command")
 	if err != nil {
 		return nil, "", nil, false, err
 	}
@@ -1399,7 +1399,7 @@ func launchWaiterServiceWithTimeouts(waiter *exec.Cmd, loginEnvironment map[stri
 		slog.Warn("daemon waiter service start was ambiguous; waiting for the instance owner", "stderr", core.LossyUTF8(result.Stderr))
 		return nil, unit, serviceControlEnvironment(environment), true, nil
 	}
-	output, err := core.RunWithDeadline(userSystemctl(environment, "--user", "show", "--value", "--property=MainPID", unit), queryTimeout, "systemd command")
+	output, err := runSystemdCommand(userSystemctl(environment, "--user", "show", "--value", "--property=MainPID", unit), queryTimeout, "systemd command")
 	switch {
 	case err != nil:
 		slog.Warn("could not query daemon waiter MainPID", "error", err)
@@ -1451,7 +1451,7 @@ func queryServiceStateWithTimeout(environment map[string]string, unit string, ti
 	queryEnvironment := maps.Clone(environment)
 	// systemctl's connection errors are parsed below; keep them stable.
 	queryEnvironment["LC_ALL"] = "C"
-	output, err := core.RunWithDeadline(userSystemctl(queryEnvironment, "--user", "show", "--property=LoadState,ActiveState,Job", unit), timeout, "systemd command")
+	output, err := runSystemdCommand(userSystemctl(queryEnvironment, "--user", "show", "--property=LoadState,ActiveState,Job", unit), timeout, "systemd command")
 	if err != nil {
 		slog.Warn("could not query daemon waiter service state", "error", err)
 		return nil, nil
