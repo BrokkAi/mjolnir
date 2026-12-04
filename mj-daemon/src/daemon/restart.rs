@@ -402,13 +402,19 @@ impl RuntimeState {
                     mj_controller::controller::lifecycle::SuspendSettlement::TemporaryStop,
                     mj_controller::controller::lifecycle::SourceTargetDisposition::RetainForInPlaceSwap,
                 )).await?;
+                record = controller
+                    .state
+                    .sessions
+                    .get(session_id)
+                    .with_context(|| format!("unknown session {session_id}"))?
+                    .clone();
             } else {
                 ensure!(
                     intent.phase == mj_controller::database::SessionRestartPhase::RestoringInPlace,
                     "Restart generation exists without a sealed source or an in-place restore"
                 );
             }
-            mirror_ready = true;
+            mirror_ready = mj_controller::database::load_suspend_generation(session_id)?.is_some();
         }
 
         if !mirror_ready && !restart_checkpoint_matches(&record, &intent) {

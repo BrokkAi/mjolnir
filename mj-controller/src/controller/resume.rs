@@ -309,7 +309,7 @@ pub(super) fn verify_published_mirror(
         .map(|(verified, _)| verified)
 }
 
-fn verify_published_mirror_scope(
+pub(super) fn verify_published_mirror_scope(
     session_id: &str,
     generation: &crate::database::SessionMirrorRecord,
     scope: RestoreScope,
@@ -334,6 +334,13 @@ fn verify_published_mirror_scope(
     );
     if scope == RestoreScope::GitOnly {
         manifest.files.retain(|file| file.path.starts_with("git/"));
+    } else if scope == RestoreScope::NativeOnly {
+        manifest.files.retain(|file| !file.path.starts_with("git/"));
+        manifest.repositories_covered.clear();
+        manifest.retained_checkouts.clear();
+        manifest.git_ordinals.clear();
+        manifest.git_ordinal = None;
+        manifest.git = mj_core::relay::GitCapture::Borrowed;
     }
     let directory = mj_core::config::DataLayout::current().session_mirror_build_dir(session_id, "");
     let verified =
@@ -373,6 +380,7 @@ impl RestoreSelection {
 pub(super) enum RestoreScope {
     FullRestore,
     GitOnly,
+    NativeOnly,
 }
 
 pub(super) fn select_restore_source(
@@ -455,7 +463,8 @@ pub(super) fn select_restore_source(
         let result = (|| -> Result<_> {
             let (mut verified, fields) =
                 verify_published_mirror_scope(&session.id, &mirror, scope)?;
-            let missing = if verified.manifest().history_only && scope == RestoreScope::FullRestore
+            let missing = if scope == RestoreScope::NativeOnly
+                || verified.manifest().history_only && scope == RestoreScope::FullRestore
             {
                 Vec::new()
             } else {

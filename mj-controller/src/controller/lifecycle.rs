@@ -247,7 +247,7 @@ impl Controller {
                                 *held_relay = Some(ControllerRelayLease::Managed { handle, lease: Some(lease) });
                             }
                             needs_upgrade = held_relay.as_mut().unwrap().connection_mut().protocol_version()
-                                < mj_core::relay::RELAY_LIVE_SYNC_PROTOCOL;
+                                < mj_core::relay::RELAY_SYNC_REPORT_DIRECTORIES_PROTOCOL;
                         }
                         if needs_upgrade {
                             let upgrade = async {
@@ -269,7 +269,7 @@ impl Controller {
                                 ).await?;
                                 needs_upgrade = !attempt.worker_capable(executor)?
                                     || (mirror_suspend && relay.connection_mut().protocol_version()
-                                        < mj_core::relay::RELAY_LIVE_SYNC_PROTOCOL);
+                                        < mj_core::relay::RELAY_SYNC_REPORT_DIRECTORIES_PROTOCOL);
                                 relay.release();
                             }
                             if needs_upgrade {
@@ -294,7 +294,7 @@ impl Controller {
                             });
                         }
                         if mirror_suspend && let Some(relay) = held_relay.as_mut()
-                            && relay.connection_mut().protocol_version() < mj_core::relay::RELAY_LIVE_SYNC_PROTOCOL
+                            && relay.connection_mut().protocol_version() < mj_core::relay::RELAY_SYNC_REPORT_DIRECTORIES_PROTOCOL
                         {
                             return Err(checkpoint_worker_upgrade_error(
                                 anyhow::anyhow!("upgraded worker does not support final live sync"), true,
@@ -637,7 +637,8 @@ impl Controller {
                 }
             }
             if held_relay.as_mut().is_some_and(|relay| {
-                relay.connection_mut().protocol_version() < mj_core::relay::RELAY_LIVE_SYNC_PROTOCOL
+                relay.connection_mut().protocol_version()
+                    < mj_core::relay::RELAY_SYNC_REPORT_DIRECTORIES_PROTOCOL
             }) {
                 if let Some(relay) = held_relay.take() {
                     relay.release();
@@ -689,7 +690,8 @@ impl Controller {
                 }
             }
             let relay = held_relay.as_mut().context("handoff has no relay")?;
-            if relay.connection_mut().protocol_version() < mj_core::relay::RELAY_LIVE_SYNC_PROTOCOL
+            if relay.connection_mut().protocol_version()
+                < mj_core::relay::RELAY_SYNC_REPORT_DIRECTORIES_PROTOCOL
             {
                 let error = checkpoint_worker_upgrade_error(
                     anyhow::anyhow!("upgraded worker does not support final live sync"),
@@ -817,7 +819,8 @@ impl Controller {
         // Recovery may reattach an older checkpoint-only worker. Replace it
         // with the current build before asking the actor for its final sync.
         if held_relay.as_mut().is_some_and(|relay| {
-            relay.connection_mut().protocol_version() < mj_core::relay::RELAY_LIVE_SYNC_PROTOCOL
+            relay.connection_mut().protocol_version()
+                < mj_core::relay::RELAY_SYNC_REPORT_DIRECTORIES_PROTOCOL
         }) {
             if let Some(relay) = held_relay.take() {
                 relay.release();
@@ -854,7 +857,8 @@ impl Controller {
                         .context(LifecycleFailureReason::Checkpoint));
                 }
             };
-            if relay.connection_mut().protocol_version() < mj_core::relay::RELAY_LIVE_SYNC_PROTOCOL
+            if relay.connection_mut().protocol_version()
+                < mj_core::relay::RELAY_SYNC_REPORT_DIRECTORIES_PROTOCOL
             {
                 relay.release();
                 let error = checkpoint_worker_upgrade_error(
@@ -969,7 +973,7 @@ impl Controller {
                 .await
                 .context(LifecycleFailureReason::Checkpoint));
         }
-        match self.verify_suspend_generation(session_id, receipt.generation, executor) {
+        match self.verify_suspend_generation(session_id, receipt.generation, executor, handoff) {
             Ok(()) => (),
             Err(error) => {
                 return Err(self
@@ -2823,6 +2827,11 @@ impl Controller {
                             admission, session_id, executor, Some(manager), None, &previous,
                             &mut held_relay, anyhow::anyhow!("Restart was interrupted before its checkpoint was sealed; source retained"),
                         ).await;
+                        if self.state.sessions[session_id].state == SessionState::Running
+                            && crate::database::load_suspend_generation(session_id)?.is_none()
+                        {
+                            return Ok(false);
+                        }
                         return Err(error);
                     }
                 }
@@ -2846,6 +2855,7 @@ impl Controller {
                     &mirror,
                     history_only,
                     executor,
+                    false,
                 )
                 .with_context(recovery_message)?;
                 if mirror.generation > generation {
@@ -2856,7 +2866,7 @@ impl Controller {
             } else {
                 match current.as_ref() {
                     Some(mirror) if mirror.generation == generation => verify_published_suspend_mirror(
-                        session_id, &self.state.sessions[session_id], &self.config, mirror, history_only, executor,
+                        session_id, &self.state.sessions[session_id], &self.config, mirror, history_only, executor, disposition == SourceTargetDisposition::RetainForInPlaceSwap,
                     )
                     .err()
                     .map(|error| anyhow::anyhow!("suspend recovery copy failed verification: {error:#}")),
@@ -3587,6 +3597,7 @@ impl Controller {
         session_id: &str,
         generation: i64,
         executor: &(impl CommandExecutor + Sync),
+        native_only: bool,
     ) -> Result<()> {
         let session = self
             .state
@@ -3612,6 +3623,7 @@ impl Controller {
             &mirror,
             history_only,
             executor,
+            native_only,
         )
         .context("suspend mirror failed verification before teardown")?;
         Ok(())
@@ -3644,7 +3656,7 @@ impl Controller {
                 )
                 .await);
         }
-        self.verify_suspend_generation(session_id, generation, executor)?;
+        self.verify_suspend_generation(session_id, generation, executor, false)?;
         ensure!(
             attempt.already_quiescent()
                 || (attempt.request_recorded() && attempt.receipt(executor)?.is_some()),
@@ -3701,7 +3713,7 @@ impl Controller {
                 sync_exclusion,
             ),
             SourceTargetDisposition::RetainForInPlaceSwap => {
-                self.verify_suspend_generation(session_id, generation, executor)?;
+                self.verify_suspend_generation(session_id, generation, executor, true)?;
                 Ok(false)
             }
         }
@@ -3753,7 +3765,7 @@ impl Controller {
                         "refusing to destroy session {session_id}: verified checkpoint gate is stale"
                     ),
                     VerifiedSuspendSource::Mirror(generation) => {
-                        self.verify_suspend_generation(session_id, generation, executor)?;
+                        self.verify_suspend_generation(session_id, generation, executor, false)?;
                     }
                 }
                 if session.state == SessionState::Closing {
@@ -4734,8 +4746,18 @@ fn verify_published_suspend_mirror(
     mirror: &crate::database::SessionMirrorRecord,
     history_only: bool,
     executor: &impl CommandExecutor,
+    native_only: bool,
 ) -> Result<()> {
-    let verified = super::resume::verify_published_mirror(session_id, mirror)?;
+    let verified = if native_only {
+        super::resume::verify_published_mirror_scope(
+            session_id,
+            mirror,
+            super::resume::RestoreScope::NativeOnly,
+        )?
+        .0
+    } else {
+        super::resume::verify_published_mirror(session_id, mirror)?
+    };
     let manifest = verified.manifest();
     ensure!(
         manifest.history_only == history_only,
@@ -4762,6 +4784,9 @@ fn verify_published_suspend_mirror(
         projection.applied_event_ordinal >= fields.ordinal,
         "mirror projection does not cover worker fields"
     );
+    if native_only {
+        return Ok(());
+    }
     let worktree = record.managed_worktree.as_deref();
     let destination = config
         .targets

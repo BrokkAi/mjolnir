@@ -3994,7 +3994,7 @@ async fn final_sync_failure_retains_the_stopped_checkout() {
         .env("MJ_INSTANCE", "final-suspend-failure")
         .env(
             mj_core::test_hooks::latch_relay::LATCH_RELAY_MAX_PROTOCOL,
-            "104",
+            mj_core::relay::RELAY_SYNC_REPORT_DIRECTORIES_PROTOCOL.to_string(),
         )
         .isolated_store(directory.path())
         .run();
@@ -4115,7 +4115,7 @@ fn lifecycle_refuses_to_destroy_from_replaced_suspend_generation() {
         let owner = crate::worker_lifecycle::require(id).unwrap();
         let _guard = hold_live_sync_on_blocking_thread(&owner).unwrap();
         let error = controller
-            .verify_suspend_generation(id, 1, &ProcessExecutor)
+            .verify_suspend_generation(id, 1, &ProcessExecutor, false)
             .unwrap_err();
         assert!(format!("{error:#}").contains("no longer published"));
     });
@@ -4493,6 +4493,7 @@ async fn lifecycle_recovers_published_suspend_and_seals_newer_destroying_generat
                 &mirror,
                 history_only,
                 &ProcessExecutor,
+                false,
             )
             .unwrap();
             if history_only {
@@ -4504,6 +4505,7 @@ async fn lifecycle_recovers_published_suspend_and_seals_newer_destroying_generat
                         &mirror,
                         false,
                         &ProcessExecutor,
+                        false,
                     )
                     .is_err(),
                     "a full suspend must reject a history-only generation"
@@ -4514,7 +4516,7 @@ async fn lifecycle_recovers_published_suspend_and_seals_newer_destroying_generat
         let recovery = if direct {
             crate::worker_lifecycle::run_admitted(&admission, id, async {
                 let guard = manager.control.hold_live_sync(id).await?;
-                controller.verify_suspend_generation(id, 1, &ProcessExecutor)?;
+                controller.verify_suspend_generation(id, 1, &ProcessExecutor, false)?;
                 if late_delete {
                     std::fs::remove_file(directory.join("fields.json"))?;
                 }
@@ -6190,7 +6192,7 @@ async fn origin_delta_move_reuses_the_source_lease_until_quiescence() {
             .env(CHILD, case)
             .env(
                 mj_core::test_hooks::latch_relay::LATCH_RELAY_MAX_PROTOCOL,
-                mj_core::relay::RELAY_LIVE_SYNC_PROTOCOL.to_string(),
+                mj_core::relay::RELAY_SYNC_REPORT_DIRECTORIES_PROTOCOL.to_string(),
             )
             .env("MJ_INSTANCE", "origin-delta-move-lease")
             .isolated_store(directory.path());
@@ -6274,7 +6276,7 @@ exit 2
     let mut held_relay = source_relay.take().expect("Move holds the live relay");
     assert_eq!(
         held_relay.connection_mut().protocol_version(),
-        mj_core::relay::RELAY_LIVE_SYNC_PROTOCOL
+        mj_core::relay::RELAY_SYNC_REPORT_DIRECTORIES_PROTOCOL
     );
     let pending = "hidden context before origin-delta stop";
     if case != "automatic-busy" {
@@ -6462,7 +6464,7 @@ async fn older_worker_suspend_fails_clearly_when_lease_cannot_be_acquired_withou
         .env("MJ_INSTANCE", "older-worker-busy-lease")
         .env(
             mj_core::test_hooks::latch_relay::LATCH_RELAY_MAX_PROTOCOL,
-            (mj_core::relay::RELAY_LIVE_SYNC_PROTOCOL - 1).to_string(),
+            (mj_core::relay::RELAY_SYNC_REPORT_DIRECTORIES_PROTOCOL - 1).to_string(),
         )
         .env("MJ_WORKER_BINARY", &worker_bin)
         .isolated_store(directory.path())
@@ -6832,6 +6834,38 @@ async fn interrupted_restart_with_sealed_generation_retains_target() {
     )
     .unwrap();
     crate::database::record_suspend_generation(LATCH_RELAY_SESSION, 1, false).unwrap();
+    let mut container_config = controller.config.clone();
+    container_config.targets.insert(
+        "removed-local".into(),
+        TargetTemplate::LocalPodman {
+            container: serde_json::from_value(serde_json::json!({})).unwrap(),
+        },
+    );
+    let mirror = crate::database::load_published_generation(LATCH_RELAY_SESSION)
+        .unwrap()
+        .unwrap();
+    verify_published_suspend_mirror(
+        LATCH_RELAY_SESSION,
+        &controller.state.sessions[LATCH_RELAY_SESSION],
+        &container_config,
+        &mirror,
+        false,
+        &ProcessExecutor,
+        true,
+    )
+    .unwrap();
+    assert!(
+        verify_published_suspend_mirror(
+            LATCH_RELAY_SESSION,
+            &controller.state.sessions[LATCH_RELAY_SESSION],
+            &container_config,
+            &mirror,
+            false,
+            &ProcessExecutor,
+            false
+        )
+        .is_err()
+    );
     let admission = crate::controller::test_support::session_admission(LATCH_RELAY_SESSION);
     let lease = handle.lease_connection(&admission).await.unwrap();
     let mut relay = ControllerRelayLease::Managed {
@@ -6935,7 +6969,7 @@ async fn interrupted_restart_with_unsealed_generation_retains_running_worker() {
     crate::database::publish_generation(LATCH_RELAY_SESSION, 1, 0, "one", "{}", false).unwrap();
     crate::database::record_suspend_generation(LATCH_RELAY_SESSION, 1, false).unwrap();
     let admission = crate::controller::test_support::session_admission(LATCH_RELAY_SESSION);
-    let error = controller
+    let deferred = controller
         .recover_interrupted_close_managed(
             &admission,
             LATCH_RELAY_SESSION,
@@ -6947,8 +6981,8 @@ async fn interrupted_restart_with_unsealed_generation_retains_running_worker() {
             SourceTargetDisposition::RetainForInPlaceSwap,
         )
         .await
-        .unwrap_err();
-    assert!(format!("{error:#}").contains("interrupted before its checkpoint was sealed"));
+        .unwrap();
+    assert!(!deferred);
     assert_eq!(
         controller.state.sessions[LATCH_RELAY_SESSION].state,
         SessionState::Running
