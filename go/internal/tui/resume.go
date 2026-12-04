@@ -1584,6 +1584,13 @@ func (d *DashboardState) ApplyResumeRowsBuild(generation uint64, answer ResumeRo
 		d.resumeRowsIdentity = answer.identity
 		d.resumeHitCounts = answer.hits[:]
 		if dialog := resumeDialogMut(&d.mode); dialog != nil {
+			// The first answer to a new query or tab opens on its best row,
+			// as the synchronous rebuild did; a selection made on the
+			// previous query's rows does not carry over.
+			if dialog.rowsQuery == nil || !dialog.rowsQuery.equal(answer.inputs) {
+				dialog.selected = nil
+				dialog.rowIndex = 0
+			}
 			inputs := answer.inputs
 			dialog.rowsQuery = &inputs
 		}
