@@ -129,8 +129,14 @@ pub(crate) async fn run(
         if maintenance && let Err(error) = reconcile_durable_state(&state, &stop).await {
             tracing::warn!(error = %format!("{error:#}"), "mailbox reconciliation failed; the next sweep will retry");
         }
-        if let Err(error) =
-            process_pending(state.clone(), sessions.clone(), stop.clone(), &mut retries).await
+        if let Err(error) = process_pending(
+            state.clone(),
+            sessions.clone(),
+            stop.clone(),
+            &mut retries,
+            maintenance,
+        )
+        .await
         {
             tracing::warn!(error = %format!("{error:#}"), "mailbox outbox sweep failed; pending rows remain durable");
         }
@@ -204,12 +210,11 @@ struct DeliveryTarget {
 struct Retry {
     event_key: String,
     target: DeliveryTarget,
-    due: tokio::time::Instant,
 }
 
 impl Retry {
-    fn ready(&self, event_key: &str, target: &DeliveryTarget, now: tokio::time::Instant) -> bool {
-        self.event_key != event_key || self.target != *target || now >= self.due
+    fn ready(&self, blocked_present: bool, target: &DeliveryTarget, sweep: bool) -> bool {
+        !blocked_present || self.target != *target || sweep
     }
 }
 
@@ -235,6 +240,7 @@ async fn process_pending(
     sessions: SessionManagerControl,
     stop: CancellationToken,
     retries: &mut HashMap<String, Retry>,
+    sweep: bool,
 ) -> Result<()> {
     let entries = mj_core::runtime::spawn_blocking(|| {
         mj_controller::database::pending_mailbox_events(PENDING_BATCH_PER_SESSION)
@@ -260,7 +266,13 @@ async fn process_pending(
             };
             let target = delivery_target(&state, &sessions, &session_id).await?;
             if retries.get(&session_id).is_some_and(|retry| {
-                !retry.ready(&events[0].event_key, &target, tokio::time::Instant::now())
+                !retry.ready(
+                    events
+                        .iter()
+                        .any(|event| event.event_key == retry.event_key),
+                    &target,
+                    sweep,
+                )
             }) {
                 continue;
             }
@@ -290,7 +302,7 @@ async fn process_pending(
                 match result.context("mailbox delivery task disappeared")? {
                     Ok((session_id, target, pending)) => {
                         if let Some(event_key) = pending {
-                            retries.insert(session_id, Retry { event_key, target, due: tokio::time::Instant::now() + WORKER_SWEEP });
+                            retries.insert(session_id, Retry { event_key, target });
                         } else {
                             retries.remove(&session_id);
                         }
@@ -569,51 +581,52 @@ mod tests {
     // Hard-won: #1740: publication bursts retried one unavailable worker hundreds of times.
     #[tokio::test(start_paused = true)]
     async fn publication_burst_paces_failed_delivery_and_reconnect_retries_immediately() {
+        let notify = Notify::new();
+        let stop = CancellationToken::new();
+        let mut sweep = tokio::time::interval(WORKER_SWEEP);
+        sweep.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        assert_eq!(next_wake(&notify, &mut sweep, &stop).await, Some(true));
         let target = DeliveryTarget {
             state: Some(mj_core::state::SessionState::Running),
             connection: Some((true, 1, Some(65))),
         };
-        let mut retry: Option<Retry> = None;
-        let mut attempts = 0;
+        // A newly enqueued event fails just after the first periodic sweep.
+        tokio::time::advance(Duration::from_millis(100)).await;
+        notify.notify_one();
+        assert_eq!(next_wake(&notify, &mut sweep, &stop).await, Some(false));
+        let retry = Retry {
+            event_key: "event".into(),
+            target: target.clone(),
+        };
+        let mut attempts = 1;
         for _ in 0..100 {
-            let now = tokio::time::Instant::now();
-            if retry
-                .as_ref()
-                .is_none_or(|r| r.ready("event", &target, now))
-            {
-                attempts += 1;
-                retry = Some(Retry {
-                    event_key: "event".into(),
-                    target: target.clone(),
-                    due: now + WORKER_SWEEP,
-                });
-            }
             tokio::time::advance(Duration::from_millis(40)).await;
+            notify.notify_one();
+            let tick = next_wake(&notify, &mut sweep, &stop).await.unwrap();
+            if retry.ready(true, &target, tick) {
+                attempts += 1;
+            }
         }
         assert_eq!(attempts, 1);
+        // The next periodic tick retries, even though five seconds have not
+        // elapsed since the failure; notifications never move that tick.
+        tokio::time::advance(Duration::from_millis(900)).await;
+        let tick = next_wake(&notify, &mut sweep, &stop).await.unwrap();
+        assert!(tick);
+        assert!(retry.ready(true, &target, tick));
+        // An earlier malformed row does not hide the blocked event from the
+        // membership check and therefore cannot accelerate its retry.
+        let keys = ["malformed", "event"];
+        assert!(!retry.ready(keys.contains(&retry.event_key.as_str()), &target, false));
+        assert!(retry.ready(false, &target, false));
         let reconnected = DeliveryTarget {
             connection: Some((true, 2, Some(65))),
             ..target.clone()
         };
-        assert!(
-            retry
-                .as_ref()
-                .unwrap()
-                .ready("event", &reconnected, tokio::time::Instant::now())
-        );
-        assert!(
-            retry
-                .as_ref()
-                .unwrap()
-                .ready("new-event", &target, tokio::time::Instant::now())
-        );
-        tokio::time::advance(Duration::from_secs(1)).await;
-        assert!(
-            retry
-                .as_ref()
-                .unwrap()
-                .ready("event", &target, tokio::time::Instant::now())
-        );
+        notify.notify_one();
+        let tick = next_wake(&notify, &mut sweep, &stop).await.unwrap();
+        assert!(!tick);
+        assert!(retry.ready(true, &reconnected, tick));
     }
 
     // Hard-won: f499e3945: every streamed view reran global mailbox reconciliation.
