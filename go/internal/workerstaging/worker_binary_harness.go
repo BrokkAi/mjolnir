@@ -374,6 +374,12 @@ func stageLayeredSkills(harness core.HarnessKind, sources core.SkillSources, des
 			for _, name := range owned {
 				excluded = append(excluded, pathJoin(layer.root, name))
 			}
+			entered := map[string]struct{}{}
+			resolved, err := core.Canonicalize(layer.root)
+			if err != nil {
+				return fmt.Errorf("resolve skills directory %s: %w", layer.root, rustIOError(err))
+			}
+			entered[resolved] = struct{}{}
 			children, err := os.ReadDir(layer.root)
 			if err != nil {
 				return fmt.Errorf("list skills directory %s: %w", layer.root, rustIOError(err))
@@ -389,7 +395,7 @@ func stageLayeredSkills(harness core.HarnessKind, sources core.SkillSources, des
 				if _, replaced := overridden[name]; layer.shared && replaced {
 					continue
 				}
-				if err := CopyProfileEntryExcept(pathJoin(layer.root, name), pathJoin(destination, dir, name), excluded); err != nil {
+				if err := CopyProfileEntryWithin(pathJoin(layer.root, name), pathJoin(destination, dir, name), entered, excluded); err != nil {
 					return err
 				}
 			}

@@ -1471,3 +1471,108 @@ func TestLayeredStagingPreservesExecutableScriptsAndLargeOverride(t *testing.T) 
 		t.Fatalf("staged %v, collected %v", installed.Entries(), expected.Entries())
 	}
 }
+
+func TestLayeredSkillsCycleStopsAtSourceRoot(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symbolic links need Unix")
+	}
+	for _, sharedLayer := range []bool{true, false} {
+		root := t.TempDir()
+		shared := filepath.Join(root, "shared")
+		home := filepath.Join(root, "home")
+		staged := filepath.Join(root, "staged")
+		layer := filepath.Join(home, "skills")
+		if sharedLayer {
+			layer = shared
+		}
+		for _, directory := range []string{"first", "sibling"} {
+			if err := os.MkdirAll(filepath.Join(layer, directory), 0o777); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for path, content := range map[string]string{"first/file": "first", "sibling/file": "sibling"} {
+			if err := os.WriteFile(filepath.Join(layer, path), []byte(content), 0o666); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := os.Symlink(layer, filepath.Join(layer, "first/back")); err != nil {
+			t.Fatal(err)
+		}
+		profile := core.NewHarnessProfile(core.HarnessKindClaude, filepath.Join(root, "secondary"))
+		sources := core.SkillSourcesLayered(shared, home)
+		if err := StageProfile(&profile, sources, staged); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := os.Stat(filepath.Join(staged, "skills/first/back/sibling")); !os.IsNotExist(err) {
+			t.Fatalf("the cycle was followed past its root (shared layer %t): %v", sharedLayer, err)
+		}
+		expected, err := core.SessionSkillsFromSources(profile.Kind, sources, core.SkillsArchiveFormatGzip, core.SkillsScopeIsolated)
+		if err != nil {
+			t.Fatal(err)
+		}
+		installed, err := core.CollectSkills(profile.Kind, staged)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(installed.Entries(), expected.Entries()) {
+			t.Fatalf("shared layer %t: staged %v, collected %v", sharedLayer, installed.Entries(), expected.Entries())
+		}
+	}
+}
+
+func TestStagingAndSyncSkipNonDirectorySkillRoots(t *testing.T) {
+	for _, sharedIsFile := range []bool{true, false} {
+		for _, symlink := range []bool{false, true} {
+			if symlink && runtime.GOOS == "windows" {
+				continue
+			}
+			root := t.TempDir()
+			shared := filepath.Join(root, "shared")
+			home := filepath.Join(root, "home")
+			staged := filepath.Join(root, "staged")
+			if err := os.MkdirAll(home, 0o777); err != nil {
+				t.Fatal(err)
+			}
+			fileRoot, validRoot := filepath.Join(home, "skills"), shared
+			if sharedIsFile {
+				fileRoot, validRoot = shared, filepath.Join(home, "skills")
+			}
+			if err := os.MkdirAll(filepath.Join(validRoot, "skill"), 0o777); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(validRoot, "skill/file"), []byte("valid"), 0o666); err != nil {
+				t.Fatal(err)
+			}
+			if symlink {
+				target := filepath.Join(root, "file-target")
+				if err := os.WriteFile(target, []byte("not a directory"), 0o666); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink(target, fileRoot); err != nil {
+					t.Fatal(err)
+				}
+			} else if err := os.WriteFile(fileRoot, []byte("not a directory"), 0o666); err != nil {
+				t.Fatal(err)
+			}
+			profile := core.NewHarnessProfile(core.HarnessKindClaude, filepath.Join(root, "secondary"))
+			sources := core.SkillSourcesLayered(shared, home)
+			if err := StageProfile(&profile, sources, staged); err != nil {
+				t.Fatal(err)
+			}
+			expected, err := core.SessionSkillsFromSources(profile.Kind, sources, core.SkillsArchiveFormatGzip, core.SkillsScopeIsolated)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(expected.Entries()) != 1 {
+				t.Fatalf("sharedIsFile=%t symlink=%t: %v", sharedIsFile, symlink, expected.Entries())
+			}
+			installed, err := core.CollectSkills(profile.Kind, staged)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(installed.Entries(), expected.Entries()) {
+				t.Fatalf("sharedIsFile=%t symlink=%t: staged %v, collected %v", sharedIsFile, symlink, installed.Entries(), expected.Entries())
+			}
+		}
+	}
+}

@@ -501,7 +501,7 @@ func collect(kind HarnessKind, home string, links links, format SkillsArchiveFor
 // is not harness-owned and resolves to something.
 func HarnessOverriddenSkillNames(kind HarnessKind, dir string, harnessRoot string) (map[string]struct{}, error) {
 	names := map[string]struct{}{}
-	if _, err := os.Stat(harnessRoot); err != nil {
+	if info, err := os.Stat(harnessRoot); err != nil || !info.IsDir() {
 		return names, nil
 	}
 	children, err := os.ReadDir(harnessRoot)
@@ -549,14 +549,14 @@ func collectFilesFromSources(kind HarnessKind, sources SkillSources, links links
 		}
 		if dir == "skills" && sources.SharedDir != nil {
 			root := *sources.SharedDir
-			if _, err := os.Stat(root); err == nil {
+			if info, err := os.Stat(root); err == nil && info.IsDir() {
 				if err := collectTree(root, dir, &entries, walk, nil, overridden); err != nil {
 					return SkillsArchive{}, fmt.Errorf("collect skills from %s: %w", root, err)
 				}
 			}
 		}
 		if harnessRoot != nil {
-			if _, err := os.Stat(*harnessRoot); err == nil {
+			if info, err := os.Stat(*harnessRoot); err == nil && info.IsDir() {
 				if err := collectTree(*harnessRoot, dir, &entries, walk, nil, nil); err != nil {
 					return SkillsArchive{}, fmt.Errorf("collect skills from %s: %w", *harnessRoot, err)
 				}

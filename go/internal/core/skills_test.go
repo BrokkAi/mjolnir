@@ -839,6 +839,49 @@ func TestOversizedOnlyHarnessSkillOverridesSharedEntry(t *testing.T) {
 	}
 }
 
+func TestNonDirectorySkillRootsLeaveTheOtherLayerAvailable(t *testing.T) {
+	for _, sharedIsFile := range []bool{true, false} {
+		for _, symlink := range []bool{false, true} {
+			if symlink && runtime.GOOS == "windows" {
+				continue
+			}
+			root := t.TempDir()
+			shared := filepath.Join(root, "shared")
+			home := filepath.Join(root, "home")
+			if err := os.MkdirAll(home, 0o777); err != nil {
+				t.Fatal(err)
+			}
+			fileRoot, validRoot, expected := filepath.Join(home, "skills"), shared, "skills/shared/file"
+			validPath := filepath.Join(validRoot, "shared/file")
+			if sharedIsFile {
+				fileRoot, validRoot, expected = shared, filepath.Join(home, "skills"), "skills/harness/file"
+				validPath = filepath.Join(validRoot, "harness/file")
+			}
+			if err := os.MkdirAll(filepath.Dir(validPath), 0o777); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(validPath, []byte("valid"), 0o666); err != nil {
+				t.Fatal(err)
+			}
+			if symlink {
+				target := filepath.Join(root, "file-target")
+				if err := os.WriteFile(target, []byte("not a directory"), 0o666); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink(target, fileRoot); err != nil {
+					t.Fatal(err)
+				}
+			} else if err := os.WriteFile(fileRoot, []byte("not a directory"), 0o666); err != nil {
+				t.Fatal(err)
+			}
+			archive := skillsMust(SessionSkillsFromSources(HarnessKindClaude, SkillSourcesLayered(shared, home), SkillsArchiveFormatGzip, SkillsScopeIsolated))
+			if len(archive.entries) != 1 || archive.entries[0].Path != expected {
+				t.Fatalf("sharedIsFile=%t symlink=%t: %v, want only %s", sharedIsFile, symlink, archive.entries, expected)
+			}
+		}
+	}
+}
+
 func TestCollectionEnforcesTheFileCountCap(t *testing.T) {
 	home := t.TempDir()
 	for index := range MaxSkillsFiles + 1 {
