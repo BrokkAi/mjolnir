@@ -5,15 +5,19 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import hashlib
+import json
 import os
 import pathlib
 import signal
+import sqlite3
+import subprocess
 import sys
 import threading
 import time
 import tomllib
 
-from reliability_lab import Lab, ScenarioFailure, TIMEOUT
+from reliability_lab import Lab, ScenarioFailure, TIMEOUT, process_is_running
 
 
 HOOKS = [
@@ -22,6 +26,13 @@ HOOKS = [
     "config_replacement_before_reference_migration",
     "lifecycle_reservation_before_result_publication",
     "relay_projection_before_revision_publication",
+    "live_sync_published_before_cleanup",
+    "live_sync_build_before_publish",
+    "live_sync_worker_prepared",
+    "live_suspend_published_intent",
+    "live_suspend_worker_stopped",
+    "live_suspend_seal_committed",
+    "live_suspend_cancel_after_publication",
 ]
 
 
@@ -32,7 +43,7 @@ def wait_hook(lab: Lab, hook: str) -> int:
         with contextlib.suppress(OSError, ValueError):
             line = marker.read_text().strip()
             pid = int(line.removeprefix("pid="))
-            if pathlib.Path(f"/proc/{pid}").exists():
+            if process_is_running(pid):
                 lab.record_action("hook-reached", hook=hook, pid=pid)
                 return pid
         time.sleep(0.02)
@@ -48,12 +59,7 @@ def kill_hook_owner(lab: Lab, hook: str, pid: int) -> None:
     os.kill(pid, signal.SIGKILL)
     deadline = time.monotonic() + 5
     while time.monotonic() < deadline:
-        status = pathlib.Path(f"/proc/{pid}/stat")
-        try:
-            fields = status.read_text().split()
-        except FileNotFoundError:
-            break
-        if len(fields) > 2 and fields[2] == "Z":
+        if not process_is_running(pid):
             break
         time.sleep(0.02)
     else:
@@ -160,6 +166,99 @@ def wait_session(lab: Lab, title: str, states: set[str]) -> dict[str, object]:
     return next(item for item in snapshot["sessions"] if item["title"] == title)
 
 
+def resume_session(lab: Lab, session_id: str, workspace_id: str) -> None:
+    """Resume onto localhost and wait until the session runs.
+
+    A session can read as suspended while its suspend still holds admission;
+    phone action admission then refuses with SessionBusy (HTTP 409) before
+    starting any work, so the unaccepted resume is retried.
+    """
+    deadline = time.monotonic() + TIMEOUT
+    while True:
+        status, result = lab.request("POST", "/api/v1/actions", {
+            "action": "resume", "session_id": session_id, "workspace_id": workspace_id,
+            "profile_id": "fake", "target_id": "localhost", "queue": "start",
+        })
+        if status == 202:
+            break
+        if status != 409 or "another operation is already running" not in repr(result) or time.monotonic() >= deadline:
+            raise ScenarioFailure(f"resume returned {status}: {result!r}")
+        time.sleep(0.1)
+    lab.wait_snapshot(
+        lambda value: (lab.session(value, session_id) or {}).get("state") == "running",
+        f"session {session_id} running",
+    )
+
+
+def logical_mirror_file(directory: pathlib.Path, entry: dict) -> bytes:
+    """The bytes a published mirror file stands for, as mj-checkpoint reads them.
+
+    A SQLite file is its base layer overlaid with page patches
+    (`open_published_file` in mj-checkpoint/src/mirror.rs); other files are
+    their storage limited to the recorded length.
+    """
+    base = (directory / entry["storage"]).read_bytes()
+    if entry["sync_type"] != "sqlite_pages":
+        return base[:entry["len"]]
+    size = entry["page_size"]
+    pages: list[bytes | None] = [base[i:i + size] for i in range(0, len(base) - len(base) % size, size)]
+    for patch in entry["patches"]:
+        data = (directory / patch["storage"]).read_bytes()
+        pages = (pages + [None] * patch["page_count"])[:patch["page_count"]]
+        for offset, page in enumerate(patch["pages"]):
+            if page >= len(pages):
+                raise ScenarioFailure(f"SQLite patch page out of bounds: {entry['path']}")
+            start = patch["data_offset"] + offset * size
+            pages[page] = data[start:start + size]
+    if any(page is None or len(page) != size for page in pages):
+        raise ScenarioFailure(f"incomplete SQLite page layers: {entry['path']}")
+    return b"".join(pages)
+
+
+def published_mirror(lab: Lab, session_id: str) -> tuple[int, str] | None:
+    """Verify the session's published mirror and return its generation and build.
+
+    Live sync may publish a newer generation and delete the old build while it
+    is read. A failure is reported only if the generation read is still the
+    current one; otherwise the new generation is verified instead.
+    """
+    directory = lab.data / "session-mirrors" / session_id
+
+    def current() -> tuple[int, str, str] | None:
+        with sqlite3.connect(f"file:{lab.data / 'mj.sqlite3'}?mode=ro", uri=True) as db:
+            return db.execute(
+                "SELECT generation, build_dir, manifest_json FROM session_mirrors WHERE session_id=?",
+                (session_id,),
+            ).fetchone()
+
+    deadline = time.monotonic() + TIMEOUT
+    row = current()
+    while row is not None:
+        generation, build, manifest_json = row
+        try:
+            manifest = json.loads(manifest_json)
+            if json.loads((directory / build / "manifest.json").read_text()) != manifest:
+                raise ScenarioFailure("published manifest differs from durable build")
+            for entry in manifest["files"]:
+                data = logical_mirror_file(directory, entry)
+                if len(data) != entry["len"]:
+                    raise ScenarioFailure(f"truncated published file: {entry['path']}")
+                unit = {"sqlite_pages": entry["page_size"], "whole_file": None}.get(entry["sync_type"], 1048576)
+                if unit is None:
+                    if hashlib.sha256(data).hexdigest() != entry["sha256"]:
+                        raise ScenarioFailure(f"published hash mismatch: {entry['path']}")
+                else:
+                    hashes = entry["page_hashes"] if entry["sync_type"] == "sqlite_pages" else entry["chunk_hashes"]
+                    if [hashlib.sha256(data[i:i + unit]).hexdigest() for i in range(0, len(data), unit)] != hashes:
+                        raise ScenarioFailure(f"published chunk mismatch: {entry['path']}")
+            return generation, build
+        except (OSError, ScenarioFailure) as failure:
+            row = current()
+            if row is None or row[0] == generation or time.monotonic() >= deadline:
+                raise ScenarioFailure(f"published generation {generation} is invalid: {failure}") from failure
+    return None
+
+
 def crash_and_restart_daemon(lab: Lab, hook: str, port: int, ordinal: int) -> object:
     pid = wait_hook(lab, hook)
     kill_hook_owner(lab, hook, pid)
@@ -170,6 +269,30 @@ def crash_and_restart_daemon(lab: Lab, hook: str, port: int, ordinal: int) -> ob
 
 def run_hook(lab: Lab, hook: str) -> None:
     port = lab.prepare()
+    if hook.startswith("live_suspend_"):
+        origin = lab.runtime_root / "origin.git"
+        lab.git_output(["init", "--bare", "--initial-branch=main", str(origin)])
+        lab.git_output(["remote", "add", "origin", str(origin)], lab.project)
+        lab.git_output(["push", "-u", "origin", "main"], lab.project)
+        git_port = lab.free_port()
+        lab.git_daemon = subprocess.Popen(
+            ["git", "daemon", "--reuseaddr", "--export-all", "--listen=127.0.0.1",
+             f"--port={git_port}", f"--base-path={lab.runtime_root}", str(lab.runtime_root)],
+            env=lab.environment(), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+        origin_url = f"git://127.0.0.1:{git_port}/origin.git"
+        deadline = time.monotonic() + TIMEOUT
+        while time.monotonic() < deadline:
+            result = subprocess.run(["git", "ls-remote", origin_url], env=lab.environment(),
+                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            if result.returncode == 0:
+                break
+            if lab.git_daemon.poll() is not None:
+                raise ScenarioFailure("fixture git daemon exited")
+            time.sleep(0.05)
+        else:
+            raise ScenarioFailure("fixture git daemon did not start")
+        lab.git_output(["remote", "set-url", "origin", origin_url], lab.project)
     first = lab.start_tui("initial")
 
     if hook == "daemon_metadata_before_listening":
@@ -246,6 +369,127 @@ def run_hook(lab: Lab, hook: str) -> None:
 
     start_session(lab, title)
 
+    if hook in {"live_suspend_published_intent", "live_suspend_worker_stopped", "live_suspend_seal_committed", "live_suspend_cancel_after_publication"}:
+        session = wait_session(lab, title, {"running"})
+        session_id = str(session["id"])
+        raw = lab.project / "raw-sentinel"
+        raw.write_text("raw directory survives\n")
+        checkout = lab.project / ".mj" / "clones" / session_id
+        (checkout / "restore-sentinel").write_text("last published contents\n")
+        lab.git_output(["add", "restore-sentinel"], checkout)
+        status, result = lab.request("POST", "/api/v1/actions", {
+            "action": "suspend", "session_id": session_id,
+            "discard_untracked": "None", "abort_operations": "None",
+            "without_checkpoint": False,
+        })
+        if status != 202:
+            raise ScenarioFailure(f"suspend returned {status}: {result!r}")
+        wait_hook(lab, hook)
+        with sqlite3.connect(f"file:{lab.data / 'mj.sqlite3'}?mode=ro", uri=True) as db:
+            table = "session_mirror_seals" if hook == "live_suspend_seal_committed" else "session_suspend_generations"
+            row = db.execute(f"SELECT m.generation, s.generation FROM session_mirrors m JOIN {table} s USING(session_id) WHERE m.session_id=?", (session_id,)).fetchone()
+        if row is None or row[0] != row[1]:
+            raise ScenarioFailure(f"published intent does not name the mirror: {row!r}")
+        if hook == "live_suspend_cancel_after_publication":
+            status, result = lab.request("POST", "/api/v1/actions", {
+                "action": "cancel", "session_id": session_id,
+            })
+            # Suspend stays cancellable until its worker stop is requested.
+            if status != 202:
+                raise ScenarioFailure(f"cancel returned {status}: {result!r}")
+            (lab.hooks / f"{hook}.continue").write_text("release after cancel\n")
+            deadline = time.monotonic() + TIMEOUT
+            while time.monotonic() < deadline:
+                with sqlite3.connect(f"file:{lab.data / 'mj.sqlite3'}?mode=ro", uri=True) as db:
+                    state = db.execute("SELECT state FROM sessions WHERE session_id=?", (session_id,)).fetchone()[0]
+                if state in {"running", "stopped"}:
+                    break
+                time.sleep(0.05)
+            else:
+                raise ScenarioFailure("cancelled suspend did not settle")
+            if state != "running":
+                raise ScenarioFailure(f"cancelled suspend settled {state} instead of rolling back")
+            if raw.read_text() != "raw directory survives\n" or not checkout.is_dir():
+                raise ScenarioFailure("cancel rollback removed the checkout or changed the raw project")
+            if (checkout / "restore-sentinel").read_text() != "last published contents\n":
+                raise ScenarioFailure("cancel rollback changed the working tree")
+            lab.record_action("cancel-validated", state=state, generation=row[0])
+            lab.wait_snapshot(
+                lambda value: (item := lab.session(value, session_id) or {}).get("state") == "running"
+                and item.get("operation") is None
+                and item.get("capabilities", {}).get("suspend"),
+                "cancelled suspend to finish",
+            )
+            status, result = lab.request("POST", "/api/v1/actions", {
+                "action": "suspend", "session_id": session_id,
+                "discard_untracked": "None", "abort_operations": "None",
+                "without_checkpoint": False,
+            })
+            if status != 202:
+                raise ScenarioFailure(f"retry suspend returned {status}: {result!r}")
+        else:
+            crash_and_restart_daemon(lab, hook, port, 1)
+        wait_session(lab, title, {"suspended"})
+        if raw.read_text() != "raw directory survives\n":
+            raise ScenarioFailure("suspend changed the raw project")
+        with sqlite3.connect(f"file:{lab.data / 'mj.sqlite3'}?mode=ro", uri=True) as db:
+            seal = db.execute("SELECT m.generation, s.generation FROM session_mirrors m JOIN session_mirror_seals s USING(session_id) WHERE m.session_id=?", (session_id,)).fetchone()
+        if seal is None or seal[0] != seal[1]:
+            raise ScenarioFailure(f"suspend recovered without a sealed generation: {seal!r}")
+        resume_session(lab, session_id, one_workspace(lab)["id"])
+        if (checkout / "restore-sentinel").read_text() != "last published contents\n":
+            raise ScenarioFailure("resume did not restore the published working tree")
+        lab.record_action("restart-validated", hook=hook, generation=row[0])
+        return
+
+    if hook == "live_sync_worker_prepared":
+        pid = wait_hook(lab, hook)
+        raw = lab.project / "raw-sentinel"
+        raw.write_text("raw directory survives\n")
+        with sqlite3.connect(f"file:{lab.data / 'mj.sqlite3'}?mode=ro", uri=True) as db:
+            if db.execute("SELECT 1 FROM session_mirrors").fetchone() is not None:
+                raise ScenarioFailure("worker staged first generation after publication")
+        kill_hook_owner(lab, hook, pid)
+        lab.stop_daemon()
+        lab.daemon_pid = None
+        restart_after_daemon_crash(lab, port, 1)
+        session = wait_session(lab, title, {"running", "error"})
+        if raw.read_text() != "raw directory survives\n":
+            raise ScenarioFailure("worker crash changed the raw project")
+        # The replacement worker may legitimately publish a fresh generation
+        # by now; whatever is published must be complete and valid.
+        published = published_mirror(lab, str(session["id"]))
+        lab.record_action("restart-validated", hook=hook, state=session["state"], published=published)
+        return
+
+    if hook in {"live_sync_published_before_cleanup", "live_sync_build_before_publish"}:
+        wait_hook(lab, hook)
+        hooked = None
+        with sqlite3.connect(f"file:{lab.data / 'mj.sqlite3'}?mode=ro", uri=True) as db:
+            published = db.execute("SELECT session_id FROM session_mirrors").fetchone()
+        if hook == "live_sync_build_before_publish":
+            if published is not None:
+                raise ScenarioFailure("unpublished first build was already visible")
+        elif published is None:
+            raise ScenarioFailure("publication hook reached without a published generation")
+        else:
+            # The daemon is held at the hook, so nothing can replace this
+            # generation before it is verified.
+            hooked = published_mirror(lab, published[0])
+        crash_and_restart_daemon(lab, hook, port, 1)
+        session = wait_session(lab, title, {"running"})
+        session_id = str(session["id"])
+        deadline = time.monotonic() + TIMEOUT
+        while (current := published_mirror(lab, session_id)) is None:
+            if time.monotonic() >= deadline:
+                raise ScenarioFailure("no published generation after restart")
+            time.sleep(0.05)
+        generation, build = current
+        if hooked is not None and (generation < hooked[0] or generation == hooked[0] and build != hooked[1]):
+            raise ScenarioFailure(f"generation {hooked} published before the crash was lost; now {current}")
+        lab.record_action("restart-validated", hook=hook, build=build)
+        return
+
     if hook == "journal_append_before_snapshot_publication":
         pid = wait_hook(lab, hook)
         kill_hook_owner(lab, hook, pid)
@@ -298,6 +542,10 @@ def finish(lab: Lab) -> None:
     if lab.daemon_pid is not None:
         lab.stop_daemon()
     lab.integrity()
+    git_daemon = getattr(lab, "git_daemon", None)
+    if git_daemon is not None:
+        git_daemon.terminate()
+        git_daemon.wait(timeout=5)
     leaks = lab.leak_report()
     if leaks:
         raise ScenarioFailure(leaks)

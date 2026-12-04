@@ -15,6 +15,7 @@ import { useSessionStore } from '../../../stores/useSessionStore';
 import { useUiStore } from '../../../stores/useUiStore';
 import { jsonResponse, liveRow, mockFetch, snapshot } from '../../../test-utils';
 import ResumeView from '../ResumeView';
+import { RawConversionPreview as Preview } from '../RawConversionPreview';
 
 const GIB = 1024 ** 3;
 
@@ -265,4 +266,11 @@ describe('resume and session history', () => {
     expect(await screen.findByText('Archived brief')).toBeInTheDocument();
     expect(urls().some(url => url.startsWith('/api/v1/wiki/search'))).toBe(false);
   });
+});
+
+it('shows captured checkout details without live counts', () => {
+  render(<Preview preview={{ ...CONVERSION, capture_description: 'Captured at noon; live counts unknown.' }} />);
+  expect(screen.getByText('Captured at noon; live counts unknown.')).toBeInTheDocument();
+  expect(screen.queryByText('Unpushed commits')).not.toBeInTheDocument();
+  expect(screen.queryByText('Host checkout retained')).not.toBeInTheDocument();
 });

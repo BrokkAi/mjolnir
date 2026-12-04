@@ -10,6 +10,7 @@ import json
 import os
 from pathlib import Path
 import signal
+import sqlite3
 import subprocess
 import sys
 import time
@@ -48,7 +49,7 @@ def main():
     parser.add_argument("--instance", required=True)
     parser.add_argument(
         "--case",
-        choices=["history-only", "round-trip", "untracked", "detached", "late-file", "git-error", "raw", *RECOVERY_HOOKS],
+        choices=["history-only", "history-only-capture", "round-trip", "untracked", "detached", "late-file", "git-error", "raw", *RECOVERY_HOOKS],
         required=True,
     )
     args = parser.parse_args()
@@ -230,7 +231,7 @@ def main():
         pid_path = Path(before["target"]["worker_root"]) / "worker.pid"
         worker_before = pid_path.read_text()
 
-        if args.case == "history-only":
+        if args.case in {"history-only", "history-only-capture"}:
             prompt = "history-only conversation must survive"
             run("message", "--session", session, prompt)
 
@@ -247,23 +248,31 @@ def main():
             blocked = json.loads(run("suspend", "--session", session, "--dry-run", "--json").stdout)
             kinds = {blocker["kind"] for blocker in blocked["blockers"]}
             assert {"hidden_tracked_edits", "unrepresented_git_state"} <= kinds, blocked
+            def mirror():
+                with sqlite3.connect(f"file:{lab.data / 'mj.sqlite3'}?mode=ro", uri=True) as db:
+                    row = db.execute("""SELECT m.generation, m.manifest_json,
+                        EXISTS(SELECT 1 FROM session_mirror_seals s
+                            WHERE s.session_id=m.session_id AND s.generation=m.generation)
+                        FROM session_mirrors m WHERE m.session_id=?""", (session,)).fetchone()
+                return (row[0], json.loads(row[1]), row[2]) if row else None
+
+            prior = wait_for(lambda: m if (m := mirror()) and
+                             any(f["path"].startswith("git/") for f in m[1]["files"]) else None,
+                             "periodic Git mirror before history-only suspend")
             run("suspend", "--session", session, "--history-only")
             stopped = wait_for(lambda: row if (row := record())["state"] == "stopped" else None,
                                "history-only suspend to finish")
             assert not checkout.exists(), checkout
-            checkpoint = stopped["checkpoint"]
-            archive_path = Path(checkpoint["archive_path"])
-            assert hashlib.sha256(archive_path.read_bytes()).hexdigest() == checkpoint["sha256"]
-            with zipfile.ZipFile(archive_path) as archive:
-                assert archive.testzip() is None
-                manifest = json.loads(archive.read("manifest.json"))
-                repository, = manifest["repositories"]
-                assert repository["review_refs_metadata_only"] is True, repository
-                for key in ("committed_bundle_path", "staged_patch_path", "unstaged_patch_path", "origin_delta_pack_path", "untracked_tar_path"):
-                    payload_path = repository.get(key)
-                    assert not payload_path or archive.read(payload_path) == b"", (key, repository)
-                canonical = json.loads(archive.read("canonical/session.json"))
-                assert prompt in json.dumps(canonical["transcript"])
+            generation, manifest, sealed = mirror()
+            assert generation > prior[0] and sealed, (generation, prior[0], sealed)
+            assert manifest["history_only"] is True, manifest
+            assert not any(f["path"].startswith("git/") for f in manifest["files"]), manifest
+            assert not manifest["repositories_covered"] and not manifest["git_ordinals"], manifest
+            assert manifest["git_ordinal"] is None, manifest
+            assert stopped.get("checkpoint") is None, stopped.get("checkpoint")
+            if args.case == "history-only-capture":
+                print(json.dumps({"result": "passed", "case": args.case, "instance": args.instance}), flush=True)
+                return
             run("resume", "--session", session, "--json")
             wait_for(lambda: record()["state"] == "running", "history-only resume ready")
             assert tracked.read_text() == original

@@ -67,7 +67,16 @@ mod mirror_tests {
         };
         let origin = temp.path().join("origin.git");
         git(temp.path(), &["init", "--bare", origin.to_str().unwrap()]);
-        git(temp.path(), &["clone", origin.to_str().unwrap(), "source"]);
+        git(
+            temp.path(),
+            &[
+                "clone",
+                "-c",
+                "core.autocrlf=false",
+                origin.to_str().unwrap(),
+                "source",
+            ],
+        );
         let source = temp.path().join("source");
         git(&source, &["config", "user.email", "test@example.com"]);
         git(&source, &["config", "user.name", "Test"]);
@@ -158,6 +167,7 @@ mod mirror_tests {
             git_ordinal: None,
             git_ordinals: Default::default(),
             git_capture_times: None,
+            history_only: false,
             git_notices: vec![],
         };
         crate::database::publish_generation(
@@ -203,7 +213,16 @@ mod mirror_tests {
         assert!(!stale.exists());
         let stage = temp.path().join("stage");
         std::fs::create_dir(&stage).unwrap();
-        git(&stage, &["clone", origin.to_str().unwrap(), "project"]);
+        git(
+            &stage,
+            &[
+                "clone",
+                "-c",
+                "core.autocrlf=false",
+                origin.to_str().unwrap(),
+                "project",
+            ],
+        );
         let relay = temp.path().join("relay");
         std::fs::create_dir(&relay).unwrap();
         let mut durable =
@@ -420,11 +439,20 @@ mod mirror_tests {
             .unwrap()
             .block_on(slot.checkpoint());
         let prepared = controller
-            .prepare_mirror_archive(&session, &selection, &guard)
+            .prepare_mirror_archive(&session, &selection, false, None, &guard)
             .unwrap();
         let workspace = temp.path().join("partial-workspace");
         std::fs::create_dir(&workspace).unwrap();
-        git(&workspace, &["clone", origin.to_str().unwrap(), "project"]);
+        git(
+            &workspace,
+            &[
+                "clone",
+                "-c",
+                "core.autocrlf=false",
+                origin.to_str().unwrap(),
+                "project",
+            ],
+        );
         mj_checkpoint::checkpoint::restore_repositories(
             &prepared.archive.path,
             &workspace,
@@ -495,6 +523,7 @@ mod mirror_tests {
             git_ordinal: None,
             git_ordinals: Default::default(),
             git_capture_times: None,
+            history_only: false,
             git_notices: vec![],
         };
         let generation = crate::database::SessionMirrorRecord {
@@ -2364,6 +2393,7 @@ fn mirror_restore_preflight_reads_repository_parts() {
         git_ordinal: Some(1),
         git_ordinals: Default::default(),
         git_capture_times: None,
+        history_only: false,
         git_notices: vec![],
     };
     validate_mirror_git_preflight(dir.path(), &manifest).unwrap();

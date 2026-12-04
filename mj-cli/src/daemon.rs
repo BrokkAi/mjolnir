@@ -850,12 +850,20 @@ fn session_indicators(id: bool, bash_env: bool, worker: impl FnOnce() -> bool) -
 /// Restore the account environment beneath a session's profile and shell overlay.
 fn host_daemon_login_environment()
 -> Result<Option<mj_harness_install::login_environment::Environment>> {
-    if client_in_session() {
+    let markers = std::env::var_os("MJ_SESSION_ID").is_some()
+        || std::env::var_os("MJ_SESSION_BASH_ENV").is_some();
+    let isolated =
+        std::env::var_os("MJ_CONFIG_DIR").is_some() || std::env::var_os("MJ_DATA_DIR").is_some();
+    if restore_daemon_login(markers, isolated, client_in_session) {
         return mj_harness_install::login_environment::discover()
             .map(Some)
             .context("restore account login environment for the daemon");
     }
     Ok(None)
+}
+
+fn restore_daemon_login(markers: bool, isolated: bool, in_session: impl FnOnce() -> bool) -> bool {
+    markers || (!isolated && in_session())
 }
 
 fn configure_host_daemon_environment(
@@ -1556,8 +1564,22 @@ fn launch_waiter_service_with_timeouts(
     }
     command
         .arg("--")
-        .arg(format!("/proc/{}/exe", std::process::id()))
-        .args(waiter.get_args().map(escape_systemd_argument));
+        .arg(format!("/proc/{}/exe", std::process::id()));
+    let mut added_environment = false;
+    for arg in waiter.get_args() {
+        if arg == "--" && !added_environment {
+            // A user service also inherits the manager's environment. Give the
+            // waiter the complete set of names authorized for its child.
+            command.arg("--clean-environment");
+            for name in environment.keys() {
+                let mut arg = OsString::from("--keep-env=");
+                arg.push(escape_systemd_argument(name));
+                command.arg(arg);
+            }
+            added_environment = true;
+        }
+        command.arg(escape_systemd_argument(arg));
+    }
     prepare_daemon_log(&log_path)?;
     let result = run_bounded(&mut command, start_timeout)?;
     if result.status.is_none() {
@@ -5557,6 +5579,13 @@ esac
         assert!(!control_environment.contains_key(std::ffi::OsStr::new("MJ_TEST_SECRET")));
         let args = fs::read_to_string(&capture).unwrap();
         assert!(args.lines().any(|arg| arg == "--setenv=MJ_TEST_SECRET"));
+        assert_eq!(
+            args.lines()
+                .filter(|arg| *arg == "--clean-environment")
+                .count(),
+            1
+        );
+        assert!(args.lines().any(|arg| arg == "--keep-env=MJ_TEST_SECRET"));
         assert!(!args.contains("secret value"));
         assert!(args.lines().any(|arg| arg == "Type=exec"));
         assert!(
@@ -6170,6 +6199,53 @@ esac
                 String::from_utf8_lossy(&output.stderr)
             );
         }
+    }
+
+    // Hard-won: an isolated reliability daemon discovered the user's real profiles.
+    #[cfg(unix)]
+    #[test]
+    fn isolated_daemon_environment_does_not_discover_account_homes() {
+        const CHILD: &str = "MJ_TEST_ISOLATED_DISCOVERY";
+        const TEST: &str =
+            "daemon::tests::isolated_daemon_environment_does_not_discover_account_homes";
+        if std::env::var_os(CHILD).is_some() {
+            assert!(host_daemon_login_environment().unwrap().is_none());
+            let home = PathBuf::from(std::env::var_os("HOME").unwrap());
+            let homes = mj_setup::setup::discover_profiles(&mj_core::targets::ProcessExecutor);
+            assert!(
+                homes
+                    .iter()
+                    .any(|profile| profile.path == home.join(".claude"))
+            );
+            assert!(
+                homes.iter().all(|profile| profile.path.starts_with(&home)),
+                "{homes:?}"
+            );
+            return;
+        }
+        assert!(!restore_daemon_login(false, true, || true));
+        assert!(restore_daemon_login(true, true, || true));
+        assert!(restore_daemon_login(false, false, || true));
+        let directory = tempfile::tempdir().unwrap();
+        let home = directory.path().join("home");
+        fs::create_dir_all(home.join(".claude")).unwrap();
+        fs::create_dir_all(directory.path().join("data")).unwrap();
+        let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+        command
+            .env_clear()
+            .env("HOME", &home)
+            .env("PATH", directory.path())
+            .env("MJ_CONFIG_DIR", directory.path().join("config"))
+            .env("MJ_DATA_DIR", directory.path().join("data"))
+            .env(CHILD, "1")
+            .args(["--exact", TEST]);
+        let output = mj_core::subprocess::run_with_input(&mut command, b"").unwrap();
+        assert!(
+            output.status.success(),
+            "{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
     }
 
     #[cfg(target_os = "linux")]
