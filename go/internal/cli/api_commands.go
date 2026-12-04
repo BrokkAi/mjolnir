@@ -3417,19 +3417,32 @@ func interruptTurn(ctx context.Context, args sessionArgs) error {
 }
 
 // restartSession restarts a running session's agent.
+//
+// It starts the operation through the lifecycle receipt API and waits for its
+// outcome, so a failed restart exits non-zero with its reason.
 func restartSession(ctx context.Context, args sessionArgs) error {
-	api, err := apiClientConnect(ctx)
+	daemon, err := ConnectOrStart(ctx)
 	if err != nil {
 		return err
 	}
-	payload, err := api.restartSession(ctx, args.session)
+	defer daemon.Close()
+	receipt, err := daemon.StartSessionLifecycle(ctx, client.SessionLifecycleRequestRestart{
+		SessionID:                      args.session,
+		AcknowledgeContainerRecreation: false,
+	})
 	if err != nil {
+		return err
+	}
+	if _, err := daemon.WaitSessionLifecycle(ctx, receipt); err != nil {
 		return err
 	}
 	if args.json {
-		return printJSON(payload)
+		return printJSON(jsonvalue.Object{
+			{Key: "session_id", Value: args.session},
+			{Key: "restarted", Value: true},
+		})
 	}
-	fmt.Printf("restarting agent for %s\n", args.session)
+	fmt.Printf("restarted agent for %s\n", args.session)
 	return nil
 }
 

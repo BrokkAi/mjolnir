@@ -169,6 +169,7 @@ const (
 	LifecycleFailureReasonWorkerContact LifecycleFailureReason = iota
 	LifecycleFailureReasonSuspendPending
 	LifecycleFailureReasonCheckpoint
+	LifecycleFailureReasonRestartCheckpoint
 	LifecycleFailureReasonCleanup
 	LifecycleFailureReasonRetainedMoveSource
 	LifecycleFailureReasonUnsealedMoveSource
@@ -184,6 +185,8 @@ func (r LifecycleFailureReason) String() string {
 		return "Suspension could not finish observing the accepted work. Retry Suspend to continue."
 	case LifecycleFailureReasonCheckpoint:
 		return "Suspension could not save its recovery checkpoint. Retry suspension; the existing environment was kept."
+	case LifecycleFailureReasonRestartCheckpoint:
+		return "Environment kept; Restart could not save its recovery checkpoint. Retry Restart."
 	case LifecycleFailureReasonCleanup:
 		return "Suspension could not finish removing its target. Retry suspension to finish cleanup; retained environments and recovery data were kept."
 	case LifecycleFailureReasonRetainedMoveSource:

@@ -3097,6 +3097,8 @@ const DestructionFailurePrefix = "the destruction did not finish"
 
 const CloseFailurePrefix = "the suspension did not finish"
 
+const RestartFailurePrefix = "Restart failed"
+
 const MoveFailurePrefix = "the move did not finish"
 
 const ContainerUpgradeFailurePrefix = "the container upgrade did not finish; its environment and recovery intent were retained"
@@ -3105,6 +3107,7 @@ const ContainerUpgradeFailurePrefix = "the container upgrade did not finish; its
 // records saved before the rename.
 func IsPublicLifecycleError(text string) bool {
 	return strings.HasPrefix(text, CloseFailurePrefix) ||
+		strings.HasPrefix(text, RestartFailurePrefix) ||
 		strings.HasPrefix(text, MoveFailurePrefix) ||
 		strings.HasPrefix(text, ContainerUpgradeFailurePrefix) ||
 		strings.HasPrefix(text, DestructionFailurePrefix) ||

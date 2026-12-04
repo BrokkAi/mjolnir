@@ -32,6 +32,38 @@ import (
 	"github.com/BrokkAi/acp-go/jsonvalue"
 )
 
+// Fixed worker admission outcomes safe to show to a person (Rust's
+// `relay::public_refusal` module).
+const (
+	PublicRefusalQuestionInactive          = "The prose question is no longer active"
+	PublicRefusalUncertainSteering         = "Resolve uncertain steering delivery before checkpointing or moving this session"
+	PublicRefusalTurnChanged               = "Turn or queue changed; refresh the available controls"
+	PublicRefusalCancelPending             = "Cancellation is already pending"
+	PublicRefusalSteeringChanged           = "The steering operation changed"
+	PublicRefusalWaitOriginalTurn          = "Wait for the original turn to settle before retrying uncertain input"
+	PublicRefusalWaitRemovePrompt          = "Wait for steering to settle before removing its prompt"
+	PublicRefusalWaitClearQueue            = "Wait for steering to settle before clearing the queue"
+	PublicRefusalTurnChangedBeforeDelivery = "Turn or queue changed before control delivery"
+)
+
+// IsPublicRefusal is whether message is one of the fixed public refusals,
+// the only relay rejections the daemon shows as a refusal.
+func IsPublicRefusal(message string) bool {
+	switch message {
+	case PublicRefusalQuestionInactive,
+		PublicRefusalUncertainSteering,
+		PublicRefusalTurnChanged,
+		PublicRefusalCancelPending,
+		PublicRefusalSteeringChanged,
+		PublicRefusalWaitOriginalTurn,
+		PublicRefusalWaitRemovePrompt,
+		PublicRefusalWaitClearQueue,
+		PublicRefusalTurnChangedBeforeDelivery:
+		return true
+	}
+	return false
+}
+
 // NativeSessionStartupTimeout is the observed harness startup allowance:
 // first launches can take minutes. The worker owns expiry; controller request
 // waits use the same allowance.
