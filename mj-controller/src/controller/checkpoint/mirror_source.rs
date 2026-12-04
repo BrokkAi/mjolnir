@@ -1,6 +1,7 @@
 //! Shared preparation of a published mirror for archive consumers.
 use super::Controller;
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, ensure};
+use mj_core::archive::CanonicalSessionSnapshot;
 use mj_core::state::SessionRecord;
 use std::path::PathBuf;
 
@@ -128,5 +129,122 @@ impl Controller {
             worker_fields_ordinal: manifest.worker_fields_ordinal,
             frontier,
         })
+    }
+}
+
+impl Controller {
+    pub(in crate::controller) fn mirror_repair_archive(
+        &self,
+        record: &SessionRecord,
+        generation: &crate::database::SessionMirrorRecord,
+        repository_only: bool,
+    ) -> Result<mj_checkpoint::mirror::TransientArchive> {
+        let session_id = &record.id;
+        let layout = mj_core::config::DataLayout::current();
+        let session_dir = layout.session_mirror_build_dir(session_id, "");
+        let mut manifest: mj_checkpoint::mirror::Manifest =
+            serde_json::from_str(&generation.manifest_json)?;
+        if repository_only {
+            ensure!(
+                !matches!(manifest.git, mj_core::relay::GitCapture::Borrowed),
+                "mirror has no repository payload for checkout repair"
+            );
+            manifest.files.retain(|file| file.path.starts_with("git/"));
+        } else {
+            manifest.files.retain(|file| {
+                file.path
+                    .starts_with(mj_core::relay::LIVE_SYNC_NATIVE_PREFIX)
+            });
+        }
+        let (primary, repositories) = self.mirror_repository_templates(record, &manifest)?;
+        let canonical = CanonicalSessionSnapshot {
+            command_ledger: None,
+            assessment_state: None,
+            notification_stack: None,
+            event_frontier: 0,
+            event_frontier_digest: mj_core::archive::EVENT_FRONTIER_GENESIS_DIGEST.into(),
+            session: mj_core::archive::CanonicalSessionState {
+                execution: mj_core::archive::CanonicalExecutionState::Idle,
+                last_activity_at_ms: None,
+                session_title: None,
+                configuration: Default::default(),
+            },
+            transcript: Vec::new(),
+            queued_prompts: Vec::new(),
+            mailbox: None,
+            native_use_evidence: None,
+            pending_prompt_context: None,
+            uncertain_steering: None,
+        };
+        let session = mj_core::archive::SessionManifest {
+            id: record.id.clone(),
+            title: record.title.clone(),
+            harness_kind: record.harness_kind,
+            profile_id: record.last_profile.clone(),
+            native_session_id: record.native_session_id.clone().unwrap_or_default(),
+            created_at: record.created_at.clone(),
+            checkpointed_at: generation.published_at.clone(),
+            hel_version: env!("CARGO_PKG_VERSION").into(),
+            relay_version: env!("CARGO_PKG_VERSION").into(),
+            adapter_version: "acp-v1".into(),
+        };
+        let target = mj_core::archive::TargetManifest {
+            template_id: record.target_template_id.clone(),
+            target_kind: "mirror".into(),
+            details: Default::default(),
+        };
+        let bundle = mj_core::archive::BundleManifest {
+            id: record.bundle_id.clone(),
+            primary_repository: primary,
+        };
+        // The inert canonical is never imported or seeded by partial repair;
+        // the worker consumes only the selected repository or native payload.
+        mj_checkpoint::mirror::synthesize_mirror_archive(
+            &session_dir,
+            &manifest,
+            canonical,
+            session,
+            target,
+            bundle,
+            if repository_only {
+                repositories
+            } else {
+                Vec::new()
+            },
+            &layout.mirror_archive_temp_dir(),
+        )
+    }
+
+    /// Select the stored source while publication is excluded and stage a mirror
+    /// as the existing archive format. The returned archive owns its temp files.
+    pub fn checkpoint_for_export(
+        &self,
+        record: &SessionRecord,
+        _sync_exclusion: &mj_core::recovery_gate::ProjectMemorySyncGuard,
+    ) -> Result<(
+        SessionRecord,
+        Option<mj_checkpoint::mirror::TransientArchive>,
+    )> {
+        let mut record = record.clone();
+        match crate::controller::resume::select_restore_source(&record, &self.config)? {
+            crate::controller::resume::RestoreSource::Mirror(generation) => {
+                let archive = self.mirror_repair_archive(&record, &generation, true)?;
+                record.checkpoint = Some(Box::new(mj_core::state::CheckpointMetadata {
+                    archive_path: archive.path.clone(),
+                    sha256: archive.sha256.clone(),
+                    created_at: generation.published_at,
+                    event_frontier: 0,
+                }));
+                Ok((record, Some(archive)))
+            }
+            crate::controller::resume::RestoreSource::LegacyArchive(checkpoint) => {
+                record.checkpoint = Some(Box::new(checkpoint));
+                Ok((record, None))
+            }
+            crate::controller::resume::RestoreSource::None => {
+                record.checkpoint = None;
+                Ok((record, None))
+            }
+        }
     }
 }

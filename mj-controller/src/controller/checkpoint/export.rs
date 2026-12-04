@@ -961,6 +961,112 @@ mod tests {
     }
 
     #[test]
+    fn mirror_only_checkpoint_exports_a_fetchable_git_bundle() {
+        use crate::controller::test_support::{IsolatedTest, test_name};
+        use mj_core::relay::{GitCapture, SyncType};
+        use sha2::{Digest, Sha256};
+        const CHILD: &str = "MJ_MIRROR_BUNDLE_TEST_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            let dir = tempfile::tempdir().unwrap();
+            IsolatedTest::new(test_name(
+                module_path!(),
+                "mirror_only_checkpoint_exports_a_fetchable_git_bundle",
+            ))
+            .env(CHILD, "1")
+            .isolated_store(dir.path())
+            .run();
+            return;
+        }
+        let _writer = crate::database::install_isolated_test_writer();
+        let fixture = fixture(true);
+        let mut record = checkpoint_test_session(SESSION);
+        record.state = SessionState::Stopped;
+        record.project_directory = Some(fixture.source.clone());
+        let mut state = mj_core::state::State::default();
+        state.sessions.insert(record.id.clone(), record.clone());
+        state
+            .environment_owners
+            .insert(record.id.clone(), record.id.clone());
+        crate::database::save_state(&state).unwrap();
+        let controller = crate::controller::Controller {
+            state,
+            config: Default::default(),
+        };
+        let dir = mj_core::config::DataLayout::current().session_mirror_build_dir(SESSION, "build");
+        std::fs::create_dir_all(&dir).unwrap();
+        let snapshot = mj_checkpoint::snapshot::capture_live_workspace_snapshot(
+            &SystemGit,
+            &fixture.work,
+            &dir.join("pack"),
+            None,
+            None,
+        )
+        .unwrap();
+        if let Some(pack) = &snapshot.pack {
+            std::fs::copy(pack, dir.join("pack")).unwrap();
+        }
+        std::fs::write(
+            dir.join("metadata"),
+            serde_json::to_vec(&snapshot.metadata).unwrap(),
+        )
+        .unwrap();
+        std::fs::write(dir.join("checkout"), br#"{"checkout_subdirectory":null}"#).unwrap();
+        let mut files = Vec::new();
+        for (name, storage) in [
+            ("git/project/metadata.json", "metadata"),
+            ("git/project/checkout.json", "checkout"),
+            ("git/project/pack", "pack"),
+        ] {
+            if !dir.join(storage).exists() {
+                continue;
+            }
+            let bytes = std::fs::read(dir.join(storage)).unwrap();
+            files.push(mj_checkpoint::mirror::ManifestFile {
+                path: name.into(),
+                sync_type: SyncType::WholeFile,
+                inode: None,
+                storage: format!("build/{storage}").into(),
+                len: bytes.len() as u64,
+                sha256: Some(mj_core::hex::lower_hex(Sha256::digest(&bytes))),
+                chunk_hashes: vec![],
+                tail_sha256: None,
+                page_size: None,
+                page_hashes: vec![],
+                patches: vec![],
+            });
+        }
+        let manifest = mj_checkpoint::mirror::Manifest {
+            files,
+            repositories_covered: vec!["project".into()],
+            primary_repository: Some("project".into()),
+            worker_fields_ordinal: 0,
+            trigger: "test".into(),
+            git: GitCapture::Captured,
+            git_ordinal: None,
+            git_ordinals: Default::default(),
+            git_capture_times: None,
+            git_notices: vec![],
+        };
+        crate::database::publish_generation(
+            SESSION,
+            1,
+            0,
+            "build",
+            &serde_json::to_string(&manifest).unwrap(),
+        )
+        .unwrap();
+        let gate = mj_core::recovery_gate::RecoveryGate::default();
+        let slot = gate.project_memory_sync_slot(SESSION);
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let guard = runtime.block_on(slot.checkpoint());
+        let (record, _archive) = controller.checkpoint_for_export(&record, &guard).unwrap();
+        drop(guard);
+        let bundle = checkpoint_bundle(&record, &ProcessExecutor).unwrap();
+        let (commits, _) = import_bundle(&fixture, &bundle.bytes);
+        assert!(commits.contains(&test_git(&fixture.work, &["rev-parse", "HEAD"])));
+    }
+
+    #[test]
     #[cfg_attr(
         windows,
         ignore = "#1292: a local managed checkout runs mkdir and requires POSIX paths"
