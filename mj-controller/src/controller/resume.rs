@@ -919,6 +919,19 @@ impl Controller {
                 )
             {
                 let primary = manifest.primary_repository.as_deref().unwrap_or("");
+                if plan == ResumePlan::RawToWorkspace
+                    && !manifest.files.iter().any(|file| {
+                        mj_checkpoint::mirror::git_part(&file.path, primary)
+                            == Some((super::checkpoint::HOST_CHECKOUT_REPOSITORY, "metadata.json"))
+                    })
+                {
+                    let preview =
+                        raw_conversion_preview_for(session, &checkout, &self.config, executor)?;
+                    return Ok(ResumeRepositorySourcePreflight::ConvertingRawCheckout {
+                        receipt,
+                        preview: Box::new(preview),
+                    });
+                }
                 let file = manifest
                     .files
                     .iter()

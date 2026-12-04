@@ -1013,6 +1013,7 @@ async fn a_local_checkout_resuming_into_a_container_preflights_its_conversion() 
     ) {
         return;
     }
+    let _writer = crate::database::install_isolated_test_writer();
     for failed in [false, true] {
         let (checkout, _remote_parent, remote) = checkout_with_network_remote();
         std::fs::write(checkout.path().join("untracked.txt"), "u".repeat(2048)).unwrap();
@@ -1034,7 +1035,7 @@ async fn a_local_checkout_resuming_into_a_container_preflights_its_conversion() 
             3,
         )));
         let session_id = session.id.clone();
-        let controller = Controller {
+        let mut controller = Controller {
             config,
             state: State {
                 environment_owners: [(session_id.clone(), session_id.clone())].into(),
@@ -1068,6 +1069,48 @@ async fn a_local_checkout_resuming_into_a_container_preflights_its_conversion() 
             ),
             "resuming in place asks nothing"
         );
+        if !failed {
+            controller
+                .state
+                .sessions
+                .get_mut(&session_id)
+                .unwrap()
+                .checkpoint = None;
+            crate::database::save_state(&controller.state).unwrap();
+            let mut files =
+                crate::controller::test_support::mirror_git_parts(&session_id, &["project"]);
+            files.retain(|file| !file.path.starts_with("git/"));
+            let manifest = mj_checkpoint::mirror::Manifest {
+                files,
+                repositories_covered: vec![],
+                primary_repository: None,
+                worker_fields_ordinal: 0,
+                trigger: "test".into(),
+                git: mj_core::relay::GitCapture::Captured,
+                git_ordinal: None,
+                git_ordinals: Default::default(),
+                git_capture_times: None,
+                git_notices: vec![],
+            };
+            crate::database::publish_generation(
+                &session_id,
+                1,
+                0,
+                "one",
+                &serde_json::to_string(&manifest).unwrap(),
+            )
+            .unwrap();
+            let result = controller
+                .preflight_resume_repository_sources(&session_id, "podman", &executor)
+                .await
+                .unwrap();
+            let ResumeRepositorySourcePreflight::ConvertingRawCheckout { preview, .. } = result
+            else {
+                panic!("expected live conversion preview")
+            };
+            assert_eq!(preview.untracked_files, 1);
+            assert!(preview.capture_description.is_none());
+        }
     }
 }
 
