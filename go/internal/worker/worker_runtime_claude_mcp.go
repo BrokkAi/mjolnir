@@ -132,6 +132,8 @@ type claudeMCPService struct {
 	jobs        map[string]*claudeMCPJob
 	wakeupMu    sync.Mutex
 	wakeup      *claudeMCPTask
+	// fetchCache is the worker-scoped cache web_fetch pages from.
+	fetchCache *claudeMCPFetchCache
 }
 
 func (s *claudeMCPService) environmentSnapshot() map[string]string {
@@ -174,7 +176,7 @@ func (s *claudeMCPService) call(ctx context.Context, request core.ClaudeMcpRpcRe
 	}
 	switch request.Tool {
 	case "web_fetch":
-		return claudeMCPWebFetch(ctx, arguments)
+		return claudeMCPWebFetch(ctx, s.fetchCache, arguments)
 	case "monitor":
 		return claudeMCPMonitorStart(s, arguments)
 	case "monitor_stop":
@@ -416,6 +418,7 @@ func claudeMCPStartService(workerRoot, cwd string, environment map[string]string
 		cancel:      cancel,
 		monitors:    map[string]*claudeMCPMonitor{},
 		jobs:        map[string]*claudeMCPJob{},
+		fetchCache:  newClaudeMCPFetchCache(),
 	}
 	guard := &ClaudeMCPShutdownGuard{service: service, listener: listener, stopped: make(chan struct{}), path: path}
 	go func() {
