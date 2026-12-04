@@ -73,6 +73,7 @@ func (f *subagentFeed) Poll(endpoint *SubagentEndpoint, acknowledged *uint64) (c
 		f.pending = nil
 	}
 	current := map[string]core.SubagentQueueChange{}
+	var peerAcceptedRequestIDs []string
 	f.pendingGeneration = nil
 	if endpoint != nil {
 		endpoint.state.mu.Lock()
@@ -82,9 +83,18 @@ func (f *subagentFeed) Poll(endpoint *SubagentEndpoint, acknowledged *uint64) (c
 		state.collections.last = &now
 		generation := state.generation
 		f.pendingGeneration = &generation
+		// A peer-accepted request keeps its mailbox route until the daemon
+		// completes it, so publish it with every page, including an
+		// unchanged one: generation bumped when it was accepted, and the
+		// daemon may reconnect only after that page was acknowledged.
+		for _, id := range slices.Sorted(maps.Keys(state.peerAcceptedRequests)) {
+			if _, queued := state.requests[id]; queued {
+				peerAcceptedRequestIDs = append(peerAcceptedRequestIDs, id)
+			}
+		}
 		if f.knownGeneration != nil && *f.knownGeneration == generation {
 			endpoint.state.mu.Unlock()
-			page := core.SubagentQueuePage{Sequence: f.sequence + 1, Changes: []core.SubagentQueueChange{}, HasMore: false}
+			page := core.SubagentQueuePage{Sequence: f.sequence + 1, Changes: []core.SubagentQueueChange{}, HasMore: false, PeerAcceptedRequestIDs: peerAcceptedRequestIDs}
 			f.sequence = page.Sequence
 			pending := subagentFeedClonePage(&page)
 			f.pending = &pending
@@ -109,7 +119,7 @@ func (f *subagentFeed) Poll(endpoint *SubagentEndpoint, acknowledged *uint64) (c
 			changes = append(changes, core.SubagentQueueChangeRetired{RequestIDValue: id})
 		}
 	}
-	page := core.SubagentQueuePage{Sequence: f.sequence + 1, Changes: []core.SubagentQueueChange{}, HasMore: false}
+	page := core.SubagentQueuePage{Sequence: f.sequence + 1, Changes: []core.SubagentQueueChange{}, HasMore: false, PeerAcceptedRequestIDs: peerAcceptedRequestIDs}
 	bytes := 1024
 	for _, change := range changes {
 		encoded, err := workerRuntimeMarshalJSON(change)
@@ -138,6 +148,7 @@ func (f *subagentFeed) Poll(endpoint *SubagentEndpoint, acknowledged *uint64) (c
 func subagentFeedClonePage(page *core.SubagentQueuePage) core.SubagentQueuePage {
 	clone := *page
 	clone.Changes = slices.Clone(page.Changes)
+	clone.PeerAcceptedRequestIDs = slices.Clone(page.PeerAcceptedRequestIDs)
 	if clone.Changes == nil {
 		clone.Changes = []core.SubagentQueueChange{}
 	}

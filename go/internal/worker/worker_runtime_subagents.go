@@ -1067,13 +1067,6 @@ const longSocketTasks = 32
 const controlSocketTasks = 32
 const socketIODeadline = 2 * time.Second
 
-// maxUnconfirmedPeerSends is how many unconfirmed sends to one target may
-// accumulate before the next send stops accelerating. Past this bound the
-// accelerator would have to either drop the oldest ordering evidence or pass
-// an unbounded key list, so the send takes the daemon route instead;
-// ordering is never weakened.
-const maxUnconfirmedPeerSends = 16
-
 // socketAdmission is two tokio semaphores: a buffered channel holds one
 // token per admitted socket task.
 type socketAdmission struct {
@@ -1138,6 +1131,11 @@ type queueState struct {
 	// send is also answered without an acknowledgement, but no target
 	// accepted it, so a retry must not claim status "accepted" for it.
 	peerAcceptedRequests map[string]struct{}
+	// peerSendInFlight is the one serveOne currently submitting or
+	// withdrawing a peer send, in this process. Another call for the same
+	// request must wait instead of running a second delivery or a
+	// withdrawal alongside it. Not serialized.
+	peerSendInFlight map[string]struct{}
 	// unconfirmedSendOrder is the unconfirmed (request_id, event_key) sends
 	// per target session, in submission order.
 	unconfirmedSendOrder map[string][][2]string
@@ -1175,6 +1173,7 @@ func defaultQueueState() queueState {
 		claimedRequests:            map[string]struct{}{},
 		answeredWithoutAck:         map[string]struct{}{},
 		peerAcceptedRequests:       map[string]struct{}{},
+		peerSendInFlight:           map[string]struct{}{},
 		unconfirmedSendOrder:       map[string][][2]string{},
 		pendingLocalReviewRequests: map[string]struct{}{},
 	}
@@ -1223,37 +1222,124 @@ type subagentAnswer struct {
 // its queue write.
 type peerSendPlan struct {
 	send preparedPeerSend
-	// afterEventKeys are the unconfirmed predecessor keys, in submission
-	// order. A target only accepts the send after it holds every one of
-	// them, so this send cannot overtake an earlier daemon-routed message.
+	// afterEventKeys is the single unconfirmed predecessor key, if any. By
+	// FIFO induction a target holding that newest predecessor has every
+	// earlier one too, so the wire list stays at zero or one key even after
+	// a long daemon-only stretch.
 	afterEventKeys []string
-	// skipLocalAccelerate: the queue already held too many unconfirmed
-	// sends; this one takes the daemon route and its entry stays in the
-	// order for later confirmation.
-	skipLocalAccelerate bool
 	// alreadyAccepted: a colocated target already accepted this request, so
 	// a retry returns the same synthetic acceptance without sending the
 	// event again.
 	alreadyAccepted bool
+	// guard is the exclusive right to submit this request; its holder
+	// releases it.
+	guard *peerSendInFlightGuard
 }
 
-// confirmUnconfirmedSends removes this send and every predecessor the target
-// just proved it holds from the target's unconfirmed order.
+// peerSendAttempt is the identity of one peer submission attempt.
+type peerSendAttempt struct {
+	requestID      string
+	send           *preparedPeerSend
+	afterEventKeys []string
+}
+
+// peerSendInFlightGuard releases the peer-send claim and wakes every caller
+// waiting on it (Rust's Drop of PeerSendInFlightGuard). release is
+// idempotent; every path that holds the guard releases it.
+type peerSendInFlightGuard struct {
+	cell      *queueStateCell
+	completed *core.Watch[struct{}]
+	requestID string
+	released  sync.Once
+}
+
+func (g *peerSendInFlightGuard) release() {
+	g.released.Do(func() {
+		g.cell.mu.Lock()
+		delete(g.cell.state.peerSendInFlight, g.requestID)
+		g.cell.mu.Unlock()
+		g.completed.SendReplace(struct{}{})
+	})
+}
+
+// peerSendClaim is, under the queue lock, the outcome of trying to own a
+// peer send.
+type peerSendClaim int
+
+const (
+	peerSendClaimAcquired peerSendClaim = iota
+	peerSendClaimBusy
+	peerSendClaimAlreadyAccepted
+)
+
+// peerSendReclaim is, under the queue lock in reclaimPeerSend, the outcome
+// of taking over a peer send, including a completed reply.
+type peerSendReclaim struct {
+	claim peerSendClaim
+	// guard and afterEventKeys are set when acquired.
+	guard          *peerSendInFlightGuard
+	afterEventKeys []string
+	// completed is the reply when the request already completed.
+	completed *core.SubagentToolResult
+}
+
+// confirmUnconfirmedSends removes this send and every predecessor the
+// target just proved it holds.
+//
+// Delivery is FIFO per target, so a target holding the newest predecessor
+// also holds every earlier entry; the whole prefix through this request can
+// go at once.
 func confirmUnconfirmedSends(state *queueState, targetID, requestID string, afterEventKeys []string) bool {
 	order, ok := state.unconfirmedSendOrder[targetID]
 	if !ok {
 		return false
 	}
 	before := len(order)
-	order = slices.DeleteFunc(order, func(send [2]string) bool {
-		return send[0] == requestID || slices.Contains(afterEventKeys, send[1])
-	})
+	requestIndex := slices.IndexFunc(order, func(send [2]string) bool { return send[0] == requestID })
+	provenIndex := -1
+	if len(afterEventKeys) > 0 {
+		provenIndex = slices.IndexFunc(order, func(send [2]string) bool { return send[1] == afterEventKeys[0] })
+	}
+	if cut := max(requestIndex, provenIndex); cut >= 0 {
+		order = slices.Delete(order, 0, cut+1)
+	}
 	changed := len(order) != before
 	if len(order) == 0 {
 		delete(state.unconfirmedSendOrder, targetID)
 	} else {
 		state.unconfirmedSendOrder[targetID] = order
 	}
+	return changed
+}
+
+// boundUnconfirmedOrder keeps the unconfirmed order bounded without
+// weakening FIFO evidence.
+//
+// The tail and every request still queued stay: the tail is the newest
+// predecessor other sends name, and a queued request has not been accounted
+// for anywhere else. Older entries whose request already completed are
+// implied by the tail, so they are the only ones dropped.
+func boundUnconfirmedOrder(state *queueState) bool {
+	bounded := map[string][][2]string{}
+	changed := false
+	for target, order := range state.unconfirmedSendOrder {
+		for len(order) > core.RelayRetryIDRetention {
+			tail := order[len(order)-1][0]
+			index := slices.IndexFunc(order, func(send [2]string) bool {
+				_, queued := state.requests[send[0]]
+				return send[0] != tail && !queued
+			})
+			if index < 0 {
+				break
+			}
+			order = slices.Delete(order, index, index+1)
+			changed = true
+		}
+		if len(order) > 0 {
+			bounded[target] = order
+		}
+	}
+	state.unconfirmedSendOrder = bounded
 	return changed
 }
 
@@ -1268,6 +1354,22 @@ func removeUnconfirmedSend(state *queueState, requestID string) {
 			state.unconfirmedSendOrder[target] = order
 		}
 	}
+}
+
+// sendResultConfirmsDelivery reports whether a completed send_message reply
+// proves the target received the event. Both mailbox routes answer
+// "accepted" or "submitted" once the event is durable, while "queued" only
+// means the daemon has not swept it yet.
+func sendResultConfirmsDelivery(message string) bool {
+	var value map[string]json.RawMessage
+	if json.Unmarshal([]byte(message), &value) != nil {
+		return false
+	}
+	var status string
+	if json.Unmarshal(value["status"], &status) != nil {
+		return false
+	}
+	return status == "accepted" || status == "submitted"
 }
 
 // subagentsJSONMessage encodes a refusal's members in order, as serde_json's
@@ -1370,6 +1472,7 @@ func (s *queueState) clone() queueState {
 		claimedRequests:            subagentsCloneMap(s.claimedRequests),
 		answeredWithoutAck:         subagentsCloneMap(s.answeredWithoutAck),
 		peerAcceptedRequests:       subagentsCloneMap(s.peerAcceptedRequests),
+		peerSendInFlight:           subagentsCloneMap(s.peerSendInFlight),
 		unconfirmedSendOrder:       subagentsCloneSendOrder(s.unconfirmedSendOrder),
 		pendingLocalReviewRequests: subagentsCloneMap(s.pendingLocalReviewRequests),
 	}
@@ -1841,31 +1944,27 @@ func (e *SubagentEndpoint) enqueueMarkedAtOriginWith(request core.SubagentToolRe
 			// same answer and must not add a second ordering entry or send
 			// the event again. An outcome-unknown request is deliberately
 			// not in this set: its retry must resubmit.
-			plan = &peerSendPlan{send: *peerSend, afterEventKeys: []string{}, skipLocalAccelerate: true, alreadyAccepted: true}
+			plan = &peerSendPlan{send: *peerSend, afterEventKeys: []string{}, alreadyAccepted: true}
 		} else {
 			targetID := peerSend.target.peer.SessionID
+			// Record the send in FIFO order before claiming it, so the claim
+			// reads the one predecessor immediately before it.
 			order := next.unconfirmedSendOrder[targetID]
-			existing := slices.IndexFunc(order, func(send [2]string) bool { return send[0] == requestID })
-			predecessors := order
-			if existing >= 0 {
-				predecessors = order[:existing]
-			}
-			afterEventKeys := make([]string, 0, len(predecessors))
-			for _, send := range predecessors {
-				afterEventKeys = append(afterEventKeys, send[1])
-			}
-			unconfirmedOthers := len(order)
-			if existing >= 0 {
-				unconfirmedOthers--
-			}
-			if existing < 0 {
+			if !slices.ContainsFunc(order, func(send [2]string) bool { return send[0] == requestID }) {
 				next.unconfirmedSendOrder[targetID] = append(order, [2]string{requestID, peerSend.eventKey})
 				changed = true
 			}
-			plan = &peerSendPlan{
-				send:                *peerSend,
-				afterEventKeys:      afterEventKeys,
-				skipLocalAccelerate: unconfirmedOthers >= maxUnconfirmedPeerSends,
+			if boundUnconfirmedOrder(&next) {
+				changed = true
+			}
+			claim, afterEventKeys := e.claimPeerSendLocked(&next, requestID, targetID)
+			switch claim {
+			case peerSendClaimAcquired:
+				plan = &peerSendPlan{send: *peerSend, afterEventKeys: afterEventKeys, guard: e.peerSendGuard(requestID)}
+			case peerSendClaimBusy:
+				plan = &peerSendPlan{send: *peerSend, afterEventKeys: []string{}}
+			case peerSendClaimAlreadyAccepted:
+				plan = &peerSendPlan{send: *peerSend, afterEventKeys: []string{}, alreadyAccepted: true}
 			}
 		}
 	}
@@ -1873,9 +1972,64 @@ func (e *SubagentEndpoint) enqueueMarkedAtOriginWith(request core.SubagentToolRe
 		if err := e.persist(&next); err != nil {
 			return false, nil, mark, nil, err
 		}
-		*state = next
 	}
+	// The in-flight claim is process-local, so commit it even when no
+	// durable field changed.
+	*state = next
 	return true, nil, mark, plan, nil
+}
+
+func (e *SubagentEndpoint) peerSendGuard(requestID string) *peerSendInFlightGuard {
+	return &peerSendInFlightGuard{cell: e.state, completed: e.completed, requestID: requestID}
+}
+
+// claimPeerSendLocked claims the one peer-send slot for requestID. The caller
+// holds the queue lock; state is the queue it decides on.
+func (e *SubagentEndpoint) claimPeerSendLocked(state *queueState, requestID, targetID string) (peerSendClaim, []string) {
+	if _, accepted := state.peerAcceptedRequests[requestID]; accepted {
+		return peerSendClaimAlreadyAccepted, nil
+	}
+	if _, busy := state.peerSendInFlight[requestID]; busy {
+		return peerSendClaimBusy, nil
+	}
+	if state.peerSendInFlight == nil {
+		state.peerSendInFlight = map[string]struct{}{}
+	}
+	state.peerSendInFlight[requestID] = struct{}{}
+	// The single newest predecessor. FIFO delivery means a target holding
+	// it also holds every earlier entry, so one key is enough.
+	afterEventKeys := []string{}
+	if order, ok := state.unconfirmedSendOrder[targetID]; ok {
+		switch index := slices.IndexFunc(order, func(send [2]string) bool { return send[0] == requestID }); {
+		case index == 0:
+		case index > 0:
+			afterEventKeys = append(afterEventKeys, order[index-1][1])
+		case len(order) > 0:
+			afterEventKeys = append(afterEventKeys, order[len(order)-1][1])
+		}
+	}
+	return peerSendClaimAcquired, afterEventKeys
+}
+
+// reclaimPeerSend tries to take over a peer send another call owned, after
+// it releases.
+func (e *SubagentEndpoint) reclaimPeerSend(requestID string, send *preparedPeerSend) (peerSendReclaim, error) {
+	e.state.mu.Lock()
+	defer e.state.mu.Unlock()
+	state := &e.state.state
+	result, err := e.readResult(state, requestID)
+	if err != nil {
+		return peerSendReclaim{}, err
+	}
+	if result != nil {
+		return peerSendReclaim{completed: result}, nil
+	}
+	claim, afterEventKeys := e.claimPeerSendLocked(state, requestID, send.target.peer.SessionID)
+	reclaim := peerSendReclaim{claim: claim, afterEventKeys: afterEventKeys}
+	if claim == peerSendClaimAcquired {
+		reclaim.guard = e.peerSendGuard(requestID)
+	}
+	return reclaim, nil
 }
 
 // claimRequests durably records that the daemon claimed requestIDs before
@@ -1946,6 +2100,12 @@ func (e *SubagentEndpoint) answerUnavailable(requestID, tool string, presence *D
 	if !presence.isQueueUnavailableNow() {
 		return unavailableReplyStillConnected{}, nil
 	}
+	// An in-flight peer submission may already have reached the target.
+	// Never withdraw beside it; its owner releases this slot before any
+	// withdrawal decision of its own.
+	if _, inFlight := state.peerSendInFlight[requestID]; inFlight {
+		return unavailableReplyStillConnected{}, nil
+	}
 	seconds := presence.queueUnavailableSeconds()
 	_, claimed := state.claimedRequests[requestID]
 	_, answered := state.answeredWithoutAck[requestID]
@@ -1993,18 +2153,70 @@ func (e *SubagentEndpoint) preparePeerSend(request *core.SubagentToolRequest) *p
 	return &prepared
 }
 
-// runPeerSend tries the colocated accelerator, then falls back to the daemon
-// route without ever withdrawing an outcome that may already have happened.
+// runPeerSend tries the colocated accelerator, waiting for any concurrent
+// call that already owns this request instead of submitting or withdrawing
+// beside it.
 func (e *SubagentEndpoint) runPeerSend(ctx context.Context, requestID string, plan *peerSendPlan, toolName string, deadline time.Time, waiter *liveWaiter) (subagentAnswer, error) {
-	switch outcome := submitPeerMailboxTo(ctx, &plan.send.target, &plan.send.event, plan.afterEventKeys).(type) {
-	case peerSubmitAccepted:
-		return e.finishAcceptedPeerSend(requestID, plan, outcome.mailboxDelivery, waiter)
-	case peerSubmitExplicitFallback:
-		// Nothing was accepted: the target refused, was unreachable, or
-		// speaks an older protocol. The durable daemon route owns it now.
-		return e.waitForDaemonResult(ctx, requestID, toolName, deadline, waiter)
-	default:
-		return e.waitAfterLostPeerAck(ctx, requestID, plan, toolName, deadline, waiter)
+	for {
+		guard, afterEventKeys := plan.guard, plan.afterEventKeys
+		plan.guard = nil
+		if guard == nil {
+			reclaim, err := e.reclaimPeerSend(requestID, &plan.send)
+			if err != nil {
+				return subagentAnswer{}, err
+			}
+			switch {
+			case reclaim.completed != nil:
+				waiter.finish()
+				return subagentAnswer{accepted: true, result: reclaim.completed, acknowledgmentRequired: true}, nil
+			case reclaim.claim == peerSendClaimAlreadyAccepted:
+				waiter.finish()
+				return subagentAnswer{accepted: true, result: acceleratedSendResult(&plan.send, requestID, nil)}, nil
+			case reclaim.claim == peerSendClaimBusy:
+				// Another call owns the send. Wait for its release (or a
+				// completion), then re-evaluate.
+				notified := e.completed.Changed()
+				e.state.mu.Lock()
+				state := &e.state.state
+				_, inFlight := state.peerSendInFlight[requestID]
+				_, completed := state.completions[requestID]
+				_, accepted := state.peerAcceptedRequests[requestID]
+				e.state.mu.Unlock()
+				if !inFlight || completed || accepted {
+					continue
+				}
+				timer := time.NewTimer(time.Until(deadline))
+				select {
+				case <-notified:
+					timer.Stop()
+					continue
+				case <-timer.C:
+					result, err := waiter.finishAndTakeResult(e)
+					if err != nil {
+						return subagentAnswer{}, err
+					}
+					return subagentAnswer{accepted: true, result: result, acknowledgmentRequired: result != nil}, nil
+				case <-ctx.Done():
+					timer.Stop()
+					return subagentAnswer{}, ctx.Err()
+				}
+			}
+			guard, afterEventKeys = reclaim.guard, reclaim.afterEventKeys
+		}
+		defer guard.release()
+		attempt := peerSendAttempt{requestID: requestID, send: &plan.send, afterEventKeys: afterEventKeys}
+		switch outcome := submitPeerMailboxTo(ctx, &attempt.send.target, &attempt.send.event, attempt.afterEventKeys).(type) {
+		case peerSubmitAccepted:
+			return e.finishAcceptedPeerSend(attempt.requestID, attempt.send, attempt.afterEventKeys, outcome.mailboxDelivery, waiter)
+		case peerSubmitExplicitFallback:
+			// Nothing was accepted: the target refused, was unreachable, or
+			// speaks an older protocol. Release the slot before the ordinary
+			// daemon wait so another caller may retry it.
+			guard.release()
+			return e.waitForDaemonResult(ctx, requestID, toolName, deadline, waiter)
+		default:
+			return e.waitAfterLostPeerAck(ctx, &attempt, guard, toolName, deadline, waiter)
+		}
 	}
 }
 
@@ -2016,12 +2228,12 @@ func (e *SubagentEndpoint) runPeerSend(ctx context.Context, requestID string, pl
 // daemon completion wins; otherwise the caller is answered here and
 // answeredWithoutAck transfers the receipt when the daemon's catch-up
 // eventually completes the queued request.
-func (e *SubagentEndpoint) finishAcceptedPeerSend(requestID string, plan *peerSendPlan, mailboxDelivery *core.MailboxDeliveryMode, waiter *liveWaiter) (subagentAnswer, error) {
+func (e *SubagentEndpoint) finishAcceptedPeerSend(requestID string, send *preparedPeerSend, afterEventKeys []string, mailboxDelivery *core.MailboxDeliveryMode, waiter *liveWaiter) (subagentAnswer, error) {
 	e.state.mu.Lock()
 	defer e.state.mu.Unlock()
 	state := &e.state.state
 	next := state.clone()
-	changed := confirmUnconfirmedSends(&next, plan.send.target.peer.SessionID, requestID, plan.afterEventKeys)
+	changed := confirmUnconfirmedSends(&next, send.target.peer.SessionID, requestID, afterEventKeys)
 	if _, completed := next.completions[requestID]; completed {
 		if changed {
 			if err := e.persist(&next); err != nil {
@@ -2047,6 +2259,9 @@ func (e *SubagentEndpoint) finishAcceptedPeerSend(requestID string, plan *peerSe
 		next.peerAcceptedRequests[requestID] = struct{}{}
 		changed = true
 	}
+	if boundUnconfirmedOrder(&next) {
+		changed = true
+	}
 	if changed {
 		if err := e.persist(&next); err != nil {
 			return subagentAnswer{}, err
@@ -2054,7 +2269,7 @@ func (e *SubagentEndpoint) finishAcceptedPeerSend(requestID string, plan *peerSe
 		*state = next
 	}
 	liveWaiterRemoveFrom(&waiter.active, requestID, state)
-	return subagentAnswer{accepted: true, result: acceleratedSendResult(&plan.send, requestID, mailboxDelivery)}, nil
+	return subagentAnswer{accepted: true, result: acceleratedSendResult(send, requestID, mailboxDelivery)}, nil
 }
 
 // finishUnknownOutcome answers an accelerated send whose target outcome
@@ -2105,7 +2320,9 @@ func (e *SubagentEndpoint) finishUnknownOutcome(requestID, toolName string, pres
 // the target's Layer-1 dedup decides. Only an explicit target refusal
 // permits withdrawal; an unreachable target keeps the request and reports
 // an unknown outcome.
-func (e *SubagentEndpoint) waitAfterLostPeerAck(ctx context.Context, requestID string, plan *peerSendPlan, toolName string, deadline time.Time, waiter *liveWaiter) (subagentAnswer, error) {
+func (e *SubagentEndpoint) waitAfterLostPeerAck(ctx context.Context, attempt *peerSendAttempt, guard *peerSendInFlightGuard, toolName string, deadline time.Time, waiter *liveWaiter) (subagentAnswer, error) {
+	defer guard.release()
+	requestID := attempt.requestID
 	presence := e.presence
 	if presence == nil {
 		return e.waitForDaemonResult(ctx, requestID, toolName, deadline, waiter)
@@ -2130,14 +2347,17 @@ func (e *SubagentEndpoint) waitAfterLostPeerAck(ctx context.Context, requestID s
 		if !resend {
 			continue
 		}
-		switch outcome := submitPeerMailboxTo(ctx, &plan.send.target, &plan.send.event, plan.afterEventKeys).(type) {
+		switch outcome := submitPeerMailboxTo(ctx, &attempt.send.target, &attempt.send.event, attempt.afterEventKeys).(type) {
 		case peerSubmitAccepted:
-			return e.finishAcceptedPeerSend(requestID, plan, outcome.mailboxDelivery, waiter)
+			return e.finishAcceptedPeerSend(requestID, attempt.send, attempt.afterEventKeys, outcome.mailboxDelivery, waiter)
 		case peerSubmitExplicitFallback:
 			if outcome.targetRefused {
 				// The target refused an idempotent retry, which proves its
 				// accepted-bypass did not match: it never accepted this
-				// event, so Milestone 2's clean withdrawal is safe.
+				// event, so Milestone 2's clean withdrawal is safe. Release
+				// the slot first: answerUnavailable must see this caller,
+				// not its own in-flight claim.
+				guard.release()
 				reply, err := e.answerUnavailable(requestID, toolName, presence)
 				if err != nil {
 					return subagentAnswer{}, err
@@ -2280,7 +2500,11 @@ func (e *SubagentEndpoint) storeResult(state *queueState, result core.SubagentTo
 		delete(next.answeredWithoutAck, requestID)
 		next.callerAcknowledged[requestID] = struct{}{}
 	}
-	if result.IsError {
+	unconfirmed := false
+	for _, order := range next.unconfirmedSendOrder {
+		unconfirmed = unconfirmed || slices.ContainsFunc(order, func(send [2]string) bool { return send[0] == requestID })
+	}
+	if result.IsError || (unconfirmed && sendResultConfirmsDelivery(result.Message)) {
 		removeUnconfirmedSend(&next, requestID)
 	}
 	if err := e.writeResult(&result); err != nil {
@@ -2605,6 +2829,10 @@ func subagentsServeOne(ctx context.Context, stream net.Conn, endpoint *SubagentE
 	if err != nil {
 		return err
 	}
+	// Rust drops the plan, and its guard with it, on every return.
+	if peerPlan != nil && peerPlan.guard != nil {
+		defer peerPlan.guard.release()
+	}
 	unlockGate()
 	if !accepted {
 		return subagentsWriteReply(ctx, stream, socketReply{Accepted: false, Result: queued})
@@ -2616,12 +2844,11 @@ func subagentsServeOne(ctx context.Context, stream net.Conn, endpoint *SubagentE
 	case queuedInput != nil:
 		answer = subagentAnswer{accepted: true, result: queuedInput}
 	case peerPlan != nil && peerPlan.alreadyAccepted:
-		// The request was already answered without an acknowledgement by an
-		// earlier attempt; answer this retry from the same decision, without
-		// sending the event a second time.
+		// A target already accepted this request; answer this retry from
+		// that fact without sending the event a second time.
 		waiter.finish()
 		answer = subagentAnswer{accepted: true, result: acceleratedSendResult(&peerPlan.send, requestID, nil)}
-	case peerPlan != nil && !peerPlan.skipLocalAccelerate:
+	case peerPlan != nil:
 		answer, err = endpoint.runPeerSend(ctx, requestID, peerPlan, toolName, started.Add(deadlineBudget), waiter)
 		if err != nil {
 			return err
