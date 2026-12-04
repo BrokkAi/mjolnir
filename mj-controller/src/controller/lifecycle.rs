@@ -126,8 +126,6 @@ impl Controller {
         harness_failure: Option<&mj_core::relay::WorkerHarnessStartupFailure>,
         owning_suspend: bool,
         mirror_suspend: bool,
-        history_only: bool,
-        legacy_mirror_recovery: bool,
         relay_sealed: &mut bool,
     ) -> Result<Option<bool>> {
         let user_cancelled =
@@ -138,27 +136,11 @@ impl Controller {
         // exit anywhere below must leave enough state for the next controller
         // to retry the close, even when no checkpoint has been installed yet.
         apply_close_checkpoint_started(record, now());
-        if mirror_suspend && !legacy_mirror_recovery {
-            persist_session_record_transition_or_restore(
-                &mut self.state,
-                session_id,
-                previous,
-                "persist closing state before final suspend sync",
-                &|record| {
-                    if record.state == SessionState::Closing {
-                        crate::database::begin_mirror_suspend(record, history_only)
-                    } else {
-                        crate::database::save_lifecycle_session(record)
-                    }
-                },
-            )?;
-        } else {
-            self.persist_session_transition_or_restore(
-                session_id,
-                previous,
-                "persist closing state before checkpointing the session",
-            )?;
-        }
+        self.persist_session_transition_or_restore(
+            session_id,
+            previous,
+            "persist closing state before checkpointing the session",
+        )?;
 
         let restart_reason = |attempt: &OriginDeltaSuspend| -> Result<Option<String>> {
             if !user_cancelled() {
@@ -522,7 +504,6 @@ impl Controller {
         before_close: Option<BeforeClose>,
         harness_failure: Option<&mj_core::relay::WorkerHarnessStartupFailure>,
         owning_suspend: bool,
-        legacy_mirror_recovery: bool,
         relay_sealed: &mut bool,
     ) -> Result<FinalCheckpointOutcome> {
         if let Some(result) = self
@@ -538,16 +519,11 @@ impl Controller {
                 harness_failure,
                 owning_suspend,
                 true,
-                history_only,
-                legacy_mirror_recovery,
                 relay_sealed,
             )
             .await?
         {
             return Ok(FinalCheckpointOutcome::LegacySealed(result));
-        }
-        if legacy_mirror_recovery {
-            crate::database::begin_mirror_suspend(&self.state.sessions[session_id], history_only)?;
         }
         let attempt = origin_delta
             .as_ref()
@@ -669,7 +645,7 @@ impl Controller {
         };
         let sync_exclusion = manager.hold_live_sync(session_id).await?;
         if let Err(error) =
-            crate::database::record_suspend_generation(session_id, receipt.generation)
+            crate::database::record_suspend_generation(session_id, receipt.generation, history_only)
         {
             return Err(self
                 .restart_after_refused_origin_delta(
@@ -1835,10 +1811,6 @@ impl Controller {
             .get(session_id)
             .with_context(|| format!("unknown session {session_id}"))?
             .clone();
-        // A preexisting Closing row without a mirror intent may belong to an
-        // older daemon that already sealed an archive relay.
-        let legacy_mirror_recovery = mirror_suspend && previous.state == SessionState::Closing
-            && crate::database::load_suspend_generation(session_id)?.is_none();
         let is_origin_delta = mirror_suspend || previous.state == SessionState::Parked
             || matches!(
                 checkpoint_export_policy,
@@ -1942,7 +1914,7 @@ impl Controller {
             let checkpoint = match self.take_final_checkpoint(
                 admission, session_id, "suspend", (plain_directory || checkpoint_export_policy == CheckpointExportPolicy::HistoryOnly).then(Vec::new), checkpoint_export_policy == CheckpointExportPolicy::HistoryOnly, executor, manager, &mut origin_delta, &previous,
                 &mut held_relay, before_close, harness_failure, owning_suspend,
-                legacy_mirror_recovery, &mut relay_sealed,
+                &mut relay_sealed,
             ).await? {
                 FinalCheckpointOutcome::Captured(checkpoint) => checkpoint,
                 FinalCheckpointOutcome::LegacySealed(result) => return Ok(result),
@@ -1954,7 +1926,7 @@ impl Controller {
         if let Some(result) = self.prepare_checkpoint_stop(
             admission, session_id, executor, manager, &mut origin_delta, &previous,
             &mut held_relay, before_close.is_some(), harness_failure, owning_suspend,
-            false, false, legacy_mirror_recovery, &mut relay_sealed,
+            false, &mut relay_sealed,
         ).await? {
             return Ok(result);
         }
@@ -2695,64 +2667,7 @@ impl Controller {
             (session.state, session.checkpoint.clone())
         };
         if let Some(intent) = crate::database::load_suspend_generation(session_id)? {
-            let (mut generation, history_only) = match intent {
-                crate::database::SuspendGeneration::Published { generation, history_only } => (generation, history_only),
-                crate::database::SuspendGeneration::Pending { history_only } => {
-                    // A dropped final-sync waiter does not cancel its owner's run.
-                    // Wait for that owner before restarting the retained worker.
-                    let _sync_exclusion = manager.hold_live_sync(session_id).await?;
-                    ensure!(state == SessionState::Closing,
-                        "suspend did not publish before teardown; resume the session or destroy it explicitly");
-                    let previous = self.state.sessions[session_id].clone();
-                    let cleanup = executor.shutdown_only();
-                    let cancelled = executor.cancellation_requested() && !executor.shutdown_interrupted();
-                    let attempt = if cancelled {
-                        OriginDeltaSuspend::load(self, session_id, &cleanup)?
-                    } else {
-                        OriginDeltaSuspend::load(self, session_id, executor)?
-                    };
-                    if attempt.request_recorded() {
-                        attempt.wait_for_stop(executor).await?;
-                    }
-                    let (restart, receipt) = if cancelled {
-                        attempt.restart_and_receipt(&cleanup, true)?
-                    } else {
-                        attempt.restart_and_receipt(executor, true)?
-                    };
-                    let error = if let Some(reason) = receipt.and_then(|receipt| receipt.error) {
-                        anyhow::Error::from(mj_core::refusal::Refusal::precondition(reason))
-                    } else if let Some(reason) = restart {
-                        anyhow::anyhow!(reason)
-                    } else {
-                        anyhow::anyhow!("suspend was interrupted before final sync published")
-                    };
-                    let worker_still_running = if attempt.request_recorded() || attempt.already_quiescent() {
-                        false
-                    } else if cancelled {
-                        attempt.live_worker_mode(&cleanup)? == Some(WorkerRunMode::Harness)
-                    } else {
-                        attempt.live_worker_mode(executor)? == Some(WorkerRunMode::Harness)
-                    };
-                    if !worker_still_running {
-                        return Err(self.restart_after_refused_origin_delta(
-                            admission, session_id, executor, Some(manager), &attempt, &previous, error,
-                        ).await.context(LifecycleFailureReason::SuspendPending));
-                    }
-                    if history_only {
-                        attempt.start_worker(
-                            self, admission, session_id, &cleanup, Some(manager),
-                            WorkerRunMode::Harness, true, false,
-                        ).await?.release();
-                    }
-                    if attempt.accepted() {
-                        attempt.clear_after_restart(executor)
-                            .context("clear unstarted suspend acceptance")?;
-                    }
-                    let record = self.state.sessions.get_mut(session_id).unwrap();
-                    apply_close_checkpoint_failure(record, &previous, &error, now(), None);
-                    return Err(self.persist_failed_checkpoint_state_or_restore(session_id, &previous, error));
-                }
-            };
+            let crate::database::SuspendGeneration::Published { mut generation, history_only } = intent;
             let sync_exclusion = manager.hold_live_sync(session_id).await?;
             if state == SessionState::Closing && self.state.sessions[session_id].target.is_some() {
                 let attempt = OriginDeltaSuspend::load(self, session_id, executor)?;
@@ -2786,7 +2701,7 @@ impl Controller {
                 .with_context(recovery_message)?;
                 if mirror.generation > generation {
                     generation = mirror.generation;
-                    crate::database::record_suspend_generation(session_id, generation)?;
+                    crate::database::record_suspend_generation(session_id, generation, history_only)?;
                 }
             } else if let Some(error) = match current.as_ref() {
                 Some(mirror) if mirror.generation == generation => verify_published_suspend_mirror(

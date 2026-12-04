@@ -4080,7 +4080,7 @@ fn lifecycle_refuses_to_destroy_from_replaced_suspend_generation() {
     };
     persist_controller_fixture(&mut controller);
     crate::database::publish_generation(id, 1, 0, "one", "{}").unwrap();
-    crate::database::record_suspend_generation(id, 1).unwrap();
+    crate::database::record_suspend_generation(id, 1, false).unwrap();
     crate::database::publish_generation(id, 2, 1, "two", "{}").unwrap();
     crate::controller::test_support::worker_test_scope(id, || {
         let owner = crate::worker_lifecycle::require(id).unwrap();
@@ -4103,65 +4103,6 @@ fn lifecycle_refuses_to_destroy_from_replaced_suspend_generation() {
             .unwrap()
             .is_sealed
     );
-}
-
-#[cfg(unix)]
-#[tokio::test]
-async fn lifecycle_rolls_back_suspend_interrupted_before_publication() {
-    if !in_isolated_store("lifecycle_rolls_back_suspend_interrupted_before_publication") {
-        return;
-    }
-    let _writer = crate::database::install_isolated_test_writer();
-    let directory = tempfile::tempdir().unwrap();
-    let id = "pending-mirror-suspend";
-    let (mut controller, worker_root) = interrupted_local_suspend_fixture(directory.path(), id);
-    let checkout = directory.path().join("checkout");
-    std::fs::create_dir_all(&checkout).unwrap();
-    controller
-        .state
-        .sessions
-        .get_mut(id)
-        .unwrap()
-        .project_directory = Some(checkout);
-    controller.config.profiles.insert(
-        "codex".into(),
-        mj_core::config::HarnessProfile::new(
-            mj_core::config::HarnessKind::Codex,
-            directory.path().join("profile"),
-        ),
-    );
-    persist_controller_fixture(&mut controller);
-    let (backend, _) = controller.worker_placement(id).unwrap();
-    controller
-        .current_worker_launch_config(id, &backend)
-        .unwrap()
-        .write(&worker_root.join("launch.json"))
-        .unwrap();
-    mj_core::test_hooks::install_fake_worker_from(
-        mj_core::test_hooks::script_only_fake_dispatcher(),
-        &worker_root,
-        "hel",
-        "if [ \"$1 $2\" = \"worker liveness\" ]; then echo alive; exit 0; fi\nexit 1\n",
-    );
-    crate::database::begin_mirror_suspend(&controller.state.sessions[id], false).unwrap();
-    let manager = crate::session_manager::spawn_session_manager().unwrap();
-    let admission = crate::controller::test_support::session_admission(id);
-    let error = controller
-        .recover_interrupted_close_managed(
-            &admission,
-            id,
-            &ProcessExecutor,
-            &manager.control,
-            &mj_core::suspend_consent::SuspendConsent::default(),
-            None,
-            SuspendSettlement::Suspend,
-        )
-        .await
-        .unwrap_err();
-    assert!(format!("{error:#}").contains("interrupted before final sync published"));
-    assert_eq!(controller.state.sessions[id].state, SessionState::Running);
-    assert_eq!(crate::database::load_suspend_generation(id).unwrap(), None);
-    manager.shutdown.shutdown().await.unwrap();
 }
 
 #[cfg(unix)]
@@ -4189,7 +4130,7 @@ async fn lifecycle_recovers_recorded_rollback_after_publication() {
         .record_restart(&anyhow::anyhow!("cancelled"), &ProcessExecutor)
         .unwrap();
     crate::database::publish_generation(id, 1, 0, "one", "{}").unwrap();
-    crate::database::record_suspend_generation(id, 1).unwrap();
+    crate::database::record_suspend_generation(id, 1, false).unwrap();
     let manager = crate::session_manager::spawn_session_manager().unwrap();
     let admission = crate::controller::test_support::session_admission(id);
     let error = controller
@@ -4230,7 +4171,7 @@ async fn lifecycle_keeps_destroying_when_newer_generation_is_unusable() {
     };
     persist_controller_fixture(&mut controller);
     crate::database::publish_generation(id, 1, 0, "one", "{}").unwrap();
-    crate::database::record_suspend_generation(id, 1).unwrap();
+    crate::database::record_suspend_generation(id, 1, false).unwrap();
     controller.state.sessions.get_mut(id).unwrap().state = SessionState::Destroying;
     crate::database::save_lifecycle_session(&controller.state.sessions[id]).unwrap();
     crate::database::publish_generation(id, 2, 1, "two", "{}").unwrap();
@@ -4373,12 +4314,10 @@ async fn lifecycle_recovers_published_suspend_and_seals_newer_destroying_generat
             );
         }
         let manifest = serde_json::to_string(&manifest).unwrap();
-        crate::database::begin_mirror_suspend(&controller.state.sessions[id], history_only)
-            .unwrap();
         crate::database::save_materialized_session(&mj_core::state::MaterializedSession::empty(id))
             .unwrap();
         crate::database::publish_generation(id, 1, 0, "first", &manifest).unwrap();
-        crate::database::record_suspend_generation(id, 1).unwrap();
+        crate::database::record_suspend_generation(id, 1, history_only).unwrap();
         if missing_file {
             std::fs::remove_file(directory.join("fields.json")).unwrap();
         }

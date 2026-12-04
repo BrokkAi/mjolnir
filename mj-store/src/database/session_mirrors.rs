@@ -84,43 +84,24 @@ pub fn seal_published_generation(
     Ok(tx.execute("INSERT INTO session_mirror_seals (session_id, generation) SELECT session_id, generation FROM session_mirrors WHERE session_id=?1 AND generation=?2 ON CONFLICT(session_id) DO UPDATE SET generation=excluded.generation", params![session_id, generation])? != 0)
 }
 
-// Live sync starts generation numbering at 1; zero denotes an unpublished intent.
-pub(super) const PENDING_SUSPEND_GENERATION: i64 = 0;
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SuspendGeneration {
-    Pending { history_only: bool },
     Published { generation: i64, history_only: bool },
 }
 
-/// Start the final sync in the same transaction as the durable Closing state.
-pub fn begin_mirror_suspend(session: &SessionRecord, history_only: bool) -> Result<()> {
-    ensure!(
-        session.state == SessionState::Closing,
-        "mirror suspend must be closing"
-    );
-    let session = session.clone();
-    submit_database_write("begin mirror suspend", move |connection| {
-        let tx = connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        update_lifecycle_fields(&tx, &session)?;
-        tx.execute("INSERT INTO session_suspend_generations(session_id, generation, history_only) VALUES (?1, ?2, ?3) ON CONFLICT(session_id) DO UPDATE SET generation=excluded.generation, history_only=excluded.history_only", params![session.id, PENDING_SUSPEND_GENERATION, history_only])?;
-        tx.commit()?;
-        Ok(())
-    })
-}
-
 /// Persist the final publication identity only while this session is closing.
-pub fn record_suspend_generation(session_id: &str, generation: i64) -> Result<()> {
-    ensure!(
-        generation > PENDING_SUSPEND_GENERATION,
-        "invalid suspend generation"
-    );
+pub fn record_suspend_generation(
+    session_id: &str,
+    generation: i64,
+    history_only: bool,
+) -> Result<()> {
+    ensure!(generation > 0, "invalid suspend generation");
     let session_id = session_id.to_owned();
     submit_database_write("record suspend generation", move |connection| {
         let tx = connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let changed = tx.execute(
-            "INSERT INTO session_suspend_generations (session_id, generation) SELECT s.session_id, m.generation FROM sessions s JOIN session_mirrors m ON m.session_id=s.session_id WHERE s.session_id=?1 AND s.state IN ('closing','destroying') AND m.generation=?2 ON CONFLICT(session_id) DO UPDATE SET generation=excluded.generation",
-            params![session_id, generation],
+            "INSERT INTO session_suspend_generations (session_id, generation, history_only) SELECT s.session_id, m.generation, ?3 FROM sessions s JOIN session_mirrors m ON m.session_id=s.session_id WHERE s.session_id=?1 AND s.state IN ('closing','destroying') AND m.generation=?2 ON CONFLICT(session_id) DO UPDATE SET generation=excluded.generation, history_only=excluded.history_only",
+            params![session_id, generation, history_only],
         )?;
         ensure!(
             changed == 1,
@@ -140,15 +121,13 @@ pub fn load_suspend_generation(session_id: &str) -> Result<Option<SuspendGenerat
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
         .optional()?;
-    Ok(generation.map(|(generation, history_only)| {
-        if generation == PENDING_SUSPEND_GENERATION {
-            SuspendGeneration::Pending { history_only }
-        } else {
-            SuspendGeneration::Published {
-                generation,
-                history_only,
-            }
-        }
+    // Zero was the unpublished intent written by older daemons. Recovery
+    // treats it like an absent publication and repeats the capture.
+    Ok(generation.and_then(|(generation, history_only)| {
+        (generation > 0).then_some(SuspendGeneration::Published {
+            generation,
+            history_only,
+        })
     }))
 }
 
