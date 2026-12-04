@@ -21,8 +21,17 @@ import (
 // UnansweredWakeReport is the earlier report and message identities for an
 // unanswered mailbox wake.
 type UnansweredWakeReport struct {
-	Turn        *core.MaterializedTurnOutcome
-	MessageKeys []string
+	Turn           *core.MaterializedTurnOutcome
+	Messages       []UnansweredMailboxMessage
+	FailureMessage *string
+}
+
+// UnansweredMailboxMessage is one message an unanswered wake carried, named
+// by its sender.
+type UnansweredMailboxMessage struct {
+	Key        string
+	Sender     string
+	FromParent bool
 }
 
 // LoadUnansweredWakeReport resolves an unanswered wake from existing turn
@@ -57,7 +66,7 @@ func loadUnansweredWakeReportFrom(path, sessionID string, wake *core.Materialize
 		return nil, err
 	}
 	defer tx.Rollback()
-	keysFor := func(ordinal uint64) ([]string, error) {
+	keysFor := func(ordinal uint64) ([]UnansweredMailboxMessage, error) {
 		bodies, err := valuesQueryMap(tx,
 			"SELECT body_json FROM materialized_transcript_items WHERE session_id=?1 AND position=?2 AND item_kind='message' ORDER BY stable_id",
 			[]any{sessionID, int64(ordinal)}, func(rows *sql.Rows) (string, error) {
@@ -68,23 +77,34 @@ func loadUnansweredWakeReportFrom(path, sessionID string, wake *core.Materialize
 		if err != nil {
 			return nil, err
 		}
-		keys := []string{}
+		messages := []UnansweredMailboxMessage{}
 		for _, text := range bodies {
 			body, err := core.DecodeTranscriptBody([]byte(text))
 			if err != nil {
 				return nil, err
 			}
-			if message, ok := body.(core.TranscriptBodyMessage); ok && message.Event != nil {
-				keys = append(keys, message.Event.Key)
+			message, ok := body.(core.TranscriptBodyMessage)
+			if !ok || message.Event == nil {
+				continue
 			}
+			fromParent := message.Event.IsParentMessage()
+			sender := "Message from parent"
+			if !fromParent {
+				sender = strings.TrimRight(core.DescribeMailboxEvent(message.Event).Header, ":")
+			}
+			messages = append(messages, UnansweredMailboxMessage{
+				FromParent: fromParent,
+				Key:        message.Event.Key,
+				Sender:     sender,
+			})
 		}
-		return keys, nil
+		return messages, nil
 	}
 	first, err := keysFor(accepted)
 	if err != nil {
 		return nil, err
 	}
-	keyBatches := [][]string{first}
+	keyBatches := [][]UnansweredMailboxMessage{first}
 	turnBodies, err := valuesQueryMap(tx,
 		"SELECT body FROM session_turn_usage WHERE session_id=?1 AND completed_ordinal<?2 ORDER BY completed_ordinal DESC",
 		[]any{sessionID, int64(wake.CompletedOrdinal)}, func(rows *sql.Rows) (string, error) {
@@ -141,25 +161,29 @@ func loadUnansweredWakeReportFrom(path, sessionID string, wake *core.Materialize
 		if !spanPresent {
 			break
 		}
-		return &UnansweredWakeReport{Turn: &turn, MessageKeys: orderedMessageKeys(keyBatches)}, nil
+		failureMessage, err := lastMaterializedAgentMessageWithin(tx, sessionID, *turn.TurnStartPosition, turn.CompletedOrdinal)
+		if err != nil {
+			return nil, err
+		}
+		return &UnansweredWakeReport{Turn: &turn, Messages: orderedMessages(keyBatches), FailureMessage: failureMessage}, nil
 	}
-	return &UnansweredWakeReport{Turn: nil, MessageKeys: orderedMessageKeys(keyBatches)}, nil
+	return &UnansweredWakeReport{Turn: nil, Messages: orderedMessages(keyBatches), FailureMessage: nil}, nil
 }
 
-// orderedMessageKeys is the batches' keys, oldest batch first, each key
+// orderedMessages is the batches' messages, oldest batch first, each key
 // once.
-func orderedMessageKeys(batches [][]string) []string {
+func orderedMessages(batches [][]UnansweredMailboxMessage) []UnansweredMailboxMessage {
 	seen := map[string]struct{}{}
-	keys := []string{}
+	messages := []UnansweredMailboxMessage{}
 	for index := len(batches) - 1; index >= 0; index-- {
-		for _, key := range batches[index] {
-			if _, ok := seen[key]; !ok {
-				seen[key] = struct{}{}
-				keys = append(keys, key)
+		for _, message := range batches[index] {
+			if _, ok := seen[message.Key]; !ok {
+				seen[message.Key] = struct{}{}
+				messages = append(messages, message)
 			}
 		}
 	}
-	return keys
+	return messages
 }
 
 // LoadMaterializedSession loads a session's whole projection, transcript and
