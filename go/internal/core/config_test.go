@@ -3038,7 +3038,7 @@ model = "kimi-k2.5"
 	saved := configTestReadFile(t, path)
 	configTestLacks(t, saved, "yolo")
 	configTestLacks(t, saved, "use_same_on_all_targets")
-	configTestContains(t, saved, "version = 24")
+	configTestContains(t, saved, fmt.Sprintf("version = %d", ConfigVersion))
 }
 
 func TestSubagentConfigRejectsSameProviderInOneCategory(t *testing.T) {
@@ -3548,4 +3548,40 @@ func TestRoleDiffDescribesOrderAndMultipleChanges(t *testing.T) {
 	b.BriefWriter = &writer
 	check(diff(a, b), "Subtle: reordered (b, a); Brief writer: off → writer")
 	check(diff(b, a), "Subtle: reordered (a, b); Brief writer: writer → off")
+}
+
+func TestMcpServersUpgradeFromVersion24AndRoundTripReferences(t *testing.T) {
+	text := `version = 24
+
+[mcp.servers.context7]
+command = "npx"
+args = ["-y", "@upstash/context7-mcp"]
+env = { CONTEXT7_KEY = { from_secret = "MCP_TEST_KEY" } }
+`
+	config := configTestFromTOML(t, text)
+	if config.Version != ConfigVersion {
+		t.Fatalf("version %d, want %d", config.Version, ConfigVersion)
+	}
+	server := config.Mcp.Servers["context7"]
+	if !reflect.DeepEqual(server.Args, []string{"-y", "@upstash/context7-mcp"}) {
+		t.Fatalf("args %v", server.Args)
+	}
+	if source := server.Env.Sources()["CONTEXT7_KEY"]; !reflect.DeepEqual(source, EnvironmentValue(EnvironmentValueFromSecret{Value: "MCP_TEST_KEY"})) {
+		t.Fatalf("env source %#v", source)
+	}
+
+	// A save writes the current version and keeps the reference, not the
+	// secret it resolved to.
+	saved := configTestTOML(t, config)
+	configTestContains(t, saved, `from_secret = "MCP_TEST_KEY"`)
+	reparsed := configTestFromTOML(t, saved)
+	if !serdeEqual(reparsed.Mcp, config.Mcp) {
+		t.Fatalf("reparsed %+v, want %+v", reparsed.Mcp, config.Mcp)
+	}
+
+	reserved := DefaultConfig()
+	reserved.Mcp.Servers = map[string]McpServerConfig{"mj-agents": {Command: "server"}}
+	if err := reserved.Validate(); err == nil || !strings.Contains(err.Error(), "reserved by Mjolnir") {
+		t.Fatalf("validate: %v", err)
+	}
 }
