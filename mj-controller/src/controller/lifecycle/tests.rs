@@ -5429,7 +5429,7 @@ async fn interrupted_stopped_raw_and_plain_suspends_roll_back() {
         &worker_root,
         "hel",
         &format!(
-            "case \"$1 $2\" in\n'worker identity-alive') echo dead;;\n'worker liveness') if [ -e '{0}' ]; then echo alive; else echo dead; fi;;\n'worker run') touch '{0}';;\n'worker proxy') {1};;\n*) exit 1;;\nesac\n",
+            "case \"$1 $2\" in\n'worker identity-alive') if [ -e '{0}.fault' ]; then exit 1; fi; echo dead;;\n'worker liveness') if [ -e '{0}' ]; then echo alive; else echo dead; fi;;\n'worker run') touch '{0}';;\n'worker proxy') {1};;\n*) exit 1;;\nesac\n",
             marker.display(),
             proxy
         ),
@@ -5452,10 +5452,43 @@ async fn interrupted_stopped_raw_and_plain_suspends_roll_back() {
         },
     )
     .unwrap();
+    let fault = worker_root.join("started.fault");
+    std::fs::write(&fault, b"fail observation").unwrap();
+    let admission = crate::controller::test_support::session_admission(LATCH_RELAY_SESSION);
+    let error = controller
+        .recover_interrupted_close_managed(
+            &admission,
+            LATCH_RELAY_SESSION,
+            &ProcessExecutor,
+            &channels.control,
+            &mj_core::suspend_consent::SuspendConsent::default(),
+            Some(Box::pin(async {
+                panic!("pending stop entered child cascade")
+            })),
+            SuspendSettlement::Suspend,
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(
+        error.downcast_ref::<LifecycleFailureReason>(),
+        Some(&LifecycleFailureReason::SuspendPending)
+    );
+    assert_eq!(
+        crate::database::read_durable_session_record(LATCH_RELAY_SESSION)
+            .unwrap()
+            .unwrap()
+            .state,
+        SessionState::Closing
+    );
+    assert!(
+        crate::database::load_suspend_generation(LATCH_RELAY_SESSION)
+            .unwrap()
+            .is_none()
+    );
+    std::fs::remove_file(fault).unwrap();
     attempt
         .record_restart(&anyhow::anyhow!("stop was cancelled"), &ProcessExecutor)
         .unwrap();
-    let admission = crate::controller::test_support::session_admission(LATCH_RELAY_SESSION);
     let error = controller
         .recover_interrupted_close_managed(
             &admission,

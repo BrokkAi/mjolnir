@@ -10944,7 +10944,7 @@ async fn live_parent_with_a_working_sub_agent(recovery_copy: ParentRecoveryCopy)
         hel.file_name().unwrap().to_str().unwrap(),
         &format!(
             "#!/bin/sh\n[ \"$2\" = stop ] && exit 0\n\
-             [ \"$2\" = proxy ] && {{ {proxy}; exit 0; }}\n\
+             [ \"$2\" = proxy ] && {{ grep -Eq '\"run_mode\"[[:space:]]*:[[:space:]]*\"harness\"' \"$(dirname \"$0\")/launch.json\" && unset MJ_TEST_LATCH_CHECKPOINT_ONLY; {proxy}; exit 0; }}\n\
              cat >/dev/null\necho 'No space left on device' >&2\nexit 1\n",
             proxy = mj_controller::controller::checkpoint::stand_in::latch_relay_proxy_command(
                 &relay_root
@@ -11380,6 +11380,85 @@ async fn quiesced_clone_with_an_unpushed_commit() -> LiveClone {
         channels,
         state,
     }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn accepted_stop_observation_failure_stays_closing_until_recovery() {
+    use mj_controller::controller::checkpoint::stand_in::LATCH_RELAY_SESSION;
+    use mj_core::worker_suspend as wire;
+
+    if !in_isolated_live_parent_test(
+        "accepted_stop_observation_failure_stays_closing_until_recovery",
+    ) {
+        return;
+    }
+    let _writer = mj_controller::database::install_isolated_test_writer();
+    let clone = quiesced_clone_with_an_unpushed_commit().await;
+    let root = clone._directory.path().join(LATCH_RELAY_SESSION);
+    let marker = root.join("started");
+    let fault = root.join("observation-fault");
+    std::fs::write(&fault, b"fail observation").unwrap();
+    let proxy = mj_controller::controller::checkpoint::stand_in::latch_relay_proxy_command(
+        &clone.relay_root,
+    );
+    mj_core::test_hooks::install_fake_worker(
+        &root,
+        "hel",
+        &format!(
+            "case \"$1 $2\" in\n'worker identity-alive') if [ -e '{0}' ]; then exit 1; fi; echo dead;;\n'worker liveness') if [ -e '{1}' ]; then echo alive; else echo dead; fi;;\n'worker run') touch '{1}';;\n'worker proxy') unset MJ_TEST_LATCH_CHECKPOINT_ONLY; {2};;\n*) exit 1;;\nesac\n",
+            fault.display(),
+            marker.display(),
+            proxy,
+        ),
+    );
+    let mut session = mj_controller::database::read_durable_session_record(LATCH_RELAY_SESSION)
+        .unwrap()
+        .unwrap();
+    session.state = SessionState::Running;
+    mj_controller::database::save_session(&session).unwrap();
+    clone.state.reload_controller().await.unwrap();
+
+    assert!(
+        clone
+            .state
+            .suspend_session(LATCH_RELAY_SESSION.into())
+            .await
+            .is_err()
+    );
+    let retained = mj_controller::database::read_durable_session_record(LATCH_RELAY_SESSION)
+        .unwrap()
+        .unwrap();
+    assert_eq!(retained.state, SessionState::Closing);
+    assert!(
+        mj_controller::database::load_suspend_generation(LATCH_RELAY_SESSION)
+            .unwrap()
+            .is_none()
+    );
+    std::fs::remove_file(fault).unwrap();
+    let operation: String = wire::read(&root, wire::ACCEPTED).unwrap().unwrap();
+    wire::write(
+        &root,
+        wire::RESTART,
+        &wire::SuspendReceipt {
+            operation,
+            error: Some("retry rollback".into()),
+        },
+    )
+    .unwrap();
+    assert!(
+        clone
+            .state
+            .suspend_session(LATCH_RELAY_SESSION.into())
+            .await
+            .is_err()
+    );
+    let restored = mj_controller::database::read_durable_session_record(LATCH_RELAY_SESSION)
+        .unwrap()
+        .unwrap();
+    assert_eq!(restored.state, SessionState::Running);
+    assert!(marker.exists());
+    clone.channels.shutdown.shutdown().await.unwrap();
 }
 
 // Hard-won: #1709: parent suspension could reconcile an ineligible Error child.

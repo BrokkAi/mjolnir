@@ -441,6 +441,14 @@ impl Controller {
                             if user_cancelled() {
                                 restart_reason(attempt)?;
                             }
+                            if attempt.already_quiescent() && !user_cancelled() {
+                                return Err(self
+                                    .restart_after_refused_origin_delta(
+                                        admission, session_id, executor, manager, attempt,
+                                        previous, error,
+                                    )
+                                    .await);
+                            }
                             return Err(error);
                         }
                         return Err(error.context(LifecycleFailureReason::SuspendPending));
@@ -2429,6 +2437,7 @@ impl Controller {
         executor.end_resumable_work("restore parked session")?;
         stopped?;
         retire_worker_restart_intent(session_id)?;
+        let previous = self.state.sessions[session_id].clone();
         let record = self
             .state
             .sessions
@@ -2437,7 +2446,7 @@ impl Controller {
         record.state = SessionState::Parked;
         record.last_checkpoint_error = Some(format!("{error:#}"));
         record.updated_at = now();
-        self.persist_session_state(session_id)
+        self.persist_session_transition_or_restore(session_id, &previous, "restore parked session")
     }
 
     /// Remove the stop's records from the target. The session's state is
@@ -2529,6 +2538,7 @@ impl Controller {
                     .await?
                     .release();
             }
+            let closing = self.state.sessions[session_id].clone();
             let record = self
                 .state
                 .sessions
@@ -2537,7 +2547,11 @@ impl Controller {
             record.state = state_after_unsealed_close(previous);
             record.last_checkpoint_error = Some(format!("{error:#}"));
             record.updated_at = now();
-            self.persist_session_state(session_id)?;
+            self.persist_session_transition_or_restore(
+                session_id,
+                &closing,
+                "restore retained session",
+            )?;
             let cleared = if cancelled {
                 Self::clear_suspend_records(attempt, executor, &cleanup)
             } else {
@@ -2705,10 +2719,15 @@ impl Controller {
                 let attempt = OriginDeltaSuspend::load(self, session_id, executor)?;
                 if let Some(reason) = attempt.restart_reason(executor)? {
                     let previous = self.state.sessions[session_id].clone();
-                    return Err(self.restart_after_refused_origin_delta(
+                    let error = self.restart_after_refused_origin_delta(
                         admission, session_id, executor, Some(manager), &attempt, &previous,
                         anyhow::anyhow!(reason),
-                    ).await.context(LifecycleFailureReason::SuspendPending));
+                    ).await;
+                    return Err(if self.state.sessions[session_id].state == SessionState::Closing {
+                        error.context(LifecycleFailureReason::SuspendPending)
+                    } else {
+                        error
+                    });
                 }
             }
             let current = crate::database::load_published_generation(session_id)?;

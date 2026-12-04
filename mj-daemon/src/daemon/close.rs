@@ -1187,8 +1187,7 @@ impl RuntimeState {
                 );
             let id = session_id.clone();
             let restored = blocking(move || {
-                // A published generation remains recovery-owned if worker restart failed.
-                if pending && mj_controller::database::load_suspend_generation(&id)?.is_some() {
+                if pending {
                     return Ok(());
                 }
                 let Some(mut durable) = mj_controller::database::read_durable_session_record(&id)?
