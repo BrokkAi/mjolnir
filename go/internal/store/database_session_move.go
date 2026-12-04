@@ -847,17 +847,27 @@ func requestMoveCancellationFor(sessionID string, operationID *string) error {
 		var err error
 		if operationID != nil {
 			_, err = connection.Exec(`UPDATE session_moves SET operation_json=json_set(operation_json, '$.cancellation_requested', json('true'))
-                 WHERE session_id=?1 AND operation_id=?2 AND json_extract(operation_json, '$.phase') IN (
-                     'capturing','transferring','restoring','destination_starting',
-                     'destination_owns','source_retired','queue_admitted','dispatch_released',
-                     'preparing','closing_source','resuming_destination','starting_queue'
+                 WHERE session_id=?1 AND operation_id=?2 AND (
+                     json_extract(operation_json, '$.phase') IN (
+                         'capturing','transferring','restoring','destination_starting',
+                         'destination_owns','source_retired','queue_admitted','dispatch_released',
+                         'preparing','closing_source','resuming_destination','starting_queue'
+                     )
+                     OR (json_extract(operation_json, '$.phase') = 'failed'
+                         AND json_extract(operation_json, '$.in_place') = 1
+                         AND json_extract(operation_json, '$.in_place_expected_store_id') IS NOT NULL)
                  )`, sessionID, *operationID)
 		} else {
 			_, err = connection.Exec(`UPDATE session_moves SET operation_json=json_set(operation_json, '$.cancellation_requested', json('true'))
-                 WHERE session_id=?1 AND json_extract(operation_json, '$.phase') IN (
-                     'capturing','transferring','restoring','destination_starting',
-                     'destination_owns','source_retired','queue_admitted','dispatch_released',
-                     'preparing','closing_source','resuming_destination','starting_queue'
+                 WHERE session_id=?1 AND (
+                     json_extract(operation_json, '$.phase') IN (
+                         'capturing','transferring','restoring','destination_starting',
+                         'destination_owns','source_retired','queue_admitted','dispatch_released',
+                         'preparing','closing_source','resuming_destination','starting_queue'
+                     )
+                     OR (json_extract(operation_json, '$.phase') = 'failed'
+                         AND json_extract(operation_json, '$.in_place') = 1
+                         AND json_extract(operation_json, '$.in_place_expected_store_id') IS NOT NULL)
                  )`, sessionID)
 		}
 		return struct{}{}, err

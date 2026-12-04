@@ -173,12 +173,18 @@ func ServeLatchRelay() {
 			}
 		}
 		if _, record := os.LookupEnv("MJ_TEST_RECORD_IN_PLACE_MOVE_REQUESTS"); record {
+			name := ""
 			switch request.Request.(type) {
 			case core.RelayRequestHoldInPlaceMoveDispatch, core.RelayRequestRestartHarnessInPlace,
 				core.RelayRequestDiscardHeldMoveCommands, core.RelayRequestSubmitFront,
 				core.RelayRequestReleaseInPlaceMoveDispatch:
-				standInAppendLine(filepath.Join(root, "in-place-move-requests.log"),
-					core.RelayRequestMethodName(request.Request), "log an in-place move request")
+				name = core.RelayRequestMethodName(request.Request)
+			}
+			if standInSubmits[core.RelayCommandInstallPromptContext](request.Request) {
+				name = "install_prompt_context"
+			}
+			if name != "" {
+				standInAppendLine(filepath.Join(root, "in-place-move-requests.log"), name, "log an in-place move request")
 			}
 		}
 		var payload core.RelayResponsePayload

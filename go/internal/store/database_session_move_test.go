@@ -99,6 +99,91 @@ func moveTestSet(value any, member any, keys ...string) any {
 	return object
 }
 
+// A dormant fenced in-place failure still owns the worker's hold, so it must
+// accept a cancellation request; a resolved or cross-target failure must
+// not.
+func TestRequestMoveCancellationCoversAFencedFailedMove(t *testing.T) {
+	const child = "MJ_TEST_FENCED_FAILED_CANCEL"
+	if _, ok := os.LookupEnv(child); !ok {
+		root := t.TempDir()
+		targets.NewIsolatedTest(targets.TestName(
+			"mj_store::database::session_move::tests",
+			"TestRequestMoveCancellationCoversAFencedFailedMove",
+		)).
+			Env(child, "1").
+			Env("MJ_INSTANCE", "fenced-failed-cancel").
+			IsolatedStore(root).
+			Run()
+		return
+	}
+	writer := InstallIsolatedTestWriter()
+	defer writer.Shutdown()
+	cancellationRequested := func(sessionID string) bool {
+		t.Helper()
+		saved := dtMust(LoadMoveOperation(sessionID))
+		if saved == nil {
+			t.Fatal("called unwrap on a None value")
+		}
+		return saved.CancellationRequested
+	}
+	record := session("fenced-failed", "project")
+	dtOK(t, SaveSession(&record))
+	fenced := moveTestOperation(&record)
+	fenced.OperationID = "move-fenced"
+	fenced.Phase = core.MovePhaseFailed
+	fenced.InPlace = true
+	fenced.InPlaceState.FenceDispatch("store-1")
+	dtOK(t, SaveMoveOperation(&fenced))
+	dtOK(t, RequestMoveCancellationForOperation(record.ID, "move-fenced"))
+	dtTrue(t, cancellationRequested(record.ID))
+
+	// The session-wide form covers the same fenced failure.
+	fencedSession := moveTestOperation(&record)
+	fencedSession.OperationID = "move-fenced-session"
+	fencedSession.Phase = core.MovePhaseFailed
+	fencedSession.InPlace = true
+	fencedSession.InPlaceState.FenceDispatch("store-1")
+	dtOK(t, SaveMoveOperation(&fencedSession))
+	dtOK(t, RequestMoveCancellation(record.ID))
+	dtTrue(t, cancellationRequested(record.ID))
+
+	// A cancel for session A never reaches a fenced failure stored for a
+	// different session, in either form.
+	other := session("fenced-other", "project")
+	dtOK(t, SaveSession(&other))
+	otherMove := moveTestOperation(&other)
+	otherMove.OperationID = "other-fenced"
+	otherMove.Phase = core.MovePhaseFailed
+	otherMove.InPlace = true
+	otherMove.InPlaceState.FenceDispatch("store-1")
+	dtOK(t, SaveMoveOperation(&otherMove))
+	dtOK(t, RequestMoveCancellation(record.ID))
+	dtOK(t, RequestMoveCancellationForOperation(record.ID, "move-fenced-session"))
+	dtTrue(t, !cancellationRequested(other.ID), "a cancel bound to session A must not touch session B")
+
+	// A resolved failure (no fence) and a cross-target failure keep their
+	// settled outcome.
+	for _, entry := range []struct {
+		operationID string
+		inPlace     bool
+		fence       *string
+	}{
+		{"move-unfenced", true, nil},
+		{"move-cross-target", false, dtPtr("store-1")},
+	} {
+		operation := moveTestOperation(&record)
+		operation.OperationID = entry.operationID
+		operation.Phase = core.MovePhaseFailed
+		operation.InPlace = entry.inPlace
+		if entry.fence != nil {
+			operation.InPlaceState.FenceDispatch(*entry.fence)
+		}
+		dtOK(t, SaveMoveOperation(&operation))
+		dtOK(t, RequestMoveCancellation(record.ID))
+		dtTrue(t, !cancellationRequested(record.ID), entry.operationID, " must stay untouched")
+	}
+}
+
 // Cancellation and close intent name exactly one operation, so a stale
 // caller can never mutate a newer row for the same session.
 func TestMoveCancellationAndCloseIntentAreScopedToOneOperation(t *testing.T) {
@@ -285,7 +370,7 @@ func TestMigrationPreconditionsCarryTerminalMovesAndBlockActiveOrOwnedMoves(t *t
 	intent.Phase = core.MovePhaseFailed
 	intent.InPlace = true
 	store := "worker-store"
-	intent.InPlaceExpectedStoreID = &store
+	intent.InPlaceState.FenceDispatch(store)
 	update(encode(intent))
 	if got := inspect().Blockers; len(got) != 1 {
 		t.Fatalf("in place: %q", got)
