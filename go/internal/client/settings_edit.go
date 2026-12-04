@@ -323,9 +323,23 @@ func StageAll(draft *any, edits []SettingEdit) ([][]string, error) {
 	return paths, nil
 }
 
-// Toggle flips the checkbox at path. Disabling a profile also clears the
-// places that name it, so the saved configuration never points at a profile
-// that cannot run; the returned notice says what was cleared.
+// ProfileChangeNotice warns when a draft edit withdraws a model or effort
+// still selected elsewhere.
+func ProfileChangeNotice(before, after any, capabilities *core.ProfileCapabilitiesSnapshot) *string {
+	beforeConfig, err := ConfigFromDraft(before)
+	if err != nil {
+		return nil
+	}
+	afterConfig, err := ConfigFromDraft(after)
+	if err != nil {
+		return nil
+	}
+	orphaned := capabilities.OrphanedModelUses(&beforeConfig, &afterConfig)
+	return core.FormatOrphanedModelUsesNotice(orphaned)
+}
+
+// Toggle flips the checkbox at path, returning a notice for a disabled
+// profile.
 func Toggle(draft *any, path []string) (*string, error) {
 	var failure error
 	enabled := false

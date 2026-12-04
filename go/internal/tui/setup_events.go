@@ -687,7 +687,7 @@ func (d *DashboardState) applySetupInteraction(dialog *SetupDialog, interaction 
 				postFocus = removeFocus(index)
 			}
 		case SettingKindCheckbox:
-			dialog.togglePath(control.path)
+			dialog.togglePath(control.path, &d.profileCapabilities)
 		case SettingKindChoices:
 			dialog.combo.Open(id, dialog.choicePosition(control.path, kind.values))
 		case SettingKindField:
@@ -762,12 +762,21 @@ func (d *DashboardState) applySetupInteraction(dialog *SetupDialog, interaction 
 		} else if len(dialog.path) > 0 {
 			key, parent := dialog.path[len(dialog.path)-1], slices.Clone(dialog.path[:len(dialog.path)-1])
 			if value, ok := setupLookup(dialog.draft, parent); ok && client.IsCollection(parent, value) {
+				before := setupValueClone(dialog.draft)
 				removal, err := client.RemoveEntry(&dialog.draft, slices.Clone(dialog.path))
 				if err != nil {
 					dialog.notice = setupErrorNotice(err)
 				} else {
 					if removal.Notice != nil {
 						dialog.notice = removal.Notice
+					}
+					if warning := client.ProfileChangeNotice(before, dialog.draft, &d.profileCapabilities); warning != nil {
+						if dialog.notice != nil {
+							combined := *dialog.notice + " " + *warning
+							dialog.notice = &combined
+						} else {
+							dialog.notice = warning
+						}
 					}
 					// Rebind pending text to the surviving entry when array
 					// indices shift.
