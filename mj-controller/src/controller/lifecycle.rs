@@ -1793,16 +1793,12 @@ impl Controller {
                 .get(session_id)
                 .and_then(|session| session.project.as_ref())
                 .is_some_and(|project| project.primary_is_plain_directory());
-        let mirror_suspend = move_intent.is_none()
-            && disposition == SourceTargetDisposition::Destroy
-            && matches!(
-                checkpoint_export_policy,
-                CheckpointExportPolicy::OriginDelta | CheckpointExportPolicy::OriginDeltaCutoff
-            )
-            || (owning_suspend
-                && checkpoint_export_policy == CheckpointExportPolicy::OriginDeltaRaw)
-            || plain_directory
-            || (owning_suspend && checkpoint_export_policy == CheckpointExportPolicy::HistoryOnly);
+        let mirror_suspend = final_sync_route(
+            move_intent.is_none() && disposition == SourceTargetDisposition::Destroy,
+            owning_suspend,
+            plain_directory,
+            checkpoint_export_policy,
+        );
         let result = crate::worker_lifecycle::run_admitted(admission, session_id, async {
             crate::worker_lifecycle::require(session_id)?.verify_cached_target(&self.state)?;
         let previous = self
@@ -2790,20 +2786,22 @@ impl Controller {
             } else {
                 None
             };
-            let origin_policy = matches!(policy, Some(
-                CheckpointExportPolicy::OriginDelta | CheckpointExportPolicy::OriginDeltaCutoff | CheckpointExportPolicy::HistoryOnly
-            ));
+            let final_sync = policy.is_some_and(|policy| {
+                let plain_directory = self.state.sessions[session_id].project.as_ref()
+                    .is_some_and(|project| project.primary_is_plain_directory());
+                final_sync_route(true, true, plain_directory, policy)
+            });
             // Parked acceptance is independent of the export policy. A verified
             // legacy close without acceptance may already have sealed its old relay.
             let resume_origin = policy.is_some()
-                && (origin_policy && verified.is_none()
+                && (final_sync && verified.is_none()
                     || self.state.sessions[session_id].target.is_some() && {
                         let attempt = if cancelled {
                             OriginDeltaSuspend::load(self, session_id, &cleanup)?
                         } else {
                             OriginDeltaSuspend::load(self, session_id, executor)?
                         };
-                        attempt.already_quiescent() || (origin_policy && attempt.accepted())
+                        attempt.already_quiescent() || (final_sync && attempt.accepted())
                     });
             anyhow::Ok((policy, resume_origin))
         };
@@ -4444,6 +4442,25 @@ impl Controller {
             _ => Ok(()),
         }
     }
+}
+
+fn final_sync_route(
+    destroying_source: bool,
+    owning_suspend: bool,
+    plain_directory: bool,
+    policy: CheckpointExportPolicy,
+) -> bool {
+    destroying_source
+        && matches!(
+            policy,
+            CheckpointExportPolicy::OriginDelta | CheckpointExportPolicy::OriginDeltaCutoff
+        )
+        || owning_suspend
+            && (plain_directory
+                || matches!(
+                    policy,
+                    CheckpointExportPolicy::OriginDeltaRaw | CheckpointExportPolicy::HistoryOnly
+                ))
 }
 
 fn verify_published_suspend_mirror(
