@@ -3053,6 +3053,13 @@ impl DurableRelay {
         mj_core::activity::can_submit(&facts)
             && !mj_core::activity::driver_present(&facts)
             && !self.pending_checkpoint_barrier()
+            // A steer holds the queue without counting as queued work. The
+            // retry would be accepted and then wait behind the hold, so do not
+            // announce it until the steer settles or is resolved.
+            && mj_core::relay::SteeringOperation::allows_queued_command(
+                self.snapshot.steering.as_ref(),
+                None,
+            )
     }
 
     #[cfg_attr(not(unix), allow(dead_code))] // The worker control runtime is Unix-only.

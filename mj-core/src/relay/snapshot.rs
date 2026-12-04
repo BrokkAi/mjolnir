@@ -1,6 +1,6 @@
 //! The deterministic relay state machine: commands, events, observations,
 //! and the snapshot they fold into. Domain methods own state transitions;
-//! `apply_relay_event` validates and dispatches recorded events for replay.
+//! `transition` classifies observations and applies stateful transitions.
 //! The byte-budget and digest machinery keeps wire events verifiable and
 //! within budget.
 //! Nothing in this module touches the filesystem.
@@ -32,9 +32,8 @@ use super::{
 // works on them is split by responsibility and re-exported here, so every
 // path a caller already uses stays the same: `budget` holds the byte budgets
 // and the truncation that keeps them, `digest` the event digest chain and its
-// validation, and `apply` the fold of one event into the next snapshot.
-mod apply;
-mod assessment;
+// validation, and `transition` the stateful observation transitions.
+pub(super) mod assessment;
 mod budget;
 mod commands;
 mod digest;
@@ -43,7 +42,6 @@ mod session;
 mod transition;
 mod turn_control;
 
-pub use apply::*;
 pub use assessment::*;
 pub use budget::*;
 pub use commands::*;

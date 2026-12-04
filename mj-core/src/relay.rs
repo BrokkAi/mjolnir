@@ -29,8 +29,9 @@ pub mod public_refusal {
     }
 }
 pub mod capacity;
-pub mod protocol;
 #[doc(hidden)]
+pub mod legacy_apply;
+pub mod protocol;
 pub mod snapshot;
 mod types;
 use crate::archive::CanonicalQueuedPrompt;

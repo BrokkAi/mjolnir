@@ -148,6 +148,7 @@ fn authentication_recovery_yields_to_new_input_cancellation_and_checkpoints() {
         "removed input",
         "cancel",
         "checkpoint",
+        "uncertain steer",
         "harness turn",
         "question",
         "paused goal",
@@ -186,6 +187,17 @@ fn authentication_recovery_yields_to_new_input_cancellation_and_checkpoints() {
                         preserves_uncertain_steering: false,
                     },
                 );
+            }
+            "uncertain steer" => {
+                // The steer holds the queue until the person retries or
+                // removes the prompt, without counting as queued work.
+                relay.snapshot.steering = Some(mj_core::relay::SteeringOperation {
+                    command_id: "steer-held".into(),
+                    active_prompt_id: "user-request".into(),
+                    queued_prompt_id: "held-prompt".into(),
+                    status: mj_core::relay::SteeringStatus::Unconfirmed,
+                    message: Some("connection lost".into()),
+                });
             }
             "harness turn" => {
                 relay
@@ -227,9 +239,19 @@ fn authentication_recovery_yields_to_new_input_cancellation_and_checkpoints() {
                 .operational_state()
                 .authentication_retry_intent
                 .as_deref(),
-            (intervention == "checkpoint").then_some("old-access-hash"),
+            matches!(intervention, "checkpoint" | "uncertain steer").then_some("old-access-hash"),
             "{intervention}"
         );
+        if intervention == "uncertain steer" {
+            // The hold delays the submit; once resolved the retry can run.
+            relay.snapshot.steering = None;
+            assert!(
+                relay
+                    .submit_authentication_retry(ordinal, "new-access-hash")
+                    .unwrap(),
+                "{intervention}"
+            );
+        }
         if intervention == "checkpoint" {
             relay.claim_pending_commands(true).unwrap();
             relay.record_checkpoint_ready("checkpoint-request").unwrap();

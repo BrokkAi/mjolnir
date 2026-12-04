@@ -1,6 +1,7 @@
 use agent_client_protocol::v1::schema::{
     ContentBlock, TextContent, ToolCallUpdate, ToolCallUpdateFields,
 };
+use mj_core::relay::legacy_apply::apply_relay_event;
 
 use super::*;
 use mj_core::relay::{RelayCommand, RelayCommandOutcome, RelayObservation, relay_event_digest};
@@ -4137,7 +4138,7 @@ fn an_autonomous_turn_settlement_carries_its_work_facts_into_the_outcome() {
 // Hard-won: 5c9e20e: live recovery replaced a provider's selectable replacement with a withdrawn accepted model.
 #[test]
 fn live_recovery_prefers_a_selectable_provider_model_over_the_previous_selection() {
-    use mj_core::relay::{LiveSessionBaseline, RelaySnapshot, apply_relay_event};
+    use mj_core::relay::{LiveSessionBaseline, RelaySnapshot};
     for (current, offered, expected) in [
         ("replacement", vec!["replacement"], "replacement"),
         (

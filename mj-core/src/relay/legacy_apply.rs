@@ -2,7 +2,7 @@
 
 use anyhow::Result;
 
-use super::*;
+use super::snapshot::*;
 
 pub fn apply_relay_event(snapshot: &mut RelaySnapshot, event: &RelayEvent) -> Result<()> {
     validate_relay_event(snapshot.latest_ordinal, &snapshot.latest_digest, event)?;
@@ -20,7 +20,7 @@ pub fn apply_relay_event(snapshot: &mut RelaySnapshot, event: &RelayEvent) -> Re
 
 #[cfg(test)]
 mod open_request_tests {
-    use super::super::assessment::record_delegated_parent_instruction;
+    use super::super::snapshot::assessment::record_delegated_parent_instruction;
     use super::*;
 
     fn apply(
