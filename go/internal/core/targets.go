@@ -3591,15 +3591,28 @@ func LogCommandWarnings(command *CommandSpec, output *CommandOutput) {
 	}
 }
 
+// CdiGpuRemediationHint is what to do when Podman cannot find the NVIDIA CDI
+// specification, or "" when the failure is something else.
+func CdiGpuRemediationHint(stderr string) string {
+	stderr = ASCIILowercase(stderr)
+	if strings.Contains(stderr, "cdi") && strings.Contains(stderr, "nvidia.com/gpu") {
+		return "\nHint: generate the NVIDIA CDI specification on the container host with: sudo nvidia-ctk cdi generate --output=/etc/cdi/nvidia.yaml"
+	}
+	return ""
+}
+
 // CheckedCommandOutput fails the same way CommandPlan.Execute does for a
 // non-zero exit status; kept as a shared helper so ExecuteConcurrent reports
 // identical error text.
 func CheckedCommandOutput(command *CommandSpec, output CommandOutput) (CommandOutput, error) {
+	stderr := targetsLossyText(output.Stderr)
+	hint := CdiGpuRemediationHint(stderr)
 	if message, failed := StepScriptError(&output); failed {
-		return CommandOutput{}, errors.New(message)
+		return CommandOutput{}, errors.New(message + hint)
 	}
 	if output.Status != 0 {
-		return CommandOutput{}, fmt.Errorf("%s failed with status %d: %s", command.Purpose, output.Status, targetsLossyText(output.Stderr))
+		return CommandOutput{}, fmt.Errorf("%s failed with status %d: %s%s", command.Purpose, output.Status,
+			strings.TrimRightFunc(stderr, unicode.IsSpace), hint)
 	}
 	LogCommandWarnings(command, &output)
 	return output, nil

@@ -359,9 +359,10 @@ func containerUpgradeCheckFields(data []byte, required []string, nonNull []strin
 }
 
 // isNvidiaGpuDevicePath is a device an NVIDIA GPU request adds: its CDI name,
-// an /dev/nvidia* node, or the DRM card and render nodes the CDI spec lists.
+// WSL2's /dev/dxg, an /dev/nvidia* node, or the DRM card and render nodes the
+// CDI spec lists.
 func isNvidiaGpuDevicePath(path string) bool {
-	if strings.HasPrefix(path, "nvidia.com/gpu=") {
+	if strings.HasPrefix(path, "nvidia.com/gpu=") || path == "/dev/dxg" {
 		return true
 	}
 	if strings.Contains(path, "..") {
@@ -1403,7 +1404,7 @@ func (r *RetainedContainer) Replace(sessionID string, instance string, executor 
 	if result.Status != 0 {
 		detail := preflightLossy(result.Stderr)
 		failure := fmt.Errorf("replacement start failed; source and all storage retained: %s%s",
-			strings.TrimRightFunc(detail, unicode.IsSpace), cdiGpuRemediationHint(detail))
+			strings.TrimRightFunc(detail, unicode.IsSpace), core.CdiGpuRemediationHint(detail))
 		for _, mount := range r.mounts {
 			if mount.Kind == "bind" &&
 				(strings.Contains(detail, fmt.Sprintf("statfs %s: no such file or directory", mount.Source)) ||

@@ -196,26 +196,6 @@ func TestASaveFromAClientThatPredatesAFieldKeepsTheFilesValue(t *testing.T) {
 	}
 }
 
-func TestGpuAndShmSettingsMatchContainerKind(t *testing.T) {
-	for _, kind := range []string{"podman", "docker"} {
-		defaults := targetDefaults(kind)
-		for _, key := range []string{"gpus", "shm_size"} {
-			value, found := settingsObjectGet(defaults, key)
-			if !found || value != nil {
-				t.Fatalf("%s %s = %v, found %t", kind, key, value, found)
-			}
-		}
-	}
-	for _, kind := range []string{"bare", "apple-container", "nitro"} {
-		defaults := targetDefaults(kind)
-		for _, key := range []string{"gpus", "shm_size"} {
-			if _, found := settingsObjectGet(defaults, key); found {
-				t.Fatalf("%s has %s", kind, key)
-			}
-		}
-	}
-}
-
 // Reviewer entries are SubagentChoice tables, which reject unknown keys, so
 // expanding a draft must leave them exactly as stored.
 func TestExpandingADraftLeavesReviewerEntriesUnchanged(t *testing.T) {

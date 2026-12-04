@@ -697,10 +697,10 @@ func TestContainerGpuAndShmEngineArguments(t *testing.T) {
 	if _, err := containerShmSizeArgs("docker", 0); err == nil {
 		t.Fatal("a zero shm size was accepted")
 	}
-	if !strings.Contains(cdiGpuRemediationHint("CDI: nvidia.com/gpu not found"), "nvidia-ctk") {
+	if !strings.Contains(core.CdiGpuRemediationHint("CDI: nvidia.com/gpu not found"), "nvidia-ctk") {
 		t.Fatal("the CDI failure has no hint")
 	}
-	if got := cdiGpuRemediationHint("unrelated"); got != "" {
+	if got := core.CdiGpuRemediationHint("unrelated"); got != "" {
 		t.Fatalf("hint %q", got)
 	}
 }

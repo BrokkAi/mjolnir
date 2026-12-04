@@ -88,8 +88,23 @@ func TestAddingAReviewerToLegacyDraftClearsOldFields(t *testing.T) {
 
 func TestSwitchingTargetKindDropsGpuAndShmSettings(t *testing.T) {
 	for _, kind := range []string{"apple-container", "nitro"} {
-		draft := settingsJSON(t, `{"targets":{"example":{"kind":"podman", "gpus":"0,2", "shm_size":"16g"}}}`)
-		if _, err := ApplyValue(&draft, []string{"targets", "example", "kind"}, SettingInputChoice{Value: kind}); err != nil {
+		draft := settingsJSON(t, `{"targets":{"example":{"kind":"podman", "gpus":null, "shm_size":null}}}`)
+		for _, setting := range [][2]string{{"gpus", "0,2"}, {"shm_size", "16g"}} {
+			if _, err := ApplyValue(&draft, []string{"targets", "example", setting[0]}, SettingInputText{Value: setting[1]}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		path := []string{"targets", "example", "kind"}
+		if _, err := ApplyValue(&draft, path, SettingInputChoice{Value: "docker"}); err != nil {
+			t.Fatal(err)
+		}
+		if got := settingsPath(draft, "targets", "example", "gpus"); got != any("0,2") {
+			t.Fatalf("gpus after switching to docker = %v", got)
+		}
+		if got := settingsPath(draft, "targets", "example", "shm_size"); got != any("16g") {
+			t.Fatalf("shm_size after switching to docker = %v", got)
+		}
+		if _, err := ApplyValue(&draft, path, SettingInputChoice{Value: kind}); err != nil {
 			t.Fatal(err)
 		}
 		target := settingsPath(draft, "targets", "example")

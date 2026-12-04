@@ -50,16 +50,6 @@ func containerShmSizeArgs(engine string, bytes int64) ([]string, error) {
 	return []string{"--shm-size", strconv.FormatInt(bytes, 10)}, nil
 }
 
-// cdiGpuRemediationHint is what to do when Podman cannot find the NVIDIA CDI
-// specification, or "" when the failure is something else.
-func cdiGpuRemediationHint(stderr string) string {
-	stderr = strings.ToLower(stderr)
-	if strings.Contains(stderr, "cdi") && strings.Contains(stderr, "nvidia.com/gpu") {
-		return "\nHint: generate the NVIDIA CDI specification on the container host with: sudo nvidia-ctk cdi generate --output=/etc/cdi/nvidia.yaml"
-	}
-	return ""
-}
-
 func ContainerTemporaryVolumeName(container string) string {
 	return container + "-tmp"
 }

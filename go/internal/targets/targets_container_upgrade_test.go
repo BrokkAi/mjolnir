@@ -239,16 +239,6 @@ func TestRetainedGpuOverridesRequireALabelAndOnlyAllowGpuDevices(t *testing.T) {
 				retainedInspectionExecutor(string(encoded)),
 			)
 		}
-		retained, err := inspect(inspection)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if retained.gpus == nil || retained.gpus.AsConfigValue() != "0,2" {
-			t.Fatalf("docker=%t gpus %+v", docker, retained.gpus)
-		}
-		if retained.shmSize != 1073741824 {
-			t.Fatalf("docker=%t shm size %d", docker, retained.shmSize)
-		}
 		clone := func() []map[string]any {
 			encoded, err := json.Marshal(inspection)
 			if err != nil {
@@ -259,6 +249,28 @@ func TestRetainedGpuOverridesRequireALabelAndOnlyAllowGpuDevices(t *testing.T) {
 				t.Fatal(err)
 			}
 			return copied
+		}
+		if !docker {
+			wsl := clone()
+			wsl[0]["Config"].(map[string]any)["Labels"].(map[string]any)[containerGpusLabel] = "all"
+			wsl[0]["Config"].(map[string]any)["CreateCommand"] = []any{
+				"podman", "run", "--device", "nvidia.com/gpu=all", "--", "image",
+			}
+			wsl[0]["HostConfig"].(map[string]any)["Devices"] = []any{map[string]any{"PathOnHost": "/dev/dxg"}}
+			retained, err := inspect(wsl)
+			if err != nil || retained.gpus == nil || !retained.gpus.All {
+				t.Fatalf("WSL2 retained as %+v, %v", retained.gpus, err)
+			}
+		}
+		retained, err := inspect(inspection)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if retained.gpus == nil || retained.gpus.AsConfigValue() != "0,2" {
+			t.Fatalf("docker=%t gpus %+v", docker, retained.gpus)
+		}
+		if retained.shmSize != 1073741824 {
+			t.Fatalf("docker=%t shm size %d", docker, retained.shmSize)
 		}
 		inherited := clone()
 		inherited[0]["Config"].(map[string]any)["Labels"].(map[string]any)[containerGpusLabel] = "all"
