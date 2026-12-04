@@ -63,6 +63,7 @@ impl ClaudeProbe {
             harness: HarnessKind::Claude,
             execution_policy: ExecutionPolicy::ConfiguredApprovals,
             // These probes exercise the person's permission form.
+            discovery: false,
             approval_choices: mj_core::config::ApprovalChoices {
                 mjolnir_guardian: false,
                 ..Default::default()
