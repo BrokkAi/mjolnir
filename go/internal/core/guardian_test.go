@@ -26,10 +26,39 @@ func guardianJSON(t *testing.T, text string) any {
 }
 
 func TestGuardianParseNvidiaGpuCSV(t *testing.T) {
-	got := ParseNvidiaSmiGpus("0, A100\n2, GPU, extra\ninvalid\n3,\n")
-	want := []GuardianGpuDevice{{Index: 0, Name: "A100"}, {Index: 2, Name: "GPU, extra"}}
-	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("got %+v, want %+v", got, want)
+	output := "0, GPU-aaaa, A100\n1, GPU-bbbb, B100\n"
+	type gpu struct {
+		index uint32
+		name  string
+	}
+	parse := func(visible *string) []gpu {
+		var gpus []gpu
+		for _, device := range ParseNvidiaSmiGpusWithVisibleDevices(output, visible) {
+			gpus = append(gpus, gpu{device.Index, device.Name})
+		}
+		return gpus
+	}
+	some := func(text string) *string { return &text }
+	a, b := gpu{0, "A100"}, gpu{0, "B100"}
+	if got, want := parse(nil), []gpu{a, {1, "B100"}}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("unset: %+v, want %+v", got, want)
+	}
+	if got, want := parse(some("1,0")), []gpu{b, {1, "A100"}}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("1,0: %+v, want %+v", got, want)
+	}
+	if got, want := parse(some("1")), []gpu{b}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("1: %+v, want %+v", got, want)
+	}
+	if got, want := parse(some("GPU-bbbb")), []gpu{b}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("GPU-bbbb: %+v, want %+v", got, want)
+	}
+	for _, empty := range []string{"", "NoDevFiles", "-1"} {
+		if got := parse(some(empty)); len(got) != 0 {
+			t.Fatalf("%q: %+v", empty, got)
+		}
+	}
+	if got, want := parse(some("1,99,0")), []gpu{b}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("1,99,0: %+v, want %+v", got, want)
 	}
 }
 
