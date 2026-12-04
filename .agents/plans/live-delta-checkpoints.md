@@ -53,6 +53,7 @@ To see it working, in an isolated test instance named `live-ckpt`:
   - **Not yet done:** a full daemon-driven multi-repository Resume (left to the end-to-end rerun).
 - [x] (2026-12-04) End-to-end driver `tests/e2e/live_checkpoint_restore.py` passes real loss (restored onto local), retained volume (same-target recovery) and container-to-local Move. Fixes: per-repository preflight (32c618b12); valid relay IDs for recovery notices (e50d020e7); shared bare-destination settings for Move and Resume with a transcript notice (1b3b2dfcc, 2f965360c); debug-only 8 MiB daemon worker stack for the pre-existing deep debug poll frames (2f965360c).
 - [x] (2026-12-04) Merged origin/master (deafadf87). The live-sync relay protocol was renumbered to 104, since upstream shipped 103 for uncertain steering; the `session_mirrors` migration stays 172, after upstream's 171. Everything was revalidated on the merged tree, including all three end-to-end scenarios.
+- [x] (2026-12-04) Master CI red after the push of de2b1f5fc; fixed in e0e363e11, merged and pushed as 6bb3f4668 (CI 47277708689 and nightly 47277718132 dispatched). Causes: restart settlement started at ordinal 0 when idle and failed pending tools of completed turns (b9bd2dbf0); the controller tests' stand-in relay opened a second journal owner for `PrepareSync`; a store fixture still expected Lost although a recovery copy now means Error; two Unix-only helpers were dead code on Windows; `.cargo/config.toml` was missing from the daemon-image publish filter. Post-fix validation: projection 73, store ownership 5, controller checkpoint 88, daemon accepted_suspend 20 of 20 repeats, worker relay 471, worker_runtime 477, mailbox_hook 8, release-workflow node tests 23; clippy on worker, controller, store and transcript.
 - [ ] Milestone 4: suspend and Move switch to the mirror; legacy archives stay restorable; the quiesced capture path is removed; removed and AWS-terminated hosts count as gone; the floor is raised.
 - [ ] Milestone 5: keep directory to S3 on EC2 through presigned URLs; spot interruption trigger.
 - [ ] Milestone 6: end-to-end scenarios.
@@ -138,6 +139,9 @@ To see it working, in an isolated test instance named `live-ckpt`:
 
 - Observation (end-to-end, real loss, af65e765e): passes completely. Container and both managed volumes are removed; `resume --target local` restores the commit and the uncommitted edit; a transcript system notice reports the dropped container size; the agent's next reply recalls the established phrase; no transient archive remains. Retained-volume same-target recovery also passes (after c95074b60). Notices reach the user as transcript system items (`resume.rs` around line 1825, then `observation.rs` around line 1043, then `mj transcript`), not `mj notices`, which lists only cleanup notices.
   Evidence: `.mj/agents/cf75dc181f1eb57b36b358200d75a10a/real-loss-final/`, `.mj/agents/0b1dcc0f403cc4defd04c45bd88e0c70/live-restore-relay/`.
+
+- Observation: the Milestone 2–3.5 landing broke ten tests that the per-milestone filters never ran (`controller::checkpoint`, `projection::`, store `ownership_tests`, a daemon suspend test, a release-workflow node test), plus a Windows-only dead-code lint. Two of them were real behavior regressions (idle restart settlement crossing completed turns; a test stand-in opening a second journal for the new second connection), the rest stale expectations of deliberate changes. Targeted filters chosen by the feature's own names miss neighbours that share the code path.
+  Evidence: CI runs 47268255591 and 47268267236, nightly 47268267553; fix e0e363e11.
 
 ## Decision Log
 
@@ -394,7 +398,7 @@ Milestone 6, end-to-end as in Purpose, in the isolated instance `live-ckpt`, plu
 
 ## Concrete Steps
 
-All commands run from the repository root on the dev profile, outside the sandbox. Cargo package names are prefixed `brokk-` (for example `brokk-mj-worker-runtime` for `mj-worker/`). Per milestone, run that milestone's targeted tests (`cargo test -p <package> <filter>`, confirming non-zero counts) and one `cargo clippy -p <packages> --all-targets -- -D warnings`. The relay protocol change needs `cargo test -p brokk-mj-core relay::protocol`. Wire or session-detail changes need the web unit suite and the deterministic Playwright suite (`tests/e2e/web`). End-to-end runs use `env -u MJ_CONFIG_DIR -u MJ_DATA_DIR -u MJ_SESSION_ID target/debug/mj --instance live-ckpt …` and finish with `… daemon stop`, verifying that the PID exited.
+All commands run from the repository root on the dev profile, outside the sandbox. Cargo package names are prefixed `brokk-` (for example `brokk-mj-worker-runtime` for `mj-worker/`). Per milestone, run that milestone's targeted tests (`cargo test -p <package> <filter>`, confirming non-zero counts) and one `cargo clippy -p <packages> --all-targets -- -D warnings`. Before landing a milestone, also run every suite whose code path it touches, not only filters named after the feature: at least `brokk-mj-transcript projection::`, `brokk-mj-controller controller::checkpoint`, `brokk-mj-store` (whole `--lib`), `brokk-mj-daemon` (whole `--lib`), `brokk-mj-worker-runtime relay::` and `worker_runtime::`, `brokk-mj-worker --test mailbox_hook`, and `node --test scripts/release-workflow.test.mjs` when build inputs change. Gate every new Unix-only helper with `#[cfg(unix)]` (the Windows lane runs clippy with `-D warnings`), and dispatch `nightly.yml` after the push. The relay protocol change needs `cargo test -p brokk-mj-core relay::protocol`. Wire or session-detail changes need the web unit suite and the deterministic Playwright suite (`tests/e2e/web`). End-to-end runs use `env -u MJ_CONFIG_DIR -u MJ_DATA_DIR -u MJ_SESSION_ID target/debug/mj --instance live-ckpt …` and finish with `… daemon stop`, verifying that the PID exited.
 
 
 ## Validation and Acceptance
@@ -501,3 +505,5 @@ Revision note (2026-12-03, no marker): mirror restores settle all in-flight stat
 Revision note (2026-12-03, mail re-offer): re-offer is restricted to rows accepted after S, because the worker's delivered-key retention is capped at 512 (raised by the integration slice).
 
 Revision note (2026-12-03, spot): recorded that Spot instance support exists upstream; local master must merge origin/master before pushing.
+
+Revision note (2026-12-04): recorded the post-landing CI breakage and its fix in Progress and Surprises, and widened the pre-landing suite list in Concrete Steps, because filters named after the feature missed regressions in neighbouring suites that share its code paths.
