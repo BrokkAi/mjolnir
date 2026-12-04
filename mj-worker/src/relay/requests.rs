@@ -45,11 +45,20 @@ impl DurableRelay {
         envelope: RelayRequestEnvelope,
         observed_baseline_digest: Option<Option<[u8; 32]>>,
     ) -> RelayResponseEnvelope {
+        self.handle_with_preparation(envelope, observed_baseline_digest, None)
+    }
+
+    pub(crate) fn handle_with_preparation(
+        &mut self,
+        envelope: RelayRequestEnvelope,
+        observed_baseline_digest: Option<Option<[u8; 32]>>,
+        harness_preparation: Option<HarnessPreparation>,
+    ) -> RelayResponseEnvelope {
         let before = self.timing;
         let method = envelope.request.method_name();
         let request_id = envelope.request_id.clone();
         let body = self
-            .handle_inner(&envelope, observed_baseline_digest)
+            .handle_inner(&envelope, observed_baseline_digest, harness_preparation)
             .unwrap_or_else(|error| RelayResponseBody::Error {
                 error: RelayProtocolError {
                     code: RelayErrorCode::Internal,
@@ -143,6 +152,7 @@ impl DurableRelay {
         &mut self,
         envelope: &RelayRequestEnvelope,
         observed_baseline_digest: Option<Option<[u8; 32]>>,
+        harness_preparation: Option<HarnessPreparation>,
     ) -> Result<RelayResponseBody> {
         if let Some(body) = self.envelope_rejection(envelope) {
             return Ok(body);
@@ -167,7 +177,12 @@ impl DurableRelay {
                 after_ordinal,
                 after_digest,
                 known_state_digest,
-            } => match self.attach(*after_ordinal, after_digest, known_state_digest.as_deref())? {
+            } => match self.attach(
+                *after_ordinal,
+                after_digest,
+                known_state_digest.as_deref(),
+                harness_preparation,
+            )? {
                 Ok(payload) => payload,
                 Err(error) => return Ok(RelayResponseBody::Error { error }),
             },
@@ -752,10 +767,25 @@ impl DurableRelay {
         after_ordinal: u64,
         after_digest: &str,
         known_state_digest: Option<&str>,
+        harness_preparation: Option<HarnessPreparation>,
     ) -> Result<std::result::Result<RelayResponsePayload, RelayProtocolError>> {
-        let state = self.operational_state();
-        self.replay_plan()
-            .attach(after_ordinal, after_digest, state, known_state_digest)
+        if let Err(error) = self.validate_db_cursor(after_ordinal, after_digest) {
+            return Ok(Err(relay_protocol_error(
+                RelayErrorCode::Desynchronized,
+                error.to_string(),
+                false,
+                Some(self.db_desynchronized_detail(after_ordinal, after_digest)),
+            )));
+        }
+        let raw = self.prepare_raw_attach(
+            String::new(),
+            0,
+            after_ordinal,
+            after_digest,
+            known_state_digest,
+            harness_preparation,
+        )?;
+        Ok(Ok(raw.finish_payload()?))
     }
 
     fn acknowledge(
@@ -763,13 +793,12 @@ impl DurableRelay {
         through_ordinal: u64,
         through_digest: &str,
     ) -> Result<std::result::Result<RelayResponsePayload, RelayProtocolError>> {
-        let plan = self.replay_plan();
-        if let Err(error) = plan.validate_cursor(through_ordinal, through_digest) {
+        if let Err(error) = self.validate_db_cursor(through_ordinal, through_digest) {
             return Ok(Err(relay_protocol_error(
                 RelayErrorCode::Desynchronized,
                 error.to_string(),
                 false,
-                Some(plan.desynchronized_detail(through_ordinal, through_digest)),
+                Some(self.db_desynchronized_detail(through_ordinal, through_digest)),
             )));
         }
         if through_ordinal > self.snapshot.acknowledged_through {

@@ -280,7 +280,7 @@ fn a_revision_24_snapshot_with_the_quota_flag_keeps_the_auth_retry_blocked() {
         .as_object_mut()
         .unwrap()
         .remove("withdrawn_ordinal");
-    drop(relay);
+    crate::relay::test_support::export_legacy_root(relay);
     std::fs::write(
         root.path().join(mj_core::relay::RELAY_STATE_FILE),
         serde_json::to_vec(&legacy).unwrap(),

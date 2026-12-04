@@ -1,4 +1,82 @@
 use super::*;
+
+#[test]
+fn live_relay_rolls_back_write_failure_and_fences_sync_failure() {
+    use mj_core::relay::RelayObservation;
+    let root = tempfile::tempdir().unwrap();
+    let mut relay = super::super::DurableRelay::open(root.path(), "fault-test", "test").unwrap();
+    let before = relay.latest_ordinal();
+    relay.inject_commit_write_fault();
+    assert!(
+        relay
+            .record_observation(RelayObservation::Warning {
+                message: "write".into()
+            })
+            .is_err()
+    );
+    assert_eq!(relay.latest_ordinal(), before);
+    relay
+        .record_observation(RelayObservation::Warning {
+            message: "retry".into(),
+        })
+        .unwrap();
+    let before_sync = relay.latest_ordinal();
+    relay.inject_commit_sync_fault();
+    assert!(
+        relay
+            .record_observation(RelayObservation::Warning {
+                message: "sync".into()
+            })
+            .is_err()
+    );
+    assert_eq!(relay.latest_ordinal(), before_sync);
+    assert!(
+        relay
+            .record_observation(RelayObservation::Warning {
+                message: "fenced".into()
+            })
+            .is_err()
+    );
+    assert_eq!(relay.latest_ordinal(), before_sync);
+}
+
+#[test]
+fn acknowledgement_stays_in_memory_until_a_durable_commit() {
+    use mj_core::relay::RelayObservation;
+    let root = tempfile::tempdir().unwrap();
+    let mut relay = super::super::DurableRelay::open(root.path(), "ack-test", "test").unwrap();
+    let ordinal = relay
+        .record_observation(RelayObservation::Warning {
+            message: "event".into(),
+        })
+        .unwrap();
+    let before = relay.db.committed_snapshot();
+    super::super::test_support::acknowledge_relay(&mut relay, "ack", ordinal);
+    assert_eq!(relay.snapshot.acknowledged_through, ordinal);
+    assert!(std::sync::Arc::ptr_eq(
+        &before,
+        &relay.db.committed_snapshot()
+    ));
+    relay.flush_for_clean_shutdown().unwrap();
+    assert_eq!(relay.db.committed_snapshot().acknowledged_through, ordinal);
+}
+
+#[cfg(unix)]
+#[test]
+fn database_and_wal_are_owner_only() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = tempfile::tempdir().unwrap();
+    let (mut db, mut state) = RelayDb::open_or_migrate(root.path(), "permissions").unwrap();
+    state.native_session_id = Some("pending-in-wal".into());
+    db.commit_batch(&state, &[], None).unwrap();
+    for name in ["relay.db", "relay.db-wal"] {
+        let mode = std::fs::metadata(root.path().join(name))
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o600, "{name}");
+    }
+}
 use anyhow::anyhow;
 
 #[test]
@@ -108,14 +186,14 @@ fn batch_failure_preserves_committed_snapshot() {
     };
     let mut next = initial.clone();
     next.session_id = "changed".into();
-    db.fault = Some(RelayCommitFault::Write);
+    db.set_fault(RelayCommitFault::Write);
     assert!(matches!(
         db.commit_batch(&next, &[], None),
         Err(RelayCommitError::WriteRolledBack(_))
     ));
     assert_eq!(*db.committed_snapshot(), initial);
     assert_eq!(diff::load_snapshot(&db.conn).unwrap(), initial);
-    db.fault = Some(RelayCommitFault::Sync);
+    db.set_fault(RelayCommitFault::Sync);
     assert!(matches!(
         db.commit_batch(&next, &[], None),
         Err(RelayCommitError::FsyncFatal(_))
@@ -221,15 +299,12 @@ fn downgrade_fence_refuses_the_legacy_worker() {
     let stub = std::fs::read(root.path().join("relay-state.json")).unwrap();
     let snapshot: RelaySnapshot = serde_json::from_slice(&stub).unwrap();
     assert_eq!(snapshot.format_version, 1036);
-    let result = super::super::DurableRelay::open(root.path(), "test-session", "test");
-    let error = match result {
-        Ok(_) => panic!("legacy worker accepted downgrade fence"),
-        Err(error) => error,
-    };
-    assert!(
-        format!("{error:#}").contains("relay state schema 1036 is newer than supported schema"),
-        "{error:#}"
-    );
+    std::fs::remove_file(root.path().join("relay.db")).unwrap();
+    std::fs::File::create(root.path().join("worker.lock")).unwrap();
+    assert!(matches!(
+        super::super::inspect::inspect_root(root.path(), "summary", &[]),
+        Err(super::super::inspect::InspectError::Unsupported(1036))
+    ));
 }
 
 #[test]
@@ -365,6 +440,25 @@ fn committed_outbox_pages_and_pruning_survive_reopen() {
     let next = db.read_outbox_page(1, &first_digest, 1).unwrap();
     assert_eq!(next.events.len(), 1);
     assert_eq!(next.through_ordinal, 2);
+    assert_eq!(db.recent_outbox_events(1).unwrap(), next.events);
+    assert_eq!(
+        db.events_after(1, &first_digest, 1, &first_digest).unwrap(),
+        next.events
+    );
+    assert!(
+        db.read_outbox_page_for(0, &genesis, 1, &first_digest, 1)
+            .is_err()
+    );
+    assert!(
+        db.read_outbox_page_for(1, "incorrect", 1, &first_digest, 1)
+            .is_err()
+    );
+    assert_eq!(
+        db.read_outbox_page_for(1, &first_digest, 1, &first_digest, 1)
+            .unwrap()
+            .events,
+        next.events
+    );
     state.acknowledged_through = 1;
     state.acknowledged_digest = first_digest.clone();
     db.commit_batch(&state, &[], Some(1)).unwrap();
@@ -387,7 +481,7 @@ fn legacy_import_replays_crash_tail_and_ignores_torn_record() {
     let root = tempfile::tempdir().unwrap();
     let mut relay = super::super::DurableRelay::open(root.path(), "test-session", "test").unwrap();
     let path = root.path().join("relay-state.json");
-    let before = std::fs::read(&path).unwrap();
+    let before = serde_json::to_vec(&relay.snapshot).unwrap();
     relay
         .record_observation(RelayObservation::SessionOpened {
             native_session_id: "native".into(),
@@ -399,7 +493,7 @@ fn legacy_import_replays_crash_tail_and_ignores_torn_record() {
     let mut expected = relay.snapshot.clone();
     expected.idle_since_ms = None;
     expected.activity_was_idle = None;
-    drop(relay);
+    super::super::test_support::export_legacy_root(relay);
     std::fs::write(&path, before).unwrap();
     let mut journal = std::fs::OpenOptions::new()
         .append(true)
@@ -1666,4 +1760,247 @@ fn unreadable_existing_database_is_not_overwritten_on_open_error() {
     } else {
         std::fs::set_permissions(&db_path, std::fs::Permissions::from_mode(0o600)).unwrap();
     }
+}
+
+#[test]
+fn dual_engine_differential_session_lifecycle_matches_exact_digests_and_state() {
+    use crate::relay::{
+        DurableRelay, RELAY_ACTIVE_SEGMENT, RELAY_EVENT_GENESIS_DIGEST, RELAY_JOURNAL_DIR,
+        RELAY_STATE_FILE, RelayCommand, RelayCommandOutcome, RelayObservation, RelayRequest,
+        RelayResponseBody, RelayResponsePayload,
+        test_support::{acknowledge_relay, prompt, relay_request, submit_relay},
+    };
+    use agent_client_protocol::v1::schema::{ContentBlock, ContentChunk, SessionUpdate};
+    use mj_core::relay::{RelaySnapshot, apply_relay_event, relay_state_digest};
+
+    // 1. Drive a multi-turn lifecycle through live DurableRelay (SQLite RelayDb).
+    let live_root = tempfile::tempdir().unwrap();
+    let mut live = DurableRelay::open(live_root.path(), "diff-session", "1.0.0").unwrap();
+    live.set_acp_ready(true);
+    let store_id = live.snapshot.store_id.clone().expect("store_id assigned");
+
+    submit_relay(
+        &mut live,
+        "config-01",
+        RelayCommand::SetConfig {
+            key: "model".into(),
+            value: "claude-opus-4-6".into(),
+        },
+    );
+    let claimed = live.claim_pending_commands(true).unwrap();
+    assert_eq!(claimed.len(), 1);
+    live.record_command_completed("config-01", RelayCommandOutcome::Configured)
+        .unwrap();
+
+    submit_relay(&mut live, "prompt-01", prompt("Explain the relay design"));
+    let claimed = live.claim_pending_commands(true).unwrap();
+    assert_eq!(claimed.len(), 1);
+    for piece in ["First ", "coalesced ", "chunk."] {
+        live.record_session_update(SessionUpdate::AgentMessageChunk(ContentChunk::new(
+            ContentBlock::from(piece),
+        )))
+        .unwrap();
+    }
+    let question = mj_core::elicitation::ElicitationRequest::from_acp_params(
+        "elicit-1",
+        serde_json::json!({
+            "mode": "form",
+            "sessionId": "diff-session",
+            "message": "Proceed?",
+            "requestedSchema": {"type": "object", "properties": {}}
+        }),
+    )
+    .unwrap();
+    live.record_observation(RelayObservation::ElicitationRequested { request: question })
+        .unwrap();
+    live.record_observation(RelayObservation::ElicitationResolved {
+        elicitation_id: "elicit-1".into(),
+        action: "accept".into(),
+        reply: Some("yes".into()),
+        answers: None,
+        permission_decision: None,
+    })
+    .unwrap();
+    live.record_command_completed(
+        "prompt-01",
+        RelayCommandOutcome::Prompt {
+            stop_reason: "end_turn".into(),
+            usage: None,
+            diagnostic: None,
+            work_facts: None,
+        },
+    )
+    .unwrap();
+
+    // Mailbox enqueue -> hook lease drain -> ack.
+    let mail = mj_core::mailbox::MailboxEvent {
+        key: "mail-1".into(),
+        created_at_ms: 100,
+        source: "peer".into(),
+        wake: false,
+        body: mj_core::mailbox::MailboxEventBody::ParentMessage {
+            text: "check tests".into(),
+        },
+    };
+    submit_relay(
+        &mut live,
+        "deliver-mail-01",
+        RelayCommand::DeliverMailboxEvent { event: mail },
+    );
+    let drained = live.handle(relay_request(
+        "drain-1",
+        RelayRequest::DrainMailbox {
+            hook_event: "PostToolBatch".into(),
+            conversation_id: None,
+            initial_num_steps: None,
+        },
+    ));
+    let RelayResponseBody::Ok {
+        payload:
+            RelayResponsePayload::MailboxDrained {
+                lease_id: Some(lease_id),
+                count: 1,
+                ..
+            },
+    } = drained.body
+    else {
+        panic!("expected leased mailbox drain, got {:?}", drained.body);
+    };
+    let _ = live.handle(relay_request(
+        "ack-mail-1",
+        RelayRequest::AckMailbox { lease_id },
+    ));
+
+    // Checkpoint cut and completion.
+    submit_relay(
+        &mut live,
+        "checkpoint-01",
+        RelayCommand::BeginCheckpoint {
+            reason: Some("differential".into()),
+            preserves_uncertain_steering: false,
+        },
+    );
+    let claimed = live.claim_pending_commands(true).unwrap();
+    assert_eq!(claimed.len(), 1);
+    live.record_checkpoint_ready("checkpoint-01").unwrap();
+    submit_relay(
+        &mut live,
+        "checkpoint-done-01",
+        RelayCommand::CompleteCheckpoint {
+            barrier_command_id: "checkpoint-01".into(),
+        },
+    );
+
+    let live_events = live.events_after(0, RELAY_EVENT_GENESIS_DIGEST).unwrap();
+    assert!(!live_events.is_empty());
+    let live_state_before_ack = live.operational_state();
+    let live_digest_before_ack = relay_state_digest(&live_state_before_ack).unwrap();
+
+    // 2. Replay the exact event stream from genesis through the legacy JSONL
+    //    path (`apply_relay_event` + `relay-state.json` + `active.jsonl`) and
+    //    import via `RelayDb::open_or_migrate`.
+    let legacy_root = tempfile::tempdir().unwrap();
+    let mut genesis_snap = RelaySnapshot::new("diff-session".into());
+    genesis_snap.store_id = Some(store_id);
+    std::fs::write(
+        legacy_root.path().join(RELAY_STATE_FILE),
+        serde_json::to_vec(&genesis_snap).unwrap(),
+    )
+    .unwrap();
+    let journal_dir = legacy_root.path().join(RELAY_JOURNAL_DIR);
+    std::fs::create_dir_all(&journal_dir).unwrap();
+    let mut jsonl = Vec::new();
+    let mut pure_applied = genesis_snap.clone();
+    for event in &live_events {
+        serde_json::to_writer(&mut jsonl, event).unwrap();
+        jsonl.push(b'\n');
+        apply_relay_event(&mut pure_applied, event).unwrap();
+        pure_applied.latest_ordinal = event.ordinal;
+        pure_applied.latest_digest = event.digest.clone();
+    }
+    std::fs::write(journal_dir.join(RELAY_ACTIVE_SEGMENT), jsonl).unwrap();
+
+    let (imported_db, imported_snap) =
+        RelayDb::open_or_migrate(legacy_root.path(), "diff-session").unwrap();
+    assert_eq!(imported_snap.latest_ordinal, live.snapshot.latest_ordinal);
+    assert_eq!(imported_snap.latest_digest, live.snapshot.latest_digest);
+    let imported_events = imported_db
+        .events_after(0, RELAY_EVENT_GENESIS_DIGEST, 0, RELAY_EVENT_GENESIS_DIGEST)
+        .unwrap();
+    assert_eq!(imported_events.len(), live_events.len());
+    for (live_ev, imp_ev) in live_events.iter().zip(imported_events.iter()) {
+        assert_eq!(live_ev.ordinal, imp_ev.ordinal);
+        assert_eq!(live_ev.format, imp_ev.format);
+        assert_eq!(live_ev.previous_digest, imp_ev.previous_digest);
+        assert_eq!(live_ev.digest, imp_ev.digest);
+    }
+
+    // Reopen both roots as DurableRelay and compare full operational state digests.
+    drop(imported_db);
+    let mid_ordinal = live_events[live_events.len() / 2].ordinal;
+    acknowledge_relay(&mut live, "ack-live", mid_ordinal);
+    live.flush_for_clean_shutdown().unwrap();
+    let expected_live_snap = live.snapshot.clone();
+    drop(live);
+
+    let mut reopened_imported =
+        DurableRelay::open(legacy_root.path(), "diff-session", "1.0.0").unwrap();
+    reopened_imported.set_acp_ready(true);
+    // Pure genesis replay has no pre-reopen live idle_since_ms timestamp; every
+    // event-derived field and digest must match bit-for-bit.
+    let mut normalized_live = live_state_before_ack;
+    let mut normalized_imp = reopened_imported.operational_state();
+    normalized_live.idle_since_ms = None;
+    normalized_imp.idle_since_ms = None;
+    normalized_live.inferred_idle_since_ms = None;
+    normalized_imp.inferred_idle_since_ms = None;
+    normalized_live.activity = None;
+    normalized_imp.activity = None;
+    assert_eq!(
+        normalized_imp, normalized_live,
+        "live SQLite engine and legacy JSONL replay/import must yield identical operational state"
+    );
+    assert_eq!(
+        relay_state_digest(&normalized_imp).unwrap(),
+        relay_state_digest(&normalized_live).unwrap(),
+        "live SQLite engine and legacy JSONL replay/import must yield identical state digests"
+    );
+    acknowledge_relay(&mut reopened_imported, "ack-imp", mid_ordinal);
+    reopened_imported.flush_for_clean_shutdown().unwrap();
+    drop(reopened_imported);
+
+    let reopened_live = DurableRelay::open(live_root.path(), "diff-session", "1.0.0").unwrap();
+    assert_eq!(
+        reopened_live.snapshot.latest_ordinal,
+        expected_live_snap.latest_ordinal
+    );
+    assert_eq!(
+        reopened_live.snapshot.latest_digest,
+        expected_live_snap.latest_digest
+    );
+    assert_eq!(reopened_live.snapshot.acknowledged_through, mid_ordinal);
+    assert_eq!(reopened_live.snapshot.store_id, expected_live_snap.store_id);
+    let reopened_imported =
+        DurableRelay::open(legacy_root.path(), "diff-session", "1.0.0").unwrap();
+    let mut live_reopened_state = reopened_live.operational_state();
+    let mut imp_reopened_state = reopened_imported.operational_state();
+    live_reopened_state.idle_since_ms = None;
+    imp_reopened_state.idle_since_ms = None;
+    live_reopened_state.inferred_idle_since_ms = None;
+    imp_reopened_state.inferred_idle_since_ms = None;
+    live_reopened_state.activity = None;
+    imp_reopened_state.activity = None;
+    assert_eq!(
+        relay_state_digest(&live_reopened_state).unwrap(),
+        relay_state_digest(&imp_reopened_state).unwrap(),
+    );
+    assert_eq!(
+        pure_applied.latest_ordinal,
+        reopened_live.snapshot.latest_ordinal
+    );
+    assert_eq!(
+        pure_applied.latest_digest,
+        reopened_live.snapshot.latest_digest
+    );
+    let _ = live_digest_before_ack;
 }

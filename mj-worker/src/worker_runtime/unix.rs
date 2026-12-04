@@ -32,7 +32,7 @@ use super::{
 
 use crate::acp::{self, CommandRequest, LaunchSpec, RuntimeEvent};
 use crate::relay::{
-    ClaimedRelayCommand, DeferredRelayAttach, DurableRelay, NativeSessionHistory, RELAY_STATE_FILE,
+    ClaimedRelayCommand, DurableRelay, NativeSessionHistory, RELAY_DB_FILE, RELAY_STATE_FILE,
     RESTORED_RELAY_SEED_FILE, RelayCell, RelayCommand, RelayCommandOutcome, RelayErrorCode,
     RelayObservation, RelayProtocolError, RelayRequest, RelayRequestEnvelope, RelayResponseBody,
     RelayResponseEnvelope, RelayResponsePayload, invalid_relay_request_response,
@@ -2276,7 +2276,8 @@ pub async fn run_daemon_owned(
             .into());
         }
     }
-    let relay_state_exists = root.join(RELAY_STATE_FILE).exists();
+    let relay_state_exists =
+        root.join(RELAY_STATE_FILE).exists() || root.join(RELAY_DB_FILE).exists();
     let restarting = relay_state_exists || root.join(RESTORED_RELAY_SEED_FILE).exists();
     // Validate and recover durable state before publishing a socket. A
     // failed startup must never leave a fresh endpoint that looks live.

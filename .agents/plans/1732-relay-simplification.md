@@ -35,8 +35,9 @@ The plan is staged **B -> A** and parallelized across disjoint git worktrees. Wo
 - [x] (2026-12-04 04:45Z) Milestones B3a + B3b landed on `origin/master` (`ba777b4ef`..`a2e6efde2`, merged with upstream live-checkpoint sync `f19dc3947`): lock-free `DrainGateSnapshot` refreshed in-place on `RelayGuard::drop`, non-syncing `Acknowledge` with clean-shutdown receipt flush, and 50 ms / 16 KiB typed `ContentChunk` coalescing.
 - [x] (2026-12-04 05:25Z) Milestone A0 landed on `origin/master` (`9aca22d9e`..`02ae6ca42`): shared `RELAY_ROOT_ARTIFACTS` / `RELAY_ROOT_DURABLE_ARTIFACTS` in `mj-core`, pure read-only `mj-worker worker inspect-root`, `inspect_worker_receipts` preferring already-installed current `hel`, `scripts/relay_control.py`, and all 6 Python/e2e external readers converted.
 - [x] (2026-12-04 06:49Z) Milestone A1 landed on `origin/master` (`c7a8753f5`..`44a5cfede`, plus macOS `mailbox_hook` `SO_RCVTIMEO` fix `a436e42f3`): additive `mj-worker/src/relay/db/` (`mod`, `schema`, `diff`, `migrate`, `tests`, 31/31 tests), atomic `relay.db.new` staging replacement, `is_corrupt_sqlite` non-corruption open-error protection, unified `ImportSource` (`LegacyState`/`Seed`/`JournalOnly`), shared legacy upgrades and `ensure_store_id`, `retained_through()` outbox cursor validation, plus one-off real-root import probe passing 15/15 stopped local worker roots (`v15`–`v35` + unpersisted crash tail).
-- [x] (2026-12-04 07:03Z) Milestone B3c implemented (ready for review): dedicated `mj-relay-writer` OS thread (`mj-worker/src/relay/writer.rs`), `RelayCell::lock()`/`observe()`/`RelayGuard` deleted, all production and test callers migrated (`acp/session.rs` via `pause_if`, `ReviewerAdmission::drop` via `write_detached`, atomic `BeginCheckpoint` + `record_checkpoint_ready` + bounded-prefix wake ordering, pre-capture text flush, Windows `not(unix)` dead-code allowances; 1,119/1,119 targeted worker tests + workspace check + clippy clean).
-- [ ] Wave 3 remaining: Milestone A2a (SQLite engine swap under differential + post-commit reload oracles + isolated previous-release upgrade/downgrade e2e test), Milestone A2b (pure in-memory dissolution of `apply_relay_event`), and Milestone A3 (delete live JSONL/gzip/snapshot code and quarantine `apply_relay_event`).
+- [x] (2026-12-04 08:03Z) Milestone B3c landed on `origin/master` (`1871e6361`..`23d3176bb`, pushed `e1ee11de6`, Linux CI green, Windows `brokk-mj-worker-runtime` clippy clean): dedicated `mj-relay-writer` OS thread (`mj-worker/src/relay/writer.rs`), `RelayCell::lock()`/`observe()`/`RelayGuard` deleted across all callers, cancel-safe Antigravity scan completion and `ReviewerAdmission`/`InPlaceHarnessRestartGuard` writer construction, monotonic `checkpoint_watermark` + `claim_pending_commands_with_checkpoint_limit` + `wake_pending` across `capture_while_open`, subagent reply/peer file reads moved off `RelayWriter`, non-blocking `cancel_prompt_turn` replacing `PauseIf`, and `lock_wait_us` captured at writer closure entry.
+- [x] (2026-12-04 08:48Z) Milestone A2a implemented and verified (ready for review): `RelayDb` (`relay.db` exclusive WAL) now owns live commits, outbox paging, and ACK pruning (`mod db;` dead-code allowance removed; live JSONL/snapshot write machinery, `DeferredRelayAttach`, `RelayReplayPlan`, `journal_generation`, and `REPLAN_ATTEMPTS` deleted; net -1,447 lines); `RawRelayAttach` decodes 4 MiB pages and digests off-writer in `spawn_blocking`; `inspect_read_only` uses `immutable=1` + private `TempDir` WAL copy under shared `worker.lock`; `migrate.rs` syncs root after seed unlink before deleting `relay-journal/`; `std::mem::take(in_flight)` resolves the B3c dispatch follow-up. All 5 A2a proofs passed (`relay::` 495/0/1 with post-commit SQLite reload equality on every commit, `worker_runtime::relay_tests::` 162/0/1, `worker_runtime::unix::` 77/0/0, `dual_engine_differential_session_lifecycle_matches_exact_digests_and_state`, clippy clean, and isolated upgrade/downgrade e2e against installed `v2.81.1` legacy JSONL binary).
+- [ ] Wave 3 remaining: Milestone A2b (pure in-memory dissolution of `apply_relay_event`) and Milestone A3 (delete remaining legacy live JSONL/snapshot code and quarantine `apply_relay_event`).
 
 
 ## Surprises & Discoveries
@@ -65,6 +66,12 @@ The plan is staged **B -> A** and parallelized across disjoint git worktrees. Wo
 
 - Observation: `apply_relay_event` has zero production callers outside `mj-worker`; `mj-transcript/src/projection/observation.rs:1047-1103` ignores `MailboxHookLeaseCreated`, `MailboxHookLeaseReturned`, and `lease_id` on `MailboxEventsDelivered`; worker restart unconditionally returns persisted leases; and 124 candidate production `RelayCell` sites (`117` `.lock()`, `7` `.observe()` across 87 files at `a3f29414d`) span 13 confirmed in-lock effect families (including `acp/session.rs:2169-2175` synchronous cancel, `worker_runtime/subagents.rs:2305-2447` relay-then-queue persistence, `service_live_baselines`, `TurnContext`, `operator_away`, `verdict.rs`, `accepted_config`, `publish_started`, and `acp/drive.rs:909-934`).
   Evidence: `.mj/agents/d3683eea34ae472e78a2890dd29fddf1/effect-audit.md`; `.mj/agents/82a62eda3e5a9ef8bda038507657b027/stage-a-inventories.md`.
+
+- Observation: Opening an exclusive-mode WAL SQLite database with plain `SQLITE_OPEN_READ_ONLY` creates `-wal`/`-shm` sidecars, and issuing `PRAGMA locking_mode = EXCLUSIVE` on a read-only connection fails with `SQLITE_IOERR_LOCK (3850)`. Holding shared `worker.lock` and opening clean roots (absent or 0-byte `relay.db-wal`) via `file:<url>?immutable=1` (`SQLITE_OPEN_READ_ONLY | SQLITE_OPEN_URI`) performs zero filesystem writes even on `0o500` directories; when `relay.db-wal` is non-empty, copying `relay.db` and `relay.db-wal` into a private `TempDir` lets SQLite execute native WAL recovery on the throwaway copy while keeping the worker root untouched.
+  Evidence: `mj-worker/src/relay/db/mod.rs` (`inspect_read_only`), `mj-worker/src/relay/inspect.rs`, and the `0o500` read-only `inspect-root` proof in the A2a upgrade/downgrade test.
+
+- Observation: Deserializing 4 MiB of `RelayEvent` JSON synchronously inside `RelayWriter` during `Attach` took 144 ms in debug builds and failed `a_replaying_controller_does_not_stall_live_event_recording`. Capturing raw `(ordinal, digest, payload)` rows from `outbox_events` on `RelayWriter` (~1–2 ms) and decoding JSON, validating chain links, and computing `relay_state_digest` off-writer in `spawn_blocking` (`RawRelayAttach`) preserves non-blocking live event recording while deleting `DeferredRelayAttach`, `RelayReplayPlan`, `journal_generation`, and `REPLAN_ATTEMPTS`.
+  Evidence: `mj-worker/src/relay/replay.rs`, `mj-worker/src/worker_runtime/unix/requests.rs`, and passing `a_replaying_controller_does_not_stall_live_event_recording` in `worker_runtime::relay_tests`.
 
 
 ## Decision Log
@@ -102,11 +109,15 @@ The plan is staged **B -> A** and parallelized across disjoint git worktrees. Wo
   Rationale: Presence-based authority makes cleanup fsync ordering load-bearing—if a worker serves requests before stub replacement or seed unlink reaches disk, power loss would resurrect the old file and cause the next open to discard everything written since. Digest-based identity makes cleanup completely non-load-bearing and cleanly distinguishes interrupted cleanup from post-downgrade activity.
   Date/Author: 2026-12-04 / Coordinator + MJ Advisor
 
+- Decision: Use typed closure dispatch (`RelayCell::write`, `read`, `write_detached`, `write_blocking`) on `mj-relay-writer` rather than a ~150-variant `enum RelayOp`, split `Attach` into on-writer raw SQLite page capture plus off-writer `spawn_blocking` JSON decode/digest (`RawRelayAttach`), and implement zero-write WAL inspection via `file:<url>?immutable=1` for clean roots plus a private `TempDir` copy for non-empty `relay.db-wal`.
+  Rationale: Moving all 124 sites onto owned `'static` closures gives the exact same off-Tokio single-owner serialization and non-blocking in-order effect guarantees (including cancel-safe guard construction inside `relay.write(...)` and direct non-blocking `cancel_prompt_turn`) without thousands of boilerplate marshalling lines. `RawRelayAttach` eliminates the 144 ms JSON-decode stall on `RelayWriter` while deleting `DeferredRelayAttach`/`RelayReplayPlan` outright, and `immutable=1` + `TempDir` avoids custom SQLite VFS code while never touching the worker root.
+  Date/Author: 2026-12-04 / Coordinator
+
 
 ## Outcomes & Retrospective
 
 
-Milestones B1 (`edc7cc5ca`), B3-assess (`acca4198d`), B2 (`16980c4a6`..`7170f6816`), B3a/B3b (`ba777b4ef`..`a2e6efde2`), A0 (`9aca22d9e`..`02ae6ca42`), and A1 (`c7a8753f5`..`44a5cfede`, plus macOS `mailbox_hook` fix `a436e42f3`) are shipped on `origin/master`. Milestone B3c (`RelayWriter` OS thread) is validated and ready for review. Milestones A2a -> A2b -> A3 remain.
+Milestones B1 (`edc7cc5ca`), B3-assess (`acca4198d`), B2 (`16980c4a6`..`7170f6816`), B3a/B3b (`ba777b4ef`..`a2e6efde2`), A0 (`9aca22d9e`..`02ae6ca42`), A1 (`c7a8753f5`..`44a5cfede`, plus macOS `mailbox_hook` fix `a436e42f3`), and B3c (`1871e6361`..`23d3176bb`, pushed `e1ee11de6`, Linux CI green) are shipped on `origin/master`. Milestone A2a (`RelayDb` live storage swap, `RawRelayAttach`, zero-write `inspect_read_only`) is validated across all five proofs and ready for review. Milestones A2b and A3 remain.
 
 
 ## Context and Orientation
@@ -444,6 +455,16 @@ Milestone A1 one-off real-root import probe (2026-12-04, temporary copies of 15 
     v29       4016    4015    1          0       0d85eabe61cf
     v32       23325   23324   1          0       96ef7164ec1c
     v35       34779   34778   1          0       c40b1b6f7ad7
+
+Milestone A2a validation summary (2026-12-04, `#[cfg(test)]` post-commit SQLite reload full-struct equality active on every commit):
+
+    Suite / Proof                                                          Result
+    brokk-mj-worker-runtime relay::                                        495 passed, 0 failed, 1 ignored (incl. db:: 35/0, inspect:: 7/0)
+    brokk-mj-worker-runtime worker_runtime::relay_tests::                  162 passed, 0 failed, 1 ignored (incl. live-recording concurrency test unchanged)
+    brokk-mj-worker-runtime worker_runtime::unix::                         77 passed, 0 failed, 0 ignored
+    dual_engine_differential_session_lifecycle_matches_exact_digests...    PASSED (identical ordinals, event digests, and relay_state_digest)
+    cargo clippy -p brokk-mj-worker-runtime --all-targets -- -D warnings   0 warnings, 0 errors
+    Isolated v2.81.1 legacy JSONL (v35) -> A2a upgrade/downgrade e2e       6/6 checks passed (20 v35 events -> pre-migration inspect -> live migration preserving store_id/hold/mailbox/digests through ordinal 33 -> 0o500 read-only inspect-root -> v2.81.1 refusal on schema 1036 -> clean A2a reopen)
 
 
 ## Interfaces and Dependencies

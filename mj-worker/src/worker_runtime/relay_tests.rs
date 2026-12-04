@@ -8090,13 +8090,16 @@ async fn a_live_worker_stops_a_second_daemon_before_it_touches_durable_state() {
         .unwrap();
     drop(relay);
 
-    // A torn tail is exactly what a startup recovery would rewrite.
-    let journal = root
-        .join(mj_core::relay::RELAY_JOURNAL_DIR)
-        .join("active.jsonl");
-    let mut torn = std::fs::read(&journal).unwrap();
-    torn.extend_from_slice(b"{\"ordinal\":2,\"truncated\"");
-    std::fs::write(&journal, &torn).unwrap();
+    let paths = ["relay.db", "relay.db-wal", mj_core::relay::RELAY_STATE_FILE];
+    let before: Vec<_> = paths
+        .iter()
+        .map(|name| {
+            let path = root.join(name);
+            std::fs::read(&path)
+                .ok()
+                .map(|bytes| (bytes, std::fs::metadata(path).unwrap().modified().unwrap()))
+        })
+        .collect();
     let exit_record = root.join("worker-exit.json");
     std::fs::write(&exit_record, b"{\"reason\":\"earlier life\"}").unwrap();
     let _live = tokio::net::UnixListener::bind(root.join("control.sock")).unwrap();
@@ -8109,10 +8112,18 @@ async fn a_live_worker_stops_a_second_daemon_before_it_touches_durable_state() {
         format!("{error:#}").contains("a worker is already running"),
         "{error:#}"
     );
+    let after: Vec<_> = paths
+        .iter()
+        .map(|name| {
+            let path = root.join(name);
+            std::fs::read(&path)
+                .ok()
+                .map(|bytes| (bytes, std::fs::metadata(path).unwrap().modified().unwrap()))
+        })
+        .collect();
     assert_eq!(
-        std::fs::read(&journal).unwrap(),
-        torn,
-        "the second daemon recovered a live worker's journal"
+        before, after,
+        "the second daemon touched durable relay state"
     );
     assert!(
         exit_record.exists(),
@@ -8669,25 +8680,21 @@ async fn a_replaying_controller_does_not_stall_live_event_recording() {
     served.await.unwrap().unwrap();
 }
 
-/// Sealing the active segment moves events into a file no captured replay
-/// plan names, and a busy session seals one per megabyte of transcript. A
-/// controller catching up through that must still get its pages: the relay
-/// plans again against the journal as it now stands instead of handing the
-/// controller a failure it did nothing to cause.
+/// Catch-up must continue making progress while new events are recorded.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_catch_up_completes_while_the_journal_keeps_sealing_under_it() {
+async fn a_catch_up_completes_while_live_events_are_recorded() {
     let temp = tempfile::tempdir().unwrap();
     let durable = paged_relay_history(temp.path(), 96);
     let target = durable.latest_ordinal();
-    let generation = durable.journal_generation();
     let relay = Arc::new(RelayCell::new(durable));
 
-    // Events large enough to seal a segment every few appends, written as
-    // fast as the durable path allows.
+    // Write large events as fast as the durable path allows.
     let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let writer_relay = relay.clone();
     let writer_stop = stop.clone();
+    let (started_tx, started_rx) = tokio::sync::oneshot::channel();
     let writer = mj_core::runtime::spawn_blocking(move || {
+        let mut started = Some(started_tx);
         let mut written = 0_u64;
         while !writer_stop.load(std::sync::atomic::Ordering::Relaxed) && written < 24 {
             writer_relay.write_blocking(move |relay| {
@@ -8698,17 +8705,21 @@ async fn a_catch_up_completes_while_the_journal_keeps_sealing_under_it() {
                     .unwrap();
             });
             written += 1;
+            if let Some(started) = started.take() {
+                let _ = started.send(());
+            }
         }
         written
     });
 
+    started_rx.await.unwrap();
     let mut cursor = (0_u64, RELAY_EVENT_GENESIS_DIGEST.to_owned());
     let mut pages = 0_usize;
     while cursor.0 < target {
         let body = unix::handle_request(
             &relay,
             RelayRequestEnvelope {
-                request_id: format!("sealing-page-{pages}"),
+                request_id: format!("concurrent-page-{pages}"),
                 protocol_version: RELAY_PROTOCOL_VERSION,
                 request: RelayRequest::Attach {
                     after_ordinal: cursor.0,
@@ -8730,7 +8741,7 @@ async fn a_catch_up_completes_while_the_journal_keeps_sealing_under_it() {
                 },
         } = body
         else {
-            panic!("page {pages} of a catch-up under a sealing journal failed: {body:?}");
+            panic!("page {pages} of a catch-up under concurrent recording failed: {body:?}");
         };
         assert!(
             through_ordinal > cursor.0,
@@ -8738,17 +8749,28 @@ async fn a_catch_up_completes_while_the_journal_keeps_sealing_under_it() {
             cursor.0
         );
         cursor = (through_ordinal, through_digest);
+        let ack = unix::handle_request(
+            &relay,
+            RelayRequestEnvelope {
+                request_id: format!("concurrent-ack-{pages}"),
+                protocol_version: RELAY_PROTOCOL_VERSION,
+                request: RelayRequest::Acknowledge {
+                    through_ordinal: cursor.0,
+                    through_digest: cursor.1.clone(),
+                },
+            },
+            None,
+        )
+        .await
+        .unwrap()
+        .body;
+        assert!(matches!(ack, RelayResponseBody::Ok { .. }), "{ack:?}");
         pages += 1;
     }
     stop.store(true, std::sync::atomic::Ordering::Relaxed);
     writer.await.unwrap();
 
-    assert!(
-        relay
-            .read(move |relay| relay.journal_generation() > generation)
-            .await,
-        "the journal never sealed, so this run proved nothing"
-    );
+    assert!(pages > 1, "catch-up did not require multiple pages");
 }
 
 /// Recording throughput during a full catch-up, measured with the page
@@ -10171,9 +10193,36 @@ async fn checkpoint_only_daemon_preserves_work_and_seals_without_a_harness() {
     assert!(!root.join("acp-supervisor.json").exists());
     assert!(!shell_marker.exists());
     writer.shutdown().await.unwrap();
+    drop(writer);
+    drop(reader);
     daemon.abort();
     assert!(daemon.await.unwrap_err().is_cancelled());
-    let reopened = DurableRelay::open_for_checkpoint(&root, SESSION_ID, "1.0.0").unwrap();
+    let reopened = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            match DurableRelay::open_for_checkpoint(&root, SESSION_ID, "1.0.0") {
+                Ok(relay) => break relay,
+                Err(error)
+                    if error
+                        .chain()
+                        .filter_map(|e| e.downcast_ref::<rusqlite::Error>())
+                        .any(|e| {
+                            matches!(
+                                e.sqlite_error_code(),
+                                Some(
+                                    rusqlite::ErrorCode::DatabaseBusy
+                                        | rusqlite::ErrorCode::DatabaseLocked
+                                )
+                            )
+                        }) =>
+                {
+                    tokio::task::yield_now().await
+                }
+                Err(error) => panic!("reopen checkpoint relay: {error:#}"),
+            }
+        }
+    })
+    .await
+    .expect("closed client should release the relay writer");
     assert_eq!(
         reopened.operational_state().execution,
         RelayExecutionState::Closed
@@ -10253,8 +10302,20 @@ async fn checkpoint_only_start_refuses_missing_or_corrupt_state_without_starting
     let owner = super::WorkerRootOwner::acquire(&root).unwrap();
     let error = unix::run_daemon_owned(&owner, config).await.unwrap_err();
     release.join().unwrap();
-    assert!(format!("{error:#}").contains("parse"), "{error:#}");
-    assert_eq!(std::fs::read(state).unwrap(), b"corrupt state");
+    assert!(format!("{error:#}").contains("expected value"), "{error:#}");
+    assert_eq!(std::fs::read(&state).unwrap(), b"corrupt state");
+    assert!(!root.join("control.sock").exists());
+    assert!(!root.join("acp-supervisor.json").exists());
+    drop(owner);
+    std::fs::remove_file(&state).unwrap();
+    let database = root.join("relay.db");
+    std::fs::write(&database, b"corrupt database").unwrap();
+    let mut config = launch_config("unused-profile");
+    config.run_mode = mj_core::worker_launch::WorkerRunMode::CheckpointOnly;
+    config.cwd = temp.path().to_owned();
+    let error = unix::run_daemon(root.clone(), config).await.unwrap_err();
+    assert!(!format!("{error:#}").is_empty());
+    assert_eq!(std::fs::read(database).unwrap(), b"corrupt database");
     assert!(!root.join("control.sock").exists());
     assert!(!root.join("acp-supervisor.json").exists());
 }
@@ -12347,15 +12408,15 @@ fn parked_move_launch_queues_quota_first_with_handoff_and_replays_once() {
         relay.operational_state().queued_prompts[0].command_id,
         "retained-prompt"
     );
-    let stored: mj_core::relay::RelaySnapshot = serde_json::from_slice(
-        &std::fs::read(root.path().join(mj_core::relay::RELAY_STATE_FILE)).unwrap(),
-    )
-    .unwrap();
+    drop(relay);
+    let stored = crate::relay::db::inspect_read_only(root.path(), false)
+        .unwrap()
+        .unwrap()
+        .0;
     assert_eq!(
         stored.pending_prompt_context.as_ref().unwrap().text,
         "pre-existing context"
     );
-    drop(relay);
     let mut relay = DurableRelay::open_for_harness_with_parked_move(
         root.path(),
         SESSION_ID,
@@ -12381,10 +12442,11 @@ fn parked_move_launch_queues_quota_first_with_handoff_and_replays_once() {
         .unwrap();
     relay.complete_pending_parked_move().unwrap();
     relay.complete_pending_parked_move().unwrap();
-    let stored: mj_core::relay::RelaySnapshot = serde_json::from_slice(
-        &std::fs::read(root.path().join(mj_core::relay::RELAY_STATE_FILE)).unwrap(),
-    )
-    .unwrap();
+    drop(relay);
+    let stored = crate::relay::db::inspect_read_only(root.path(), false)
+        .unwrap()
+        .unwrap()
+        .0;
     assert!(
         stored
             .handled_commands
@@ -12394,6 +12456,15 @@ fn parked_move_launch_queues_quota_first_with_handoff_and_replays_once() {
         stored.frozen_prompt_contexts["quota-continuation"],
         "pre-existing context\n\nsource native prior handoff"
     );
+    let mut relay = DurableRelay::open_for_harness_with_parked_move(
+        root.path(),
+        SESSION_ID,
+        "1.0.0",
+        mj_core::config::HarnessKind::Codex,
+        &[],
+        Some(&parked),
+    )
+    .unwrap();
     let claimed = relay.claim_pending_commands_up_to(true, 1).unwrap();
     assert_eq!(claimed.len(), 1);
     assert_eq!(claimed[0].command_id, "quota-continuation");
@@ -12494,6 +12565,9 @@ fn parked_move_launch_waits_for_session_started_runtime_event() {
     });
     assert!(ready_state.queued_prompts.is_empty());
     assert!(no_pending);
+    drop(relay);
+    let reopened = DurableRelay::open(root.path(), SESSION_ID, "1.0.0").unwrap();
+    crate::relay::test_support::export_legacy_root(reopened);
     let stored: mj_core::relay::RelaySnapshot = serde_json::from_slice(
         &std::fs::read(root.path().join(mj_core::relay::RELAY_STATE_FILE)).unwrap(),
     )
@@ -12543,13 +12617,13 @@ fn parked_move_launch_context_and_marker_survive_snapshot_failure_atomically() {
             replaced_unused_native_session_id: None,
         })
         .unwrap();
-    let path = root.path().join(mj_core::relay::RELAY_STATE_FILE);
-    let backup = root.path().join("snapshot-before-context.json");
-    std::fs::rename(&path, &backup).unwrap();
-    std::fs::create_dir(&path).unwrap();
+    relay.inject_commit_write_fault();
     assert!(relay.complete_pending_parked_move().is_err());
-    let before: mj_core::relay::RelaySnapshot =
-        serde_json::from_slice(&std::fs::read(&backup).unwrap()).unwrap();
+    drop(relay);
+    let before = crate::relay::db::inspect_read_only(root.path(), false)
+        .unwrap()
+        .unwrap()
+        .0;
     assert!(
         !before
             .handled_commands
@@ -12559,21 +12633,6 @@ fn parked_move_launch_context_and_marker_survive_snapshot_failure_atomically() {
         before.pending_prompt_context.unwrap().text,
         "earlier context"
     );
-    std::fs::remove_dir(&path).unwrap();
-    std::fs::rename(&backup, &path).unwrap();
-    relay.complete_pending_parked_move().unwrap();
-    let after: mj_core::relay::RelaySnapshot =
-        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-    assert!(
-        after
-            .handled_commands
-            .contains_key("parked-move:atomic-context")
-    );
-    assert_eq!(
-        after.pending_prompt_context.unwrap().text,
-        "earlier context\n\nnew handoff"
-    );
-    drop(relay);
     let mut relay = DurableRelay::open_for_harness_with_parked_move(
         root.path(),
         SESSION_ID,
@@ -12584,8 +12643,35 @@ fn parked_move_launch_context_and_marker_survive_snapshot_failure_atomically() {
     )
     .unwrap();
     relay.complete_pending_parked_move().unwrap();
-    let replayed: mj_core::relay::RelaySnapshot =
-        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    drop(relay);
+    let after = crate::relay::db::inspect_read_only(root.path(), false)
+        .unwrap()
+        .unwrap()
+        .0;
+    assert!(
+        after
+            .handled_commands
+            .contains_key("parked-move:atomic-context")
+    );
+    assert_eq!(
+        after.pending_prompt_context.unwrap().text,
+        "earlier context\n\nnew handoff"
+    );
+    let mut relay = DurableRelay::open_for_harness_with_parked_move(
+        root.path(),
+        SESSION_ID,
+        "1.0.0",
+        mj_core::config::HarnessKind::Codex,
+        &[],
+        Some(&parked),
+    )
+    .unwrap();
+    relay.complete_pending_parked_move().unwrap();
+    drop(relay);
+    let replayed = crate::relay::db::inspect_read_only(root.path(), false)
+        .unwrap()
+        .unwrap()
+        .0;
     assert_eq!(
         replayed.pending_prompt_context.unwrap().text,
         "earlier context\n\nnew handoff"
@@ -12638,13 +12724,13 @@ fn parked_move_launch_failed_prefix_retains_destination_ownership_and_recovers()
             replaced_unused_native_session_id: None,
         })
         .unwrap();
-    let path = root.path().join(mj_core::relay::RELAY_STATE_FILE);
-    let backup = root.path().join("snapshot-before-prefix.json");
-    std::fs::rename(&path, &backup).unwrap();
-    std::fs::create_dir(&path).unwrap();
+    relay.inject_commit_write_fault();
     assert!(relay.complete_pending_parked_move().is_err());
-    let before: mj_core::relay::RelaySnapshot =
-        serde_json::from_slice(&std::fs::read(&backup).unwrap()).unwrap();
+    drop(relay);
+    let before = crate::relay::db::inspect_read_only(root.path(), false)
+        .unwrap()
+        .unwrap()
+        .0;
     assert!(
         before
             .handled_commands
@@ -12659,9 +12745,7 @@ fn parked_move_launch_failed_prefix_retains_destination_ownership_and_recovers()
         before.pending_prompt_context.unwrap().text,
         "source context"
     );
-    std::fs::remove_dir(&path).unwrap();
-    std::fs::rename(&backup, &path).unwrap();
-    drop(relay);
+
     let mut destination = DurableRelay::open_for_harness_with_parked_move(
         root.path(),
         SESSION_ID,
@@ -12673,8 +12757,11 @@ fn parked_move_launch_failed_prefix_retains_destination_ownership_and_recovers()
     .unwrap();
     assert!(destination.claim_pending_commands(true).unwrap().is_empty());
     destination.complete_pending_parked_move().unwrap();
-    let completed: mj_core::relay::RelaySnapshot =
-        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    drop(destination);
+    let completed = crate::relay::db::inspect_read_only(root.path(), false)
+        .unwrap()
+        .unwrap()
+        .0;
     assert!(
         completed
             .handled_commands
@@ -12689,7 +12776,6 @@ fn parked_move_launch_failed_prefix_retains_destination_ownership_and_recovers()
         completed.frozen_prompt_contexts["recover-quota-prompt"],
         "source context\n\ndestination handoff"
     );
-    drop(destination);
     let mut destination = DurableRelay::open_for_harness_with_parked_move(
         root.path(),
         SESSION_ID,
@@ -12731,10 +12817,7 @@ fn parked_move_launch_started_receipt_failure_prevents_destination_identity() {
     .unwrap();
     let frontier = boot.latest_ordinal();
     let relay = Arc::new(RelayCell::new(boot));
-    let path = root.path().join(mj_core::relay::RELAY_STATE_FILE);
-    let backup = root.path().join("snapshot-before-start.json");
-    std::fs::rename(&path, &backup).unwrap();
-    std::fs::create_dir(&path).unwrap();
+    relay.write_blocking(|boot| boot.inject_commit_write_fault());
     assert!(
         unix::record_runtime_event(
             &relay,
@@ -12757,8 +12840,6 @@ fn parked_move_launch_started_receipt_failure_prevents_destination_identity() {
     });
     assert_eq!(latest_ordinal, frontier);
     assert_eq!(native_session_id, None);
-    std::fs::remove_dir(&path).unwrap();
-    std::fs::rename(&backup, &path).unwrap();
 }
 
 // Hard-won: d3fd6f01e: quota-failed mailbox wake lost its peer message.

@@ -1622,7 +1622,7 @@ async fn record_runtime_event_with_startup_async(
     facts: Option<mj_core::work_facts::WorkFacts>,
     startup: Option<&mut HarnessStartup>,
 ) -> Result<RecordedRuntimeEvent> {
-    let mut flight = in_flight.clone();
+    let mut flight = std::mem::take(in_flight);
     let mut config = *configuration;
     let mut start = startup.as_deref().cloned();
     let (result, flight_out, config_out, start_out) = relay
@@ -1654,7 +1654,7 @@ fn record_runtime_event_with_startup(
     facts: Option<mj_core::work_facts::WorkFacts>,
     startup: Option<&mut HarnessStartup>,
 ) -> Result<RecordedRuntimeEvent> {
-    let mut flight = in_flight.clone();
+    let mut flight = std::mem::take(in_flight);
     let mut config = *configuration;
     let mut start = startup.as_deref().cloned();
     let (result, flight_out, config_out, start_out) = relay.write_blocking(move |relay| {

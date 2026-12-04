@@ -127,6 +127,34 @@ fn source_digest(root: &Path, source: ImportSource) -> Result<String> {
         .collect())
 }
 
+pub(super) fn inspection_source_digest(root: &Path) -> Result<Option<String>> {
+    let state_path = root.join(RELAY_STATE_FILE);
+    let state = if state_path.exists() {
+        let value: serde_json::Value = serde_json::from_slice(&fs::read(state_path)?)?;
+        let version = value
+            .get("format_version")
+            .and_then(|v| v.as_u64())
+            .context("missing relay state version")?;
+        if version == u64::from(RELAY_DB_DOWNGRADE_FENCE_VERSION) {
+            StateFile::Fence
+        } else {
+            StateFile::Legacy
+        }
+    } else {
+        StateFile::Missing
+    };
+    let source = if state == StateFile::Legacy {
+        Some(ImportSource::LegacyState)
+    } else if root.join(RESTORED_RELAY_SEED_FILE).exists() {
+        Some(ImportSource::Seed)
+    } else if state == StateFile::Missing && has_legacy_journal(root)? {
+        Some(ImportSource::JournalOnly)
+    } else {
+        None
+    };
+    source.map(|s| source_digest(root, s)).transpose()
+}
+
 fn scan_journal_files(root: &Path, needed_floor: u64) -> Result<Vec<(PathBuf, u64, u64)>> {
     let mut files: Vec<(PathBuf, u64, u64)> = Vec::new();
     let journal = root.join(RELAY_JOURNAL_DIR);
@@ -665,6 +693,7 @@ fn finish_cleanup(root: &Path, state: StateFile, source: Option<ImportSource>) -
     }
     if source == Some(ImportSource::Seed) && seed.exists() {
         fs::remove_file(seed)?;
+        mj_core::config::sync_directory(root)?;
     }
     let journal = root.join(RELAY_JOURNAL_DIR);
     if journal.exists() {
