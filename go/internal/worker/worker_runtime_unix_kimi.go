@@ -37,25 +37,55 @@ type KimiTaskMonitor struct {
 	consecutiveFailures uint32
 	retryAt             time.Time
 	lastWarning         *string
-	// startupTurns are the native turn changes and fresh task terminations
-	// observed before the relay recorded SessionOpened. Feeding turns earlier
-	// lets sessionSetup refuse the start and lose the turn, so both wait for
-	// the first event after the session opens. Nil is Rust's None.
-	startupTurns *startupTurns
+	// startupScan is the native turn changes, fresh task terminations, and
+	// the latest actual task level observed before the relay recorded
+	// SessionOpened. Feeding turns earlier lets sessionSetup refuse the start
+	// and lose the turn, so the journal changes wait for the first event
+	// after the session opens. Nil is Rust's None.
+	startupScan *startupScan
 	// promptTracking is the native turn the active prompt owns and the final
 	// usage/diagnostic observed for it, retained after a successor replaces
 	// it.
 	promptTracking *promptNativeTurn
 }
 
-// startupTurns is the native journal changes held back until the relay
-// records SessionOpened.
-type startupTurns struct {
+// startupScan is one follower scan held back until the relay records
+// SessionOpened.
+type startupScan struct {
 	turns []KimiNativeTurn
 	// terminations are `task.terminated` ids, including tasks that started
 	// and ended between scans and therefore appear in no task-level
 	// snapshot.
 	terminations []string
+	// snapshot is the latest actual native task level. Published immediately
+	// while it waits, and re-applied with the held turns so the relay's
+	// level-diff reconciliation sees the notification turns that answer
+	// terminations.
+	snapshot *KimiTaskSnapshot
+}
+
+// applyKimiScan publishes one Kimi scan in the order the relay reconciles
+// it.
+//
+// The native turns come first so a notification turn records which settled
+// task it answers; then the follower's fresh terminations; then the actual
+// native agent and task levels, whose diff merges both. The caller holds the
+// relay lock, so the whole scan is one serialized decision.
+func applyKimiScan(state *RelayGuard, turns []KimiNativeTurn, terminations []string, snapshot KimiTaskSnapshot) error {
+	if err := state.KimiNativeTurnsChanged(turns); err != nil {
+		return err
+	}
+	if err := state.KimiNativeTasksTerminated(terminations); err != nil {
+		return err
+	}
+	agents := make(map[string]KimiNativeAgentEntry, len(snapshot.NativeAgents))
+	for id, agent := range snapshot.NativeAgents {
+		agents[id] = KimiNativeAgentEntry{Task: agent.Task, State: agent.State}
+	}
+	if err := state.KimiNativeAgentsChanged(agents); err != nil {
+		return err
+	}
+	return state.KimiBackgroundTasksChanged(snapshot.Tasks, snapshot.ProviderToolIDs, snapshot.ObservedTaskIDs)
 }
 
 // promptNativeTurn is the prompt-owned native turn while a prompt runs or
@@ -160,30 +190,30 @@ func (m *KimiTaskMonitor) takePromptTurnData(commandID string) *promptNativeTurn
 	return nil
 }
 
-// flushStartupTurns publishes native turns held back until the relay had
+// flushStartupScan publishes native turns held back until the relay had
 // recorded the opened session. Called before the event that records
 // readiness and releases queued prompts, so a startup notification turn is
 // open first.
-func (m *KimiTaskMonitor) flushStartupTurns(relay *RelayCell) error {
-	held := m.startupTurns
+func (m *KimiTaskMonitor) flushStartupScan(relay *RelayCell) error {
+	held := m.startupScan
 	if held == nil {
 		return nil
 	}
-	m.startupTurns = nil
+	m.startupScan = nil
 	if len(held.turns) == 0 && len(held.terminations) == 0 {
 		return nil
 	}
 	guard := relay.Lock()
 	defer guard.Unlock()
-	if len(held.turns) > 0 {
-		if err := guard.KimiNativeTurnsChanged(held.turns); err != nil {
-			return err
-		}
+	if held.snapshot != nil {
+		return applyKimiScan(guard, held.turns, held.terminations, *held.snapshot)
 	}
-	if len(held.terminations) > 0 {
-		return guard.KimiNativeTasksTerminated(held.terminations)
+	// Every successful scan records its snapshot; keep the journal changes
+	// even if an impossible older state has none.
+	if err := guard.KimiNativeTurnsChanged(held.turns); err != nil {
+		return err
 	}
-	return nil
+	return guard.KimiNativeTasksTerminated(held.terminations)
 }
 
 func (m *KimiTaskMonitor) detach() {
@@ -192,7 +222,7 @@ func (m *KimiTaskMonitor) detach() {
 	m.consecutiveFailures = 0
 	m.retryAt = time.Now()
 	m.lastWarning = nil
-	m.startupTurns = nil
+	m.startupScan = nil
 	m.promptTracking = nil
 }
 
@@ -201,7 +231,7 @@ func (m *KimiTaskMonitor) attach(ctx context.Context, nativeSessionID string, re
 	m.follower = nil
 	m.consecutiveFailures = 0
 	m.retryAt = time.Now()
-	m.startupTurns = &startupTurns{}
+	m.startupScan = &startupScan{}
 	m.promptTracking = nil
 	return m.refresh(ctx, relay, true)
 }
@@ -266,10 +296,6 @@ func (m *KimiTaskMonitor) refresh(ctx context.Context, relay *RelayCell, force b
 	m.consecutiveFailures = 0
 	m.retryAt = time.Now().Add(kimiTaskPollInterval)
 	m.lastWarning = nil
-	agents := make(map[string]KimiNativeAgentEntry, len(scanned.snapshot.NativeAgents))
-	for id, agent := range scanned.snapshot.NativeAgents {
-		agents[id] = KimiNativeAgentEntry{Task: agent.Task, State: agent.State}
-	}
 	// Published under one relay lock, turn changes before the task level: a
 	// driverless opener and the task termination that caused it can be in
 	// one snapshot, and no reader may observe "background tasks empty, no
@@ -277,26 +303,21 @@ func (m *KimiTaskMonitor) refresh(ctx context.Context, relay *RelayCell, force b
 	activePrompt, err := func() (*core.ActiveRelayPrompt, error) {
 		guard := relay.Lock()
 		defer guard.Unlock()
-		if held := m.startupTurns; held != nil {
+		if held := m.startupScan; held != nil {
 			// The relay has not recorded SessionOpened yet, so its
 			// sessionSetup gate would refuse a harness turn and the scan's
-			// opener would be lost. Hold the batch.
+			// opener would be lost. Hold the journal changes with the actual
+			// level; publishing the level now keeps background work visible
+			// while it waits, and the flush re-applies the same level after
+			// the turns so the relay reconciles answered terminations.
 			held.turns = append(held.turns, nativeTurns...)
 			held.terminations = append(held.terminations, taskTerminations...)
-		} else {
-			if err := guard.KimiNativeTurnsChanged(nativeTurns); err != nil {
+			snapshot := scanned.snapshot.clone()
+			held.snapshot = &snapshot
+			if err := applyKimiScan(guard, nil, nil, scanned.snapshot); err != nil {
 				return nil, err
 			}
-			// After the turns: a notification turn in this scan answers a
-			// termination it already accounts for.
-			if err := guard.KimiNativeTasksTerminated(taskTerminations); err != nil {
-				return nil, err
-			}
-		}
-		if err := guard.KimiNativeAgentsChanged(agents); err != nil {
-			return nil, err
-		}
-		if err := guard.KimiBackgroundTasksChanged(scanned.snapshot.Tasks, scanned.snapshot.ProviderToolIDs, scanned.snapshot.ObservedTaskIDs); err != nil {
+		} else if err := applyKimiScan(guard, nativeTurns, taskTerminations, scanned.snapshot); err != nil {
 			return nil, err
 		}
 		return guard.OperationalState().ActivePrompt, nil
@@ -395,7 +416,7 @@ func prepareKimiRuntimeEvent(ctx context.Context, monitor *KimiTaskMonitor, rela
 	switch (*event).(type) {
 	case core.RuntimeEventSessionStarted, core.RuntimeEventHarnessRestarting, core.RuntimeEventStopped:
 	default:
-		if err := monitor.flushStartupTurns(relay); err != nil {
+		if err := monitor.flushStartupScan(relay); err != nil {
 			return err
 		}
 	}

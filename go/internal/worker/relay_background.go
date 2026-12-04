@@ -637,23 +637,8 @@ func (r *DurableRelay) promoteHeldHarnessTurn() error {
 	// queued work until the successor settles.
 	if r.harnessTurns == HarnessTurnPolicyKimiNative {
 		r.consumeKimiPromptTurn()
-		held := r.kimiHeldNativeTurns
-		r.kimiHeldNativeTurns = nil
-		for index := range held {
-			// A notification successor already consumed its termination when
-			// it was queued.
-			if err := r.applyKimiNativeTurn(&held[index], held[index].Notification); err != nil {
-				return err
-			}
-		}
-		if len(r.kimiTaskSettlementsPending) > 0 && r.snapshot.HarnessTurn == nil {
-			// A task settled while the prompt ran and no successor covers the
-			// notification turn it promises: open the bounded gap now that no
-			// prompt is in flight.
-			r.refreshKimiTaskWindow()
-			if err := r.persistActivityTransition(); err != nil {
-				return err
-			}
+		if err := r.applyHeldKimiTurns(); err != nil {
+			return err
 		}
 	}
 	return nil
@@ -725,20 +710,17 @@ func (r *DurableRelay) KimiBackgroundTasksChanged(tasks []KimiBackgroundTask, ob
 	// and counting it would arm a stale 60 s window.
 	answered := r.kimiNotificationTasksThisScan
 	r.kimiNotificationTasksThisScan = map[string]struct{}{}
-	freshTerminations := r.kimiFreshTaskTerminations
-	r.kimiFreshTaskTerminations = map[string]struct{}{}
-	candidates := maps.Clone(freshTerminations)
-	if candidates == nil {
-		candidates = map[string]struct{}{}
-	}
-	for id := range r.kimiActiveTaskIDs {
-		if _, active := activeTaskIDs[id]; !active {
-			candidates[id] = struct{}{}
-		}
-	}
+	counted := r.kimiCountedTaskTerminations
+	r.kimiCountedTaskTerminations = map[string]struct{}{}
 	var terminatedIDs []string
-	for _, id := range slices.Sorted(maps.Keys(candidates)) {
+	for _, id := range slices.Sorted(maps.Keys(r.kimiActiveTaskIDs)) {
+		if _, active := activeTaskIDs[id]; active {
+			continue
+		}
 		if _, done := answered[id]; done {
+			continue
+		}
+		if _, done := counted[id]; done {
 			continue
 		}
 		terminatedIDs = append(terminatedIDs, id)
@@ -1277,8 +1259,7 @@ func (r *DurableRelay) forgetHarnessProcesses() {
 	r.kimiHeldNativeTurns = nil
 	r.kimiTaskSettlementsPending = nil
 	clear(r.kimiNotificationTasksThisScan)
-	clear(r.kimiFreshTaskTerminations)
-	r.kimiDeferredNativeTurn = nil
+	clear(r.kimiCountedTaskTerminations)
 	r.kimiTaskWindowDeadlineAtMs = nil
 	clear(r.kimiActiveTaskIDs)
 	clear(r.agentTerminalToolCalls)

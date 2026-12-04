@@ -65,7 +65,11 @@ func kimiMonitorPromptTurn(id uint64, time int64) string {
 }
 
 func kimiMonitorNotificationTurn(id uint64, time int64) string {
-	return fmt.Sprintf(`{"type":"turn.prompt","agentId":"main","input":[],"origin":{"kind":"task","taskId":"bash-1","status":"completed","notificationId":"task:bash-1:completed"},"promptId":"task:bash-1:completed","turnId":%d,"trigger":"notify","time":%d}`, id, time)
+	return kimiMonitorNotificationTurnFor("bash-1", id, time)
+}
+
+func kimiMonitorNotificationTurnFor(taskID string, id uint64, time int64) string {
+	return fmt.Sprintf(`{"type":"turn.prompt","agentId":"main","input":[],"origin":{"kind":"task","taskId":%q,"status":"completed","notificationId":"task:%s:completed"},"promptId":"task:%s:completed","turnId":%d,"trigger":"notify","time":%d}`, taskID, taskID, taskID, id, time)
 }
 
 func kimiMonitorTurnEnded(id uint64, time int64) string {
@@ -140,8 +144,8 @@ func TestAStartupNotificationTurnIsHeldUntilTheSessionOpens(t *testing.T) {
 	if err := prepareKimiRuntimeEvent(ctx, monitor, relay, &started); err != nil {
 		t.Fatal(err)
 	}
-	if monitor.startupTurns == nil || len(monitor.startupTurns.turns) != 1 {
-		t.Fatalf("the startup scan captured the notification opener: %v", monitor.startupTurns)
+	if monitor.startupScan == nil || len(monitor.startupScan.turns) != 1 {
+		t.Fatalf("the startup scan captured the notification opener: %v", monitor.startupScan)
 	}
 	if got := kimiMonitorEventCount(t, relay, kimiMonitorIsStarted); got != 0 {
 		t.Fatalf("a batch fed during session setup must not be drained by a refused admission: %d", got)
@@ -159,7 +163,7 @@ func TestAStartupNotificationTurnIsHeldUntilTheSessionOpens(t *testing.T) {
 	if err := prepareKimiRuntimeEvent(ctx, monitor, relay, &configured); err != nil {
 		t.Fatal(err)
 	}
-	if monitor.startupTurns != nil {
+	if monitor.startupScan != nil {
 		t.Fatal("the readiness event flushed the startup batch")
 	}
 	if got := kimiMonitorEventCount(t, relay, kimiMonitorIsStarted); got != 1 {
@@ -249,6 +253,76 @@ func TestATaskThatStartsAndEndsBeforeSessionOpenArmsTheWindowAfterFlush(t *testi
 	}
 	if !imminent() {
 		t.Fatal("the flushed termination arms the notification-turn window")
+	}
+}
+
+func TestAStartupTerminationAnsweredByItsNotificationTurnArmsNoWindow(t *testing.T) {
+	fixture := kimiMonitorTestFixture(t, "")
+	durable, err := DurableRelayOpen(filepath.Join(fixture.temp, "relay"), kimiMonitorTestSession, "1.0.0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	durable.SetBackgroundWorkPolicy(BackgroundWorkPolicyKimiTasks)
+	durable.SetHarnessTurnPolicy(HarnessTurnPolicyKimiNative)
+	if _, err := durable.RecordObservation(rtAgentInitialized(nil)); err != nil {
+		t.Fatal(err)
+	}
+	relay := NewRelayCell(durable)
+	monitor := newKimiTaskMonitor(kimiHome{path: fixture.home})
+	ctx := context.Background()
+	var started core.RuntimeEvent = core.RuntimeEventSessionStarted{NativeSessionID: kimiMonitorTestSession}
+	if err := prepareKimiRuntimeEvent(ctx, monitor, relay, &started); err != nil {
+		t.Fatal(err)
+	}
+	settledAt := func() *int64 {
+		guard := relay.Lock()
+		defer guard.Unlock()
+		return guard.ActivityFacts().TaskSettledAtMs
+	}
+
+	// This startup scan contains the task termination and the notification
+	// turn that answers it. The flush must reconcile both with the actual
+	// task level; otherwise the next normal refresh clears the answered id
+	// and arms a stale 60 s window.
+	kimiMonitorAppend(t, fixture.wire,
+		kimiMonitorTaskStarted("bash-answered", 1_000),
+		kimiMonitorTaskTerminated("bash-answered", 1_010),
+		kimiMonitorNotificationTurnFor("bash-answered", 1, 1_011),
+		kimiMonitorTurnEnded(1, 1_012))
+	if err := monitor.refresh(ctx, relay, true); err != nil {
+		t.Fatal(err)
+	}
+	if settledAt() != nil {
+		t.Fatal("the held scan must not arm a window before the flush")
+	}
+
+	if _, err := recordRuntimeEvent(relay, map[string]core.RelayCommand{}, started); err != nil {
+		t.Fatal(err)
+	}
+	var configured core.RuntimeEvent = core.RuntimeEventSessionConfigured{ConfigOptions: []acpschema.SessionConfigOption{}}
+	if err := prepareKimiRuntimeEvent(ctx, monitor, relay, &configured); err != nil {
+		t.Fatal(err)
+	}
+	if kimiMonitorHarnessTurnOpen(relay) {
+		t.Fatal("the startup notification turn opened and settled in the flush")
+	}
+	if settledAt() != nil {
+		t.Fatal("the notification turn answered its termination in the same flush")
+	}
+
+	// The next normal scan clears the per-scan answered ids; it must not
+	// resurrect the already answered termination as a new window.
+	if err := monitor.refresh(ctx, relay, true); err != nil {
+		t.Fatal(err)
+	}
+	guard := relay.Lock()
+	facts := guard.ActivityFacts()
+	guard.Unlock()
+	if facts.TaskSettledAtMs != nil {
+		t.Fatal("an answered termination must not re-arm after the next refresh")
+	}
+	if core.TurnImminent(&facts, core.EpochMillis()) {
+		t.Fatal("no turn is imminent")
 	}
 }
 

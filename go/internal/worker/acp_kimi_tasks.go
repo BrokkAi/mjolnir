@@ -84,6 +84,16 @@ type KimiTaskSnapshot struct {
 	ObservedTaskIDs map[string]struct{}
 }
 
+// clone is Rust's derived Clone: no slice or map is shared.
+func (s *KimiTaskSnapshot) clone() KimiTaskSnapshot {
+	return KimiTaskSnapshot{
+		NativeAgents:    maps.Clone(s.NativeAgents),
+		Tasks:           slices.Clone(s.Tasks),
+		ProviderToolIDs: maps.Clone(s.ProviderToolIDs),
+		ObservedTaskIDs: maps.Clone(s.ObservedTaskIDs),
+	}
+}
+
 func (s *KimiTaskSnapshot) IsEmpty() bool {
 	return len(s.Tasks) == 0
 }

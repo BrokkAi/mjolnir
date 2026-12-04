@@ -2499,7 +2499,7 @@ func (r *DurableRelay) RecordCommandCompleted(commandID string, outcome core.Rel
 			return 0, err
 		}
 	}
-	if err := r.reconcileKimiDeferredNativeTurn(); err != nil {
+	if err := r.applyHeldKimiTurns(); err != nil {
 		return 0, err
 	}
 	if _, _, err := r.promoteNextQueuedCommand(); err != nil {
@@ -2539,7 +2539,7 @@ func (r *DurableRelay) RecordCommandRejected(commandID string, reason core.Outco
 	if err := r.settleHeldWrites(); err != nil {
 		return 0, err
 	}
-	if err := r.reconcileKimiDeferredNativeTurn(); err != nil {
+	if err := r.applyHeldKimiTurns(); err != nil {
 		return 0, err
 	}
 	if _, _, err := r.promoteNextQueuedCommand(); err != nil {
@@ -2610,7 +2610,7 @@ func (r *DurableRelay) RecordCommandInterrupted(commandID string, reason core.Ou
 	if err := r.settleHeldWrites(); err != nil {
 		return 0, err
 	}
-	if err := r.reconcileKimiDeferredNativeTurn(); err != nil {
+	if err := r.applyHeldKimiTurns(); err != nil {
 		return 0, err
 	}
 	if reason != core.OutcomeReasonWorkerRestarted || r.isAcpReady() {

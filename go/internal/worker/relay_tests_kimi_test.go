@@ -244,6 +244,90 @@ func TestKimiNativeBaselineEndedTurnDuringAPromptStaysConsumed(t *testing.T) {
 	}
 }
 
+func TestKimiNativeHeldBaselineTurnEndingBeforeTheBoundaryStaysLive(t *testing.T) {
+	relay := kimiNativeRelay(t, t.TempDir())
+	submitRelay(relay, "wake-prompt", prompt("wake"))
+	rtEqual(t, len(rtMust(relay.ClaimPendingCommands(true))), 1)
+	// A complete scan materializes the notification turn as baseline while
+	// the prompt owns the boundary; it is still live work.
+	rtNoErr(relay.KimiNativeTurnsChanged([]KimiNativeTurn{kimiNativeTurnFixture(kimiTurnNumber(1), 1_000, false, true, true)}))
+	if !relay.hasHeldHarnessTurn() {
+		t.Fatal("the turn is held")
+	}
+	if relay.kimiHeldNativeTurns[0].Baseline {
+		t.Fatal("the held turn is live")
+	}
+	// Its end arrives incrementally but still carries the baseline flag of
+	// the scan that first materialized the turn.
+	rtNoErr(relay.KimiNativeTurnsChanged([]KimiNativeTurn{kimiNativeTurnFixture(kimiTurnNumber(1), 1_000, true, true, true)}))
+	if relay.kimiHeldNativeTurns[0].Baseline {
+		t.Fatal("the held update must preserve live provenance")
+	}
+	finishPrompt(relay, "wake-prompt")
+	events := kimiHarnessTurnEvents(relay)
+	rtEqual(t, len(events), 2)
+	if !kimiIsStarted(events[0].observation) {
+		t.Fatalf("event 0 %#v", events[0].observation)
+	}
+	if !kimiSettledFrom(events[1].observation, events[0].ordinal) {
+		t.Fatalf("event 1 %#v", events[1].observation)
+	}
+}
+
+func TestKimiNativeLateOriginOnAHarnessTurnConsumesItsTerminationOnce(t *testing.T) {
+	relay := kimiNativeRelay(t, t.TempDir())
+	// A normal deferred opener owns the harness turn before its notification
+	// origin is known.
+	rtNoErr(relay.KimiNativeTurnsChanged([]KimiNativeTurn{kimiPromptTurn(1, 1_000, false)}))
+	rtNoErr(relay.KimiBackgroundTasksChanged(
+		[]KimiBackgroundTask{kimiBuildTask("bash-a"), kimiBuildTask("bash-b")},
+		map[string]struct{}{},
+		kimiIDSet("bash-a", "bash-b"),
+	))
+	rtNoErr(relay.KimiBackgroundTasksChanged(nil, map[string]struct{}{}, kimiIDSet("bash-a", "bash-b")))
+	rtEqual(t, len(relay.kimiTaskSettlementsPending), 2)
+
+	upgraded := kimiPromptTurn(1, 1_000, false)
+	upgraded.Notification = true
+	taskID := "bash-b"
+	upgraded.NotificationTaskID = &taskID
+	rtNoErr(relay.KimiNativeTurnsChanged([]KimiNativeTurn{upgraded.clone()}))
+	if got := kimiPendingTaskIDs(relay); !slices.Equal(got, []string{"bash-a"}) {
+		t.Fatalf("the late origin consumes only its matching termination: %v", got)
+	}
+	// Repeated upgrade and an unnamed repeat must not consume again.
+	rtNoErr(relay.KimiNativeTurnsChanged([]KimiNativeTurn{upgraded}))
+	unnamed := kimiPromptTurn(1, 1_000, false)
+	unnamed.Notification = true
+	rtNoErr(relay.KimiNativeTurnsChanged([]KimiNativeTurn{unnamed}))
+	rtEqual(t, len(relay.kimiTaskSettlementsPending), 1)
+	rtNoErr(relay.KimiNativeTurnsChanged([]KimiNativeTurn{kimiPromptTurn(1, 1_000, true)}))
+	if relay.ActivityFacts().TaskSettledAtMs == nil {
+		t.Fatal("the unmatched termination still owns the gap after the turn settles")
+	}
+}
+
+func TestKimiNativeLateUnnamedOriginConsumesTheOldestTerminationOnce(t *testing.T) {
+	relay := kimiNativeRelay(t, t.TempDir())
+	rtNoErr(relay.KimiNativeTurnsChanged([]KimiNativeTurn{kimiPromptTurn(1, 1_000, false)}))
+	rtNoErr(relay.KimiBackgroundTasksChanged(
+		[]KimiBackgroundTask{kimiBuildTask("bash-unnamed")},
+		map[string]struct{}{},
+		kimiIDSet("bash-unnamed"),
+	))
+	rtNoErr(relay.KimiBackgroundTasksChanged(nil, map[string]struct{}{}, kimiIDSet("bash-unnamed")))
+	upgraded := kimiPromptTurn(1, 1_000, false)
+	upgraded.Notification = true
+	rtNoErr(relay.KimiNativeTurnsChanged([]KimiNativeTurn{upgraded.clone()}))
+	if len(relay.kimiTaskSettlementsPending) != 0 {
+		t.Fatal("the unnamed origin consumes the oldest termination")
+	}
+	rtNoErr(relay.KimiNativeTurnsChanged([]KimiNativeTurn{upgraded}))
+	if len(relay.kimiTaskSettlementsPending) != 0 {
+		t.Fatal("a repeated unnamed notification must not consume again")
+	}
+}
+
 func TestKimiNativeDeferredWakeTurnSettlesAndReopensInOneBatch(t *testing.T) {
 	relay := kimiNativeRelay(t, t.TempDir())
 	rtNoErr(relay.KimiNativeTurnsChanged([]KimiNativeTurn{kimiNotificationTurn(1, 1_000, false)}))
@@ -765,7 +849,7 @@ func TestKimiNativeOpenerDuringAConfigRequestIsReconciledBeforeQueueRelease(t *t
 	if relay.snapshot.HarnessTurn != nil {
 		t.Fatal("a configuration request owns the boundary")
 	}
-	if relay.kimiDeferredNativeTurn == nil {
+	if len(relay.kimiHeldNativeTurns) == 0 {
 		t.Fatal("the opener is retained")
 	}
 	submitRelay(relay, "queued-after-config", prompt("next"))
@@ -795,6 +879,60 @@ func TestKimiNativeOpenerDuringAConfigRequestIsReconciledBeforeQueueRelease(t *t
 	}
 	rtNoErr(relay.KimiNativeTurnsChanged([]KimiNativeTurn{kimiNotificationTurn(1, 1_000, true)}))
 	rtEqual(t, rtMust(relay.ClaimPendingCommands(true))[0].CommandID, "queued-after-config")
+}
+
+func TestKimiNativeMultipleTurnsDuringAConfigRequestApplyInOrder(t *testing.T) {
+	relay := kimiNativeRelay(t, t.TempDir())
+	submitRelay(relay, "config-cmd", setConfig("model", "kimi-k3"))
+	rtEqual(t, len(rtMust(relay.ClaimPendingCommands(true))), 1)
+	// One scan during the configuration request carries a finished turn and
+	// the next opener. The ordered queue keeps both; a single slot would lose
+	// the first one.
+	rtNoErr(relay.KimiNativeTurnsChanged([]KimiNativeTurn{
+		kimiNotificationTurn(1, 1_000, true),
+		kimiPromptTurn(2, 2_000, false),
+	}))
+	if relay.snapshot.HarnessTurn != nil {
+		t.Fatal("a configuration request owns the boundary")
+	}
+	rtEqual(t, len(relay.kimiHeldNativeTurns), 2)
+	rtMust(relay.RecordCommandCompleted("config-cmd", core.RelayCommandOutcomeConfigured{}))
+	events := kimiHarnessTurnEvents(relay)
+	rtEqual(t, len(events), 3)
+	if !kimiIsStarted(events[0].observation) {
+		t.Fatalf("event 0 %#v", events[0].observation)
+	}
+	if !kimiSettledFrom(events[1].observation, events[0].ordinal) {
+		t.Fatalf("event 1 %#v", events[1].observation)
+	}
+	if !kimiIsStarted(events[2].observation) {
+		t.Fatalf("event 2 %#v", events[2].observation)
+	}
+	open := relay.snapshot.AutonomousHarnessTurn()
+	if open == nil {
+		t.Fatal("the second turn is open")
+	}
+	rtEqual(t, open.FirstOrdinal, events[2].ordinal)
+}
+
+func TestKimiNativeMultipleTurnsDuringAFailedConfigRequestApplyInOrder(t *testing.T) {
+	relay := kimiNativeRelay(t, t.TempDir())
+	submitRelay(relay, "config-cmd", setConfig("model", "kimi-k3"))
+	rtEqual(t, len(rtMust(relay.ClaimPendingCommands(true))), 1)
+	rtNoErr(relay.KimiNativeTurnsChanged([]KimiNativeTurn{
+		kimiNotificationTurn(1, 1_000, true),
+		kimiPromptTurn(2, 2_000, false),
+	}))
+	rtEqual(t, len(relay.kimiHeldNativeTurns), 2)
+	rtMust(relay.RecordCommandRejected("config-cmd", core.OutcomeReasonAdmissionRejected, "configuration refused"))
+	events := kimiHarnessTurnEvents(relay)
+	rtEqual(t, len(events), 3)
+	if !kimiSettledFrom(events[1].observation, events[0].ordinal) {
+		t.Fatalf("event 1 %#v", events[1].observation)
+	}
+	if !kimiIsStarted(events[2].observation) {
+		t.Fatalf("event 2 %#v", events[2].observation)
+	}
 }
 
 func TestKimiNativeOpenerEndingDuringAConfigRequestSettlesAtReconciliation(t *testing.T) {
