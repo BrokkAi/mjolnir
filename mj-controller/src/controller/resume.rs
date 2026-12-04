@@ -875,11 +875,31 @@ impl Controller {
         }
         let source = selection.source.clone();
         self.ensure_mirror_session_owned(&source, session_id)?;
+        if matches!(source, RestoreSource::None) {
+            bail!("session has no checkpoint");
+        }
+        let checkout = self.state.checkout(session_id)?;
+        let plan = resume_compatibility_with_checkout(session, &checkout, &self.config, target_id)
+            .map_err(|reason| anyhow::anyhow!(reason))?;
+        if describe_conversion && plan == ResumePlan::NeedsDaemonDecision {
+            let reason = match super::environment::classify_target_loss(self, session_id, executor)
+            {
+                Ok(super::environment::TargetLossClassification::Lost(_)) => None,
+                Ok(super::environment::TargetLossClassification::Reachable) => {
+                    Some("the recorded host is reachable; resume it there")
+                }
+                Ok(super::environment::TargetLossClassification::Missing) | Err(_) => {
+                    Some("the host is not confirmed lost; restore access and resume it there")
+                }
+            };
+            if let Some(reason) = reason {
+                bail!(
+                    "{}",
+                    super::worktree::remote_raw_recovery_refusal(session, &checkout, reason)
+                );
+            }
+        }
         if let RestoreSource::Mirror(_) = &source {
-            let checkout = self.state.checkout(session_id)?;
-            let plan =
-                resume_compatibility_with_checkout(session, &checkout, &self.config, target_id)
-                    .map_err(|reason| anyhow::anyhow!(reason))?;
             let mut manifest = selection
                 .mirror
                 .as_ref()
@@ -922,24 +942,6 @@ impl Controller {
                 checkpoint_sha256: source.id().expect("mirror has identity").receipt_key(),
                 repositories: Vec::new(),
             };
-            if describe_conversion && plan == ResumePlan::NeedsDaemonDecision {
-                let reason =
-                    match super::environment::classify_target_loss(self, session_id, executor) {
-                        Ok(super::environment::TargetLossClassification::Lost(_)) => None,
-                        Ok(super::environment::TargetLossClassification::Reachable) => {
-                            Some("the recorded host is reachable; resume it there")
-                        }
-                        Ok(super::environment::TargetLossClassification::Missing) | Err(_) => Some(
-                            "the host is not confirmed lost; restore access and resume it there",
-                        ),
-                    };
-                if let Some(reason) = reason {
-                    bail!(
-                        "{}",
-                        super::worktree::remote_raw_recovery_refusal(session, &checkout, reason)
-                    );
-                }
-            }
             if describe_conversion
                 && matches!(
                     plan,
@@ -1105,9 +1107,6 @@ impl Controller {
             bail!("session has no checkpoint");
         };
 
-        let checkout = self.state.checkout(session_id)?;
-        let plan = resume_compatibility_with_checkout(session, &checkout, &self.config, target_id)
-            .map_err(|reason| anyhow::anyhow!(reason))?;
         if checkout.project_directory().is_some() {
             debug_assert!(matches!(
                 plan,
@@ -1127,22 +1126,6 @@ impl Controller {
                 repositories: Vec::new(),
             };
             if describe_conversion && plan == ResumePlan::NeedsDaemonDecision {
-                let reason =
-                    match super::environment::classify_target_loss(self, session_id, executor) {
-                        Ok(super::environment::TargetLossClassification::Lost(_)) => None,
-                        Ok(super::environment::TargetLossClassification::Reachable) => {
-                            Some("the recorded host is reachable; resume it there")
-                        }
-                        Ok(super::environment::TargetLossClassification::Missing) | Err(_) => Some(
-                            "the host is not confirmed lost; restore access and resume it there",
-                        ),
-                    };
-                if let Some(reason) = reason {
-                    bail!(
-                        "{}",
-                        super::worktree::remote_raw_recovery_refusal(session, &checkout, reason)
-                    );
-                }
                 let manifest = &selection
                     .archive
                     .as_ref()
