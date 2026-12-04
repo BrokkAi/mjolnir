@@ -21,6 +21,31 @@ There are no generated notices or copied package assets to update or commit.
 Cargo includes the shared project LICENSE and README directly in source
 packages. Runtime guides live in the controller crate that embeds them.
 
+## Preflight without publishing
+
+A preparation merge that must not publish carries `[release-preflight]` in its
+merge-commit subject. The daemon image workflow keeps the merge from moving
+`ghcr.io/brokkai/mjolnir/daemon:latest`, and the scheduled Nightly workflow
+leaves the commit for the release phase instead of tagging it. Pushes to a
+topic branch do not match the image, Nightly, or documentation publication
+triggers.
+
+After the preparation merge, dispatch the release workflow at the exact release
+commit with the proposed tag:
+
+```sh
+gh workflow run release.yml --ref master -f preflight_tag=vX.Y.Z
+```
+
+A `preflight_tag` run executes CI, every platform build and archive assembly,
+release notices, crate packaging, npm tarball generation and its Linux install
+smoke test, and both daemon-image architectures. It uploads those results as
+short-lived Actions artifacts and writes `release-preflight-vX.Y.Z` with the
+exact commit. It does not create a tag or GitHub Release, push a container tag,
+dispatch registry publishing, or send the Discord announcement. Re-run this
+mode after any change to release inputs; the tag-triggered release below remains
+the only publication trigger.
+
 ## Release the prepared commit
 
 Tag the prepared commit with its version and push the tag:

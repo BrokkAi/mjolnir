@@ -102,6 +102,39 @@ test('a release publishes its version image and leaves :latest to master', () =>
   assert.match(releaseJob, /^            daemon-image\.txt$/m);
 });
 
+// A preflight must prove every public deliverable can be assembled while the
+// publication steps remain unreachable from its dispatch input.
+test('preflight packages every deliverable without dispatching publication', () => {
+  assert.match(release, /preflight_tag:/);
+  assert.match(release, /publish: \$\{\{ inputs\.preflight_tag && 'false' \|\| 'true' \}\}/);
+  assert.match(release, /name: Package crates preflight/);
+  assert.match(release, /name: Package npm preflight/);
+  const cratesDispatch = release.split('      - name: Dispatch crates.io publishing\n')[1].split('\n      - name:')[0];
+  assert.match(cratesDispatch, /if: \$\{\{ !inputs\.preflight_tag \}\}/);
+  const npmDispatch = release.split('      - name: Dispatch npm publishing\n')[1].split('\n      - name:')[0];
+  assert.match(npmDispatch, /if: \$\{\{ !inputs\.preflight_tag && inputs\.backfill_tag \}\}/);
+  assert.match(release, /name: release-preflight-\$\{\{ env\.RELEASE_TAG \}\}/);
+});
+
+// A phase-boundary preparation merge can suppress the master-only image push,
+// but the same reusable workflow must still build both architectures without
+// pushing when release.yml calls it for preflight.
+test('image preflight builds both architectures without publishing', () => {
+  const buildOnly = publishImage.split('      - name: Build without publishing\n')[1].split('      - name: Build and push by digest\n')[0];
+  assert.match(buildOnly, /if: inputs\.publish == 'false'/);
+  assert.match(buildOnly, /outputs: type=cacheonly/);
+  assert.doesNotMatch(buildOnly, /push=true/);
+  assert.match(publishImage, /\[release-preflight\]/);
+  const merge = publishImage.split('  merge:\n')[1];
+  assert.match(merge, /if: inputs\.publish != 'false'/);
+});
+
+const nightly = readFileSync(join(root, '.github/workflows/nightly.yml'), 'utf8');
+test('nightly leaves a preflight-only preparation merge unreleased', () => {
+  assert.match(nightly, /git log -1 --format=%B HEAD \| grep -Fq '\[release-preflight\]'/);
+  assert.match(nightly, /Not releasing: HEAD is a preflight-only preparation merge/);
+});
+
 const manifest = readFileSync(join(root, 'Cargo.toml'), 'utf8');
 const workspaceMembers = [...manifest.match(/^members = \[([^\]]*)\]/m)[1].matchAll(/"([^"]+)"/g)].map(match => match[1]);
 
@@ -250,7 +283,9 @@ test('release.yml builds and packages exactly what the release plan names', () =
     planned[`macos-${target}`] = uploads(macos).map(name => name.replace('${{ matrix.target }}', target));
   }
   assert.deepEqual(planned, BUILDS);
-  const packaged = Object.keys(jobBlocks(release)).filter(job => job.startsWith('package-')).map(job => job.slice('package-'.length));
+  const packaged = Object.keys(jobBlocks(release))
+    .filter(job => job.startsWith('package-') && !['package-crates', 'package-npm'].includes(job))
+    .map(job => job.slice('package-'.length));
   assert.deepEqual(packaged.sort(), [...TARGETS].sort());
   assert.deepEqual(uploads(jobBlocks(release)['release-notices']), ['release-notices']);
 });
@@ -259,7 +294,7 @@ test('release.yml builds and packages exactly what the release plan names', () =
 const packagedRun = ['archive-aarch64-apple-darwin', 'archive-aarch64-unknown-linux-gnu', 'archive-x86_64-apple-darwin', 'archive-x86_64-pc-windows-msvc', 'archive-x86_64-unknown-linux-gnu', 'mj-worker-aarch64-apple-darwin', 'mj-worker-aarch64-unknown-linux-musl', 'mj-worker-x86_64-apple-darwin', 'mj-worker-x86_64-unknown-linux-musl', 'native-aarch64-apple-darwin', 'native-aarch64-unknown-linux-gnu', 'native-x86_64-apple-darwin', 'native-x86_64-pc-windows-msvc', 'native-x86_64-unknown-linux-gnu', 'pull-request-reliability-smoke', 'release-notices', 'web-viewer-deterministic'];
 const builtRun = packagedRun.filter(name => !name.startsWith('archive-') && name !== 'release-notices' && name !== 'web-viewer-deterministic');
 const binaries = builtRun.filter(name => name !== 'pull-request-reliability-smoke');
-for (const { label, available, releasePublished, freshNotices = false, expected } of [
+for (const { label, available, releasePublished, freshNotices = false, preflight = false, expected } of [
   {
     label: 'a tag with no earlier run builds and packages everything',
     available: [],
@@ -299,9 +334,16 @@ for (const { label, available, releasePublished, freshNotices = false, expected 
     releasePublished: true,
     expected: { import: [], build: [], macos: [], notices: false, package: [], publishRelease: false },
   },
+  {
+    label: 'a preflight builds everything but never publishes',
+    available: [],
+    releasePublished: false,
+    preflight: true,
+    expected: { import: [], build: Object.keys(BUILDS), macos: ['x86_64-apple-darwin', 'aarch64-apple-darwin'], notices: true, package: TARGETS, publishRelease: false },
+  },
 ]) {
   test(`release plan: ${label}`, () => {
-    const plan = planRelease({ available, releasePublished, freshNotices });
+    const plan = planRelease({ available, releasePublished, freshNotices, preflight });
     assert.deepEqual({ ...plan, import: plan.import.toSorted() }, { ...expected, import: expected.import.toSorted() });
   });
 }
