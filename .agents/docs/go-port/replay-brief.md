@@ -140,6 +140,7 @@ the one writing agent may move it.
    root with `LC_ALL=C.UTF-8 LANGUAGE=en` set, run once:
 
        gofmt -l go/internal go/cmd            must print nothing
+       go -C go/scripts/fmacheck run . ../..  must print nothing (see below)
        go -C go build ./...
        go -C go vet <the packages the batch changed>
        go -C go test <the packages the batch changed, and those that use an
@@ -152,6 +153,12 @@ the one writing agent may move it.
    your pushed commits in a separate checkout and sends you failures. Fix what
    the batch run finds in follow-up commits titled
    `go port: fix <what> (rust <sha>)`, then rerun only the failing tests.
+
+   `fmacheck` lists floating-point products Go may fuse with an addition or
+   subtraction (arm64, and amd64 at GOAMD64=v3), where Rust always rounds the
+   product first. Wrap each in a conversion to its own type,
+   `float64(x*y) + z`; `run . -fix ../..` does it for you. This holds for
+   test files too.
 
    Run any command that may take longer than two minutes with a longer tool
    timeout or in the background, so it does not hang until the tool's
