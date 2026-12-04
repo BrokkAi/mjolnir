@@ -7222,10 +7222,12 @@ while True:
             cutoff: None,
         },
     ];
+    let last_error = std::sync::Arc::new(std::sync::Mutex::new(None));
     let (task_tx, task_rx) = tokio::sync::oneshot::channel();
     let actor = mj_core::runtime::spawn({
         let slot = slot.clone();
         let target = target.clone();
+        let last_error = last_error.clone();
         async move {
             let mut task = None;
             let mut cancel = None;
@@ -7236,7 +7238,7 @@ while True:
                 &mut task,
                 &mut cancel,
                 &mut pending,
-                &std::sync::Arc::new(std::sync::Mutex::new(None)),
+                &last_error,
                 move |target, guard, trigger, cancel| async move {
                     crate::session_manager::run_live_sync(
                         &target,
@@ -7262,7 +7264,7 @@ while True:
             // blocking receiver can exit instead of hanging the test process.
             crate::session_manager::live_sync_run::PUBLISH_HOOK.lock().unwrap().take();
             started.await.unwrap().unwrap_err();
-            panic!("live sync ended before publication: {result:?}");
+            panic!("live sync ended before publication: {result:?}; sync error: {:?}", last_error.lock().unwrap());
         }
         result = &mut started => result.unwrap().unwrap(),
     }
@@ -7341,16 +7343,34 @@ while True:
     assert!(next.repositories_covered.is_empty());
     assert!(next.git_ordinals.is_empty());
     assert!(next.files.iter().all(|file| !file.path.starts_with("git/")));
-    let mut client = RelayClient::connect(&spec, SESSION_ID).await.unwrap();
-    let RelayResponsePayload::SyncPrepared { prepare_id, .. } = client
-        .call(RelayRequest::PrepareSync {
+    // Half-close a real socket and wait for the worker to close its end. The
+    // worker closes it after dropping the prepared sync and releasing its permit.
+    let stream = tokio::net::UnixStream::connect(root.join("control.sock"))
+        .await
+        .unwrap();
+    let (reader, mut writer) = stream.into_split();
+    let mut reader = tokio::io::BufReader::new(reader);
+    let prepare = RelayRequestEnvelope {
+        request_id: "prepare-before-disconnect".into(),
+        protocol_version: mj_core::relay::RELAY_PROTOCOL_VERSION,
+        request: RelayRequest::PrepareSync {
             known: vec![],
             repositories: vec![],
-        })
+        },
+    };
+    let mut frame = serde_json::to_vec(&prepare).unwrap();
+    frame.push(b'\n');
+    writer.write_all(&frame).await.unwrap();
+    let mut line = String::new();
+    tokio::io::AsyncBufReadExt::read_line(&mut reader, &mut line)
         .await
-        .unwrap()
+        .unwrap();
+    let response: mj_core::relay::RelayResponseEnvelope = serde_json::from_str(&line).unwrap();
+    let mj_core::relay::RelayResponseBody::Ok {
+        payload: RelayResponsePayload::SyncPrepared { prepare_id, .. },
+    } = response.body
     else {
-        panic!("prepare response")
+        panic!("prepare response: {:?}", response.body);
     };
     let envelope = RelayRequestEnvelope {
         request_id: "disconnecting-read".into(),
@@ -7364,40 +7384,29 @@ while True:
     };
     let mut request = serde_json::to_vec(&envelope).unwrap();
     request.push(b'\n');
-    client
-        .input
-        .as_mut()
-        .unwrap()
-        .write_all(&request)
+    writer.write_all(&request).await.unwrap();
+    writer.shutdown().await.unwrap();
+    let mut remaining = Vec::new();
+    tokio::io::AsyncReadExt::read_to_end(&mut reader, &mut remaining)
         .await
         .unwrap();
-    client.input.as_mut().unwrap().flush().await.unwrap();
-    drop(client);
-    tokio::time::timeout(Duration::from_secs(10), async {
-        loop {
-            let mut next = RelayClient::connect(&spec, SESSION_ID).await.unwrap();
-            match next
-                .call(RelayRequest::PrepareSync {
-                    known: vec![],
-                    repositories: vec![],
-                })
-                .await
-            {
-                Ok(RelayResponsePayload::SyncPrepared { prepare_id, .. }) => {
-                    assert!(matches!(
-                        next.call(RelayRequest::ReleaseSync { prepare_id })
-                            .await
-                            .unwrap(),
-                        RelayResponsePayload::SyncReleased
-                    ));
-                    break;
-                }
-                _ => tokio::time::sleep(Duration::from_millis(10)).await,
-            }
-        }
-    })
-    .await
-    .unwrap();
+    let mut next = RelayClient::connect(&spec, SESSION_ID).await.unwrap();
+    let RelayResponsePayload::SyncPrepared { prepare_id, .. } = next
+        .call(RelayRequest::PrepareSync {
+            known: vec![],
+            repositories: vec![],
+        })
+        .await
+        .unwrap()
+    else {
+        panic!("prepare after disconnect response");
+    };
+    assert!(matches!(
+        next.call(RelayRequest::ReleaseSync { prepare_id })
+            .await
+            .unwrap(),
+        RelayResponsePayload::SyncReleased
+    ));
     {
         // A failed projection rendezvous must leave the published generation alone.
         let before = crate::database::load_published_generation(SESSION_ID)
