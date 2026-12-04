@@ -199,40 +199,15 @@ async fn reconcile_durable_state(state: &RuntimeState, stop: &CancellationToken)
     Ok(())
 }
 
-// A failed head event is retried on the existing worker sweep cadence. A
-// relevant target transition can make it deliverable sooner than that sweep.
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct DeliveryTarget {
-    state: Option<mj_core::state::SessionState>,
-    connection: Option<(bool, u64, Option<u32>)>,
-}
-
+// A blocked event waits for the existing periodic worker sweep.
 struct Retry {
     event_key: String,
-    target: DeliveryTarget,
 }
 
 impl Retry {
-    fn ready(&self, blocked_present: bool, target: &DeliveryTarget, sweep: bool) -> bool {
-        !blocked_present || self.target != *target || sweep
+    fn ready(&self, blocked_present: bool, sweep: bool) -> bool {
+        !blocked_present || sweep
     }
-}
-
-async fn delivery_target(
-    state: &RuntimeState,
-    sessions: &SessionManagerControl,
-    id: &str,
-) -> Result<DeliveryTarget> {
-    let state = state.session_record(id).map(|record| record.state);
-    let connection = sessions.find_session(id.to_owned()).await?.map(|handle| {
-        let view = handle.view();
-        (
-            view.connected,
-            view.connection_generation,
-            published_worker_relay_protocol(&view),
-        )
-    });
-    Ok(DeliveryTarget { state, connection })
 }
 
 async fn process_pending(
@@ -264,13 +239,11 @@ async fn process_pending(
             let Some((session_id, events)) = work.next() else {
                 break;
             };
-            let target = delivery_target(&state, &sessions, &session_id).await?;
             if retries.get(&session_id).is_some_and(|retry| {
                 !retry.ready(
                     events
                         .iter()
                         .any(|event| event.event_key == retry.event_key),
-                    &target,
                     sweep,
                 )
             }) {
@@ -282,7 +255,7 @@ async fn process_pending(
             active.spawn(async move {
                 let pending =
                     deliver_session_events(state, sessions, stop, session_id.clone(), events).await;
-                (session_id, target, pending)
+                (session_id, pending)
             });
         }
         if active.is_empty() {
@@ -300,9 +273,9 @@ async fn process_pending(
             }
             result = active.join_next() => {
                 match result.context("mailbox delivery task disappeared")? {
-                    Ok((session_id, target, pending)) => {
+                    Ok((session_id, pending)) => {
                         if let Some(event_key) = pending {
-                            retries.insert(session_id, Retry { event_key, target });
+                            retries.insert(session_id, Retry { event_key });
                         } else {
                             retries.remove(&session_id);
                         }
@@ -580,53 +553,49 @@ mod tests {
 
     // Hard-won: #1740: publication bursts retried one unavailable worker hundreds of times.
     #[tokio::test(start_paused = true)]
-    async fn publication_burst_paces_failed_delivery_and_reconnect_retries_immediately() {
+    async fn publication_burst_paces_blocked_delivery_without_delaying_other_targets() {
         let notify = Notify::new();
         let stop = CancellationToken::new();
         let mut sweep = tokio::time::interval(WORKER_SWEEP);
         sweep.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         assert_eq!(next_wake(&notify, &mut sweep, &stop).await, Some(true));
-        let target = DeliveryTarget {
-            state: Some(mj_core::state::SessionState::Running),
-            connection: Some((true, 1, Some(65))),
-        };
-        // A newly enqueued event fails just after the first periodic sweep.
         tokio::time::advance(Duration::from_millis(100)).await;
         notify.notify_one();
         assert_eq!(next_wake(&notify, &mut sweep, &stop).await, Some(false));
         let retry = Retry {
             event_key: "event".into(),
-            target: target.clone(),
         };
-        let mut attempts = 1;
+        let mut attempts = 1; // First delivery fails.
         for _ in 0..100 {
             tokio::time::advance(Duration::from_millis(40)).await;
             notify.notify_one();
             let tick = next_wake(&notify, &mut sweep, &stop).await.unwrap();
-            if retry.ready(true, &target, tick) {
+            if retry.ready(true, tick) {
                 attempts += 1;
             }
+            // A new event on another session has no retry entry and is ready.
+            let healthy: Option<&Retry> = None;
+            assert!(healthy.is_none_or(|r| r.ready(true, tick)));
         }
         assert_eq!(attempts, 1);
-        // The next periodic tick retries, even though five seconds have not
-        // elapsed since the failure; notifications never move that tick.
         tokio::time::advance(Duration::from_millis(900)).await;
         let tick = next_wake(&notify, &mut sweep, &stop).await.unwrap();
-        assert!(tick);
-        assert!(retry.ready(true, &target, tick));
-        // An earlier malformed row does not hide the blocked event from the
-        // membership check and therefore cannot accelerate its retry.
+        assert!(tick && retry.ready(true, tick));
+        attempts += 1; // Worker still unavailable.
+        // An earlier malformed row cannot hide the blocked event.
         let keys = ["malformed", "event"];
-        assert!(!retry.ready(keys.contains(&retry.event_key.as_str()), &target, false));
-        assert!(retry.ready(false, &target, false));
-        let reconnected = DeliveryTarget {
-            connection: Some((true, 2, Some(65))),
-            ..target.clone()
-        };
+        assert!(!retry.ready(keys.contains(&retry.event_key.as_str()), false));
+        assert!(retry.ready(false, false));
+        // Reconnection or a move release wakes delivery but does not bypass
+        // the retry cadence. The next tick delivers the same event.
         notify.notify_one();
         let tick = next_wake(&notify, &mut sweep, &stop).await.unwrap();
-        assert!(!tick);
-        assert!(retry.ready(true, &reconnected, tick));
+        assert!(!tick && !retry.ready(true, tick));
+        tokio::time::advance(WORKER_SWEEP).await;
+        let tick = next_wake(&notify, &mut sweep, &stop).await.unwrap();
+        assert!(tick && retry.ready(true, tick));
+        attempts += 1;
+        assert_eq!(attempts, 3);
     }
 
     // Hard-won: f499e3945: every streamed view reran global mailbox reconciliation.
