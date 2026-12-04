@@ -189,8 +189,7 @@ func CollectNativeSyncArtifacts(harness core.HarnessKind, home string, sessionID
 			syncType = core.SyncTypeSqlitePages
 		case derived:
 			syncType = core.SyncTypeWholeFile
-		case (harness == core.HarnessKindDsh && strings.HasSuffix(name, ".jsonl.zstd")) ||
-			(harness == core.HarnessKindCodex && strings.HasSuffix(name, ".jsonl.zst")):
+		case harness == core.HarnessKindDsh && strings.HasSuffix(name, ".jsonl.zstd"):
 			syncType = core.SyncTypeCompressedAppendLog
 		case (harness == core.HarnessKindClaude || harness == core.HarnessKindCodex ||
 			harness == core.HarnessKindMuse || harness == core.HarnessKindAntigravity) &&

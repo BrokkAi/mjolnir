@@ -5,12 +5,16 @@
 package checkpoint
 
 import (
+	"bytes"
 	"crypto/sha256"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
 	"math"
 	"os"
+
+	"github.com/klauspost/compress/zstd"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
@@ -227,4 +231,284 @@ func stageWhole(input *os.File, staged string) (core.SyncFileDelta, error) {
 		return nil, err
 	}
 	return core.SyncFileDeltaWhole{Len: uint64(length), Sha256: sha}, nil
+}
+
+// TrimAppendLog discards a partial trailing record when recovering a JSONL
+// log: the file ends after its last newline.
+func TrimAppendLog(path string) error {
+	file, err := os.OpenFile(path, os.O_RDWR, 0)
+	if err != nil {
+		return err
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil {
+		return err
+	}
+	end := uint64(info.Size())
+	buffer := make([]byte, 65536)
+	for end > 0 {
+		var start uint64
+		if end > uint64(len(buffer)) {
+			start = end - uint64(len(buffer))
+		}
+		size := int(end - start)
+		if _, err := file.Seek(int64(start), io.SeekStart); err != nil {
+			return err
+		}
+		if err := readExact(file, buffer[:size]); err != nil {
+			return err
+		}
+		if index := bytes.LastIndexByte(buffer[:size], '\n'); index >= 0 {
+			return file.Truncate(int64(start) + int64(index) + 1)
+		}
+		end = start
+	}
+	return file.Truncate(0)
+}
+
+// TrimCompressedAppendLog discards a partial final zstd frame. Frames are
+// consumed independently so a decoder never reads ahead across a frame
+// boundary: each frame's extent is found from its block headers, then the
+// frame alone is decoded to check it is whole and intact.
+func TrimCompressedAppendLog(path string) error {
+	file, err := os.OpenFile(path, os.O_RDWR, 0)
+	if err != nil {
+		return err
+	}
+	info, err := file.Stat()
+	if err != nil {
+		file.Close()
+		return err
+	}
+	size := uint64(info.Size())
+	var complete uint64
+	for complete < size {
+		end, ok := zstdFrameEnd(file, complete, size)
+		if !ok || !zstdFrameDecodes(file, complete, end) {
+			break
+		}
+		if end <= complete {
+			file.Close()
+			return errors.New("compressed frame made no progress")
+		}
+		complete = end
+	}
+	if err := file.Close(); err != nil {
+		return err
+	}
+	// Reopen for the length, as Rust does after a failed decoder start.
+	truncated, err := os.OpenFile(path, os.O_WRONLY, 0)
+	if err != nil {
+		return err
+	}
+	defer truncated.Close()
+	return truncated.Truncate(int64(complete))
+}
+
+// zstdFrameDecodes reports whether the bytes of one frame, [start, end),
+// decode to the end.
+func zstdFrameDecodes(file io.ReaderAt, start uint64, end uint64) bool {
+	decoder, err := zstd.NewReader(io.NewSectionReader(file, int64(start), int64(end-start)), zstd.WithDecoderConcurrency(1))
+	if err != nil {
+		return false
+	}
+	defer decoder.Close()
+	_, err = io.Copy(io.Discard, decoder)
+	return err == nil
+}
+
+const (
+	zstdMagic         = 0xFD2FB528
+	zstdSkippableMask = 0xFFFFFFF0
+	zstdSkippable     = 0x184D2A50
+	// zstdBlockMaximum is the largest block a frame may carry, 128 KiB.
+	zstdBlockMaximum = 128 * 1024
+)
+
+// zstdFrameEnd is the offset where the frame starting at start ends (RFC
+// 8878 frame and block layout), or false when the frame is malformed or
+// runs past size.
+func zstdFrameEnd(file io.ReaderAt, start uint64, size uint64) (uint64, bool) {
+	position := start
+	read := func(count uint64) ([]byte, bool) {
+		if count > size-min(size, position) {
+			return nil, false
+		}
+		buffer := make([]byte, count)
+		if _, err := file.ReadAt(buffer, int64(position)); err != nil {
+			return nil, false
+		}
+		position += count
+		return buffer, true
+	}
+	magic, ok := read(4)
+	if !ok {
+		return 0, false
+	}
+	switch value := binary.LittleEndian.Uint32(magic); {
+	case value&zstdSkippableMask == zstdSkippable:
+		length, ok := read(4)
+		if !ok {
+			return 0, false
+		}
+		if _, ok := read(uint64(binary.LittleEndian.Uint32(length))); !ok {
+			return 0, false
+		}
+		return position, true
+	case value != zstdMagic:
+		return 0, false
+	}
+	descriptorBytes, ok := read(1)
+	if !ok {
+		return 0, false
+	}
+	descriptor := descriptorBytes[0]
+	if descriptor&0x08 != 0 {
+		return 0, false
+	}
+	singleSegment := descriptor&0x20 != 0
+	headerBytes := uint64(0)
+	if !singleSegment {
+		headerBytes++
+	}
+	headerBytes += [4]uint64{0, 1, 2, 4}[descriptor&0x03]
+	switch descriptor >> 6 {
+	case 0:
+		if singleSegment {
+			headerBytes++
+		}
+	case 1:
+		headerBytes += 2
+	case 2:
+		headerBytes += 4
+	case 3:
+		headerBytes += 8
+	}
+	if _, ok := read(headerBytes); !ok {
+		return 0, false
+	}
+	for {
+		header, ok := read(3)
+		if !ok {
+			return 0, false
+		}
+		value := uint32(header[0]) | uint32(header[1])<<8 | uint32(header[2])<<16
+		last := value&1 != 0
+		blockSize := uint64(value >> 3)
+		var content uint64
+		switch (value >> 1) & 3 {
+		case 0, 2:
+			content = blockSize
+		case 1:
+			content = 1
+		default:
+			return 0, false
+		}
+		if blockSize > zstdBlockMaximum {
+			return 0, false
+		}
+		if _, ok := read(content); !ok {
+			return 0, false
+		}
+		if last {
+			break
+		}
+	}
+	if descriptor&0x04 != 0 {
+		if _, ok := read(4); !ok {
+			return 0, false
+		}
+	}
+	return position, true
+}
+
+// ApplyPages applies sparse changed pages from delta to an existing base and
+// adjusts its page count.
+func ApplyPages(base string, delta string, pageSize uint32, pageCount uint32, changed []uint32) error {
+	if pageSize < 512 || pageSize > 65536 || pageSize&(pageSize-1) != 0 {
+		return errors.New("invalid SQLite page size")
+	}
+	input, err := os.Open(delta)
+	if err != nil {
+		return err
+	}
+	defer input.Close()
+	output, err := os.OpenFile(base, os.O_RDWR|os.O_CREATE, 0o666)
+	if err != nil {
+		return err
+	}
+	defer output.Close()
+	size := uint64(pageSize) * uint64(pageCount)
+	info, err := input.Stat()
+	if err != nil {
+		return err
+	}
+	if uint64(info.Size()) != size {
+		return errors.New("invalid SQLite delta length")
+	}
+	page := make([]byte, pageSize)
+	var previous *uint32
+	for _, index := range changed {
+		if index >= pageCount || (previous != nil && index <= *previous) {
+			return errors.New("invalid SQLite page index")
+		}
+		offset := int64(index) * int64(pageSize)
+		if _, err := input.Seek(offset, io.SeekStart); err != nil {
+			return err
+		}
+		if err := readExact(input, page); err != nil {
+			return err
+		}
+		if _, err := output.Seek(offset, io.SeekStart); err != nil {
+			return err
+		}
+		if _, err := output.Write(page); err != nil {
+			return err
+		}
+		previous = &index
+	}
+	return output.Truncate(int64(size))
+}
+
+// ReplaceWhole installs a whole-file snapshot without exposing a partially
+// written file.
+func ReplaceWhole(source string, destination string) error {
+	parent, ok := checkpointParent(destination)
+	if !ok {
+		return errors.New("whole-file destination has no parent")
+	}
+	if parent != "" {
+		if err := os.MkdirAll(parent, 0o777); err != nil {
+			return err
+		}
+	}
+	copied, err := os.CreateTemp(parent, ".tmp*")
+	if err != nil {
+		return err
+	}
+	committed := false
+	defer func() {
+		copied.Close()
+		if !committed {
+			os.Remove(copied.Name())
+		}
+	}()
+	input, err := os.Open(source)
+	if err != nil {
+		return err
+	}
+	_, err = io.Copy(copied, input)
+	input.Close()
+	if err != nil {
+		return err
+	}
+	if err := copied.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(copied.Name(), destination); err != nil {
+		return err
+	}
+	committed = true
+	return nil
 }
