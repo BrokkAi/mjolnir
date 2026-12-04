@@ -1330,9 +1330,18 @@ fn absolute_config_url(checkout: &Path, value: &str) -> Result<String> {
 
 fn recorded_origin(checkout: &Path, value: &str) -> Result<String> {
     let resolved = absolute_config_url(checkout, value)?;
-    if !value.is_empty() && (Path::new(value).is_absolute() || relative_local_remote(value)) {
-        // Avoid traversing the deleted clone while preserving symlink spelling.
-        let path = mj_core::target_path::normalize(Path::new(&resolved));
+    let path = Path::new(&resolved);
+    if !value.is_empty()
+        && (Path::new(value).is_absolute() || relative_local_remote(value))
+        && path
+            .components()
+            .any(|component| component == std::path::Component::ParentDir)
+    {
+        // `..` must resolve as Git resolves it, through symlinks, and must not
+        // route through the clone that teardown removes. Spellings without
+        // `..` stay as configured, which keeps pushInsteadOf prefixes intact.
+        let path = fs::canonicalize(path)
+            .with_context(|| format!("resolve local Git origin {}", path.display()))?;
         return redact_snapshot_url(path.to_str().context("Git origin is not UTF-8")?);
     }
     redact_snapshot_url(&resolved)
@@ -5466,7 +5475,10 @@ mod tests {
             None,
         )
         .unwrap();
-        assert_eq!(snap.origin_url.as_deref(), r.origin.to_str());
+        // `..` resolves through the filesystem, so compare canonical paths
+        // (a temporary directory can sit under a symlink, as on macOS).
+        let origin = fs::canonicalize(&r.origin).unwrap();
+        assert_eq!(snap.origin_url.as_deref(), origin.to_str());
         fs::rename(&r.checkout, r.temp.path().join("retired")).unwrap();
         let restored = r.provision("relative-restored");
         restore_workspace_snapshot(&FileGit, &snap, &restored).unwrap();
