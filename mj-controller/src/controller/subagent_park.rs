@@ -55,6 +55,8 @@ pub enum ParkOutcome {
     /// The child had work in flight or queued, such as a prompt its parent
     /// sent after the turn ended, so it was left running.
     Busy,
+    /// Another owner holds admission, so the worker was not inspected.
+    Deferred,
     /// The child is not a running sub-agent any more (it is closing, already
     /// parked, or gone), so there was nothing to park.
     NotRunning,

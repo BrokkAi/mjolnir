@@ -207,6 +207,7 @@ pub fn set_startup_delivery_phase(
             connection.execute(
                 "UPDATE startup_steps SET phase=?2,error=?3 WHERE command_id=?1 AND (
                     (?2='delivering' AND phase IN ('pending','delivering')) OR
+                    (?2='rejecting' AND group_id IS NOT NULL AND phase IN ('pending','delivering','rejecting')) OR
                     (?2='done' AND phase IN ('accepted','done')) OR
                     (?2='failed' AND phase IN ('pending','delivering','rejecting','failed')) OR
                     (?2='dismissed' AND phase IN ('cancelling','dismissed'))

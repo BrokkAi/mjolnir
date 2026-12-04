@@ -4978,7 +4978,7 @@ async fn park_declines_active_startup_and_worker_replacement_without_cancelling_
     started_rx.await.unwrap();
     assert_eq!(
         state.park_subagent(child.into()).await.unwrap(),
-        mj_controller::controller::ParkOutcome::Busy
+        mj_controller::controller::ParkOutcome::Deferred
     );
     assert!(
         state
@@ -4995,7 +4995,7 @@ async fn park_declines_active_startup_and_worker_replacement_without_cancelling_
         .unwrap();
     assert_eq!(
         state.park_subagent(child.into()).await.unwrap(),
-        mj_controller::controller::ParkOutcome::Busy
+        mj_controller::controller::ParkOutcome::Deferred
     );
     assert!(!replacement.cancellation().load(Ordering::Acquire));
     assert!(
@@ -5010,7 +5010,7 @@ async fn park_declines_active_startup_and_worker_replacement_without_cancelling_
     let (turn_sync, cancel) = slot.start_turn().unwrap();
     assert_eq!(
         state.park_subagent(child.into()).await.unwrap(),
-        mj_controller::controller::ParkOutcome::Busy
+        mj_controller::controller::ParkOutcome::Deferred
     );
     assert!(!cancel.is_cancelled());
     drop(turn_sync);
@@ -14635,6 +14635,186 @@ async fn initial_worker_receipts_settle_after_the_first_turn_has_already_parked(
 }
 
 #[cfg(unix)]
+async fn deferred_startup_rejection_reports_to_parent(name: &str, persisted: bool) {
+    use mj_controller::controller::checkpoint::stand_in::LATCH_RELAY_SESSION as CHILD;
+    use mj_controller::recovery_gate::BackgroundWork;
+    const PARENT: &str = "parent-startup";
+    const CAUSE: &str = "provider refused seeded model";
+    let Some(_writer) = startup_prompt_test_store(name) else {
+        return;
+    };
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join(CHILD);
+    seed_live_session(temp.path(), &root);
+    let workspace = mj_core::workspace::DEFAULT_WORKSPACE_ID;
+    mj_controller::database::save_session(&runtime_test_session(
+        PARENT,
+        workspace,
+        SessionState::Running,
+    ))
+    .unwrap();
+    let mut child = runtime_test_session(CHILD, workspace, SessionState::Running);
+    child.target = Some(Box::new(mj_core::state::TargetLocator::LocalBare {
+        worker_root: root.clone(),
+    }));
+    let relation = runtime_test_subagent(CHILD, PARENT);
+    let group = relation.startup_group_id();
+    let (command_id, step) = super::startup_followup::api_followup_steps(
+        &group,
+        crate::server::api::StartFollowup {
+            model: Some("requested-model".into()),
+            ..Default::default()
+        },
+    )
+    .remove(0);
+    mj_controller::database::register_subagent_with_startup(
+        &child,
+        &relation,
+        vec![mj_controller::database::StartupDelivery {
+            session_id: CHILD.into(),
+            command_id: command_id.clone(),
+            step_json: serde_json::to_string(&step).unwrap(),
+            phase: "pending".into(),
+            group_id: Some(group.clone()),
+            accepted_ordinal: None,
+            error: None,
+        }],
+        None,
+        None,
+        false,
+    )
+    .unwrap();
+    if persisted {
+        mj_controller::database::set_startup_delivery_phase(&command_id, "rejecting", Some(CAUSE))
+            .unwrap();
+    } else {
+        let db = rusqlite::Connection::open(mj_controller::database::database_path()).unwrap();
+        db.execute(
+            "INSERT INTO api_config_results(session_id,command_id,error) VALUES (?1,?2,?3)",
+            rusqlite::params![CHILD, command_id, CAUSE],
+        )
+        .unwrap();
+    }
+    mj_core::test_hooks::install_script_only_fake(&root, "hel", "#!/bin/sh\nexit 0\n");
+    let channels = mj_controller::session_manager::spawn_session_manager().unwrap();
+    channels
+        .targets
+        .send(vec![
+            mj_controller::controller::checkpoint::stand_in::latch_relay_target(
+                &root,
+                None,
+                mj_controller::controller::checkpoint::stand_in::ReleaseSupport::Supported,
+                false,
+            ),
+        ])
+        .unwrap();
+    channels
+        .control
+        .wait_for_session(CHILD, Duration::from_secs(10))
+        .await
+        .unwrap();
+    let recovery = channels.control.session_gate.clone();
+    let mut upgrades =
+        crate::worker_upgrade::WorkerUpgradeCoordinator::spawn(channels.control.clone(), &recovery);
+    let mut state = Arc::new(RuntimeState::new_with_controller_loader(
+        channels.control.clone(),
+        Controller::load().unwrap(),
+        recovery.clone(),
+        upgrades.observer(),
+        Vec::new(),
+        Controller::load,
+    ));
+    Arc::get_mut(&mut state).unwrap().committed =
+        Some(mj_controller::database::subscribe_committed_state().unwrap());
+    let backend = Arc::new(crate::server_runtime::api::ApiBackend::new(
+        channels.control.client(),
+        Arc::new({
+            let state = state.clone();
+            move |id| state.session_state(id)
+        }),
+        state.clone(),
+    ));
+    state.install_report_backend(&backend);
+    let replacement = state
+        .session_gate()
+        .try_start(CHILD, BackgroundWork::WorkerReplacement)
+        .unwrap();
+    let row = || {
+        mj_controller::database::load_startup_delivery(&command_id)
+            .unwrap()
+            .unwrap()
+    };
+    assert_eq!(
+        state.reject_startup(CHILD, &group, CAUSE).await.unwrap(),
+        super::subagent_park::StartupFailureOutcome::Deferred
+    );
+    tokio::time::timeout(
+        Duration::from_secs(5),
+        state
+            .clone()
+            .drain_startup_queue(CHILD, &CancellationToken::new()),
+    )
+    .await
+    .unwrap();
+    assert_eq!(row().phase, "rejecting");
+    assert!(row().error.as_deref().unwrap().contains(CAUSE));
+    assert!(
+        mj_controller::database::pending_subagent_finished_children(PARENT)
+            .unwrap()
+            .is_empty()
+    );
+    assert!(!replacement.cancellation().load(Ordering::Acquire));
+    state.start_persisted_startup_delivery(row(), &CancellationToken::new());
+    let targets = channels.targets.clone();
+    let refresh = mj_core::runtime::spawn(async move {
+        while mj_controller::database::load_session_state(CHILD).unwrap()
+            != Some(SessionState::Error)
+        {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        targets.send_replace(Vec::new());
+    });
+    drop(replacement);
+    tokio::time::timeout(Duration::from_secs(20), async {
+        while row().phase != "failed"
+            || !mj_controller::database::pending_subagent_finished_children(PARENT)
+                .unwrap()
+                .contains(CHILD)
+        {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(row().error.as_deref().unwrap().contains(CAUSE));
+    refresh.await.unwrap();
+    state.cancel_and_join_startup_prompts().await.unwrap();
+    channels.shutdown.shutdown().await.unwrap();
+    recovery.close();
+    upgrades.shutdown().await.unwrap();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn seeded_startup_rejection_survives_park_deferral() {
+    deferred_startup_rejection_reports_to_parent(
+        "seeded_startup_rejection_survives_park_deferral",
+        false,
+    )
+    .await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn persisted_startup_rejection_survives_park_deferral() {
+    deferred_startup_rejection_reports_to_parent(
+        "persisted_startup_rejection_survives_park_deferral",
+        true,
+    )
+    .await;
+}
+
+#[cfg(unix)]
 #[tokio::test]
 async fn child_startup_failure_waits_for_confirmed_worker_death() {
     use mj_controller::controller::checkpoint::stand_in::LATCH_RELAY_SESSION as CHILD;
@@ -14686,7 +14866,36 @@ async fn child_startup_failure_waits_for_confirmed_worker_death() {
         false,
     )
     .unwrap();
-    let (channels, mut state) = serve_live_session(&root, true).await;
+    let channels = mj_controller::session_manager::spawn_session_manager().unwrap();
+    channels
+        .targets
+        .send(vec![
+            mj_controller::controller::checkpoint::stand_in::latch_relay_target(
+                &root,
+                None,
+                mj_controller::controller::checkpoint::stand_in::ReleaseSupport::Supported,
+                true,
+            ),
+        ])
+        .unwrap();
+    channels
+        .control
+        .wait_for_session(CHILD, Duration::from_secs(10))
+        .await
+        .unwrap();
+    let recovery_gate = channels.control.session_gate.clone();
+    let mut upgrade_owner = crate::worker_upgrade::WorkerUpgradeCoordinator::spawn(
+        channels.control.clone(),
+        &recovery_gate,
+    );
+    let mut state = Arc::new(RuntimeState::new_with_controller_loader(
+        channels.control.clone(),
+        Controller::load().unwrap(),
+        recovery_gate.clone(),
+        upgrade_owner.observer(),
+        Vec::new(),
+        Controller::load,
+    ));
     Arc::get_mut(&mut state).unwrap().committed =
         Some(mj_controller::database::subscribe_committed_state().unwrap());
     let backend = Arc::new(crate::server_runtime::api::ApiBackend::new(
@@ -14705,12 +14914,14 @@ async fn child_startup_failure_waits_for_confirmed_worker_death() {
     };
     let reports = || mj_controller::database::pending_subagent_finished_children(PARENT).unwrap();
 
-    assert!(
-        !state
+    assert!(matches!(
+        state
             .fail_subagent_start(CHILD, &group, CAUSE)
             .await
-            .unwrap()
-    );
+            .unwrap(),
+        super::subagent_park::StartupFailureOutcome::Accepted
+            | super::subagent_park::StartupFailureOutcome::Deferred
+    ));
     assert_eq!(row().phase, "pending");
     assert!(reports().is_empty());
 
@@ -14747,11 +14958,12 @@ esac
         },
     ])
     .unwrap();
-    assert!(
+    assert_eq!(
         state
             .reject_startup(CHILD, followup_group, followup_cause)
             .await
-            .unwrap()
+            .unwrap(),
+        super::subagent_park::StartupFailureOutcome::Settled
     );
     let followup = mj_controller::database::load_startup_delivery(followup_command)
         .unwrap()
@@ -14835,6 +15047,8 @@ esac
         "liveness\nstop\nliveness\n"
     );
     state.cancel_and_join_startup_prompts().await.unwrap();
+    recovery_gate.close();
+    upgrade_owner.shutdown().await.unwrap();
 }
 
 #[tokio::test]

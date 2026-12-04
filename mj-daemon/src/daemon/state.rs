@@ -2,6 +2,7 @@
 pub(super) const STARTUP_STEP_ATTEMPTS: u32 = 5;
 
 use super::create::CreateDefaults;
+use super::subagent_park::StartupFailureOutcome;
 use super::*;
 
 #[derive(Debug)]
@@ -1322,7 +1323,11 @@ impl RuntimeState {
     /// Wait for the session's harness, then carry out its queued steps in
     /// order. Failure leaves the durable queue intact; accepted commands use
     /// retained worker receipts so restart can safely reconcile lost replies.
-    async fn drain_startup_queue(self: Arc<Self>, session_id: &str, cancel: &CancellationToken) {
+    pub(super) async fn drain_startup_queue(
+        self: Arc<Self>,
+        session_id: &str,
+        cancel: &CancellationToken,
+    ) {
         loop {
             // Admission orders durable insertion and the empty-queue decision.
             // No pending payload list or notification can lose an earlier row.
@@ -1561,10 +1566,29 @@ impl RuntimeState {
                         let reason = format!("{error:#}");
                         let group_id = step.group_id.as_deref().expect("grouped startup");
                         match self.reject_startup(session_id, group_id, &reason).await {
-                            Ok(true) => continue,
+                            Ok(StartupFailureOutcome::Settled) => continue,
                             // Proceed to observing the seeded brief without resubmitting it.
-                            Ok(false) if worker_initial => None,
-                            Ok(false) => return,
+                            Ok(StartupFailureOutcome::Accepted) if worker_initial => None,
+                            Ok(StartupFailureOutcome::Accepted) => return,
+                            Ok(StartupFailureOutcome::Deferred) => {
+                                let id = command_id.clone();
+                                if let Err(error) = blocking(move || {
+                                    mj_controller::database::set_startup_delivery_phase(
+                                        &id,
+                                        "rejecting",
+                                        Some(&reason),
+                                    )
+                                })
+                                .await
+                                {
+                                    self.fail_startup_queue(
+                                        session_id,
+                                        &format!("startup rejection could not be saved: {error:#}"),
+                                    )
+                                    .await;
+                                }
+                                return;
+                            }
                             Err(error) => {
                                 self.fail_startup_queue(session_id, &format!("{error:#}"))
                                     .await;
@@ -1629,8 +1653,9 @@ impl RuntimeState {
             {
                 let reason = step.error.as_deref().unwrap_or("session startup failed");
                 match self.reject_startup(session_id, group_id, reason).await {
-                    Ok(true) => continue,
-                    Ok(false) => {
+                    Ok(StartupFailureOutcome::Settled) => continue,
+                    Ok(StartupFailureOutcome::Deferred) => return,
+                    Ok(StartupFailureOutcome::Accepted) => {
                         self.fail_startup_queue(
                             session_id,
                             "child worker already accepted work; persisted startup rejection held",
@@ -2168,7 +2193,7 @@ impl RuntimeState {
             }
         };
         // A retry budget cannot establish the outcome of worker-owned input.
-        if self.is_seeded_child_startup(session_id, &step) {
+        if step.phase == "rejecting" || self.is_seeded_child_startup(session_id, &step) {
             return;
         }
         let reason = format!(
@@ -2181,8 +2206,25 @@ impl RuntimeState {
                 .unwrap_or_else(|| "delivery kept failing".to_owned())
         );
         if let Some(group_id) = step.group_id {
-            if let Err(error) = self.reject_startup(session_id, &group_id, &reason).await {
-                tracing::error!(session_id, %error, "could not fail an abandoned startup group");
+            match self.reject_startup(session_id, &group_id, &reason).await {
+                Ok(StartupFailureOutcome::Deferred) => {
+                    let id = step.command_id;
+                    if let Err(error) = blocking(move || {
+                        mj_controller::database::set_startup_delivery_phase(
+                            &id,
+                            "rejecting",
+                            Some(&reason),
+                        )
+                    })
+                    .await
+                    {
+                        tracing::error!(session_id, %error, "could not save an abandoned startup rejection");
+                    }
+                }
+                Ok(_) => {}
+                Err(error) => {
+                    tracing::error!(session_id, %error, "could not fail an abandoned startup group")
+                }
             }
             return;
         }
@@ -2264,7 +2306,7 @@ impl RuntimeState {
         session_id: &str,
         group_id: &str,
         reason: &str,
-    ) -> Result<bool> {
+    ) -> Result<StartupFailureOutcome> {
         let is_initial_child_startup = self
             .owner()
             .controller()
@@ -2288,11 +2330,11 @@ impl RuntimeState {
             if let Some(create) = create {
                 let _ = Self::wait_lifecycle_result(create).await;
             }
-            if !self
+            let outcome = self
                 .fail_subagent_start(session_id, group_id, reason)
-                .await?
-            {
-                return Ok(false);
+                .await?;
+            if outcome != StartupFailureOutcome::Settled {
+                return Ok(outcome);
             }
         } else {
             let id = session_id.to_owned();
@@ -2303,7 +2345,7 @@ impl RuntimeState {
         }
         tracing::warn!(session_id, reason, "session startup failed");
         self.push_notice(session_id, format!("Session startup failed: {reason}"));
-        Ok(true)
+        Ok(StartupFailureOutcome::Settled)
     }
 
     pub(super) fn report_reviewer_startup_rejection(&self, session_id: &str, reason: &str) {
