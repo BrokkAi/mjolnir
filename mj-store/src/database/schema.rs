@@ -7,7 +7,7 @@ const COMPATIBILITY_METADATA_VERSION: i64 = 30;
 /// Expected compatibility floor shared by migration regressions. Compatible
 /// migrations advance the revision without changing this contract.
 #[cfg(test)]
-pub(super) const MINIMUM_COMPATIBLE_VERSION: i64 = MIRROR_SEAL_REVISION;
+pub(super) const MINIMUM_COMPATIBLE_VERSION: i64 = 176;
 
 fn migrate_orchestrator_policies(transaction: &Transaction<'_>) -> Result<()> {
     use mj_core::subagent::{SubagentPolicy, parse_stored_policy};
@@ -4134,9 +4134,7 @@ PRAGMA user_version=171;"#)?;
         )?;
         transaction.commit()?;
     }
-    // Revision 176 is compatible: builds before it never start a history-only
-    // mirror suspend, so existing intents default to full capture. An older reader refuses a
-    // history-only Git mirror as incomplete; it cannot destroy from missing Git.
+    // Revision 176 is breaking: older readers cannot complete a history-only suspend intent.
     if version < 176 {
         let transaction =
             Transaction::new_unchecked(connection, rusqlite::TransactionBehavior::Immediate)?;
@@ -4147,7 +4145,8 @@ PRAGMA user_version=171;"#)?;
         )? {
             transaction.execute_batch("ALTER TABLE session_suspend_generations ADD COLUMN history_only INTEGER NOT NULL DEFAULT 0;")?;
         }
-        transaction.execute_batch("INSERT INTO schema_migrations(version, applied_at) VALUES (176, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
+        transaction.execute_batch("UPDATE schema_compatibility SET minimum_compatible_version = 176 WHERE singleton = 1;
+             INSERT INTO schema_migrations(version, applied_at) VALUES (176, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
              PRAGMA user_version=176;")?;
         transaction.commit()?;
     }
@@ -9144,7 +9143,7 @@ mod reader_tests {
     }
 
     #[test]
-    fn history_only_suspend_intent_migration_preserves_173_writes() {
+    fn history_only_suspend_intent_migration_refuses_older_readers() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("store.sqlite");
         let session = super::super::tests::session("history-intent", "project");
@@ -9157,8 +9156,8 @@ mod reader_tests {
         let connection = open_writer(&path).unwrap();
         let state = read_schema_state(&connection).unwrap();
         assert_eq!(state.revision, SCHEMA_VERSION);
-        assert_eq!(state.minimum_compatible, Some(MIRROR_SEAL_REVISION));
-        state.ensure_supported_by(MIRROR_SEAL_REVISION).unwrap();
+        assert_eq!(state.minimum_compatible, Some(176));
+        assert!(state.ensure_supported_by(175).is_err());
         let history: bool = connection.query_row("SELECT history_only FROM session_suspend_generations WHERE session_id='history-intent'", [], |row| row.get(0)).unwrap();
         assert!(!history);
         connection.execute("UPDATE session_suspend_generations SET history_only=1 WHERE session_id='history-intent'", []).unwrap();
