@@ -4789,6 +4789,15 @@ pub fn resolve_worker_suspend_blockers(
     })
 }
 
+/// Locate the Git checkout and the working directory within it.
+pub fn checkout_location(
+    runner: &dyn crate::archive::GitCommandRunner,
+    directory: &std::path::Path,
+) -> anyhow::Result<(std::path::PathBuf, Option<std::path::PathBuf>)> {
+    let location = crate::archive::git::locate_checkout(runner, directory)?;
+    Ok((location.top_level, location.subdirectory))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -8678,11 +8687,4 @@ mod tests {
             "{notice}"
         );
     }
-}
-/// Return the path of the working directory inside its Git checkout.
-pub fn checkout_subdirectory(
-    runner: &dyn crate::archive::GitCommandRunner,
-    directory: &std::path::Path,
-) -> anyhow::Result<Option<std::path::PathBuf>> {
-    Ok(crate::archive::git::locate_checkout(runner, directory)?.subdirectory)
 }

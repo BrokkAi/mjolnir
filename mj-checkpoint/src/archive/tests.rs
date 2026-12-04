@@ -4863,3 +4863,15 @@ fn mirror_archive_trims_published_logs_and_removes_staging() {
     drop(archive);
     assert!(!path.exists());
 }
+#[test]
+fn archive_origin_rejects_and_redacts_ssh_passwords() {
+    let origin = "ssh://git:secret@example.com/project";
+    assert!(origin_contains_credentials(origin));
+    assert_eq!(
+        redact_origin_credentials(origin).unwrap(),
+        "ssh://git@example.com/project"
+    );
+    assert!(!origin_contains_credentials(
+        "ssh://git@example.com/project"
+    ));
+}

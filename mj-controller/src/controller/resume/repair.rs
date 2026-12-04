@@ -820,6 +820,39 @@ impl Controller {
                 _ => return Ok(recorded),
             };
             let checkpoint = self.state.sessions[session_id].checkpoint.as_ref();
+            let parent_source = if kind == "partial" {
+                Some(select_restore_source(
+                    &self.state.sessions[session_id],
+                    &self.config,
+                )?)
+            } else {
+                None
+            };
+            if matches!(parent_source, Some(RestoreSource::Mirror(_))) {
+                let receipt = execute_checked(
+                    executor,
+                    targets::command_on_locator(
+                        SshTrafficClass::Control,
+                        backend,
+                        session_id,
+                        vec![
+                            "cat".into(),
+                            format!("{root}/resume-parent-recovery-source.json"),
+                        ],
+                        "read parent recovery source receipt",
+                    )?,
+                )?;
+                let receipt: String = serde_json::from_slice(&receipt.stdout)?;
+                ensure!(
+                    parent_source
+                        .as_ref()
+                        .and_then(RestoreSource::id)
+                        .map(|id| id.receipt_key())
+                        .as_deref()
+                        == Some(receipt.as_str()),
+                    "the session's checkpoint changed; run Resume again"
+                );
+            }
             let checkout_source = if kind == "checkout-partial" {
                 Some(select_restore_source(
                     &self.state.sessions[session_id],
@@ -901,7 +934,12 @@ impl Controller {
                 None
             };
             let text = if kind == "partial" {
-                if let Some(checkpoint) = checkpoint {
+                if let Some(RestoreSource::Mirror(generation)) = parent_source.as_ref() {
+                    format!(
+                        "Native history was restored from the recovery copy taken at {} where it was missing; files are current, existing native files and live children were kept.",
+                        generation.published_at
+                    )
+                } else if let Some(checkpoint) = checkpoint {
                     format!(
                         "Native history was restored from the recovery copy taken at {} where it was missing; files are current, existing native files and live children were kept.",
                         checkpoint.created_at
@@ -928,6 +966,15 @@ impl Controller {
                     "{prefix}-{}",
                     source
                         .id()
+                        .context("recovery copy disappeared")?
+                        .receipt_key()
+                )
+            } else if let Some(RestoreSource::Mirror(_)) = parent_source.as_ref() {
+                format!(
+                    "{prefix}-{}",
+                    parent_source
+                        .as_ref()
+                        .and_then(RestoreSource::id)
                         .context("recovery copy disappeared")?
                         .receipt_key()
                 )

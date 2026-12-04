@@ -127,9 +127,14 @@ fn mirror_missing_repositories(
     mirror: &crate::database::SessionMirrorRecord,
 ) -> Result<Vec<String>> {
     let manifest: mj_checkpoint::mirror::Manifest = serde_json::from_str(&mirror.manifest_json)?;
-    let bundle = session
-        .project_bundle(config)
-        .context("session bundle is missing")?;
+    let Some(bundle) = session.project_bundle(config) else {
+        // An attached checkout is a single repository even if its synthetic
+        // grouping bundle has since been removed from configuration.
+        if session.project_directory.is_some() || session.managed_worktree.is_some() {
+            return Ok(Vec::new());
+        }
+        bail!("session bundle is missing");
+    };
     let covered = if manifest.repositories_covered.is_empty() {
         vec![bundle.primary_repo.clone()]
     } else {
@@ -396,6 +401,21 @@ impl Controller {
                             .any(|file| file.path == "git/checkout.json"),
                     "mirror Git metadata is incomplete"
                 );
+                #[derive(serde::Deserialize)]
+                struct MirrorCheckout {
+                    checkout_subdirectory: Option<PathBuf>,
+                }
+                let file = manifest
+                    .files
+                    .iter()
+                    .find(|file| file.path == "git/checkout.json")
+                    .expect("checked above");
+                let checkout: MirrorCheckout = serde_json::from_reader(
+                    mj_checkpoint::mirror::open_published_file(&session_dir, file)?,
+                )?;
+                if let Some(path) = checkout.checkout_subdirectory {
+                    mj_core::archive::archive_path_text(&path)?;
+                }
             }
             if let Some(file) = manifest
                 .files
@@ -410,12 +430,7 @@ impl Controller {
                 if let Some(origin) = metadata.origin_url.as_deref() {
                     mj_core::remote_git::validate_network_url(origin)?;
                     ensure!(
-                        mj_core::remote_git::project_source(
-                            origin,
-                            mj_core::remote_git::Shorthand::Rejected
-                        )?
-                        .as_ref()
-                            == origin,
+                        !mj_checkpoint::archive::origin_contains_credentials(origin),
                         "mirror origin contains credentials"
                     );
                 }

@@ -123,17 +123,17 @@ pub(super) fn prepare(
         GitCapture::Borrowed
     } else {
         let pack = prepared.directory.join("capture.pack");
-        match mj_checkpoint::snapshot::capture_live_workspace_snapshot(
+        match mj_checkpoint::snapshot::checkout_location(
             &mj_checkpoint::archive::SystemGit,
             &launch.cwd,
-            &pack,
-            None,
-            Some(&launch.session_id),
         )
-        .and_then(|snapshot| {
-            let subdirectory = mj_checkpoint::snapshot::checkout_subdirectory(
+        .and_then(|(checkout, subdirectory)| {
+            let snapshot = mj_checkpoint::snapshot::capture_live_workspace_snapshot(
                 &mj_checkpoint::archive::SystemGit,
-                &launch.cwd,
+                &checkout,
+                &pack,
+                None,
+                Some(&launch.session_id),
             )?;
             Ok((snapshot, subdirectory))
         }) {
