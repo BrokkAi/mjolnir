@@ -327,7 +327,8 @@ pub const RELAY_EVENT_DIGEST_DOMAIN_V2: &[u8] = b"hel-relay-event-v2\0";
 // writers would drop it, so a later start could restore another harness's model.
 // Revision 34 is breaking: older workers cannot preserve quota-interrupted or injected steer input.
 // Revision 35 is breaking: older workers discard local peer reporting state.
-pub const RELAY_STATE_VERSION: u32 = 35;
+// Revision 36 is breaking: older readers reject direct hook deliveries with steering.
+pub const RELAY_STATE_VERSION: u32 = 36;
 /// The relay snapshot inside a worker root. Teardown and restore name it from
 /// here rather than repeating the literal.
 pub const RELAY_STATE_FILE: &str = "relay-state.json";

@@ -1569,12 +1569,7 @@ fn boundary_steer_lease_timeout_then_ack_replay_does_not_deliver_twice() {
     assert!(relay.claim_pending_commands(true).unwrap().is_empty());
     let (_, _, first_lease) = drain_post_tool_batch(&mut relay);
     let first_lease = first_lease.expect("first boundary hook leases the steer");
-    relay
-        .snapshot
-        .mailbox_hook_lease
-        .as_mut()
-        .unwrap()
-        .expires_at_ms = 0;
+    relay.active_hook_lease.as_mut().unwrap().expires_at_ms = 0;
     assert!(relay.expire_mailbox_hook_lease_and_promote(1).unwrap());
     assert_eq!(
         relay.operational_state().steering.unwrap().status,
@@ -9047,6 +9042,7 @@ fn clear_discards_mailbox_only_on_success_and_survives_journal_replay() {
             }
             _ => {}
         }
+        assert_eq!(relay.active_hook_lease.is_none(), outcome == "success");
         drop(relay);
         if outcome != "interrupted" {
             std::fs::remove_file(temp.path().join(mj_core::relay::RELAY_STATE_FILE)).unwrap();
@@ -10269,7 +10265,10 @@ fn relay_timing_persistence_counters_track_mailbox_chunks_and_acknowledgements()
     );
     let (_, count, lease) = request_mailbox_drain_for_test(&mut relay, "drain");
     assert_eq!(count, 1);
-    assert!(relay.timing.drain_mailbox_persists > before.drain_mailbox_persists);
+    assert_eq!(
+        relay.timing.drain_mailbox_persists,
+        before.drain_mailbox_persists
+    );
     acknowledge_mailbox_for_test(&mut relay, "ack-mailbox", &lease.unwrap());
     assert!(relay.timing.ack_mailbox_persists > before.ack_mailbox_persists);
     let ordinal = relay.snapshot.latest_ordinal;
@@ -11133,11 +11132,13 @@ fn mailbox_hook_lease_acknowledgement_is_the_delivery_commit() {
         text.as_deref(),
         Some(mj_core::mailbox::render_mailbox_events(std::slice::from_ref(&event)).as_str())
     );
-    assert!(relay.snapshot.pending_mailbox_events.is_empty());
+    assert_eq!(
+        relay.snapshot.pending_mailbox_events.as_slice(),
+        std::slice::from_ref(&event)
+    );
     assert_eq!(
         relay
-            .snapshot
-            .mailbox_hook_lease
+            .active_hook_lease
             .as_ref()
             .map(|lease| lease.lease_id.as_str()),
         Some(lease_id.as_str())
@@ -11163,11 +11164,10 @@ fn mailbox_hook_lease_acknowledgement_is_the_delivery_commit() {
             event_keys,
             path: mj_core::mailbox::MailboxDeliveryPath::ToolHook,
             events,
-            lease_id: Some(recorded_lease_id),
+            lease_id: None,
             ..
         } if event_keys == std::slice::from_ref(&event.key)
             && events.as_slice() == std::slice::from_ref(&event)
-            && recorded_lease_id == &lease_id
     )));
 }
 
@@ -11194,12 +11194,7 @@ fn mailbox_hook_lease_timeout_returns_events_before_newer_pending_events() {
         },
     );
     submit_relay(&mut relay, "timeout-prompt", prompt("continue"));
-    relay
-        .snapshot
-        .mailbox_hook_lease
-        .as_mut()
-        .unwrap()
-        .expires_at_ms = 0;
+    relay.active_hook_lease.as_mut().unwrap().expires_at_ms = 0;
 
     let claimed = relay.claim_pending_commands(true).unwrap();
     assert_eq!(claimed.len(), 1);
@@ -11245,13 +11240,6 @@ fn unacknowledged_mailbox_lease_returns_on_restart_and_replay_is_deterministic()
         [first.clone(), second.clone()]
     );
     assert!(replayed.snapshot.mailbox_hook_lease.is_none());
-    assert!(retained_events(&replayed).iter().any(|record| matches!(
-        &record.observation,
-        RelayObservation::MailboxHookLeaseReturned {
-            reason: mj_core::relay::MailboxHookLeaseReturnReason::WorkerRestart,
-            ..
-        }
-    )));
     let replay_digest = replayed.latest_digest().to_owned();
     drop(replayed);
 
@@ -11289,8 +11277,8 @@ fn a_live_mailbox_lease_is_not_claimed_by_a_prompt_or_idle_wake() {
     assert_eq!(claimed[0].command_id, "prompt-during-lease");
     assert!(claimed[0].hidden_prompt_context.is_none());
     finish_prompt(&mut relay, "prompt-during-lease");
-    assert!(relay.snapshot.mailbox_hook_lease.is_some());
-    assert!(relay.snapshot.pending_mailbox_events.is_empty());
+    assert!(relay.active_hook_lease.is_some());
+    assert_eq!(relay.snapshot.pending_mailbox_events, [event]);
     assert!(
         relay
             .snapshot
@@ -14795,4 +14783,218 @@ fn submit_peer_mailbox_rejects_pending_context_clear() {
         .unwrap_err();
     assert_eq!(error.code, RelayErrorCode::InvalidState);
     assert!(!error.retryable);
+}
+
+#[test]
+fn claude_and_codex_drain_mailbox_performs_zero_disk_writes() {
+    for hook in ["PostToolBatch", "PostToolUse"] {
+        let temp = tempfile::tempdir().unwrap();
+        let mut relay = DurableRelay::open(temp.path(), SESSION, "test").unwrap();
+        relay.set_mailbox_delivery_mode(mj_core::mailbox::MailboxDeliveryMode::ToolBoundary);
+        for populated in [false, true] {
+            if populated {
+                submit_relay(
+                    &mut relay,
+                    "zero-io-deliver",
+                    RelayCommand::DeliverMailboxEvent {
+                        event: mailbox_fixture_event("zero-io", false),
+                    },
+                );
+            }
+            let path = temp
+                .path()
+                .join(RELAY_JOURNAL_DIR)
+                .join(RELAY_ACTIVE_SEGMENT);
+            let bytes = fs::metadata(&path).map_or(0, |m| m.len());
+            let before = relay.timing;
+            let response = relay.handle(relay_request(
+                "zero-io-drain",
+                RelayRequest::DrainMailbox {
+                    hook_event: hook.into(),
+                    conversation_id: None,
+                    initial_num_steps: None,
+                },
+            ));
+            assert!(matches!(response.body, RelayResponseBody::Ok { .. }));
+            assert_eq!(
+                relay.timing.drain_mailbox_persists,
+                before.drain_mailbox_persists
+            );
+            assert_eq!(relay.timing.journal_appends, before.journal_appends);
+            assert_eq!(fs::metadata(&path).map_or(0, |m| m.len()), bytes);
+        }
+    }
+}
+
+#[test]
+fn mailbox_lease_rejects_conflicting_journal_consumers() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut relay = DurableRelay::open(temp.path(), SESSION, "test").unwrap();
+    let event = mailbox_fixture_event("conflicting-lease", false);
+    submit_relay(
+        &mut relay,
+        "conflicting-event",
+        RelayCommand::DeliverMailboxEvent {
+            event: event.clone(),
+        },
+    );
+    let (_, _, lease_id) = request_mailbox_drain_for_test(&mut relay, "conflicting-drain");
+    let ordinal = relay.snapshot.latest_ordinal;
+    let result = relay.append_relay_event(
+        None,
+        RelayObservation::MailboxEventsDelivered {
+            event_keys: vec![event.key.clone()],
+            path: mj_core::mailbox::MailboxDeliveryPath::ToolHook,
+            prompt_command_id: None,
+            hook_event: Some("PostToolBatch".into()),
+            events: vec![event],
+            lease_id: None,
+            steering: None,
+        },
+    );
+    assert!(result.is_err());
+    assert_eq!(relay.snapshot.latest_ordinal, ordinal);
+    let leased = relay.active_hook_lease.as_ref().unwrap().events.clone();
+    let result = relay.append_relay_event(
+        None,
+        RelayObservation::CommandQueued {
+            command_id: "conflicting-wake".into(),
+            command: RelayCommand::MailboxWake { events: leased },
+            created_at_ms: 1,
+            insert_at_front: false,
+        },
+    );
+    assert!(result.is_err());
+    assert_eq!(relay.snapshot.latest_ordinal, ordinal);
+    acknowledge_mailbox_for_test(&mut relay, "conflicting-ack", &lease_id.unwrap());
+}
+
+#[test]
+fn mailbox_legacy_v35_lease_delivery_replays() {
+    let temp = tempfile::tempdir().unwrap();
+    let event = mailbox_fixture_event("legacy-lease", false);
+    {
+        let mut relay = DurableRelay::open(temp.path(), SESSION, "test").unwrap();
+        submit_relay(
+            &mut relay,
+            "legacy-lease-event",
+            RelayCommand::DeliverMailboxEvent {
+                event: event.clone(),
+            },
+        );
+        relay
+            .append_relay_event(
+                None,
+                RelayObservation::MailboxHookLeaseCreated {
+                    lease: mj_core::relay::MailboxHookLease {
+                        lease_id: "legacy-lease-id".into(),
+                        events: vec![event.clone()],
+                        hook_event: "PostToolBatch".into(),
+                        expires_at_ms: i64::MAX,
+                        steering: None,
+                    },
+                },
+            )
+            .unwrap();
+        relay
+            .append_relay_event(
+                None,
+                RelayObservation::MailboxEventsDelivered {
+                    event_keys: vec![event.key.clone()],
+                    path: mj_core::mailbox::MailboxDeliveryPath::ToolHook,
+                    prompt_command_id: None,
+                    hook_event: Some("PostToolBatch".into()),
+                    events: vec![event.clone()],
+                    lease_id: Some("legacy-lease-id".into()),
+                    steering: None,
+                },
+            )
+            .unwrap();
+    }
+    fs::remove_file(temp.path().join(RELAY_STATE_FILE)).unwrap();
+    let replayed = DurableRelay::open(temp.path(), SESSION, "test").unwrap();
+    assert!(replayed.snapshot.pending_mailbox_events.is_empty());
+    assert!(
+        replayed
+            .snapshot
+            .delivered_mailbox_event_keys
+            .contains_key(&event.key)
+    );
+}
+
+#[test]
+fn mailbox_live_lease_timeout_promotes_idle_wake() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut relay = DurableRelay::open(temp.path(), SESSION, "test").unwrap();
+    relay
+        .record_observation(RelayObservation::SessionConfigured {
+            config_options: Vec::new(),
+        })
+        .unwrap();
+    submit_relay(&mut relay, "lease-active", prompt("running"));
+    assert_eq!(relay.claim_pending_commands(true).unwrap().len(), 1);
+    submit_relay(
+        &mut relay,
+        "lease-wake-event",
+        RelayCommand::DeliverMailboxEvent {
+            event: mailbox_fixture_event("lease-wake", true),
+        },
+    );
+    let (_, count, _) = request_mailbox_drain_for_test(&mut relay, "lease-wake-drain");
+    assert_eq!(count, 1);
+    finish_prompt(&mut relay, "lease-active");
+    assert!(
+        relay
+            .expire_mailbox_hook_lease_and_promote(i64::MAX)
+            .unwrap()
+    );
+    assert!(
+        relay
+            .snapshot
+            .dispatches
+            .values()
+            .any(|dispatch| matches!(dispatch.command, RelayCommand::MailboxWake { .. }))
+    );
+}
+
+#[test]
+fn checkpoint_hold_mailbox_read_keeps_live_lease_once_in_fifo_order() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut relay = DurableRelay::open(temp.path(), SESSION, "test").unwrap();
+    let first = mailbox_fixture_event("checkpoint-leased", false);
+    let second = mailbox_fixture_event("checkpoint-pending", false);
+    submit_relay(
+        &mut relay,
+        "checkpoint-first",
+        RelayCommand::DeliverMailboxEvent {
+            event: first.clone(),
+        },
+    );
+    assert!(
+        request_mailbox_drain_for_test(&mut relay, "checkpoint-drain")
+            .2
+            .is_some()
+    );
+    submit_relay(
+        &mut relay,
+        "checkpoint-second",
+        RelayCommand::DeliverMailboxEvent {
+            event: second.clone(),
+        },
+    );
+    let cut = ready_checkpoint(&mut relay, "mailbox-cut");
+    let response = relay.handle(relay_request(
+        "mailbox-read",
+        RelayRequest::ReadCheckpointMailbox {
+            barrier_command_id: "mailbox-cut".into(),
+            cut,
+        },
+    ));
+    let RelayResponseBody::Ok {
+        payload: RelayResponsePayload::CheckpointMailbox { mailbox },
+    } = response.body
+    else {
+        panic!("checkpoint mailbox read failed: {:?}", response.body);
+    };
+    assert_eq!(mailbox.pending_events, [first, second]);
 }

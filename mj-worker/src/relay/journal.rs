@@ -726,6 +726,54 @@ impl DurableRelay {
         command_id: Option<&str>,
         observation: RelayObservation,
     ) -> Result<u64> {
+        self.append_relay_event_inner(command_id, observation, false)
+    }
+
+    pub(super) fn append_hook_ack(
+        &mut self,
+        command_id: Option<&str>,
+        observation: RelayObservation,
+    ) -> Result<u64> {
+        self.prepare_journal_append(command_id, &observation)?;
+        self.append_relay_event_inner(command_id, observation, true)
+    }
+
+    fn append_relay_event_inner(
+        &mut self,
+        command_id: Option<&str>,
+        observation: RelayObservation,
+        hook_ack: bool,
+    ) -> Result<u64> {
+        if !hook_ack && let Some(lease) = &self.active_hook_lease {
+            let keys: Vec<&str> = match &observation {
+                RelayObservation::MailboxEventsDelivered { event_keys, .. } => {
+                    event_keys.iter().map(String::as_str).collect()
+                }
+                RelayObservation::CommandQueued {
+                    command: RelayCommand::MailboxWake { events },
+                    ..
+                } => events.iter().map(|event| event.key.as_str()).collect(),
+                _ => Vec::new(),
+            };
+            anyhow::ensure!(
+                !lease
+                    .events
+                    .iter()
+                    .any(|event| keys.contains(&event.key.as_str())),
+                "mailbox events are leased to a tool hook"
+            );
+            anyhow::ensure!(
+                !(lease.steering.is_some()
+                    && matches!(
+                        &observation,
+                        RelayObservation::MailboxEventsDelivered {
+                            steering: Some(_),
+                            ..
+                        }
+                    )),
+                "steering is leased to a tool hook"
+            );
+        }
         let ordinal = self
             .snapshot
             .latest_ordinal
@@ -909,6 +957,7 @@ impl DurableRelay {
                 outcome: RelayCommandOutcome::ContextCleared { .. },
                 ..
             } => {
+                self.active_hook_lease = None;
                 self.turn_context.clear_prior_guardian_reviews();
                 self.turn_context.set_trusted_user_inputs(Vec::new());
             }
