@@ -19,6 +19,12 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
+// AppendRewriteWindow is the rewrite-detection window, not a limit.
+// Replacement changes the inode and truncation reduces the size. An in-place
+// rewrite earlier than this window at the same inode and size is missed; no
+// observed harness does that (Prototype B).
+const AppendRewriteWindow uint64 = 64 * 1024
+
 // PreparedFile is one file ready to sync.
 type PreparedFile struct {
 	File core.SyncFile
@@ -62,6 +68,31 @@ func hashRange(file io.ReadSeeker, offset uint64, length uint64) (string, error)
 	return core.LowerHex(hash.Sum(nil)), nil
 }
 
+// appendDelta is the delta of an append log that grew from the saved length
+// from to size, or nil when the saved tail no longer matches, so the file
+// was replaced or rewritten. Only the saved tail and the new bytes are read.
+func appendDelta(input io.ReadSeeker, from uint64, size uint64, tailSha256 string) (core.SyncFileDelta, error) {
+	if from > size {
+		return nil, nil
+	}
+	window := min(from, AppendRewriteWindow)
+	hash, err := hashRange(input, from-window, window)
+	if err != nil {
+		return nil, err
+	}
+	if hash != tailSha256 {
+		return nil, nil
+	}
+	if from == size {
+		return core.SyncFileDeltaUnchanged{}, nil
+	}
+	rangeHash, err := hashRange(input, from, size-from)
+	if err != nil {
+		return nil, err
+	}
+	return core.SyncFileDeltaAppend{From: from, To: size, RangeSha256: rangeHash}, nil
+}
+
 // PrepareFile prepares one selected file. SQLite input is already a
 // consistent staged backup; changed pages are written sparsely at their
 // database offsets.
@@ -87,31 +118,18 @@ func PrepareFile(path string, source string, staged string, syncType core.SyncTy
 	switch syncType {
 	case core.SyncTypeAppendLog, core.SyncTypeCompressedAppendLog:
 		size := uint64(metadata.Size())
-		matched := false
-		var length uint64
+		var appended core.SyncFileDelta
 		if known != nil {
 			if state, ok := known.State.(core.KnownFileStateAppend); ok &&
-				id != nil && known.Inode != nil && *known.Inode == *id && state.Len <= size {
-				length = state.Len
-				// The saved prefix must still hash to the recorded hash.
-				hash, err := hashRange(input, 0, state.Len)
-				if err != nil {
+				id != nil && known.Inode != nil && *known.Inode == *id {
+				if appended, err = appendDelta(input, state.Len, size, state.TailSha256); err != nil {
 					return PreparedFile{}, err
 				}
-				matched = hash == state.TailSha256
 			}
 		}
-		if matched {
+		if appended != nil {
 			readPath = source
-			if length == size {
-				delta = core.SyncFileDeltaUnchanged{}
-			} else {
-				hash, err := hashRange(input, length, size-length)
-				if err != nil {
-					return PreparedFile{}, err
-				}
-				delta = core.SyncFileDeltaAppend{From: length, To: size, RangeSha256: hash}
-			}
+			delta = appended
 		} else if delta, err = stageWhole(input, staged); err != nil {
 			return PreparedFile{}, err
 		}

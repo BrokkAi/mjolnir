@@ -6,6 +6,7 @@ package checkpoint
 import (
 	"bytes"
 	"crypto/sha256"
+	"io"
 	"os"
 	"path/filepath"
 	"testing"
@@ -109,5 +110,40 @@ func TestLiveSyncSqlitePageDeltaReconstructsALiveWalSnapshot(t *testing.T) {
 	checkpointNoError(t, restored.QueryRow("SELECT count(*) FROM session").Scan(&count))
 	if count != 2 {
 		t.Fatalf("%d sessions", count)
+	}
+}
+
+// countedReader counts the bytes read from the file under it.
+type countedReader struct {
+	inner *bytes.Reader
+	bytes int
+}
+
+func (c *countedReader) Read(data []byte) (int, error) {
+	count, err := c.inner.Read(data)
+	c.bytes += count
+	return count, err
+}
+
+func (c *countedReader) Seek(offset int64, whence int) (int64, error) {
+	return c.inner.Seek(offset, whence)
+}
+
+var _ io.ReadSeeker = (*countedReader)(nil)
+
+func TestLiveSyncLargeAppendReadsOnlyTailAndNewBytes(t *testing.T) {
+	from := 8 * 1024 * 1024
+	data := bytes.Repeat([]byte{'a'}, from)
+	data = append(data, "new bytes"...)
+	sum := sha256.Sum256(data[from-int(AppendRewriteWindow) : from])
+	tail := core.LowerHex(sum[:])
+	input := &countedReader{inner: bytes.NewReader(data)}
+	delta, err := appendDelta(input, uint64(from), uint64(from+9), tail)
+	checkpointNoError(t, err)
+	if _, ok := delta.(core.SyncFileDeltaAppend); !ok {
+		t.Fatalf("delta %#v", delta)
+	}
+	if input.bytes != int(AppendRewriteWindow)+9 {
+		t.Fatalf("read %d bytes, want %d", input.bytes, int(AppendRewriteWindow)+9)
 	}
 }
