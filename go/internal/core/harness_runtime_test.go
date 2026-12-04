@@ -15,19 +15,35 @@ import (
 
 func TestDshFallbackRecognizesPersistedPreBakedLaunchScripts(t *testing.T) {
 	legacy := LegacyDshACPLaunchScript()
+	previousPin, ok := dshACPLaunchScriptForVersion("0.8.1", true)
+	if !ok {
+		t.Fatal("no 0.8.1 launch script")
+	}
+	previousLegacy, ok := dshACPLaunchScriptForVersion("0.8.1", false)
+	if !ok {
+		t.Fatal("no 0.8.1 legacy launch script")
+	}
 	if strings.Contains(legacy, BakedHarnessRoot) || legacy == DshACPLaunchScript() {
 		t.Fatal(legacy)
+	}
+	if previousPin == DshACPLaunchScript() {
+		t.Fatal("the previous pin's script equals the current one")
 	}
 	for _, policy := range []ExecutionPolicy{ExecutionPolicyConfiguredApprovals, ExecutionPolicyUnconstrained} {
 		command, args := FallbackLaunch(HarnessKindDsh, policy)
 		if !IsFallbackLaunch(HarnessKindDsh, policy, command, args) {
 			t.Fatal("the current launch is not the fallback")
 		}
-		if !IsFallbackLaunch(HarnessKindDsh, policy, "sh", []string{"-c", legacy}) {
-			t.Fatal("a launch persisted before baked images is not the fallback")
+		for _, saved := range []string{legacy, previousPin, previousLegacy} {
+			if !IsFallbackLaunch(HarnessKindDsh, policy, "sh", []string{"-c", saved}) {
+				t.Fatalf("a persisted generated launch is not the fallback: %s", saved)
+			}
 		}
 		if IsFallbackLaunch(HarnessKindDsh, policy, "sh", []string{"-c", "exec custom-dsh"}) {
 			t.Fatal("a custom launch was taken for the fallback")
+		}
+		if IsFallbackLaunch(HarnessKindDsh, policy, "sh", []string{"-c", "set -- npx -y " + DshACPPackage + "@0.8.1; exec custom-dsh"}) {
+			t.Fatal("a custom launch naming the previous pin was taken for the fallback")
 		}
 	}
 }

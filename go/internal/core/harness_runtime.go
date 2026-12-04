@@ -514,7 +514,10 @@ func DshACPVersionSupported(versionOutput string) bool {
 // the `dsh-acp` on `PATH` is at least DshACPVersion; it mirrors
 // DshACPVersionSupported. The caller checks that the command exists first.
 func DshACPVersionSupportedScript() string {
-	required := dshACPRequiredVersion()
+	return dshACPVersionSupportedScriptFor(dshACPRequiredVersion())
+}
+
+func dshACPVersionSupportedScriptFor(required [3]uint64) string {
 	major, minor, patch := required[0], required[1], required[2]
 	return fmt.Sprintf(
 		"{ reported=\"$(dsh-acp --version 2>/dev/null)\" || reported=; case \"$reported\" in 'dsh-acp '*.*.*) reported=\"${reported#dsh-acp }\" ;; *) reported= ;; esac; found_major=\"${reported%%%%.*}\"; rest=\"${reported#*.}\"; found_minor=\"${rest%%%%.*}\"; rest=\"${rest#*.}\"; found_patch=\"${rest%%%%.*}\"; case \"$found_major\" in ''|*[!0-9]*) found_major= ;; esac; case \"$found_minor\" in ''|*[!0-9]*) found_minor= ;; esac; case \"$found_patch\" in ''|*[!0-9]*) found_patch= ;; esac; [ -n \"$found_major\" ] && [ -n \"$found_minor\" ] && [ -n \"$found_patch\" ] && { [ \"$found_major\" -gt %[1]d ] || { [ \"$found_major\" -eq %[1]d ] && { [ \"$found_minor\" -gt %[2]d ] || { [ \"$found_minor\" -eq %[2]d ] && [ \"$found_patch\" -ge %[3]d ]; }; }; }; }; }",
@@ -530,29 +533,44 @@ func DshACPVersionSupportedScript() string {
 // pinned DSH runtime — so this one script is the whole launch path for bare
 // and container targets alike, and for the model discovery probe.
 func DshACPLaunchScript() string {
-	return dshACPLaunchScriptWithBaked(true)
+	return dshACPPinnedLaunchScript(true)
 }
 
 // LegacyDshACPLaunchScript recognizes persisted launch descriptions written
 // before baked harness images.
 func LegacyDshACPLaunchScript() string {
-	return dshACPLaunchScriptWithBaked(false)
+	return dshACPPinnedLaunchScript(false)
 }
 
-func dshACPLaunchScriptWithBaked(includeBaked bool) string {
+func dshACPPinnedLaunchScript(includeBaked bool) string {
+	script, ok := dshACPLaunchScriptForVersion(DshACPVersion, includeBaked)
+	if !ok {
+		panic("DSH_ACP_VERSION is numeric major.minor.patch")
+	}
+	return script
+}
+
+// dshACPLaunchScriptForVersion is the launch script a release pinned to
+// version generated; false unless version is exactly canonical
+// major.minor.patch.
+func dshACPLaunchScriptForVersion(version string, includeBaked bool) (string, bool) {
+	required, ok := parseDshACPVersion(version)
+	if !ok || version != fmt.Sprintf("%d.%d.%d", required[0], required[1], required[2]) {
+		return "", false
+	}
 	nodeCheck := NodeVersionCheckScript(DshACPMinimumNodeVersion)
 	bakedCheck := ""
 	if includeBaked {
-		baked := Text(filepath.Join(BakedHarnessInstallDir(BakedHarnessRoot, HarnessKindDsh), Pin(HarnessKindDsh).Entrypoint))
+		baked := Text(filepath.Join(BakedHarnessRoot, managedHarnessesDir, HarnessKindDsh.ID(), "dsh-acp-"+version, Pin(HarnessKindDsh).Entrypoint))
 		bakedCheck = "elif [ -x '" + baked + "' ] && command -v node >/dev/null 2>&1 && " + nodeCheck + "; then set -- '" + baked + "'; "
 	}
-	return "if command -v dsh-acp >/dev/null 2>&1 && command -v node >/dev/null 2>&1 && " + nodeCheck + " && " + DshACPVersionSupportedScript() + "; then " +
+	return "if command -v dsh-acp >/dev/null 2>&1 && command -v node >/dev/null 2>&1 && " + nodeCheck + " && " + dshACPVersionSupportedScriptFor(required) + "; then " +
 		"set -- dsh-acp; " +
 		bakedCheck +
 		"elif command -v node >/dev/null 2>&1 && " + nodeCheck + " && command -v npm >/dev/null 2>&1 && command -v npx >/dev/null 2>&1; then " +
-		"set -- npx -y " + DshACPPackage + "@" + DshACPVersion + "; " +
-		"else echo 'Mjolnir requires dsh-acp " + DshACPVersion + " or newer with Node.js " + DshACPMinimumNodeVersion + "+; install or upgrade dsh-acp, Node.js, npm, and npx in the target environment' >&2; exit 127; fi; " +
-		DshACPScript()
+		"set -- npx -y " + DshACPPackage + "@" + version + "; " +
+		"else echo 'Mjolnir requires dsh-acp " + version + " or newer with Node.js " + DshACPMinimumNodeVersion + "+; install or upgrade dsh-acp, Node.js, npm, and npx in the target environment' >&2; exit 127; fi; " +
+		DshACPScript(), true
 }
 
 // FallbackLaunch is the shell launcher used by container targets when
@@ -591,7 +609,31 @@ func IsFallbackLaunch(harness HarnessKind, policy ExecutionPolicy, command strin
 	if command == expectedCommand && slices.Equal(args, expectedArgs) {
 		return true
 	}
-	return harness == HarnessKindDsh && command == "sh" && slices.Equal(args, []string{"-c", LegacyDshACPLaunchScript()})
+	return harness == HarnessKindDsh && isDshFallbackLaunch(command, args)
+}
+
+// isDshFallbackLaunch recognizes generated DSH launch scripts from current
+// and prior pin releases so upgraded workers replace saved launch
+// descriptions with the new pin while leaving custom shell wrappers
+// untouched.
+func isDshFallbackLaunch(command string, args []string) bool {
+	if command != "sh" || len(args) != 2 || args[0] != "-c" {
+		return false
+	}
+	_, rest, ok := strings.Cut(args[1], "set -- npx -y "+DshACPPackage+"@")
+	if !ok {
+		return false
+	}
+	version, _, ok := strings.Cut(rest, ";")
+	if !ok {
+		return false
+	}
+	for _, includeBaked := range []bool{true, false} {
+		if expected, ok := dshACPLaunchScriptForVersion(version, includeBaked); ok && args[1] == expected {
+			return true
+		}
+	}
+	return false
 }
 
 // NpmBridge is the built-in npm launcher, selected on the worker before ACP
