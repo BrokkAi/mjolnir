@@ -586,6 +586,184 @@ impl SteeringOperation {
     }
 }
 
+/// The steering transition one relay event carries, if any.
+///
+/// The daemon's durable projection follows the worker-owned steering state so
+/// a dead worker's hold is known at the projection's frontier. This is the
+/// minimal shape a projection page needs: the full relay event, including a
+/// prompt payload, is never retained for it. The worker's snapshot applies the
+/// same events through [`apply_relay_event`], and a differential test keeps
+/// the two transitions in step.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SteeringEvent {
+    Queued(SteeringOperation),
+    Applied { command_id: String },
+    Returned { command_id: String },
+    ResolveCompleted,
+    Failed { command_id: String, message: String },
+    Interrupted { command_id: String, message: String },
+    DeliveryUnconfirmed { command_id: String, message: String },
+}
+
+impl SteeringEvent {
+    #[must_use]
+    pub fn of(event: &RelayEvent) -> Option<Self> {
+        match &event.observation {
+            RelayObservation::CommandQueued {
+                command_id,
+                command:
+                    RelayCommand::Steer {
+                        active_prompt_id,
+                        queued_prompt_id,
+                    },
+                ..
+            } => Some(Self::Queued(SteeringOperation {
+                command_id: command_id.clone(),
+                active_prompt_id: active_prompt_id.clone(),
+                queued_prompt_id: queued_prompt_id.clone(),
+                status: SteeringStatus::Pending,
+                message: None,
+            })),
+            RelayObservation::CommandCompleted {
+                command_id,
+                command: Some(RelayCommandKind::Steer),
+                outcome: RelayCommandOutcome::Steered { .. },
+                ..
+            } => Some(Self::Applied {
+                command_id: command_id.clone(),
+            }),
+            RelayObservation::CommandCompleted {
+                command_id,
+                command: Some(RelayCommandKind::Steer),
+                outcome: RelayCommandOutcome::SteeringReturned { .. },
+                ..
+            } => Some(Self::Returned {
+                command_id: command_id.clone(),
+            }),
+            RelayObservation::CommandCompleted {
+                command: Some(RelayCommandKind::ResolveSteering),
+                outcome: RelayCommandOutcome::NoticeRecorded,
+                ..
+            } => Some(Self::ResolveCompleted),
+            RelayObservation::CommandRejected {
+                command_id,
+                command: RelayCommandKind::Steer,
+                message,
+                ..
+            } => Some(Self::Failed {
+                command_id: command_id.clone(),
+                message: message.clone(),
+            }),
+            RelayObservation::CommandInterrupted {
+                command_id,
+                command: RelayCommandKind::Steer,
+                message,
+                ..
+            } => Some(Self::Interrupted {
+                command_id: command_id.clone(),
+                message: message.clone(),
+            }),
+            RelayObservation::SteeringUnconfirmed {
+                command_id,
+                message,
+            } => Some(Self::DeliveryUnconfirmed {
+                command_id: command_id.clone(),
+                message: message.clone(),
+            }),
+            // A hook lease can deliver the steer itself; the worker marks the
+            // operation applied and removes the held prompt in the same cut.
+            RelayObservation::MailboxEventsDelivered {
+                steering: Some(steering),
+                ..
+            } => Some(Self::Applied {
+                command_id: steering.command_id.clone(),
+            }),
+            _ => None,
+        }
+    }
+
+    /// Fold the transition into the projected operation.
+    pub fn apply(self, current: &mut Option<SteeringOperation>) {
+        match self {
+            Self::Queued(operation) => *current = Some(operation),
+            Self::Applied { command_id } => {
+                if let Some(steering) = current
+                    .as_mut()
+                    .filter(|steering| steering.command_id == command_id)
+                {
+                    steering.status = SteeringStatus::Applied;
+                    steering.message = None;
+                }
+            }
+            Self::Returned { command_id } => {
+                if let Some(steering) = current
+                    .as_mut()
+                    .filter(|steering| steering.command_id == command_id)
+                {
+                    steering.status = SteeringStatus::Resolved;
+                    steering.message = None;
+                }
+            }
+            Self::ResolveCompleted => {
+                // The worker keeps the last message on an explicit resolution;
+                // it only clears it when the steer was applied or returned.
+                if let Some(steering) = current.as_mut() {
+                    steering.status = SteeringStatus::Resolved;
+                }
+            }
+            Self::Failed {
+                command_id,
+                message,
+            } => {
+                if let Some(steering) = current
+                    .as_mut()
+                    .filter(|steering| steering.command_id == command_id)
+                {
+                    steering.status = SteeringStatus::Failed;
+                    steering.message = Some(message);
+                }
+            }
+            Self::Interrupted {
+                command_id,
+                message,
+            } => {
+                if let Some(steering) = current
+                    .as_mut()
+                    .filter(|steering| steering.command_id == command_id)
+                {
+                    steering.status = SteeringStatus::Unconfirmed;
+                    steering.message = Some(message);
+                }
+            }
+            Self::DeliveryUnconfirmed {
+                command_id,
+                message,
+            } => {
+                if let Some(steering) = current
+                    .as_mut()
+                    .filter(|steering| steering.command_id == command_id && steering.holds_queue())
+                {
+                    steering.status = SteeringStatus::Unconfirmed;
+                    steering.message = Some(message);
+                }
+            }
+        }
+    }
+
+    /// Resolve a hold whose queued prompt no longer exists, as the worker's
+    /// snapshot does after commands that change the queue.
+    pub fn finalize(current: &mut Option<SteeringOperation>, queued_prompts: &[String]) {
+        if let Some(steering) = current.as_mut()
+            && (steering.holds_queue() || steering.status == SteeringStatus::Failed)
+            && !queued_prompts
+                .iter()
+                .any(|id| id == &steering.queued_prompt_id)
+        {
+            steering.status = SteeringStatus::Resolved;
+        }
+    }
+}
+
 /// Payload-free queue identity exposed in attach/status responses.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct QueuedRelayPrompt {
