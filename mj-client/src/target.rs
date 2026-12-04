@@ -95,7 +95,14 @@ pub fn resume_compatibility_with_checkout(
                 .project
                 .as_ref()
                 .is_some_and(|project| project.primary_is_plain_directory())
-            && session.has_recovery_copy()
+            && (session.published_mirror_at_ms.is_some()
+                || session.checkpoint.is_some()
+                    && matches!(
+                        session.state,
+                        mj_core::state::SessionState::Stopped
+                            | mj_core::state::SessionState::Error
+                            | mj_core::state::SessionState::Disconnected
+                    ))
             && ((session.state == mj_core::state::SessionState::Stopped
                 && session.target.is_none()
                 && (session.machine_id.as_ref().is_some_and(|id| !id.is_local())
