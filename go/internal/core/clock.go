@@ -131,11 +131,12 @@ func chronoInstant(year, month, day, hour, minute, second, nanos, offset int) (t
 	return instant, true
 }
 
-// chronoMinYear and chronoMaxYear bound the years chrono's NaiveDate
-// represents (MIN_YEAR and MAX_YEAR in chrono's naive/date).
+// ChronoMinYear and ChronoMaxYear bound the years chrono's NaiveDate
+// represents (MIN_YEAR and MAX_YEAR in chrono's naive/date, for the 0.4
+// releases Cargo.lock pins): -262143 through 262142.
 const (
-	chronoMinYear = (math.MinInt32 >> 13) + 1
-	chronoMaxYear = (math.MaxInt32 >> 13) - 1
+	ChronoMinYear = (math.MinInt32 >> 13) + 1
+	ChronoMaxYear = (math.MaxInt32 >> 13) - 1
 )
 
 // ChronoCheckedAddSeconds is chrono's `DateTime<Utc>::checked_add_signed`
@@ -147,17 +148,17 @@ func ChronoCheckedAddSeconds(t time.Time, seconds int64) (time.Time, bool) {
 		return time.Time{}, false
 	}
 	total := unix + seconds
-	if total < chronoMinUnix || total > chronoMaxUnix {
+	if total < ChronoMinUnix || total > ChronoMaxUnix {
 		return time.Time{}, false
 	}
 	return time.Unix(total, int64(t.Nanosecond())).UTC(), true
 }
 
-// chronoMinUnix and chronoMaxUnix are the first and last whole seconds of
-// chrono's NaiveDateTime range.
+// ChronoMinUnix and ChronoMaxUnix are the first and last whole seconds of
+// chrono's NaiveDateTime range, as Unix seconds.
 var (
-	chronoMinUnix = time.Date(chronoMinYear, time.January, 1, 0, 0, 0, 0, time.UTC).Unix()
-	chronoMaxUnix = time.Date(chronoMaxYear, time.December, 31, 23, 59, 59, 0, time.UTC).Unix()
+	ChronoMinUnix = time.Date(ChronoMinYear, time.January, 1, 0, 0, 0, 0, time.UTC).Unix()
+	ChronoMaxUnix = time.Date(ChronoMaxYear, time.December, 31, 23, 59, 59, 0, time.UTC).Unix()
 )
 
 // ParseChronoDateTime parses a timestamp as chrono's `FromStr` for
@@ -297,7 +298,7 @@ func ParseChronoDateTime(text string) (time.Time, bool) {
 	if strings.TrimLeftFunc(s, unicode.IsSpace) != "" {
 		return time.Time{}, false
 	}
-	if year < chronoMinYear || year > chronoMaxYear {
+	if year < ChronoMinYear || year > ChronoMaxYear {
 		return time.Time{}, false
 	}
 	instant, ok := chronoInstant(int(year), int(month), int(day), int(hour), int(minute), int(second), nanos, offset)
@@ -311,7 +312,7 @@ func ParseChronoDateTime(text string) (time.Time, bool) {
 	if second == 60 {
 		checked = instant.Add(-time.Second)
 	}
-	if utcYear := checked.UTC().Year(); utcYear < chronoMinYear || utcYear > chronoMaxYear {
+	if utcYear := checked.UTC().Year(); utcYear < ChronoMinYear || utcYear > ChronoMaxYear {
 		// chrono refuses an offset that moves the time out of its range.
 		return time.Time{}, false
 	}

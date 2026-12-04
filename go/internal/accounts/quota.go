@@ -1790,28 +1790,17 @@ func FormatResetLocal(epoch float64) *string {
 // zone's offset at that instant (Rust's `Local.timestamp_opt(seconds, 0)`
 // then `fixed_offset()`); false outside chrono's representable dates.
 func quotaLocalTimestamp(seconds int64) (time.Time, bool) {
-	if seconds < quotaChronoMinTimestamp || seconds > quotaChronoMaxTimestamp {
+	if seconds < core.ChronoMinUnix || seconds > core.ChronoMaxUnix {
 		return time.Time{}, false
 	}
 	local := time.Unix(seconds, 0).In(time.Local)
 	_, offset := local.Zone()
 	fixed := local.In(time.FixedZone("", offset))
-	if year := fixed.Year(); year < quotaChronoMinYear || year > quotaChronoMaxYear {
+	if year := fixed.Year(); year < core.ChronoMinYear || year > core.ChronoMaxYear {
 		return time.Time{}, false
 	}
 	return fixed, true
 }
-
-// chrono's NaiveDate range: years -262144 through 262143.
-const (
-	quotaChronoMinYear = -262144
-	quotaChronoMaxYear = 262143
-)
-
-var (
-	quotaChronoMinTimestamp = time.Date(quotaChronoMinYear, 1, 1, 0, 0, 0, 0, time.UTC).Unix()
-	quotaChronoMaxTimestamp = time.Date(quotaChronoMaxYear, 12, 31, 23, 59, 59, 0, time.UTC).Unix()
-)
 
 func FormatResetLocalSeconds(epoch int64) *string {
 	return FormatResetLocal(float64(epoch))

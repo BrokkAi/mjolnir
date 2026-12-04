@@ -12,6 +12,7 @@ import (
 	"unicode"
 
 	"github.com/BrokkAi/mjolnir/go/internal/client"
+	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
 // WindowApplies is whether a scoped quota window applies to the selected
@@ -88,7 +89,7 @@ type StatedReset struct {
 
 func MessageReset(message string, observedMs int64) *StatedReset {
 	observed := time.UnixMilli(observedMs)
-	if observed.Unix() < quotaChronoMinTimestamp || observed.Unix() > quotaChronoMaxTimestamp {
+	if observed.Unix() < core.ChronoMinUnix || observed.Unix() > core.ChronoMaxUnix {
 		return nil
 	}
 	now := quotaFixed(observed.In(time.Local))
