@@ -4,13 +4,235 @@
 package worker
 
 import (
+	"crypto/rand"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
+
+const projectMemoryRecordFile = ".hel-memory-record.json"
+
+func retainMemoryDocuments(tree *core.ProjectMemorySnapshot) {
+	maps.DeleteFunc(tree.Files, func(_ string, content string) bool { return !core.IsMemoryDocument(content) })
+}
+
+func snapshotMemoryDocuments(root string) (core.ProjectMemorySnapshot, error) {
+	store := core.NewProjectMemoryStore(root)
+	tree, err := store.Snapshot()
+	if err != nil {
+		return core.ProjectMemorySnapshot{}, err
+	}
+	retainMemoryDocuments(&tree)
+	return tree, nil
+}
+
+// memoryHandout is the tree last handed to the daemon, by snapshot id.
+type memoryHandout struct {
+	ID   string                     `json:"id"`
+	Tree core.ProjectMemorySnapshot `json:"tree"`
+}
+
+func (h *memoryHandout) UnmarshalJSON(data []byte) error {
+	type plain memoryHandout
+	return core.SerdeDecodeStruct(data, (*plain)(h), false)
+}
+
+// memoryRecord is the worker's durable project-memory record: the base the
+// replica was last synchronized from, the handout awaiting delivery, and a
+// delivery not yet rendered into the replica.
+type memoryRecord struct {
+	Base        core.ProjectMemorySnapshot  `json:"base"`
+	BaseVersion *core.TreeVersion           `json:"base_version"`
+	Handout     *memoryHandout              `json:"handout"`
+	Incoming    *core.ProjectMemorySnapshot `json:"incoming"`
+}
+
+func (r *memoryRecord) UnmarshalJSON(data []byte) error {
+	type plain memoryRecord
+	return core.SerdeDecodeStruct(data, (*plain)(r), false)
+}
+
+func loadMemoryRecord(memory *core.ProjectMemoryLaunchConfig) (memoryRecord, error) {
+	path := filepath.Join(memory.BaselineRoot, projectMemoryRecordFile)
+	data, err := os.ReadFile(path)
+	switch {
+	case err == nil:
+		var record memoryRecord
+		if err := json.Unmarshal(data, &record); err != nil {
+			return memoryRecord{}, fmt.Errorf("decode project memory record: %w", err)
+		}
+		retainMemoryDocuments(&record.Base)
+		if record.Handout != nil {
+			retainMemoryDocuments(&record.Handout.Tree)
+		}
+		if record.Incoming != nil {
+			retainMemoryDocuments(record.Incoming)
+		}
+		return record, nil
+	case errors.Is(err, fs.ErrNotExist):
+		base, err := snapshotMemoryDocuments(memory.BaselineRoot)
+		if err != nil {
+			return memoryRecord{}, err
+		}
+		record := memoryRecord{Base: base}
+		if err := record.save(memory); err != nil {
+			return memoryRecord{}, err
+		}
+		return record, nil
+	default:
+		return memoryRecord{}, fmt.Errorf("read project memory record: %w", err)
+	}
+}
+
+func (r *memoryRecord) save(memory *core.ProjectMemoryLaunchConfig) error {
+	if err := os.MkdirAll(memory.BaselineRoot, 0o777); err != nil {
+		return err
+	}
+	temporary, err := os.CreateTemp(memory.BaselineRoot, ".tmp")
+	if err != nil {
+		return err
+	}
+	persisted := false
+	defer func() {
+		if !persisted {
+			temporary.Close()
+			os.Remove(temporary.Name())
+		}
+	}()
+	encoded, err := core.SerdeJSON(r)
+	if err != nil {
+		return err
+	}
+	if _, err := temporary.Write(encoded); err != nil {
+		return err
+	}
+	if err := temporary.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(temporary.Name(), filepath.Join(memory.BaselineRoot, projectMemoryRecordFile)); err != nil {
+		return err
+	}
+	persisted = true
+	return nil
+}
+
+func (r *memoryRecord) finishIncoming(memory *core.ProjectMemoryLaunchConfig) error {
+	if r.Incoming == nil {
+		return nil
+	}
+	tree := core.ProjectMemorySnapshot{Files: maps.Clone(r.Incoming.Files)}
+	if err := core.RenderMemoryTree(memory.Root, &tree, false); err != nil {
+		return err
+	}
+	r.Base = tree
+	r.BaseVersion = nil
+	r.Handout = nil
+	r.Incoming = nil
+	return r.save(memory)
+}
+
+// memoryTurnSnapshot is a turn snapshot: the base, the handout's id and its
+// tree.
+type memoryTurnSnapshot struct {
+	base core.ProjectMemorySnapshot
+	id   string
+	tree core.ProjectMemorySnapshot
+}
+
+// projectMemorySnapshot hands the replica to the daemon for a turn sync; nil
+// when the replica and its base are in sync with headVersion. absorbed is
+// the handout the daemon last acknowledged, nil for none.
+func projectMemorySnapshot(memory *core.ProjectMemoryLaunchConfig, absorbed *string, headVersion core.TreeVersion) (*memoryTurnSnapshot, error) {
+	record, err := loadMemoryRecord(memory)
+	if err != nil {
+		return nil, err
+	}
+	if err := record.finishIncoming(memory); err != nil {
+		return nil, err
+	}
+	if record.Handout != nil && absorbed != nil && record.Handout.ID == *absorbed {
+		record.Base = record.Handout.Tree
+		record.Handout = nil
+		record.BaseVersion = nil
+		if err := record.save(memory); err != nil {
+			return nil, err
+		}
+	}
+	if handout := record.Handout; handout != nil && !maps.Equal(handout.Tree.Files, record.Base.Files) {
+		return &memoryTurnSnapshot{
+			base: record.Base,
+			id:   handout.ID,
+			tree: core.ProjectMemorySnapshot{Files: maps.Clone(handout.Tree.Files)},
+		}, nil
+	}
+	replica, err := snapshotMemoryDocuments(memory.Root)
+	if err != nil {
+		return nil, err
+	}
+	if maps.Equal(replica.Files, record.Base.Files) && record.BaseVersion != nil && *record.BaseVersion == headVersion {
+		return nil, nil
+	}
+	var nonce [16]byte
+	if _, err := rand.Read(nonce[:]); err != nil {
+		return nil, fmt.Errorf("generate project memory snapshot id: %w", err)
+	}
+	id := core.LowerHex(nonce[:])
+	record.Handout = &memoryHandout{ID: id, Tree: core.ProjectMemorySnapshot{Files: maps.Clone(replica.Files)}}
+	if err := record.save(memory); err != nil {
+		return nil, err
+	}
+	return &memoryTurnSnapshot{base: record.Base, id: id, tree: replica}, nil
+}
+
+// projectMemoryDeliver renders the daemon's merged tree into the replica when
+// the replica still holds the handout id named.
+func projectMemoryDeliver(memory *core.ProjectMemoryLaunchConfig, id string, tree core.ProjectMemorySnapshot, version core.TreeVersion) (core.ProjectMemoryDeliveryOutcome, error) {
+	record, err := loadMemoryRecord(memory)
+	if err != nil {
+		return "", err
+	}
+	if err := record.finishIncoming(memory); err != nil {
+		return "", err
+	}
+	handout := record.Handout
+	if handout == nil || handout.ID != id {
+		return core.ProjectMemoryDeliveryOutcomeStale, nil
+	}
+	replica, err := snapshotMemoryDocuments(memory.Root)
+	if err != nil {
+		return "", err
+	}
+	if !maps.Equal(replica.Files, handout.Tree.Files) {
+		record.Base = core.ProjectMemorySnapshot{Files: maps.Clone(handout.Tree.Files)}
+		record.BaseVersion = nil
+		record.Handout = nil
+		if err := record.save(memory); err != nil {
+			return "", err
+		}
+		return core.ProjectMemoryDeliveryOutcomeDirty, nil
+	}
+	record.Incoming = &core.ProjectMemorySnapshot{Files: maps.Clone(tree.Files)}
+	if err := record.save(memory); err != nil {
+		return "", err
+	}
+	if err := core.RenderMemoryTree(memory.Root, &tree, false); err != nil {
+		return "", err
+	}
+	record.Base = tree
+	record.BaseVersion = &version
+	record.Handout = nil
+	record.Incoming = nil
+	if err := record.save(memory); err != nil {
+		return "", err
+	}
+	return core.ProjectMemoryDeliveryOutcomeDelivered, nil
+}
 
 // ensureProjectMemoryReplica seeds an absent replica and baseline. The
 // worker is the only seeder; a retained or restored replica always wins.
@@ -87,4 +309,14 @@ func ensureProjectMemoryReplica(memory *core.ProjectMemoryLaunchConfig) error {
 func projectMemoryPathExists(path string) bool {
 	_, err := os.Stat(path)
 	return err == nil
+}
+
+// recoverProjectMemory recovers a pending delivery before the worker accepts
+// any requests.
+func recoverProjectMemory(memory *core.ProjectMemoryLaunchConfig) error {
+	record, err := loadMemoryRecord(memory)
+	if err != nil {
+		return err
+	}
+	return record.finishIncoming(memory)
 }

@@ -10312,3 +10312,98 @@ func TestPromptContextArrivingAfterStartWaitsForNextTurnAndReplays(t *testing.T)
 		t.Fatalf("the late context appears %d times: %s", count, text)
 	}
 }
+
+func TestTurnMemoryProtocolGatesOldPeersReportsBusyAndPagesDelivery(t *testing.T) {
+	directory := t.TempDir()
+	memory := runtimeRelayMemoryConfig(directory)
+	tree := core.ProjectMemorySnapshot{Files: map[string]string{
+		"/large.md": incompressibleMemoryText(10 * 1024 * 1024),
+	}}
+	runtimeRelayMust(t, core.RenderMemoryTree(memory.BaselineRoot, &tree, false))
+	runtimeRelayMust(t, core.RenderMemoryTree(memory.Root, &tree, false))
+	relay := runtimeRelayCell(t, filepath.Join(directory, "relay"), "test")
+	guard := relay.Lock()
+	tools := guard.ToolsInFlight()
+	guard.Unlock()
+	endpoint := newProjectMemoryEndpoint(&memory)
+	client, serverTask := projectMemorySocket(t, relay, endpoint)
+	lines := bufio.NewReader(client)
+	sequence := uint64(0)
+	action := core.ProjectMemoryTransferActionBeginTurnSnapshot{Absorbed: nil, HeadVersion: tree.Version()}
+	old := projectMemoryTransferExchangeAt(t, lines, client, "old", 98, action)
+	if _, ok := old.Body.(core.RelayResponseBodyError); !ok {
+		t.Fatalf("a protocol-98 peer was served a turn snapshot: %#v", old.Body)
+	}
+	kind := acpschema.ToolKindExecute
+	status := acpschema.ToolCallStatusInProgress
+	call := acpschema.SessionUpdate{Kind: acpschema.SessionUpdateKindToolCall, ToolCall: &acpschema.ToolCall{
+		ToolCallID: "live", Title: "write", Kind: &kind, Status: &status,
+	}}
+	tools.ObserveForOwner(&call, 1, core.ForegroundOwnerUnowned{})
+	busy := nextProjectMemoryTransferExchange(t, lines, client, &sequence, action)
+	if _, ok := runtimeRelayTransferResult(busy).(core.ProjectMemoryTransferResultBusy); !ok {
+		t.Fatalf("a turn snapshot during a tool call was not busy: %#v", busy.Body)
+	}
+	tools.RetireOwner(core.ForegroundOwnerUnowned{})
+	response := nextProjectMemoryTransferExchange(t, lines, client, &sequence, action)
+	started, ok := runtimeRelayTransferResult(response).(core.ProjectMemoryTransferResultSnapshotStarted)
+	if !ok {
+		t.Fatalf("unexpected snapshot: %#v", response.Body)
+	}
+	transferID, totalBytes := started.TransferID, started.TotalBytes
+	if totalBytes <= uint64(core.MaxFrameBytes) {
+		t.Fatalf("the turn snapshot must exceed one frame, got %d bytes", totalBytes)
+	}
+	received := []byte{}
+	offset := uint64(0)
+	for {
+		response := nextProjectMemoryTransferExchange(t, lines, client, &sequence, core.ProjectMemoryTransferActionReadSnapshotPage{
+			TransferID: transferID,
+			Offset:     offset,
+		})
+		page, ok := runtimeRelayTransferResult(response).(core.ProjectMemoryTransferResultSnapshotPage)
+		if !ok {
+			t.Fatalf("unexpected page: %#v", response.Body)
+		}
+		chunk, err := base64.StdEncoding.DecodeString(page.Chunk)
+		runtimeRelayMust(t, err)
+		received = append(received, chunk...)
+		offset = page.NextOffset
+		if page.Complete {
+			break
+		}
+	}
+	var snapshot core.ProjectMemoryTurnSnapshot
+	runtimeRelayMust(t, json.Unmarshal(received, &snapshot))
+	decoded, err := core.ProjectMemoryWireTreeDecode(snapshot.Tree)
+	runtimeRelayMust(t, err)
+	if !maps.Equal(decoded.Files, tree.Files) {
+		t.Fatal("the turn snapshot's tree differs from the replica")
+	}
+	uploadWire, err := core.ProjectMemoryWireTreeEncode(tree, core.RelayProtocolVersion)
+	runtimeRelayMust(t, err)
+	upload := runtimeRelayJSON(t, uploadWire)
+	if len(upload) <= core.MaxFrameBytes {
+		t.Fatalf("the upload must exceed one frame, got %d bytes", len(upload))
+	}
+	result := uploadProjectMemoryBytes(t, lines, client, &sequence, upload, core.ProjectMemoryUploadKindDeliver{
+		ID:      snapshot.ID,
+		Version: tree.Version(),
+	})
+	transfer, ok := result.(core.RelayResponsePayloadProjectMemoryTransfer)
+	if !ok {
+		t.Fatalf("unexpected delivery result: %#v", result)
+	}
+	if delivered, ok := transfer.Result.(core.ProjectMemoryTransferResultDelivered); !ok || delivered.Outcome != core.ProjectMemoryDeliveryOutcomeDelivered {
+		t.Fatalf("unexpected delivery result: %#v", transfer.Result)
+	}
+	response = nextProjectMemoryTransferExchange(t, lines, client, &sequence, core.ProjectMemoryTransferActionBeginTurnSnapshot{
+		Absorbed:    nil,
+		HeadVersion: tree.Version(),
+	})
+	if _, ok := runtimeRelayTransferResult(response).(core.ProjectMemoryTransferResultInSync); !ok {
+		t.Fatalf("the delivered replica is not in sync: %#v", response.Body)
+	}
+	client.Close()
+	runtimeRelayJoinOk(t, serverTask, "serve the project memory connection")
+}

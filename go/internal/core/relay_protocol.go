@@ -177,6 +177,37 @@ func (s *ProjectMemoryWireSnapshot) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
+// ProjectMemoryTurnSnapshot is a turn snapshot handed out by a worker: the
+// base the replica was synchronized from, the handout's id, and the replica
+// tree. Unknown fields are refused.
+type ProjectMemoryTurnSnapshot struct {
+	Base ProjectMemoryWireTree `json:"base"`
+	ID   string                `json:"id"`
+	Tree ProjectMemoryWireTree `json:"tree"`
+}
+
+// UnmarshalJSON refuses unknown fields and decodes both trees.
+func (s *ProjectMemoryTurnSnapshot) UnmarshalJSON(data []byte) error {
+	var wire struct {
+		Base json.RawMessage `json:"base"`
+		ID   string          `json:"id"`
+		Tree json.RawMessage `json:"tree"`
+	}
+	if err := SerdeDecodeStruct(data, &wire, true); err != nil {
+		return err
+	}
+	base, err := UnmarshalProjectMemoryWireTreeJSON(wire.Base)
+	if err != nil {
+		return fmt.Errorf("base: %w", err)
+	}
+	tree, err := UnmarshalProjectMemoryWireTreeJSON(wire.Tree)
+	if err != nil {
+		return fmt.Errorf("tree: %w", err)
+	}
+	s.Base, s.ID, s.Tree = base, wire.ID, tree
+	return nil
+}
+
 func ProjectMemoryWireSnapshotEncode(baseline, replica ProjectMemorySnapshot, protocol uint32) ([]byte, error) {
 	encodedBaseline, err := ProjectMemoryWireTreeEncode(baseline, protocol)
 	if err != nil {
@@ -546,6 +577,14 @@ func RelayRequestMinimumProtocol(request RelayRequest) uint32 {
 	case RelayRequestReplaceProjectMemoryTree:
 		return RelayProjectMemoryReplaceProtocol
 	case RelayRequestProjectMemoryTransfer:
+		switch action := request.Action.(type) {
+		case ProjectMemoryTransferActionBeginTurnSnapshot:
+			return RelayProjectMemoryTurnSyncProtocol
+		case ProjectMemoryTransferActionBeginUpload:
+			if _, deliver := action.Kind.(ProjectMemoryUploadKindDeliver); deliver {
+				return RelayProjectMemoryTurnSyncProtocol
+			}
+		}
 		return RelayProjectMemoryTransferProtocol
 	case RelayRequestBeginLiveBaseline, RelayRequestReadLiveBaselinePage, RelayRequestAbortLiveBaseline:
 		return RelayLiveBaselineProtocol
@@ -1127,6 +1166,19 @@ func (v ProjectMemoryTransferActionBeginSnapshot) MarshalJSON() ([]byte, error) 
 	return relayAdjacentJSON("action", "params", "begin_snapshot", nil)
 }
 
+type ProjectMemoryTransferActionBeginTurnSnapshot struct {
+	Absorbed    *string     `json:"absorbed"`
+	HeadVersion TreeVersion `json:"head_version"`
+}
+
+func (ProjectMemoryTransferActionBeginTurnSnapshot) isProjectMemoryTransferAction() {}
+
+// MarshalJSON writes the serde-tagged form of ProjectMemoryTransferActionBeginTurnSnapshot.
+func (v ProjectMemoryTransferActionBeginTurnSnapshot) MarshalJSON() ([]byte, error) {
+	type plain ProjectMemoryTransferActionBeginTurnSnapshot
+	return relayAdjacentJSON("action", "params", "begin_turn_snapshot", plain(v))
+}
+
 type ProjectMemoryTransferActionReadSnapshotPage struct {
 	TransferID uint64 `json:"transfer_id"`
 	Offset     uint64 `json:"offset"`
@@ -1213,12 +1265,13 @@ func (v ProjectMemoryTransferActionAbort) MarshalJSON() ([]byte, error) {
 
 // projectMemoryTransferActionVariants decodes each ProjectMemoryTransferAction variant by its wire name.
 var projectMemoryTransferActionVariants = map[string]func(json.RawMessage) (ProjectMemoryTransferAction, error){
-	"begin_snapshot":     relayVariant[ProjectMemoryTransferActionBeginSnapshot, ProjectMemoryTransferAction](true),
-	"read_snapshot_page": relayVariant[ProjectMemoryTransferActionReadSnapshotPage, ProjectMemoryTransferAction](true),
-	"begin_upload":       relayVariant[ProjectMemoryTransferActionBeginUpload, ProjectMemoryTransferAction](true),
-	"append_upload":      relayVariant[ProjectMemoryTransferActionAppendUpload, ProjectMemoryTransferAction](true),
-	"commit_upload":      relayVariant[ProjectMemoryTransferActionCommitUpload, ProjectMemoryTransferAction](true),
-	"abort":              relayVariant[ProjectMemoryTransferActionAbort, ProjectMemoryTransferAction](true),
+	"begin_snapshot":      relayVariant[ProjectMemoryTransferActionBeginSnapshot, ProjectMemoryTransferAction](true),
+	"begin_turn_snapshot": relayVariant[ProjectMemoryTransferActionBeginTurnSnapshot, ProjectMemoryTransferAction](true),
+	"read_snapshot_page":  relayVariant[ProjectMemoryTransferActionReadSnapshotPage, ProjectMemoryTransferAction](true),
+	"begin_upload":        relayVariant[ProjectMemoryTransferActionBeginUpload, ProjectMemoryTransferAction](true),
+	"append_upload":       relayVariant[ProjectMemoryTransferActionAppendUpload, ProjectMemoryTransferAction](true),
+	"commit_upload":       relayVariant[ProjectMemoryTransferActionCommitUpload, ProjectMemoryTransferAction](true),
+	"abort":               relayVariant[ProjectMemoryTransferActionAbort, ProjectMemoryTransferAction](true),
 }
 
 // UnmarshalProjectMemoryTransferActionJSON decodes the serde-tagged form of ProjectMemoryTransferAction.
@@ -1262,10 +1315,51 @@ func (v ProjectMemoryUploadKindReplaceTree) MarshalJSON() ([]byte, error) {
 	return relayAdjacentJSON("kind", "params", "replace_tree", plain(v))
 }
 
+type ProjectMemoryUploadKindDeliver struct {
+	ID      string      `json:"id"`
+	Version TreeVersion `json:"version"`
+}
+
+func (ProjectMemoryUploadKindDeliver) isProjectMemoryUploadKind() {}
+
+// MarshalJSON writes the serde-tagged form of ProjectMemoryUploadKindDeliver.
+func (v ProjectMemoryUploadKindDeliver) MarshalJSON() ([]byte, error) {
+	type plain ProjectMemoryUploadKindDeliver
+	return relayAdjacentJSON("kind", "params", "deliver", plain(v))
+}
+
+// ProjectMemoryDeliveryOutcome is a worker's answer to a delivery: the tree
+// was rendered (delivered), the replica changed since the handout (dirty),
+// the handout is not the current one (stale), or a tool call is in flight
+// (busy).
+type ProjectMemoryDeliveryOutcome string
+
+const (
+	ProjectMemoryDeliveryOutcomeDelivered ProjectMemoryDeliveryOutcome = "delivered"
+	ProjectMemoryDeliveryOutcomeDirty     ProjectMemoryDeliveryOutcome = "dirty"
+	ProjectMemoryDeliveryOutcomeStale     ProjectMemoryDeliveryOutcome = "stale"
+	ProjectMemoryDeliveryOutcomeBusy      ProjectMemoryDeliveryOutcome = "busy"
+)
+
+func (o *ProjectMemoryDeliveryOutcome) UnmarshalJSON(data []byte) error {
+	var text string
+	if err := json.Unmarshal(data, &text); err != nil {
+		return err
+	}
+	switch ProjectMemoryDeliveryOutcome(text) {
+	case ProjectMemoryDeliveryOutcomeDelivered, ProjectMemoryDeliveryOutcomeDirty,
+		ProjectMemoryDeliveryOutcomeStale, ProjectMemoryDeliveryOutcomeBusy:
+		*o = ProjectMemoryDeliveryOutcome(text)
+		return nil
+	}
+	return fmt.Errorf("unknown variant `%s`, expected one of `delivered`, `dirty`, `stale`, `busy`", text)
+}
+
 // projectMemoryUploadKindVariants decodes each ProjectMemoryUploadKind variant by its wire name.
 var projectMemoryUploadKindVariants = map[string]func(json.RawMessage) (ProjectMemoryUploadKind, error){
 	"install_snapshot": relayVariant[ProjectMemoryUploadKindInstallSnapshot, ProjectMemoryUploadKind](true),
 	"replace_tree":     relayVariant[ProjectMemoryUploadKindReplaceTree, ProjectMemoryUploadKind](true),
+	"deliver":          relayVariant[ProjectMemoryUploadKindDeliver, ProjectMemoryUploadKind](true),
 }
 
 // UnmarshalProjectMemoryUploadKindJSON decodes the serde-tagged form of ProjectMemoryUploadKind.
@@ -1286,6 +1380,24 @@ func UnmarshalProjectMemoryUploadKindJSON(data []byte) (ProjectMemoryUploadKind,
 type ProjectMemoryTransferResult interface {
 	json.Marshaler
 	isProjectMemoryTransferResult()
+}
+
+type ProjectMemoryTransferResultInSync struct{}
+
+func (ProjectMemoryTransferResultInSync) isProjectMemoryTransferResult() {}
+
+// MarshalJSON writes the serde-tagged form of ProjectMemoryTransferResultInSync.
+func (v ProjectMemoryTransferResultInSync) MarshalJSON() ([]byte, error) {
+	return relayAdjacentJSON("action", "data", "in_sync", nil)
+}
+
+type ProjectMemoryTransferResultBusy struct{}
+
+func (ProjectMemoryTransferResultBusy) isProjectMemoryTransferResult() {}
+
+// MarshalJSON writes the serde-tagged form of ProjectMemoryTransferResultBusy.
+func (v ProjectMemoryTransferResultBusy) MarshalJSON() ([]byte, error) {
+	return relayAdjacentJSON("action", "data", "busy", nil)
 }
 
 type ProjectMemoryTransferResultSnapshotStarted struct {
@@ -1363,6 +1475,18 @@ func (v ProjectMemoryTransferResultReplaced) MarshalJSON() ([]byte, error) {
 	return relayAdjacentJSON("action", "data", "replaced", plain(v))
 }
 
+type ProjectMemoryTransferResultDelivered struct {
+	Outcome ProjectMemoryDeliveryOutcome `json:"outcome"`
+}
+
+func (ProjectMemoryTransferResultDelivered) isProjectMemoryTransferResult() {}
+
+// MarshalJSON writes the serde-tagged form of ProjectMemoryTransferResultDelivered.
+func (v ProjectMemoryTransferResultDelivered) MarshalJSON() ([]byte, error) {
+	type plain ProjectMemoryTransferResultDelivered
+	return relayAdjacentJSON("action", "data", "delivered", plain(v))
+}
+
 type ProjectMemoryTransferResultAborted struct {
 	TransferID uint64 `json:"transfer_id"`
 }
@@ -1377,12 +1501,15 @@ func (v ProjectMemoryTransferResultAborted) MarshalJSON() ([]byte, error) {
 
 // projectMemoryTransferResultVariants decodes each ProjectMemoryTransferResult variant by its wire name.
 var projectMemoryTransferResultVariants = map[string]func(json.RawMessage) (ProjectMemoryTransferResult, error){
+	"in_sync":          relayVariant[ProjectMemoryTransferResultInSync, ProjectMemoryTransferResult](true),
+	"busy":             relayVariant[ProjectMemoryTransferResultBusy, ProjectMemoryTransferResult](true),
 	"snapshot_started": relayVariant[ProjectMemoryTransferResultSnapshotStarted, ProjectMemoryTransferResult](true),
 	"snapshot_page":    relayVariant[ProjectMemoryTransferResultSnapshotPage, ProjectMemoryTransferResult](true),
 	"upload_started":   relayVariant[ProjectMemoryTransferResultUploadStarted, ProjectMemoryTransferResult](true),
 	"upload_progress":  relayVariant[ProjectMemoryTransferResultUploadProgress, ProjectMemoryTransferResult](true),
 	"installed":        relayVariant[ProjectMemoryTransferResultInstalled, ProjectMemoryTransferResult](true),
 	"replaced":         relayVariant[ProjectMemoryTransferResultReplaced, ProjectMemoryTransferResult](true),
+	"delivered":        relayVariant[ProjectMemoryTransferResultDelivered, ProjectMemoryTransferResult](true),
 	"aborted":          relayVariant[ProjectMemoryTransferResultAborted, ProjectMemoryTransferResult](true),
 }
 

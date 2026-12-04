@@ -1,0 +1,387 @@
+// Port of the tests in mj-worker/src/worker_runtime/project_memory.rs.
+
+//go:build unix
+
+package worker
+
+import (
+	"context"
+	"errors"
+	"io/fs"
+	"maps"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+)
+
+// memoryRecordTempDir is t.TempDir for a test whose canonical memory is
+// rendered read-only: before the directory is removed, every directory
+// below it is made writable again, which Go's TempDir cleanup needs when the
+// test does not run as root (Rust's tempdir ignores the failure).
+func memoryRecordTempDir(t *testing.T) string {
+	t.Helper()
+	directory := t.TempDir()
+	t.Cleanup(func() {
+		_ = filepath.WalkDir(directory, func(path string, entry fs.DirEntry, err error) error {
+			if err == nil && entry.IsDir() {
+				_ = os.Chmod(path, 0o700)
+			}
+			return nil
+		})
+	})
+	return directory
+}
+
+func memoryRecordMust[T any](t *testing.T, value T, err error) T {
+	t.Helper()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return value
+}
+
+func memoryRecordWrite(t *testing.T, path, content string) {
+	t.Helper()
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func memoryRecordSetup(t *testing.T, root string) (core.ProjectMemoryLaunchConfig, string) {
+	t.Helper()
+	memory := core.ProjectMemoryLaunchConfig{
+		ProjectKey:      "test",
+		Root:            filepath.Join(root, "replica"),
+		BaselineRoot:    filepath.Join(root, "baseline"),
+		RepositoryRoots: map[string]string{},
+		HistorySocket:   nil,
+	}
+	canonical := filepath.Join(root, "canonical/memory")
+	for _, directory := range []string{memory.Root, memory.BaselineRoot, canonical} {
+		if err := os.MkdirAll(directory, 0o777); err != nil {
+			t.Fatal(err)
+		}
+		memoryRecordWrite(t, filepath.Join(directory, "note.md"), "initial\n")
+	}
+	if err := recoverProjectMemory(&memory); err != nil {
+		t.Fatal(err)
+	}
+	return memory, canonical
+}
+
+func memoryRecordHandout(t *testing.T, memory *core.ProjectMemoryLaunchConfig, canonical string) memoryTurnSnapshot {
+	t.Helper()
+	state := memoryRecordMust(t, core.ReadCanonicalState(canonical))
+	var absorbed *string
+	if value, ok := state.Absorbed["session"]; ok {
+		absorbed = &value
+	}
+	snapshot := memoryRecordMust(t, projectMemorySnapshot(memory, absorbed, state.Version))
+	if snapshot == nil {
+		t.Fatal("the replica is in sync")
+	}
+	return *snapshot
+}
+
+func memoryRecordCommit(t *testing.T, canonical string, base *core.ProjectMemorySnapshot, id string, replica *core.ProjectMemorySnapshot) core.ProjectMemorySnapshot {
+	t.Helper()
+	state := memoryRecordMust(t, core.ReadCanonicalState(canonical))
+	merged := core.MergeTrees(base, &state.Tree, replica).Tree
+	if !maps.Equal(base.Files, replica.Files) {
+		if got := memoryRecordMust(t, core.CommitCanonical(canonical, &state, "session", &merged, &id)); got != core.SwapOutcomeSwapped {
+			t.Fatalf("commit outcome = %v", got)
+		}
+	}
+	return merged
+}
+
+func memoryRecordApply(t *testing.T, memory *core.ProjectMemoryLaunchConfig, id string, tree core.ProjectMemorySnapshot) core.ProjectMemoryDeliveryOutcome {
+	t.Helper()
+	version := tree.Version()
+	return memoryRecordMust(t, projectMemoryDeliver(memory, id, tree, version))
+}
+
+func memoryRecordSnapshotOf(t *testing.T, root string) core.ProjectMemorySnapshot {
+	t.Helper()
+	store := core.NewProjectMemoryStore(root)
+	return memoryRecordMust(t, store.Snapshot())
+}
+
+func memoryRecordClone(tree core.ProjectMemorySnapshot) core.ProjectMemorySnapshot {
+	return core.ProjectMemorySnapshot{Files: maps.Clone(tree.Files)}
+}
+
+func TestDirtyDeliveryMergesEditsWithForeignChangesOnNextRound(t *testing.T) {
+	memory, canonical := memoryRecordSetup(t, memoryRecordTempDir(t))
+	memoryRecordWrite(t, filepath.Join(memory.Root, "local.md"), "first")
+	handout := memoryRecordHandout(t, &memory, canonical)
+	state := memoryRecordMust(t, core.ReadCanonicalState(canonical))
+	foreign := memoryRecordClone(state.Tree)
+	foreign.Files["/foreign.md"] = "other session"
+	foreignID := "foreign"
+	if got := memoryRecordMust(t, core.CommitCanonical(canonical, &state, "other", &foreign, &foreignID)); got != core.SwapOutcomeSwapped {
+		t.Fatalf("foreign commit = %v", got)
+	}
+	merged := memoryRecordCommit(t, canonical, &handout.base, handout.id, &handout.tree)
+	memoryRecordWrite(t, filepath.Join(memory.Root, "later.md"), "second")
+	if got := memoryRecordApply(t, &memory, handout.id, merged); got != core.ProjectMemoryDeliveryOutcomeDirty {
+		t.Fatalf("outcome = %v", got)
+	}
+	handout = memoryRecordHandout(t, &memory, canonical)
+	merged = memoryRecordCommit(t, canonical, &handout.base, handout.id, &handout.tree)
+	if got := memoryRecordApply(t, &memory, handout.id, memoryRecordClone(merged)); got != core.ProjectMemoryDeliveryOutcomeDelivered {
+		t.Fatalf("outcome = %v", got)
+	}
+	state = memoryRecordMust(t, core.ReadCanonicalState(canonical))
+	if !maps.Equal(state.Tree.Files, merged.Files) {
+		t.Fatalf("canonical = %v, want %v", state.Tree.Files, merged.Files)
+	}
+	if got := memoryRecordSnapshotOf(t, memory.Root); !maps.Equal(got.Files, merged.Files) {
+		t.Fatalf("replica = %v, want %v", got.Files, merged.Files)
+	}
+	for _, path := range []string{"/local.md", "/later.md", "/foreign.md"} {
+		if _, ok := merged.Files[path]; !ok {
+			t.Fatalf("merged tree lacks %s: %v", path, merged.Files)
+		}
+	}
+}
+
+func TestLostDeliveryPromotesTheAbsorbedHandout(t *testing.T) {
+	memory, canonical := memoryRecordSetup(t, memoryRecordTempDir(t))
+	memoryRecordWrite(t, filepath.Join(memory.Root, "note.md"), "edited\n")
+	handout := memoryRecordHandout(t, &memory, canonical)
+	memoryRecordCommit(t, canonical, &handout.base, handout.id, &handout.tree)
+	next := memoryRecordHandout(t, &memory, canonical)
+	if !maps.Equal(next.base.Files, handout.tree.Files) {
+		t.Fatalf("new base = %v, want %v", next.base.Files, handout.tree.Files)
+	}
+	if !maps.Equal(next.tree.Files, handout.tree.Files) {
+		t.Fatalf("new replica = %v, want %v", next.tree.Files, handout.tree.Files)
+	}
+	if next.id == handout.id {
+		t.Fatal("the handout id was reused")
+	}
+	if got := memoryRecordApply(t, &memory, next.id, next.tree); got != core.ProjectMemoryDeliveryOutcomeDelivered {
+		t.Fatalf("outcome = %v", got)
+	}
+}
+
+func TestInterruptedCanonicalCommitReusesHandoutWithoutDuplicateEdits(t *testing.T) {
+	memory, canonical := memoryRecordSetup(t, memoryRecordTempDir(t))
+	memoryRecordWrite(t, filepath.Join(memory.Root, "note.md"), "initial\nnew line\n")
+	handout := memoryRecordHandout(t, &memory, canonical)
+	before := memoryRecordMust(t, core.ReadCanonicalState(canonical))
+	abandoned := core.MergeTrees(&handout.base, &before.Tree, &handout.tree).Tree
+	// A crash before rename leaves the canonical state and handout untouched.
+	retry := memoryRecordHandout(t, &memory, canonical)
+	if retry.id != handout.id {
+		t.Fatalf("retry id = %s, want %s", retry.id, handout.id)
+	}
+	merged := memoryRecordCommit(t, canonical, &retry.base, retry.id, &retry.tree)
+	if !maps.Equal(merged.Files, abandoned.Files) {
+		t.Fatalf("merged = %v, want %v", merged.Files, abandoned.Files)
+	}
+	if got := merged.Files["/note.md"]; got != "initial\nnew line\n" {
+		t.Fatalf("note.md = %q", got)
+	}
+}
+
+func TestBlankReplicaDocumentsAreDeletionsInSnapshotAndDelivery(t *testing.T) {
+	memory, canonical := memoryRecordSetup(t, memoryRecordTempDir(t))
+	memoryRecordWrite(t, filepath.Join(memory.BaselineRoot, "legacy-empty.md"), "  \n")
+	memoryRecordWrite(t, filepath.Join(memory.Root, "note.md"), " \n\t")
+	memoryRecordWrite(t, filepath.Join(memory.Root, "new-empty.md"), "")
+	// Start with a legacy directory baseline so its blank documents are
+	// subject to the same rule as files in the live replica.
+	if err := os.Remove(filepath.Join(memory.BaselineRoot, projectMemoryRecordFile)); err != nil {
+		t.Fatal(err)
+	}
+	handout := memoryRecordHandout(t, &memory, canonical)
+	if _, ok := handout.base.Files["/legacy-empty.md"]; ok {
+		t.Fatal("the base holds a blank document")
+	}
+	for _, path := range []string{"/note.md", "/new-empty.md"} {
+		if _, ok := handout.tree.Files[path]; ok {
+			t.Fatalf("the handout holds the blank %s", path)
+		}
+	}
+	merged := memoryRecordCommit(t, canonical, &handout.base, handout.id, &handout.tree)
+	for path, content := range merged.Files {
+		if !core.IsMemoryDocument(content) {
+			t.Fatalf("merged %s is blank", path)
+		}
+	}
+	if got := memoryRecordApply(t, &memory, handout.id, memoryRecordClone(merged)); got != core.ProjectMemoryDeliveryOutcomeDelivered {
+		t.Fatalf("outcome = %v", got)
+	}
+	if got := memoryRecordSnapshotOf(t, memory.Root); !maps.Equal(got.Files, merged.Files) {
+		t.Fatalf("replica = %v, want %v", got.Files, merged.Files)
+	}
+	if _, err := os.Stat(filepath.Join(memory.Root, "note.md")); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("the blank note survived: %v", err)
+	}
+}
+
+func TestStartupFinishesInterruptedDelivery(t *testing.T) {
+	memory, canonical := memoryRecordSetup(t, memoryRecordTempDir(t))
+	handout := memoryRecordHandout(t, &memory, canonical)
+	replica := memoryRecordClone(handout.tree)
+	replica.Files["/new.md"] = "foreign"
+	record := memoryRecordMust(t, loadMemoryRecord(&memory))
+	incoming := memoryRecordClone(replica)
+	record.Incoming = &incoming
+	if err := record.save(&memory); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(memory.Root, "note.md")); err != nil {
+		t.Fatal(err)
+	}
+	if err := recoverProjectMemory(&memory); err != nil {
+		t.Fatal(err)
+	}
+	if got := memoryRecordSnapshotOf(t, memory.Root); !maps.Equal(got.Files, replica.Files) {
+		t.Fatalf("replica = %v, want %v", got.Files, replica.Files)
+	}
+	record = memoryRecordMust(t, loadMemoryRecord(&memory))
+	if !maps.Equal(record.Base.Files, replica.Files) {
+		t.Fatalf("base = %v, want %v", record.Base.Files, replica.Files)
+	}
+	if record.Handout != nil || record.Incoming != nil {
+		t.Fatalf("record = %#v", record)
+	}
+	if got := memoryRecordApply(t, &memory, handout.id, record.Base); got != core.ProjectMemoryDeliveryOutcomeStale {
+		t.Fatalf("outcome = %v", got)
+	}
+}
+
+func TestFailedIncomingRenderIsRetriedBeforeSnapshot(t *testing.T) {
+	memory, canonical := memoryRecordSetup(t, memoryRecordTempDir(t))
+	handout := memoryRecordHandout(t, &memory, canonical)
+	tree := memoryRecordClone(handout.tree)
+	tree.Files["/foreign.md"] = "foreign"
+	record := memoryRecordMust(t, loadMemoryRecord(&memory))
+	incoming := memoryRecordClone(tree)
+	record.Incoming = &incoming
+	if err := record.save(&memory); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.RemoveAll(memory.Root); err != nil {
+		t.Fatal(err)
+	}
+	memoryRecordWrite(t, memory.Root, "blocks directory creation")
+	state := memoryRecordMust(t, core.ReadCanonicalState(canonical))
+	if _, err := projectMemorySnapshot(&memory, nil, state.Version); err == nil {
+		t.Fatal("a snapshot over an unrenderable replica succeeded")
+	}
+	if got := memoryRecordMust(t, loadMemoryRecord(&memory)).Incoming; got == nil || !maps.Equal(got.Files, tree.Files) {
+		t.Fatalf("incoming = %v", got)
+	}
+	if err := os.Remove(memory.Root); err != nil {
+		t.Fatal(err)
+	}
+	retried := memoryRecordHandout(t, &memory, canonical)
+	if !maps.Equal(retried.base.Files, tree.Files) || !maps.Equal(retried.tree.Files, tree.Files) {
+		t.Fatalf("handout = %v / %v, want %v", retried.base.Files, retried.tree.Files, tree.Files)
+	}
+	if got := memoryRecordMust(t, loadMemoryRecord(&memory)).Incoming; got != nil {
+		t.Fatalf("incoming = %v", got)
+	}
+}
+
+func TestForeignDeletionDoesNotResurrectAPreviouslyPushedEdit(t *testing.T) {
+	memory, canonical := memoryRecordSetup(t, memoryRecordTempDir(t))
+	memoryRecordWrite(t, filepath.Join(memory.Root, "note.md"), "edited\n")
+	handout := memoryRecordHandout(t, &memory, canonical)
+	merged := memoryRecordCommit(t, canonical, &handout.base, handout.id, &handout.tree)
+	if got := memoryRecordApply(t, &memory, handout.id, merged); got != core.ProjectMemoryDeliveryOutcomeDelivered {
+		t.Fatalf("outcome = %v", got)
+	}
+	state := memoryRecordMust(t, core.ReadCanonicalState(canonical))
+	deleted := memoryRecordClone(state.Tree)
+	delete(deleted.Files, "/note.md")
+	deleteID := "delete"
+	if got := memoryRecordMust(t, core.CommitCanonical(canonical, &state, "other", &deleted, &deleteID)); got != core.SwapOutcomeSwapped {
+		t.Fatalf("deletion commit = %v", got)
+	}
+	handout = memoryRecordHandout(t, &memory, canonical)
+	merged = memoryRecordCommit(t, canonical, &handout.base, handout.id, &handout.tree)
+	if got := memoryRecordApply(t, &memory, handout.id, merged); got != core.ProjectMemoryDeliveryOutcomeDelivered {
+		t.Fatalf("outcome = %v", got)
+	}
+	if _, err := os.Stat(filepath.Join(memory.Root, "note.md")); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("the deleted note came back: %v", err)
+	}
+}
+
+func TestCheckpointPreemptsTurnSyncAndFinishesItsCommittedHandout(t *testing.T) {
+	memory, canonical := memoryRecordSetup(t, memoryRecordTempDir(t))
+	memoryRecordWrite(t, filepath.Join(memory.Root, "note.md"), "edited\n")
+	slot := &core.ProjectMemorySyncSlot{}
+	guard, cancelled, ok := slot.StartTurn()
+	if !ok {
+		t.Fatal("the turn could not take a free slot")
+	}
+	started := make(chan struct{})
+	turn := core.Spawn(func() (err error) {
+		defer guard.Release()
+		// A failure before the commit still lets the test go on to report it.
+		defer func() {
+			if err != nil {
+				close(started)
+			}
+		}()
+		state, err := core.ReadCanonicalState(canonical)
+		if err != nil {
+			return err
+		}
+		var absorbed *string
+		if value, ok := state.Absorbed["session"]; ok {
+			absorbed = &value
+		}
+		handout, err := projectMemorySnapshot(&memory, absorbed, state.Version)
+		if err != nil {
+			return err
+		}
+		if handout == nil {
+			return errors.New("the replica is in sync")
+		}
+		merged := core.MergeTrees(&handout.base, &state.Tree, &handout.tree).Tree
+		if !maps.Equal(handout.base.Files, handout.tree.Files) {
+			outcome, err := core.CommitCanonical(canonical, &state, "session", &merged, &handout.id)
+			if err != nil {
+				return err
+			}
+			if outcome != core.SwapOutcomeSwapped {
+				return errors.New("the turn's commit was not swapped")
+			}
+		}
+		close(started)
+		<-cancelled.Done()
+		return nil
+	})
+	<-started
+	checkpoint, err := slot.Checkpoint(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer checkpoint.Release()
+	if err := memoryRecordMust(t, turn.Join(context.Background())); err != nil {
+		t.Fatal(err)
+	}
+	handout := memoryRecordHandout(t, &memory, canonical)
+	merged := memoryRecordCommit(t, canonical, &handout.base, handout.id, &handout.tree)
+	if got := memoryRecordApply(t, &memory, handout.id, memoryRecordClone(merged)); got != core.ProjectMemoryDeliveryOutcomeDelivered {
+		t.Fatalf("outcome = %v", got)
+	}
+	if got := memoryRecordMust(t, core.ReadCanonicalState(canonical)).Tree; !maps.Equal(got.Files, merged.Files) {
+		t.Fatalf("canonical = %v, want %v", got.Files, merged.Files)
+	}
+	if got := memoryRecordSnapshotOf(t, memory.Root); !maps.Equal(got.Files, merged.Files) {
+		t.Fatalf("replica = %v, want %v", got.Files, merged.Files)
+	}
+	if got := memoryRecordMust(t, loadMemoryRecord(&memory)).Base; !maps.Equal(got.Files, merged.Files) {
+		t.Fatalf("record base = %v, want %v", got.Files, merged.Files)
+	}
+}

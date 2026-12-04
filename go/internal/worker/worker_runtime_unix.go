@@ -1251,6 +1251,9 @@ func RunDaemonOwned(ctx context.Context, owner *WorkerRootOwner, config core.Wor
 		if err := ensureProjectMemoryReplica(config.ProjectMemory); err != nil {
 			return err
 		}
+		if err := recoverProjectMemory(config.ProjectMemory); err != nil {
+			return err
+		}
 	}
 	if operationID := config.AcceptedReloadOperationID; operationID != nil {
 		if err := durableRelay.reconcileCommittedReload(*operationID); err != nil {
@@ -3670,8 +3673,11 @@ func serveClientWithSharedCredentials(ctx context.Context, stream *net.UnixConn,
 				operation := core.RelayRequestMethodName(envelope.Request)
 				memoryCtx, cancelMemory := context.WithCancel(ctx)
 				responses := make(chan *core.RelayResponseEnvelope, 1)
+				guard := relay.Lock()
+				tools := guard.ToolsInFlight()
+				guard.Unlock()
 				go func() {
-					responses <- projectMemoryResponse(memoryCtx, envelope, &projectMemory, &transfer)
+					responses <- projectMemoryResponse(memoryCtx, envelope, &projectMemory, &transfer, tools)
 				}()
 				// The relay protocol is strictly request-then-response per
 				// connection.
