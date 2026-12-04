@@ -691,6 +691,12 @@ mod model {
         Suspended,
         Destroyed,
     }
+    #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
+    enum MovingEffect {
+        Hold,
+        Other,
+        Empty,
+    }
 
     #[derive(Clone, Debug, PartialEq, Eq)]
     struct State {
@@ -706,6 +712,7 @@ mod model {
         move_available: bool,
         moving_attempt_available: bool,
         moving_offer_held: bool,
+        moving_effect: Option<MovingEffect>,
         cleanup_available: bool,
         clear_available: bool,
         crash_available: bool,
@@ -755,6 +762,7 @@ mod model {
             self.row.accepted_ordinal.hash(h);
             std::mem::discriminant(&self.phase).hash(h);
             self.first_attempt.hash(h);
+            self.moving_effect.hash(h);
             self.pending_receipt.is_some().hash(h);
             std::mem::discriminant(&self.life).hash(h);
             if let Life::Parked { unpark } = self.life {
@@ -837,6 +845,8 @@ mod model {
         CleanupBlocksReceipt,
         RefuseMoving,
         ProceedWhileMoving,
+        UnparkWhileMoving,
+        EmptyWhileMoving,
         ReceiptRevivesClear,
         ReplayClearsNewer,
         ClearLeavesPending,
@@ -872,6 +882,7 @@ mod model {
                 move_available: true,
                 moving_attempt_available: true,
                 moving_offer_held: false,
+                moving_effect: None,
                 cleanup_available: true,
                 clear_available: true,
                 crash_available: true,
@@ -1003,7 +1014,7 @@ mod model {
                     else {
                         return None;
                     };
-                    let effect = step(
+                    let mut effect = step(
                         &mut n.machine,
                         DeliveryEvent::RecipientObserved {
                             moving: n.moving,
@@ -1013,9 +1024,19 @@ mod model {
                     );
                     if n.moving {
                         n.moving_attempt_available = false;
+                        effect = match self.0 {
+                            Mutant::ProceedWhileMoving => vec![DeliveryEffect::Proceed],
+                            Mutant::UnparkWhileMoving => vec![DeliveryEffect::Unpark],
+                            Mutant::EmptyWhileMoving => Vec::new(),
+                            _ => effect,
+                        };
+                        n.moving_effect = Some(match effect.as_slice() {
+                            [DeliveryEffect::HoldMoving] => MovingEffect::Hold,
+                            [] => MovingEffect::Empty,
+                            _ => MovingEffect::Other,
+                        });
                     }
-                    let proceed = matches!(effect.as_slice(), [DeliveryEffect::Proceed])
-                        || (self.0 == Mutant::ProceedWhileMoving && n.moving);
+                    let proceed = matches!(effect.as_slice(), [DeliveryEffect::Proceed]);
                     if !proceed {
                         n.moving_offer_held |=
                             n.moving && matches!(effect.as_slice(), [DeliveryEffect::HoldMoving]);
@@ -1323,6 +1344,10 @@ mod model {
                 Property::always("moving_recipient_holds_mail", |_: &Self, s: &State| {
                     !s.sent_while_moving && !s.moving_refused
                 }),
+                Property::always("moving_offer_returns_hold", |_: &Self, s: &State| {
+                    s.moving_effect
+                        .is_none_or(|effect| effect == MovingEffect::Hold)
+                }),
                 Property::always("blocked_retry_waits_for_sweep", |_: &Self, s: &State| {
                     !s.pace_bypassed
                 }),
@@ -1391,6 +1416,14 @@ mod model {
     #[test]
     fn moving_delivery_guard_mutant_is_caught() {
         assert_mutant(Mutant::ProceedWhileMoving, "moving_recipient_holds_mail");
+    }
+    #[test]
+    fn moving_guard_unpark_mutant_is_caught() {
+        assert_mutant(Mutant::UnparkWhileMoving, "moving_offer_returns_hold");
+    }
+    #[test]
+    fn moving_guard_empty_mutant_is_caught() {
+        assert_mutant(Mutant::EmptyWhileMoving, "moving_offer_returns_hold");
     }
     // Hard-won: 2b74434f9: a late receipt revived mail discarded by clear.
     #[test]
