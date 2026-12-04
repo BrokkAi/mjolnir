@@ -414,7 +414,10 @@ mod tests {
         assert_eq!(tree.branch.as_deref(), Some("main"));
         assert_eq!((tree.changed, tree.modified, tree.untracked), (0, 0, 0));
         let repository = capture.repository.known().unwrap();
-        assert_eq!(repository.top_level, repo.canonicalize().unwrap());
+        assert_eq!(
+            repository.top_level.canonicalize().unwrap(),
+            repo.canonicalize().unwrap()
+        );
         assert!(!repository.linked_worktree);
 
         let linked = temp.path().join(if cfg!(unix) {
@@ -447,7 +450,10 @@ mod tests {
         assert_eq!(tree.branch.as_deref(), Some("child"));
         assert_eq!((tree.changed, tree.modified, tree.untracked), (2, 1, 1));
         let repository = capture.repository.known().unwrap();
-        assert_eq!(repository.top_level, linked.canonicalize().unwrap());
+        assert_eq!(
+            repository.top_level.canonicalize().unwrap(),
+            linked.canonicalize().unwrap()
+        );
         assert!(repository.linked_worktree);
         git(&linked, &["checkout", "--detach", "-q"]);
         assert!(

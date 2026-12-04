@@ -63,3 +63,5 @@ Updated 2026-12-04T16:55:39.489210+00:00: record validation receipts and dispatc
 Review follow-up: preserve newline-containing Git paths by reading each path as its own output, stripping only the terminator. Refuse invalid UTF-8 explicitly. Retain explicit unavailable provenance for HTTP and independent orchestrator creation, outside the spawn_worker capture scope.
 
 Review validation: separate path outputs preserve embedded newlines and reject invalid UTF-8. Boxing pipe-draining futures keeps the five concurrent Git reads within ordinary worker stacks; the normal-stack Git tests pass.
+
+Final review correction: canonicalize both sides of repository-path assertions so Git for Windows drive paths and Rust verbatim paths compare as the same filesystem location.
