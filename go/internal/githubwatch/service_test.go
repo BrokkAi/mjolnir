@@ -704,6 +704,10 @@ func (h *subscribeHost) GithubWatchSnapshot() GithubWatchSnapshot {
 
 func (h *subscribeHost) GithubEventsEnabled() bool { return h.enabled }
 
+func (*subscribeHost) GithubTokenForSession(context.Context, string) (*string, error) {
+	return ptr("test-token"), nil
+}
+
 func (*subscribeHost) GithubTokenForRepository(context.Context, string, string, string) (*string, error) {
 	return ptr("test-token"), nil
 }
@@ -818,6 +822,104 @@ func TestSubscribeHydratesAndRegistersWithoutDemotingCreator(t *testing.T) {
 	assertTrue(t, err != nil, "a session without GitHub events subscribed")
 }
 
+// sessionCredentialHost answers GithubTokenForSession with one token and
+// counts the asks; its repository token is the secret that must never
+// authorize a subscription.
+type sessionCredentialHost struct {
+	state        core.StateState
+	config       core.GithubWatchConfig
+	sessionToken *string
+	sessionCalls atomic.Int64
+}
+
+func (h *sessionCredentialHost) GithubWatchSnapshot() GithubWatchSnapshot {
+	return GithubWatchSnapshot{Enabled: true, Config: h.config, State: h.state}
+}
+
+func (*sessionCredentialHost) GithubEventsEnabled() bool { return true }
+
+func (h *sessionCredentialHost) GithubTokenForSession(context.Context, string) (*string, error) {
+	h.sessionCalls.Add(1)
+	return h.sessionToken, nil
+}
+
+func (*sessionCredentialHost) GithubTokenForRepository(context.Context, string, string, string) (*string, error) {
+	return ptr("repo-secret"), nil
+}
+
+func TestSubscribeUsesSessionCredentialsAndFallsBackOnlyForPublicItems(t *testing.T) {
+	if !runIsolatedChild(t) {
+		return
+	}
+	installIsolatedTestWriter(t)
+	type request struct {
+		repo string
+		auth *string
+	}
+	var mu sync.Mutex
+	var requests []request
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /repos/{owner}/{repo}/issues/{number}", func(w http.ResponseWriter, r *http.Request) {
+		var auth *string
+		if header := r.Header.Get("Authorization"); header != "" {
+			auth = &header
+		}
+		repo := r.PathValue("repo")
+		mu.Lock()
+		requests = append(requests, request{repo: repo, auth: auth})
+		mu.Unlock()
+		number := pathNumber(r)
+		switch {
+		case (repo == "private" && auth != nil && *auth == "Bearer repo-secret") || (repo == "public" && auth == nil):
+			writeJSON(w, githubItem(number, number, "visible", "2020-01-01T00:00:00Z", false))
+		case repo == "public" && auth != nil:
+			w.WriteHeader(http.StatusForbidden)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	})
+	server := httptest.NewServer(mux)
+	defer server.Close()
+	for _, check := range []struct {
+		id       string
+		disabled bool
+	}{{"no-credentials", true}, {"scoped-token", false}} {
+		session := store.TestSession(check.id, "project")
+		session.NoGithubCredentials = check.disabled
+		mustNil(t, store.SaveSession(&session))
+		state := core.NewStateState()
+		state.Sessions.Insert(check.id, session)
+		config := core.DefaultGithubWatchConfig()
+		config.APIBase = server.URL
+		host := &sessionCredentialHost{state: state, config: config, sessionToken: ptr("wrong-scope")}
+		_, err := SubscribeSession(context.Background(), host, check.id, "acme/private#11")
+		assertTrue(t, err != nil && strings.Contains(err.Error(), "not found or is not accessible with this session's GitHub credentials"),
+			"a private item outside the session's credential: ", err)
+		assertTrue(t, len(githubSubscriptionsFor(t, "private", 11)) == 0, "a private item was subscribed")
+		assertEqual(t, must(SubscribeSession(context.Background(), host, check.id, "acme/public#12")).Number, 12)
+		wanted := int64(2)
+		if check.disabled {
+			wanted = 0
+		}
+		assertEqual(t, host.sessionCalls.Load(), wanted)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	assertTrue(t, !slices.ContainsFunc(requests, func(seen request) bool { return seen.auth != nil && *seen.auth == "Bearer repo-secret" }),
+		"the repository's credential was sent")
+	assertTrue(t, slices.ContainsFunc(requests, func(seen request) bool { return seen.repo == "public" && seen.auth == nil }),
+		"no unauthenticated fallback")
+	assertTrue(t, slices.ContainsFunc(requests, func(seen request) bool {
+		return seen.repo == "public" && seen.auth != nil && *seen.auth == "Bearer wrong-scope"
+	}), "the session's own credential was not tried first")
+}
+
+// githubSubscriptionsFor is a repository's subscriptions to one item.
+func githubSubscriptionsFor(t *testing.T, repo string, number int64) []store.GithubWatchSubscription {
+	t.Helper()
+	return must(store.LoadGithubWatchSubscriptions("acme", repo, number))
+}
+
 // testHost is the daemon the scan and poll tests run against.
 type testHost struct{}
 
@@ -826,6 +928,10 @@ func (testHost) GithubWatchSnapshot() GithubWatchSnapshot {
 }
 
 func (testHost) GithubEventsEnabled() bool { return true }
+
+func (testHost) GithubTokenForSession(context.Context, string) (*string, error) {
+	return ptr("test-token"), nil
+}
 
 func (testHost) GithubTokenForRepository(context.Context, string, string, string) (*string, error) {
 	return ptr("test-token"), nil
@@ -841,6 +947,10 @@ type scopedHost struct {
 func (*scopedHost) GithubWatchSnapshot() GithubWatchSnapshot { return testHost{}.GithubWatchSnapshot() }
 
 func (*scopedHost) GithubEventsEnabled() bool { return true }
+
+func (*scopedHost) GithubTokenForSession(context.Context, string) (*string, error) {
+	return ptr("test-token"), nil
+}
 
 func (h *scopedHost) GithubTokenForRepository(_ context.Context, owner, repo, _ string) (*string, error) {
 	h.mu.Lock()

@@ -81,6 +81,10 @@ type GithubWatchHost interface {
 	// stops an in-flight poll.
 	GithubEventsEnabled() bool
 
+	// GithubTokenForSession is the GitHub token the session itself may use,
+	// nil when it has none. A subscription is authorized by it alone.
+	GithubTokenForSession(ctx context.Context, sessionID string) (*string, error)
+
 	// GithubTokenForRepository is the GitHub token for polling owner/repo
 	// on behalf of sessionID, nil when the host has none (Rust's
 	// `github_token_for_repository`, which has no doc comment).
@@ -175,14 +179,31 @@ func SubscribeSession(ctx context.Context, host GithubWatchHost, sessionID, targ
 		return GithubSubscribeResult{}, errors.New("session not found")
 	}
 	control := newPollControl(host.GithubEventsEnabled)
-	api, err := makeRepoAPI(ctx, host, &snapshot.Config, control, owner, repo, session)
+	// The requesting session's own credential authorizes the item: never the
+	// repository's. A session without GitHub credentials, or whose
+	// credential cannot see the item, reads a public one unauthenticated.
+	var token *string
+	if !session.NoGithubCredentials {
+		token, err = host.GithubTokenForSession(ctx, session.ID)
+		if err != nil {
+			return GithubSubscribeResult{}, err
+		}
+	}
+	api, err := newGithubAPIWithControl(snapshot.Config.APIBase, token, control)
 	if err != nil {
 		return GithubSubscribeResult{}, err
 	}
 	item, err := hydrateItem(ctx, api, owner, repo, number)
+	if token != nil && err != nil && isAccessDenied(err) {
+		publicAPI, publicErr := newGithubAPIWithControl(snapshot.Config.APIBase, nil, control)
+		if publicErr != nil {
+			return GithubSubscribeResult{}, publicErr
+		}
+		item, err = hydrateItem(ctx, publicAPI, owner, repo, number)
+	}
 	if err != nil {
-		if isGone(err) {
-			return GithubSubscribeResult{}, fmt.Errorf("GitHub issue or pull request %s/%s#%d was not found or is not accessible with Mjolnir's GitHub credentials", owner, repo, number)
+		if isAccessDenied(err) {
+			return GithubSubscribeResult{}, fmt.Errorf("GitHub issue or pull request %s/%s#%d was not found or is not accessible with this session's GitHub credentials", owner, repo, number)
 		}
 		return GithubSubscribeResult{}, err
 	}
@@ -488,6 +509,13 @@ func resolveSubscriptionOwner(state *core.StateState, actor string) (core.Sessio
 		}
 		return session, true
 	}
+}
+
+// isAccessDenied is whether GitHub refused the credential or hid the item.
+func isAccessDenied(err error) bool {
+	var status githubHTTPStatus
+	return errors.As(err, &status) &&
+		(status.status == http.StatusForbidden || status.status == http.StatusNotFound || status.status == http.StatusGone)
 }
 
 func isGone(err error) bool {

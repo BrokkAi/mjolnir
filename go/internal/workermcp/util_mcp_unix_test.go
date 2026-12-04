@@ -82,7 +82,7 @@ func TestSubscribeAdvertisementAndForwardingFollowLaunchGate(t *testing.T) {
 		t.Fatalf("%v", tool)
 	}
 	annotations := mcpField(tool, "annotations").(map[string]any)
-	if annotations["readOnlyHint"] != true || annotations["destructiveHint"] != false || annotations["idempotentHint"] != true ||
+	if annotations["readOnlyHint"] != false || annotations["destructiveHint"] != false || annotations["idempotentHint"] != true ||
 		len(annotations) != 3 {
 		t.Fatalf("annotations %v", annotations)
 	}

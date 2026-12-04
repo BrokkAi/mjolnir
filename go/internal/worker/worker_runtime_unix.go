@@ -112,24 +112,42 @@ func (s *sharedSubagents) currentEndpoint() *SubagentEndpoint {
 	return s.endpoint
 }
 
-// ensureServing starts the socket unless it already serves, and publishes a
-// newly started endpoint in the preparation's services, so connected clients
-// and their waits see it at once.
-func (s *sharedSubagents) ensureServing(runtime *core.Runtime, root string, relay *RelayCell, harness core.HarnessKind, subagentKind *core.SubagentKind, handbackTool bool, preparation *core.Watch[preparationSnapshot]) (*SubagentEndpoint, error) {
+// ensureEndpoint opens the in-process endpoint unless it exists, and starts
+// or closes the socket as serveSocket says: a session that only subscribes
+// to GitHub items has the endpoint but no socket a model's tools could reach.
+// A newly opened endpoint is published in the preparation's services, so
+// connected clients and their waits see it at once.
+func (s *sharedSubagents) ensureEndpoint(runtime *core.Runtime, root string, relay *RelayCell, subagentKind *core.SubagentKind, handbackTool bool, serveSocket bool, preparation *core.Watch[preparationSnapshot]) (*SubagentEndpoint, error) {
 	endpoint, err := func() (*SubagentEndpoint, error) {
 		s.mu.Lock()
 		defer s.mu.Unlock()
-		if s.endpoint != nil {
-			return s.endpoint, nil
-		}
 		if s.closed {
-			return nil, errors.New("worker is closing; cannot start sub-agent socket")
+			return nil, errors.New("worker is closing; cannot start sub-agent endpoint")
 		}
-		endpoint, guard, err := subagentsServe(runtime, root, relay, harness, subagentKind, handbackTool, s.presence)
-		if err != nil {
-			return nil, err
+		endpoint := s.endpoint
+		if endpoint == nil {
+			opened, err := subagentsOpenEndpoint(root, relay, subagentKind, handbackTool, s.presence)
+			if err != nil {
+				return nil, err
+			}
+			s.endpoint = opened
+			endpoint = opened
 		}
-		s.endpoint, s.guard = endpoint, guard
+		if serveSocket && s.guard == nil {
+			guard, err := subagentsServe(runtime, root, endpoint)
+			if err != nil {
+				return nil, err
+			}
+			s.guard = guard
+		} else if !serveSocket {
+			if s.guard != nil {
+				s.guard.Release()
+				s.guard = nil
+			}
+			if err := os.Remove(filepath.Join(root, SubagentSocket)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+				return nil, err
+			}
+		}
 		return endpoint, nil
 	}()
 	if err != nil {
@@ -145,6 +163,20 @@ func (s *sharedSubagents) ensureServing(runtime *core.Runtime, root string, rela
 		})
 	}
 	return endpoint, nil
+}
+
+// closeSocket stops serving the socket and removes it, leaving the endpoint.
+func (s *sharedSubagents) closeSocket(root string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.guard != nil {
+		s.guard.Release()
+		s.guard = nil
+	}
+	if err := os.Remove(filepath.Join(root, SubagentSocket)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	return nil
 }
 
 // stop closes the owner and stops the socket it serves.
@@ -485,10 +517,12 @@ func buildACPSetup(setup acpPreparationSetup) (*preparedAcpSetup, error) {
 	}()
 	var subagents *SubagentEndpoint
 	if setup.subagentRole != nil || config.GithubSubscribe {
-		subagents, err = setup.sharedSubagents.ensureServing(setup.runtime, root, relay, config.Harness, config.SubagentKind, config.HandbackTool, nil)
+		subagents, err = setup.sharedSubagents.ensureEndpoint(setup.runtime, root, relay, config.SubagentKind, config.HandbackTool, setup.subagentRole != nil, nil)
 		if err != nil {
 			return nil, err
 		}
+	} else if err := setup.sharedSubagents.closeSocket(root); err != nil {
+		return nil, err
 	}
 	utilMCPActive, err := controller.reconcile(config.Harness, setup.sessionEnvironment, config.GithubSubscribe, subagents)
 	if err != nil {
@@ -4608,14 +4642,14 @@ func (g *inPlaceHarnessRestartGuard) Close() {
 // acknowledgement (reloadAck) discards one nobody claimed wherever the
 // reload is dropped.
 type committedReloadAction struct {
-	subagents      *SubagentEndpoint
-	root           string
-	capabilities   profileCapabilities
-	pending        core.PendingInPlaceReload
-	launchConfig   core.WorkerLaunchConfig
-	diskLaunch     core.WorkerLaunchConfig
-	environment    map[string]string
-	supervisorSpec AcpSupervisorSpec
+	sharedSubagents *sharedSubagents
+	root            string
+	capabilities    profileCapabilities
+	pending         core.PendingInPlaceReload
+	launchConfig    core.WorkerLaunchConfig
+	diskLaunch      core.WorkerLaunchConfig
+	environment     map[string]string
+	supervisorSpec  AcpSupervisorSpec
 
 	mu       sync.Mutex
 	gitSetup *gitSetup
@@ -4877,11 +4911,12 @@ func restartHarnessInPlaceResponse(ctx context.Context, envelope core.RelayReque
 	}
 	environment := preparation.environment
 	prepared := environment.launch
-	// A worker started without a sub-agent socket starts it now, once the
+	// A worker started without a sub-agent endpoint opens it now, once the
 	// launch is prepared, so a reload that brings in sub-agent tools finds it.
-	if environment.subagentRole != nil || launchConfig.GithubSubscribe {
-		if _, err := shared.ensureServing(core.CurrentRuntime(), relayRoot, relay, launchConfig.Harness,
-			launchConfig.SubagentKind, launchConfig.HandbackTool, preparationStatus); err != nil {
+	// The socket itself follows the committed launch.
+	if (environment.subagentRole != nil || launchConfig.GithubSubscribe) && shared.currentEndpoint() == nil {
+		if _, err := shared.ensureEndpoint(core.CurrentRuntime(), relayRoot, relay,
+			launchConfig.SubagentKind, launchConfig.HandbackTool, false, preparationStatus); err != nil {
 			prepared.Release()
 			if environment.gitSetup != nil {
 				environment.gitSetup.remove()
@@ -4899,8 +4934,8 @@ func restartHarnessInPlaceResponse(ctx context.Context, envelope core.RelayReque
 		candidateID = *request.CandidateID
 	}
 	action := &committedReloadAction{
-		subagents: shared.currentEndpoint(),
-		root:      relayRoot,
+		sharedSubagents: shared,
+		root:            relayRoot,
 		capabilities: profileCapabilities{
 			managedSubagent: environment.managedSubagent,
 			subagentRole:    environment.subagentRole,

@@ -2269,8 +2269,9 @@ func TestRestartHarnessInPlaceLazilyStartsSubagentSocket(t *testing.T) {
 	if err, joinErr := acceptor.Join(context.Background()); joinErr != nil || err != nil {
 		t.Fatal(joinErr, err)
 	}
-	if _, err := os.Lstat(socketPath); err != nil {
-		t.Fatalf("the socket was not bound: %v", err)
+	// The test receiver does not apply the committed transition.
+	if _, err := os.Lstat(socketPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the socket was bound before the reload committed: %v", err)
 	}
 	if shared.currentEndpoint() == nil {
 		t.Fatal("the owner serves no endpoint")
@@ -2287,6 +2288,82 @@ func TestRestartHarnessInPlaceLazilyStartsSubagentSocket(t *testing.T) {
 	if _, err := os.Lstat(socketPath); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("stopping the owner left the socket: %v", err)
 	}
+}
+
+func TestSubscriptionOnlyEndpointDoesNotExposeSubagentSocket(t *testing.T) {
+	root := t.TempDir()
+	relay := preparationTestRelay(t, root)
+	shared := &sharedSubagents{}
+	endpoint, err := shared.ensureEndpoint(core.CurrentRuntime(), root, relay, nil, false, false, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(root, SubagentSocket)
+	if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("a subscription-only endpoint bound the socket: %v", err)
+	}
+	changed := endpoint.generations().Changed()
+	type outcome struct {
+		result *core.SubagentToolResult
+		err    error
+	}
+	pending := make(chan outcome, 1)
+	caller := endpoint.clone()
+	go func() {
+		result, err := caller.execute(context.Background(), core.SubagentToolActionSubscribeGithub{Target: "#42"})
+		pending <- outcome{result, err}
+	}()
+	select {
+	case <-changed:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the request never reached the queue")
+	}
+	requests, _ := endpoint.snapshot()
+	if len(requests) != 1 {
+		t.Fatalf("requests = %v", requests)
+	}
+	requestID := requests[0].RequestID
+	if _, err := endpoint.claimRequests([]string{requestID}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := endpoint.Complete(core.SubagentToolResult{
+		RequestID:     requestID,
+		CompletedAtMs: core.EpochMillis(),
+		IsError:       false,
+		Message:       "{}",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case done := <-pending:
+		if done.err != nil || done.result.IsError {
+			t.Fatalf("result = %+v, %v", done.result, done.err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the subscription never completed")
+	}
+	if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("a subscription bound the socket: %v", err)
+	}
+	same, err := shared.ensureServing(core.CurrentRuntime(), root, relay, core.HarnessKindClaude, nil, false, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(path); err != nil {
+		t.Fatalf("serving did not bind the socket: %v", err)
+	}
+	first, firstResults := same.snapshot()
+	second, secondResults := endpoint.snapshot()
+	if !reflect.DeepEqual(first, second) || !reflect.DeepEqual(firstResults, secondResults) {
+		t.Fatal("serving opened another endpoint")
+	}
+	if err := shared.closeSocket(root); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("closing the socket left it: %v", err)
+	}
+	shared.stop()
 }
 
 // Hard-won: e2c147489: an in-place profile switch discarded Claude's agent and review tools.

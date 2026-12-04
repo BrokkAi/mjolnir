@@ -3572,12 +3572,12 @@ func (r *socketReply) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-// subagentsServe binds the sub-agent socket in `root` and serves it until
-// the returned guard is released.
-func subagentsServe(runtime *core.Runtime, root string, relay *RelayCell, harness core.HarnessKind, subagentKind *core.SubagentKind, handbackTool bool, presence *DaemonPresence) (*SubagentEndpoint, *subagentSocketGuard, error) {
+// subagentsOpenEndpoint opens this worker's in-process sub-agent endpoint,
+// without binding the socket a model's tools reach it through.
+func subagentsOpenEndpoint(root string, relay *RelayCell, subagentKind *core.SubagentKind, handbackTool bool, presence *DaemonPresence) (*SubagentEndpoint, error) {
 	endpoint, err := SubagentEndpointOpen(root)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	endpoint.presence = presence
 	// Preserve a closed gate if this worker restarts during Move recovery. A
@@ -3585,16 +3585,22 @@ func subagentsServe(runtime *core.Runtime, root string, relay *RelayCell, harnes
 	endpoint.relay = relay
 	endpoint.subagentKind = subagentKind
 	endpoint.handbackTool = handbackTool
+	return endpoint, nil
+}
+
+// subagentsServe binds the sub-agent socket in `root` and serves endpoint
+// through it until the returned guard is released.
+func subagentsServe(runtime *core.Runtime, root string, endpoint *SubagentEndpoint) (*subagentSocketGuard, error) {
 	path := filepath.Join(root, SubagentSocket)
 	_ = os.Remove(path)
 	listener, err := core.BindUnixListener(path)
 	if err != nil {
-		return nil, nil, fmt.Errorf("bind sub-agent socket %s: %w", path, err)
+		return nil, fmt.Errorf("bind sub-agent socket %s: %w", path, err)
 	}
 	listener.SetUnlinkOnClose(false)
 	if err := os.Chmod(path, 0o600); err != nil {
 		listener.Close()
-		return nil, nil, err
+		return nil, err
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	service := endpoint.clone()
@@ -3638,7 +3644,7 @@ func subagentsServe(runtime *core.Runtime, root string, relay *RelayCell, harnes
 		}
 	})
 	guard := socketGuard(path)
-	return endpoint, &subagentSocketGuard{cancel: cancel, task: task, socket: &guard}, nil
+	return &subagentSocketGuard{cancel: cancel, task: task, socket: &guard}, nil
 }
 
 // subagentSocketGuard stops the socket's accept loop and removes the socket

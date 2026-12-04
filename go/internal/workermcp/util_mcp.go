@@ -194,7 +194,7 @@ func utilMCPDefinition(name string) any {
 	}
 	if name == "gh_subscribe" {
 		definition.Set("annotations", jsonvalue.Object{
-			{Key: "readOnlyHint", Value: true},
+			{Key: "readOnlyHint", Value: false},
 			{Key: "destructiveHint", Value: false},
 			{Key: "idempotentHint", Value: true},
 		})

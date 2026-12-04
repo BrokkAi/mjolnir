@@ -44,6 +44,12 @@ func configureKimiSubagentMCP(root string, sessionID string, home string, role *
 	return configureKimiSubagentMCPWithGithub(root, sessionID, home, role, reviewTools, false)
 }
 
+// ensureServing opens the endpoint and serves its socket (Rust's test-only
+// SharedSubagents::ensure_serving).
+func (s *sharedSubagents) ensureServing(runtime *core.Runtime, root string, relay *RelayCell, _ core.HarnessKind, subagentKind *core.SubagentKind, handbackTool bool, preparation *core.Watch[preparationSnapshot]) (*SubagentEndpoint, error) {
+	return s.ensureEndpoint(runtime, root, relay, subagentKind, handbackTool, true, preparation)
+}
+
 // snapshot is the queued requests and the completed results (Rust's
 // test-only SubagentEndpoint::snapshot).
 func (e *SubagentEndpoint) snapshot() ([]core.SubagentToolRequest, []core.SubagentToolResult) {

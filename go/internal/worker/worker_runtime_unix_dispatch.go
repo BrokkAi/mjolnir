@@ -1526,6 +1526,18 @@ func applyHarnessReloadTransition(ctx context.Context, relay *RelayCell, monitor
 				return nil, err
 			}
 		}
+		// The listener follows the committed launch; a refused reload leaves
+		// the previous harness's socket unchanged.
+		var subagents *SubagentEndpoint
+		if action.capabilities.subagentRole != nil || launchConfig.GithubSubscribe {
+			subagents, err = action.sharedSubagents.ensureEndpoint(core.CurrentRuntime(), root, relay,
+				launchConfig.SubagentKind, launchConfig.HandbackTool, action.capabilities.subagentRole != nil, nil)
+			if err != nil {
+				return nil, err
+			}
+		} else if err := action.sharedSubagents.closeSocket(root); err != nil {
+			return nil, err
+		}
 		// Both paths have committed the launch. A crash before this line is
 		// settled when the next worker start adopts the same launch.
 		if err := func() error {
@@ -1554,7 +1566,7 @@ func applyHarnessReloadTransition(ctx context.Context, relay *RelayCell, monitor
 		transition.mailboxDeliveryMode = mailbox
 		utilMCPActive := false
 		if monitors.utilMCP != nil {
-			if utilMCPActive, err = monitors.utilMCP.reconcile(launchConfig.Harness, environment, launchConfig.GithubSubscribe, action.subagents); err != nil {
+			if utilMCPActive, err = monitors.utilMCP.reconcile(launchConfig.Harness, environment, launchConfig.GithubSubscribe, subagents); err != nil {
 				return nil, err
 			}
 		}
