@@ -378,7 +378,7 @@ fn a_lost_drain_response_keeps_mailbox_events_for_a_restarted_worker() {
         .join()
         .expect("lost-response relay server");
     let events = relay_events(&mut relay, "inspect-lost-lease");
-    assert!(events.iter().any(|event| matches!(
+    assert!(!events.iter().any(|event| matches!(
         event.observation,
         RelayObservation::MailboxHookLeaseCreated { .. }
     )));
@@ -623,18 +623,26 @@ fn mailbox_post_tool_use_hook_stays_empty_and_turn_boundaries_deliver() {
                 RelayObservation::MailboxHookLeaseCreated { .. }
             ))
             .count(),
-        1,
-        "only the turn-boundary drain may lease mailbox events"
+        0,
+        "hook leases stay process-local without journal writes"
     );
-    assert!(journal.iter().any(|record| matches!(
-        &record.observation,
-        RelayObservation::MailboxEventsDelivered {
-            event_keys,
-            path: mj_core::mailbox::MailboxDeliveryPath::ToolHook,
-            hook_event: Some(hook_event),
-            ..
-        } if event_keys.as_slice() == ["api:post-tool-use-guard"] && hook_event == "PostToolBatch"
-    )));
+    assert_eq!(
+        journal
+            .iter()
+            .filter(|record| matches!(
+                &record.observation,
+                RelayObservation::MailboxEventsDelivered {
+                    event_keys,
+                    path: mj_core::mailbox::MailboxDeliveryPath::ToolHook,
+                    hook_event: Some(hook_event),
+                    ..
+                } if event_keys.as_slice() == ["api:post-tool-use-guard"]
+                    && hook_event == "PostToolBatch"
+            ))
+            .count(),
+        1,
+        "only the turn-boundary drain may deliver mailbox events"
+    );
 }
 
 // Hard-won: #1492: OpenAI-backed Codex sessions were left waiting until turn end after #1277 suppressed every PostToolUse drain.
@@ -717,11 +725,10 @@ fn openai_codex_mailbox_hook_delivers_at_the_tool_boundary() {
             .iter()
             .filter(|record| matches!(
                 &record.observation,
-                RelayObservation::MailboxHookLeaseCreated { lease }
-                    if lease.hook_event == "PostToolUse"
+                RelayObservation::MailboxHookLeaseCreated { .. }
             ))
             .count(),
-        1
+        0
     );
 }
 

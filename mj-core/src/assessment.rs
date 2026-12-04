@@ -475,6 +475,66 @@ pub fn trim_middle(text: &str) -> String {
     )
 }
 
+fn append_trimmed(existing: &mut String, delta: &str) {
+    if delta.is_empty() {
+        return;
+    }
+    let marker_start = "\n[... ";
+    // `trim_middle` freezes the head at its last character boundary before
+    // MESSAGE_HEAD_BYTES and only produces strings longer than
+    // MESSAGE_HEAD_BYTES + MESSAGE_TAIL_BYTES with a tail of at most
+    // MESSAGE_TAIL_BYTES. In the resulting string byte 4096 may be inside
+    // the ASCII marker, so inspect the (at most three) earlier boundaries.
+    let head_end = if existing.len() > MESSAGE_HEAD_BYTES + MESSAGE_TAIL_BYTES {
+        (MESSAGE_HEAD_BYTES.saturating_sub(3)..=MESSAGE_HEAD_BYTES)
+            .rev()
+            .find(|&offset| {
+                existing.is_char_boundary(offset)
+                    && existing
+                        .get(offset..)
+                        .is_some_and(|rest| rest.starts_with(marker_start))
+            })
+    } else {
+        None
+    };
+    if let Some(head_end) = head_end {
+        let count_start = head_end + marker_start.len();
+        let Some(suffix_offset) = existing[count_start..].find(TRIM_MIDDLE_MARKER_SUFFIX) else {
+            append_unmarked(existing, delta);
+            return;
+        };
+        let count_end = count_start + suffix_offset;
+        let count_text = &existing[count_start..count_end];
+        let tail_start = count_end + TRIM_MIDDLE_MARKER_SUFFIX.len();
+        if !count_text.is_empty()
+            && count_text.bytes().all(|byte| byte.is_ascii_digit())
+            && existing.len() - tail_start <= MESSAGE_TAIL_BYTES
+            && let Ok(prev_omitted) = count_text.parse::<usize>()
+        {
+            let mut tail_buf = String::with_capacity(existing.len() - tail_start + delta.len());
+            tail_buf.push_str(&existing[tail_start..]);
+            tail_buf.push_str(delta);
+            let drop_bytes =
+                tail_buf.ceil_char_boundary(tail_buf.len().saturating_sub(MESSAGE_TAIL_BYTES));
+            let new_omitted = prev_omitted.saturating_add(drop_bytes);
+            *existing = format!(
+                "{}\n[... {new_omitted}{TRIM_MIDDLE_MARKER_SUFFIX}{}",
+                &existing[..head_end],
+                &tail_buf[drop_bytes..]
+            );
+            return;
+        }
+    }
+    append_unmarked(existing, delta);
+}
+
+fn append_unmarked(existing: &mut String, delta: &str) {
+    existing.push_str(delta);
+    if existing.len() > MESSAGE_HEAD_BYTES + MESSAGE_TAIL_BYTES {
+        *existing = trim_middle(existing);
+    }
+}
+
 impl ContextHistory {
     fn user_bytes(&self) -> usize {
         self.messages
@@ -700,10 +760,7 @@ impl ContextHistory {
                 .is_some_and(|m| m.role == "assistant" && m.id == id)
         {
             let last = self.messages.last_mut().expect("checked above");
-            last.text.push_str(text);
-            if last.text.len() > MESSAGE_HEAD_BYTES + MESSAGE_TAIL_BYTES {
-                last.text = trim_middle(&last.text);
-            }
+            append_trimmed(&mut last.text, text);
         } else {
             self.final_reply_omitted = false;
             self.messages.push(EvidenceMessage {
@@ -798,6 +855,57 @@ impl Checkpoint {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn append_in_chunks(text: &str, chunk_bytes: &[usize]) -> String {
+        let mut result = String::new();
+        let mut offset = 0;
+        let mut chunk_index = 0;
+        while offset < text.len() {
+            let requested_end =
+                (offset + chunk_bytes[chunk_index % chunk_bytes.len()]).min(text.len());
+            let end = text.ceil_char_boundary(requested_end);
+            append_trimmed(&mut result, &text[offset..end]);
+            offset = end;
+            chunk_index += 1;
+        }
+        result
+    }
+
+    #[test]
+    fn incremental_trim_is_invariant_under_ascii_chunking() {
+        let input = format!("{}{}", "a".repeat(6145), "b".repeat(10));
+        let expected = trim_middle(&input);
+        let output = append_in_chunks(&input, &[6145, 10]);
+        assert_eq!(output, expected);
+        assert!(output.contains(&format!("\n[... 11{TRIM_MIDDLE_MARKER_SUFFIX}")));
+    }
+
+    #[test]
+    fn incremental_trim_is_invariant_for_multibyte_boundaries_and_chunks() {
+        let pattern = "é界🙂";
+        let input: String = pattern.chars().cycle().take(3000).collect();
+        let expected = trim_middle(&input);
+        for chunks in [&[1][..], &[7], &[100], &[4097], &[6145, 10]] {
+            assert_eq!(
+                append_in_chunks(&input, chunks),
+                expected,
+                "chunks={chunks:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn appending_to_persisted_trimmed_text_does_not_count_its_marker() {
+        let original = format!("{}{}", "a".repeat(6145), "b".repeat(10));
+        let mut persisted = trim_middle(&original);
+        let delta = "c".repeat(25);
+        append_trimmed(&mut persisted, &delta);
+        assert_eq!(persisted, trim_middle(&(original + &delta)));
+
+        let mut short = "short text".to_owned();
+        append_trimmed(&mut short, "");
+        assert_eq!(short, "short text");
+    }
     fn verdict(failure: Failure, input: Input, work: Work) -> Verdict {
         Verdict {
             failure: Judgment {

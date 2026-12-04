@@ -383,6 +383,7 @@ pub enum NativeSessionHistory {
 /// observations newer than the durable controller acknowledgement. Operation-owned
 /// command receipts survive separately until their consumers finish.
 pub struct DurableRelay {
+    active_hook_lease: Option<mj_core::relay::MailboxHookLease>,
     // Process-local measurements; relay mutations are serialized by RelayCell.
     pub(crate) timing: RelayTiming,
     /// Immutable input supplied when this worker was created; execution and
@@ -1341,6 +1342,7 @@ impl DurableRelay {
                 .unwrap_or_default(),
             mailbox_delivery_mode: None,
             snapshot,
+            active_hook_lease: None,
             local_turn: LocalTurnReport::default(),
             handback_tool: false,
             pending_local_finish: None,

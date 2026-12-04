@@ -327,6 +327,7 @@ impl DurableRelay {
             || !self.snapshot.queued_prompts.is_empty()
             || self.snapshot.active_prompt.is_some()
             || self.snapshot.mailbox_hook_lease.is_some()
+            || self.active_hook_lease.is_some()
             || self
                 .snapshot
                 .pending_mailbox_events
@@ -487,5 +488,36 @@ impl RelayCell {
             .submit_command(command_id, RelayCommand::RecordLocalFinish { receipt })?
             .map_err(|error| anyhow!("record local finish: {error:?}"))?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod hook_lease_tests {
+    use super::*;
+
+    #[test]
+    fn reporting_blocks_steering_only_mailbox_hook_lease() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut relay = DurableRelay::open(temp.path(), "reporting-lease", "test").unwrap();
+        let reportable = |relay: &DurableRelay| {
+            relay
+                .reportable_local_finish(1, 2, "prompt", None, "end_turn", None, None)
+                .is_some()
+        };
+        assert!(reportable(&relay));
+        relay.active_hook_lease = Some(mj_core::relay::MailboxHookLease {
+            lease_id: "steering-only".into(),
+            events: Vec::new(),
+            hook_event: "PostToolBatch".into(),
+            expires_at_ms: i64::MAX,
+            steering: Some(mj_core::relay::MailboxHookSteering {
+                command_id: "steer".into(),
+                active_prompt_id: "active".into(),
+                queued_prompt_id: "queued".into(),
+            }),
+        });
+        assert!(!reportable(&relay));
+        relay.active_hook_lease = None;
+        assert!(reportable(&relay));
     }
 }

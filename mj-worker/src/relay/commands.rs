@@ -231,9 +231,9 @@ impl DurableRelay {
             bail!("boundary steer command changed before its turn ended");
         }
         if self
-            .snapshot
-            .mailbox_hook_lease
+            .active_hook_lease
             .as_ref()
+            .or(self.snapshot.mailbox_hook_lease.as_ref())
             .and_then(|lease| lease.steering.as_ref())
             .is_some_and(|leased| {
                 leased.command_id == steering.command_id
@@ -2292,7 +2292,9 @@ impl DurableRelay {
         // Mailbox and user input share the same serialized steering decision.
         // Claim the events into the durable queue before dispatch, so a hook,
         // retry, restart or idle wake cannot also deliver them.
-        if (self.acp_can_steer_mailbox_wake() && self.snapshot.mailbox_hook_lease.is_none())
+        if (self.acp_can_steer_mailbox_wake()
+            && self.snapshot.mailbox_hook_lease.is_none()
+            && self.active_hook_lease.is_none())
             || (self.snapshot.in_place_move_hold.is_none()
                 && self.codex_parent_steering()
                 && self.snapshot.queued_prompts.is_empty()
@@ -3517,9 +3519,7 @@ impl DurableRelay {
         else {
             if self.mailbox_wake_is_allowed() {
                 let parent_only = if self.is_codex() {
-                    self.snapshot
-                        .pending_mailbox_events
-                        .iter()
+                    self.unleased_pending_mailbox_events()
                         .find(|event| event.wake)
                         .map(|event| event.is_parent_message())
                 } else {
@@ -3554,11 +3554,10 @@ impl DurableRelay {
     }
 
     fn mailbox_wake_is_allowed(&self) -> bool {
-        self.snapshot.mailbox_hook_lease.is_none()
+        self.active_hook_lease.is_none()
+            && self.snapshot.mailbox_hook_lease.is_none()
             && self
-                .snapshot
-                .pending_mailbox_events
-                .iter()
+                .unleased_pending_mailbox_events()
                 .any(|event| event.wake)
             && mj_core::activity::can_submit(&self.activity_facts())
             && !self.turn_cancellation_pending()
@@ -3603,16 +3602,29 @@ impl DurableRelay {
                 if events.iter().all(mj_core::mailbox::MailboxEvent::is_parent_message))
     }
 
+    fn unleased_pending_mailbox_events(
+        &self,
+    ) -> impl Iterator<Item = &mj_core::mailbox::MailboxEvent> {
+        let leased_keys: std::collections::HashSet<&str> = self
+            .active_hook_lease
+            .iter()
+            .chain(self.snapshot.mailbox_hook_lease.iter())
+            .flat_map(|lease| &lease.events)
+            .map(|leased| leased.key.as_str())
+            .collect();
+        self.snapshot
+            .pending_mailbox_events
+            .iter()
+            .filter(move |event| !leased_keys.contains(event.key.as_str()))
+    }
+
     fn pending_mailbox_partition(
         &self,
         parent_partition: Option<bool>,
     ) -> impl Iterator<Item = &mj_core::mailbox::MailboxEvent> {
-        self.snapshot
-            .pending_mailbox_events
-            .iter()
-            .filter(move |event| {
-                parent_partition.is_none_or(|parent| event.is_parent_message() == parent)
-            })
+        self.unleased_pending_mailbox_events().filter(move |event| {
+            parent_partition.is_none_or(|parent| event.is_parent_message() == parent)
+        })
     }
 
     fn enqueue_mailbox_wake(&mut self, parent_partition: Option<bool>) -> Result<()> {
@@ -3735,9 +3747,7 @@ impl DurableRelay {
         }
         if self.acp_can_steer_mailbox_wake()
             && self
-                .snapshot
-                .pending_mailbox_events
-                .iter()
+                .unleased_pending_mailbox_events()
                 .any(|event| event.wake)
         {
             return Ok(RelayResponsePayload::MailboxDrained {
@@ -3758,8 +3768,22 @@ impl DurableRelay {
                 contexts: Vec::new(),
             });
         }
+        if self.has_live_checkpoint_cut()
+            || self.close_pending()
+            || matches!(
+                self.snapshot.execution,
+                RelayExecutionState::Closing | RelayExecutionState::Closed
+            )
+        {
+            return Ok(RelayResponsePayload::MailboxDrained {
+                lease_id: None,
+                text: None,
+                count: 0,
+                contexts: Vec::new(),
+            });
+        }
         self.expire_mailbox_hook_lease_at(epoch_millis())?;
-        if self.snapshot.mailbox_hook_lease.is_some() {
+        if self.active_hook_lease.is_some() || self.snapshot.mailbox_hook_lease.is_some() {
             return Ok(RelayResponsePayload::MailboxDrained {
                 lease_id: None,
                 text: None,
@@ -3803,12 +3827,7 @@ impl DurableRelay {
         }
         let text = contexts.join("\n\n");
         let count = events.len() + usize::from(hook_steering.is_some());
-        self.append_relay_event(
-            None,
-            RelayObservation::MailboxHookLeaseCreated {
-                lease: lease.clone(),
-            },
-        )?;
+        self.active_hook_lease = Some(lease.clone());
         Ok(RelayResponsePayload::MailboxDrained {
             lease_id: Some(lease.lease_id),
             text: Some(text),
@@ -3824,7 +3843,7 @@ impl DurableRelay {
     }
 
     pub(super) fn ack_mailbox(&mut self, lease_id: &str) -> Result<RelayResponsePayload> {
-        let Some(lease) = self.snapshot.mailbox_hook_lease.as_ref() else {
+        let Some(lease) = self.active_hook_lease.as_ref() else {
             return Ok(RelayResponsePayload::MailboxAcknowledged {
                 acknowledged: false,
             });
@@ -3835,13 +3854,13 @@ impl DurableRelay {
             });
         }
         let events = lease.events.clone();
-        let event_keys = events.iter().map(|event| event.key.clone()).collect();
+        let event_keys: Vec<_> = events.iter().map(|event| event.key.clone()).collect();
         let hook_event = lease.hook_event.clone();
         let steering = lease.steering.clone();
         let command_id = steering
             .as_ref()
             .map(|steering| steering.command_id.clone());
-        self.append_relay_event(
+        self.append_hook_ack(
             command_id.as_deref(),
             RelayObservation::MailboxEventsDelivered {
                 event_keys,
@@ -3849,7 +3868,7 @@ impl DurableRelay {
                 prompt_command_id: None,
                 hook_event: Some(hook_event),
                 events,
-                lease_id: Some(lease_id.to_owned()),
+                lease_id: None,
                 steering,
             },
         )?;
@@ -3858,9 +3877,9 @@ impl DurableRelay {
 
     fn expire_mailbox_hook_lease_at(&mut self, now_ms: i64) -> Result<()> {
         if self
-            .snapshot
-            .mailbox_hook_lease
+            .active_hook_lease
             .as_ref()
+            .or(self.snapshot.mailbox_hook_lease.as_ref())
             .is_some_and(|lease| lease.expires_at_ms <= now_ms)
         {
             self.return_mailbox_hook_lease(mj_core::relay::MailboxHookLeaseReturnReason::Timeout)?;
@@ -3869,9 +3888,9 @@ impl DurableRelay {
     }
 
     pub fn mailbox_hook_lease_deadline(&self) -> Option<i64> {
-        self.snapshot
-            .mailbox_hook_lease
+        self.active_hook_lease
             .as_ref()
+            .or(self.snapshot.mailbox_hook_lease.as_ref())
             .map(|lease| lease.expires_at_ms)
     }
 
@@ -3892,6 +3911,7 @@ impl DurableRelay {
         &mut self,
         reason: mj_core::relay::MailboxHookLeaseReturnReason,
     ) -> Result<()> {
+        self.active_hook_lease = None;
         let Some(lease_id) = self
             .snapshot
             .mailbox_hook_lease

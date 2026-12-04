@@ -2378,9 +2378,6 @@ pub fn apply_relay_event(snapshot: &mut RelaySnapshot, event: &RelayEvent) -> Re
                     Some("PostToolUse" | "PostToolBatch"),
                     None,
                 ) => {
-                    if steering.is_some() {
-                        bail!("legacy tool-hook claim cannot complete a steer");
-                    }
                     let mut claimed = Vec::with_capacity(event_keys.len());
                     for key in event_keys {
                         let Some(mailbox_event) = snapshot
