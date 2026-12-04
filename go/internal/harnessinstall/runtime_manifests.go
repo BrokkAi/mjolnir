@@ -17,6 +17,9 @@ import (
 //go:embed assets/mise/runtime.json
 var miseRuntimeJSON []byte
 
+//go:embed assets/slopcop/runtime.json
+var slopcopRuntimeJSON []byte
+
 type MiseArtifact struct {
 	Version string `json:"version"`
 	URL     string `json:"url"`
@@ -79,6 +82,8 @@ func runtimeManifest(kind string) (any, error) {
 		text, version, field = opencodeRuntimeJSON, core.OpencodeVersion, "version"
 	case "antigravity":
 		text, version, field = antigravityRuntimeJSON, core.AntigravityVersion, "version"
+	case "slopcop":
+		text, version, field = slopcopRuntimeJSON, core.SlopcopVersion, "version"
 	default:
 		return nil, fmt.Errorf("unknown runtime manifest %s", kind)
 	}
@@ -192,6 +197,8 @@ func runtimeArtifactFromMetadata(kind string, metadata any, key string) (Runtime
 			return RuntimeArtifact{}, err
 		}
 		filename = url[strings.LastIndexByte(url, '/')+1:]
+	case "slopcop":
+		filename = fmt.Sprintf("slopcop_v%s_%s.tar.gz", core.SlopcopVersion, target)
 	default:
 		return RuntimeArtifact{}, fmt.Errorf("unknown runtime %s", kind)
 	}
@@ -211,6 +218,8 @@ func runtimeArtifactFromMetadata(kind string, metadata any, key string) (Runtime
 		if url, err = field("url"); err != nil {
 			return RuntimeArtifact{}, err
 		}
+	case "slopcop":
+		url = fmt.Sprintf("https://github.com/BrokkAi/slopcop/releases/download/v%s/%s", core.SlopcopVersion, filename)
 	}
 	shaField := "sha256"
 	if kind == "muse" {

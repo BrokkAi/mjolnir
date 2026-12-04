@@ -395,6 +395,27 @@ func harnessStage(base *ImageBase, platform string, harnesses []core.HarnessKind
 	return stage.String(), copies.String(), labels, nil
 }
 
+// slopcopStage is the pinned slopcop for the generic base image. A session
+// borrows the controller's slopcop login (core's slopcop), and its `slopcop`
+// wrapper runs whichever binary PATH provides, so the default image has to
+// carry one. The archive stays in the disposable stage; the license travels
+// with the binary.
+func slopcopStage(base *ImageBase, platform string) (string, string, error) {
+	arch, err := PlatformArch(platform)
+	if err != nil {
+		return "", "", err
+	}
+	artifact, err := runtimeArtifact("slopcop", "linux-"+arch)
+	if err != nil {
+		return "", "", err
+	}
+	const dir = "/opt/mj-slopcop"
+	stage := fmt.Sprintf("FROM %s AS mj-slopcop\nUSER root\nADD --checksum=sha256:%s %s /tmp/mj-slopcop.tar.gz\nRUN mkdir -p %s && tar -xzOf /tmp/mj-slopcop.tar.gz slopcop > %s/slopcop && tar -xzOf /tmp/mj-slopcop.tar.gz LICENSE > %s/LICENSE && chmod 0755 %s/slopcop && [ \"$(%s/slopcop version)\" = 'slopcop version v%s' ]\n",
+		base.Reference, artifact.Sha256, artifact.URL, dir, dir, dir, dir, dir, core.SlopcopVersion)
+	copies := fmt.Sprintf("COPY --from=mj-slopcop %s/slopcop /usr/local/bin/slopcop\nCOPY --from=mj-slopcop %s/LICENSE /usr/share/doc/slopcop/LICENSE\n", dir, dir)
+	return stage, copies, nil
+}
+
 // SessionBaseContainerfile is a generic base image baking every pinned
 // harness, with no project layers.
 func SessionBaseContainerfile(base *ImageBase, platform string) (string, error) {
@@ -422,6 +443,10 @@ func SessionBaseContainerfile(base *ImageBase, platform string) (string, error) 
 	if err != nil {
 		return "", err
 	}
+	slopcopStageText, slopcopCopies, err := slopcopStage(base, platform)
+	if err != nil {
+		return "", err
+	}
 	userLine := base.User
 	if userLine == "" {
 		userLine = "root"
@@ -430,5 +455,5 @@ func SessionBaseContainerfile(base *ImageBase, platform string) (string, error) 
 	if workdir == "" {
 		workdir = "/"
 	}
-	return fmt.Sprintf("%sFROM %s\nUSER root\n%s%sUSER %s\nWORKDIR %s\n", stage, base.Reference, copies, labels, userLine, harnessJSONString(workdir)), nil
+	return fmt.Sprintf("%s%sFROM %s\nUSER root\n%s%s%sUSER %s\nWORKDIR %s\n", stage, slopcopStageText, base.Reference, copies, slopcopCopies, labels, userLine, harnessJSONString(workdir)), nil
 }

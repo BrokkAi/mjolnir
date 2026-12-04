@@ -52,6 +52,13 @@ const DshACPMinimumNodeVersion = "24.9.0"
 // https://github.com/jdx/mise/releases/download/v2026.11.9/SHASUMS256.txt
 const MiseVersion = "2026.11.9"
 
+// SlopcopVersion is the slopcop release baked into the default session
+// image, where the session's `slopcop` wrapper runs it with the login
+// Mjolnir syncs. Keep in lockstep with
+// `mj-harness-install/assets/slopcop/runtime.json`. Archive hashes:
+// https://github.com/BrokkAi/slopcop/releases/download/v0.0.31/checksums.txt
+const SlopcopVersion = "0.0.31"
+
 // ManagedHarnessManifest is the install receipt written by the worker and
 // checked by managed clients. Serialized with deny_unknown_fields.
 type ManagedHarnessManifest struct {
