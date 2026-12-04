@@ -321,6 +321,21 @@ fn queued_id(snapshot: &RelaySnapshot) -> Option<String> {
     ) {
         return None;
     }
+    if matches!(
+        step(
+            &mut machine,
+            DispatchEvent::SteeringQueueAllowed {
+                command_id: snapshot
+                    .queued_prompts
+                    .first()
+                    .map(|q| q.command_id.clone()),
+            }
+        )
+        .pop(),
+        Some(DispatchEffect::SteeringQueueAllowed(false))
+    ) {
+        return None;
+    }
     snapshot
         .queued_prompts
         .first()

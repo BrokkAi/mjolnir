@@ -13,6 +13,16 @@ pub enum RetryKind {
     Capacity { pending_close: bool },
 }
 
+pub struct AutomaticSteerContext {
+    pub enabled: bool,
+    pub checkpoint_only: bool,
+    pub held_claude_turn: bool,
+    pub antigravity: bool,
+    pub hook_turn_end: bool,
+    pub pending_checkpoint: bool,
+    pub pending_close: bool,
+}
+
 /// Whether an automatic retry may enter the queue at this instant.
 fn may_retry_dispatch_now(
     snapshot: &RelaySnapshot,
@@ -107,6 +117,18 @@ pub enum DispatchEvent {
         now_ms: i64,
     },
     QueuedDispatchHold,
+    SteeringQueueAllowed {
+        command_id: Option<String>,
+    },
+    ValidateSteer {
+        command: RelayCommand,
+        primary: Option<RelayCommand>,
+        interrupt: Option<RelayCommand>,
+    },
+    ResolveSteer {
+        steering_id: String,
+    },
+    AutomaticSteer(AutomaticSteerContext),
     SelectClaims {
         maximum: usize,
         max_checkpoint_ordinal: Option<u64>,
@@ -144,6 +166,10 @@ pub enum DispatchEffect {
     Outcome(anyhow::Result<RelayObservation>),
     Claimable(Vec<(u64, String)>),
     QueuedDispatchHeld(bool),
+    SteeringQueueAllowed(bool),
+    SteerValid(bool),
+    SteerResolution(Result<(), &'static str>),
+    AutomaticSteerAllowed(bool),
     RetryAllowed(bool),
     RecoveryCommands(Vec<String>),
     RecoveryCommand(RecoveryCommand),
@@ -255,6 +281,65 @@ pub fn step(machine: &mut DispatchMachine<'_>, event: DispatchEvent) -> Vec<Disp
         DispatchEvent::QueuedDispatchHold => vec![DispatchEffect::QueuedDispatchHeld(
             queued_dispatch_held(machine.snapshot()),
         )],
+        DispatchEvent::SteeringQueueAllowed { command_id } => {
+            vec![DispatchEffect::SteeringQueueAllowed(
+                super::SteeringOperation::allows_queued_command(
+                    machine.snapshot().steering.as_ref(),
+                    command_id.as_deref(),
+                ),
+            )]
+        }
+        DispatchEvent::ValidateSteer {
+            command,
+            primary,
+            interrupt,
+        } => {
+            vec![DispatchEffect::SteerValid(
+                primary.as_ref() == Some(&command) || interrupt.as_ref() == Some(&command),
+            )]
+        }
+        DispatchEvent::ResolveSteer { steering_id } => {
+            let snapshot = machine.snapshot();
+            let result = match snapshot
+                .steering
+                .as_ref()
+                .filter(|s| s.command_id == steering_id)
+            {
+                None => Err(super::public_refusal::STEERING_CHANGED),
+                Some(steering)
+                    if steering.uncertain_held_prompt().is_none()
+                        || snapshot.active_prompt.is_some() =>
+                {
+                    Err(super::public_refusal::WAIT_ORIGINAL_TURN)
+                }
+                Some(_) => Ok(()),
+            };
+            vec![DispatchEffect::SteerResolution(result)]
+        }
+        DispatchEvent::AutomaticSteer(context) => {
+            let snapshot = machine.snapshot();
+            let allowed = context.enabled
+                && !context.checkpoint_only
+                && !context.held_claude_turn
+                && !(context.antigravity && !snapshot.pending_elicitations.is_empty())
+                && !context.hook_turn_end
+                && snapshot.active_prompt.as_ref().is_some_and(|prompt| {
+                    snapshot
+                        .dispatches
+                        .get(&prompt.command_id)
+                        .is_some_and(|d| d.state == RelayDispatchState::InFlight)
+                        && snapshot.cancelling_prompt_id.is_none()
+                        && snapshot.checkpoint_barrier.is_none()
+                        && !context.pending_checkpoint
+                        && !context.pending_close
+                        && !snapshot.steering.as_ref().is_some_and(|steering| {
+                            steering.holds_queue()
+                                || (steering.active_prompt_id == prompt.command_id
+                                    && steering.status != super::SteeringStatus::Applied)
+                        })
+                });
+            vec![DispatchEffect::AutomaticSteerAllowed(allowed)]
+        }
         DispatchEvent::ValidateCompletion { command_id } => {
             let decision = (|| {
                 let dispatch = machine
