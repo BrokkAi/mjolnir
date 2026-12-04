@@ -88,7 +88,7 @@ fn normalized(value: &mut serde_json::Value, key: &str) {
         _ => {}
     }
 }
-fn image(snapshot: &RelaySnapshot) -> serde_json::Value {
+pub(super) fn image(snapshot: &RelaySnapshot) -> serde_json::Value {
     let mut value = serde_json::to_value(snapshot).unwrap();
     normalized(&mut value, "");
     value
@@ -194,7 +194,7 @@ struct RelayModel {
     holds: u8,
 }
 
-fn prompt() -> RelayCommand {
+pub(super) fn prompt() -> RelayCommand {
     RelayCommand::Prompt {
         prompt: vec![ContentBlock::from("original")],
     }
@@ -208,14 +208,14 @@ fn close() -> RelayCommand {
         },
     }
 }
-fn apply(snapshot: &mut RelaySnapshot, observation: &RelayObservation) {
+pub(super) fn apply(snapshot: &mut RelaySnapshot, observation: &RelayObservation) {
     let ordinal = snapshot.latest_ordinal + 1;
     snapshot
         .apply_stateful_observation(observation.stateful().unwrap(), ordinal, 0, "digest")
         .unwrap();
     snapshot.advance_frontier(ordinal, "digest".into());
 }
-fn add(snapshot: &mut RelaySnapshot, id: &str, command: RelayCommand, ordinal: u64) {
+pub(super) fn add(snapshot: &mut RelaySnapshot, id: &str, command: RelayCommand, ordinal: u64) {
     snapshot.dispatches.insert(
         id.into(),
         RelayDispatchRecord {

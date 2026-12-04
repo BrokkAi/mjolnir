@@ -572,11 +572,13 @@ impl DurableRelay {
                 if matches!(
                     step(
                         &mut machine,
-                        DispatchEvent::ValidateSteer {
-                            command: command.clone(),
-                            primary: controls.primary.map(|action| action.command),
-                            interrupt: controls.interrupt,
-                        }
+                        DispatchEvent::ValidateSteer(Box::new(
+                            mj_core::relay::dispatch_machine::SteerValidation {
+                                command: command.clone(),
+                                primary: controls.primary.map(|action| action.command),
+                                interrupt: controls.interrupt,
+                            }
+                        ))
                     )
                     .pop(),
                     Some(DispatchEffect::SteerValid(true))

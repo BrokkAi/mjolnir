@@ -23,6 +23,12 @@ pub struct AutomaticSteerContext {
     pub pending_close: bool,
 }
 
+pub struct SteerValidation {
+    pub command: RelayCommand,
+    pub primary: Option<RelayCommand>,
+    pub interrupt: Option<RelayCommand>,
+}
+
 /// Whether an automatic retry may enter the queue at this instant.
 fn may_retry_dispatch_now(
     snapshot: &RelaySnapshot,
@@ -120,15 +126,13 @@ pub enum DispatchEvent {
     SteeringQueueAllowed {
         command_id: Option<String>,
     },
-    ValidateSteer {
-        command: RelayCommand,
-        primary: Option<RelayCommand>,
-        interrupt: Option<RelayCommand>,
-    },
+    ValidateSteer(Box<SteerValidation>),
     ResolveSteer {
         steering_id: String,
     },
     AutomaticSteer(AutomaticSteerContext),
+    SteeringTransition(super::SteeringEvent),
+    FinalizeSteering,
     SelectClaims {
         maximum: usize,
         max_checkpoint_ordinal: Option<u64>,
@@ -170,6 +174,8 @@ pub enum DispatchEffect {
     SteerValid(bool),
     SteerResolution(Result<(), &'static str>),
     AutomaticSteerAllowed(bool),
+    SteeringState(Option<super::SteeringOperation>),
+    FinalizeSteering(bool),
     RetryAllowed(bool),
     RecoveryCommands(Vec<String>),
     RecoveryCommand(RecoveryCommand),
@@ -289,11 +295,12 @@ pub fn step(machine: &mut DispatchMachine<'_>, event: DispatchEvent) -> Vec<Disp
                 ),
             )]
         }
-        DispatchEvent::ValidateSteer {
-            command,
-            primary,
-            interrupt,
-        } => {
+        DispatchEvent::ValidateSteer(validation) => {
+            let SteerValidation {
+                command,
+                primary,
+                interrupt,
+            } = *validation;
             vec![DispatchEffect::SteerValid(
                 primary.as_ref() == Some(&command) || interrupt.as_ref() == Some(&command),
             )]
@@ -339,6 +346,23 @@ pub fn step(machine: &mut DispatchMachine<'_>, event: DispatchEvent) -> Vec<Disp
                         })
                 });
             vec![DispatchEffect::AutomaticSteerAllowed(allowed)]
+        }
+        DispatchEvent::SteeringTransition(transition) => {
+            let mut steering = machine.snapshot().steering.clone();
+            transition.apply(&mut steering);
+            vec![DispatchEffect::SteeringState(steering)]
+        }
+        DispatchEvent::FinalizeSteering => {
+            let snapshot = machine.snapshot();
+            vec![DispatchEffect::FinalizeSteering(
+                super::SteeringEvent::needs_finalization(
+                    snapshot.steering.as_ref(),
+                    snapshot
+                        .queued_prompts
+                        .iter()
+                        .map(|q| q.command_id.as_str()),
+                ),
+            )]
         }
         DispatchEvent::ValidateCompletion { command_id } => {
             let decision = (|| {
@@ -518,3 +542,5 @@ pub fn step(machine: &mut DispatchMachine<'_>, event: DispatchEvent) -> Vec<Disp
 
 #[cfg(test)]
 mod model;
+#[cfg(test)]
+mod steering_model;
