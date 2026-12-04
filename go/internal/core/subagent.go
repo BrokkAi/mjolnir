@@ -2561,6 +2561,29 @@ func SubagentReportKey(parent, child string, identity *SubagentFinishIdentity) s
 	return "subagent-finished-" + LowerHex(digest[:])
 }
 
+// SubagentUnansweredCorrectionKey is the stable outbox identity for the
+// correction that names a finish's unanswered messages when the child's
+// worker already delivered the finish itself.
+//
+// The prefix stays under subagent-finished- so the report scans that find
+// finish rows by that prefix also find corrections. Its inputs include the
+// unanswered keys, so a correction is distinct from the local finish key and
+// a repeated reconciliation of the same set stays idempotent.
+func SubagentUnansweredCorrectionKey(parent, child string, identity *SubagentFinishIdentity, unansweredEventKeys []string) string {
+	keys := slices.Clone(unansweredEventKeys)
+	if keys == nil {
+		keys = []string{}
+	}
+	slices.Sort(keys)
+	keys = slices.Compact(keys)
+	encoded, err := SerdeJSON([]any{"unanswered-correction", parent, child, identity, keys})
+	if err != nil {
+		panic(fmt.Sprintf("finish identity and unanswered keys serialize: %v", err))
+	}
+	digest := sha256.Sum256(encoded)
+	return "subagent-finished-unanswered-" + LowerHex(digest[:])
+}
+
 // ValidateHandbackMessage refuses an empty report and one longer than kind
 // allows.
 func ValidateHandbackMessage(kind SubagentKind, message string) error {

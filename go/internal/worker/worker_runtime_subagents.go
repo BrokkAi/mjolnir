@@ -3246,6 +3246,20 @@ func (e *SubagentEndpoint) waitForDaemonResult(ctx context.Context, requestID, t
 // Complete records the daemon's result for a request; it reports whether a
 // live waiter in this worker receives it.
 func (e *SubagentEndpoint) Complete(result core.SubagentToolResult) (bool, error) {
+	return e.completeWith(result, false)
+}
+
+// completeLocal completes a request this worker answered without ever
+// queueing it for the daemon (today, a locally settled handback).
+//
+// Such a reply needs no daemon acknowledgement: the daemon never saw the
+// request and must not be asked to retire a receipt for it, or a long outage
+// of local handbacks fills the 512-slot admission bound.
+func (e *SubagentEndpoint) completeLocal(result core.SubagentToolResult) (bool, error) {
+	return e.completeWith(result, true)
+}
+
+func (e *SubagentEndpoint) completeWith(result core.SubagentToolResult, daemonAcknowledged bool) (bool, error) {
 	requestID := result.RequestID
 	e.state.mu.Lock()
 	if _, ok := e.state.state.completions[requestID]; ok {
@@ -3253,7 +3267,7 @@ func (e *SubagentEndpoint) Complete(result core.SubagentToolResult) (bool, error
 		return true, nil
 	}
 	delivered := e.state.state.liveWaiters[requestID] > 0
-	if err := e.storeResult(&e.state.state, result); err != nil {
+	if err := e.storeResultWith(&e.state.state, result, daemonAcknowledged); err != nil {
 		e.state.mu.Unlock()
 		return false, err
 	}
@@ -3262,9 +3276,14 @@ func (e *SubagentEndpoint) Complete(result core.SubagentToolResult) (bool, error
 	return delivered, nil
 }
 
-func (e *SubagentEndpoint) storeResult(state *queueState, result core.SubagentToolResult) error {
+func (e *SubagentEndpoint) storeResultWith(state *queueState, result core.SubagentToolResult, daemonAcknowledged bool) error {
 	requestID := result.RequestID
 	next := state.clone()
+	// A local reply was never admitted, so the daemon never saw it and never
+	// needs to acknowledge it. If it were queued, keep the ordinary receipt
+	// path.
+	_, queued := next.requests[requestID]
+	neverQueued := !queued
 	delete(next.requests, requestID)
 	delete(next.claimedRequests, requestID)
 	delete(next.pendingLocalReviewRequests, requestID)
@@ -3291,6 +3310,10 @@ func (e *SubagentEndpoint) storeResult(state *queueState, result core.SubagentTo
 		return err
 	}
 	next.completions[requestID] = core.SubagentCompletionFrom(&result)
+	if daemonAcknowledged && neverQueued {
+		// No page will ever carry this completion to the daemon.
+		next.daemonAcknowledged[requestID] = struct{}{}
+	}
 	if err := e.retireReceipts(&next); err != nil {
 		return err
 	}
@@ -3587,7 +3610,7 @@ func subagentsServeOne(ctx context.Context, stream net.Conn, endpoint *SubagentE
 			return err
 		}
 		if outcome.handled != nil {
-			if _, err := endpoint.Complete(*outcome.handled); err != nil {
+			if _, err := endpoint.completeLocal(*outcome.handled); err != nil {
 				return err
 			}
 			unlockGate()
