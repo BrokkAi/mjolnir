@@ -356,9 +356,14 @@ fn run_relay_coordinator(
                 .with_current_subscriber(),
             );
         }
+        // Highest relay ordinal whose preceding ACP runtime events have already
+        // been drained into the relay. Kept monotonic across coordinator
+        // iterations so a checkpoint whose wake already drained its prefix
+        // claims as soon as blocking work finishes even under a live event flood.
+        let mut checkpoint_watermark: u64 = 0;
         recover_authentication(&relay).await?;
         dispatch_pending_async(
-            None,
+            &mut checkpoint_watermark,
             &events,
             &relay,
             &commands,
@@ -421,7 +426,7 @@ fn run_relay_coordinator(
                 }
                 recover_authentication(&relay).await?;
                 dispatch_pending_async(
-                    None,
+                    &mut checkpoint_watermark,
                     &events,
                     &relay,
                     &commands,
@@ -563,7 +568,7 @@ fn run_relay_coordinator(
                     if startup.as_ref().and_then(|startup| startup.deadline)
                         .is_none_or(|deadline| tokio::time::Instant::now() < deadline) {
                         recover_authentication(&relay).await?;
-                        dispatch_pending_async(None, &events, &relay, &commands, &mut in_flight, session_configuration.is_ready(), &mut user_shells).await?;
+                        dispatch_pending_async(&mut checkpoint_watermark, &events, &relay, &commands, &mut in_flight, session_configuration.is_ready(), &mut user_shells).await?;
                         continue;
                     }
                     let cause = format!("the harness made no session startup progress for {}s; use Restart agent to retry in the existing environment", mj_core::relay::NATIVE_SESSION_STARTUP_TIMEOUT.as_secs());
@@ -603,7 +608,7 @@ fn run_relay_coordinator(
                         // relay ordinal before taking the queued event count so
                         // a later BeginCheckpoint submitted after newer events
                         // arrive cannot reuse this wake's drained prefix.
-                        let checkpoint_watermark = relay.read(|relay| relay.latest_ordinal()).await;
+                        let wake_watermark = relay.read(|relay| relay.latest_ordinal()).await;
                         let queued = events.len();
                         let mut capturing = capture.as_ref().map(|observer| Capture {
                             observer,
@@ -624,9 +629,10 @@ fn run_relay_coordinator(
                             verdict_tasks.shutdown().await;
                             return Ok(());
                         }
+                        checkpoint_watermark = checkpoint_watermark.max(wake_watermark);
                         recover_authentication(&relay).await?;
                         dispatch_pending_async(
-                            Some(checkpoint_watermark),
+                            &mut checkpoint_watermark,
                             &events,
                             &relay,
                             &commands,
@@ -670,7 +676,7 @@ fn run_relay_coordinator(
                     }
                     recover_authentication(&relay).await?;
                     dispatch_pending_async(
-                        None,
+                        &mut checkpoint_watermark,
                         &events,
                         &relay,
                         &commands,
@@ -683,7 +689,7 @@ fn run_relay_coordinator(
                     let deadline = mailbox_lease_deadline.expect("guarded mailbox lease timer");
                     let expired = relay.write(|relay| relay.expire_mailbox_hook_lease_and_promote(mj_core::clock::epoch_millis())).await?;
                     if expired {
-                        dispatch_pending_async(None, &events, &relay, &commands, &mut in_flight, session_configuration.is_ready(), &mut user_shells).await?;
+                        dispatch_pending_async(&mut checkpoint_watermark, &events, &relay, &commands, &mut in_flight, session_configuration.is_ready(), &mut user_shells).await?;
                     } else {
                         // A wall-clock adjustment can make a monotonic timer fire before
                         // the persisted deadline. Retry with a bounded delay, not a spin.
@@ -701,7 +707,7 @@ fn run_relay_coordinator(
                         capacity_timer = capacity_deadline.map(|deadline| (deadline,
                             tokio::time::Instant::now() + std::time::Duration::from_secs(1)));
                     }
-                    dispatch_pending_async(None, &events, &relay, &commands, &mut in_flight, session_configuration.is_ready(), &mut user_shells).await?;
+                    dispatch_pending_async(&mut checkpoint_watermark, &events, &relay, &commands, &mut in_flight, session_configuration.is_ready(), &mut user_shells).await?;
                 }
                 _ = tokio::time::sleep_until(stop_at), if stop_timer.is_some() && !held => {
                     let (turn, _) = stop_timer.take().expect("guarded stop timer");
@@ -738,7 +744,7 @@ fn run_relay_coordinator(
                         return Ok(());
                     }
                     // A checkpoint barrier may have been waiting for this turn.
-                    dispatch_pending_async(None, &events, &relay, &commands, &mut in_flight, session_configuration.is_ready(), &mut user_shells).await?;
+                    dispatch_pending_async(&mut checkpoint_watermark, &events, &relay, &commands, &mut in_flight, session_configuration.is_ready(), &mut user_shells).await?;
                 }
                 _ = kimi_poll.tick(), if task_monitors.kimi.is_some() && !held => {
                     task_monitors.kimi
@@ -749,7 +755,7 @@ fn run_relay_coordinator(
                     // A harness turn Kimi started or settled is visible only in
                     // its native journal; a driverless turn sends no ACP event
                     // that would otherwise run this after the refresh.
-                    dispatch_pending_async(None, &events, &relay, &commands, &mut in_flight, session_configuration.is_ready(), &mut user_shells).await?;
+                    dispatch_pending_async(&mut checkpoint_watermark, &events, &relay, &commands, &mut in_flight, session_configuration.is_ready(), &mut user_shells).await?;
                 }
                 reply = async { antigravity_refresh.as_mut().expect("guarded refresh receiver").recv().await }, if antigravity_refresh.is_some() => {
                     if let Some(reply) = reply {
@@ -774,7 +780,7 @@ fn run_relay_coordinator(
                         Some(Ok((revision, Ok(login)))) => {
                             relay.write(move |relay| relay.login_identity.observe(revision, login)).await;
                             recover_authentication(&relay).await?;
-                            dispatch_pending_async(None, &events, &relay, &commands, &mut in_flight, session_configuration.is_ready(), &mut user_shells).await?;
+                            dispatch_pending_async(&mut checkpoint_watermark, &events, &relay, &commands, &mut in_flight, session_configuration.is_ready(), &mut user_shells).await?;
                         }
                         Some(Ok((_, Err(error)))) => tracing::warn!(%error, "could not initialize the Claude login identity"),
                         Some(Err(error)) => return Err(error).context("Claude login reader failed"),
@@ -2215,7 +2221,7 @@ fn interrupt_in_flight_locked(
 /// the send leaves the command in flight for restart interruption, exactly
 /// as before.
 pub(crate) async fn dispatch_pending_async(
-    checkpoint_watermark: Option<u64>,
+    checkpoint_watermark: &mut u64,
     events: &mpsc::Receiver<RuntimeEvent>,
     relay: &Arc<RelayCell>,
     commands: &mpsc::Sender<CommandRequest>,
@@ -2231,14 +2237,14 @@ pub(crate) async fn dispatch_pending_async(
     // `observed_ordinal` was read on the relay writer before checking whether
     // `events` is empty: if `events` is empty now, every checkpoint accepted at
     // or below `observed_ordinal` had no queued runtime events ahead of it,
-    // while any checkpoint submitted after `observed_ordinal` waits for its own
-    // drain/wake cycle. When `events` is non-empty, only checkpoints at or
-    // below the wake branch's pre-drain `checkpoint_watermark` are eligible.
-    let max_checkpoint_ordinal = if events.is_empty() {
-        Some(observed_ordinal)
-    } else {
-        checkpoint_watermark
-    };
+    // advancing the monotonic watermark. Any checkpoint submitted after the
+    // watermark waits until either `events` empties or its own wake drains its
+    // preceding prefix, while earlier checkpoints retain eligibility across
+    // later dispatch attempts even under a continuous event flood.
+    if events.is_empty() {
+        *checkpoint_watermark = (*checkpoint_watermark).max(observed_ordinal);
+    }
+    let max_checkpoint_ordinal = (*checkpoint_watermark > 0).then_some(*checkpoint_watermark);
     let count = permits.len();
     let (pending, root) = relay
         .write(move |state| {

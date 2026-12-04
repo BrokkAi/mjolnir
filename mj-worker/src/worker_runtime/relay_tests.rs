@@ -4032,8 +4032,9 @@ async fn out_of_band_sends_cannot_steal_reserved_dispatch_capacity() {
     claiming_rx.await.unwrap();
     let dispatch = mj_core::runtime::spawn(async move {
         let mut in_flight = BTreeMap::new();
+        let mut checkpoint_watermark = 0;
         unix::dispatch_pending_async(
-            None,
+            &mut checkpoint_watermark,
             &event_rx,
             &relay,
             &command_tx,
@@ -6216,10 +6217,12 @@ async fn checkpoint_submitted_after_earlier_wake_waits_for_queued_runtime_event(
         })
         .await;
 
+    let mut checkpoint_watermark = earlier_watermark;
+
     // The earlier wake's watermark must not claim the later checkpoint while
     // the runtime event ahead of it is still buffered in `event_rx`.
     unix::dispatch_pending_async(
-        Some(earlier_watermark),
+        &mut checkpoint_watermark,
         &event_rx,
         &relay,
         &command_tx,
@@ -6236,7 +6239,8 @@ async fn checkpoint_submitted_after_earlier_wake_waits_for_queued_runtime_event(
     );
 
     // Once the queued event is drained and recorded, the checkpoint can seal
-    // a cut strictly after that warning.
+    // a cut strictly after that warning, even if a fresh event arrives before
+    // the next dispatch attempt once the watermark advances past the checkpoint.
     let queued = event_rx.recv().await.expect("queued warning");
     assert!(matches!(queued, RuntimeEvent::Warning { .. }));
     relay
@@ -6248,8 +6252,14 @@ async fn checkpoint_submitted_after_earlier_wake_waits_for_queued_runtime_event(
                 .unwrap();
         })
         .await;
+    checkpoint_watermark = relay.read(|relay| relay.latest_ordinal()).await;
+    event_tx
+        .send(RuntimeEvent::Warning {
+            message: "flood event after checkpoint prefix drained".into(),
+        })
+        .unwrap();
     unix::dispatch_pending_async(
-        None,
+        &mut checkpoint_watermark,
         &event_rx,
         &relay,
         &command_tx,

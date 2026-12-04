@@ -242,21 +242,22 @@ pub(crate) async fn handle_request_with_gate(
             }
         }};
     }
-    let lock_started = std::time::Instant::now();
     let request = envelope.clone();
-    let (deferred, response, before, after) = relay
+    let lock_started = std::time::Instant::now();
+    let (waited_us, deferred, response, before, after) = relay
         .write(move |guard| {
+            let waited_us = lock_started.elapsed().as_micros() as u64;
             let before = guard.timing;
             match guard.take_deferred_attach(&request) {
-                Some(deferred) => (Some(deferred), None, before, guard.timing),
+                Some(deferred) => (waited_us, Some(deferred), None, before, guard.timing),
                 None => {
                     let response = guard.handle(request);
-                    (None, Some(response), before, guard.timing)
+                    (waited_us, None, Some(response), before, guard.timing)
                 }
             }
         })
         .await;
-    lock_wait_us += lock_started.elapsed().as_micros() as u64;
+    lock_wait_us += waited_us;
     counters = after;
     if let Some(response) = response {
         let total_us = started.elapsed().as_micros() as u64;
@@ -307,26 +308,30 @@ pub(crate) async fn handle_request_with_gate(
             }
         };
         if !matches!(response.body, RelayResponseBody::Error { .. }) {
-            let lock_started = std::time::Instant::now();
             let reply = response.clone();
-            counters = relay
+            let lock_started = std::time::Instant::now();
+            let (waited_us, timing) = relay
                 .write(move |guard| {
+                    let waited_us = lock_started.elapsed().as_micros() as u64;
                     if guard.journal_generation() == generation {
                         guard.remember_replay_cursor(&reply);
                     }
-                    guard.timing
+                    (waited_us, guard.timing)
                 })
                 .await;
-            lock_wait_us += lock_started.elapsed().as_micros() as u64;
+            lock_wait_us += waited_us;
+            counters = timing;
             log_deferred!(false);
             return Ok(response);
         }
-        let lock_started = std::time::Instant::now();
         let request = envelope.clone();
-        let (unchanged, replanned, timing) = relay
+        let lock_started = std::time::Instant::now();
+        let (waited_us, unchanged, replanned, timing) = relay
             .read(move |guard| {
+                let waited_us = lock_started.elapsed().as_micros() as u64;
                 let unchanged = guard.journal_generation() == generation;
                 (
+                    waited_us,
                     unchanged,
                     if unchanged {
                         None
@@ -337,7 +342,7 @@ pub(crate) async fn handle_request_with_gate(
                 )
             })
             .await;
-        lock_wait_us += lock_started.elapsed().as_micros() as u64;
+        lock_wait_us += waited_us;
         counters = timing;
         if unchanged {
             log_deferred!(true);

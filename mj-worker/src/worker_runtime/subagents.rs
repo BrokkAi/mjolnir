@@ -1419,7 +1419,7 @@ struct PeerSendPlan {
 /// outside `RelayWriter`.
 enum EnqueueInnerOutcome {
     Done(Box<(bool, Option<SubagentToolResult>, u64, Option<PeerSendPlan>)>),
-    Completed { mark: u64 },
+    Completed { mark: u64, completed_at_ms: i64 },
     PrepareExistingPeerSend(SubagentToolRequest),
 }
 
@@ -2427,11 +2427,20 @@ impl SubagentEndpoint {
             };
             match outcome {
                 EnqueueInnerOutcome::Done(result) => return Ok(*result),
-                EnqueueInnerOutcome::Completed { mark } => {
+                EnqueueInnerOutcome::Completed {
+                    mark,
+                    completed_at_ms,
+                } => {
                     let state = self.state.lock().expect("sub-agent queue lock poisoned");
-                    if let Some(result) = self.read_result(&state, &request_id)? {
-                        return Ok((true, Some(result), mark, None));
-                    }
+                    let result =
+                        self.read_result(&state, &request_id)?
+                            .unwrap_or_else(|| SubagentToolResult {
+                                request_id: request_id.clone(),
+                                completed_at_ms,
+                                is_error: true,
+                                message: "This request already completed and its reply was acknowledged; the reply body has been retired. Do not repeat the operation.".into(),
+                            });
+                    return Ok((true, Some(result), mark, None));
                 }
                 EnqueueInnerOutcome::PrepareExistingPeerSend(existing) => {
                     let prepared = self.prepare_peer_send(&existing);
@@ -2457,8 +2466,11 @@ impl SubagentEndpoint {
         // precedes the durable subagents.json write.
         let mut state = self.state.lock().expect("sub-agent queue lock poisoned");
         let mark = state.collections.count;
-        if state.completions.contains_key(&request.request_id) {
-            return Ok(EnqueueInnerOutcome::Completed { mark });
+        if let Some(receipt) = state.completions.get(&request.request_id) {
+            return Ok(EnqueueInnerOutcome::Completed {
+                mark,
+                completed_at_ms: receipt.completed_at_ms,
+            });
         }
         let request_id = request.request_id.clone();
         // A repeated request ID stays bound to the original queued operation,

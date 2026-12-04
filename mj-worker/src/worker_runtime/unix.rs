@@ -1147,14 +1147,26 @@ async fn restart_harness_in_place_response(
         unreachable!("restart_harness_in_place_response only serves RestartHarnessInPlace")
     };
     let staged = protocol_version >= mj_core::relay::RELAY_STAGED_IN_PLACE_RELOAD_PROTOCOL;
-    let decision_operation = operation_id.clone();
-    let decision_store = expected_store_id.clone();
-    let decision = relay
+    let guard_relay = relay.clone();
+    let guard_operation = operation_id.clone();
+    let guard_store = expected_store_id.clone();
+    let restart_guard = match relay
         .write(move |relay| {
-            relay.admit_in_place_harness_restart(&decision_operation, &decision_store)
+            match relay.admit_in_place_harness_restart(&guard_operation, &guard_store) {
+                Ok(crate::relay::InPlaceHarnessRestartDecision::Proceed) => {
+                    Ok(Some(InPlaceHarnessRestartGuard {
+                        relay: guard_relay,
+                        operation_id: guard_operation,
+                        expected_store_id: guard_store,
+                        completed: false,
+                    }))
+                }
+                Ok(crate::relay::InPlaceHarnessRestartDecision::AlreadyRestarted) => Ok(None),
+                Err(error) => Err(error),
+            }
         })
-        .await;
-    let restart_guard = match decision {
+        .await
+    {
         Err(error) => {
             return RelayResponseEnvelope {
                 request_id,
@@ -1162,7 +1174,7 @@ async fn restart_harness_in_place_response(
                 body: RelayResponseBody::Error { error: *error },
             };
         }
-        Ok(crate::relay::InPlaceHarnessRestartDecision::AlreadyRestarted) => {
+        Ok(None) => {
             return RelayResponseEnvelope {
                 request_id,
                 protocol_version,
@@ -1171,12 +1183,7 @@ async fn restart_harness_in_place_response(
                 },
             };
         }
-        Ok(crate::relay::InPlaceHarnessRestartDecision::Proceed) => InPlaceHarnessRestartGuard {
-            relay: relay.clone(),
-            operation_id,
-            expected_store_id,
-            completed: false,
-        },
+        Ok(Some(guard)) => guard,
     };
     let Some(commands) = commands else {
         return RelayResponseEnvelope {
