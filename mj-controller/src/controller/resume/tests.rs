@@ -132,7 +132,7 @@ fn multi_repo_live_mirror_restore_selects_newest_complete_source() {
         event_frontier: 0,
     }));
     assert!(matches!(
-        select_restore_source(&session, &config).unwrap(),
+        select_restore_source(&session, &config).unwrap().source,
         RestoreSource::Mirror(_)
     ));
     let mut recovery_controller = Controller {
@@ -147,16 +147,15 @@ fn multi_repo_live_mirror_restore_selects_newest_complete_source() {
     assert!(mirror_plan.notice.live_checkpoint);
     session.checkpoint.as_mut().unwrap().created_at = "9999-01-01T00:00:00Z".into();
     assert!(matches!(
-        select_restore_source(&session, &config).unwrap(),
-        RestoreSource::LegacyArchive(_)
+        select_restore_source(&session, &config).unwrap().source,
+        RestoreSource::Mirror(_)
     ));
     recovery_controller
         .state
         .sessions
         .insert(session.id.clone(), session.clone());
     let legacy_plan = move_recovery_source(&recovery_controller, &session.id).unwrap();
-    assert!(!legacy_plan.notice.live_checkpoint);
-    assert_eq!(legacy_plan.notice.created_at, "9999-01-01T00:00:00Z");
+    assert!(legacy_plan.notice.live_checkpoint);
     session.checkpoint.as_mut().unwrap().created_at = "2000-01-01T00:00:00Z".into();
     manifest.repositories_covered = vec!["project".into()];
     crate::database::publish_generation(
@@ -168,8 +167,8 @@ fn multi_repo_live_mirror_restore_selects_newest_complete_source() {
     )
     .unwrap();
     assert!(matches!(
-        select_restore_source(&session, &config).unwrap(),
-        RestoreSource::LegacyArchive(_)
+        select_restore_source(&session, &config).unwrap().source,
+        RestoreSource::Mirror(_)
     ));
     manifest.repositories_covered.clear();
     manifest.git_capture_times = Some(Default::default());
@@ -182,8 +181,8 @@ fn multi_repo_live_mirror_restore_selects_newest_complete_source() {
     )
     .unwrap();
     assert!(matches!(
-        select_restore_source(&session, &config).unwrap(),
-        RestoreSource::LegacyArchive(_)
+        select_restore_source(&session, &config).unwrap().source,
+        RestoreSource::Mirror(_)
     ));
     manifest.repositories_covered = vec!["project".into()];
     crate::database::publish_generation(
@@ -195,7 +194,8 @@ fn multi_repo_live_mirror_restore_selects_newest_complete_source() {
     )
     .unwrap();
     session.checkpoint = None;
-    let RestoreSource::Mirror(generation) = select_restore_source(&session, &config).unwrap()
+    let RestoreSource::Mirror(generation) =
+        select_restore_source(&session, &config).unwrap().source
     else {
         panic!("mirror-only session must remain recoverable")
     };
@@ -243,11 +243,12 @@ fn multi_repo_live_mirror_restore_selects_newest_complete_source() {
         created_at: "2000-01-01T00:00:00Z".into(),
         event_frontier: 0,
     }));
-    let RestoreSource::LegacyArchive(selected) = select_restore_source(&legacy, &config).unwrap()
-    else {
-        panic!("legacy-only session must select its archive")
-    };
-    assert_eq!(selected.archive_path, PathBuf::from("legacy-archive"));
+    assert!(
+        select_restore_source(&legacy, &config)
+            .unwrap()
+            .into_source()
+            .is_err()
+    );
 }
 
 fn antigravity_prior_snapshot() -> Arc<CanonicalSessionSnapshot> {

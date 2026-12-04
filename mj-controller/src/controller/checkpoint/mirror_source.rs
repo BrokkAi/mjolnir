@@ -224,7 +224,9 @@ impl Controller {
         Option<mj_checkpoint::mirror::TransientArchive>,
     )> {
         let mut record = record.clone();
-        match crate::controller::resume::select_restore_source(&record, &self.config)? {
+        match crate::controller::resume::select_restore_source(&record, &self.config)?
+            .into_source()?
+        {
             crate::controller::resume::RestoreSource::Mirror(generation) => {
                 let archive = self.mirror_repair_archive(&record, &generation, true)?;
                 record.checkpoint = Some(Box::new(mj_core::state::CheckpointMetadata {

@@ -3022,7 +3022,7 @@ impl Controller {
             "session {session_id} is already inactive"
         );
         let _verifying = ProvisionStageGuard::new(executor, ProvisionStage::Verifying);
-        let source = super::resume::select_verified_restore_source(session, &self.config)?;
+        let source = super::resume::select_restore_source(session, &self.config)?.source;
         let has_verified_source = !matches!(source, super::resume::RestoreSource::None);
         let (verified_checkpoint, clone_prerequisite) = match source {
             super::resume::RestoreSource::Mirror(_) => (
@@ -3381,10 +3381,12 @@ impl Controller {
                     "only an environment owner can retire a deferred target"
                 );
                 let cleanup = || -> Result<()> {
-                    let clone_prerequisite = match super::resume::select_verified_restore_source(
+                    let clone_prerequisite = match super::resume::select_restore_source(
                         &previous,
                         &self.config,
-                    )? {
+                    )?
+                    .source
+                    {
                         super::resume::RestoreSource::LegacyArchive(checkpoint) => {
                             super::worktree::clone_retirement_prerequisite_for_checkpoint(
                                 &checkpoint,

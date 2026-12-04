@@ -425,7 +425,7 @@ impl Controller {
             .and_then(|intent| intent.handoff.as_ref())
         {
             Some(checkpoint) => super::RestoreSource::LegacyArchive(checkpoint.clone()),
-            None => super::select_restore_source(previous, &self.config)?,
+            None => super::select_restore_source(previous, &self.config)?.into_source()?,
         };
         let verified_archive = match source {
             super::RestoreSource::LegacyArchive(checkpoint) => {

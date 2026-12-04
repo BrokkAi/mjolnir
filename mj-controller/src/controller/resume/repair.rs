@@ -910,7 +910,7 @@ impl Controller {
     ) -> Result<MaterializedSession> {
         let record = self.state.sessions[session_id].clone();
         let (backend, _) = self.worker_placement(session_id)?;
-        let source = select_restore_source(&record, &self.config)?;
+        let source = select_restore_source(&record, &self.config)?.into_source()?;
         if matches!(source, RestoreSource::None) {
             let profile = self.config.named_profile(&record.last_profile)?;
             let home = super::super::target_profile_home(&backend, session_id, profile);
@@ -1161,10 +1161,10 @@ impl Controller {
             };
             let checkpoint = self.state.sessions[session_id].checkpoint.as_ref();
             let parent_source = if kind == "partial" {
-                Some(select_restore_source(
-                    &self.state.sessions[session_id],
-                    &self.config,
-                )?)
+                Some(
+                    select_restore_source(&self.state.sessions[session_id], &self.config)?
+                        .into_source()?,
+                )
             } else {
                 None
             };
@@ -1194,10 +1194,10 @@ impl Controller {
                 );
             }
             let checkout_source = if kind == "checkout-partial" {
-                Some(select_restore_source(
-                    &self.state.sessions[session_id],
-                    &self.config,
-                )?)
+                Some(
+                    select_restore_source(&self.state.sessions[session_id], &self.config)?
+                        .into_source()?,
+                )
             } else {
                 None
             };
@@ -1449,7 +1449,7 @@ impl Controller {
     ) -> Result<MaterializedSession> {
         use mj_checkpoint::checkpoint::{CheckoutRecoveryPublication, CheckoutRecoverySpec};
         let record = self.state.sessions[session_id].clone();
-        let source = select_restore_source(&record, &self.config)?;
+        let source = select_restore_source(&record, &self.config)?.into_source()?;
         let source_id = source.id().context("The parent history was kept but its checkout is missing and no recovery copy holds the files.")?.receipt_key();
         let mut _transient = None;
         let archive = match &source {

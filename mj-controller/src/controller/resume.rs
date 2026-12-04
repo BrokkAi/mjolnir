@@ -271,89 +271,96 @@ pub(super) fn verify_published_mirror(
     Ok(manifest)
 }
 
-pub(super) fn select_restore_source(
-    session: &SessionRecord,
-    config: &Config,
-) -> Result<RestoreSource> {
-    let mirror = crate::database::load_published_generation(&session.id)?;
-    match (session.checkpoint.as_deref(), mirror) {
-        (None, None) => Ok(RestoreSource::None),
-        (Some(archive), None) => Ok(RestoreSource::LegacyArchive(archive.clone())),
-        (None, Some(mirror)) => Ok(RestoreSource::Mirror(mirror)),
-        (Some(archive), Some(mirror)) => {
-            if !mirror_missing_repositories(session, config, &mirror)?.is_empty() {
-                return Ok(RestoreSource::LegacyArchive(archive.clone()));
-            }
-            let archive_time = chrono::DateTime::parse_from_rfc3339(&archive.created_at)
-                .context("invalid checkpoint creation time")?;
-            let mirror_time = chrono::DateTime::parse_from_rfc3339(&mirror.published_at)
-                .context("invalid mirror publication time")?;
-            if mirror_time > archive_time {
-                Ok(RestoreSource::Mirror(mirror))
-            } else {
-                Ok(RestoreSource::LegacyArchive(archive.clone()))
-            }
+/// A verified recovery copy, its repository coverage, and rejected candidates.
+#[allow(dead_code)] // Consumed by the subsequent cleanup and Resume steps.
+pub(super) struct RestoreSelection {
+    pub source: RestoreSource,
+    pub missing_repositories: Vec<String>,
+    pub failures: Vec<String>,
+    pub archive: Option<VerifiedResumeArchive>,
+}
+
+impl RestoreSelection {
+    pub(super) fn into_source(self) -> Result<RestoreSource> {
+        if matches!(self.source, RestoreSource::None) && !self.failures.is_empty() {
+            bail!("no recovery copy verifies: {}", self.failures.join("; "));
         }
+        Ok(self.source)
     }
 }
 
-/// Select a restore source whose stored files still verify, falling back to
-/// the archive when a newer mirror is incomplete.
-pub(super) fn select_verified_restore_source(
+pub(super) fn select_restore_source(
     session: &SessionRecord,
     config: &Config,
-) -> Result<RestoreSource> {
-    let selected = match select_restore_source(session, config) {
-        Ok(source) => source,
-        Err(error) => {
-            let mirror = crate::database::load_published_generation(&session.id)?;
-            if !mirror.as_ref().is_some_and(|mirror| {
-                serde_json::from_str::<mj_checkpoint::mirror::Manifest>(&mirror.manifest_json)
-                    .is_err()
-            }) {
-                return Err(error);
-            }
-            RestoreSource::None
-        }
-    };
-    let mirror_is_valid = |mirror: &crate::database::SessionMirrorRecord| -> bool {
-        (|| -> Result<()> {
-            ensure!(
-                mirror_missing_repositories(session, config, mirror)?.is_empty(),
-                "mirror is missing repositories"
-            );
-            verify_published_mirror(&session.id, mirror)?;
-            Ok(())
-        })()
-        .is_ok()
-    };
-    let archive_is_valid = |archive: &mj_core::state::CheckpointMetadata| {
-        super::checkpoint::verify_installed_checkpoint_gate(&session.id, archive).is_ok()
-    };
-    match &selected {
-        RestoreSource::Mirror(mirror) if mirror_is_valid(mirror) => return Ok(selected),
-        RestoreSource::LegacyArchive(archive) if archive_is_valid(archive) => return Ok(selected),
-        _ => {}
-    }
-    match selected {
-        RestoreSource::Mirror(_) | RestoreSource::None => {
-            if let Some(archive) = session
-                .checkpoint
-                .as_deref()
-                .filter(|archive| archive_is_valid(archive))
-            {
-                return Ok(RestoreSource::LegacyArchive(archive.clone()));
-            }
-        }
-        RestoreSource::LegacyArchive(_) => {
-            if let Some(mirror) = crate::database::load_published_generation(&session.id)?
-                && mirror_is_valid(&mirror)
-            {
-                return Ok(RestoreSource::Mirror(mirror));
-            }
+) -> Result<RestoreSelection> {
+    let mut candidates = Vec::new();
+    let mut failures = Vec::new();
+    if let Some(archive) = session.checkpoint.as_deref() {
+        let result = (|| -> Result<_> {
+            let verified = verify_resume_checkpoint(&session.id, archive)?;
+            let time = chrono::DateTime::parse_from_rfc3339(&archive.created_at)
+                .context("invalid archive creation time")?;
+            let missing = if let Some(bundle) = session.project_bundle(config) {
+                bundle
+                    .repositories
+                    .iter()
+                    .filter(|repo| {
+                        !verified
+                            .manifest
+                            .repositories
+                            .iter()
+                            .any(|saved| saved.metadata.id == repo.id)
+                    })
+                    .map(|repo| repo.id.clone())
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            Ok((time, missing, verified))
+        })();
+        match result {
+            Ok((time, missing, verified)) => candidates.push((
+                time,
+                RestoreSource::LegacyArchive(archive.clone()),
+                missing,
+                Some(verified),
+            )),
+            Err(error) => failures.push(format!(
+                "archive {}: {error:#}",
+                archive.archive_path.display()
+            )),
         }
     }
-    Ok(RestoreSource::None)
+    if let Some(mirror) = crate::database::load_published_generation(&session.id)? {
+        let result = (|| -> Result<_> {
+            verify_published_mirror(&session.id, &mirror)?;
+            let missing = mirror_missing_repositories(session, config, &mirror)?;
+            let time = chrono::DateTime::parse_from_rfc3339(&mirror.published_at)
+                .context("invalid mirror publication time")?;
+            Ok((time, missing))
+        })();
+        match result {
+            Ok((time, missing)) => {
+                candidates.push((time, RestoreSource::Mirror(mirror), missing, None))
+            }
+            Err(error) => failures.push(format!("mirror {}: {error:#}", mirror.build_dir)),
+        }
+    }
+    candidates.sort_by(|a, b| a.2.is_empty().cmp(&b.2.is_empty()).then(a.0.cmp(&b.0)));
+    if let Some((_, source, missing_repositories, archive)) = candidates.pop() {
+        return Ok(RestoreSelection {
+            source,
+            missing_repositories,
+            failures,
+            archive,
+        });
+    }
+    Ok(RestoreSelection {
+        source: RestoreSource::None,
+        missing_repositories: Vec::new(),
+        failures,
+        archive: None,
+    })
 }
 
 /// The exact recovery copy Resume would select for a gone source.
@@ -370,7 +377,7 @@ pub fn move_recovery_source(
         .sessions
         .get(session_id)
         .context("Move session is missing")?;
-    let source = select_restore_source(session, &controller.config)?;
+    let source = select_restore_source(session, &controller.config)?.into_source()?;
     let notice = match source {
         RestoreSource::Mirror(mirror) => mj_core::state::MoveRecoveryNotice {
             created_at: mirror.published_at,
@@ -578,7 +585,7 @@ impl Controller {
         let checkout = match self.state.checkout(session_id) {
             Ok(checkout) => checkout,
             Err(error) => {
-                let source = select_restore_source(session, &self.config)?;
+                let source = select_restore_source(session, &self.config)?.into_source()?;
                 self.ensure_mirror_session_owned(&source, session_id)?;
                 return Err(error);
             }
@@ -626,7 +633,7 @@ impl Controller {
         {
             return Ok(ResumeRepositorySourcePreflight::Ready(receipt));
         }
-        let source = select_restore_source(session, &self.config)?;
+        let source = select_restore_source(session, &self.config)?.into_source()?;
         self.ensure_mirror_session_owned(&source, session_id)?;
         if let RestoreSource::Mirror(generation) = &source {
             let checkout = self.state.checkout(session_id)?;
@@ -848,6 +855,7 @@ impl Controller {
             || receipt.bundle_id != session.bundle_id
             || select_restore_source(session, &self.config)
                 .ok()
+                .and_then(|selection| selection.into_source().ok())
                 .and_then(|source| source.id())
                 .map(|id| id.receipt_key())
                 .as_ref()
@@ -2547,7 +2555,7 @@ impl Controller {
         if let Some(checkpoint) = move_operation.as_deref().and_then(|operation| operation.checkpoint.as_ref()) {
             source_record.checkpoint = Some(Box::new(checkpoint.clone()));
         }
-        let selected_source = select_restore_source(&source_record, &self.config)?;
+        let selected_source = select_restore_source(&source_record, &self.config)?.into_source()?;
         if let Some(receipt) = repository_preflight.as_ref()
             && !receipt.checkpoint_sha256.is_empty()
             && selected_source.id().map(|id| id.receipt_key()).as_ref() != Some(&receipt.checkpoint_sha256)

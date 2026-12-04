@@ -195,7 +195,7 @@ impl Controller {
             .get(session_id)
             .context("session missing")?
             .clone();
-        let source = super::resume::select_restore_source(&record, &self.config)?;
+        let source = super::resume::select_restore_source(&record, &self.config)?.into_source()?;
         if let super::resume::RestoreSource::LegacyArchive(checkpoint) = &source {
             super::resume::verify_resume_checkpoint(session_id, checkpoint)?;
         }
