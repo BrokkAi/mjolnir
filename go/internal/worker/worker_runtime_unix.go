@@ -928,6 +928,7 @@ func waitForChange(ctx context.Context, relay *RelayCell, preparation *core.Watc
 			StateDigest:          digest,
 			SubagentQueueChanged: subagentQueueChanged,
 			GuardianQueueChanged: guardianQueueChanged,
+			GitRefsChanged:       false,
 		}}
 		if changed {
 			stopJev()
