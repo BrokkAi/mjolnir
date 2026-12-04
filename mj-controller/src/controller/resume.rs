@@ -558,6 +558,9 @@ pub fn move_recovery_source(
 pub(super) fn validate_mirror_git_preflight(
     session_dir: &std::path::Path,
     manifest: &mj_checkpoint::mirror::Manifest,
+    worktree: Option<&mj_core::state::ManagedWorktree>,
+    destination: Option<&mj_core::state::ManagedWorktreeTarget>,
+    executor: &impl CommandExecutor,
 ) -> Result<()> {
     #[derive(serde::Deserialize)]
     struct MirrorCheckout {
@@ -599,12 +602,74 @@ pub(super) fn validate_mirror_git_preflight(
             mj_checkpoint::mirror::open_published_file(session_dir, metadata)?,
         )?;
         if let Some(origin) = metadata.origin_url.as_deref() {
-            mj_core::remote_git::validate_network_url(origin)?;
+            validate_snapshot_origin(
+                origin,
+                &metadata.prerequisites,
+                worktree,
+                destination,
+                executor,
+            )?;
             ensure!(
                 !mj_checkpoint::archive::origin_contains_credentials(origin),
                 "mirror origin contains credentials"
             );
         }
+    }
+    Ok(())
+}
+
+fn validate_snapshot_origin(
+    origin: &str,
+    prerequisites: &[String],
+    worktree: Option<&mj_core::state::ManagedWorktree>,
+    destination: Option<&mj_core::state::ManagedWorktreeTarget>,
+    executor: &impl CommandExecutor,
+) -> Result<()> {
+    let network_error = match mj_core::remote_git::validate_network_url(origin) {
+        Ok(()) => return Ok(()),
+        Err(error) => error,
+    };
+    let path = if origin.starts_with("file:") {
+        url::Url::parse(origin)
+            .ok()
+            .and_then(|url| url.to_file_path().ok())
+    } else if Path::new(origin).is_absolute() || !origin.contains(':') {
+        Some(PathBuf::from(origin))
+    } else {
+        None
+    }
+    .ok_or(network_error)?;
+    let worktree = worktree
+        .context("this project has no network remote; resume on the target that holds it")?;
+    ensure!(
+        destination.is_some_and(|target| target.same_location(&worktree.target)),
+        "this project has no network remote; resume on the target that holds it"
+    );
+    let path = if path.is_absolute() {
+        path
+    } else {
+        mj_core::target_path::normalize(&worktree.worktree_root.join(path))
+    };
+    let check = |directory: &Path, args: &[&str]| -> Result<()> {
+        let command = super::worktree::managed_git_command(
+            SshTrafficClass::Control,
+            &worktree.target,
+            directory,
+            args,
+            "check local checkpoint source",
+        );
+        let output = executor.execute(&command).context("checkpoint source host is unreachable; restore access or use --without-checkpoint or destroy")?;
+        ensure!(
+            output.status == 0,
+            "checkpoint source {} is unavailable or lacks required Git objects; restore access or use --without-checkpoint or destroy",
+            directory.display(),
+        );
+        Ok(())
+    };
+    check(&worktree.source_repository, &["rev-parse", "--git-dir"])?;
+    check(&path, &["rev-parse", "--git-dir"])?;
+    for object in prerequisites {
+        check(&path, &["cat-file", "-e", object])?;
     }
     Ok(())
 }
@@ -935,7 +1000,18 @@ impl Controller {
             }
             let session_dir =
                 mj_core::config::DataLayout::current().session_mirror_build_dir(session_id, "");
-            validate_mirror_git_preflight(&session_dir, &manifest)?;
+            let destination = self
+                .config
+                .targets
+                .get(target_id)
+                .and_then(|target| managed_worktree_target(target).ok());
+            validate_mirror_git_preflight(
+                &session_dir,
+                &manifest,
+                checkout.managed_worktree(),
+                destination.as_ref(),
+                executor,
+            )?;
             let receipt = ResumeRepositorySourceReceipt {
                 session_id: session_id.to_owned(),
                 bundle_id: session.bundle_id.clone(),
@@ -1195,13 +1271,21 @@ impl Controller {
         // The destination checks the delta's prerequisites after cloning the
         // archived origin, which may only be reachable from that target.
         for repository in &manifest.repositories {
-            if let Some(origin) = repository
-                .metadata
-                .origin_delta
-                .as_ref()
-                .and_then(|delta| delta.origin_url.as_deref())
+            if let Some(delta) = repository.metadata.origin_delta.as_ref()
+                && let Some(origin) = delta.origin_url.as_deref()
             {
-                mj_core::remote_git::validate_network_url(origin)?;
+                let destination = self
+                    .config
+                    .targets
+                    .get(target_id)
+                    .and_then(|target| managed_worktree_target(target).ok());
+                validate_snapshot_origin(
+                    origin,
+                    &delta.prerequisites,
+                    checkout.managed_worktree(),
+                    destination.as_ref(),
+                    executor,
+                )?;
             }
         }
         self.preflight_verified_repository_sources(

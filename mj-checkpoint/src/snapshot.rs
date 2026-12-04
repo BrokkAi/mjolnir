@@ -1327,6 +1327,16 @@ fn absolute_config_url(checkout: &Path, value: &str) -> Result<String> {
     }
     Ok(stored)
 }
+
+fn recorded_origin(checkout: &Path, value: &str) -> Result<String> {
+    let resolved = absolute_config_url(checkout, value)?;
+    if !value.is_empty() && relative_local_remote(value) {
+        let path = fs::canonicalize(&resolved)
+            .unwrap_or_else(|_| mj_core::target_path::normalize(Path::new(&resolved)));
+        return redact_snapshot_url(path.to_str().context("Git origin is not UTF-8")?);
+    }
+    redact_snapshot_url(&resolved)
+}
 /// Resolve .gitmodules URLs against the only remote restore recreates: origin.
 pub(crate) fn resolve_submodule_url(
     runner: &dyn GitCommandRunner,
@@ -2740,7 +2750,10 @@ pub fn capture_live_workspace_snapshot_with_cutoff(
     let pack = owned.as_ref().map(|path| path.to_path_buf());
     let metadata = WorkspaceSnapshotMetadata {
         object_format: git_text(runner, checkout, ["rev-parse", "--show-object-format"])?,
-        origin_url: origin.as_deref().map(redact_snapshot_url).transpose()?,
+        origin_url: origin
+            .as_deref()
+            .map(|origin| recorded_origin(checkout, origin))
+            .transpose()?,
         notices,
         head: cut.head.clone(),
         branch_tracking: if history_cutoff {
@@ -2864,7 +2877,7 @@ fn capture_prepared_workspace(
             } else {
                 absolute_config_url(checkout, &origin_url)?
             };
-            (Some(redact_snapshot_url(&origin_url)?), remote)
+            (Some(recorded_origin(checkout, &origin_url)?), remote)
         }
     };
     let cut = pin_workspace_cut(runner, checkout, ownership)?;
