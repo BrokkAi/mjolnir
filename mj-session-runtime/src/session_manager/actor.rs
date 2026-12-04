@@ -179,6 +179,29 @@ async fn durable_session_outcome(
     .flatten()
 }
 
+// Classification is observational: it must not reserve the session while
+// the record is read, or prevent a foreground operation from starting.
+async fn reachability_warnable(
+    gate: &crate::recovery_gate::RecoveryGate,
+    session_id: &str,
+    outcome: impl std::future::Future<Output = Option<(mj_core::state::SessionState, Option<String>)>>,
+) -> bool {
+    let outcome = outcome.await;
+    gate.background_refusal(
+        session_id,
+        crate::recovery_gate::BackgroundWork::WorkerObservation,
+    )
+    .is_none()
+        && outcome.as_ref().is_some_and(|(state, _)| {
+            matches!(
+                state,
+                mj_core::state::SessionState::Running
+                    | mj_core::state::SessionState::Disconnected
+                    | mj_core::state::SessionState::Error
+            )
+        })
+}
+
 /// What an unreachable session on a full disk says: the disk first, because
 /// that is what the user can fix, then the transport failure behind it.
 fn storage_wait_detail(problem: &str, error: &anyhow::Error) -> String {
@@ -263,6 +286,28 @@ fn apply_worker_recovery_update(
 mod recovery_update_tests {
     use super::*;
     use mj_core::targets::CommandPlan;
+
+    #[tokio::test]
+    async fn reachability_classification_does_not_block_foreground_admission() {
+        let gate = Arc::new(crate::recovery_gate::RecoveryGate::default());
+        let (send, receive) = tokio::sync::oneshot::channel();
+        let classification = reachability_warnable(&gate, "session", async {
+            receive.await.unwrap();
+            Some((mj_core::state::SessionState::Running, None))
+        });
+        tokio::pin!(classification);
+        assert!(futures::poll!(&mut classification).is_pending());
+        let admission = gate
+            .try_enter_foreground(
+                "session",
+                "test foreground",
+                crate::recovery_gate::LifecycleOrigin::Person,
+            )
+            .expect("classification must not claim the session");
+        send.send(()).unwrap();
+        assert!(!classification.await, "foreground owner is observed");
+        drop(admission);
+    }
 
     // Hard-won: 39b578023: a watch wake could consume a plan update without releasing storage wait.
     #[tokio::test]
@@ -1100,35 +1145,21 @@ async fn run_session_actor_inner(
                                 consecutive_failures = failures,
                                 error = %format!("{error:#}"), "session relay sync retry failed");
                         }
-                        // The lifecycle gate owns the decision whether another operation
-                        // is stopping the worker. Check durable state while holding its
-                        // observation admission; retirement and handoff cancel it.
+                        // This is a snapshot for logging, not an admission to act.
                         if !unreachable_warned
                             && !*retirement.borrow()
-                            && let Ok(admission) = updates.session_gate.try_start(
+                            && reachability_warnable(
+                                &updates.session_gate,
                                 &target.session_id,
-                                crate::recovery_gate::BackgroundWork::WorkerObservation,
+                                durable_session_outcome(&target.session_id),
                             )
+                            .await
+                            && !*retirement.borrow()
                         {
-                            let outcome = durable_session_outcome(&target.session_id).await;
-                            if !admission
-                                .cancellation()
-                                .load(std::sync::atomic::Ordering::Acquire)
-                                && !*retirement.borrow()
-                                && outcome.as_ref().is_some_and(|(state, _)| {
-                                    matches!(
-                                        state,
-                                        mj_core::state::SessionState::Running
-                                            | mj_core::state::SessionState::Disconnected
-                                            | mj_core::state::SessionState::Error
-                                    )
-                                })
-                            {
-                                tracing::warn!(session_id = %target.session_id,
-                                    projection_integrity = integrity,
-                                    error = %format!("{error:#}"), "session worker is unreachable");
-                                unreachable_warned = true;
-                            }
+                            tracing::warn!(session_id = %target.session_id,
+                                projection_integrity = integrity,
+                                error = %format!("{error:#}"), "session worker is unreachable");
+                            unreachable_warned = true;
                         }
                         let recovery_eligible = !integrity
                             && recovery_waiting.is_none()
