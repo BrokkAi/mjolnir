@@ -6302,7 +6302,9 @@ exit 2
             None,
             Some(held_relay),
             if automatic {
-                LatchExclusivity::Quota
+                // This fixture has no quota recovery; exercise the shared
+                // non-interrupting hold without inventing a continuation.
+                LatchExclusivity::Idle
             } else {
                 LatchExclusivity::Interrupt
             },
@@ -6791,8 +6793,7 @@ async fn interrupted_restart_with_sealed_generation_retains_target() {
         mj_core::config::DataLayout::current().session_mirror_build_dir(LATCH_RELAY_SESSION, "");
     std::fs::create_dir_all(&directory).unwrap();
     std::fs::write(directory.join("fields.json"), &fields).unwrap();
-    let mut files = Vec::new();
-    files.push(mj_checkpoint::mirror::ManifestFile {
+    let files = vec![mj_checkpoint::mirror::ManifestFile {
         path: "fields.json".into(),
         sync_type: mj_core::relay::SyncType::WholeFile,
         inode: None,
@@ -6804,7 +6805,7 @@ async fn interrupted_restart_with_sealed_generation_retains_target() {
         page_size: None,
         page_hashes: vec![],
         patches: vec![],
-    });
+    }];
     let manifest = mj_checkpoint::mirror::Manifest {
         files,
         repositories_covered: vec![],

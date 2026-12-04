@@ -142,12 +142,23 @@ pub(in crate::controller) async fn begin_close_barrier(
         }
     }
     if let Some(expected) = &quota_recovery
-        && quota_move_recovery(&snapshot.operational).ok() != Some(expected)
+        && let Err(error) = validate_quota_move_recovery(expected, &snapshot.operational)
     {
         relay.cancel_abandoned_barrier(admission).await?;
-        anyhow::bail!("quota Move recovery changed before source close");
+        return Err(error);
     }
     Ok((snapshot, command_id))
+}
+
+fn validate_quota_move_recovery(
+    expected: &mj_core::continuation::QuotaRecovery,
+    operational: &mj_core::relay::RelayOperationalState,
+) -> Result<()> {
+    ensure!(
+        quota_move_recovery(operational).ok() == Some(expected),
+        "quota Move recovery changed before source close"
+    );
+    Ok(())
 }
 
 fn quota_move_recovery(
@@ -167,6 +178,41 @@ fn quota_move_recovery(
         "quota Move recovery was superseded"
     );
     Ok(recovery)
+}
+
+#[cfg(test)]
+mod quota_tests {
+    use super::*;
+
+    #[test]
+    fn quota_recovery_must_still_identify_the_same_turn_after_the_barrier() {
+        let root = tempfile::tempdir().unwrap();
+        let relay = mj_worker::relay::DurableRelay::open(root.path(), "quota-cut", "test").unwrap();
+        let mut operational = relay.operational_state();
+        operational.continuation.user_command_id = Some("prompt".into());
+        operational.continuation.completed_command_id = Some("turn".into());
+        let expected = mj_core::continuation::QuotaRecovery {
+            user_command_id: "prompt".into(),
+            completed_command_id: "turn".into(),
+            profile_id: "profile".into(),
+            reset_at_ms: None,
+            retry_at_ms: None,
+            notice: "retry".into(),
+            submitted: false,
+        };
+        operational.continuation.quota_recovery = Some(expected.clone());
+        validate_quota_move_recovery(&expected, &operational).unwrap();
+        operational
+            .continuation
+            .quota_recovery
+            .as_mut()
+            .unwrap()
+            .profile_id = "new-profile".into();
+        assert!(validate_quota_move_recovery(&expected, &operational).is_err());
+        operational.continuation.quota_recovery = Some(expected.clone());
+        operational.continuation.quota_suppressed = true;
+        assert!(validate_quota_move_recovery(&expected, &operational).is_err());
+    }
 }
 
 pub(in crate::controller) async fn wait_for_checkpoint_barrier(

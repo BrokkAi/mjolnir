@@ -727,7 +727,7 @@ fn validate_snapshot_origin(
             SshTrafficClass::Control,
             destination,
             checkout,
-            &["rev-parse", "--git-dir"],
+            ["rev-parse", "--git-dir"],
             "check retained checkout",
         );
         let output = executor
