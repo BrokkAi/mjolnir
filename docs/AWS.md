@@ -106,9 +106,14 @@ uncertain launch with a fresh client token. An uncertain launch remains in `list
 with its client token and the discovery searches. Each `destroy` retry searches
 again by instance client token and operation tags (and spot request tags for a
 Spot launch). If AWS still returns no instance, the record and keys are retained.
+EC2's instance inventory is eventually consistent, so `destroy` also retains the
+record when it cannot see an instance ID that `RunInstances` acknowledged; retry
+after AWS catches up. Once termination is confirmed, the record keeps that fact
+so a retry can finish partial cleanup after EC2 stops listing the terminated VM.
 After checking the AWS console yourself, `mj ec2 destroy <operation-id>
 --forget-uncertain` deletes only the local operation record and its keys; it does
-not verify or delete AWS resources or remove configuration.
+not verify or delete AWS resources or remove configuration. It also accepts a
+record whose acknowledged instance EC2 did not list.
 
 `destroy` accepts a target name, instance ID, or operation ID. It permanently
 terminates the selected managed VM, including all sessions and its EBS disks,

@@ -420,7 +420,7 @@ fn quota_move_preserves_idle_active_goal_at_both_admission_gates() {
         assert!(moved.transfer_route.is_none());
         assert!(moved.restore_artifact().is_none());
         assert!(moved.in_place_state.handoff_complete());
-        let live_relay = DurableRelay::open(&source_relay, LATCH_RELAY_SESSION, "1.0.0").unwrap();
+        let live_relay = mj_worker::stand_in_relay::read_relay_snapshot(&source_relay).unwrap();
         let live_state = live_relay.operational_state();
         assert!(live_state.in_place_move_hold.is_none());
         assert!(live_state.goal.active());
@@ -579,7 +579,7 @@ fn retrying_an_interrupted_in_place_move_resumes_the_same_operation() {
                 .count(),
             1
         );
-        let relay = DurableRelay::open(&relay_root, LATCH_RELAY_SESSION, "1.0.0").unwrap();
+        let relay = mj_worker::stand_in_relay::read_relay_snapshot(&relay_root).unwrap();
         assert!(relay.operational_state().in_place_move_hold.is_none());
     });
 }
@@ -665,7 +665,7 @@ fn recovery_settles_a_started_reload_on_a_worker_older_than_staged_reload() {
         .unwrap();
     assert!(!settled.in_place_state.is_fenced());
     assert!(
-        DurableRelay::open(&relay_root, LATCH_RELAY_SESSION, "1.0.0")
+        mj_worker::stand_in_relay::read_relay_snapshot(&relay_root)
             .unwrap()
             .operational_state()
             .in_place_move_hold
@@ -768,7 +768,7 @@ fn reconnect_releases_a_started_hold_only_after_its_move_settled_the_record() {
             // The sweep runs when the session manager reconnects; wait for it
             // to release a droppable hold rather than assuming its timing.
             for _ in 0..50 {
-                let hold = DurableRelay::open(&relay_root, LATCH_RELAY_SESSION, "1.0.0")
+                let hold = mj_worker::stand_in_relay::read_relay_snapshot(&relay_root)
                     .unwrap()
                     .operational_state()
                     .in_place_move_hold;
@@ -779,7 +779,7 @@ fn reconnect_releases_a_started_hold_only_after_its_move_settled_the_record() {
             }
             channels.shutdown.shutdown().await.unwrap();
         });
-    let hold = DurableRelay::open(&relay_root, LATCH_RELAY_SESSION, "1.0.0")
+    let hold = mj_worker::stand_in_relay::read_relay_snapshot(&relay_root)
         .unwrap()
         .operational_state()
         .in_place_move_hold;
@@ -1212,7 +1212,7 @@ fn in_place_move_keeps_dispatch_hold_when_cleanup_restart_state_disagrees() {
         fs::read_to_string(source_relay.join("in-place-move-requests.log")).unwrap(),
         "hold_in_place_move_dispatch\nrelease_in_place_move_dispatch\n"
     );
-    let relay = DurableRelay::open(&source_relay, LATCH_RELAY_SESSION, "1.0.0").unwrap();
+    let relay = mj_worker::stand_in_relay::read_relay_snapshot(&source_relay).unwrap();
     assert!(relay.operational_state().in_place_move_hold.is_some());
 }
 
@@ -1300,7 +1300,7 @@ fn in_place_move_recovery_at_dispatch_released_only_releases() {
         fs::read_to_string(source_relay.join("in-place-move-requests.log")).unwrap(),
         "release_in_place_move_dispatch\nrelease_in_place_move_dispatch\n"
     );
-    let relay = DurableRelay::open(&source_relay, LATCH_RELAY_SESSION, "1.0.0").unwrap();
+    let relay = mj_worker::stand_in_relay::read_relay_snapshot(&source_relay).unwrap();
     assert!(relay.operational_state().in_place_move_hold.is_none());
 }
 
@@ -1401,7 +1401,7 @@ fn in_place_move_checks_active_work_before_staging_and_cancels_when_acknowledged
         serde_json::from_slice(&fs::read(fixture.worker_root.join("ownership.json")).unwrap())
             .unwrap();
     assert_eq!(ownership["profile_id"], IN_PLACE_DESTINATION_PROFILE);
-    let relay = DurableRelay::open(&source_relay, LATCH_RELAY_SESSION, "1.0.0").unwrap();
+    let relay = mj_worker::stand_in_relay::read_relay_snapshot(&source_relay).unwrap();
     assert!(relay.operational_state().in_place_move_hold.is_none());
     assert!(relay.operational_state().active_prompt.is_none());
 }
@@ -1473,7 +1473,7 @@ fn in_place_move_preserves_source_profile_files_when_worker_refuses_restart() {
             );
             // A typed pre-commit refusal remains unambiguous on retry: no
             // candidate overlay has touched the live source home.
-            let live_store_id = DurableRelay::open(&source_relay, LATCH_RELAY_SESSION, "1.0.0")
+            let live_store_id = mj_worker::stand_in_relay::read_relay_snapshot(&source_relay)
                 .unwrap()
                 .operational_state()
                 .store_id
@@ -1536,7 +1536,7 @@ fn in_place_move_preserves_source_profile_files_when_worker_refuses_restart() {
     )
     .unwrap();
     assert_eq!(settings["profile"], "destination");
-    let relay = DurableRelay::open(&source_relay, LATCH_RELAY_SESSION, "1.0.0").unwrap();
+    let relay = mj_worker::stand_in_relay::read_relay_snapshot(&source_relay).unwrap();
     assert!(relay.operational_state().in_place_move_hold.is_none());
 }
 
