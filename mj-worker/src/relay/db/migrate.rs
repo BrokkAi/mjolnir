@@ -12,6 +12,32 @@ enum StateFile {
     Legacy,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ImportSource {
+    LegacyState,
+    Seed,
+    JournalOnly,
+}
+
+fn has_legacy_journal(root: &Path) -> Result<bool> {
+    let dir = root.join(RELAY_JOURNAL_DIR);
+    if !dir.exists() {
+        return Ok(false);
+    }
+    for entry in fs::read_dir(&dir)? {
+        let path = entry?.path();
+        if path.is_file()
+            && (path
+                .file_name()
+                .is_some_and(|name| name == RELAY_ACTIVE_SEGMENT)
+                || path.extension().is_some_and(|extension| extension == "gz"))
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 fn is_sqlite_busy(error: &anyhow::Error) -> bool {
     error
         .chain()
@@ -39,7 +65,7 @@ fn remove_staging_files(root: &Path) -> Result<()> {
     Ok(())
 }
 
-fn source_digest(root: &Path, seed: bool) -> Result<String> {
+fn source_digest(root: &Path, source: ImportSource) -> Result<String> {
     use sha2::{Digest, Sha256};
     use std::io::Read;
     fn hash_file(hash: &mut Sha256, path: &Path, include_length: bool) -> Result<()> {
@@ -58,31 +84,39 @@ fn source_digest(root: &Path, seed: bool) -> Result<String> {
         Ok(())
     }
     let mut hash = Sha256::new();
-    if seed {
-        hash_file(&mut hash, &root.join(RESTORED_RELAY_SEED_FILE), false)?;
-    } else {
-        hash_file(&mut hash, &root.join(RELAY_STATE_FILE), true)?;
-        let dir = root.join(RELAY_JOURNAL_DIR);
-        if dir.exists() {
-            let mut paths = fs::read_dir(&dir)?
-                .map(|e| e.map(|e| e.path()))
-                .collect::<std::io::Result<Vec<_>>>()?;
-            paths.sort();
-            for path in paths {
-                if path.is_file()
-                    && (path
-                        .file_name()
-                        .is_some_and(|name| name == RELAY_ACTIVE_SEGMENT)
-                        || path.extension().is_some_and(|extension| extension == "gz"))
-                {
-                    let name = path
-                        .file_name()
-                        .context("journal filename")?
-                        .to_string_lossy();
-                    hash.update((name.len() as u64).to_be_bytes());
-                    hash.update(name.as_bytes());
-                    hash_file(&mut hash, &path, true)?;
-                }
+    match source {
+        ImportSource::LegacyState => {
+            hash.update(b"state\0");
+            hash_file(&mut hash, &root.join(RELAY_STATE_FILE), true)?;
+        }
+        ImportSource::Seed => {
+            hash.update(b"seed\0");
+            hash_file(&mut hash, &root.join(RESTORED_RELAY_SEED_FILE), true)?;
+        }
+        ImportSource::JournalOnly => {
+            hash.update(b"journal\0");
+        }
+    }
+    let dir = root.join(RELAY_JOURNAL_DIR);
+    if dir.exists() {
+        let mut paths = fs::read_dir(&dir)?
+            .map(|e| e.map(|e| e.path()))
+            .collect::<std::io::Result<Vec<_>>>()?;
+        paths.sort();
+        for path in paths {
+            if path.is_file()
+                && (path
+                    .file_name()
+                    .is_some_and(|name| name == RELAY_ACTIVE_SEGMENT)
+                    || path.extension().is_some_and(|extension| extension == "gz"))
+            {
+                let name = path
+                    .file_name()
+                    .context("journal filename")?
+                    .to_string_lossy();
+                hash.update((name.len() as u64).to_be_bytes());
+                hash.update(name.as_bytes());
+                hash_file(&mut hash, &path, true)?;
             }
         }
     }
@@ -187,21 +221,29 @@ fn walk_journal_range(
 fn read_legacy(
     root: &Path,
     session_id: &str,
+    source: ImportSource,
     tx: &rusqlite::Transaction<'_>,
 ) -> Result<RelaySnapshot> {
-    let mut snapshot: RelaySnapshot =
-        serde_json::from_slice(&fs::read(root.join(RELAY_STATE_FILE))?)?;
-    anyhow::ensure!(
-        snapshot.format_version <= RELAY_STATE_VERSION,
-        "relay state schema {} is newer than supported schema {RELAY_STATE_VERSION}",
-        snapshot.format_version
-    );
-    anyhow::ensure!(
-        snapshot.session_id == session_id,
-        "relay state belongs to session {}, not {session_id}",
-        snapshot.session_id
-    );
-    upgrade_legacy_snapshot(&mut snapshot);
+    let mut snapshot = match source {
+        ImportSource::LegacyState => {
+            let mut snapshot: RelaySnapshot =
+                serde_json::from_slice(&fs::read(root.join(RELAY_STATE_FILE))?)?;
+            anyhow::ensure!(
+                snapshot.format_version <= RELAY_STATE_VERSION,
+                "relay state schema {} is newer than supported schema {RELAY_STATE_VERSION}",
+                snapshot.format_version
+            );
+            anyhow::ensure!(
+                snapshot.session_id == session_id,
+                "relay state belongs to session {}, not {session_id}",
+                snapshot.session_id
+            );
+            upgrade_legacy_snapshot(&mut snapshot);
+            snapshot
+        }
+        ImportSource::Seed => snapshot_from_restored_seed(root, session_id.to_owned())?,
+        ImportSource::JournalOnly => RelaySnapshot::new(session_id.to_owned()),
+    };
     snapshot.compact_terminal_commands()?;
     validate_relay_snapshot_frontiers(&snapshot)?;
     let original_ordinal = snapshot.latest_ordinal;
@@ -394,9 +436,11 @@ impl RelayDb {
         };
         let seed = seed_path.exists();
         let source = if state == StateFile::Legacy {
-            Some(false)
+            Some(ImportSource::LegacyState)
         } else if seed {
-            Some(true)
+            Some(ImportSource::Seed)
+        } else if state == StateFile::Missing && has_legacy_journal(root)? {
+            Some(ImportSource::JournalOnly)
         } else {
             None
         };
@@ -499,7 +543,7 @@ impl RelayDb {
         } else {
             None
         };
-        let source_hash = source.map(|seed| source_digest(root, seed)).transpose()?;
+        let source_hash = source.map(|src| source_digest(root, src)).transpose()?;
         let keep = match (&complete, &source_hash) {
             (Some((_, stored)), Some(hash)) => stored.as_ref() == Some(hash),
             (Some(_), None) => true,
@@ -541,8 +585,7 @@ impl RelayDb {
             let tx = staging.transaction_with_behavior(TransactionBehavior::Immediate)?;
             schema::create_schema(&tx)?;
             let mut snapshot = match source {
-                Some(false) => read_legacy(root, session_id, &tx)?,
-                Some(true) => snapshot_from_restored_seed(root, session_id.to_owned())?,
+                Some(src) => read_legacy(root, session_id, src, &tx)?,
                 None => RelaySnapshot::new(session_id.to_owned()),
             };
             ensure_store_id(&mut snapshot)?;
@@ -611,16 +654,16 @@ impl RelayDb {
     }
 }
 
-fn finish_cleanup(root: &Path, state: StateFile, source: Option<bool>) -> Result<()> {
+fn finish_cleanup(root: &Path, state: StateFile, source: Option<ImportSource>) -> Result<()> {
     let seed = root.join(RESTORED_RELAY_SEED_FILE);
-    if source == Some(false) && seed.exists() {
+    if source == Some(ImportSource::LegacyState) && seed.exists() {
         fs::remove_file(&seed)?;
         mj_core::config::sync_directory(root)?;
     }
     if state != StateFile::Fence {
         mj_core::config::atomic_write_existing(&root.join(RELAY_STATE_FILE), FENCE.as_bytes())?;
     }
-    if source == Some(true) && seed.exists() {
+    if source == Some(ImportSource::Seed) && seed.exists() {
         fs::remove_file(seed)?;
     }
     let journal = root.join(RELAY_JOURNAL_DIR);

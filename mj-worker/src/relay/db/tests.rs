@@ -1543,3 +1543,85 @@ fn newer_database_schema_with_changed_meta_columns_is_not_overwritten() {
         "unexpected error: {err2:#}"
     );
 }
+
+#[test]
+fn legacy_import_replays_journal_when_snapshot_is_absent() {
+    use mj_core::relay::{
+        RELAY_ACTIVE_SEGMENT, RELAY_EVENT_FORMAT_V1, RELAY_JOURNAL_DIR, RelayEvent,
+        RelayObservation, apply_relay_event, relay_event_digest,
+    };
+    // 1. Journal-only root (no relay-state.json, no relay-seed.json).
+    let root = tempfile::tempdir().unwrap();
+    let mut expected = RelaySnapshot::new("journal-only".into());
+    let mut ev1 = RelayEvent {
+        ordinal: 1,
+        format: RELAY_EVENT_FORMAT_V1,
+        previous_digest: expected.latest_digest.clone(),
+        digest: String::new(),
+        recorded_at_ms: 10,
+        command_id: None,
+        observation: RelayObservation::Warning {
+            message: "survived without snapshot".into(),
+        },
+    };
+    ev1.digest = relay_event_digest(&ev1).unwrap();
+    apply_relay_event(&mut expected, &ev1).unwrap();
+    let journal = root.path().join(RELAY_JOURNAL_DIR);
+    std::fs::create_dir_all(&journal).unwrap();
+    std::fs::write(
+        journal.join(RELAY_ACTIVE_SEGMENT),
+        format!("{}\n", serde_json::to_string(&ev1).unwrap()),
+    )
+    .unwrap();
+    let (db, imported) = RelayDb::open_or_migrate(root.path(), "journal-only").unwrap();
+    assert_eq!(imported.latest_ordinal, 1);
+    assert_eq!(imported.latest_digest, ev1.digest);
+    let page = db
+        .read_outbox_page(
+            0,
+            &RelaySnapshot::new("journal-only".into()).latest_digest,
+            64 * 1024,
+        )
+        .unwrap();
+    assert_eq!(page.events.len(), 1);
+    assert_eq!(page.events[0].ordinal, 1);
+    drop(db);
+
+    // 2. Restored seed + journal (no relay-state.json).
+    let seeded = tempfile::tempdir().unwrap();
+    write_seed(seeded.path(), "from-seed");
+    let seed_base =
+        crate::relay::snapshot_from_restored_seed(seeded.path(), "seed-j".into()).unwrap();
+    let mut ev2 = RelayEvent {
+        ordinal: seed_base.latest_ordinal + 1,
+        format: RELAY_EVENT_FORMAT_V1,
+        previous_digest: seed_base.latest_digest.clone(),
+        digest: String::new(),
+        recorded_at_ms: 20,
+        command_id: None,
+        observation: RelayObservation::Warning {
+            message: "replayed after seed".into(),
+        },
+    };
+    ev2.digest = relay_event_digest(&ev2).unwrap();
+    let seeded_journal = seeded.path().join(RELAY_JOURNAL_DIR);
+    std::fs::create_dir_all(&seeded_journal).unwrap();
+    std::fs::write(
+        seeded_journal.join(RELAY_ACTIVE_SEGMENT),
+        format!("{}\n", serde_json::to_string(&ev2).unwrap()),
+    )
+    .unwrap();
+    let (db2, imported2) = RelayDb::open_or_migrate(seeded.path(), "seed-j").unwrap();
+    assert_eq!(imported2.latest_ordinal, ev2.ordinal);
+    assert_eq!(imported2.latest_digest, ev2.digest);
+    assert_eq!(imported2.pending_prompt_context.unwrap().text, "from-seed");
+    let page2 = db2
+        .read_outbox_page(
+            seed_base.latest_ordinal,
+            &seed_base.latest_digest,
+            64 * 1024,
+        )
+        .unwrap();
+    assert_eq!(page2.events.len(), 1);
+    assert_eq!(page2.events[0].ordinal, ev2.ordinal);
+}
