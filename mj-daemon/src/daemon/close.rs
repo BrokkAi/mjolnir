@@ -1177,7 +1177,11 @@ impl RuntimeState {
                 cascade_owned,
             )
             .await;
-        if result.is_err()
+        if let Err(error) = &result
+            && error.downcast_ref::<mj_controller::controller::lifecycle::LifecycleFailureReason>()
+                != Some(
+                    &mj_controller::controller::lifecycle::LifecycleFailureReason::SuspendPending,
+                )
             && let Some(accepted) = accepted_record
         {
             let id = session_id.clone();

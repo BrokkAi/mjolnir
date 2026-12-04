@@ -1919,9 +1919,22 @@ impl Controller {
                 FinalCheckpointOutcome::Captured(checkpoint) => checkpoint,
                 FinalCheckpointOutcome::LegacySealed(result) => return Ok(result),
             };
-            return self.destroy_after_verified_generation(
+            let result = self.destroy_after_verified_generation(
                 session_id, checkpoint.generation, executor, settlement, &checkpoint.sync_exclusion,
-            ).context(LifecycleFailureReason::Cleanup);
+            );
+            return match result {
+                Err(error) if self.state.sessions[session_id].state == SessionState::Closing => {
+                    let attempt = origin_delta.as_ref().context("final suspend sync requires quiescence")?;
+                    let error = self.restart_after_refused_origin_delta(
+                        admission, session_id, executor, manager, attempt, &previous, error,
+                    ).await;
+                    if self.state.sessions[session_id].state == SessionState::Closing {
+                        self.record_interrupted_close(session_id, &error)?;
+                    }
+                    Err(error.context(LifecycleFailureReason::Cleanup))
+                }
+                result => result.context(LifecycleFailureReason::Cleanup),
+            };
         }
         if let Some(result) = self.prepare_checkpoint_stop(
             admission, session_id, executor, manager, &mut origin_delta, &previous,
@@ -3498,16 +3511,26 @@ impl Controller {
                         "refusing to destroy session {session_id}: verified checkpoint gate is stale"
                     ),
                     VerifiedSuspendSource::Mirror(generation) => {
-                        ensure!(
-                            crate::database::load_suspend_generation(session_id)?
-                                 .is_some_and(|intent| matches!(intent, crate::database::SuspendGeneration::Published { generation: recorded, .. } if recorded == generation)),
-                            "refusing to destroy session {session_id}: suspend generation intent is stale"
-                        );
-                        ensure!(
-                            crate::database::load_published_generation(session_id)?
-                                .is_some_and(|mirror| mirror.generation == generation),
-                            "refusing to destroy session {session_id}: suspend generation is no longer published"
-                        );
+                        let Some(crate::database::SuspendGeneration::Published {
+                            generation: recorded,
+                            history_only,
+                        }) = crate::database::load_suspend_generation(session_id)?
+                        else {
+                            bail!(
+                                "refusing to destroy session {session_id}: suspend generation intent is missing"
+                            );
+                        };
+                        let mirror = crate::database::load_published_generation(session_id)?
+                            .filter(|mirror| mirror.generation == generation && recorded == generation)
+                            .context("refusing to destroy session: suspend generation is stale or no longer published")?;
+                        verify_published_suspend_mirror(
+                            session_id,
+                            &session,
+                            &self.config,
+                            &mirror,
+                            history_only,
+                        )
+                        .context("suspend mirror failed verification before teardown")?;
                     }
                 }
                 if session.state == SessionState::Closing {

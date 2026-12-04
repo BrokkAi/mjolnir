@@ -4223,6 +4223,96 @@ async fn lifecycle_keeps_destroying_when_newer_generation_is_unusable() {
     manager.shutdown.shutdown().await.unwrap();
 }
 
+// Hard-won: 7a98e860d: an invalid final mirror could lead to target teardown.
+#[cfg(unix)]
+#[tokio::test]
+async fn lifecycle_invalid_published_mirror_restarts_retained_worker() {
+    use crate::controller::checkpoint::tests::{LATCH_RELAY_SESSION, close_cut_controller_with};
+    const CHILD: &str = "MJ_INVALID_SUSPEND_MIRROR_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let directory = tempfile::tempdir().unwrap();
+        IsolatedTest::new(crate::controller::test_support::test_name(
+            module_path!(),
+            "lifecycle_invalid_published_mirror_restarts_retained_worker",
+        ))
+        .env(CHILD, "1")
+        .env("MJ_INSTANCE", "invalid-suspend-mirror")
+        .env(
+            "MJ_WORKER_BINARY",
+            mj_core::test_hooks::fake_worker_dispatcher(),
+        )
+        .isolated_store(directory.path())
+        .run();
+        return;
+    }
+    let _writer = crate::database::install_isolated_test_writer();
+    let data = PathBuf::from(std::env::var_os("MJ_DATA_DIR").unwrap());
+    let (origin, checkout) = init_managed_clone_with_origin(&data, LATCH_RELAY_SESSION);
+    let (mut controller, channels, _) =
+        close_cut_controller_with(SessionState::Closing, false).await;
+    controller
+        .config
+        .targets
+        .insert("local".into(), TargetTemplate::LocalBare);
+    let session = controller
+        .state
+        .sessions
+        .get_mut(LATCH_RELAY_SESSION)
+        .unwrap();
+    session.target_template_id = "local".into();
+    session.checkpoint = None;
+    attach_local_managed_clone(session, checkout.clone(), origin);
+    let TargetLocator::LocalBare { worker_root } = session.target.as_deref().unwrap() else {
+        panic!("expected a local worker");
+    };
+    let worker_root = worker_root.clone();
+    std::fs::create_dir_all(&worker_root).unwrap();
+    persist_controller_fixture(&mut controller);
+    let marker = worker_root.join("started");
+    let proxy =
+        crate::controller::checkpoint::stand_in::latch_relay_proxy_command(&data.join("relay"));
+    mj_core::test_hooks::install_fake_worker(
+        &worker_root,
+        "hel",
+        &format!(
+            "case \"$1 $2\" in\n'worker liveness') if [ -e '{0}' ]; then echo alive; else echo dead; fi;;\n'worker run') touch '{0}';;\n'worker proxy') {1};;\n*) exit 1;;\nesac\n",
+            marker.display(),
+            proxy
+        ),
+    );
+    crate::database::publish_generation(LATCH_RELAY_SESSION, 1, 0, "invalid", "{}").unwrap();
+    crate::database::record_suspend_generation(LATCH_RELAY_SESSION, 1, false).unwrap();
+    let admission = crate::controller::test_support::session_admission(LATCH_RELAY_SESSION);
+    let error = controller
+        .recover_interrupted_close_managed(
+            &admission,
+            LATCH_RELAY_SESSION,
+            &ProcessExecutor,
+            &channels.control,
+            &mj_core::suspend_consent::SuspendConsent::default(),
+            None,
+            SuspendSettlement::Suspend,
+        )
+        .await
+        .unwrap_err();
+    assert!(format!("{error:#}").contains("verification"), "{error:#}");
+    assert!(
+        marker.exists(),
+        "retained worker was not restarted: {error:#}"
+    );
+    assert_eq!(
+        controller.state.sessions[LATCH_RELAY_SESSION].state,
+        SessionState::Running
+    );
+    assert!(checkout.exists());
+    assert!(
+        controller.state.sessions[LATCH_RELAY_SESSION]
+            .target
+            .is_some()
+    );
+    channels.shutdown.shutdown().await.unwrap();
+}
+
 #[tokio::test]
 async fn lifecycle_recovers_published_suspend_and_seals_newer_destroying_generation() {
     if !in_isolated_store(
@@ -4274,6 +4364,8 @@ async fn lifecycle_recovers_published_suspend_and_seals_newer_destroying_generat
         ("recover-suspend-final", false, false, false, false),
         ("recover-suspend-newer", true, false, false, false),
         ("recover-suspend-missing-file", false, true, false, false),
+        // Hard-won: 7a98e860d: uninterrupted suspend tore down an unverifiable mirror.
+        ("direct-suspend-missing-file", false, true, true, false),
         ("raw-suspend-teardown", false, false, true, false),
         ("recover-history-only", false, false, false, true),
     ] {
