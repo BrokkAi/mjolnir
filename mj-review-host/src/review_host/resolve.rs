@@ -344,9 +344,13 @@ fn verdict_events(
                 && let Some(chain) = state.review_chains.get(&delta.root)
             {
                 evidence.chain_round = Some(chain.round);
-                evidence.checkin = chain
-                    .is_armed()
-                    .then_some(mj_core::review::verdict::ReviewCheckinTarget::User);
+                let armed = if chain.last_counted_review_id.as_deref() == Some(review_id) {
+                    chain.last_counted_armed
+                } else {
+                    chain.is_armed()
+                };
+                evidence.checkin =
+                    armed.then_some(mj_core::review::verdict::ReviewCheckinTarget::User);
             }
             mj_core::mailbox::MailboxEvent {
                 key: format!("push-review:{owner}:{review_id}:{}", delta.root.display()),

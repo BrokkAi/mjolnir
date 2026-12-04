@@ -58,9 +58,9 @@ After this change, Mjolnir tracks consecutive completed non-clean review rounds 
   Rationale: Live bifrost transcripts showed agents overriding P2 findings to exit long review loops; gating both closes that escape hatch. Role-neutral refusal wording lets the review-host actor avoid knowing or caching session roles entirely. An armed root A should never block an unrelated root B on any worker.
   Date/Author: 2026-12-04, Jonathan Ellis & MJ Advisor review.
 
-- Decision: Count only completed `Findings` verdicts (`verdict.is_complete() && matches!(verdict, ReviewVerdict::Findings { .. })`), never `Failed` or incomplete verdicts where a reviewer crashed or disconnected. Deduplicate retries solely with `last_counted_review_id` and leave `DeliveryUndo` unchanged.
-  Rationale: Operational reviewer failures are retried and are not evidence of design fragility. Keeping the increment across a failed delivery and deduplicating via `last_counted_review_id` prevents double-counting on retry while avoiding snapshot rollback clobbering a check-in that arrived while delivery retried. Clean verdicts already clear `declined_findings` without undo because worker approval is real; clearing `review_chains` in `advance_review_bases` matches that exact model.
-  Date/Author: 2026-12-04, parent session & MJ Advisor review.
+- Decision: Count only completed `Findings` verdicts (`verdict.is_complete() && matches!(verdict, ReviewVerdict::Findings { .. })`), never `Failed` or incomplete verdicts where a reviewer crashed or disconnected. Deduplicate retries solely with `last_counted_review_id` plus `last_counted_armed: bool` (captured when `last_counted_review_id` is first counted), and leave `DeliveryUndo` unchanged.
+  Rationale: Operational reviewer failures are retried and are not evidence of design fragility. Keeping the increment across a failed delivery and deduplicating via `last_counted_review_id` prevents double-counting on retry while avoiding snapshot rollback clobbering a check-in that arrived while delivery retried. Storing `last_counted_armed` ensures that if `enqueue_verdict` succeeded on an armed round (e.g. round 3) and `close_review` failed, and a supervisor check-in cleared `is_armed()` before the retry (even across a daemon restart), `verdict_events` re-emits the exact same `evidence.checkin` payload for that `review_id` so `enqueue_mailbox_event_with`'s strict `original.body == event.body` check accepts the retry cleanly instead of looping forever. Clean verdicts already clear `declined_findings` without undo because worker approval is real; clearing `review_chains` in `advance_review_bases` matches that exact model.
+  Date/Author: 2026-12-04, parent session, MJ Advisor review, & Round 2 P1 review fix.
 
 - Decision: Keep `chain_round` and `checkin` inside `ReviewPassEvidence` with NO relay protocol bump (no protocol 105). Stamp `ReviewCheckinTarget::Parent` (iff `record.handback_tool` is true) vs `ReviewCheckinTarget::User` inside `ControllerEnvironment::enqueue_verdict` when serializing armed verdicts.
   Rationale: `prepare_review_or_report` already renders every `ReviewVerdict` to `PlainText` on the daemon for all workers, so no protocol bump is needed; keeping the fields in permissive `ReviewPassEvidence` preserves floor-173 downgrade compatibility and deterministic redelivery rendering. Using `record.handback_tool` matches the verdict's `handback` instruction, and stamping inside `enqueue_verdict` reuses its existing `load_subagent` call with zero extra trait methods or actor DB lookups.
@@ -253,6 +253,8 @@ In `mj-core/src/storage.rs`, define:
         pub checked_in_round: u32,
         #[serde(skip_serializing_if = "Option::is_none")]
         pub last_counted_review_id: Option<String>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        pub last_counted_armed: bool,
     }
 
     impl ReviewChainState {

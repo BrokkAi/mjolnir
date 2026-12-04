@@ -447,6 +447,7 @@ struct FakeEnvironment {
     /// Saves that fail with "database busy" after `save_error` has been spent.
     extra_save_failures: std::sync::atomic::AtomicUsize,
     final_save_error: Mutex<Option<String>>,
+    final_save_gate: Mutex<Option<Arc<SaveGate>>>,
     /// The requesting session's record is gone: the store refuses the final
     /// save of its review, as the foreign key on its review state does.
     owner_deleted: std::sync::atomic::AtomicBool,
@@ -563,6 +564,7 @@ impl FakeEnvironment {
             save_error: Mutex::new(None),
             extra_save_failures: std::sync::atomic::AtomicUsize::new(0),
             final_save_error: Mutex::new(None),
+            final_save_gate: Mutex::new(None),
             owner_deleted: std::sync::atomic::AtomicBool::new(false),
             deleted_owner_saves: std::sync::atomic::AtomicUsize::new(0),
             review_refusal: Mutex::new(None),
@@ -644,7 +646,11 @@ impl ReviewEnvironment for FakeEnvironment {
         event: &mj_core::mailbox::MailboxEvent,
     ) -> Result<(), String> {
         let mut mailbox = self.mailbox.lock().unwrap();
-        if !mailbox.iter().any(|queued| queued.key == event.key) {
+        if let Some(queued) = mailbox.iter().find(|queued| queued.key == event.key) {
+            if queued.body != event.body {
+                return Err("mailbox event key reused with different body".into());
+            }
+        } else {
             mailbox.push(event.clone());
         }
         Ok(())
@@ -865,10 +871,14 @@ impl ReviewEnvironment for FakeEnvironment {
         {
             return Err("database busy".into());
         }
-        if state.open_reviews.is_empty()
-            && let Some(error) = self.final_save_error.lock().unwrap().take()
-        {
-            return Err(error);
+        if state.open_reviews.is_empty() {
+            let gate = self.final_save_gate.lock().unwrap().clone();
+            if let Some(gate) = gate {
+                gate.wait();
+            }
+            if let Some(error) = self.final_save_error.lock().unwrap().take() {
+                return Err(error);
+            }
         }
         // The real store's foreign key refuses every save for a deleted session.
         if self.owner_deleted.load(std::sync::atomic::Ordering::SeqCst) {
@@ -4698,6 +4708,93 @@ async fn push_delivery_retries_same_mailbox_key_after_final_state_save_fails() {
         environment.state().review_chains[&PathBuf::from("/workspace/app")].round,
         1
     );
+    host.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_checkin_during_failed_finalization_preserves_the_verdict_on_retry() {
+    let session = session_id("checkin-final-retry");
+    let mut manager = FakeManager::new(&session).await;
+    let environment = FakeEnvironment::new();
+    for id in ["first", "second"] {
+        environment
+            .state
+            .lock()
+            .unwrap()
+            .record_findings_round(&["/workspace/app".into()], id);
+    }
+    let host =
+        TurnReviewHost::spawn_in(manager.control.clone(), push_config(), environment.clone());
+    let child = open_push(&mut manager, &host, &environment).await;
+    let gate = SaveGate::new();
+    *environment.final_save_gate.lock().unwrap() = Some(gate.clone());
+    *environment.final_save_error.lock().unwrap() = Some("database busy".into());
+    finish_child(&host, &environment, &session, &child, Some("a finding")).await;
+    gate.entered().await;
+    let first = environment.mailbox.lock().unwrap().last().unwrap().clone();
+    let mj_core::mailbox::MailboxEventBody::ReviewVerdict {
+        verdict: ReviewVerdict::Findings { evidence, .. },
+        ..
+    } = &first.body
+    else {
+        panic!("expected findings")
+    };
+    assert_eq!(evidence.chain_round, Some(3));
+    assert_eq!(
+        evidence.checkin,
+        Some(mj_core::review::verdict::ReviewCheckinTarget::User)
+    );
+    host.record_supervisor_checkin(&session);
+    assert!(host.has_open_review(&session).await.unwrap());
+    environment.final_save_gate.lock().unwrap().take();
+    gate.release();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while host.view(&session).is_some() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the review must close after retry");
+    let state = environment.state();
+    let chain = &state.review_chains[&PathBuf::from("/workspace/app")];
+    assert_eq!((chain.round, chain.checked_in_round), (3, 3));
+    assert_eq!(
+        environment
+            .mailbox
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|event| event.key == first.key)
+            .unwrap()
+            .body,
+        first.body
+    );
+    let child = open_push(&mut manager, &host, &environment).await;
+    finish_child(
+        &host,
+        &environment,
+        &session,
+        &child,
+        Some("another finding"),
+    )
+    .await;
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while host.view(&session).is_some() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    let last = environment.mailbox.lock().unwrap().last().unwrap().clone();
+    let mj_core::mailbox::MailboxEventBody::ReviewVerdict {
+        verdict: ReviewVerdict::Findings { evidence, .. },
+        ..
+    } = &last.body
+    else {
+        panic!("expected findings")
+    };
+    assert_eq!(evidence.chain_round, Some(4));
+    assert_eq!(evidence.checkin, None);
     host.shutdown().await.unwrap();
 }
 

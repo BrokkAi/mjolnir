@@ -408,6 +408,8 @@ pub struct ReviewChainState {
     pub checked_in_round: u32,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_counted_review_id: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub last_counted_armed: bool,
 }
 
 impl ReviewChainState {
@@ -497,6 +499,7 @@ impl TurnReviewState {
             if chain.last_counted_review_id.as_deref() != Some(review_id) {
                 chain.round = chain.round.saturating_add(1);
                 chain.last_counted_review_id = Some(review_id.to_owned());
+                chain.last_counted_armed = chain.is_armed();
             }
         }
     }
