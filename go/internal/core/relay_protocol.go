@@ -3532,7 +3532,7 @@ type RelayResponsePayloadChangeObserved struct {
 	SubagentQueueChanged bool   `json:"subagent_queue_changed"`
 	GuardianQueueChanged bool   `json:"guardian_queue_changed,omitempty"`
 	// GitRefsChanged is a connection-only, coalesced ref-change
-	// notification (protocol 103).
+	// notification (protocol 104).
 	GitRefsChanged bool `json:"git_refs_changed,omitempty"`
 }
 

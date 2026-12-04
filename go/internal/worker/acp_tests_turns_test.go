@@ -758,6 +758,19 @@ func exerciseAntigravityPromptSteering(t *testing.T, scenario int) {
 	requests <- CommandRequestPrompt{RequestID: "first", Prompt: []acpschema.ContentBlock{acpTestsText("one")}}
 	acpTestsReceive(t, original, ioTimeout, "the original prompt reaches the bridge")
 	temp := t.TempDir()
+	var checkpointRelay *DurableRelay
+	if scenario == 1 {
+		checkpointRelay = rtMust(DurableRelayOpen(temp, "agy-test-session", "test"))
+		submitRelay(checkpointRelay, "prompt-first", core.RelayCommandPrompt{Prompt: []acpschema.ContentBlock{acpTestsText("one")}})
+		rtMust(checkpointRelay.ClaimPendingCommands(true))
+		submitRelay(checkpointRelay, "prompt-queued", core.RelayCommandPrompt{Prompt: []acpschema.ContentBlock{acpTestsText("second")}})
+		submitRelay(checkpointRelay, "steer-first", core.RelayCommandSteer{ActivePromptID: "prompt-first", QueuedPromptID: "prompt-queued"})
+		rtMust(checkpointRelay.ClaimPendingCommands(true))
+		submitRelay(checkpointRelay, "checkpoint-first", core.RelayCommandBeginCheckpoint{
+			Reason:                     nil,
+			PreservesUncertainSteering: true,
+		})
+	}
 	release := make(chan struct{})
 	var releaseOnce sync.Once
 	// entered is closed when the steer's attachment preparation reaches the
@@ -890,6 +903,9 @@ func exerciseAntigravityPromptSteering(t *testing.T, scenario int) {
 				applied, ok := event.(core.RuntimeEventSteerApplied)
 				return ok && applied.RequestID == id
 			})
+			if checkpointRelay != nil {
+				rtMust(checkpointRelay.RecordCommandCompleted("steer-first", core.RelayCommandOutcomeSteered{QueuedCommandID: "prompt-queued"}))
+			}
 		}
 	}
 	if scenario == 0 || scenario == 2 || scenario == 6 {
@@ -931,8 +947,22 @@ func exerciseAntigravityPromptSteering(t *testing.T, scenario int) {
 	if got := [3]uint64{result.Usage.TotalTokens, result.Usage.InputTokens, result.Usage.OutputTokens}; got != want {
 		t.Fatalf("usage %v, want %v", got, want)
 	}
-	if scenario == 1 && result.StopReason != "Cancelled" {
-		t.Fatalf("stop reason %q", result.StopReason)
+	if scenario == 1 {
+		if result.StopReason != "Cancelled" {
+			t.Fatalf("stop reason %q", result.StopReason)
+		}
+		rtMust(checkpointRelay.RecordCommandCompleted("prompt-first", core.RelayCommandOutcomePrompt{
+			WorkFacts:  nil,
+			Diagnostic: nil,
+			StopReason: result.StopReason,
+			Usage:      nil,
+		}))
+		claimed := rtMust(checkpointRelay.ClaimPendingCommands(true))
+		rtEqual(t, claimed[0].CommandID, "checkpoint-first")
+		rtMust(checkpointRelay.RecordCheckpointReady("checkpoint-first"))
+		if checkpointRelay.OperationalState().CheckpointReady == nil {
+			t.Fatal("the checkpoint did not become ready")
+		}
 	}
 	if result.Usage.Scope != core.UsageScopeTurn {
 		t.Fatalf("scope %q", result.Usage.Scope)

@@ -362,7 +362,10 @@ func (r *DurableRelay) handleInner(envelope *core.RelayRequestEnvelope, observed
 			payload = core.RelayResponsePayloadIdleReservation{}
 		} else {
 			reason := "idle worker replacement"
-			answer, refusal, err := r.submitCommand(request.CommandID, core.RelayCommandBeginCheckpoint{Reason: &reason})
+			answer, refusal, err := r.submitCommand(request.CommandID, core.RelayCommandBeginCheckpoint{
+				Reason:                     &reason,
+				PreservesUncertainSteering: true,
+			})
 			if err != nil {
 				return nil, err
 			}
