@@ -3335,6 +3335,8 @@ func TestMailboxDeliveryFactsCoverAcceptanceWakePromptAndHook(t *testing.T) {
 
 func TestMirrorCanonicalRestartClosesAnIdleOrphanedStream(t *testing.T) {
 	session := core.MaterializedSessionEmpty("orphan")
+	projectionApplyObservation(t, &session, core.RelayObservationHarnessTurnStarted{StartedAtMs: 100})
+	projectionApplyObservation(t, &session, projectionToolCall(schema.ToolCall{ToolCallID: "orphan-tool", Title: "work"}))
 	projectionApplyObservation(t, &session, projectionUntaggedAgentChunk("unfinished"))
 	if !slices.ContainsFunc(session.Transcript, func(item *core.TranscriptItem) bool {
 		agent, ok := item.Body.(core.TranscriptBodyAgent)
@@ -3342,7 +3344,21 @@ func TestMirrorCanonicalRestartClosesAnIdleOrphanedStream(t *testing.T) {
 	}) {
 		t.Fatal("the chunk did not open a streaming agent item")
 	}
+	session.Execution = core.MaterializedExecutionStateIdle{}
 	projectionApplyObservation(t, &session, core.RelayObservationSessionRestarted{})
+	toolIndex := slices.IndexFunc(session.Transcript, func(item *core.TranscriptItem) bool {
+		return item.StableID == "tool:orphan-tool"
+	})
+	if toolIndex < 0 {
+		t.Fatal("no tool:orphan-tool item")
+	}
+	tool, ok := session.Transcript[toolIndex].Body.(core.TranscriptBodyTool)
+	if !ok {
+		t.Fatal("missing tool")
+	}
+	if status, ok := tool.Call.RawStatus(); !ok || status != "failed" {
+		t.Fatalf("raw status = %q, %v", status, ok)
+	}
 	canonical, err := CanonicalSessionFromMaterialized(&session)
 	if err != nil {
 		t.Fatal(err)
