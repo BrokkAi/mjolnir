@@ -3337,6 +3337,10 @@ impl Controller {
             None
         };
         let mut selection = select_restore_source(&source_record, &self.config, if matches!(&condition, Some(ResumeEnvironment::CheckoutMissing)) { RestoreScope::GitOnly } else { RestoreScope::FullRestore }, pinned_generation,)?;
+        if let Some(mirror) = selection.mirror.as_ref().filter(|mirror| !mirror.manifest().retained_checkouts.is_empty()) {
+            let owner = move_operation.as_deref().and_then(|op| op.recovery_session.as_ref()).unwrap_or(&source_record);
+            validate_mirror_restore_location(owner, &self.config, target_id, mirror.manifest(), executor)?;
+        }
         let selected_source = selection.source.clone();
         if self.state.environment_owner_id(session_id)
             .is_some_and(|owner| owner != session_id && !self.state.sessions.contains_key(owner))
@@ -3526,8 +3530,6 @@ impl Controller {
                     selection.archive.take().context("selected archive was not verified")?
                 }
                 RestoreSource::Mirror(generation) => {
-                    let owner = move_operation.as_deref().and_then(|op| op.recovery_session.as_ref()).unwrap_or(&source_record);
-                    validate_mirror_restore_location(owner, &self.config, target_id, selection.mirror.as_ref().context("selected mirror was not verified")?.manifest(), executor)?;
                     let converting_raw = matches!(self.state.checkout(session_id)?.effective(), mj_core::state::Checkout::Attached { .. })
                         && self.config.targets.get(target_id).is_some_and(|target| !mj_core::config::is_bare_project_target(target));
                     if converting_raw && selection.mirror.as_ref().is_some_and(|mirror| mirror.manifest().history_only) {

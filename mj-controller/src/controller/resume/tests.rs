@@ -184,6 +184,19 @@ fn originless_clone_mirror_verifies_and_restores_on_its_source_host() {
         std::fs::read(restored.join("nested/file.txt")).unwrap(),
         b"dirty\n"
     );
+    std::fs::remove_dir_all(checkout).unwrap();
+    assert!(
+        validate_mirror_git_preflight(
+            mirror.path(),
+            &retained,
+            Some(worktree),
+            Some(&worktree.target),
+            Some((&worktree.target, checkout)),
+            "local-mirror",
+            &ProcessExecutor,
+        )
+        .is_err()
+    );
 }
 
 fn isolated_restore_source_test(name: &str) -> bool {
