@@ -3,6 +3,7 @@
 package accounts
 
 import (
+	"fmt"
 	"maps"
 	"math"
 	"reflect"
@@ -400,6 +401,9 @@ func TestWeeklyProjectionRequiresMeasuredCoverageAndUsesSevenDayRate(t *testing.
 	if projection.IsShortWindow {
 		t.Fatal("a weekly projection is marked short")
 	}
+	if projection.IsWeeklyWindow == nil || !*projection.IsWeeklyWindow {
+		t.Fatalf("is_weekly_window = %v, want Some(true)", projection.IsWeeklyWindow)
+	}
 	if projection.ObservedPctPerHour == nil || !(math.Abs(*projection.ObservedPctPerHour-1.0) < 1e-9) {
 		t.Fatalf("observed = %v", projection.ObservedPctPerHour)
 	}
@@ -436,10 +440,37 @@ func TestWeeklyProjectionRequiresMeasuredCoverageAndUsesSevenDayRate(t *testing.
 	if !slices.Equal(kinds, []bool{true, false}) {
 		t.Fatalf("kinds = %v", kinds)
 	}
+	weeklyFlag := func(projection core.ProfileQuotaProjection) string {
+		if projection.IsWeeklyWindow == nil {
+			return "None"
+		}
+		return fmt.Sprintf("Some(%v)", *projection.IsWeeklyWindow)
+	}
+	var weeklyKinds []string
+	for _, projection := range telemetryStore.Snapshot().Projections {
+		weeklyKinds = append(weeklyKinds, weeklyFlag(projection))
+	}
+	if !slices.Equal(weeklyKinds, []string{"Some(false)", "Some(true)"}) {
+		t.Fatalf("weekly kinds = %v", weeklyKinds)
+	}
+	daily := telemetrySampleReport("p", uint64(now), nil, &telemetryRemaining{50, nil})
+	dailySeconds := int64(86_400)
+	daily.Windows[0].DurationSeconds = &dailySeconds
+	daily.Windows[0].Label = "Daily"
+	if err := telemetryStore.RefreshProjectionsWithLoader(
+		[]QuotaProjectionInput{{ProfileID: "p", Identity: "id", Report: daily}}, now, loader(nil)); err != nil {
+		t.Fatal(err)
+	}
+	if got := weeklyFlag(telemetryStore.Snapshot().Projections[0]); got != "Some(false)" {
+		t.Fatalf("daily is_weekly_window = %s", got)
+	}
 	if err := telemetryStore.RefreshProjectionsWithLoader(reports, now, loader(history)); err != nil {
 		t.Fatal(err)
 	}
 	projections := telemetryStore.Snapshot().Projections
+	if got := weeklyFlag(projections[1]); got != "Some(false)" {
+		t.Fatalf("scoped is_weekly_window = %s", got)
+	}
 	if projections[0].ObservedPctPerHour == nil || !(math.Abs(*projections[0].ObservedPctPerHour-1.0) < 1e-9) {
 		t.Fatalf("shared observed = %v", projections[0].ObservedPctPerHour)
 	}

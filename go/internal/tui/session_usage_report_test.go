@@ -41,14 +41,41 @@ func TestUsageWeightedWeeklyPaceAndPartialCoverage(t *testing.T) {
 	expect([]core.ProfileQuotaUsage{a, b}, 100)
 }
 
+// Hard-won: review-group-3e97d4ef: daily balances were treated as weekly.
+func TestUsageWeeklyProjectionRejectsDailyAndScopedLegacyWindows(t *testing.T) {
+	weekly := false
+	projection := core.ProfileQuotaProjection{
+		ProfileID:        "p",
+		WindowLabel:      "Daily",
+		IsShortWindow:    false,
+		IsWeeklyWindow:   &weekly,
+		RemainingPercent: 20,
+	}
+	if isWeeklyProjection(&projection) {
+		t.Fatal("a daily window flagged not weekly counted as weekly")
+	}
+	projection.IsWeeklyWindow = nil
+	if isWeeklyProjection(&projection) {
+		t.Fatal("a legacy daily window counted as weekly")
+	}
+	projection.WindowLabel = "Week (model)"
+	if isWeeklyProjection(&projection) {
+		t.Fatal("a legacy scoped weekly window counted as weekly")
+	}
+	projection.WindowLabel = "Week"
+	if !isWeeklyProjection(&projection) {
+		t.Fatal("a legacy weekly window did not count as weekly")
+	}
+}
+
 func TestUsageStaggeredResetsChangePooledForecast(t *testing.T) {
 	for _, entry := range []struct {
 		pace        uint64
 		projections []usageForecastAccount
 		want        string
 	}{
-		{200, []usageForecastAccount{{30.0, 200_000, 1.0}, {30.0, 200_000, 1.0}}, "dry in 1d 1h"},
-		{110, []usageForecastAccount{{90.0, 86_400, 1.0}, {90.0, 345_600, 1.0}}, "tight · safe 7d"},
+		{200, []usageForecastAccount{{30.0, usageReset(200_000), 1.0}, {30.0, usageReset(200_000), 1.0}}, "dry in 1d 1h"},
+		{110, []usageForecastAccount{{90.0, usageReset(86_400), 1.0}, {90.0, usageReset(345_600), 1.0}}, "tight · safe 7d"},
 		{120, nil, "over pace"},
 	} {
 		if got := forecast(entry.pace, entry.projections, 0); got != entry.want {
@@ -62,14 +89,19 @@ func TestUsageStaggeredResetsChangePooledForecast(t *testing.T) {
 // Hard-won: review-group-e0d8539b: pace ≤ 105% short-circuited to "on pace · safe" without simulating exhaustion.
 func TestUsageForecastReportsExhaustionAtASafePace(t *testing.T) {
 	const now int64 = 1_700_000_000
-	note := forecast(100, []usageForecastAccount{{10.0, now + 3*86_400, 1.0}}, now)
+	note := forecast(100, []usageForecastAccount{{10.0, usageReset(now + 3*86_400), 1.0}}, now)
 	if !strings.HasPrefix(note, "dry in") {
 		t.Fatalf("pace 100%% with 10%% left and a reset 3d away runs dry: %s", note)
 	}
-	if note := forecast(100, []usageForecastAccount{{0.0, now + 3*86_400, 1.0}}, now); note != "dry now" {
+	if note := forecast(100, []usageForecastAccount{{0.0, usageReset(now + 3*86_400), 1.0}}, now); note != "dry now" {
 		t.Fatalf("note = %q", note)
 	}
+	if note := forecast(100, []usageForecastAccount{{0.0, usageReset(now + 86_400), 1.0}, {100.0, nil, 1.0}}, now); note == "dry now" {
+		t.Fatalf("an account with no known reset still has balance: %q", note)
+	}
 }
+
+func usageReset(at int64) *int64 { return &at }
 
 func TestUsageLargestRemainderKeepsRoleTotalsAndMeridianScale(t *testing.T) {
 	if got := allocations([]uint64{1, 1, 1}, 100); !slices.Equal(got, []uint64{34, 33, 33}) {

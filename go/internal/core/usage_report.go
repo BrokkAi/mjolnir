@@ -436,6 +436,7 @@ type ProfileQuotaProjection struct {
 	ProfileID                       string   `json:"profile_id"`
 	WindowLabel                     string   `json:"window_label"`
 	IsShortWindow                   bool     `json:"is_short_window" serde:"default"`
+	IsWeeklyWindow                  *bool    `json:"is_weekly_window,omitempty"`
 	RemainingPercent                uint8    `json:"remaining_percent"`
 	ResetsAtEpochSeconds            *int64   `json:"resets_at_epoch_seconds"`
 	ObservedPctPerHour              *float64 `json:"observed_pct_per_hour"`
@@ -466,6 +467,10 @@ func (p ProfileQuotaProjection) MarshalJSON() ([]byte, error) {
 	// skip_serializing_if = "std::ops::Not::not"
 	if p.IsShortWindow {
 		object = append(object, jsonvalue.Member{Key: "is_short_window", Value: true})
+	}
+	// skip_serializing_if = "Option::is_none"
+	if p.IsWeeklyWindow != nil {
+		object = append(object, jsonvalue.Member{Key: "is_weekly_window", Value: *p.IsWeeklyWindow})
 	}
 	return jsonvalue.Marshal(append(object, jsonvalue.Object{
 		{Key: "remaining_percent", Value: p.RemainingPercent},
@@ -515,8 +520,9 @@ type SessionUsageReport struct {
 	Hours []HourlyUsage `json:"hours" serde:"default"`
 	// Profiles includes retained parent and turn profile names even if no
 	// longer configured.
-	Profiles []string               `json:"profiles"`
-	Sessions []SessionUsageEstimate `json:"sessions"`
+	Profiles         []string               `json:"profiles"`
+	ProfileProviders map[string]string      `json:"profile_providers,omitempty" serde:"default"`
+	Sessions         []SessionUsageEstimate `json:"sessions"`
 	// AgentUsage is filtered model totals grouped by each session's
 	// retained role. Children destroyed before kind retention was introduced
 	// remain unclassified.

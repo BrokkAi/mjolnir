@@ -494,7 +494,7 @@ func (d *DashboardState) handleSessionUsageReportEvent(event tea.Msg, dialog Ses
 			}
 			dialog.selectedRow = action.Index
 		case UsageControlProviders:
-			if _, mouse := event.(tea.MouseMsg); mouse {
+			if release, ok := event.(tea.MouseReleaseMsg); ok && release.Button == tea.MouseLeft {
 				toggleProvider(action.Index)
 			}
 		}
@@ -545,6 +545,8 @@ type usageRole struct {
 	cost        uint64
 	unknownCost bool
 	tokens      uint64
+	subCost     uint64
+	subTokens   uint64
 	models      map[string]uint64
 	unreported  uint64
 }
@@ -650,10 +652,10 @@ func pace(quota []core.ProfileQuotaUsage, duration uint64) (*uint64, bool) {
 }
 
 // usageForecastAccount is one account in a forecast: percent left, next
-// reset, and share of the pool.
+// reset (nil when none is known), and share of the pool.
 type usageForecastAccount struct {
 	left   float64
-	reset  int64
+	reset  *int64
 	weight float64
 }
 
@@ -693,9 +695,14 @@ func forecast(pace uint64, projections []usageForecastAccount, now int64) string
 		if totalWeight > 0.0 {
 			accounts := make([]usageForecastAccount, 0, len(projections))
 			for _, projection := range projections {
+				var reset *int64
+				if projection.reset != nil {
+					value := *projection.reset
+					reset = &value
+				}
 				accounts = append(accounts, usageForecastAccount{
 					left:   projection.left * projection.weight / totalWeight,
-					reset:  projection.reset,
+					reset:  reset,
 					weight: projection.weight / totalWeight,
 				})
 			}
@@ -705,14 +712,16 @@ func forecast(pace uint64, projections []usageForecastAccount, now int64) string
 			for t < float64(end) {
 				for index := range accounts {
 					account := &accounts[index]
-					for float64(account.reset) <= t {
+					for account.reset != nil && float64(*account.reset) <= t {
 						account.left = 100.0 * account.weight
-						account.reset += 604_800
+						*account.reset += 604_800
 					}
 				}
 				next := end
 				for _, account := range accounts {
-					next = min(next, account.reset)
+					if account.reset != nil {
+						next = min(next, *account.reset)
+					}
 				}
 				nextAt := float64(min(next, end))
 				hours := (nextAt - t) / 3600.0
@@ -804,10 +813,20 @@ func meridian(pct *uint64, width int, thin bool) string {
 	return gauge.String()
 }
 
-// usageLongWindow reports a projection of a weekly window rather than the
-// five-hour one.
-func usageLongWindow(projection *core.ProfileQuotaProjection) bool {
-	return !projection.IsShortWindow && !strings.HasPrefix(strings.ToLower(projection.WindowLabel), "5h")
+// isWeeklyProjection reports a projection of the unscoped weekly window;
+// a projection from an older daemon without the flag is judged by its label.
+func isWeeklyProjection(projection *core.ProfileQuotaProjection) bool {
+	if projection.IsWeeklyWindow != nil {
+		return *projection.IsWeeklyWindow
+	}
+	if projection.IsShortWindow {
+		return false
+	}
+	switch strings.TrimSpace(strings.ToLower(projection.WindowLabel)) {
+	case "week", "weekly", "7d":
+		return true
+	}
+	return false
 }
 
 // providerRows is the Provider Pace section: its lines, the provider index
@@ -836,7 +855,7 @@ func providerRows(dashboard *DashboardState, dialog *SessionUsageDialog, report 
 		provider.quota = append(provider.quota, q)
 	}
 	for index := range report.QuotaProjections {
-		if projection := &report.QuotaProjections[index]; usageLongWindow(projection) {
+		if projection := &report.QuotaProjections[index]; isWeeklyProjection(projection) {
 			entry(label(projection.ProfileID)).profiles[projection.ProfileID] = struct{}{}
 		}
 	}
@@ -857,6 +876,10 @@ func providerRows(dashboard *DashboardState, dialog *SessionUsageDialog, report 
 	}
 	for _, usage := range report.ProfileRoleUsage {
 		provider := entry(keyOf(usage.Profile))
+		subscription := false
+		if usage.Profile != nil {
+			_, subscription = provider.profiles[*usage.Profile]
+		}
 		role, ok := provider.roles[usage.Role]
 		if !ok {
 			role = &usageRole{models: map[string]uint64{}}
@@ -869,9 +892,15 @@ func providerRows(dashboard *DashboardState, dialog *SessionUsageDialog, report 
 			}
 			role.cost = usageSaturatingAdd(role.cost, amount)
 			role.unknownCost = role.unknownCost || model.CostUsdTicks.Unknown
+			tokens := uint64(0)
 			if total, ok := model.Totals["total_tokens"]; ok {
-				role.tokens = usageSaturatingAdd(role.tokens, total.Tokens)
+				tokens = total.Tokens
 			}
+			if subscription {
+				role.subCost = usageSaturatingAdd(role.subCost, amount)
+				role.subTokens = usageSaturatingAdd(role.subTokens, tokens)
+			}
+			role.tokens = usageSaturatingAdd(role.tokens, tokens)
 			name := "Unknown model"
 			if model.Model != nil {
 				name = *model.Model
@@ -942,7 +971,7 @@ func providerRows(dashboard *DashboardState, dialog *SessionUsageDialog, report 
 			var projection *core.ProfileQuotaProjection
 			for candidate := range report.QuotaProjections {
 				p := &report.QuotaProjections[candidate]
-				if p.ProfileID != profile || !usageLongWindow(p) {
+				if p.ProfileID != profile || !isWeeklyProjection(p) {
 					continue
 				}
 				if projection == nil || len(p.WindowLabel) < len(projection.WindowLabel) {
@@ -979,9 +1008,11 @@ func providerRows(dashboard *DashboardState, dialog *SessionUsageDialog, report 
 		now := int64(core.EpochSeconds())
 		var live []usageForecastAccount
 		for _, entry := range weekly {
-			if reset := entry.projection.ResetsAtEpochSeconds; reset != nil && *reset > now {
-				live = append(live, usageForecastAccount{float64(entry.projection.RemainingPercent), *reset, entry.weight})
+			var reset *int64
+			if value := entry.projection.ResetsAtEpochSeconds; value != nil && *value > now {
+				reset = value
 			}
+			live = append(live, usageForecastAccount{float64(entry.projection.RemainingPercent), reset, entry.weight})
 		}
 		billed := len(provider.quota) == 0 && len(weekly) == 0
 		var note string
@@ -1066,11 +1097,23 @@ func providerRows(dashboard *DashboardState, dialog *SessionUsageDialog, report 
 				values = append(values, provider.roles[role].tokens)
 			}
 		}
+		subCostSum := uint64(0)
+		for _, role := range roles {
+			subCostSum += provider.roles[role].subCost
+		}
+		subValues := make([]uint64, 0, len(roles))
+		for _, role := range roles {
+			if subCostSum > 0 {
+				subValues = append(subValues, provider.roles[role].subCost)
+			} else {
+				subValues = append(subValues, provider.roles[role].subTokens)
+			}
+		}
 		pctOrZero := uint64(0)
 		if pct != nil {
 			pctOrZero = *pct
 		}
-		if !slices.ContainsFunc(values, func(value uint64) bool { return value != 0 }) && pctOrZero > 0 {
+		if !slices.ContainsFunc(subValues, func(value uint64) bool { return value != 0 }) && pctOrZero > 0 {
 			lines = append(lines, chat.StyledLine(
 				fmt.Sprintf("  └─ %-20s %s %5d%% 100%% share", "External / untracked", meridian(pct, gaugeWidth, true), pctOrZero),
 				chat.Muted(),
@@ -1079,7 +1122,14 @@ func providerRows(dashboard *DashboardState, dialog *SessionUsageDialog, report 
 			continue
 		}
 		shares := allocations(values, 100)
-		paces := allocations(values, pctOrZero)
+		var paces []uint64
+		if pct != nil {
+			paces = allocations(subValues, *pct)
+		}
+		unknownPace := "?"
+		if billed {
+			unknownPace = "payg"
+		}
 		for i, role := range roles {
 			data := provider.roles[role]
 			type modelCost struct {
@@ -1109,13 +1159,19 @@ func providerRows(dashboard *DashboardState, dialog *SessionUsageDialog, report 
 			if data.unknownCost {
 				roleCost = core.CostUsdTicks{Unknown: true}
 			}
-			rolePace := paces[i]
+			var rolePace *uint64
+			paceCell := fmt.Sprintf("%6s", unknownPace)
+			if paces != nil {
+				value := paces[i]
+				rolePace = &value
+				paceCell = fmt.Sprintf("%5d%%", value)
+			}
 			lines = append(lines, chat.StyledLine(
-				fmt.Sprintf("  %s %-20s %s %5d%% %3d%% share %8s  %s%s",
+				fmt.Sprintf("  %s %-20s %s %s %3d%% share %8s  %s%s",
 					branch,
 					truncateToCells(role.Label(), 20, TruncatePlain),
-					meridian(&rolePace, gaugeWidth, true),
-					paces[i],
+					meridian(rolePace, gaugeWidth, true),
+					paceCell,
 					shares[i],
 					dollars(roleCost, data.unreported > 0),
 					strings.Join(names, ", "),

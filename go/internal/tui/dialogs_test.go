@@ -2319,6 +2319,14 @@ func TestSuspendHistoryOnlyRequiresSecondConfirmationAndBackReturnsToBlockers(t 
 
 func TestUsageTimelineRangeAndProviderInteractions(t *testing.T) {
 	usage := dashboardWithSession(runningSession())
+	timelineConfig := usage.config.Mut()
+	timelineProfiles := maps.Clone(timelineConfig.Profiles)
+	codexProfile := timelineProfiles["codex-1"]
+	timelineProfiles["codex"] = codexProfile
+	timelineProfiles["payg-codex"] = codexProfile
+	timelineConfig.Profiles = timelineProfiles
+	usage.quotaProviders = providerDiscoveryStart(usage.config.Get())
+	usage.quotaProviders.settle()
 	usage.beginSessionUsageReport(nil)
 	first, _, ok := usage.SessionUsageRequest()
 	if !ok {
@@ -2390,6 +2398,10 @@ func TestUsageTimelineRangeAndProviderInteractions(t *testing.T) {
 			usage.HandleMouse(mouseLike(step.kind, mouse))
 		}
 	}
+	usage.HandleMouse(mouseAt(tea.MouseWheelMsg{Button: tea.MouseWheelDown}, uv.Pos(providerX, providerY)))
+	if !contains(drawn(usage, 120, 36), "▸") {
+		t.Fatal("a wheel scroll over the provider rows hid them")
+	}
 	click(usage, uv.Pos(providerX, providerY), 0, 0)
 	screen = drawn(usage, 120, 36)
 	if !contains(screen, "External / untracked") {
@@ -2434,6 +2446,43 @@ func TestUsageTimelineRangeAndProviderInteractions(t *testing.T) {
 		return strings.Contains(line, "Reviewers") && strings.Contains(line, "35%") && strings.Contains(line, "25% share")
 	}) {
 		t.Fatalf("no reviewer role row:\n%s", strings.Join(expanded, "\n"))
+	}
+	// Hard-won: review-group-3e97d4ef: usage-billed turns stole subscription pace.
+	mixed := timelineReportCopy(report)
+	mixed.ProfileRoleUsage = nil
+	for _, entry := range []struct {
+		profile string
+		role    core.UsageAgentRole
+		cost    uint64
+	}{{"codex", core.UsageAgentRolePrimary, 3}, {"payg-codex", core.UsageAgentRoleReviewer, 1}} {
+		profile := entry.profile
+		mixed.ProfileRoleUsage = append(mixed.ProfileRoleUsage, core.ProfileRoleUsageEstimate{
+			Profile:      &profile,
+			Role:         entry.role,
+			Models:       []core.ModelUsageEstimate{{CostUsdTicks: core.KnownCost(entry.cost)}},
+			CostUsdTicks: core.KnownCost(entry.cost),
+		})
+	}
+	usage.ApplySessionUsageResult(first, timelineReportCopy(mixed), nil)
+	mixedScreen := drawn(usage, 120, 36)
+	if !slices.ContainsFunc(mixedScreen, func(line string) bool {
+		return strings.Contains(line, "Primary agents") && strings.Contains(line, "140%")
+	}) {
+		t.Fatalf("no subscription primary pace:\n%s", strings.Join(mixedScreen, "\n"))
+	}
+	if !slices.ContainsFunc(mixedScreen, func(line string) bool {
+		return strings.Contains(line, "Reviewers") && strings.Contains(line, "0%") && strings.Contains(line, "25% share")
+	}) {
+		t.Fatalf("no usage-billed reviewer row:\n%s", strings.Join(mixedScreen, "\n"))
+	}
+	mixed.QuotaUsage = nil
+	mixed.QuotaProjections = nil
+	usage.ApplySessionUsageResult(first, timelineReportCopy(mixed), nil)
+	paygScreen := drawn(usage, 120, 36)
+	if !slices.ContainsFunc(paygScreen, func(line string) bool {
+		return strings.Contains(line, "Primary agents") && strings.Contains(line, "payg") && strings.Contains(line, "┄")
+	}) {
+		t.Fatalf("no payg primary row:\n%s", strings.Join(paygScreen, "\n"))
 	}
 	usage.HandleKey(key(tea.KeyLeft))
 	usage.ApplySessionUsageResult(first, timelineReportCopy(report), nil)

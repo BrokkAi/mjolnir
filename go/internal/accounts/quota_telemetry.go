@@ -1450,6 +1450,7 @@ func (s *QuotaTelemetryStore) RefreshProjectionsWithLoader(reports []QuotaProjec
 			if exhaustion != nil && *exhaustion <= now {
 				pace, exhaustion = nil, nil
 			}
+			weeklyWindow := window.IsWeeklyPeriod() && window.ModelScope == nil
 			projections = append(projections, stampedQuotaProjection{
 				cacheIdentity:           identity,
 				refreshedAtEpochSeconds: report.RefreshedAtEpochSeconds,
@@ -1457,6 +1458,7 @@ func (s *QuotaTelemetryStore) RefreshProjectionsWithLoader(reports []QuotaProjec
 					ProfileID:                       profileID,
 					WindowLabel:                     report.WindowLabel(window),
 					IsShortWindow:                   kind == WindowKindShort5h,
+					IsWeeklyWindow:                  &weeklyWindow,
 					RemainingPercent:                remainingPercent,
 					ResetsAtEpochSeconds:            window.ResetsAtEpochSeconds,
 					ObservedPctPerHour:              observed,
