@@ -86,6 +86,22 @@ func TestAddingAReviewerToLegacyDraftClearsOldFields(t *testing.T) {
 	}
 }
 
+func TestSwitchingTargetKindDropsGpuAndShmSettings(t *testing.T) {
+	for _, kind := range []string{"apple-container", "nitro"} {
+		draft := settingsJSON(t, `{"targets":{"example":{"kind":"podman", "gpus":"0,2", "shm_size":"16g"}}}`)
+		if _, err := ApplyValue(&draft, []string{"targets", "example", "kind"}, SettingInputChoice{Value: kind}); err != nil {
+			t.Fatal(err)
+		}
+		target := settingsPath(draft, "targets", "example")
+		if _, found := settingsObjectGet(target, "gpus"); found {
+			t.Fatalf("%s kept gpus: %s", kind, settingsDisplay(target))
+		}
+		if _, found := settingsObjectGet(target, "shm_size"); found {
+			t.Fatalf("%s kept shm_size: %s", kind, settingsDisplay(target))
+		}
+	}
+}
+
 // The generic list page edits a profile's `models` allow-list as a list of
 // strings, and an untouched empty list stays out of the saved file.
 func TestAProfileModelsListIsEditedAsAListOfStrings(t *testing.T) {

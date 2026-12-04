@@ -195,6 +195,75 @@ func inspectFixture(locator *core.TargetsTargetLocator, securityOpt []string) (R
 	)
 }
 
+func TestRetainedGpuOverridesRequireALabelAndOnlyAllowGpuDevices(t *testing.T) {
+	skipOnWindows(t, "Unix only")
+	for _, docker := range []bool{false, true} {
+		locator := localPodmanLocator("container-name", core.TargetsPodmanWorkspaceLocator{})
+		if docker {
+			locator = &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalDocker, ContainerID: "container-name"}
+		}
+		var inspection []map[string]any
+		if err := json.Unmarshal([]byte(retainedInspection([]string{})), &inspection); err != nil {
+			t.Fatal(err)
+		}
+		inspection[0]["Config"].(map[string]any)["Labels"].(map[string]any)[containerGpusLabel] = "0,2"
+		host := inspection[0]["HostConfig"].(map[string]any)
+		host["ShmSize"] = 1073741824
+		if docker {
+			host["CapAdd"] = []any{}
+			host["DeviceRequests"] = []any{map[string]any{"Driver": "nvidia", "Capabilities": []any{[]any{"gpu"}}}}
+		} else {
+			host["Devices"] = []any{map[string]any{"PathOnHost": "/dev/nvidia0"}}
+		}
+		inspect := func(value []map[string]any) (RetainedContainer, error) {
+			encoded, err := json.Marshal(value)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return InspectRetainedContainer(
+				locator,
+				"session-fixture",
+				"example/image:new",
+				"operation-fixture",
+				"/workspace/session-fixture",
+				"/var/lib/hel/workers/session-fixture",
+				map[string]struct{}{},
+				retainedInspectionExecutor(string(encoded)),
+			)
+		}
+		retained, err := inspect(inspection)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if retained.gpus == nil || retained.gpus.AsConfigValue() != "0,2" {
+			t.Fatalf("docker=%t gpus %+v", docker, retained.gpus)
+		}
+		if retained.shmSize != 1073741824 {
+			t.Fatalf("docker=%t shm size %d", docker, retained.shmSize)
+		}
+		var unlabeled []map[string]any
+		encoded, err := json.Marshal(inspection)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal(encoded, &unlabeled); err != nil {
+			t.Fatal(err)
+		}
+		delete(unlabeled[0]["Config"].(map[string]any)["Labels"].(map[string]any), containerGpusLabel)
+		if _, err := inspect(unlabeled); err == nil {
+			t.Fatalf("docker=%t: GPU devices without the label were retained", docker)
+		}
+		if docker {
+			host["DeviceRequests"] = []any{map[string]any{"Capabilities": []any{[]any{"tpu"}}}}
+		} else {
+			host["Devices"] = []any{map[string]any{"PathOnHost": "/dev/sda"}}
+		}
+		if _, err := inspect(inspection); err == nil {
+			t.Fatalf("docker=%t: a non-GPU device override was retained", docker)
+		}
+	}
+}
+
 func TestRetainedPodmanContainerMayCarryTheManagedSecurityOption(t *testing.T) {
 	skipOnWindows(t, "Unix only")
 	locator := localPodmanLocator("container-name", core.TargetsPodmanWorkspaceLocator{})

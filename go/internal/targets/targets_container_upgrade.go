@@ -45,6 +45,8 @@ type RetainedContainer struct {
 	user                 string
 	environment          []string
 	workingDirectory     string
+	gpus                 *core.ContainerGpus
+	shmSize              int64
 	memory               int64
 	nanoCpus             int64
 	pidsLimit            int64
@@ -71,6 +73,8 @@ type retainedContainerWire struct {
 	User                 string                    `json:"user"`
 	Environment          []string                  `json:"environment"`
 	WorkingDirectory     string                    `json:"working_directory"`
+	Gpus                 *core.ContainerGpus       `json:"gpus"`
+	ShmSize              int64                     `json:"shm_size"`
 	Memory               int64                     `json:"memory"`
 	NanoCpus             int64                     `json:"nano_cpus"`
 	PidsLimit            int64                     `json:"pids_limit"`
@@ -87,7 +91,8 @@ func (r RetainedContainer) MarshalJSON() ([]byte, error) {
 		SelectedImageID: r.selectedImageID, ControlState: r.controlState,
 		ControlStateRestored: r.ControlStateRestored, OperationID: r.OperationID,
 		Mounts: r.mounts, User: r.user, Environment: r.environment,
-		WorkingDirectory: r.workingDirectory, Memory: r.memory, NanoCpus: r.nanoCpus,
+		WorkingDirectory: r.workingDirectory, Gpus: r.gpus, ShmSize: r.shmSize,
+		Memory: r.memory, NanoCpus: r.nanoCpus,
 		PidsLimit: r.pidsLimit, NetworkMode: r.networkMode,
 	}
 	if wire.Mounts == nil {
@@ -107,7 +112,9 @@ func (r *RetainedContainer) UnmarshalJSON(data []byte) error {
 		"target_image", "image_pin_reserved", "control_state_restored", "operation_id", "mounts",
 		"user", "environment", "working_directory", "memory", "nano_cpus", "pids_limit", "network_mode",
 	}
-	if _, err := containerUpgradeCheckFields(data, required, required); err != nil {
+	// gpus and shm_size default when absent, as archives from before they
+	// existed are; shm_size may not be null once present.
+	if _, err := containerUpgradeCheckFields(data, required, append(slices.Clone(required), "shm_size")); err != nil {
 		return err
 	}
 	var wire retainedContainerWire
@@ -121,7 +128,8 @@ func (r *RetainedContainer) UnmarshalJSON(data []byte) error {
 		selectedImageID: wire.SelectedImageID, controlState: wire.ControlState,
 		ControlStateRestored: wire.ControlStateRestored, OperationID: wire.OperationID,
 		mounts: wire.Mounts, user: wire.User, environment: wire.Environment,
-		workingDirectory: wire.WorkingDirectory, memory: wire.Memory, nanoCpus: wire.NanoCpus,
+		workingDirectory: wire.WorkingDirectory, gpus: wire.Gpus, shmSize: wire.ShmSize,
+		memory: wire.Memory, nanoCpus: wire.NanoCpus,
 		pidsLimit: wire.PidsLimit, networkMode: wire.NetworkMode,
 	}
 	return nil
@@ -246,6 +254,8 @@ type inspectHost struct {
 	Privileged     bool     `json:"Privileged"`
 	ReadonlyRootfs bool     `json:"ReadonlyRootfs"`
 	Devices        any      `json:"Devices"`
+	DeviceRequests any      `json:"DeviceRequests"`
+	ShmSize        int64    `json:"ShmSize"`
 	PortBindings   any      `json:"PortBindings"`
 	UsernsMode     string   `json:"UsernsMode"`
 	SecurityOpt    []string `json:"SecurityOpt"`
@@ -255,7 +265,7 @@ type inspectHost struct {
 
 func (h *inspectHost) UnmarshalJSON(data []byte) error {
 	if _, err := containerUpgradeCheckFields(data, nil,
-		[]string{"AutoRemove", "Memory", "NanoCpus", "NetworkMode", "Privileged", "ReadonlyRootfs", "UsernsMode"}); err != nil {
+		[]string{"AutoRemove", "Memory", "NanoCpus", "NetworkMode", "Privileged", "ReadonlyRootfs", "ShmSize", "UsernsMode"}); err != nil {
 		return err
 	}
 	type plain inspectHost
@@ -461,6 +471,61 @@ func InspectRetainedContainer(locator *core.TargetsTargetLocator, sessionID stri
 			return true
 		}
 	}
+	var gpus *core.ContainerGpus
+	if label, labelled := record.Config.Labels[containerGpusLabel]; labelled {
+		parsed, err := core.ParseContainerGpus(label)
+		if err != nil {
+			return RetainedContainer{}, storageUnavailable(fmt.Sprintf("invalid retained GPU label: %s", err))
+		}
+		gpus = &parsed
+	}
+	// Devices a GPU request added are kept; any other device is an override
+	// a replacement cannot reproduce.
+	validDevices := func(value any) bool {
+		if !nonempty(value) {
+			return true
+		}
+		entries, isArray := value.([]any)
+		if gpus == nil || !isArray {
+			return false
+		}
+		return slices.IndexFunc(entries, func(entry any) bool {
+			path, isString := entry.(string)
+			if object, isObject := entry.(map[string]any); isObject {
+				path, isString = object["PathOnHost"].(string)
+			}
+			return !(isString && (strings.HasPrefix(path, "nvidia.com/gpu=") ||
+				(strings.HasPrefix(path, "/dev/nvidia") && !strings.Contains(path, ".."))))
+		}) < 0
+	}
+	validRequests := func(value any) bool {
+		if !nonempty(value) {
+			return true
+		}
+		entries, isArray := value.([]any)
+		if gpus == nil || !isArray {
+			return false
+		}
+		return slices.IndexFunc(entries, func(entry any) bool {
+			object, isObject := entry.(map[string]any)
+			if !isObject {
+				return true
+			}
+			if driver, present := object["Driver"]; present && driver != nil {
+				if text, isString := driver.(string); !isString || (text != "" && text != "nvidia") {
+					return true
+				}
+			}
+			capabilities, isArray := object["Capabilities"].([]any)
+			if !isArray || len(capabilities) == 0 {
+				return true
+			}
+			return slices.IndexFunc(capabilities, func(capability any) bool {
+				items, isArray := capability.([]any)
+				return !isArray || !slices.Contains(items, any("gpu"))
+			}) >= 0
+		}) < 0
+	}
 	hostConfig := &record.HostConfig
 	capabilitiesKept := true
 	for _, capability := range hostConfig.CapAdd {
@@ -476,7 +541,8 @@ func InspectRetainedContainer(locator *core.TargetsTargetLocator, sessionID stri
 	}
 	if hostConfig.Privileged ||
 		hostConfig.ReadonlyRootfs ||
-		nonempty(hostConfig.Devices) ||
+		!validDevices(hostConfig.Devices) ||
+		!validRequests(hostConfig.DeviceRequests) ||
 		nonempty(hostConfig.PortBindings) ||
 		hostConfig.UsernsMode != "" ||
 		!capabilitiesKept ||
@@ -636,6 +702,8 @@ func InspectRetainedContainer(locator *core.TargetsTargetLocator, sessionID stri
 		user:                 record.Config.User,
 		environment:          environment,
 		workingDirectory:     record.Config.WorkingDir,
+		gpus:                 gpus,
+		shmSize:              hostConfig.ShmSize,
 		memory:               hostConfig.Memory,
 		nanoCpus:             hostConfig.NanoCpus,
 		pidsLimit:            pidsLimit,
@@ -1166,6 +1234,20 @@ func (r *RetainedContainer) Replace(sessionID string, instance string, executor 
 			return r.nanoCpus > 0
 		}
 	}, executor)
+	if r.gpus != nil {
+		gpuArgs, err := containerGpuArgs(host.Engine(), *r.gpus)
+		if err != nil {
+			return err
+		}
+		args = append(args, gpuArgs...)
+	}
+	if r.shmSize > 0 {
+		shmArgs, err := containerShmSizeArgs(host.Engine(), r.shmSize)
+		if err != nil {
+			return err
+		}
+		args = append(args, shmArgs...)
+	}
 	if r.memory > 0 && !slices.Contains(dropped, CgroupLimitMemory) {
 		args = append(args, "--memory", strconv.FormatInt(r.memory, 10))
 	}
@@ -1194,7 +1276,8 @@ func (r *RetainedContainer) Replace(sessionID string, instance string, executor 
 	environmentFile = nil
 	if result.Status != 0 {
 		detail := preflightLossy(result.Stderr)
-		failure := fmt.Errorf("replacement start failed; source and all storage retained: %s", strings.TrimRightFunc(detail, unicode.IsSpace))
+		failure := fmt.Errorf("replacement start failed; source and all storage retained: %s%s",
+			strings.TrimRightFunc(detail, unicode.IsSpace), cdiGpuRemediationHint(detail))
 		for _, mount := range r.mounts {
 			if mount.Kind == "bind" &&
 				(strings.Contains(detail, fmt.Sprintf("statfs %s: no such file or directory", mount.Source)) ||
@@ -1469,6 +1552,8 @@ func ContainerUpgradeTestPlan(sessionID string) RetainedContainer {
 		user:             "0:0",
 		environment:      []string{},
 		workingDirectory: "/workspace",
+		gpus:             nil,
+		shmSize:          0,
 		memory:           0,
 		nanoCpus:         0,
 		pidsLimit:        16384,

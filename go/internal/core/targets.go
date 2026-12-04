@@ -3835,6 +3835,8 @@ func (s *TargetsPodmanWorkspaceStorage) UnmarshalJSON(data []byte) error {
 // TargetsContainerTemplate is a container target's settings as an execution
 // plan needs them (Rust: targets::ContainerTemplate).
 type TargetsContainerTemplate struct {
+	Gpus             *string                       `json:"gpus,omitempty"`
+	ShmSize          *string                       `json:"shm_size,omitempty"`
 	Image            string                        `json:"image"`
 	PullPolicy       ImagePullPolicy               `json:"pull_policy"`
 	ExtraRunArgs     []string                      `json:"extra_run_args"`
