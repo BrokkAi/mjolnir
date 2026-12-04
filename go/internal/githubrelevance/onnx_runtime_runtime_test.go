@@ -1,4 +1,4 @@
-// Port of the tests in mj-github-relevance/src/github_student/runtime.rs.
+// Port of the tests in mj-github-relevance/src/onnx_runtime/runtime.rs.
 
 package githubrelevance
 

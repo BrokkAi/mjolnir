@@ -1,4 +1,4 @@
-// Port of mj-github-relevance/src/github_student/assets.rs.
+// Port of mj-github-relevance/src/onnx_runtime/assets.rs.
 
 // Verified immutable publication shared by model and native-runtime
 // preparation.
@@ -18,7 +18,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strings"
 	"sync"
 	"time"
 
@@ -59,35 +58,6 @@ func (a *artifact) UnmarshalJSON(data []byte) error {
 func (m manifest) clone() manifest {
 	m.Files = slices.Clone(m.Files)
 	return m
-}
-
-// selected is the publication without the CoreML graphs and initializers,
-// or with them under the "-coreml" sibling revision.
-func (m manifest) selected(coreml bool) manifest {
-	selected := m.clone()
-	selected.Files = slices.DeleteFunc(selected.Files, func(f artifact) bool {
-		return !coreml && (strings.HasPrefix(f.Name, "model-coreml-") || strings.HasPrefix(f.Name, "initializers-"))
-	})
-	if coreml {
-		selected.Revision += "-coreml"
-	}
-	return selected
-}
-
-//go:embed data/github_student/manifest.json
-var pinnedManifestJSON []byte
-
-var pinnedManifestValue = sync.OnceValue(func() *manifest {
-	var pinned manifest
-	if err := json.Unmarshal(pinnedManifestJSON, &pinned); err != nil {
-		panic("checked-in model manifest: " + err.Error())
-	}
-	return &pinned
-})
-
-// pinnedManifest is Manifest::pinned: the checked-in model manifest.
-func pinnedManifest() *manifest {
-	return pinnedManifestValue()
 }
 
 func verifyFile(path string, bytes uint64, sha256Hex string) error {
@@ -143,7 +113,7 @@ func newStaging(root string) (*staging, error) {
 	if err := os.MkdirAll(root, 0o777); err != nil {
 		return nil, err
 	}
-	directory, err := os.MkdirTemp(root, ".student-")
+	directory, err := os.MkdirTemp(root, ".guardian-")
 	if err != nil {
 		return nil, err
 	}
@@ -163,7 +133,7 @@ func (s *staging) path() string {
 // preparer.
 func (s *staging) publish(destination string, files []artifact) (string, error) {
 	if err := verified(s.path(), files); err != nil {
-		return "", preparationFailureError(StudentFailureKindVerification, err, nil)
+		return "", preparationFailureError(FailureKindVerification, err, nil)
 	}
 	root := filepath.Dir(destination)
 	if root == destination {
@@ -204,7 +174,7 @@ func (s *staging) drop() {
 	s.directory = ""
 	go func() {
 		if err := os.RemoveAll(directory); err != nil {
-			slog.Warn("student staging cleanup failed", "error", err.Error())
+			slog.Warn("model staging cleanup failed", "error", err.Error())
 		}
 	}()
 }
@@ -232,7 +202,7 @@ func download(ctx context.Context, url, path string, client *http.Client) error 
 		retryAfter = &delay
 	}
 	if err := errorForStatus(response); err != nil {
-		return preparationFailureError(StudentFailureKindDownload, err, retryAfter)
+		return preparationFailureError(FailureKindDownload, err, retryAfter)
 	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o777); err != nil {
 		return err
@@ -254,19 +224,8 @@ func download(ctx context.Context, url, path string, client *http.Client) error 
 	return output.Close()
 }
 
-// rootForReuse is where a file of destination's revision may already be
-// verified: a "-coreml" revision reuses its base revision's files.
-func rootForReuse(destination, name string) string {
-	revision := filepath.Base(destination)
-	if base, ok := strings.CutSuffix(revision, "-coreml"); ok {
-		return filepath.Join(filepath.Dir(destination), base, name)
-	}
-	return filepath.Join(destination, name)
-}
-
 // prepare returns the verified publication of manifest under root,
-// downloading what is missing from base. Only the owner calls preparation;
-// pair classification observes Loading.
+// downloading what is missing from base.
 func prepare(ctx context.Context, root string, manifest manifest, base string, client *http.Client) (string, error) {
 	destination := filepath.Join(root, manifest.Revision)
 	if verified(destination, manifest.Files) == nil {
@@ -279,9 +238,9 @@ func prepare(ctx context.Context, root string, manifest manifest, base string, c
 	defer staging.drop()
 	fetches := make([]func(ctx context.Context) error, len(manifest.Files))
 	for i, artifact := range manifest.Files {
-		url := fmt.Sprintf("%s/%s/resolve/%s/%s", base, manifest.Repository, trimAllSuffixes(manifest.Revision, "-coreml"), artifact.Name)
+		url := fmt.Sprintf("%s/%s/resolve/%s/%s", base, manifest.Repository, manifest.Revision, artifact.Name)
 		path := filepath.Join(staging.path(), artifact.Name)
-		existing := rootForReuse(destination, artifact.Name)
+		existing := filepath.Join(destination, artifact.Name)
 		fetches[i] = func(ctx context.Context) error {
 			copied := func() error {
 				if err := verifyFile(existing, artifact.Bytes, artifact.SHA256); err != nil {
@@ -302,15 +261,6 @@ func prepare(ctx context.Context, root string, manifest manifest, base string, c
 		return "", err
 	}
 	return staging.publish(destination, manifest.Files)
-}
-
-// trimAllSuffixes is str::trim_end_matches: every trailing repetition of
-// suffix removed.
-func trimAllSuffixes(text, suffix string) string {
-	for suffix != "" && strings.HasSuffix(text, suffix) {
-		text = strings.TrimSuffix(text, suffix)
-	}
-	return text
 }
 
 // copyFile is fs::copy: the contents of from written over to, with from's
@@ -359,4 +309,27 @@ func tryJoinAll(ctx context.Context, work []func(ctx context.Context) error) err
 	}
 	wait.Wait()
 	return first
+}
+
+// errorForStatus is reqwest's error_for_status: a client or server error
+// status as an error naming it and the response's URL.
+func errorForStatus(response *http.Response) error {
+	var kind string
+	switch {
+	case response.StatusCode >= 400 && response.StatusCode < 500:
+		kind = "client"
+	case response.StatusCode >= 500 && response.StatusCode < 600:
+		kind = "server"
+	default:
+		return nil
+	}
+	status := response.Status
+	if status == "" {
+		status = fmt.Sprintf("%d %s", response.StatusCode, http.StatusText(response.StatusCode))
+	}
+	message := fmt.Sprintf("HTTP status %s error (%s)", kind, status)
+	if response.Request != nil && response.Request.URL != nil {
+		message += fmt.Sprintf(" for url (%s)", response.Request.URL)
+	}
+	return errors.New(message)
 }

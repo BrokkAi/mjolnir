@@ -1457,8 +1457,6 @@ func TestGithubAppConfigurationIsOptionalAndRoundTrips(t *testing.T) {
 	configured.Github.Watch.IntervalSeconds = 30
 	configured.Github.Watch.APIBase = "http://127.0.0.1:9411"
 	configured.Github.Watch.Enabled = false
-	configured.Github.Watch.LocalInference = true
-	configured.Github.Watch.UseGPU = false
 	if configured.GithubEventsEnabled() {
 		t.Fatal("events are off")
 	}
@@ -1480,9 +1478,16 @@ func TestGithubAppConfigurationIsOptionalAndRoundTrips(t *testing.T) {
 
 	jevOff := DefaultConfig()
 	jevOff.Jev.Enabled = false
-	if jevOff.GithubEventsEnabled() {
-		t.Fatal("Jev off turns events off")
+	if !jevOff.GithubEventsEnabled() {
+		t.Fatal("GitHub events do not depend on Jev")
 	}
+
+	configTestWrite(t, path, "version = 1\n[github.watch]\nlocal_inference = true\nuse_gpu = false\n")
+	legacyWatch := configTestLoad(t, path)
+	configTestSave(t, legacyWatch, path)
+	saved := configTestReadFile(t, path)
+	configTestLacks(t, saved, "local_inference")
+	configTestLacks(t, saved, "use_gpu")
 
 	for _, test := range []struct {
 		legacy, current *bool

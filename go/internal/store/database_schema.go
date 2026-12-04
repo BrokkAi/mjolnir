@@ -4857,6 +4857,56 @@ CREATE INDEX IF NOT EXISTS idx_role_assignment_changes_time ON role_assignment_c
 			return err
 		}
 	}
+	// Breaking: removes classifications and creator/lifecycle columns,
+	// replacing them with per-session subscriptions, tool cursors and
+	// self-actions.
+	if version < 167 {
+		if err := func() error {
+			transaction, err := connection.BeginWith(TransactionImmediate)
+			if err != nil {
+				return err
+			}
+			defer transaction.Rollback()
+			deleted := goneSessionRowsV167SQL("OLD")
+			destroyed := goneSessionRowsV167SQL("NEW")
+			if _, err := transaction.Exec(`
+            CREATE TABLE github_watch_subscriptions(owner TEXT NOT NULL, repo TEXT NOT NULL, number INTEGER NOT NULL, session_id TEXT NOT NULL, role TEXT NOT NULL, subscribed_at TEXT NOT NULL, PRIMARY KEY(owner, repo, number, session_id)) STRICT;
+            CREATE INDEX github_watch_subscriptions_session ON github_watch_subscriptions(session_id);
+            CREATE TABLE github_watch_tool_cursors(session_id TEXT PRIMARY KEY REFERENCES sessions(session_id) ON DELETE CASCADE, scanned_update_ordinal INTEGER NOT NULL DEFAULT -1, clear_ordinal INTEGER NOT NULL DEFAULT 0) STRICT;
+            CREATE TABLE github_watch_self_actions(owner TEXT NOT NULL, repo TEXT NOT NULL, number INTEGER NOT NULL, session_id TEXT NOT NULL, tool_stable_id TEXT NOT NULL, github_event_id INTEGER, started_at_ms INTEGER NOT NULL, completed_at_ms INTEGER NOT NULL, PRIMARY KEY(owner, repo, number, session_id, tool_stable_id)) STRICT;
+            CREATE INDEX github_watch_self_actions_item ON github_watch_self_actions(owner, repo, number);
+            CREATE INDEX github_watch_self_actions_session ON github_watch_self_actions(session_id);
+            INSERT OR IGNORE INTO github_watch_subscriptions SELECT w.owner, w.repo, w.number, w.creator_session_id, 'creator', w.created_at FROM github_watch_items w JOIN sessions s ON s.session_id = w.creator_session_id WHERE w.creator_session_id IS NOT NULL AND s.state <> 'destroyed-with-data-loss';
+            DROP TRIGGER IF EXISTS session_rows_deleted;
+            DROP TRIGGER IF EXISTS session_rows_destroyed;
+            DROP TRIGGER IF EXISTS github_watch_items_live_creator;
+            DROP TRIGGER IF EXISTS github_watch_classifications_live_session;
+            DROP TRIGGER IF EXISTS github_watch_classification_failures_live_session;
+            DROP INDEX IF EXISTS github_watch_items_creator;
+            DROP INDEX IF EXISTS github_watch_classifications_session;
+            DROP INDEX IF EXISTS github_watch_classification_failures_session;
+            CREATE TABLE github_watch_items_v167(owner TEXT NOT NULL, repo TEXT NOT NULL, number INTEGER NOT NULL, kind TEXT NOT NULL, title TEXT NOT NULL, url TEXT NOT NULL, created_at TEXT NOT NULL, timeline_at TEXT NOT NULL DEFAULT '', timeline_id INTEGER NOT NULL DEFAULT 0, review_comments_at TEXT NOT NULL DEFAULT '', review_comments_id INTEGER NOT NULL DEFAULT 0, processed_at TEXT NOT NULL DEFAULT '', PRIMARY KEY(owner, repo, number)) STRICT;
+            INSERT INTO github_watch_items_v167 SELECT w.owner, w.repo, w.number, w.kind, w.title, w.url, w.created_at, w.timeline_at, w.timeline_id, w.review_comments_at, w.review_comments_id, w.processed_at FROM github_watch_items w WHERE EXISTS (SELECT 1 FROM github_watch_subscriptions s WHERE s.owner=w.owner AND s.repo=w.repo AND s.number=w.number);
+            DROP TABLE github_watch_items;
+            ALTER TABLE github_watch_items_v167 RENAME TO github_watch_items;
+            DROP TABLE github_watch_classifications;
+            DROP TABLE github_watch_classification_failures;
+            INSERT OR IGNORE INTO github_watch_tool_cursors(session_id, scanned_update_ordinal, clear_ordinal) SELECT s.session_id, COALESCE(m.applied_event_ordinal, 0), COALESCE(f.through_ordinal, 0) FROM sessions s LEFT JOIN materialized_sessions m ON m.session_id = s.session_id LEFT JOIN mailbox_reset_frontiers f ON f.session_id = s.session_id WHERE s.state <> 'destroyed-with-data-loss';
+            CREATE TRIGGER session_rows_deleted AFTER DELETE ON sessions BEGIN ` + deleted + ` END;
+            CREATE TRIGGER session_rows_destroyed AFTER UPDATE OF state ON sessions WHEN NEW.state = 'destroyed-with-data-loss' BEGIN ` + destroyed + ` END;
+            CREATE TRIGGER github_watch_subscriptions_live_session BEFORE INSERT ON github_watch_subscriptions WHEN NOT EXISTS (SELECT 1 FROM sessions WHERE session_id=NEW.session_id AND state <> 'destroyed-with-data-loss') BEGIN SELECT RAISE(IGNORE); END;
+            CREATE TRIGGER github_watch_self_actions_live_session BEFORE INSERT ON github_watch_self_actions WHEN NOT EXISTS (SELECT 1 FROM sessions WHERE session_id=NEW.session_id AND state <> 'destroyed-with-data-loss') BEGIN SELECT RAISE(IGNORE); END;
+            UPDATE schema_compatibility SET minimum_compatible_version = 167 WHERE singleton = 1;
+            INSERT INTO schema_migrations(version, applied_at) VALUES (167, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
+            PRAGMA user_version=167;
+        `); err != nil {
+				return err
+			}
+			return transaction.Commit()
+		}(); err != nil {
+			return err
+		}
+	}
 
 	/// Trigger body that removes a gone session's rows. `gone` is `OLD` or `NEW`.
 	///
@@ -4889,20 +4939,39 @@ CREATE INDEX IF NOT EXISTS idx_role_assignment_changes_time ON role_assignment_c
 	return nil
 }
 
-// goneSessionRowsSQL is the trigger body that removes a gone session's rows.
-// gone is `OLD` or `NEW`.
+// goneSessionRowsV130SQL is the trigger body migration 130 installs to
+// remove a gone session's rows. gone is `OLD` or `NEW`.
 //
 // A watch the session created keeps going with no creator while another
 // live session is interested in the item, and a creator-less watch the
 // session was following is deleted with its last follower. The
 // classification rows are deleted last because the follower tests read them.
-func goneSessionRowsSQL(gone string) string {
+func goneSessionRowsV130SQL(gone string) string {
 	id := gone + ".session_id"
-	watches := detachGithubWatchesSQL(id)
+	watches := `DELETE FROM github_watch_items
+        WHERE (creator_session_id = ` + id + ` OR (creator_session_id IS NULL AND EXISTS
+            (SELECT 1 FROM github_watch_classifications f WHERE f.owner = github_watch_items.owner
+             AND f.repo = github_watch_items.repo AND f.number = github_watch_items.number AND f.session_id = ` + id + `)))
+        AND NOT EXISTS (SELECT 1 FROM github_watch_classifications c JOIN sessions s ON s.session_id = c.session_id
+            WHERE c.owner = github_watch_items.owner AND c.repo = github_watch_items.repo
+            AND c.number = github_watch_items.number AND c.interested = 1 AND c.created = 0
+            AND c.session_id <> ` + id + ` AND s.state <> 'destroyed-with-data-loss');
+        UPDATE github_watch_items SET creator_session_id = NULL WHERE creator_session_id = ` + id + `;`
 	return `DELETE FROM mailbox_outbox WHERE target_session_id = ` + id + `;
-             ` + strings.Join(watches[:], "\n") + `
+             ` + watches + `
              DELETE FROM github_watch_classifications WHERE session_id = ` + id + `;
              DELETE FROM github_watch_classification_failures WHERE session_id = ` + id + `;`
+}
+
+// goneSessionRowsV167SQL is the trigger body migration 167 installs to
+// remove a gone session's rows. gone is `OLD` or `NEW`.
+func goneSessionRowsV167SQL(gone string) string {
+	id := gone + ".session_id"
+	return `DELETE FROM mailbox_outbox WHERE target_session_id = ` + id + `;
+        DELETE FROM github_watch_subscriptions WHERE session_id = ` + id + `;
+        DELETE FROM github_watch_self_actions WHERE session_id = ` + id + `;
+        DELETE FROM github_watch_tool_cursors WHERE session_id = ` + id + `;
+        DELETE FROM github_watch_items WHERE NOT EXISTS (SELECT 1 FROM github_watch_subscriptions s WHERE s.owner = github_watch_items.owner AND s.repo = github_watch_items.repo AND s.number = github_watch_items.number);`
 }
 
 // migrateGithubWatchFollowers is migration 130: a PR watch may have no
@@ -4930,8 +4999,8 @@ func migrateGithubWatchFollowers(connection *Connection) error {
 		return err
 	}
 	defer transaction.Rollback()
-	deleted := goneSessionRowsSQL("OLD")
-	destroyed := goneSessionRowsSQL("NEW")
+	deleted := goneSessionRowsV130SQL("OLD")
+	destroyed := goneSessionRowsV130SQL("NEW")
 	if _, err := transaction.Exec(`DROP TRIGGER IF EXISTS session_rows_deleted;
          DROP TRIGGER IF EXISTS session_rows_destroyed;
          DROP TRIGGER IF EXISTS github_watch_items_live_creator;

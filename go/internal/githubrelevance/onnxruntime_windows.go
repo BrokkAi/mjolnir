@@ -2,7 +2,7 @@
 
 // ONNX Runtime library loading on Windows: LoadLibraryExW with no flags,
 // as ort's load-dynamic opens it with libloading; the verified DLLs are
-// preloaded by absolute path first (github_student_runtime_windows.go).
+// preloaded by absolute path first (onnx_runtime_runtime_windows.go).
 
 package githubrelevance
 

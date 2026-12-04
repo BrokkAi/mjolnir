@@ -1,0 +1,810 @@
+// Port of mj-transcript/src/github_actions.rs.
+
+// Detect GitHub writes in completed tool calls.
+
+package transcript
+
+import (
+	"slices"
+	"strconv"
+	"strings"
+
+	"github.com/BrokkAi/acp-go/jsonvalue"
+	acp "github.com/BrokkAi/acp-go/schema/unstable"
+
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+)
+
+// GithubActionKind is what a tool call did to a GitHub issue or pull
+// request.
+type GithubActionKind int
+
+const (
+	GithubActionKindCreate GithubActionKind = iota
+	GithubActionKindComment
+)
+
+// DetectedGithubAction is one issue or pull request a tool call created or
+// commented on; GithubEventID is the comment or review the call wrote, nil
+// when unknown.
+type DetectedGithubAction struct {
+	Owner         string
+	Repo          string
+	Number        uint64
+	Kind          GithubActionKind
+	GithubEventID *int64
+}
+
+// OpaqueGithubURLCandidate is an issue or pull request an opaque tool call
+// printed, which it may have written to.
+type OpaqueGithubURLCandidate struct {
+	Owner  string
+	Repo   string
+	Number uint64
+}
+
+// ToolGithubActions is what a completed tool call did on GitHub. The zero
+// value is Rust's Default.
+type ToolGithubActions struct {
+	Actions          []DetectedGithubAction
+	OpaqueCandidates []OpaqueGithubURLCandidate
+}
+
+// githubRepo is Rust's `(String, String)` repository, lowercased.
+type githubRepo struct{ owner, repo string }
+
+// githubItem is Rust's `(String, String, u64)` item, lowercased.
+type githubItem struct {
+	owner, repo string
+	number      uint64
+}
+
+// githubURL is one URL's item and the comment or review it anchors.
+type githubURL struct {
+	item   githubItem
+	anchor *int64
+}
+
+func githubActionsRepo(text string) (githubRepo, bool) {
+	owner, repo, ok := strings.Cut(text, "/")
+	if !ok || owner == "" || repo == "" || strings.Contains(repo, "/") {
+		return githubRepo{}, false
+	}
+	return githubRepo{asciiLower(owner), asciiLower(repo)}, true
+}
+
+func githubActionsItem(owner, repo string, number uint64) githubItem {
+	return githubItem{asciiLower(owner), asciiLower(repo), number}
+}
+
+func githubActionsAnchorID(anchor core.GithubURLAnchor) *int64 {
+	var id int64
+	switch anchor := anchor.(type) {
+	case core.GithubURLAnchorIssueComment:
+		id = anchor.ID
+	case core.GithubURLAnchorPullRequestReview:
+		id = anchor.ID
+	case core.GithubURLAnchorReviewComment:
+		id = anchor.ID
+	default:
+		return nil
+	}
+	return &id
+}
+
+func githubActionsURLs(text string) []githubURL {
+	var urls []githubURL
+	for _, found := range core.GithubURLAnchors(text) {
+		if found.Reference.Owner == nil || found.Reference.Repo == nil {
+			continue
+		}
+		urls = append(urls, githubURL{
+			item:   githubActionsItem(*found.Reference.Owner, *found.Reference.Repo, found.Reference.Number),
+			anchor: githubActionsAnchorID(found.Anchor),
+		})
+	}
+	return urls
+}
+
+func githubActionsAdd(result *ToolGithubActions, item githubItem, kind GithubActionKind, eventID *int64) {
+	for index := range result.Actions {
+		existing := &result.Actions[index]
+		if existing.Owner == item.owner && existing.Repo == item.repo && existing.Number == item.number {
+			if kind == GithubActionKindCreate {
+				existing.Kind = kind
+			}
+			if existing.GithubEventID == nil {
+				existing.GithubEventID = eventID
+			}
+			return
+		}
+	}
+	result.Actions = append(result.Actions, DetectedGithubAction{
+		Owner:         item.owner,
+		Repo:          item.repo,
+		Number:        item.number,
+		Kind:          kind,
+		GithubEventID: eventID,
+	})
+}
+
+// githubShellCommands walks simple commands, including scripts passed to an
+// interpreter inside a list.
+func githubShellCommands(source string, out *[][]string) {
+	root, ok := parseShell(source)
+	if !ok {
+		return
+	}
+	githubShellWalk(root, source, out)
+}
+
+func githubShellWalk(node shellNode, source string, out *[][]string) {
+	if node.Kind() == "command" {
+		var words []string
+		for index := range node.NamedChildCount() {
+			child, _ := node.NamedChild(index)
+			switch child.Kind() {
+			case "variable_assignment":
+				words = append(words, nodeText(child, source))
+			case "command_name":
+				if name, ok := child.NamedChild(0); ok {
+					if text, ok := shellLiteralText(name, source); ok {
+						words = append(words, text)
+					}
+				}
+			case "number":
+				// Bash's grammar tokenizes bare numeric arguments separately
+				// from words; they are literal shell arguments too.
+				words = append(words, nodeText(child, source))
+			default:
+				if text, ok := shellLiteralText(child, source); ok {
+					words = append(words, text)
+				}
+			}
+		}
+		if len(words) > 0 {
+			*out = append(*out, words)
+		}
+		return
+	}
+	for index := range node.NamedChildCount() {
+		child, _ := node.NamedChild(index)
+		githubShellWalk(child, source, out)
+	}
+}
+
+// githubJSONValue is a raw JSON value as Rust's Option<serde_json::Value>:
+// false when absent, null or unreadable.
+func githubJSONValue(raw []byte) (any, bool) {
+	if len(raw) == 0 {
+		return nil, false
+	}
+	value, err := jsonvalue.Parse(raw)
+	if err != nil || value == nil {
+		return nil, false
+	}
+	return value, true
+}
+
+// githubJSONGet is serde_json's Value::get with a key: the member of an
+// object, false for anything else.
+func githubJSONGet(value any, key string) (any, bool) {
+	object, ok := value.(jsonvalue.Object)
+	if !ok {
+		return nil, false
+	}
+	return object.Get(key)
+}
+
+// githubJSONU64 is serde_json's Value::as_u64.
+func githubJSONU64(value any, ok bool) (uint64, bool) {
+	if !ok {
+		return 0, false
+	}
+	switch number := value.(type) {
+	case int64:
+		if number >= 0 {
+			return uint64(number), true
+		}
+	case uint64:
+		return number, true
+	}
+	return 0, false
+}
+
+// githubJSONI64 is serde_json's Value::as_i64.
+func githubJSONI64(value any, ok bool) (int64, bool) {
+	if number, isInt := value.(int64); ok && isInt {
+		return number, true
+	}
+	return 0, false
+}
+
+// githubJSONString is serde_json's Value::as_str.
+func githubJSONString(value any, ok bool) (string, bool) {
+	if text, isString := value.(string); ok && isString {
+		return text, true
+	}
+	return "", false
+}
+
+func githubInputCommands(call *acp.ToolCall) [][]string {
+	input, hasInput := githubJSONValue(call.RawInput)
+	var command any
+	found := false
+	if hasInput {
+		for _, key := range []string{"command", "cmd", "CommandLine"} {
+			if command, found = githubJSONGet(input, key); found {
+				break
+			}
+		}
+	}
+	if !found {
+		if output, ok := githubJSONValue(call.RawOutput); ok {
+			command, found = githubJSONGet(output, "command")
+		}
+	}
+	var commands [][]string
+	switch command := command.(type) {
+	case []any:
+		if !found {
+			break
+		}
+		words := make([]string, 0, len(command))
+		for _, word := range command {
+			text, ok := word.(string)
+			if !ok {
+				return commands
+			}
+			words = append(words, text)
+		}
+		commands = append(commands, words)
+	case string:
+		if !found {
+			break
+		}
+		githubShellCommands(command, &commands)
+	default:
+		githubShellCommands(call.Title, &commands)
+	}
+	return commands
+}
+
+func githubMethod(args []string, gh bool) bool {
+	var explicit *string
+	data := false
+	for index, arg := range args {
+		if arg == "-X" || arg == "--method" || arg == "--request" {
+			explicit = nil
+			if index+1 < len(args) {
+				value := asciiUpper(args[index+1])
+				explicit = &value
+			}
+		} else if value, ok := strings.CutPrefix(arg, "--method="); ok {
+			upper := asciiUpper(value)
+			explicit = &upper
+		} else if value, ok := strings.CutPrefix(arg, "--request="); ok {
+			upper := asciiUpper(value)
+			explicit = &upper
+		} else if strings.HasPrefix(arg, "-X") && len(arg) > 2 {
+			upper := asciiUpper(arg[2:])
+			explicit = &upper
+		}
+		var sendsData bool
+		if gh {
+			sendsData = slices.Contains([]string{"-f", "-F", "--field", "--raw-field", "--input"}, arg) ||
+				strings.HasPrefix(arg, "--field=") ||
+				strings.HasPrefix(arg, "--raw-field=") ||
+				strings.HasPrefix(arg, "--input=") ||
+				((strings.HasPrefix(arg, "-f") || strings.HasPrefix(arg, "-F")) && len(arg) > 2)
+		} else {
+			sendsData = slices.Contains([]string{"-d", "--data", "--data-raw", "--data-binary", "--data-urlencode", "--json"}, arg) ||
+				strings.HasPrefix(arg, "--data=") ||
+				strings.HasPrefix(arg, "--json=") ||
+				(strings.HasPrefix(arg, "-d") && len(arg) > 2)
+		}
+		if sendsData {
+			data = true
+		}
+	}
+	if explicit == nil {
+		return data
+	}
+	return *explicit == "POST"
+}
+
+func githubExplicitNonReadMethod(args []string) bool {
+	for index, arg := range args {
+		var value string
+		var ok bool
+		if arg == "-X" || arg == "--method" || arg == "--request" {
+			if index+1 < len(args) {
+				value, ok = args[index+1], true
+			}
+		} else if value, ok = strings.CutPrefix(arg, "--method="); ok {
+		} else if value, ok = strings.CutPrefix(arg, "--request="); ok {
+		} else if rest, isX := strings.CutPrefix(arg, "-X"); isX && rest != "" {
+			value, ok = rest, true
+		}
+		if ok {
+			return !strings.EqualFold(value, "GET") && !strings.EqualFold(value, "HEAD")
+		}
+	}
+	return false
+}
+
+func githubSelectRepo(args []string, envRepo *githubRepo, fallback *githubRepo) *githubRepo {
+	parse := func(text string) *githubRepo {
+		if repo, ok := githubActionsRepo(text); ok {
+			return &repo
+		}
+		return nil
+	}
+	for index, arg := range args {
+		if arg == "-R" || arg == "--repo" {
+			if index+1 < len(args) {
+				return parse(args[index+1])
+			}
+			return nil
+		}
+		if value, ok := strings.CutPrefix(arg, "--repo="); ok {
+			return parse(value)
+		}
+		if value, ok := strings.CutPrefix(arg, "-R"); ok && value != "" {
+			return parse(value)
+		}
+	}
+	if envRepo != nil {
+		return envRepo
+	}
+	if fallback != nil {
+		copied := *fallback
+		return &copied
+	}
+	return nil
+}
+
+// githubEndpoint is a REST endpoint's action, the item it targets and its
+// repository.
+type githubEndpoint struct {
+	kind   GithubActionKind
+	target *githubItem
+	repo   *githubRepo
+}
+
+func githubEndpointOf(args []string, fallback *githubRepo) (githubEndpoint, bool) {
+	for _, arg := range args {
+		path := strings.TrimPrefix(arg, "https://api.github.com/")
+		path = strings.TrimLeft(path, "/")
+		path, _, _ = strings.Cut(path, "?")
+		parts := strings.Split(path, "/")
+		if len(parts) < 4 || parts[0] != "repos" || (parts[3] != "issues" && parts[3] != "pulls") {
+			continue
+		}
+		placeholder := func(text string) bool {
+			return text == ":owner" || text == ":repo" || text == "{owner}" || text == "{repo}"
+		}
+		var resolved *githubRepo
+		if placeholder(parts[1]) || placeholder(parts[2]) {
+			if fallback != nil {
+				copied := *fallback
+				resolved = &copied
+			}
+		} else if repo, ok := githubActionsRepo(parts[1] + "/" + parts[2]); ok {
+			resolved = &repo
+		}
+		if len(parts) == 4 {
+			return githubEndpoint{kind: GithubActionKindCreate, repo: resolved}, true
+		}
+		if len(parts) >= 6 && (parts[5] == "comments" || parts[5] == "reviews") {
+			var target *githubItem
+			if resolved != nil {
+				if number, ok := githubParseU64(parts[4]); ok {
+					item := githubActionsItem(resolved.owner, resolved.repo, number)
+					target = &item
+				}
+			}
+			return githubEndpoint{kind: GithubActionKindComment, target: target, repo: resolved}, true
+		}
+	}
+	return githubEndpoint{}, false
+}
+
+// githubParseU64 is Rust's `str::parse::<u64>`: decimal digits after an
+// optional `+`.
+func githubParseU64(text string) (uint64, bool) {
+	digits := strings.TrimPrefix(text, "+")
+	if digits == "" || strings.ContainsFunc(digits, func(r rune) bool { return r < '0' || r > '9' }) {
+		return 0, false
+	}
+	number, err := strconv.ParseUint(digits, 10, 64)
+	return number, err == nil
+}
+
+func githubOutputField[T any](output any, hasOutput bool, texts []string, key string, read func(any, bool) (T, bool)) (T, bool) {
+	if hasOutput {
+		if value, ok := read(githubJSONGet(output, key)); ok {
+			return value, true
+		}
+	}
+	for _, text := range texts {
+		parsed, err := jsonvalue.Parse([]byte(text))
+		if err != nil {
+			continue
+		}
+		if value, ok := read(githubJSONGet(parsed, key)); ok {
+			return value, true
+		}
+	}
+	var zero T
+	return zero, false
+}
+
+func githubInputTarget(input any, ok bool) *githubItem {
+	if !ok {
+		return nil
+	}
+	owner, ok := githubJSONString(githubJSONGet(input, "owner"))
+	if !ok {
+		return nil
+	}
+	repo, ok := githubJSONString(githubJSONGet(input, "repo"))
+	if !ok {
+		return nil
+	}
+	for _, key := range []string{"issue_number", "pull_number", "number"} {
+		if number, ok := githubJSONU64(githubJSONGet(input, key)); ok {
+			item := githubActionsItem(owner, repo, number)
+			return &item
+		}
+	}
+	return nil
+}
+
+func githubInputRepo(input any, ok bool) *githubRepo {
+	if !ok {
+		return nil
+	}
+	owner, ok := githubJSONString(githubJSONGet(input, "owner"))
+	if !ok {
+		return nil
+	}
+	repo, ok := githubJSONString(githubJSONGet(input, "repo"))
+	if !ok {
+		return nil
+	}
+	if parsed, ok := githubActionsRepo(owner + "/" + repo); ok {
+		return &parsed
+	}
+	return nil
+}
+
+func githubLastSegment(name string) string {
+	if index := strings.LastIndex(name, "__"); index >= 0 {
+		return name[index+2:]
+	}
+	return name
+}
+
+func githubMCPKind(name string) (GithubActionKind, bool) {
+	switch githubLastSegment(name) {
+	case "create_issue", "create_pull_request":
+		return GithubActionKindCreate, true
+	case "add_issue_comment",
+		"create_issue_comment",
+		"create_pull_request_review",
+		"add_pull_request_review_comment",
+		"add_comment_to_pending_review",
+		"create_and_submit_pull_request_review":
+		return GithubActionKindComment, true
+	}
+	return 0, false
+}
+
+func githubMCPRead(name string) bool {
+	name = githubLastSegment(name)
+	for _, prefix := range []string{"get_", "list_", "search_"} {
+		if strings.HasPrefix(name, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
+type githubScan struct {
+	outputURLs []githubURL
+	output     any
+	hasOutput  bool
+	texts      []string
+	fallback   *githubRepo
+	result     ToolGithubActions
+	opaque     bool
+}
+
+func (s *githubScan) record(kind GithubActionKind, target *githubItem, fallbackRepo *githubRepo) {
+	id, hasID := githubOutputField(s.output, s.hasOutput, s.texts, "id", githubJSONI64)
+	var outputID *int64
+	if hasID {
+		outputID = &id
+	}
+	if len(s.outputURLs) > 0 {
+		for _, url := range slices.Clone(s.outputURLs) {
+			var eventID *int64
+			if kind == GithubActionKindComment {
+				eventID = url.anchor
+				if eventID == nil {
+					eventID = outputID
+				}
+			}
+			githubActionsAdd(&s.result, url.item, kind, eventID)
+		}
+		return
+	}
+	if target == nil && fallbackRepo != nil {
+		if number, ok := githubOutputField(s.output, s.hasOutput, s.texts, "number", githubJSONU64); ok {
+			item := githubItem{fallbackRepo.owner, fallbackRepo.repo, number}
+			target = &item
+		}
+	}
+	if target != nil {
+		var eventID *int64
+		if kind == GithubActionKindComment {
+			eventID = outputID
+		}
+		githubActionsAdd(&s.result, *target, kind, eventID)
+	}
+}
+
+func (s *githubScan) command(words []string, inherited *githubRepo) {
+	index := 0
+	env := inherited
+	for index < len(words) {
+		word := words[index]
+		if word == "env" {
+			index++
+			continue
+		}
+		key, value, ok := strings.Cut(word, "=")
+		if !ok {
+			break
+		}
+		if key == "GH_REPO" {
+			env = nil
+			if repo, ok := githubActionsRepo(value); ok {
+				env = &repo
+			}
+		}
+		index++
+	}
+	if index >= len(words) {
+		return
+	}
+	executable := words[index]
+	name := executable[strings.LastIndex(executable, "/")+1:]
+	args := words[index+1:]
+	switch name {
+	case "sh", "bash", "dash", "zsh":
+		position := slices.IndexFunc(args, func(arg string) bool {
+			return arg == "--command" ||
+				(strings.HasPrefix(arg, "-") && !strings.HasPrefix(arg, "--") && strings.Contains(arg[1:], "c"))
+		})
+		if position >= 0 && position+1 < len(args) {
+			var commands [][]string
+			githubShellCommands(args[position+1], &commands)
+			for _, command := range commands {
+				s.command(command, env)
+			}
+			return
+		}
+		s.opaque = true
+		return
+	case "cd", "export", "echo", "printf", "true", "pwd", "test", "[":
+		return
+	case "git", "rg", "grep", "cat", "head", "tail", "ls", "find", "sed", "awk", "jq":
+		return
+	case "gh":
+		s.gh(args, env)
+		return
+	case "curl":
+		if !githubMethod(args, false) {
+			s.opaque = s.opaque || githubExplicitNonReadMethod(args)
+			return
+		}
+		if endpoint, ok := githubEndpointOf(args, s.fallback); ok {
+			s.record(endpoint.kind, endpoint.target, endpoint.repo)
+		} else {
+			s.opaque = true
+		}
+		return
+	}
+	s.opaque = true
+}
+
+func (s *githubScan) gh(args []string, env *githubRepo) {
+	selected := githubSelectRepo(args, env, s.fallback)
+	first, second := "", ""
+	if len(args) > 0 {
+		first = args[0]
+	}
+	if len(args) > 1 {
+		second = args[1]
+	}
+	if (first == "pr" || first == "issue") && (second == "create" || second == "comment" || second == "review") {
+		if slices.ContainsFunc(args, func(arg string) bool {
+			return arg == "--web" || arg == "-w" || arg == "--help" || arg == "-h" ||
+				(second == "create" && arg == "--dry-run")
+		}) {
+			return
+		}
+		kind := GithubActionKindComment
+		if second == "create" {
+			kind = GithubActionKindCreate
+		}
+		var target *githubItem
+		for _, arg := range args[2:] {
+			if urls := githubActionsURLs(arg); len(urls) > 0 {
+				item := urls[0].item
+				target = &item
+				break
+			}
+		}
+		if target == nil {
+			// Options take values; never mistake a body, repo or other
+			// option value for a positional number.
+			for j := 2; j < len(args); {
+				arg := args[j]
+				if strings.HasPrefix(arg, "-") {
+					switch arg {
+					case "-R", "--repo", "-b", "--body", "-F", "--body-file", "--title", "-t":
+						j += 2
+					default:
+						j++
+					}
+					continue
+				}
+				if number, ok := githubParseU64(arg); ok && selected != nil {
+					item := githubActionsItem(selected.owner, selected.repo, number)
+					target = &item
+					break
+				}
+				j++
+			}
+		}
+		if kind == GithubActionKindCreate {
+			target = nil
+		}
+		s.record(kind, target, selected)
+		return
+	}
+	if first == "api" {
+		if !githubMethod(args[1:], true) {
+			s.opaque = s.opaque || githubExplicitNonReadMethod(args[1:])
+			return
+		}
+		graph := slices.ContainsFunc(args, func(arg string) bool {
+			return arg == "graphql" || strings.HasSuffix(arg, "/graphql")
+		})
+		if graph {
+			joined := strings.Join(args, " ")
+			switch {
+			case strings.Contains(joined, "createIssue") || strings.Contains(joined, "createPullRequest"):
+				s.record(GithubActionKindCreate, nil, selected)
+			case strings.Contains(joined, "addComment") || strings.Contains(joined, "addPullRequestReview"):
+				s.record(GithubActionKindComment, nil, selected)
+			default:
+				s.opaque = true
+			}
+		} else if endpoint, ok := githubEndpointOf(args, selected); ok {
+			s.record(endpoint.kind, endpoint.target, endpoint.repo)
+		} else {
+			s.opaque = true
+		}
+		return
+	}
+	readOnly := false
+	switch first {
+	case "pr":
+		readOnly = slices.Contains([]string{"view", "list", "diff", "checks", "status", "checkout"}, second)
+	case "issue":
+		readOnly = slices.Contains([]string{"view", "list", "status"}, second)
+	case "repo", "release":
+		readOnly = second == "view" || second == "list"
+	case "search", "run", "workflow":
+		readOnly = true
+	}
+	if readOnly {
+		return
+	}
+	s.opaque = true
+}
+
+// ExtractGithubToolActions is the GitHub writes a completed tool call made;
+// defaultRepo is the session's repository, nil when unknown.
+func ExtractGithubToolActions(call *acp.ToolCall, terminalOutputs []core.TerminalOutputRecord, defaultRepo *[2]string) ToolGithubActions {
+	if toolCallStatus(call) != acp.ToolCallStatusCompleted ||
+		slices.ContainsFunc(terminalOutputs, func(record core.TerminalOutputRecord) bool {
+			return record.ExitCode != nil && *record.ExitCode != 0
+		}) {
+		return ToolGithubActions{}
+	}
+	output, hasOutput := githubJSONValue(call.RawOutput)
+	var rawOutput []byte
+	if hasOutput {
+		rawOutput = call.RawOutput
+	}
+	texts := ToolContentDetails(call.Content, terminalOutputs, rawOutput, core.ToolStatusOf(toolCallStatus(call)))
+	if hasOutput {
+		if encoded, err := jsonvalue.Marshal(output); err == nil {
+			texts = append(texts, string(encoded))
+		}
+	}
+	var outputURLs []githubURL
+	for _, text := range texts {
+		outputURLs = append(outputURLs, githubActionsURLs(text)...)
+	}
+	scan := githubScan{
+		outputURLs: outputURLs,
+		output:     output,
+		hasOutput:  hasOutput,
+		texts:      texts,
+	}
+	if defaultRepo != nil {
+		scan.fallback = &githubRepo{asciiLower(defaultRepo[0]), asciiLower(defaultRepo[1])}
+	}
+	toolName := call.Title
+	if call.Name != nil {
+		toolName = *call.Name
+	}
+	input, hasInput := githubJSONValue(call.RawInput)
+	kind, isMCP := githubMCPKind(toolName)
+	if !isMCP {
+		kind, isMCP = githubMCPKind(call.Title)
+	}
+	if isMCP {
+		repo := githubInputRepo(input, hasInput)
+		if repo == nil && scan.fallback != nil {
+			copied := *scan.fallback
+			repo = &copied
+		}
+		scan.record(kind, githubInputTarget(input, hasInput), repo)
+	} else if !githubMCPRead(toolName) {
+		commands := githubInputCommands(call)
+		if len(commands) == 0 {
+			scan.opaque = true
+		}
+		for _, command := range commands {
+			scan.command(command, nil)
+		}
+	}
+	if scan.opaque {
+		for _, url := range scan.outputURLs {
+			candidate := OpaqueGithubURLCandidate{Owner: url.item.owner, Repo: url.item.repo, Number: url.item.number}
+			if !slices.ContainsFunc(scan.result.Actions, func(action DetectedGithubAction) bool {
+				return action.Owner == candidate.Owner && action.Repo == candidate.Repo && action.Number == candidate.Number
+			}) && !slices.Contains(scan.result.OpaqueCandidates, candidate) {
+				scan.result.OpaqueCandidates = append(scan.result.OpaqueCandidates, candidate)
+			}
+		}
+	}
+	return scan.result
+}
+
+// asciiLower is Rust's str::to_ascii_lowercase.
+func asciiLower(text string) string {
+	return strings.Map(func(c rune) rune {
+		if 'A' <= c && c <= 'Z' {
+			return c + 'a' - 'A'
+		}
+		return c
+	}, text)
+}
+
+// asciiUpper is Rust's str::to_ascii_uppercase.
+func asciiUpper(text string) string {
+	return strings.Map(func(c rune) rune {
+		if 'a' <= c && c <= 'z' {
+			return c - 'a' + 'A'
+		}
+		return c
+	}, text)
+}

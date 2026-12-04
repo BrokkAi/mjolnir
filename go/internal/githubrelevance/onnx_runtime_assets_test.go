@@ -1,4 +1,4 @@
-// Port of the tests in mj-github-relevance/src/github_student/assets.rs.
+// Port of the tests in mj-github-relevance/src/onnx_runtime/assets.rs.
 
 package githubrelevance
 
@@ -91,19 +91,6 @@ func TestInterruptedDownloadNeverPublishesAndRestartRecovers(t *testing.T) {
 	if got := source.requests.Load(); got != 2 {
 		t.Fatalf("%d requests", got)
 	}
-	// A CoreML sibling revision reuses nested model files from the base
-	// revision, creating its staging parents without another HTTP fetch.
-	sibling := nested.selected(true)
-	reused, err := prepare(ctx, root, sibling.clone(), server.URL, client)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := verified(reused, sibling.Files); err != nil {
-		t.Fatal(err)
-	}
-	if got := source.requests.Load(); got != 2 {
-		t.Fatalf("%d requests", got)
-	}
 }
 
 func TestBadDigestIsAVerificationFailureAndNotACacheEntry(t *testing.T) {
@@ -115,7 +102,7 @@ func TestBadDigestIsAVerificationFailureAndNotACacheEntry(t *testing.T) {
 	client := &http.Client{}
 	_, err := prepare(context.Background(), root, assetManifest(source), server.URL, client)
 	var failure *preparationFailure
-	if !errors.As(err, &failure) || failure.kind != StudentFailureKindVerification {
+	if !errors.As(err, &failure) || failure.kind != FailureKindVerification {
 		t.Fatalf("error %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(root, "immutable")); !errors.Is(err, os.ErrNotExist) {

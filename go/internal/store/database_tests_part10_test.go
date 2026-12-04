@@ -327,6 +327,7 @@ func TestHistoryWindowDeduplicatesDeliveriesAfterTheirRowLeavesTheLiveTail(t *te
 			ItemKind:    core.GithubItemKindPullRequest,
 			Number:      7,
 			Title:       "Delivery rows",
+			Recipient:   core.LifecycleRecipientCreator,
 			Author:      "coderabbitai[bot]",
 			Body:        "",
 			ReviewState: dtPtr("commented"),

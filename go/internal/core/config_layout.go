@@ -407,7 +407,6 @@ func (l DataLayout) TerminalUpgradesDir() string    { return l.entry(layoutTermi
 func (l DataLayout) UploadsDir() string             { return l.entry(layoutUploads) }
 func (l DataLayout) FetchSpoolDir() string          { return l.entry(layoutFetchSpool) }
 func (l DataLayout) SnapshotCacheDir() string       { return l.entry(layoutSnapshotCache) }
-func (l DataLayout) GithubStudentDir() string       { return l.entry(layoutGithubStudent) }
 func (l DataLayout) GithubStudentNativeDir() string { return l.entry(layoutGithubStudentNative) }
 func (l DataLayout) ModelsDir() string              { return l.entry(layoutModels) }
 func (l DataLayout) MbxDir() string                 { return l.entry(layoutMbx) }

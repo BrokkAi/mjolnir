@@ -1,6 +1,6 @@
 //go:build unix
 
-// Port of mj-github-relevance/src/github_student/assets.rs: the Unix half of
+// Port of mj-github-relevance/src/onnx_runtime/assets.rs: the Unix half of
 // the publication lock (Rust's File::lock, flock(2)).
 
 package githubrelevance

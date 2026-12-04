@@ -56,12 +56,12 @@ func TestEveryBooleanSettingIsDrawnAsACheckbox(t *testing.T) {
 	}
 }
 
-func TestGithubEventsReadAsOffWhileJevIsOff(t *testing.T) {
+func TestGithubEventsRemainOnWhileJevIsOff(t *testing.T) {
 	dashboard := dashboardWithSession(stoppedSession())
 	dashboard.config.Mut().Jev.Enabled = false
 	dashboard.BeginSetup()
 	row := setupRow(t, drawn(dashboard, 140, 48), "GitHub events")
-	if !strings.Contains(row, "Off") || !strings.Contains(row, "Jev") || strings.Contains(row, "On ·") {
+	if !strings.Contains(row, "On") {
 		t.Fatalf("%q", row)
 	}
 
@@ -70,11 +70,11 @@ func TestGithubEventsReadAsOffWhileJevIsOff(t *testing.T) {
 	dialog.path = append(dialog.path, "watch")
 	dialog.prepare()
 	page := strings.Join(drawn(dashboard, 140, 40), "\n")
-	if !strings.Contains(page, "Jev is off") || !strings.Contains(page, "child reports") {
+	if strings.Contains(page, "Jev is off") || !strings.Contains(page, "child reports") {
 		t.Fatal(page)
 	}
 	help := client.Help([]string{"github", "watch"})
-	for _, expected := range []string{"GitHub activity", "child reports", "tool boundaries", "remain available"} {
+	for _, expected := range []string{"watched GitHub issues and pull requests", "child reports", "tool boundaries", "remain available"} {
 		if !strings.Contains(help, expected) {
 			t.Fatal(help)
 		}

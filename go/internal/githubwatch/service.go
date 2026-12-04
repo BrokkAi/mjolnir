@@ -6,7 +6,6 @@ import (
 	"cmp"
 	"context"
 	"crypto/sha256"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -26,34 +25,24 @@ import (
 	"github.com/BrokkAi/acp-go/jsonvalue"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
-	"github.com/BrokkAi/mjolnir/go/internal/githubrelevance"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 	"github.com/BrokkAi/mjolnir/go/internal/transcript"
 )
 
 const (
-	maxClassificationsPerPoll       = 50
-	itemsPerPage                    = 100
-	mergeCloseToleranceMs     int64 = 5_000
-	repositoryConcurrency           = 4
-	apiTimeout                      = 20 * time.Second
-	configRecheckInterval           = 5 * time.Second
-	minInterval                     = 10 * time.Second
-	maxInterval                     = 60 * 60 * time.Second
+	itemsPerPage                = 100
+	mergeCloseToleranceMs int64 = 5_000
+	repositoryConcurrency       = 4
+	apiTimeout                  = 20 * time.Second
+	configRecheckInterval       = 5 * time.Second
+	minInterval                 = 10 * time.Second
+	maxInterval                 = 60 * 60 * time.Second
 )
 
 // githubResponseLimit is the largest GitHub REST API response body read
 // (Rust's `8 * 1024 * 1024`, written twice in GithubApi::get).
 const githubResponseLimit = 8 * 1024 * 1024
-
-// preparedPair is one item's classifier input before its session history is
-// rendered.
-type preparedPair struct {
-	original core.GithubItem
-	base     core.GithubItemEvidence
-	cutoffMs int64
-}
 
 // pollControl is the live "GitHub events enabled" check a poll consults
 // before each step (Rust's PollControl, an `Arc<dyn Fn() -> bool>`).
@@ -82,14 +71,6 @@ func isGithubEventsDisabled(err error) bool {
 	return errors.As(err, new(githubEventsDisabled))
 }
 
-// githubClassifier is Rust's GithubClassifier trait (its ClassifyFuture is
-// Classify's context and result here).
-type githubClassifier interface {
-	Classify(ctx context.Context, evidence *core.GithubItemEvidence) (core.GithubItemVerdict, error)
-}
-
-var _ githubClassifier = (*githubrelevance.Classifier)(nil)
-
 // GithubWatchHost is the daemon capabilities used by the GitHub watch
 // service.
 type GithubWatchHost interface {
@@ -98,8 +79,6 @@ type GithubWatchHost interface {
 	// GithubEventsEnabled checks the live setting so disabling delivery
 	// stops an in-flight poll.
 	GithubEventsEnabled() bool
-
-	PushPublicNotice(text string)
 
 	// GithubTokenForSession is the GitHub credential of the session; nil
 	// polls anonymously.
@@ -111,7 +90,6 @@ type GithubWatchHost interface {
 type GithubWatchSnapshot struct {
 	Enabled bool
 	Config  core.GithubWatchConfig
-	Jev     core.JevConfig
 	State   core.StateState
 }
 
@@ -119,30 +97,6 @@ type GithubWatchSnapshot struct {
 // `stop` CancellationToken). Poll progress lives only in the database; a
 // replacement daemon can resume from the same repo cursors and event keys.
 func Run(ctx context.Context, host GithubWatchHost) error {
-	// Rust holds the host weakly here so the notices do not keep it alive;
-	// Go's collector handles the cycle.
-	notices := githubrelevance.NewNotices(func(text string) {
-		host.PushPublicNotice(text)
-	})
-	var student *githubrelevance.Student
-	result := runPollLoop(ctx, host, &student, notices)
-	var shutdown error
-	if student != nil {
-		shutdown = student.Shutdown(context.Background())
-	}
-	if shutdown != nil {
-		slog.Warn("GitHub student shutdown failed", "error", shutdown.Error())
-	}
-	if result != nil {
-		return result
-	}
-	return shutdown
-}
-
-// runPollLoop polls until ctx is done. student is the local relevance
-// model, created when local inference is enabled and shut down when it is
-// disabled (Rust's `&mut Option<Arc<Student>>`); Run shuts down what is left.
-func runPollLoop(ctx context.Context, host GithubWatchHost, student **githubrelevance.Student, notices *githubrelevance.Notices) error {
 	for {
 		delay := configRecheckInterval
 		if snapshot := host.GithubWatchSnapshot(); snapshot.Enabled {
@@ -162,129 +116,489 @@ func runPollLoop(ctx context.Context, host GithubWatchHost, student **githubrele
 			return nil
 		}
 		snapshot := host.GithubWatchSnapshot()
-		config := snapshot.Config
-		if !config.LocalInference && *student != nil {
-			previous := *student
-			*student = nil
-			if err := previous.Shutdown(context.Background()); err != nil {
-				return err
-			}
-		}
 		if !snapshot.Enabled {
 			continue
 		}
-		if config.LocalInference {
-			if *student == nil {
-				*student = githubrelevance.NewStudent(core.CurrentDataLayout().Root(), config.UseGPU, func(notice githubrelevance.StudentNotice) {
-					notices.StudentNotice(notice)
-				})
-			}
-			(*student).SetUseGPU(config.UseGPU)
-		}
-		jev := snapshot.Jev
-		type resolvedKey struct {
-			key *string
-			err error
-		}
-		resolved, err := spawnBlocking("resolve Fastino key", func() (resolvedKey, error) {
-			key, err := jev.ResolveFastinoKey()
-			return resolvedKey{key: key, err: err}, nil
-		})
-		if err != nil {
-			return err
-		}
-		fastinoKey := resolved.key
-		if resolved.err != nil {
-			slog.Warn("Jev will use the shared proxy key", "error", resolved.err.Error())
-			fastinoKey = nil
-		}
-		// A nil interface, not a nil *Student, when local inference is off.
-		var owner githubrelevance.StudentOwner
-		if *student != nil {
-			owner = *student
-		}
-		var classifier githubClassifier = githubrelevance.NewClassifier(owner, notices, fastinoKey)
-		repositories := sessionsByGithubRepo(&snapshot.State)
-		watchedRepositories, err := spawnBlocking("load watched GitHub repositories", store.LoadGithubWatchedRepositories)
-		if err != nil {
-			return err
-		}
-		for _, key := range watchedRepositories {
-			repository := ownerRepo(key)
-			if _, ok := repositories[repository]; !ok {
-				repositories[repository] = nil
-			}
-		}
-		if stopped := pollRepositories(ctx, host, repositories, config, classifier); stopped {
+		err := pollCycle(ctx, host, snapshot)
+		// Ending ctx abandons the cycle, as dropping Rust's future does.
+		if ctx.Err() != nil {
 			return nil
+		}
+		if err != nil && !isGithubEventsDisabled(err) {
+			slog.Warn("GitHub poll failed; retrying", "error", err.Error())
 		}
 	}
 }
 
-// repositoryPoll is one repository poll's outcome (Rust's JoinSet output,
-// with a panic as its JoinError).
-type repositoryPoll struct {
-	owner     string
-	repo      string
-	err       error
-	panicked  bool
-	recovered any
-}
-
-// pollRepositories polls every repository, at most repositoryConcurrency at
-// a time, in repository order. It is true when ctx ended, after every poll
-// it started has returned.
-func pollRepositories(ctx context.Context, host GithubWatchHost, repositories map[ownerRepo][]core.SessionRecord, config core.GithubWatchConfig, classifier githubClassifier) bool {
-	// Ending ctx aborts the running polls (Rust's abort_all).
-	jobs, abort := context.WithCancel(ctx)
-	defer abort()
-	keys := slices.SortedFunc(maps.Keys(repositories), compareOwnerRepo)
-	results := make(chan repositoryPoll)
+// bufferUnordered runs work on every item, at most limit at a time, and
+// returns the results in completion order (Rust's `stream::iter(..)
+// .map(..).buffer_unordered(limit).collect()`). A panic in work reaches the
+// caller once every started item has returned.
+func bufferUnordered[T, R any](items []T, limit int, work func(T) R) []R {
+	type outcome struct {
+		result    R
+		recovered any
+	}
+	outcomes := make(chan outcome)
+	results := make([]R, 0, len(items))
+	var panicked any
 	running := 0
-	for {
-		for running < repositoryConcurrency && len(keys) > 0 {
-			key := keys[0]
-			keys = keys[1:]
-			sessions := repositories[key]
+	for len(items) > 0 || running > 0 {
+		for running < limit && len(items) > 0 {
+			item := items[0]
+			items = items[1:]
 			running++
 			go func() {
-				result := repositoryPoll{owner: key.Owner, repo: key.Repo}
+				var done outcome
 				defer func() {
-					if recovered := recover(); recovered != nil {
-						result.panicked = true
-						result.recovered = recovered
-					}
-					results <- result
+					done.recovered = recover()
+					outcomes <- done
 				}()
-				control := newPollControl(host.GithubEventsEnabled)
-				result.err = pollRepository(jobs, key.Owner, key.Repo, sessions, config, classifier, control, host)
+				done.result = work(item)
 			}()
 		}
-		if running == 0 {
-			return false
+		done := <-outcomes
+		running--
+		if done.recovered != nil {
+			if panicked == nil {
+				panicked = done.recovered
+			}
+			continue
 		}
-		select {
-		case <-ctx.Done():
-			abort()
-			for ; running > 0; running-- {
-				if result := <-results; result.panicked {
-					slog.Warn("GitHub watch task failed during shutdown", "error", fmt.Sprintf("task panicked: %v", result.recovered))
+		results = append(results, done.result)
+	}
+	if panicked != nil {
+		panic(panicked)
+	}
+	return results
+}
+
+// repositoryFeed is one repository's feed outcome: when its poll started, or
+// its error.
+type repositoryFeed struct {
+	repository ownerRepo
+	startedMs  int64
+	err        error
+}
+
+func pollCycle(ctx context.Context, host GithubWatchHost, snapshot GithubWatchSnapshot) error {
+	config, state := snapshot.Config, &snapshot.State
+	repos := sessionsByGithubRepo(state)
+	control := newPollControl(host.GithubEventsEnabled)
+	// Each stage completes before the next so a tool can see the feed acquired above.
+	keys := slices.SortedFunc(maps.Keys(repos), compareOwnerRepo)
+	results := bufferUnordered(keys, repositoryConcurrency, func(key ownerRepo) repositoryFeed {
+		owner, repo := key.Owner, key.Repo
+		startedMs, err := func() (int64, error) {
+			token, err := host.GithubTokenForSession(ctx, repos[key][0].ID)
+			if err != nil {
+				return 0, err
+			}
+			api, err := newGithubAPIWithControl(config.APIBase, token, control)
+			if err != nil {
+				return 0, err
+			}
+			cursor, err := blockingDB(func() (store.GithubRepoCursor, error) {
+				return store.GithubRepoCursorFor(owner, repo)
+			})
+			if err != nil {
+				return 0, err
+			}
+			startedMs := core.EpochMillis()
+			if err := recordRepository(ctx, owner, repo, &cursor, api); err != nil {
+				return 0, err
+			}
+			if err := reconcileRepository(ctx, owner, repo, api, time.Now().UTC()); err != nil {
+				if isGithubEventsDisabled(err) {
+					return 0, err
+				}
+				slog.Warn("GitHub reconciliation failed", "error", err.Error())
+			}
+			return startedMs, nil
+		}()
+		return repositoryFeed{repository: key, startedMs: startedMs, err: err}
+	})
+	stage1ObservedAt := map[ownerRepo]int64{}
+	for _, result := range results {
+		switch {
+		case result.err == nil:
+			stage1ObservedAt[result.repository] = result.startedMs
+		case isGithubEventsDisabled(result.err):
+			return result.err
+		default:
+			slog.Warn("GitHub feed failed", "error", result.err.Error())
+		}
+	}
+	for actor := range state.Sessions.Values() {
+		if ctx.Err() != nil {
+			return nil
+		}
+		if actor.State == core.SessionStateDestroyedWithDataLoss {
+			continue
+		}
+		owner, ok := resolveSubscriptionOwner(state, actor.ID)
+		if !ok {
+			continue
+		}
+		if err := scanActor(ctx, host, &config, control, actor, &owner, stage1ObservedAt); err != nil {
+			if isGithubEventsDisabled(err) {
+				return err
+			}
+			slog.Warn("GitHub tool scan failed", "session", actor.ID, "error", err.Error())
+		}
+	}
+	watched, err := blockingDB(store.LoadGithubWatchedRepositories)
+	if err != nil {
+		return err
+	}
+	timelines := bufferUnordered(watched, repositoryConcurrency, func(watchedRepository store.GithubWatchedRepository) error {
+		key := ownerRepo(watchedRepository)
+		owner, repo := key.Owner, key.Repo
+		sessions, live := repos[key]
+		var session string
+		if live {
+			session = sessions[0].ID
+		} else {
+			type subscribed struct {
+				session string
+				ok      bool
+			}
+			found, err := blockingDB(func() (subscribed, error) {
+				session, ok, err := store.FirstGithubWatchSubscribedSession(owner, repo)
+				return subscribed{session: session, ok: ok}, err
+			})
+			if err != nil {
+				return err
+			}
+			if !found.ok {
+				return nil
+			}
+			session = found.session
+		}
+		token, err := host.GithubTokenForSession(ctx, session)
+		if err != nil {
+			return err
+		}
+		api, err := newGithubAPIWithControl(config.APIBase, token, control)
+		if err != nil {
+			return err
+		}
+		if !live {
+			watches, err := blockingDB(func() ([]store.GithubItemWatch, error) {
+				return store.LoadGithubWatches(owner, repo)
+			})
+			if err != nil {
+				return err
+			}
+			for _, watch := range watches {
+				if _, err := hydrateItem(ctx, api, owner, repo, watch.Number); err != nil {
+					if isGithubEventsDisabled(err) {
+						return err
+					}
+					if !isGone(err) {
+						slog.Warn("GitHub watch refresh failed", "error", err.Error(), "number", watch.Number)
+					}
 				}
 			}
-			return true
-		case result := <-results:
-			running--
-			switch {
-			case result.panicked:
-				slog.Warn("GitHub repository poll task panicked", "error", fmt.Sprintf("task panicked: %v", result.recovered))
-			case result.err == nil:
-				slog.Debug("GitHub repository poll completed", "owner", result.owner, "repo", result.repo)
-			case isGithubEventsDisabled(result.err):
-				slog.Debug("GitHub repository poll stopped because GitHub events were disabled", "owner", result.owner, "repo", result.repo)
-			default:
-				slog.Warn("GitHub repository poll failed; durable cursors remain available for retry", "owner", result.owner, "repo", result.repo, "error", result.err.Error())
+		}
+		return pollRepositoryTimelines(ctx, owner, repo, api)
+	})
+	for _, err := range timelines {
+		if err != nil {
+			if isGithubEventsDisabled(err) {
+				return err
+			}
+			slog.Warn("GitHub timeline poll failed", "error", err.Error())
+		}
+	}
+	return nil
+}
+
+func isOrchestratorSubagent(state *core.StateState, id string) bool {
+	subagent, ok := state.Subagents.Get(id)
+	return ok && subagent.Kind == core.SubagentKindWorker && subagent.Orchestrator
+}
+
+// resolveSubscriptionOwner is the session a tool call by actor subscribes:
+// the actor itself, or the nearest orchestrator or primary session above a
+// worker sub-agent. False for reviewers, oracles, cycles and sessions that
+// take no GitHub events.
+func resolveSubscriptionOwner(state *core.StateState, actor string) (core.SessionRecord, bool) {
+	id := actor
+	visited := map[string]struct{}{}
+	for {
+		if _, seen := visited[id]; seen {
+			return core.SessionRecord{}, false
+		}
+		visited[id] = struct{}{}
+		if sub, ok := state.Subagents.Get(id); ok {
+			if sub.Kind != core.SubagentKindWorker {
+				return core.SessionRecord{}, false
+			}
+			if !sub.Orchestrator {
+				id = sub.ParentSessionID
+				continue
+			}
+		} else if state.IsSubagentSession(id) {
+			return core.SessionRecord{}, false
+		}
+		session, ok := state.Sessions.Get(id)
+		if !ok || session.State == core.SessionStateDestroyedWithDataLoss || session.NoGithubEvents {
+			return core.SessionRecord{}, false
+		}
+		return session, true
+	}
+}
+
+func isGone(err error) bool {
+	var status githubHTTPStatus
+	return errors.As(err, &status) && (status.status == http.StatusNotFound || status.status == http.StatusGone)
+}
+
+func hydrateItem(ctx context.Context, api *githubAPI, owner, repo string, number int64) (store.GithubSeenItem, error) {
+	value, err := api.getJSON(ctx, fmt.Sprintf("repos/%s/%s/issues/%d", owner, repo, number), nil)
+	if err != nil {
+		return store.GithubSeenItem{}, err
+	}
+	item, ok := parseGithubItem(value)
+	if !ok {
+		return store.GithubSeenItem{}, errors.New("invalid GitHub item")
+	}
+	if err := api.control.checkEnabled(); err != nil {
+		return store.GithubSeenItem{}, err
+	}
+	if _, err := blockingDB(func() (struct{}, error) {
+		return struct{}{}, store.UpsertGithubSeenItem(owner, repo, item)
+	}); err != nil {
+		return store.GithubSeenItem{}, err
+	}
+	return item, nil
+}
+
+// deferTool lowers the scan cursor to just before tool (Rust's
+// `deferred.map_or(ordinal - 1, |d| d.min(ordinal - 1))`).
+func deferTool(deferred *int64, tool *store.GithubSettledTool) *int64 {
+	before := tool.UpdateOrdinal - 1
+	if deferred != nil {
+		before = min(*deferred, before)
+	}
+	return &before
+}
+
+func scanActor(ctx context.Context, host GithubWatchHost, config *core.GithubWatchConfig, control pollControl, actor *core.SessionRecord, owner *core.SessionRecord, stage1ObservedAt map[ownerRepo]int64) error {
+	type clearState struct {
+		state store.SessionClearState
+		ok    bool
+	}
+	clear, err := blockingDB(func() (clearState, error) {
+		state, ok, err := store.LoadSessionClearState(owner.ID)
+		return clearState{state: state, ok: ok}, err
+	})
+	if err != nil || !clear.ok {
+		return err
+	}
+	type toolBatch struct {
+		batch store.GithubToolScanBatch
+		ok    bool
+	}
+	loaded, err := blockingDB(func() (toolBatch, error) {
+		batch, ok, err := store.LoadGithubSessionToolBatch(actor.ID)
+		return toolBatch{batch: batch, ok: ok}, err
+	})
+	if err != nil || !loaded.ok {
+		return err
+	}
+	batch := loaded.batch
+	actorRepos := sessionGithubRepositories(actor)
+	ownerRepos := sessionGithubRepositories(owner)
+	var defaultRepo *[2]string
+	if len(actorRepos) == 1 {
+		defaultRepo = &[2]string{actorRepos[0].Owner, actorRepos[0].Repo}
+	} else if len(ownerRepos) == 1 {
+		defaultRepo = &[2]string{ownerRepos[0].Owner, ownerRepos[0].Repo}
+	}
+	var api *githubAPI
+	var deferred *int64
+	for i := range batch.Tools {
+		tool := &batch.Tools[i]
+		if actor.ID != owner.ID && clear.state.ClearBoundaryMs != nil && tool.LastChangedAtMs < *clear.state.ClearBoundaryMs {
+			continue
+		}
+		extracted := transcript.ExtractGithubToolActions(&tool.Call, tool.TerminalOutputs, defaultRepo)
+		for _, action := range extracted.Actions {
+			number := int64(action.Number)
+			item, err := loadSeenItem(action.Owner, action.Repo, number)
+			if err != nil {
+				return err
+			}
+			if item == nil {
+				if api == nil {
+					if api, err = makeActorAPI(ctx, host, config, control, actor, owner); err != nil {
+						return err
+					}
+				}
+				if api == nil {
+					deferred = deferTool(deferred, tool)
+					break
+				}
+				hydrated, err := hydrateItem(ctx, api, action.Owner, action.Repo, number)
+				if err != nil {
+					if isGone(err) {
+						slog.Debug("GitHub item disappeared", "error", err.Error())
+						continue
+					}
+					if isGithubEventsDisabled(err) {
+						return err
+					}
+					slog.Warn("GitHub item hydration deferred", "error", err.Error())
+					deferred = deferTool(deferred, tool)
+					break
+				}
+				item = &hydrated
+			}
+			role := store.GithubSubscriptionRoleCreator
+			if action.Kind == transcript.GithubActionKindComment {
+				role = store.GithubSubscriptionRoleParticipant
+			}
+			subscribedAt := item.CreatedAt
+			if role != store.GithubSubscriptionRoleCreator {
+				subscribedAt = rfc3339Seconds(tool.LastChangedAtMs)
+			}
+			reg := registration(action.Owner, action.Repo, owner, clear.state.ClearOrdinal, *item, role, subscribedAt,
+				&store.GithubSelfAction{
+					ToolStableID:  tool.StableID,
+					GithubEventID: action.GithubEventID,
+					StartedAtMs:   tool.CreatedAtMs,
+					CompletedAtMs: tool.LastChangedAtMs,
+				})
+			if err := control.checkEnabled(); err != nil {
+				return err
+			}
+			if _, err := blockingDB(func() (bool, error) { return store.CommitGithubWatchRegistration(reg) }); err != nil {
+				return err
 			}
 		}
+		for _, candidate := range extracted.OpaqueCandidates {
+			number := int64(candidate.Number)
+			item, err := loadSeenItem(candidate.Owner, candidate.Repo, number)
+			if err != nil {
+				return err
+			}
+			key := ownerRepo{Owner: candidate.Owner, Repo: candidate.Repo}
+			if item != nil {
+				createdMs, ok := timestampMillis(item.CreatedAt)
+				if !ok || createdMs < core.SaturatingSubInt64(tool.CreatedAtMs, 1000) ||
+					createdMs > core.SaturatingAddInt64(tool.LastChangedAtMs, 1000) {
+					continue
+				}
+				if api == nil {
+					if api, err = makeActorAPI(ctx, host, config, control, actor, owner); err != nil {
+						return err
+					}
+				}
+				var login *string
+				if api != nil {
+					if login, err = api.credentialLogin(ctx); err != nil {
+						return err
+					}
+				}
+				if login != nil && !asciiEqualFold(*login, item.Author) {
+					continue
+				}
+				created, err := blockingDB(func() (bool, error) {
+					return store.HasGithubCreatorSubscription(candidate.Owner, candidate.Repo, number)
+				})
+				if err != nil {
+					return err
+				}
+				if created {
+					continue
+				}
+				reg := registration(candidate.Owner, candidate.Repo, owner, clear.state.ClearOrdinal, *item,
+					store.GithubSubscriptionRoleCreator, item.CreatedAt, nil)
+				if err := control.checkEnabled(); err != nil {
+					return err
+				}
+				if _, err := blockingDB(func() (bool, error) { return store.CommitGithubWatchRegistration(reg) }); err != nil {
+					return err
+				}
+			} else if slices.Contains(actorRepos, key) || slices.Contains(ownerRepos, key) {
+				if observed, ok := stage1ObservedAt[key]; !ok || tool.LastChangedAtMs > observed {
+					deferred = deferTool(deferred, tool)
+				}
+			}
+		}
+	}
+	finalCursor := batch.NextCursorOrdinal
+	if deferred != nil {
+		finalCursor = min(*deferred, batch.NextCursorOrdinal)
+	}
+	_, err = blockingDB(func() (struct{}, error) {
+		return struct{}{}, store.AdvanceGithubToolCursor(actor.ID, finalCursor, batch.ClearOrdinal)
+	})
+	return err
+}
+
+// loadSeenItem is the recorded feed item, or nil when the feed has not
+// recorded it.
+func loadSeenItem(owner, repo string, number int64) (*store.GithubSeenItem, error) {
+	type seen struct {
+		item store.GithubSeenItem
+		ok   bool
+	}
+	found, err := blockingDB(func() (seen, error) {
+		item, ok, err := store.LoadGithubSeenItem(owner, repo, number)
+		return seen{item: item, ok: ok}, err
+	})
+	if err != nil || !found.ok {
+		return nil, err
+	}
+	return &found.item, nil
+}
+
+// rfc3339Seconds is the whole second holding ms (Rust's
+// `from_timestamp_millis(ms.div_euclid(1000) * 1000)` with
+// `to_rfc3339_opts(SecondsFormat::Secs, true)`).
+func rfc3339Seconds(ms int64) string {
+	seconds := ms / 1000
+	if ms%1000 < 0 {
+		seconds--
+	}
+	return time.Unix(seconds, 0).UTC().Format("2006-01-02T15:04:05Z")
+}
+
+// makeActorAPI is a client with the owner's credential, or the actor's when
+// the owner has none; nil when neither has one.
+func makeActorAPI(ctx context.Context, host GithubWatchHost, config *core.GithubWatchConfig, control pollControl, actor *core.SessionRecord, owner *core.SessionRecord) (*githubAPI, error) {
+	token, err := host.GithubTokenForSession(ctx, owner.ID)
+	if err != nil {
+		return nil, err
+	}
+	if token == nil && owner.ID != actor.ID {
+		if token, err = host.GithubTokenForSession(ctx, actor.ID); err != nil {
+			return nil, err
+		}
+	}
+	if token == nil {
+		return nil, nil
+	}
+	return newGithubAPIWithControl(config.APIBase, token, control)
+}
+
+func registration(owner, repo string, session *core.SessionRecord, clearOrdinal uint64, item store.GithubSeenItem, role store.GithubSubscriptionRole, subscribedAt string, selfAction *store.GithubSelfAction) store.GithubWatchRegistration {
+	return store.GithubWatchRegistration{
+		Owner:        owner,
+		Repo:         repo,
+		Number:       item.Number,
+		SessionID:    session.ID,
+		ClearOrdinal: clearOrdinal,
+		Role:         role,
+		SubscribedAt: subscribedAt,
+		Kind:         item.Kind,
+		Title:        item.Title,
+		URL:          item.URL,
+		CreatedAt:    item.CreatedAt,
+		SelfAction:   selfAction,
 	}
 }
 
@@ -301,14 +615,16 @@ func compareOwnerRepo(a, b ownerRepo) int {
 	return cmp.Or(strings.Compare(a.Owner, b.Owner), strings.Compare(a.Repo, b.Repo))
 }
 
-// sessionsByGithubRepo is the live primary sessions of each repository, in
-// session ID order. Rust returns a BTreeMap; callers iterate the keys sorted
-// by compareOwnerRepo.
+// sessionsByGithubRepo is the live primary and orchestrator sessions of each
+// repository, in session ID order. Rust returns a BTreeMap; callers iterate
+// the keys sorted by compareOwnerRepo.
 func sessionsByGithubRepo(state *core.StateState) map[ownerRepo][]core.SessionRecord {
 	sessionsByRepo := map[ownerRepo][]core.SessionRecord{}
 	for session := range state.Sessions.Values() {
 		// A session started with `--no-github-events` is never a delivery target.
-		if !session.State.HasLiveWorker() || state.IsSubagentSession(session.ID) || session.NoGithubEvents {
+		if !session.State.HasLiveWorker() ||
+			(state.IsSubagentSession(session.ID) && !isOrchestratorSubagent(state, session.ID)) ||
+			session.NoGithubEvents {
 			continue
 		}
 		for _, repository := range sessionGithubRepositories(session) {
@@ -330,112 +646,6 @@ func sessionGithubRepositories(session *core.SessionRecord) []ownerRepo {
 		}
 	}
 	return slices.SortedFunc(maps.Keys(repositories), compareOwnerRepo)
-}
-
-func pollRepository(ctx context.Context, owner, repo string, sessions []core.SessionRecord, config core.GithubWatchConfig, classifier githubClassifier, control pollControl, host GithubWatchHost) error {
-	if ctx.Err() != nil {
-		return nil
-	}
-	if err := control.checkEnabled(); err != nil {
-		return err
-	}
-	watches, err := blockingDB(func() ([]store.GithubItemWatch, error) {
-		return store.LoadGithubWatches(owner, repo)
-	})
-	if err != nil {
-		return err
-	}
-	if len(sessions) == 0 && len(watches) == 0 {
-		return nil
-	}
-	// Any session the repository's items are polled for can lend its
-	// credential: a live session, a watch's creator, or an interested session
-	// of a watch. Interested sessions that are stopped keep their watches, so
-	// a merge must still be read while no session of the repository is live.
-	var tokenSession *string
-	if len(sessions) > 0 {
-		id := sessions[0].ID
-		tokenSession = &id
-	} else {
-		for _, watch := range watches {
-			if watch.CreatorSessionID != nil {
-				id := *watch.CreatorSessionID
-				tokenSession = &id
-				break
-			}
-		}
-	}
-	if tokenSession == nil {
-		type interested struct {
-			session string
-			ok      bool
-		}
-		found, err := blockingDB(func() (interested, error) {
-			session, ok, err := store.FirstGithubWatchInterestedSession(owner, repo)
-			return interested{session: session, ok: ok}, err
-		})
-		if err != nil {
-			return err
-		}
-		if found.ok {
-			tokenSession = &found.session
-		}
-	}
-	if tokenSession == nil {
-		slog.Debug("GitHub repository has no session to take a credential from; skipping", "owner", owner, "repo", repo)
-		return nil
-	}
-	token, err := host.GithubTokenForSession(ctx, *tokenSession)
-	if err != nil {
-		return err
-	}
-	api, err := newGithubAPIWithControl(config.APIBase, token, control)
-	if err != nil {
-		return err
-	}
-	return pollRepositoryWithContext(ctx, owner, repo, sessions, classifier, api)
-}
-
-func pollRepositoryWithContext(ctx context.Context, owner, repo string, sessions []core.SessionRecord, classifier githubClassifier, api *githubAPI) error {
-	cursor, err := blockingDB(func() (store.GithubRepoCursor, error) {
-		return store.GithubRepoCursorFor(owner, repo)
-	})
-	if err != nil {
-		return err
-	}
-	if err := recordRepository(ctx, owner, repo, &cursor, api); err != nil {
-		return err
-	}
-	if err := reconcileRepository(ctx, owner, repo, api, time.Now().UTC()); err != nil {
-		if isGithubEventsDisabled(err) {
-			return err
-		}
-		// Ending ctx aborts the poll, as dropping Rust's future does.
-		if ctx.Err() != nil {
-			return nil
-		}
-		slog.Warn("GitHub reconciliation failed; retrying from checkpoint next hour", "owner", owner, "repo", repo, "error", err.Error())
-	}
-	// Classification and timeline work have separate durable progress. Neither
-	// one's failure prevents the other from running.
-	var classification error
-	var classificationPanic any
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		// A panic reaches the caller, as it does from Rust's join!.
-		defer func() { classificationPanic = recover() }()
-		classification = classifyRecordedItems(ctx, owner, repo, sessions, classifier, cursor.WatchStartedAt, api)
-	}()
-	timeline := pollRepositoryTimelines(ctx, owner, repo, api)
-	<-done
-	if classificationPanic != nil {
-		panic(classificationPanic)
-	}
-	if classification != nil {
-		return classification
-	}
-	return timeline
 }
 
 func recordRepository(ctx context.Context, owner, repo string, cursor *store.GithubRepoCursor, api *githubAPI) error {
@@ -569,547 +779,6 @@ func acquireRepository(ctx context.Context, owner, repo, from string, until *str
 	return nil
 }
 
-// pendingClassification is one (item, session) pair awaiting
-// classification, with its retry state.
-type pendingClassification struct {
-	item          store.GithubSeenItem
-	session       core.SessionRecord
-	lastAttemptMs *int64
-	attempts      int64
-}
-
-// evidenceOutcome is a pair's prepared evidence: an error, nil evidence when
-// the session created the item, or the evidence to classify.
-type evidenceOutcome struct {
-	evidence *core.GithubItemEvidence
-	err      error
-}
-
-// classificationTarget is the session a pair classifies for, with the clear
-// generation captured before its evidence was read.
-type classificationTarget struct {
-	id           string
-	clearOrdinal uint64
-}
-
-// classificationSlot is a pair with its place in the never-attempted /
-// oldest-retry order; outcome is nil while its evidence is still to be built
-// from the session's history scan.
-type classificationSlot struct {
-	index    int
-	item     store.GithubSeenItem
-	session  classificationTarget
-	attempts int64
-	outcome  *evidenceOutcome
-}
-
-// indexedClassification is a pending pair with its place in the
-// never-attempted / oldest-retry order.
-type indexedClassification struct {
-	index int
-	pair  pendingClassification
-}
-
-// compareLastAttempt orders Rust's Option<i64>: never attempted first.
-func compareLastAttempt(a, b *int64) int {
-	switch {
-	case a == nil && b == nil:
-		return 0
-	case a == nil:
-		return -1
-	case b == nil:
-		return 1
-	}
-	return cmp.Compare(*a, *b)
-}
-
-func classifyRecordedItems(ctx context.Context, owner, repo string, sessions []core.SessionRecord, classifier githubClassifier, watchStartedAt string, api *githubAPI) error {
-	items, err := blockingDB(func() ([]store.GithubSeenItem, error) {
-		return store.LoadGithubSeenItems(owner, repo)
-	})
-	if err != nil {
-		return err
-	}
-	failures, err := blockingDB(func() (map[store.GithubClassificationFailureKey]store.GithubClassificationFailure, error) {
-		return store.LoadGithubClassificationFailures(owner, repo)
-	})
-	if err != nil {
-		return err
-	}
-	now := core.EpochMillis()
-	boundaries := map[string]uint64{}
-	for _, session := range sessions {
-		if session.NoGithubEvents {
-			continue
-		}
-		id := session.ID
-		boundary, err := blockingDB(func() (*uint64, error) {
-			return store.LoadGithubClassificationFrontier(id)
-		})
-		if err != nil {
-			return err
-		}
-		if boundary != nil {
-			boundaries[session.ID] = *boundary
-		} else {
-			slog.Debug("deferring GitHub classification until the session projection catches up after /clear",
-				"session_id", session.ID)
-		}
-	}
-	var pending []pendingClassification
-	for _, item := range items {
-		if ctx.Err() != nil {
-			return nil
-		}
-		if err := api.control.checkEnabled(); err != nil {
-			return err
-		}
-		if !timestampPrecedes(watchStartedAt, item.CreatedAt) {
-			continue
-		}
-		number := item.Number
-		classified, err := blockingDB(func() (map[string]struct{}, error) {
-			return store.LoadGithubItemClassifiedSessions(owner, repo, number)
-		})
-		if err != nil {
-			return err
-		}
-		for _, session := range sessions {
-			if _, done := classified[session.ID]; session.NoGithubEvents ||
-				timestampPrecedes(item.CreatedAt, session.CreatedAt) || done {
-				continue
-			}
-			if _, ok := boundaries[session.ID]; !ok {
-				continue
-			}
-			failure, failed := failures[store.GithubClassificationFailureKey{Number: item.Number, SessionID: session.ID}]
-			if failed && failure.NextAttemptAtMs > now {
-				continue
-			}
-			pair := pendingClassification{item: item, session: session}
-			if failed {
-				lastAttempt := failure.LastAttemptAtMs
-				pair.lastAttemptMs = &lastAttempt
-				pair.attempts = failure.Attempts
-			}
-			pending = append(pending, pair)
-		}
-	}
-	// Each pair owns its retry state. Never-attempted work precedes retries;
-	// eligible retries run oldest-first and never consume the cap in backoff.
-	slices.SortStableFunc(pending, func(a, b pendingClassification) int {
-		return cmp.Or(
-			compareLastAttempt(a.lastAttemptMs, b.lastAttemptMs),
-			cmp.Compare(a.item.Number, b.item.Number),
-			strings.Compare(a.session.ID, b.session.ID),
-		)
-	})
-	if len(pending) == 0 {
-		return nil
-	}
-	pending = pending[:min(len(pending), maxClassificationsPerPoll)]
-	login, err := api.credentialLogin(ctx)
-	if err != nil {
-		return err
-	}
-	concurrency := len(pending)
-	bySession := map[string][]indexedClassification{}
-	for index, pair := range pending {
-		bySession[pair.session.ID] = append(bySession[pair.session.ID], indexedClassification{index: index, pair: pair})
-	}
-	prepared := make([]classificationSlot, 0, concurrency)
-	for _, sessionID := range slices.Sorted(maps.Keys(bySession)) {
-		if ctx.Err() != nil {
-			return nil
-		}
-		if err := api.control.checkEnabled(); err != nil {
-			return err
-		}
-		boundary := boundaries[sessionID]
-		// One pass over the session's stored transcript feeds every item of
-		// the session; no transcript text is held beyond a row at a time.
-		digest, digestErr := sessionDigestForEvidence(sessionID)
-		pairs := bySession[sessionID]
-		slots := make([]classificationSlot, 0, len(pairs))
-		var inputs []preparedPair
-		for _, indexed := range pairs {
-			if ctx.Err() != nil {
-				return nil
-			}
-			slot := classificationSlot{
-				index: indexed.index,
-				item:  indexed.pair.item,
-				session: classificationTarget{
-					id:           indexed.pair.session.ID,
-					clearOrdinal: boundary,
-				},
-				attempts: indexed.pair.attempts,
-			}
-			var pair *preparedPair
-			var err error
-			if digestErr == nil {
-				pair, err = prepareSessionEvidence(owner, repo, &slot.item, &indexed.pair.session, digest, login, api.control)
-			} else {
-				err = errors.New(digestErr.Error())
-			}
-			switch {
-			case err != nil:
-				slot.outcome = &evidenceOutcome{err: err}
-			case pair == nil:
-				slot.outcome = &evidenceOutcome{}
-			default:
-				inputs = append(inputs, *pair)
-			}
-			slots = append(slots, slot)
-		}
-		// Ending this scan's context must also stop the blocking scan and
-		// release its snapshot.
-		scan, stopScan := context.WithCancel(ctx)
-		built, buildErr := buildSessionEvidence(scan, sessionID, inputs)
-		stopScan()
-		if ctx.Err() != nil {
-			return nil
-		}
-		var outcomes []evidenceOutcome
-		if buildErr == nil {
-			for index := range built {
-				outcomes = append(outcomes, evidenceOutcome{evidence: &built[index]})
-			}
-		} else {
-			message := buildErr.Error()
-			for _, slot := range slots {
-				if slot.outcome == nil {
-					outcomes = append(outcomes, evidenceOutcome{err: errors.New(message)})
-				}
-			}
-		}
-		for _, slot := range slots {
-			if slot.outcome == nil {
-				if len(outcomes) == 0 {
-					panic("one result per input")
-				}
-				slot.outcome = &outcomes[0]
-				outcomes = outcomes[1:]
-			}
-			prepared = append(prepared, slot)
-		}
-	}
-	// Grouping must not change the never-attempted / oldest-retry order.
-	slices.SortFunc(prepared, func(a, b classificationSlot) int { return cmp.Compare(a.index, b.index) })
-	type classified struct {
-		err       error
-		recovered any
-	}
-	results := make(chan classified, len(prepared))
-	for _, slot := range prepared {
-		go func() {
-			var result classified
-			// A panic reaches the poll, as it does from Rust's stream.
-			defer func() {
-				result.recovered = recover()
-				results <- result
-			}()
-			result.err = classifyPreparedPair(ctx, owner, repo, slot, classifier, api.control)
-		}()
-	}
-	var first error
-	var recovered any
-	for range prepared {
-		result := <-results
-		if result.recovered != nil && recovered == nil {
-			recovered = result.recovered
-		}
-		if result.err != nil && first == nil {
-			first = result.err
-		}
-	}
-	if recovered != nil {
-		panic(recovered)
-	}
-	return first
-}
-
-// classifyPreparedPair classifies one prepared pair and records a failure
-// for retry with backoff.
-func classifyPreparedPair(ctx context.Context, owner, repo string, slot classificationSlot, classifier githubClassifier, control pollControl) error {
-	if ctx.Err() != nil {
-		return nil
-	}
-	number := slot.item.Number
-	sessionID := slot.session.id
-	clearOrdinal := slot.session.clearOrdinal
-	err := slot.outcome.err
-	if err == nil {
-		err = classifyForSession(ctx, owner, repo, slot.item, slot.session, slot.outcome.evidence, classifier, control)
-	}
-	if err == nil {
-		return nil
-	}
-	if isGithubEventsDisabled(err) {
-		return err
-	}
-	// Ending ctx aborts the poll, as dropping Rust's future does; the
-	// interrupted attempt is not a classification failure.
-	if ctx.Err() != nil {
-		return nil
-	}
-	attempt := slot.attempts
-	if attempt < math.MaxInt64 {
-		attempt++
-	}
-	slog.Warn("GitHub classification failed; retrying with backoff", "owner", owner, "repo", repo, "number", number,
-		"session_id", sessionID, "attempt", attempt, "error", err.Error())
-	_, err = blockingDB(func() (struct{}, error) {
-		return struct{}{}, store.RecordGithubClassificationFailure(owner, repo, number, sessionID, clearOrdinal)
-	})
-	return err
-}
-
-// prepareSessionEvidence is nil without an error when the session created
-// the item: its creator is never told about it and the classifier is not
-// asked.
-func prepareSessionEvidence(owner, repo string, item *store.GithubSeenItem, session *core.SessionRecord, digest core.SessionContext, credentialLogin *string, control pollControl) (*preparedPair, error) {
-	repoLabel := owner + "/" + repo
-	kind := itemKindFromWatch(item.Kind)
-	// Sessions share one GitHub account, so the author cannot name a session,
-	// but this session did not open an item another account authored.
-	ownAccount := credentialLogin == nil || asciiEqualFold(*credentialLogin, item.Author)
-	created := false
-	if ownAccount {
-		var err error
-		created, err = openedBySession(session.ID, item.CreatedAt, uint64(item.Number), item.URL)
-		if err != nil {
-			return nil, err
-		}
-	}
-	evidence := core.GithubItemEvidence{
-		Item: core.GithubItem{
-			Repo:   repoLabel,
-			Kind:   kind,
-			Number: uint64(item.Number),
-			Title:  item.Title,
-			Body:   item.Body,
-			Author: item.Author,
-			URL:    item.URL,
-		},
-		Session: digest,
-	}
-	// A bare `#N` in the session names the item's repository only when the
-	// session works in no other one.
-	bareIsItemRepo := len(sessionGithubRepositories(session)) == 1
-	evidence.Session = evidence.Session.ForItem(&evidence.Item, bareIsItemRepo)
-	// The creator already knows its item, so it is never told about it and
-	// The classifier is not asked; its stored interest is false.
-	if created {
-		return nil, nil
-	}
-	if err := control.checkEnabled(); err != nil {
-		return nil, err
-	}
-	original := evidence.Item
-	cutoffMs, ok := timestampMillis(item.CreatedAt)
-	if !ok {
-		return nil, errors.New("invalid GitHub item creation time")
-	}
-	base, err := spawnBlocking("bound GitHub history evidence", func() (core.GithubItemEvidence, error) {
-		bounded, err := evidence.BoundedForRequest()
-		if err != nil {
-			return core.GithubItemEvidence{}, err
-		}
-		// serde_json::to_value, redact_json_strings, serde_json::from_value.
-		encoded, err := jsonvalue.Marshal(bounded)
-		if err != nil {
-			return core.GithubItemEvidence{}, err
-		}
-		value, err := jsonvalue.Parse(encoded)
-		if err != nil {
-			return core.GithubItemEvidence{}, err
-		}
-		core.RedactJSONStrings(&value)
-		if encoded, err = jsonvalue.Marshal(value); err != nil {
-			return core.GithubItemEvidence{}, err
-		}
-		var redacted core.GithubItemEvidence
-		if err := json.Unmarshal(encoded, &redacted); err != nil {
-			return core.GithubItemEvidence{}, err
-		}
-		return redacted, nil
-	})
-	if err != nil {
-		return nil, err
-	}
-	return &preparedPair{original: original, base: base, cutoffMs: cutoffMs}, nil
-}
-
-// errHistoryEvidenceCancelled is the history scan's own cancellation, as
-// Rust's `ensure!` words it.
-func errHistoryEvidenceCancelled() error {
-	return errors.New("GitHub history evidence cancelled")
-}
-
-// buildSessionEvidence builds every pair's evidence from one scan of the
-// session's transcript. Ending ctx stops the scan and releases its snapshot.
-func buildSessionEvidence(ctx context.Context, sessionID string, pairs []preparedPair) ([]core.GithubItemEvidence, error) {
-	if len(pairs) == 0 {
-		return []core.GithubItemEvidence{}, nil
-	}
-	stopped := func() bool { return ctx.Err() != nil }
-	return spawnBlocking("build GitHub history evidence", func() ([]core.GithubItemEvidence, error) {
-		// Items without searchable identifiers get empty history without a scan.
-		var specs []transcript.HistoryPairSpec[*transcript.HistoryScanner]
-		var scanned []int
-		for index := range pairs {
-			pair := &pairs[index]
-			if stopped() {
-				return nil, errHistoryEvidenceCancelled()
-			}
-			sink, err := transcript.HistoryScannerForItem(&pair.original, &pair.base)
-			if err != nil {
-				return nil, err
-			}
-			if sink != nil {
-				scanned = append(scanned, index)
-				specs = append(specs, transcript.HistoryPairSpec[*transcript.HistoryScanner]{
-					CutoffMs: pair.cutoffMs,
-					Repo:     pair.original.Repo,
-					Number:   pair.original.Number,
-					Sink:     sink,
-				})
-			}
-		}
-		var results []transcript.HistoryResult[struct{}]
-		if len(specs) > 0 {
-			history := transcript.NewSessionHistory[struct{}, *transcript.HistoryScanner](sessionID, specs)
-			var err error
-			if results, err = store.ScanGithubHistory(sessionID, history, stopped); err != nil {
-				return nil, err
-			}
-		}
-		evidence := make([]core.GithubItemEvidence, 0, len(pairs))
-		for index := range pairs {
-			if stopped() {
-				return nil, errHistoryEvidenceCancelled()
-			}
-			spans := []transcript.Span{}
-			if len(scanned) > 0 && scanned[0] == index {
-				scanned = scanned[1:]
-				if len(results) == 0 {
-					panic("one result per scanned item")
-				}
-				spans = results[0].Spans
-				results = results[1:]
-			}
-			built, _, err := githubrelevance.BuildEvidence(&pairs[index].base, spans)
-			if err != nil {
-				return nil, err
-			}
-			evidence = append(evidence, built)
-		}
-		return evidence, nil
-	})
-}
-
-// classifyForSession classifies item for session; a nil evidence means the
-// session created the item, which is stored as not interested.
-func classifyForSession(ctx context.Context, owner, repo string, item store.GithubSeenItem, session classificationTarget, evidence *core.GithubItemEvidence, classifier githubClassifier, control pollControl) error {
-	repoLabel := owner + "/" + repo
-	kind := itemKindFromWatch(item.Kind)
-	if err := control.checkEnabled(); err != nil {
-		return err
-	}
-	created := evidence == nil
-	interested := false
-	if evidence != nil {
-		verdict, err := classifier.Classify(ctx, evidence)
-		if err != nil {
-			return err
-		}
-		if err := control.checkEnabled(); err != nil {
-			return err
-		}
-		interested = verdict.Interested
-	}
-	var event *store.GithubClassificationEvent
-	if interested {
-		key := fmt.Sprintf("github:%s#%d:interest:%s", repoLabel, item.Number, session.id)
-		encoded, err := jsonvalue.Marshal(core.MailboxEvent{
-			Key:         key,
-			Source:      "github",
-			Wake:        false,
-			CreatedAtMs: uint64(max(core.EpochMillis(), 0)),
-			Body: core.MailboxEventBodyNewGithubItem{
-				Kind:   kind,
-				Number: uint64(item.Number),
-				Title:  item.Title,
-				Repo:   &repoLabel,
-			},
-		})
-		if err != nil {
-			return err
-		}
-		event = &store.GithubClassificationEvent{Key: key, JSON: string(encoded), Wake: false}
-	}
-	classification := store.GithubItemClassification{
-		Owner:        owner,
-		Repo:         repo,
-		Number:       item.Number,
-		SessionID:    session.id,
-		ClearOrdinal: session.clearOrdinal,
-		Kind:         item.Kind,
-		Title:        item.Title,
-		URL:          item.URL,
-		CreatedAt:    item.CreatedAt,
-		Interested:   interested,
-		Created:      created,
-	}
-	_, err := blockingDB(func() (struct{}, error) {
-		_, err := store.CommitGithubItemClassification(classification, event)
-		return struct{}{}, err
-	})
-	return err
-}
-
-func openedBySession(sessionID, createdAt string, number uint64, url string) (bool, error) {
-	atMs, ok := timestampMillis(createdAt)
-	if !ok {
-		return false, nil
-	}
-	references := core.GithubReferences(url)
-	if len(references) == 0 {
-		return false, nil
-	}
-	item := references[0]
-	output, err := blockingDB(func() ([]string, error) {
-		return store.LoadGithubSessionCreationOutput(sessionID, atMs)
-	})
-	if err != nil {
-		return false, err
-	}
-	for _, text := range output {
-		for _, reference := range core.GithubReferences(text) {
-			// A bare `#N` cannot name the repository, and sessions work
-			// in several; creation output (gh, the API, MCP tools)
-			// carries the full URL.
-			if reference.Number == number &&
-				reference.Owner != nil && item.Owner != nil && asciiEqualFold(*reference.Owner, *item.Owner) &&
-				reference.Repo != nil && item.Repo != nil && asciiEqualFold(*reference.Repo, *item.Repo) {
-				return true, nil
-			}
-		}
-	}
-	return false, nil
-}
-
-func sessionDigestForEvidence(sessionID string) (core.SessionContext, error) {
-	return spawnBlocking("load GitHub session digest", func() (core.SessionContext, error) {
-		materialized, err := store.LoadMaterializedRecentTurns(sessionID, core.SessionTurns)
-		if err != nil || materialized == nil {
-			return core.SessionContext{}, err
-		}
-		return transcript.SessionDigest(materialized), nil
-	})
-}
-
 func pollRepositoryTimelines(ctx context.Context, owner, repo string, api *githubAPI) error {
 	watches, err := blockingDB(func() ([]store.GithubItemWatch, error) {
 		return store.LoadGithubWatches(owner, repo)
@@ -1173,10 +842,8 @@ func pollItemTimeline(ctx context.Context, watch store.GithubItemWatch, api *git
 				mergedAt = &at
 			}
 		}
-		// Only a creator is told about review comments, so a watch kept for
-		// interested sessions does not pay for the read.
 		comments := []any{}
-		if watch.Kind == "pull_request" && watch.CreatorSessionID != nil {
+		if watch.Kind == "pull_request" {
 			// Use the stored cursor, before either source advances it.
 			comments, err = api.arrayPages(ctx,
 				fmt.Sprintf("repos/%s/%s/pulls/%d/comments", watch.Owner, watch.Repo, watch.Number),
@@ -1208,8 +875,8 @@ func pollItemTimeline(ctx context.Context, watch store.GithubItemWatch, api *git
 	if err := api.control.checkEnabled(); err != nil {
 		return err
 	}
-	_, err = blockingDB(func() (struct{}, error) {
-		return struct{}{}, store.CommitGithubTimeline(watch, store.GithubItemProgress{
+	_, err = blockingDB(func() (bool, error) {
+		return store.CommitGithubTimeline(watch, store.GithubItemProgress{
 			TimelineAt:       mapped.cursorAt,
 			TimelineID:       mapped.cursorID,
 			ReviewCommentsAt: mapped.reviewCommentsAt,
@@ -1385,6 +1052,7 @@ func mapTimeline(watch *store.GithubItemWatch, entries []any, since *string, mer
 				eventBody = core.MailboxEventBodyGithubComment{
 					ItemKind: itemKind, Number: number, Title: watch.Title,
 					Author: author, Body: body, Repo: &eventRepo,
+					Recipient: core.LifecycleRecipientCreator,
 				}
 				filterAuthor = author
 			case eventType == "reviewed":
@@ -1396,6 +1064,7 @@ func mapTimeline(watch *store.GithubItemWatch, entries []any, since *string, mer
 				eventBody = core.MailboxEventBodyGithubReview{
 					ItemKind: itemKind, Number: number, Title: watch.Title,
 					Author: author, Body: body, ReviewState: reviewState, Repo: &eventRepo,
+					Recipient: core.LifecycleRecipientCreator,
 				}
 				filterAuthor = author
 			case eventType == "line-commented":
@@ -1403,6 +1072,7 @@ func mapTimeline(watch *store.GithubItemWatch, entries []any, since *string, mer
 				eventBody = core.MailboxEventBodyGithubReviewComment{
 					ItemKind: itemKind, Number: number, Title: watch.Title,
 					Author: author, Body: body, Repo: &eventRepo,
+					Recipient: core.LifecycleRecipientCreator,
 				}
 				filterAuthor = author
 			case (eventType == "merged" || eventType == "closed" || eventType == "reopened") && watch.Kind == "pull_request":
@@ -1435,6 +1105,7 @@ func mapTimeline(watch *store.GithubItemWatch, entries []any, since *string, mer
 			result.events = append(result.events, store.MappedGithubEvent{
 				Key:       fmt.Sprintf("github:%s/%s#%d:%s:%d", watch.Owner, watch.Repo, watch.Number, suffix, id),
 				Timestamp: timestamp,
+				GithubID:  &id,
 				Author:    &filterAuthor,
 				Body:      eventBody,
 				Lifecycle: lifecycle,

@@ -297,32 +297,39 @@ type MailboxEventBodyNewGithubItem struct {
 	Repo   *string        `json:"repo,omitempty"`
 }
 
+// MailboxEventBodyGithubComment omits Recipient when it is the creator.
 type MailboxEventBodyGithubComment struct {
-	ItemKind GithubItemKind `json:"item_kind"`
-	Number   uint64         `json:"number"`
-	Title    string         `json:"title"`
-	Author   string         `json:"author"`
-	Body     string         `json:"body"`
-	Repo     *string        `json:"repo,omitempty"`
+	ItemKind  GithubItemKind     `json:"item_kind"`
+	Number    uint64             `json:"number"`
+	Title     string             `json:"title"`
+	Author    string             `json:"author"`
+	Body      string             `json:"body"`
+	Recipient LifecycleRecipient `json:"recipient,omitempty"`
+	Repo      *string            `json:"repo,omitempty"`
 }
 
+// MailboxEventBodyGithubReview omits Recipient when it is the creator.
 type MailboxEventBodyGithubReview struct {
-	ItemKind    GithubItemKind `json:"item_kind"`
-	Number      uint64         `json:"number"`
-	Title       string         `json:"title"`
-	Author      string         `json:"author"`
-	Body        string         `json:"body"`
-	ReviewState *string        `json:"review_state,omitempty"`
-	Repo        *string        `json:"repo,omitempty"`
+	ItemKind    GithubItemKind     `json:"item_kind"`
+	Number      uint64             `json:"number"`
+	Title       string             `json:"title"`
+	Author      string             `json:"author"`
+	Body        string             `json:"body"`
+	Recipient   LifecycleRecipient `json:"recipient,omitempty"`
+	ReviewState *string            `json:"review_state,omitempty"`
+	Repo        *string            `json:"repo,omitempty"`
 }
 
+// MailboxEventBodyGithubReviewComment omits Recipient when it is the
+// creator.
 type MailboxEventBodyGithubReviewComment struct {
-	ItemKind GithubItemKind `json:"item_kind"`
-	Number   uint64         `json:"number"`
-	Title    string         `json:"title"`
-	Author   string         `json:"author"`
-	Body     string         `json:"body"`
-	Repo     *string        `json:"repo,omitempty"`
+	ItemKind  GithubItemKind     `json:"item_kind"`
+	Number    uint64             `json:"number"`
+	Title     string             `json:"title"`
+	Author    string             `json:"author"`
+	Body      string             `json:"body"`
+	Recipient LifecycleRecipient `json:"recipient,omitempty"`
+	Repo      *string            `json:"repo,omitempty"`
 }
 
 // MailboxEventBodyGithubPullRequestLifecycle omits Recipient when it is the
@@ -392,15 +399,24 @@ func (MailboxEventBodyNewGithubItem) MinimumRelayProtocol() uint32 {
 	return RelayLegacyMailboxProtocol
 }
 
-func (MailboxEventBodyGithubComment) MinimumRelayProtocol() uint32 {
+func (b MailboxEventBodyGithubComment) MinimumRelayProtocol() uint32 {
+	if b.Recipient == LifecycleRecipientInterested {
+		return RelayParticipantCommentProtocol
+	}
 	return RelayLegacyMailboxProtocol
 }
 
-func (MailboxEventBodyGithubReview) MinimumRelayProtocol() uint32 {
+func (b MailboxEventBodyGithubReview) MinimumRelayProtocol() uint32 {
+	if b.Recipient == LifecycleRecipientInterested {
+		return RelayParticipantCommentProtocol
+	}
 	return RelayLegacyMailboxProtocol
 }
 
-func (MailboxEventBodyGithubReviewComment) MinimumRelayProtocol() uint32 {
+func (b MailboxEventBodyGithubReviewComment) MinimumRelayProtocol() uint32 {
+	if b.Recipient == LifecycleRecipientInterested {
+		return RelayParticipantCommentProtocol
+	}
 	return RelayLegacyMailboxProtocol
 }
 
@@ -450,17 +466,29 @@ func (b MailboxEventBodyNewGithubItem) MarshalJSON() ([]byte, error) {
 
 func (b MailboxEventBodyGithubComment) MarshalJSON() ([]byte, error) {
 	type plain MailboxEventBodyGithubComment
-	return transcriptMarshalTagged("type", "github_comment", plain(b))
+	v := plain(b)
+	if v.Recipient.IsCreator() {
+		v.Recipient = ""
+	}
+	return transcriptMarshalTagged("type", "github_comment", v)
 }
 
 func (b MailboxEventBodyGithubReview) MarshalJSON() ([]byte, error) {
 	type plain MailboxEventBodyGithubReview
-	return transcriptMarshalTagged("type", "github_review", plain(b))
+	v := plain(b)
+	if v.Recipient.IsCreator() {
+		v.Recipient = ""
+	}
+	return transcriptMarshalTagged("type", "github_review", v)
 }
 
 func (b MailboxEventBodyGithubReviewComment) MarshalJSON() ([]byte, error) {
 	type plain MailboxEventBodyGithubReviewComment
-	return transcriptMarshalTagged("type", "github_review_comment", plain(b))
+	v := plain(b)
+	if v.Recipient.IsCreator() {
+		v.Recipient = ""
+	}
+	return transcriptMarshalTagged("type", "github_review_comment", v)
 }
 
 func (b MailboxEventBodyGithubPullRequestLifecycle) MarshalJSON() ([]byte, error) {
@@ -545,16 +573,25 @@ func DecodeMailboxEventBody(data []byte) (MailboxEventBody, error) {
 		type plain MailboxEventBodyGithubComment
 		var v plain
 		err = transcriptStrictDecode(data, &v, true, "type")
+		if v.Recipient == "" {
+			v.Recipient = LifecycleRecipientCreator
+		}
 		return MailboxEventBodyGithubComment(v), err
 	case "github_review":
 		type plain MailboxEventBodyGithubReview
 		var v plain
 		err = transcriptStrictDecode(data, &v, true, "type")
+		if v.Recipient == "" {
+			v.Recipient = LifecycleRecipientCreator
+		}
 		return MailboxEventBodyGithubReview(v), err
 	case "github_review_comment":
 		type plain MailboxEventBodyGithubReviewComment
 		var v plain
 		err = transcriptStrictDecode(data, &v, true, "type")
+		if v.Recipient == "" {
+			v.Recipient = LifecycleRecipientCreator
+		}
 		return MailboxEventBodyGithubReviewComment(v), err
 	case "github_pull_request_lifecycle":
 		type plain MailboxEventBodyGithubPullRequestLifecycle
@@ -603,6 +640,15 @@ const (
 	LifecycleRecipientCreator    LifecycleRecipient = "creator"
 	LifecycleRecipientInterested LifecycleRecipient = "interested"
 )
+
+// mailboxYour is "your " for a notice to the item's creator and nothing for
+// a participant.
+func mailboxYour(recipient LifecycleRecipient) string {
+	if recipient.IsCreator() {
+		return "your "
+	}
+	return ""
+}
 
 // IsCreator also reads the zero value as the default, the creator.
 func (r LifecycleRecipient) IsCreator() bool {
@@ -871,8 +917,9 @@ func DescribeMailboxEvent(event *MailboxEvent) MailboxEventDescription {
 		reference := itemReference(b.Repo, b.Number)
 		title := escapeUntrusted(b.Title)
 		author := escapeUntrusted(b.Author)
-		header = fmt.Sprintf("Comment on your %s %s \"%s\" by %s:", itemKind, reference, title, author)
-		transcriptLine = fmt.Sprintf("Comment on your %s %s by %s: %s", itemKind, reference, author, shortFirstLine(b.Body, 96))
+		your := mailboxYour(b.Recipient)
+		header = fmt.Sprintf("Comment on %s%s %s \"%s\" by %s:", your, itemKind, reference, title, author)
+		transcriptLine = fmt.Sprintf("Comment on %s%s %s by %s: %s", your, itemKind, reference, author, shortFirstLine(b.Body, 96))
 		body = some(b.Body)
 	case MailboxEventBodyGithubReview:
 		reference := itemReference(b.Repo, b.Number)
@@ -882,16 +929,18 @@ func DescribeMailboxEvent(event *MailboxEvent) MailboxEventDescription {
 		if b.ReviewState != nil {
 			state = fmt.Sprintf(" (%s)", escapeUntrusted(displayReviewState(*b.ReviewState)))
 		}
-		header = fmt.Sprintf("Review on your PR %s \"%s\" by %s%s:", reference, title, author, state)
-		transcriptLine = fmt.Sprintf("Review on your PR %s by %s%s: %s", reference, author, state, shortFirstLine(b.Body, 96))
+		your := mailboxYour(b.Recipient)
+		header = fmt.Sprintf("Review on %sPR %s \"%s\" by %s%s:", your, reference, title, author, state)
+		transcriptLine = fmt.Sprintf("Review on %sPR %s by %s%s: %s", your, reference, author, state, shortFirstLine(b.Body, 96))
 		body = some(b.Body)
 	case MailboxEventBodyGithubReviewComment:
 		itemKind := itemKindPhrase(b.ItemKind)
 		reference := itemReference(b.Repo, b.Number)
 		title := escapeUntrusted(b.Title)
 		author := escapeUntrusted(b.Author)
-		header = fmt.Sprintf("Review comment on your %s %s \"%s\" by %s:", itemKind, reference, title, author)
-		transcriptLine = fmt.Sprintf("Review comment on your %s %s by %s: %s", itemKind, reference, author, shortFirstLine(b.Body, 96))
+		your := mailboxYour(b.Recipient)
+		header = fmt.Sprintf("Review comment on %s%s %s \"%s\" by %s:", your, itemKind, reference, title, author)
+		transcriptLine = fmt.Sprintf("Review comment on %s%s %s by %s: %s", your, itemKind, reference, author, shortFirstLine(b.Body, 96))
 		body = some(b.Body)
 	case MailboxEventBodyGithubPullRequestLifecycle:
 		reference := itemReference(b.Repo, b.Number)

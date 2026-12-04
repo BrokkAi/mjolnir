@@ -1,6 +1,6 @@
 //go:build windows
 
-// Port of mj-github-relevance/src/github_student/assets.rs: the Windows half
+// Port of mj-github-relevance/src/onnx_runtime/assets.rs: the Windows half
 // of the publication lock (Rust's File::lock, LockFileEx).
 
 package githubrelevance

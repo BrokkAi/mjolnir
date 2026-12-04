@@ -759,6 +759,8 @@ func (s *SubagentConfig) UnmarshalJSON(data []byte) error {
 // save removes them by name: they are absent from both serializations it
 // compares, as a default the user wrote out is too. "*" matches any key.
 var retiredKeys = [][]string{
+	{"github", "watch", "local_inference"},
+	{"github", "watch", "use_gpu"},
 	{"show_stopped_sessions"},
 	{"continuation"},
 	{"mailbox"},
@@ -1204,9 +1206,8 @@ func (c Config) SubagentDiscoveryInputs() map[string]ProfileDiscoveryInputs {
 // it.
 func (c Config) QuotaRecoveryEnabled() bool { return c.Jev.Enabled }
 
-// GithubEventsEnabled: the GitHub watcher uses Jev to classify activity, so
-// both switches must be enabled. Neither switch disables mailbox delivery.
-func (c Config) GithubEventsEnabled() bool { return c.Github.Watch.Enabled && c.Jev.Enabled }
+// GithubEventsEnabled: GitHub watching is independent of Jev.
+func (c Config) GithubEventsEnabled() bool { return c.Github.Watch.Enabled }
 
 // LegacyEC2TargetNotice: historical per-session EC2 records remain readable,
 // but new work uses a persistent SSH machine with a container runtime.
@@ -1326,6 +1327,8 @@ var settingInputs = map[reflect.Type]reflect.Type{
 var consumedSettings = map[reflect.Type][]string{
 	reflect.TypeFor[storedConfig](): {"startup"},
 	reflect.TypeFor[QuotaConfig]():  {"runtime", "prefer"},
+	// Rust's StoredGithubWatchConfig reads both retired keys.
+	reflect.TypeFor[GithubWatchConfig](): {"local_inference", "use_gpu"},
 }
 
 // walkUnreadSettings reports, as key paths, every key of value (a decoded

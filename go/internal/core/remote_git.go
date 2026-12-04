@@ -107,7 +107,7 @@ func (s NetworkGitSource) MarshalJSON() ([]byte, error) {
 	type wire NetworkGitSource
 	value := wire(s)
 	value.PushURLs = nonNilStrings(value.PushURLs)
-	return marshalSerdeJSON(value)
+	return SerdeJSON(value)
 }
 
 func (s *NetworkGitSource) UnmarshalJSON(data []byte) error {

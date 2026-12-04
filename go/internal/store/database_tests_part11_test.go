@@ -209,6 +209,7 @@ func TestTheParkedStateMigrationKeepsEverySessionAndRefusesOlderBuilds(t *testin
 	restoreGithubV84Schema(t, raw)
 	restorePre101SubagentPreference(t, raw)
 	restoreReviewStateSchema(t, raw, 52)
+	restoreGithubV166Schema(t, raw)
 	restorePre153TranscriptLayout(t, raw)
 	dtExec(t, raw, `PRAGMA writable_schema = ON;
          UPDATE sqlite_schema
@@ -539,6 +540,7 @@ func TestObsoleteTurnReviewRowsAreRetiredBeforeRecovery(t *testing.T) {
 			row.id, row.group, row.forward)
 	}
 	dropEnvironmentSchema(t, connection)
+	restoreGithubV166Schema(t, connection)
 	restorePre153TranscriptLayout(t, connection)
 	dtExec(t, connection, `ALTER TABLE sessions DROP COLUMN no_github_credentials;
              DELETE FROM schema_migrations WHERE version >= 115;

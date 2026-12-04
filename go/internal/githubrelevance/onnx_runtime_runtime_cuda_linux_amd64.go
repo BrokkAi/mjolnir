@@ -1,7 +1,7 @@
 //go:build !android
 
 // Port of the #[cfg(all(target_os = "linux", target_arch = "x86_64"))] part
-// of mj-github-relevance/src/github_student/runtime.rs's select: the CUDA
+// of mj-github-relevance/src/onnx_runtime/runtime.rs's select: the CUDA
 // library probe.
 
 package githubrelevance

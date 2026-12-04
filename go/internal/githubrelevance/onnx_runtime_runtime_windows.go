@@ -1,7 +1,7 @@
 //go:build windows
 
 // Port of the #[cfg(windows)] parts of
-// mj-github-relevance/src/github_student/runtime.rs: the DirectX 12 probe,
+// mj-github-relevance/src/onnx_runtime/runtime.rs: the DirectX 12 probe,
 // the Visual C++ runtime check and the verified DLL preload.
 
 package githubrelevance
@@ -53,9 +53,9 @@ func checkWindowsRuntime() error {
 		return nil
 	}
 	return &preparationFailure{
-		kind:   StudentFailureKindWindowsRuntimeMissing,
+		kind:   FailureKindWindowsRuntimeMissing,
 		cause:  fmt.Sprintf("Microsoft Visual C++ Redistributable x64 DLLs missing: %s", strings.Join(missing, ", ")),
-		notice: StudentNoticeWindowsRuntimeMissing{Missing: missing},
+		notice: RuntimeNoticeWindowsRuntimeMissing{Missing: missing},
 	}
 }
 

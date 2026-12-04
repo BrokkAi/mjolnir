@@ -5,6 +5,7 @@
 package core
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -38,7 +39,7 @@ func (s SessionGitStatus) MarshalJSON() ([]byte, error) {
 	if value.Changed == nil {
 		value.Changed = []ChangedFile{}
 	}
-	return marshalSerdeJSON(value)
+	return SerdeJSON(value)
 }
 
 func (s *SessionGitStatus) UnmarshalJSON(data []byte) error {
@@ -609,7 +610,7 @@ func (r LocalRemoteRepair) MarshalJSON() ([]byte, error) {
 	type wire LocalRemoteRepair
 	value := wire(r)
 	value.PushURLs = nonNilStrings(value.PushURLs)
-	return marshalSerdeJSON(value)
+	return SerdeJSON(value)
 }
 
 func (r *LocalRemoteRepair) UnmarshalJSON(data []byte) error {
@@ -1094,4 +1095,23 @@ func CompareGitVersions(a, b [3]uint32) int {
 		}
 	}
 	return 0
+}
+
+// nonNilStrings is a present empty list for a nil one.
+func nonNilStrings(values []string) []string {
+	if values == nil {
+		return []string{}
+	}
+	return values
+}
+
+// isUTF8Boundary reports whether a byte starts a UTF-8 sequence.
+func isUTF8Boundary(b byte) bool { return b&0xC0 != 0x80 }
+
+// unmarshalDenyUnknown decodes like serde's `deny_unknown_fields`. Call it
+// with a method-free alias of the target type so it does not recurse.
+func unmarshalDenyUnknown(data []byte, v any) error {
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.DisallowUnknownFields()
+	return decoder.Decode(v)
 }

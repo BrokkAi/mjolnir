@@ -2229,3 +2229,18 @@ func formatDiffstat(diff *acp.Diff) string {
 	patch := core.PatchOf(&schema.Diff{Path: diff.Path, OldText: diff.OldText, NewText: diff.NewText, Meta: diff.Meta})
 	return fmt.Sprintf("%s  +%d −%d", diff.Path, patch.Insertions, patch.Deletions)
 }
+
+// rustLines is Rust's str::lines: lines split at `\n`, a `\r` before the
+// `\n` removed, and no final empty line after a trailing newline.
+func rustLines(text string) []string {
+	var lines []string
+	for text != "" {
+		line, rest, terminated := strings.Cut(text, "\n")
+		if terminated {
+			line = strings.TrimSuffix(line, "\r")
+		}
+		lines = append(lines, line)
+		text = rest
+	}
+	return lines
+}

@@ -821,6 +821,7 @@ func TestRemovingRuntimeIdentityUpgradesExistingSessionsAndPreservesReceiptHisto
 	restoreGithubV84Schema(t, connection)
 	restorePre101SubagentPreference(t, connection)
 	restoreReviewStateSchema(t, connection, 65)
+	restoreGithubV166Schema(t, connection)
 	restorePre153TranscriptLayout(t, connection)
 	dtExec(t, connection, `ALTER TABLE sessions ADD COLUMN expected_runtime_identity TEXT;
         UPDATE sessions SET expected_runtime_identity = 'mj-runtime-v1:saved';
@@ -867,6 +868,7 @@ func TestExactCheckoutMigrationPreservesHistoryAndLifecycleUpdatesPreserveSelect
 	restoreGithubV84Schema(t, connection)
 	restorePre101SubagentPreference(t, connection)
 	restoreReviewStateSchema(t, connection, 53)
+	restoreGithubV166Schema(t, connection)
 	restorePre153TranscriptLayout(t, connection)
 	dtExec(t, connection, `ALTER TABLE sessions DROP COLUMN checkout_json;
         ALTER TABLE subagent_sessions DROP COLUMN notification_epoch; ALTER TABLE session_restart_intents DROP COLUMN automatic;
@@ -889,7 +891,7 @@ func TestExactCheckoutMigrationPreservesHistoryAndLifecycleUpdatesPreserveSelect
 	dtEqual(t, dtQuery[int64](t, opened, "PRAGMA user_version"), schemaVersion)
 	for _, table := range []string{
 		"github_watch_cursors",
-		"github_watch_classifications",
+		"github_watch_subscriptions",
 		"github_watch_items",
 		"mailbox_outbox",
 	} {
@@ -941,6 +943,7 @@ func TestClonePublicationEvidenceRoundTripsAndMigrationPreservesOldRows(t *testi
 	restoreGithubV84Schema(t, connection)
 	restorePre101SubagentPreference(t, connection)
 	restoreReviewStateSchema(t, connection, 46)
+	restoreGithubV166Schema(t, connection)
 	restorePre153TranscriptLayout(t, connection)
 	dtExec(t, connection, `ALTER TABLE sessions DROP COLUMN publication_json;
          ALTER TABLE sessions DROP COLUMN launch_branch;

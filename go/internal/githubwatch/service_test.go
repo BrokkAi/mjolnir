@@ -3,7 +3,6 @@
 package githubwatch
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -24,7 +23,6 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
-	"github.com/BrokkAi/mjolnir/go/internal/transcript"
 )
 
 // alwaysEnabledPollControl is Rust's test-only PollControl::always_enabled.
@@ -37,32 +35,7 @@ func newGithubAPI(base string, token *string) (*githubAPI, error) {
 	return newGithubAPIWithControl(base, token, alwaysEnabledPollControl())
 }
 
-// sessionDigest is Rust's test-only session_digest.
-func sessionDigest(sessionID string) (core.SessionContext, error) {
-	return spawnBlocking("load session turns for GitHub classification", func() (core.SessionContext, error) {
-		materialized, err := store.LoadMaterializedRecentTurns(sessionID, core.SessionTurns)
-		if err != nil || materialized == nil {
-			return core.SessionContext{}, err
-		}
-		return transcript.SessionDigest(materialized), nil
-	})
-}
-
 const isolatedChildEnv = "MJ_GITHUB_WATCH_INTEGRATION_CHILD"
-
-// forgetCredential drops token's shared state, which lives for the process
-// as Rust's static does, so a test repeated in one Go test process (-count)
-// starts as it does in a fresh libtest process.
-func forgetCredential(token string) {
-	state := credentialState(&token)
-	githubCredentials.Lock()
-	defer githubCredentials.Unlock()
-	for key, candidate := range githubCredentials.states {
-		if candidate == state {
-			delete(githubCredentials.states, key)
-		}
-	}
-}
 
 func ptr[T any](value T) *T { return &value }
 
@@ -198,34 +171,6 @@ func parsedGithubItem(t *testing.T, item map[string]any) store.GithubSeenItem {
 	return parsed
 }
 
-type fakeClassifier struct {
-	calls *atomic.Int64
-}
-
-func (c fakeClassifier) Classify(_ context.Context, evidence *core.GithubItemEvidence) (core.GithubItemVerdict, error) {
-	c.calls.Add(1)
-	if evidence.Session.History == nil {
-		panic("watcher must prepare shared history evidence")
-	}
-	title := asciiLowercase(evidence.Item.Title)
-	return core.GithubItemVerdict{Interested: strings.Contains(title, "interesting")}, nil
-}
-
-func newFakeClassifier() githubClassifier {
-	return fakeClassifier{calls: new(atomic.Int64)}
-}
-
-type failingSessionClassifier struct {
-	failing *atomic.Bool
-}
-
-func (c failingSessionClassifier) Classify(_ context.Context, evidence *core.GithubItemEvidence) (core.GithubItemVerdict, error) {
-	if strings.Contains(evidence.Session.Conversation, "FAIL_PAIR") && c.failing.Load() {
-		return core.GithubItemVerdict{}, errors.New("permanent session classifier failure")
-	}
-	return core.GithubItemVerdict{Interested: false}, nil
-}
-
 type commentQuery struct {
 	number uint64
 	since  string
@@ -268,6 +213,7 @@ type fakeGithub struct {
 	failFeedRequest    *int
 	pulls              map[uint64]any
 	pullRequests       []uint64
+	itemRequests       []uint64
 }
 
 func newFakeGithub(t *testing.T) *fakeGithub {
@@ -359,6 +305,24 @@ func (f *fakeGithub) issues(w http.ResponseWriter, r *http.Request) {
 	w.Write(encoded)
 }
 
+func (f *fakeGithub) item(w http.ResponseWriter, r *http.Request) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	number := pathNumber(r)
+	f.itemRequests = append(f.itemRequests, number)
+	if f.fail[number] {
+		w.WriteHeader(http.StatusServiceUnavailable)
+		return
+	}
+	for _, item := range f.items {
+		if itemNumber, ok := item["number"].(uint64); ok && itemNumber == number {
+			writeJSON(w, item)
+			return
+		}
+	}
+	w.WriteHeader(http.StatusNotFound)
+}
+
 func (f *fakeGithub) timeline(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -416,55 +380,20 @@ func (f *fakeGithub) reviewCommentsHandler(w http.ResponseWriter, r *http.Reques
 	writeJSON(w, pageOf(comments, query))
 }
 
-// newFakeGithubServer serves fake; withPulls adds the pull request route.
-func newFakeGithubServer(fake *fakeGithub, withPulls bool) *httptest.Server {
+func startFakeGithub(t *testing.T, fake *fakeGithub) (*githubAPI, *httptest.Server) {
+	t.Helper()
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /repos/{owner}/{repo}/issues", fake.issues)
+	mux.HandleFunc("GET /repos/{owner}/{repo}/issues/{number}", fake.item)
 	mux.HandleFunc("GET /repos/{owner}/{repo}/issues/{number}/timeline", fake.timeline)
 	mux.HandleFunc("GET /repos/{owner}/{repo}/pulls/{number}/comments", fake.reviewCommentsHandler)
-	if withPulls {
-		mux.HandleFunc("GET /repos/{owner}/{repo}/pulls/{number}", fake.pull)
-	}
+	mux.HandleFunc("GET /repos/{owner}/{repo}/pulls/{number}", fake.pull)
 	mux.HandleFunc("GET /user", func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, map[string]any{"login": "watcher-bot"})
 	})
-	return httptest.NewServer(mux)
-}
-
-func startFakeGithub(t *testing.T, fake *fakeGithub) (*githubAPI, *httptest.Server) {
-	t.Helper()
-	server := newFakeGithubServer(fake, true)
+	server := httptest.NewServer(mux)
 	base := server.URL
 	return must(newGithubAPI(base, &base)), server
-}
-
-// saveCreatorSession: the store keeps GitHub rows only for a session it
-// holds.
-func saveCreatorSession(t *testing.T) {
-	t.Helper()
-	session := store.TestSession("creator", "project")
-	mustNil(t, store.SaveSession(&session))
-}
-
-func watchClassification(number int64, createdAt string) store.GithubItemClassification {
-	return store.GithubItemClassification{
-		Owner:        "acme",
-		Repo:         "repo",
-		Number:       number,
-		SessionID:    "creator",
-		ClearOrdinal: 0,
-		Kind:         "pull_request",
-		Title:        "synthetic PR",
-		URL:          "https://github.com/acme/repo/pull/1",
-		CreatedAt:    createdAt,
-		Interested:   true,
-		Created:      true,
-	}
-}
-
-func commitClassification(t *testing.T, classification store.GithubItemClassification, event *store.GithubClassificationEvent) {
-	t.Helper()
-	must(store.CommitGithubItemClassification(classification, event))
 }
 
 func decodeMailboxEvent(t *testing.T, encoded string) core.MailboxEvent {
@@ -472,11 +401,6 @@ func decodeMailboxEvent(t *testing.T, encoded string) core.MailboxEvent {
 	var event core.MailboxEvent
 	mustNil(t, json.Unmarshal([]byte(encoded), &event))
 	return event
-}
-
-func githubWatches(t *testing.T) []store.GithubItemWatch {
-	t.Helper()
-	return must(store.LoadGithubWatches("acme", "repo"))
 }
 
 func seenItems(t *testing.T) []store.GithubSeenItem {
@@ -487,78 +411,6 @@ func seenItems(t *testing.T) []store.GithubSeenItem {
 func pendingMailboxEvents(t *testing.T, limit int) []store.MailboxOutboxEntry {
 	t.Helper()
 	return must(store.PendingMailboxEvents(limit))
-}
-
-func TestGithubLoginRetriesAfterATransientFailure(t *testing.T) {
-	var requests atomic.Int64
-	mux := http.NewServeMux()
-	mux.HandleFunc("GET /user", func(w http.ResponseWriter, _ *http.Request) {
-		if requests.Add(1) == 1 {
-			w.WriteHeader(http.StatusServiceUnavailable)
-			return
-		}
-		writeJSON(w, map[string]any{"login": "watcher-bot"})
-	})
-	server := httptest.NewServer(mux)
-	defer server.Close()
-	token := "watch-login-retry-test-token"
-	forgetCredential(token)
-	api := must(newGithubAPI(server.URL, &token))
-	ctx := context.Background()
-
-	assertTrue(t, must(api.credentialLogin(ctx)) == nil)
-	assertTrue(t, must(api.credentialLogin(ctx)) == nil)
-	assertEqual(t, requests.Load(), 1)
-	time.Sleep(1_100 * time.Millisecond)
-	for range 2 {
-		login := must(api.credentialLogin(ctx))
-		assertTrue(t, login != nil && *login == "watcher-bot", "login", login)
-	}
-	assertEqual(t, requests.Load(), 2)
-}
-
-func TestWatcherStopsClassificationAndRequestsWhenMailboxesAreDisabled(t *testing.T) {
-	if !runIsolatedChild(t) {
-		return
-	}
-	installIsolatedTestWriter(t)
-	session := store.TestSession("disable-poll-session", "project")
-	session.State = core.SessionStateRunning
-	mustNil(t, store.SaveSession(&session))
-	// The feed returns an item newer than this cursor, so recording it
-	// after the opt-out would move the cursor.
-	before := repoCursor(t).UpdatedAt
-
-	var enabled atomic.Bool
-	enabled.Store(true)
-	var requests atomic.Int64
-	mux := http.NewServeMux()
-	mux.HandleFunc("GET /repos/{owner}/{repo}/issues", func(w http.ResponseWriter, _ *http.Request) {
-		requests.Add(1)
-		item := githubItem(2, 2, "interesting issue after opt-out",
-			core.FormatChronoRFC3339(time.Now().Add(30*time.Second)), false)
-		enabled.Store(false)
-		writeJSON(w, []any{item})
-	})
-	mux.HandleFunc("GET /ping", func(w http.ResponseWriter, _ *http.Request) {
-		requests.Add(1)
-		writeJSON(w, map[string]any{"ok": true})
-	})
-	server := httptest.NewServer(mux)
-	defer server.Close()
-	var calls atomic.Int64
-	classifier := fakeClassifier{calls: &calls}
-	api := must(newGithubAPIWithControl(server.URL, ptr("watch-disable-poll-test-token"),
-		newPollControl(enabled.Load)))
-	ctx := context.Background()
-	err := pollRepositoryWithContext(ctx, "acme", "repo", []core.SessionRecord{session}, classifier, api)
-	assertTrue(t, err != nil && isGithubEventsDisabled(err), "error", err)
-	assertEqual(t, calls.Load(), 0, "The classifier is not called after opt-out")
-	assertEqual(t, requests.Load(), 1)
-	_, err = api.getJSON(ctx, "ping", nil)
-	assertTrue(t, err != nil && isGithubEventsDisabled(err), "error", err)
-	assertEqual(t, requests.Load(), 1, "no request follows opt-out")
-	assertEqual(t, repoCursor(t).UpdatedAt, before)
 }
 
 func TestGithubRateLimitDeadlineIsSharedAfterFailedRequests(t *testing.T) {
@@ -612,144 +464,6 @@ func TestGithubAPIBaseAllowsPlainHTTPOnlyForLoopbackHosts(t *testing.T) {
 		_, err := newGithubAPI(base, nil)
 		assertTrue(t, err == nil, base, ": ", err)
 	}
-}
-
-// Hard-won: 0477819ab: a regenerated merge body rolled back all repository progress.
-func TestWatcherRecordsPagesAndRetriesItemsWithoutBlockingOtherWork(t *testing.T) {
-	if !runIsolatedChild(t) {
-		return
-	}
-	installIsolatedTestWriter(t)
-	saveCreatorSession(t)
-	initial := repoCursor(t)
-	start := nextWholeSecond(t, initial.WatchStartedAt)
-	at := secondTicks(start)
-	created := at(2)
-	updated := at(5)
-	later := at(10)
-	commentUpdated := at(12)
-	fake := newFakeGithub(t)
-	fake.mu.Lock()
-	// A full page and a partial page share the same update timestamp.
-	for n := uint64(1); n <= 101; n++ {
-		item := githubItem(n, n, "interesting synthetic item", created, true)
-		item["updated_at"] = updated
-		fake.items = append(fake.items, item)
-	}
-	fake.observedAt = ptr(core.FormatChronoRFC3339(parseTimestamp(t, updated).Add(30 * time.Second)))
-	fake.fail[1] = true
-	fake.gone[3] = true
-	// GitHub exposes the review but omits its line comments from the timeline.
-	fake.reviewComments[2] = []map[string]any{{"id": 8, "created_at": updated, "updated_at": updated,
-		"user": map[string]any{"login": "reviewer"}, "body": "line comment"}}
-	var timeline []map[string]any
-	for id := 1000; id < 1100; id++ {
-		timeline = append(timeline, map[string]any{"event": "labeled", "id": id, "created_at": created})
-	}
-	fake.timelines[2] = append(timeline,
-		map[string]any{"event": "merged", "id": 200, "created_at": updated, "actor": map[string]any{"login": "merge-bot"}},
-		map[string]any{"event": "closed", "id": 201, "created_at": later, "actor": map[string]any{"login": "merge-bot"}},
-		map[string]any{"event": "commented", "id": 10, "created_at": updated, "user": map[string]any{"login": "watcher-bot"}, "body": "original"},
-		map[string]any{"event": "reviewed", "id": 9, "submitted_at": updated, "user": map[string]any{"login": "reviewer"}, "state": "approved", "body": "review"},
-	)
-	fake.mu.Unlock()
-	for n := int64(1); n <= 3; n++ {
-		commitClassification(t, watchClassification(n, created), nil)
-	}
-	creator := store.TestSession("creator", "project")
-	creator.CreatedAt = initial.WatchStartedAt
-	mustNil(t, store.SaveSession(&creator))
-	mustNil(t, store.SeedGithubTestTurns("creator", start.UnixMilli()-5000, start.UnixMilli()-1000, start.UnixMilli()))
-	newSession := store.TestSession("new-session", "project")
-	newSession.CreatedAt = later
-	mustNil(t, store.SaveSession(&newSession))
-	server := newFakeGithubServer(fake, false)
-	defer server.Close()
-	api := must(newGithubAPI(server.URL, ptr("synthetic-watcher-items")))
-	var calls atomic.Int64
-	classifier := fakeClassifier{calls: &calls}
-	ctx := context.Background()
-	mustNil(t, pollRepositoryWithContext(ctx, "acme", "repo", []core.SessionRecord{newSession}, classifier, api))
-	assertEqual(t, calls.Load(), 0, "session must not classify items older than itself")
-	assertEqual(t, len(seenItems(t)), 101)
-	assertEqual(t, repoCursor(t).UpdatedAt, updated)
-	watches := githubWatches(t)
-	assertEqual(t, watches[0].ProcessedAt, created, "failed item keeps its progress")
-	assertEqual(t, watches[1].ProcessedAt, updated)
-	assertTrue(t, watches[2].RecordedUpdatedAt != nil && *watches[2].RecordedUpdatedAt == updated,
-		"gone item retains its recorded update")
-	fake.mu.Lock()
-	firstQuery := fake.commentQueries[0]
-	fake.mu.Unlock()
-	assertEqual(t, firstQuery, commentQuery{number: 2, since: overlapTimestamp(created)},
-		"review comments use the stored cursor even when the timeline advances it")
-	rows := pendingMailboxEvents(t, 1000)
-	assertEqual(t, len(rows), 3)
-	var events []core.MailboxEvent
-	for _, row := range rows {
-		events = append(events, decodeMailboxEvent(t, row.EventJSON))
-	}
-	lifecycles := 0
-	for _, event := range events {
-		if _, ok := event.Body.(core.MailboxEventBodyGithubPullRequestLifecycle); ok {
-			lifecycles++
-		}
-	}
-	assertEqual(t, lifecycles, 1)
-	find := func(suffix string) core.MailboxEvent {
-		t.Helper()
-		index := slices.IndexFunc(events, func(event core.MailboxEvent) bool { return strings.HasSuffix(event.Key, suffix) })
-		if index < 0 {
-			t.Fatalf("no event ends with %s", suffix)
-		}
-		return events[index]
-	}
-	merge, ok := find(":merged:200").Body.(core.MailboxEventBodyGithubPullRequestLifecycle)
-	assertTrue(t, ok && merge.Actor == "merge-bot" && merge.Repo != nil && *merge.Repo == "acme/repo", "merge ", merge)
-	assertTrue(t, !slices.ContainsFunc(events, func(event core.MailboxEvent) bool { return strings.HasSuffix(event.Key, ":comment:10") }),
-		"the creator's own comment during its turn is not delivered")
-	assertTrue(t, find(":review-comment:8").Wake)
-	assertTrue(t, find(":review:9").Wake)
-	fake.mu.Lock()
-	fake.fail = map[uint64]bool{}
-	fake.observedAt = ptr(core.FormatChronoRFC3339(parseTimestamp(t, later).Add(30 * time.Second)))
-	// The cursor boundary can acquire another item with a lower ID.
-	item := githubItem(500, 102, "interesting boundary item", created, false)
-	item["updated_at"] = updated
-	fake.items = append(fake.items, item)
-	fake.items[1]["updated_at"] = later
-	fake.timelines[2][102]["body"] = "edited body"
-	fake.reviewComments[2][0]["body"] = "edited line comment"
-	fake.reviewComments[2][0]["updated_at"] = commentUpdated
-	fake.timelines[2][100]["actor"] = map[string]any{"login": "changed-bot"}
-	fake.mu.Unlock()
-	// Explicitly replay the same IDs with changed bodies. The first values win.
-	replay := watches[1]
-	replay.TimelineAt = created
-	replay.TimelineID = 0
-	replay.ReviewCommentsAt = created
-	replay.ReviewCommentsID = 0
-	replay.RecordedUpdatedAt = ptr(updated)
-	mustNil(t, pollItemTimeline(ctx, replay, api))
-	mustNil(t, pollRepositoryWithContext(ctx, "acme", "repo", []core.SessionRecord{newSession}, classifier, api))
-	assertEqual(t, len(seenItems(t)), 102)
-	assertTrue(t, slices.Equal(pendingMailboxEvents(t, 1000), rows), "repeated keys preserve their original bodies")
-	assertEqual(t, githubWatches(t)[0].ProcessedAt, later)
-	assertEqual(t, githubWatches(t)[1].ReviewCommentsAt, commentUpdated, "review comments advance only their own cursor")
-	fake.mu.Lock()
-	itemTwoQueries := 0
-	for _, query := range fake.commentQueries {
-		if query.number == 2 {
-			itemTwoQueries++
-		}
-	}
-	fake.mu.Unlock()
-	assertEqual(t, itemTwoQueries, 3, "the second repository poll fetches the edited line comment again")
-	// Older sessions process the backlog in bounded batches, independent of feed cursor.
-	mustNil(t, pollRepositoryWithContext(ctx, "acme", "repo", []core.SessionRecord{creator}, classifier, api))
-	assertEqual(t, calls.Load(), int64(maxClassificationsPerPoll))
-	mustNil(t, pollRepositoryWithContext(ctx, "acme", "repo", []core.SessionRecord{creator}, classifier, api))
-	assertEqual(t, calls.Load(), 99)
 }
 
 // Hard-won: review f2c1683: an item moving between offset pages hid its neighbor.
@@ -821,7 +535,8 @@ const (
 
 func checkReconciliationCheckpointRecovery(t *testing.T, scenario reconciliationRecovery) {
 	installIsolatedTestWriter(t)
-	saveCreatorSession(t)
+	creator := store.TestSession("creator", "project")
+	mustNil(t, store.SaveSession(&creator))
 	now := time.Unix(time.Now().Unix(), 0).UTC()
 	origin := now.Add(-4 * time.Hour)
 	at := secondTicks(origin)
@@ -839,9 +554,9 @@ func checkReconciliationCheckpointRecovery(t *testing.T, scenario reconciliation
 	repoCursor(t)
 	mustNil(t, store.SeedGithubRepoStart("acme", "repo", at(0)))
 	cursor := repoCursor(t)
-	watch := watchClassification(201, tiedAt)
-	watch.Kind = "issue"
-	commitClassification(t, watch, nil)
+	item := parsedGithubItem(t, githubItem(201, 201, "synthetic", tiedAt, false))
+	watch := registration("acme", "repo", &creator, 0, item, store.GithubSubscriptionRoleCreator, tiedAt, nil)
+	must(store.CommitGithubWatchRegistration(watch))
 	fake := newFakeGithub(t)
 	fake.mu.Lock()
 	// Distinct prefix times let the failing pass commit a useful checkpoint
@@ -935,7 +650,7 @@ func checkReconciliationCheckpointRecovery(t *testing.T, scenario reconciliation
 	mustNil(t, pollRepositoryTimelines(ctx, "acme", "repo", api))
 	events := pendingMailboxEvents(t, 100)
 	assertEqual(t, len(events), 1)
-	assertTrue(t, strings.HasSuffix(events[0].EventKey, "#201:comment:201"), events[0].EventKey)
+	assertTrue(t, strings.Contains(events[0].EventKey, "#201:comment:201"), events[0].EventKey)
 	if scenario == reconciliationRecoveryFailedPass {
 		// A full tied page can commit exactly the upper bound before its
 		// remaining offset pages fail. Equality must not abandon that tie.
@@ -975,982 +690,476 @@ func TestWatcherReconciliationResumesFailedPassFromDurableCheckpoint(t *testing.
 	}
 }
 
-// Hard-won: review f2c1683: a later line-comment read skipped unseen timeline events.
-func TestWatcherSourceCursorsDoNotSkipInterleavedTimelineEntries(t *testing.T) {
-	if !runIsolatedChild(t) {
-		return
-	}
-	installIsolatedTestWriter(t)
-	saveCreatorSession(t)
-	cursor := repoCursor(t)
-	at := secondTicks(nextWholeSecond(t, cursor.UpdatedAt))
-	commitClassification(t, watchClassification(1, at(1)), nil)
-	fake := newFakeGithub(t)
-	fake.mu.Lock()
-	item := githubItem(1, 1, "synthetic", at(1), true)
-	item["updated_at"] = at(10)
-	fake.items = append(fake.items, item)
-	fake.observedAt = ptr(at(10))
-	fake.timelineAfterRead = &timelineEvent{target: 1, event: map[string]any{"event": "commented", "id": 800,
-		"created_at": at(20), "user": map[string]any{"login": "other"}, "body": "arrived after timeline read"}}
-	fake.reviewComments[1] = []map[string]any{{"id": 900, "created_at": at(30), "updated_at": at(30),
-		"user": map[string]any{"login": "other"}, "body": "later line comment"}}
-	fake.mu.Unlock()
-	api, server := startFakeGithub(t, fake)
-	defer server.Close()
-	ctx := context.Background()
-	mustNil(t, pollRepositoryWithContext(ctx, "acme", "repo", nil, newFakeClassifier(), api))
-	watch := githubWatches(t)[0]
-	assertEqual(t, watch.TimelineAt, at(1))
-	assertEqual(t, watch.ReviewCommentsAt, at(30))
-	fake.mu.Lock()
-	fake.items[0]["updated_at"] = at(30)
-	fake.observedAt = ptr(at(70))
-	fake.mu.Unlock()
-	mustNil(t, pollRepositoryWithContext(ctx, "acme", "repo", nil, newFakeClassifier(), api))
-	rows := pendingMailboxEvents(t, 100)
-	assertEqual(t, len(rows), 2)
-	assertTrue(t, slices.ContainsFunc(rows, func(row store.MailboxOutboxEntry) bool {
-		return strings.HasSuffix(row.EventKey, ":comment:800")
+// testHost is the daemon the scan and poll tests run against.
+type testHost struct{}
+
+func (testHost) GithubWatchSnapshot() GithubWatchSnapshot {
+	return GithubWatchSnapshot{Enabled: true, Config: core.DefaultGithubWatchConfig(), State: core.NewStateState()}
+}
+
+func (testHost) GithubEventsEnabled() bool { return true }
+
+func (testHost) GithubTokenForSession(context.Context, string) (*string, error) {
+	return ptr("test-token"), nil
+}
+
+func saveTool(t *testing.T, sessionID, command, output, status string) {
+	t.Helper()
+	call := must(json.Marshal(map[string]any{
+		"toolCallId": "call-1", "title": "Run command", "kind": "execute", "status": status,
+		"rawInput": map[string]any{"command": command},
 	}))
-	watch = githubWatches(t)[0]
-	assertEqual(t, watch.TimelineAt, at(20))
-	assertEqual(t, watch.ReviewCommentsAt, at(30))
-	assertEqual(t, watch.ProcessedAt, at(40))
-}
-
-type keyWake struct {
-	key  string
-	wake bool
-}
-
-// Hard-won: b4476dc76: lifecycle actors during the creator's turn bypassed the own-activity filter.
-func TestWatcherFiltersLifecycleActivityByActorAndCreatorTurn(t *testing.T) {
-	if !runIsolatedChild(t) {
-		return
-	}
-	installIsolatedTestWriter(t)
-	cursor := repoCursor(t)
-	start := nextWholeSecond(t, cursor.UpdatedAt)
-	at := secondTicks(start)
-	seconds := func(count int64) int64 { return start.Add(time.Duration(count) * time.Second).UnixMilli() }
-	creator := store.TestSession("creator", "project")
-	creator.CreatedAt = cursor.WatchStartedAt
-	mustNil(t, store.SaveSession(&creator))
-	mustNil(t, store.SeedGithubTestTurns("creator", seconds(2), seconds(3), seconds(20)))
-	// A second session was told about every PR. It was working at 8 to
-	// 12 s, and its own turn ends long before its next one starts.
-	follower := store.TestSession("follower", "project")
-	follower.CreatedAt = cursor.WatchStartedAt
-	mustNil(t, store.SaveSession(&follower))
-	mustNil(t, store.SeedGithubTestTurns("follower", seconds(8), seconds(12), seconds(1000)))
-
-	fake := newFakeGithub(t)
-	fake.mu.Lock()
-	fake.observedAt = ptr(at(50))
-	for number := int64(21); number <= 26; number++ {
-		commitClassification(t, watchClassification(number, at(1)), nil)
-		interested := watchClassification(number, at(1))
-		interested.SessionID = "follower"
-		interested.Created = false
-		commitClassification(t, interested, nil)
-		item := githubItem(uint64(number), uint64(number), "synthetic PR", at(1), true)
-		item["updated_at"] = at(40)
-		fake.items = append(fake.items, item)
-	}
-	lifecycle := func(event string, id int64, seconds int64, actor string) map[string]any {
-		return map[string]any{"event": event, "id": id, "created_at": at(seconds), "actor": map[string]any{"login": actor}}
-	}
-	fake.timelines[21] = []map[string]any{lifecycle("closed", 2101, 25, "watcher-bot")}
-	fake.timelines[22] = []map[string]any{lifecycle("merged", 2201, 25, "watcher-bot")}
-	fake.timelines[23] = []map[string]any{lifecycle("reopened", 2301, 25, "watcher-bot")}
-	fake.timelines[24] = []map[string]any{lifecycle("closed", 2401, 10, "watcher-bot")}
-	// A comment is for the creator only.
-	fake.timelines[25] = []map[string]any{
-		lifecycle("closed", 2501, 25, "another-user"),
-		{"event": "commented", "id": 2502, "created_at": at(26), "user": map[string]any{"login": "another-user"}, "body": "thanks"},
-	}
-	// Some GitHub installations expose a merge only as a close entry.
-	fake.timelines[26] = []map[string]any{lifecycle("closed", 2601, 25, "watcher-bot")}
-	fake.pulls[21] = map[string]any{"merged_at": nil}
-	fake.pulls[24] = map[string]any{"merged_at": nil}
-	fake.pulls[25] = map[string]any{"merged_at": nil}
-	fake.pulls[26] = map[string]any{"merged_at": at(25)}
-	fake.mu.Unlock()
-
-	api, server := startFakeGithub(t, fake)
-	defer server.Close()
-	mustNil(t, pollRepositoryWithContext(context.Background(), "acme", "repo", []core.SessionRecord{creator}, newFakeClassifier(), api))
-	rows := pendingMailboxEvents(t, 100)
-	rowsFor := func(session string) []keyWake {
-		var selected []keyWake
-		for _, row := range rows {
-			if row.TargetSessionID == session {
-				selected = append(selected, keyWake{key: row.EventKey, wake: decodeMailboxEvent(t, row.EventJSON).Wake})
-			}
-		}
-		slices.SortFunc(selected, func(a, b keyWake) int {
-			return cmp.Or(strings.Compare(a.key, b.key), compareBool(a.wake, b.wake))
-		})
-		return selected
-	}
-	for _, row := range rows {
-		assertEqual(t, strings.Contains(row.EventJSON, `"recipient":"interested"`), row.TargetSessionID == "follower",
-			"only the interested session's rows carry the recipient")
-	}
-	assertTrue(t, slices.Equal(rowsFor("creator"), []keyWake{
-		{"github:acme/repo#24:closed:2401", true},
-		{"github:acme/repo#25:closed:2501", true},
-		{"github:acme/repo#25:comment:2502", true},
-	}), "same-account actions in the creator turn, including a close mapped as merged, are suppressed; outside-turn and other-account actions are delivered: ", rowsFor("creator"))
-	// Hard-won: review ce48727a1: an interested session lost its merge notice when another session sharing the GitHub account merged during its turn.
-	assertTrue(t, slices.Equal(rowsFor("follower"), []keyWake{
-		{"github:acme/repo#21:closed:2101:follower", false},
-		{"github:acme/repo#22:merged:2201:follower", false},
-		{"github:acme/repo#23:reopened:2301:follower", false},
-		{"github:acme/repo#24:closed:2401:follower", false},
-		{"github:acme/repo#25:closed:2501:follower", false},
-		{"github:acme/repo#26:merged:2601:follower", false},
-	}), "an interested session gets lifecycle events only, queued, including shared-account activity during its own turn: ", rowsFor("follower"))
-}
-
-// compareBool orders false before true, as Rust orders bool.
-func compareBool(a, b bool) int {
-	switch {
-	case a == b:
-		return 0
-	case !a:
-		return -1
-	}
-	return 1
-}
-
-type lifecycleChange struct {
-	key    string
-	change core.MailboxPullRequestChange
-	actor  string
-}
-
-type batchChange struct {
-	session string
-	key     string
-	change  core.MailboxPullRequestChange
-	wake    bool
-}
-
-// Hard-won: b4bbe4016: Merge Marshall merges left only closed entries, and
-// agents were told their merged pull requests closed without merging.
-func TestWatcherReportsACloseAtTheMergeTimeAsAMerge(t *testing.T) {
-	if !runIsolatedChild(t) {
-		return
-	}
-	installIsolatedTestWriter(t)
-	saveCreatorSession(t)
-	cursor := repoCursor(t)
-	at := secondTicks(nextWholeSecond(t, cursor.UpdatedAt))
-	fake := newFakeGithub(t)
-	fake.mu.Lock()
-	for _, n := range []int64{11, 12, 13, 14} {
-		commitClassification(t, watchClassification(n, at(1)), nil)
-		item := githubItem(uint64(n), uint64(n), "synthetic", at(1), true)
-		item["updated_at"] = at(30)
-		fake.items = append(fake.items, item)
-	}
-	fake.observedAt = ptr(at(90))
-	closed := func(id int64, seconds int64) map[string]any {
-		return map[string]any{"event": "closed", "id": id, "created_at": at(seconds),
-			"actor": map[string]any{"login": "mergemarshall[bot]"}, "commit_id": "abc"}
-	}
-	// Merged by landing commits: only a closed entry, one second after the merge time.
-	fake.timelines[11] = []map[string]any{closed(300, 6)}
-	fake.pulls[11] = map[string]any{"merged_at": at(5)}
-	// Closed without merging.
-	fake.timelines[12] = []map[string]any{closed(301, 6)}
-	fake.pulls[12] = map[string]any{"merged_at": nil}
-	// Closed, reopened, then merged later: the first close stays a close.
-	fake.timelines[13] = []map[string]any{
-		closed(302, 6),
-		{"event": "reopened", "id": 303, "created_at": at(10), "actor": map[string]any{"login": "author"}},
-		{"event": "merged", "id": 304, "created_at": at(20), "actor": map[string]any{"login": "merger"}},
-		closed(305, 20),
-	}
-	fake.pulls[13] = map[string]any{"merged_at": at(20)}
-	// A recorded merge followed by its close needs no pull request read.
-	fake.timelines[14] = []map[string]any{
-		{"event": "merged", "id": 306, "created_at": at(7), "actor": map[string]any{"login": "merger"}},
-		closed(307, 7),
-	}
-	// A merge batch another account opened: no creator, two interested
-	// sessions. It is watched for them, and its review comments, which
-	// only a creator is told about, are not read.
-	for _, session := range []string{"batch-a", "batch-b"} {
-		record := store.TestSession(session, "project")
-		mustNil(t, store.SaveSession(&record))
-		classification := watchClassification(15, at(1))
-		classification.SessionID = session
-		classification.Created = false
-		commitClassification(t, classification, nil)
-	}
-	item := githubItem(15, 15, "Merge batch", at(1), true)
-	item["updated_at"] = at(30)
-	fake.items = append(fake.items, item)
-	fake.timelines[15] = []map[string]any{closed(308, 6)}
-	fake.pulls[15] = map[string]any{"merged_at": at(5)}
-	fake.mu.Unlock()
-	api, server := startFakeGithub(t, fake)
-	defer server.Close()
-	mustNil(t, pollRepositoryWithContext(context.Background(), "acme", "repo", nil, newFakeClassifier(), api))
-	rows := pendingMailboxEvents(t, 100)
-	var changes []lifecycleChange
-	var batch []batchChange
-	for _, row := range rows {
-		event := decodeMailboxEvent(t, row.EventJSON)
-		body, ok := event.Body.(core.MailboxEventBodyGithubPullRequestLifecycle)
-		if !ok {
-			t.Fatalf("unexpected event %s", row.EventKey)
-		}
-		if row.TargetSessionID == "creator" {
-			changes = append(changes, lifecycleChange{key: row.EventKey, change: body.Change, actor: body.Actor})
-		} else {
-			batch = append(batch, batchChange{session: row.TargetSessionID, key: row.EventKey, change: body.Change, wake: event.Wake})
-		}
-	}
-	slices.SortFunc(changes, func(a, b lifecycleChange) int { return strings.Compare(a.key, b.key) })
-	assertTrue(t, slices.Equal(changes, []lifecycleChange{
-		{"github:acme/repo#11:merged:300", core.MailboxPullRequestChangeMerged, "mergemarshall[bot]"},
-		{"github:acme/repo#12:closed:301", core.MailboxPullRequestChangeClosedWithoutMerging, "mergemarshall[bot]"},
-		{"github:acme/repo#13:closed:302", core.MailboxPullRequestChangeClosedWithoutMerging, "mergemarshall[bot]"},
-		{"github:acme/repo#13:merged:304", core.MailboxPullRequestChangeMerged, "merger"},
-		{"github:acme/repo#13:reopened:303", core.MailboxPullRequestChangeReopened, "author"},
-		{"github:acme/repo#14:merged:306", core.MailboxPullRequestChangeMerged, "merger"},
-	}), "creator changes ", changes)
-	fake.mu.Lock()
-	read := slices.Clone(fake.pullRequests)
-	commentQueries := slices.Clone(fake.commentQueries)
-	fake.mu.Unlock()
-	slices.Sort(read)
-	assertTrue(t, slices.Equal(read, []uint64{11, 12, 13, 15}), "pull requests read ", read)
-	assertTrue(t, !slices.ContainsFunc(commentQueries, func(query commentQuery) bool { return query.number == 15 }),
-		"a watch with no creator reads no review comments")
-	slices.SortStableFunc(batch, func(a, b batchChange) int { return strings.Compare(a.session, b.session) })
-	assertTrue(t, slices.Equal(batch, []batchChange{
-		{"batch-a", "github:acme/repo#15:merged:308:batch-a", core.MailboxPullRequestChangeMerged, false},
-		{"batch-b", "github:acme/repo#15:merged:308:batch-b", core.MailboxPullRequestChangeMerged, false},
-	}), "batch changes ", batch)
-}
-
-// TestAnInterestedSessionIsToldOfAMergeInAnyCommitOrder: the poll's commit
-// and a classification commit run in either order, or the classification
-// lands between the poll's fetch and its commit. In every order the
-// interested session gets exactly one row, and replaying either commit adds
-// none.
-func TestAnInterestedSessionIsToldOfAMergeInAnyCommitOrder(t *testing.T) {
-	if !runIsolatedChild(t) {
-		return
-	}
-	installIsolatedTestWriter(t)
-	start := time.Now().UTC()
-	at := secondTicks(start)
-	for _, id := range []string{"creator", "creator2", "gone", "late", "between", "own"} {
-		session := store.TestSession(id, "project")
-		session.CreatedAt = at(0)
-		mustNil(t, store.SaveSession(&session))
-	}
-	// The "own" session was working when the merge happened, using the
-	// shared account.
-	mustNil(t, store.SeedGithubTestTurns("own",
-		start.Add(8*time.Second).UnixMilli(),
-		start.Add(12*time.Second).UnixMilli(),
-		start.Add(1000*time.Second).UnixMilli()))
-	interested := func(number int64, session string) store.GithubItemClassification {
-		classification := watchClassification(number, at(1))
-		classification.SessionID = session
-		classification.Created = false
-		return classification
-	}
-	merged := func(number, id int64) store.MappedGithubEvent {
-		return store.MappedGithubEvent{
-			Key: fmt.Sprintf("github:acme/repo#%d:merged:%d", number, id),
-			Body: core.MailboxEventBodyGithubPullRequestLifecycle{
-				Change:    core.MailboxPullRequestChangeMerged,
-				Number:    uint64(number),
-				Title:     "synthetic PR",
-				Actor:     "watcher-bot",
-				Recipient: core.LifecycleRecipientCreator,
-				Repo:      ptr("acme/repo"),
-			},
-			Author:    ptr("watcher-bot"),
-			Timestamp: at(10),
-			Lifecycle: true,
-		}
-	}
-	progress := func() store.GithubItemProgress {
-		return store.GithubItemProgress{
-			TimelineAt:       at(10),
-			TimelineID:       1,
-			ReviewCommentsAt: at(1),
-			ReviewCommentsID: 0,
-			ProcessedAt:      at(20),
-		}
-	}
-	for _, number := range []int64{41, 42, 43} {
-		commitClassification(t, watchClassification(number, at(1)), nil)
-	}
-	load := func(number int64) store.GithubItemWatch {
-		t.Helper()
-		watches := githubWatches(t)
-		index := slices.IndexFunc(watches, func(watch store.GithubItemWatch) bool { return watch.Number == number })
-		if index < 0 {
-			t.Fatalf("no watch for #%d", number)
-		}
-		return watches[index]
-	}
-	keysFor := func(session string) []string {
-		var keys []string
-		for _, row := range pendingMailboxEvents(t, 100) {
-			if row.TargetSessionID == session {
-				keys = append(keys, row.EventKey)
-			}
-		}
-		slices.Sort(keys)
-		return keys
-	}
-	commitTimeline := func(watch store.GithubItemWatch, events []store.MappedGithubEvent, login *string) {
-		t.Helper()
-		mustNil(t, store.CommitGithubTimeline(watch, progress(), events, login))
-	}
-
-	// The poll commits the merge first; a session is classified afterwards.
-	commitTimeline(load(41), []store.MappedGithubEvent{merged(41, 4101)}, ptr("watcher-bot"))
-	interest := must(jsonvalue.Marshal(core.MailboxEvent{
-		Key:         "github:acme/repo#41:interest:late",
-		Source:      "github",
-		Wake:        false,
-		CreatedAtMs: 1,
-		Body:        core.MailboxEventBodyPlainText{Text: "new"},
-	}))
-	commitClassification(t, interested(41, "late"), &store.GithubClassificationEvent{
-		Key: "github:acme/repo#41:interest:late", JSON: string(interest), Wake: false,
-	})
-	// It hears of the PR before it hears the PR merged.
-	var deliveryOrder []string
-	for _, row := range pendingMailboxEvents(t, 100) {
-		if row.TargetSessionID == "late" {
-			deliveryOrder = append(deliveryOrder, row.EventKey)
-		}
-	}
-	assertTrue(t, slices.Equal(deliveryOrder, []string{
-		"github:acme/repo#41:interest:late",
-		"github:acme/repo#41:merged:4101:late",
-	}), "delivery order ", deliveryOrder)
-	// The classification lands between the poll's fetch and its commit,
-	// which is built from the snapshot taken before it.
-	snapshot := load(42)
-	commitClassification(t, interested(42, "between"), nil)
-	commitTimeline(snapshot, []store.MappedGithubEvent{merged(42, 4201)}, ptr("watcher-bot"))
-	// A session working in the shared account when the PR merged is still
-	// told when it is classified later: an overlapping turn does not show
-	// that it made the merge.
-	commitTimeline(load(43), []store.MappedGithubEvent{merged(43, 4301)}, ptr("watcher-bot"))
-	// Hard-won: review ce48727a1: a late-classified session mid-turn in the shared account lost the recorded merge.
-	commitClassification(t, interested(43, "own"), nil)
-
-	// A watch kept for interested sessions gains its creator while a poll,
-	// which did not read review comments for it, is in flight: that poll
-	// must not record progress past the comments the creator is owed.
-	commitClassification(t, interested(44, "late"), nil)
-	snapshot = load(44)
-	assertTrue(t, snapshot.CreatorSessionID == nil, "creator ", snapshot.CreatorSessionID)
-	commitClassification(t, watchClassification(44, at(1)), nil)
-	commitTimeline(snapshot, nil, nil)
-	attached := load(44)
-	assertTrue(t, attached.CreatorSessionID != nil && *attached.CreatorSessionID == "creator")
-	assertEqual(t, attached.ProcessedAt, at(1), "the poll is redone")
-
-	// The creator attaches after a poll already committed progress read
-	// without it: the creator is owed everything since the item's creation.
-	commitClassification(t, interested(45, "late"), nil)
-	commitTimeline(load(45), nil, nil)
-	assertEqual(t, load(45).ProcessedAt, at(20))
-	commitClassification(t, watchClassification(45, at(1)), nil)
-	rewound := load(45)
-	assertTrue(t, rewound.CreatorSessionID != nil && *rewound.CreatorSessionID == "creator")
-	type cursors struct {
-		timelineAt       string
-		timelineID       int64
-		reviewCommentsAt string
-		processedAt      string
-	}
-	assertEqual(t,
-		cursors{rewound.TimelineAt, rewound.TimelineID, rewound.ReviewCommentsAt, rewound.ProcessedAt},
-		cursors{at(1), 0, at(1), at(1)})
-
-	// The creator changes while a poll is in flight. One destroyed and
-	// replaced by another: the new creator is owed a full read.
-	first := watchClassification(46, at(1))
-	first.SessionID = "gone"
-	commitClassification(t, first, nil)
-	commitClassification(t, interested(46, "late"), nil)
-	snapshot = load(46)
-	mustNil(t, store.DeleteSession("gone"))
-	replacement := watchClassification(46, at(1))
-	replacement.SessionID = "creator2"
-	commitClassification(t, replacement, nil)
-	commitTimeline(snapshot, nil, nil)
-	assertTrue(t, load(46).CreatorSessionID != nil && *load(46).CreatorSessionID == "creator2")
-	assertEqual(t, load(46).ProcessedAt, at(1), "the replacement is owed a full read")
-	// A creator attached after a poll's progress was recorded and was then
-	// destroyed: the watch has no creator again, but its cursors were
-	// rewound, and a poll built before the rewind must not undo that.
-	commitClassification(t, interested(47, "late"), nil)
-	commitTimeline(load(47), nil, nil)
-	snapshot = load(47)
-	assertEqual(t, snapshot.ProcessedAt, at(20))
-	creatorAttached := watchClassification(47, at(1))
-	creatorAttached.SessionID = "creator2"
-	commitClassification(t, creatorAttached, nil)
-	mustNil(t, store.DeleteSession("creator2"))
-	assertTrue(t, load(47).CreatorSessionID == nil)
-	commitTimeline(snapshot, nil, nil)
-	assertEqual(t, load(47).ProcessedAt, at(1), "the rewind stands")
-
-	// Replays change nothing.
-	for _, number := range []int64{41, 42, 43} {
-		commitTimeline(load(number), []store.MappedGithubEvent{merged(number, number*100+1)}, ptr("watcher-bot"))
-	}
-	assertTrue(t, slices.Equal(keysFor("late"), []string{
-		"github:acme/repo#41:interest:late",
-		"github:acme/repo#41:merged:4101:late",
-	}), keysFor("late"))
-	assertTrue(t, slices.Equal(keysFor("between"), []string{"github:acme/repo#42:merged:4201:between"}), keysFor("between"))
-	assertTrue(t, slices.Equal(keysFor("own"), []string{"github:acme/repo#43:merged:4301:own"}), keysFor("own"))
-	assertTrue(t, slices.Equal(keysFor("creator"), []string{
-		"github:acme/repo#41:merged:4101",
-		"github:acme/repo#42:merged:4201",
-		"github:acme/repo#43:merged:4301",
-	}), "the creator gets each merge exactly once: ", keysFor("creator"))
-	for _, row := range pendingMailboxEvents(t, 100) {
-		if strings.Contains(row.EventKey, ":interest:") {
-			continue
-		}
-		event := decodeMailboxEvent(t, row.EventJSON)
-		interestedRow := row.TargetSessionID != "creator"
-		assertEqual(t, event.Wake, !interestedRow, row.EventKey)
-		assertEqual(t, strings.Contains(row.EventJSON, `"recipient":"interested"`), interestedRow, row.EventKey)
-	}
-}
-
-// Hard-won: review f2c1683: equality at the processed second suppressed later activity.
-func TestWatcherRechecksSameSecondUpdatesThenConverges(t *testing.T) {
-	if !runIsolatedChild(t) {
-		return
-	}
-	installIsolatedTestWriter(t)
-	saveCreatorSession(t)
-	cursor := repoCursor(t)
-	at := secondTicks(nextWholeSecond(t, cursor.UpdatedAt))
-	classification := watchClassification(1, at(1))
-	classification.Kind = "issue"
-	commitClassification(t, classification, nil)
-	fake := newFakeGithub(t)
-	fake.mu.Lock()
-	item := githubItem(1, 1, "synthetic", at(1), false)
-	item["updated_at"] = at(10)
-	fake.items = append(fake.items, item)
-	fake.observedAt = ptr(at(10))
-	fake.timelines[1] = []map[string]any{{"event": "commented", "id": 1, "created_at": at(10),
-		"user": map[string]any{"login": "other"}, "body": "first"}}
-	fake.mu.Unlock()
-	api, server := startFakeGithub(t, fake)
-	defer server.Close()
-	ctx := context.Background()
-	mustNil(t, pollRepositoryWithContext(ctx, "acme", "repo", nil, newFakeClassifier(), api))
-	assertEqual(t, githubWatches(t)[0].ProcessedAt, at(-20))
-	fake.mu.Lock()
-	fake.timelines[1] = append(fake.timelines[1], map[string]any{"event": "commented", "id": 2, "created_at": at(10),
-		"user": map[string]any{"login": "other"}, "body": "same-second update"})
-	fake.observedAt = ptr(at(41))
-	fake.mu.Unlock()
-	mustNil(t, pollRepositoryWithContext(ctx, "acme", "repo", nil, newFakeClassifier(), api))
-	mustNil(t, pollRepositoryWithContext(ctx, "acme", "repo", nil, newFakeClassifier(), api))
-	assertEqual(t, len(pendingMailboxEvents(t, 100)), 2)
-	fake.mu.Lock()
-	defer fake.mu.Unlock()
-	assertEqual(t, len(fake.timelineRequests), 2, "one extra read catches the update and the later Date ends replay")
-}
-
-// Hard-won: review f2c1683: Date after the snapshot hid an update between them.
-func TestWatcherProcessedMarginRecoversUpdatesBetweenSnapshotAndDate(t *testing.T) {
-	if !runIsolatedChild(t) {
-		return
-	}
-	installIsolatedTestWriter(t)
-	saveCreatorSession(t)
-	cursor := repoCursor(t)
-	at := secondTicks(nextWholeSecond(t, cursor.UpdatedAt))
-	watch := watchClassification(1, at(1))
-	watch.Kind = "issue"
-	commitClassification(t, watch, nil)
-	fake := newFakeGithub(t)
-	fake.mu.Lock()
-	item := githubItem(1, 1, "synthetic", at(1), false)
-	item["updated_at"] = at(10)
-	fake.items = append(fake.items, item)
-	fake.observedAt = ptr(at(12))
-	fake.timelineAfterRead = &timelineEvent{target: 1, event: map[string]any{"event": "commented", "id": 11,
-		"created_at": at(11), "user": map[string]any{"login": "other"}, "body": "between snapshot and Date"}}
-	fake.mu.Unlock()
-	api, server := startFakeGithub(t, fake)
-	defer server.Close()
-	ctx := context.Background()
-	mustNil(t, pollRepositoryWithContext(ctx, "acme", "repo", nil, newFakeClassifier(), api))
-	assertEqual(t, len(pendingMailboxEvents(t, 100)), 0)
-	assertEqual(t, githubWatches(t)[0].ProcessedAt, at(-18))
-	fake.mu.Lock()
-	fake.items[0]["updated_at"] = at(11)
-	fake.observedAt = ptr(at(42))
-	fake.mu.Unlock()
-	mustNil(t, pollRepositoryWithContext(ctx, "acme", "repo", nil, newFakeClassifier(), api))
-	mustNil(t, pollRepositoryWithContext(ctx, "acme", "repo", nil, newFakeClassifier(), api))
-	events := pendingMailboxEvents(t, 100)
-	assertEqual(t, len(events), 1)
-	assertTrue(t, strings.HasSuffix(events[0].EventKey, ":comment:11"), events[0].EventKey)
-	fake.mu.Lock()
-	timelineRequests := len(fake.timelineRequests)
-	fake.mu.Unlock()
-	assertEqual(t, timelineRequests, 2)
-	assertEqual(t, githubWatches(t)[0].ProcessedAt, at(12))
-}
-
-func TestClassificationBuildsHistoryEvidenceForEverySession(t *testing.T) {
-	if !runIsolatedChild(t) {
-		return
-	}
-	installIsolatedTestWriter(t)
-	cursor := repoCursor(t)
-	created := core.FormatChronoRFC3339(parseTimestamp(t, cursor.WatchStartedAt).Add(time.Second))
-	var items []store.GithubSeenItem
-	for n := uint64(1); n <= 2; n++ {
-		items = append(items, parsedGithubItem(t, githubItem(n, n, "synthetic", created, false)))
-	}
-	mustNil(t, store.RecordGithubPage("acme", "repo", items, store.GithubFeedProgressMain{Through: created}))
-	var sessions []core.SessionRecord
-	for _, id := range []string{"first", "second"} {
-		session := store.TestSession(id, "project")
-		session.CreatedAt = cursor.WatchStartedAt
-		mustNil(t, store.SaveSession(&session))
-		sessions = append(sessions, session)
-	}
-	api := must(newGithubAPI("http://127.0.0.1:1", ptr("snapshot-lifetime")))
-	mustNil(t, classifyRecordedItems(context.Background(), "acme", "repo", sessions, newFakeClassifier(), cursor.WatchStartedAt, api))
-	assertEqual(t, len(must(store.LoadGithubClassificationFailures("acme", "repo"))), 0)
-}
-
-// clearingClassifier clears the "cleared" session's context during its
-// first classification and fails that call; otherwise it is interested in
-// what the session's conversation names.
-type clearingClassifier struct {
-	clearNext *atomic.Bool
-	calls     *atomic.Int64
-}
-
-func (c clearingClassifier) Classify(_ context.Context, evidence *core.GithubItemEvidence) (core.GithubItemVerdict, error) {
-	c.calls.Add(1)
-	interested := strings.Contains(evidence.Session.Conversation, "OLD INTEREST") ||
-		(strings.Contains(evidence.Session.Conversation, "NEW INTEREST") &&
-			strings.Contains(evidence.Item.Title, "new"))
-	if strings.Contains(evidence.Session.Conversation, "NEW INTEREST") {
-		history, err := json.Marshal(evidence.Session.History)
-		if err != nil {
-			return core.GithubItemVerdict{}, err
-		}
-		if strings.Contains(string(history), "OLD INTEREST") {
-			panic(fmt.Sprintf("the new conversation's history holds the old one: %s", history))
-		}
-	}
-	if c.clearNext.Swap(false) {
-		_, err := blockingDB(func() (struct{}, error) {
-			current, err := store.LoadMaterializedSession("cleared")
-			if err != nil {
-				return struct{}{}, err
-			}
-			if current == nil {
-				panic("the cleared session has a projection")
-			}
-			command := core.RelayCommandKindClearContext
-			event := core.RelayEvent{
-				Format:         core.RelayEventFormatV1,
-				Ordinal:        current.AppliedEventOrdinal + 1,
-				PreviousDigest: current.AppliedEventDigest,
-				RecordedAtMs:   core.EpochMillis(),
-				CommandID:      ptr("clear"),
-				Observation: core.RelayObservationCommandCompleted{
-					CommandID: "clear",
-					Command:   &command,
-					Outcome:   core.RelayCommandOutcomeContextCleared{NativeSessionID: "fresh"},
-				},
-			}
-			event.Digest, err = core.RelayEventDigest(&event)
-			if err != nil {
-				return struct{}{}, err
-			}
-			projected, err := transcript.ProjectRelayEvent(current, &event)
-			if err != nil {
-				return struct{}{}, err
-			}
-			_, err = store.ApplyProjectionPage("cleared", func(page *store.ProjectionPage) (core.ProjectionApplyOutcome, error) {
-				return page.Apply(event.Ordinal, event.PreviousDigest, event.Digest, &projected.Mutation)
-			})
-			return struct{}{}, err
-		})
-		if err != nil {
-			return core.GithubItemVerdict{}, err
-		}
-		return core.GithubItemVerdict{}, errors.New("old classifier failed after clear")
-	}
-	return core.GithubItemVerdict{Interested: interested}, nil
-}
-
-func TestClearFencesClassificationAndSkipsOldPendingItemsWithoutStarvingNewOnes(t *testing.T) {
-	if !runIsolatedChild(t) {
-		return
-	}
-	installIsolatedTestWriter(t)
-	now := time.Now().UTC()
-	at := func(seconds int64) string {
-		return core.FormatChronoRFC3339(now.Add(time.Duration(seconds) * time.Second))
-	}
-	session := store.TestSession("cleared", "project")
-	session.CreatedAt = at(-120)
-	mustNil(t, store.SaveSession(&session))
-	setInterest := func(id, text string, position uint64) {
-		t.Helper()
-		materialized := must(store.LoadMaterializedSession(id))
-		if materialized == nil {
-			t.Fatalf("session %s has no projection", id)
-		}
-		materialized.AppliedEventOrdinal = position
-		materialized.AppliedEventDigest = fmt.Sprintf("%064x", position)
-		content := must(json.Marshal(struct {
-			Type string `json:"type"`
-			Text string `json:"text"`
-		}{"text", text}))
-		materialized.Transcript = append(materialized.Transcript, &core.TranscriptItem{
-			StableID:                  fmt.Sprintf("user:interest-%d", position),
-			Position:                  position,
-			LatestContentEventOrdinal: nil,
-			CreatedAtMs:               now.UnixMilli(),
-			LastChangedAtMs:           now.UnixMilli(),
-			Body:                      core.TranscriptBodyUser{Content: []json.RawMessage{content}},
-		})
-		mustNil(t, store.SaveMaterializedSession(materialized))
-	}
-	setInterest("cleared", "OLD INTEREST", 1)
-	recordItems := func(first, last uint64, created, title string) {
-		t.Helper()
-		var items []store.GithubSeenItem
-		for number := first; number <= last; number++ {
-			items = append(items, parsedGithubItem(t, githubItem(number, number, title, created, true)))
-		}
-		mustNil(t, store.RecordGithubPage("acme", "repo", items, store.GithubFeedProgressMain{Through: created}))
-	}
-	recordItems(1, 2, at(60), "old item")
-	mustNil(t, store.RecordGithubClassificationFailure("acme", "repo", 2, "cleared", 0))
-	mustNil(t, store.SeedGithubRetryDue("acme", "repo", 2, "cleared"))
-	classifier := clearingClassifier{clearNext: new(atomic.Bool), calls: new(atomic.Int64)}
-	classifier.clearNext.Store(true)
-	api := must(newGithubAPI("http://127.0.0.1:1", nil))
-	mustNil(t, classifyRecordedItems(context.Background(), "acme", "repo", []core.SessionRecord{session}, classifier, at(-120), api))
-	assertEqual(t, classifier.calls.Load(), int64(2))
-	assertEqual(t, len(githubWatches(t)), 0)
-	assertEqual(t, len(pendingMailboxEvents(t, 100)), 0)
-	assertEqual(t, len(must(store.LoadGithubClassificationFailures("acme", "repo"))), 0)
-
-	// Generation fencing also rejects an old verdict for an item whose
-	// timestamp is later than the clear (clock skew cannot bypass it).
-	stale := watchClassification(100, at(60))
-	stale.SessionID = "cleared"
-	assertTrue(t, !must(store.CommitGithubItemClassification(stale, nil)))
-
-	// Later classifications use the new conversation's interests.
-	setInterest("cleared", "NEW INTEREST", 3)
-	fresh := uint64(4)
-	cleared := must(store.LoadMaterializedSession("cleared"))
-	if cleared == nil {
-		t.Fatal("the cleared session has a projection")
-	}
-	clearIndex := slices.IndexFunc(cleared.Transcript, func(item *core.TranscriptItem) bool {
-		return strings.HasPrefix(item.StableID, core.ContextBoundaryPrefix)
-	})
-	if clearIndex < 0 {
-		t.Fatal("the clear left a context boundary")
-	}
-	clearSecond := secondsTimestamp(time.UnixMilli(cleared.Transcript[clearIndex].CreatedAtMs))
-	// A PR opened after the clear can carry the same whole-second timestamp.
-	recordItems(fresh, fresh, clearSecond, "new item")
-	// First-seen items remain eligible when GitHub's clock is behind too.
-	recordItems(fresh+1, fresh+1, at(-60), "new item")
-	mustNil(t, classifyRecordedItems(context.Background(), "acme", "repo", []core.SessionRecord{session}, classifier, at(-120), api))
-	callsBeforeRebuild := classifier.calls.Load()
-	watches := githubWatches(t)
-	numbers := make([]int64, 0, len(watches))
-	for _, watch := range watches {
-		numbers = append(numbers, watch.Number)
-	}
-	assertTrue(t, slices.Equal(numbers, []int64{int64(fresh), int64(fresh) + 1}), "watches ", numbers)
-	mail := pendingMailboxEvents(t, 100)
-	assertEqual(t, len(mail), 2)
-	assertTrue(t, slices.ContainsFunc(mail, func(entry store.MailboxOutboxEntry) bool {
-		return strings.Contains(entry.EventKey, fmt.Sprintf("#%d:interest:", fresh))
-	}), "mail ", mail)
-
-	// Rebuilding one session must not prevent another from receiving mail.
-	empty := core.MaterializedSessionEmpty("cleared")
-	mustNil(t, store.SaveMaterializedSession(&empty))
-	healthy := store.TestSession("healthy", "project")
-	healthy.CreatedAt = at(90)
-	mustNil(t, store.SaveSession(&healthy))
-	setInterest("healthy", "NEW INTEREST", 1)
-	recordItems(fresh+2, fresh+2, at(120), "new item")
-	mustNil(t, classifyRecordedItems(context.Background(), "acme", "repo", []core.SessionRecord{session, healthy}, classifier, at(-120), api))
-	assertEqual(t, classifier.calls.Load(), callsBeforeRebuild+1)
-	assertTrue(t, slices.ContainsFunc(pendingMailboxEvents(t, 100), func(entry store.MailboxOutboxEntry) bool {
-		return entry.TargetSessionID == "healthy"
-	}), "healthy has mail")
-}
-
-// Hard-won: review 7fb8c222b: queued creator watches bypassed the enablement recheck.
-func TestPreparedCreatorWatchRechecksEnablementBeforeCommit(t *testing.T) {
-	if !runIsolatedChild(t) {
-		return
-	}
-	installIsolatedTestWriter(t)
-	session := store.TestSession("creator", "project")
-	mustNil(t, store.SaveSession(&session))
-	item := parsedGithubItem(t, githubItem(1, 1, "created item", "2026-11-18T00:00:00Z", true))
-	err := classifyForSession(context.Background(), "acme", "repo", item, classificationTarget{id: session.ID, clearOrdinal: 0}, nil, newFakeClassifier(),
-		newPollControl(func() bool { return false }))
-	assertTrue(t, err != nil && isGithubEventsDisabled(err), "error ", err)
-	assertEqual(t, len(githubWatches(t)), 0)
-}
-
-// Hard-won: review f2c1683: repeated failures consumed every poll before item 51.
-func TestWatcherClassificationBackoffDoesNotStarveHealthySessions(t *testing.T) {
-	if !runIsolatedChild(t) {
-		return
-	}
-	installIsolatedTestWriter(t)
-	cursor := repoCursor(t)
-	created := core.FormatChronoRFC3339(parseTimestamp(t, cursor.WatchStartedAt).Add(time.Second))
-	var items []store.GithubSeenItem
-	for n := uint64(1); n <= 51; n++ {
-		items = append(items, parsedGithubItem(t, githubItem(n, n, "synthetic", created, false)))
-	}
-	mustNil(t, store.RecordGithubPage("acme", "repo", items, store.GithubFeedProgressMain{Through: created}))
-	var sessions []core.SessionRecord
-	for _, id := range []string{"bad", "healthy"} {
-		session := store.TestSession(id, "project")
-		session.CreatedAt = cursor.WatchStartedAt
-		mustNil(t, store.SaveSession(&session))
-		sessions = append(sessions, session)
-	}
-	materialized := core.MaterializedSession{
-		SessionID:           "bad",
-		AppliedEventOrdinal: 1,
-		AppliedEventDigest:  strings.Repeat("1", 64),
-		LastActivityAtMs:    ptr(int64(1)),
-		Execution:           core.MaterializedExecutionStateIdle{},
-		Transcript: []*core.TranscriptItem{{
-			StableID:        "user:1",
-			Position:        1,
-			CreatedAtMs:     1,
-			LastChangedAtMs: 1,
-			Body: core.TranscriptBodyUser{
-				Content: []json.RawMessage{json.RawMessage(`{"type":"text","text":"FAIL_PAIR"}`)},
-			},
-		}},
-	}
-	mustNil(t, store.SaveMaterializedSession(&materialized))
-	assertTrue(t, strings.Contains(must(sessionDigest("bad")).Conversation, "FAIL_PAIR"))
-	var failing atomic.Bool
-	failing.Store(true)
-	classifier := failingSessionClassifier{failing: &failing}
-	api := must(newGithubAPI("http://127.0.0.1:1", ptr("classification-backoff")))
-	ctx := context.Background()
-	classify := func() {
-		t.Helper()
-		mustNil(t, classifyRecordedItems(ctx, "acme", "repo", sessions, classifier, cursor.WatchStartedAt, api))
-	}
-	for range 3 {
-		classify()
-	}
-	_, healthy := must(store.LoadGithubItemClassifiedSessions("acme", "repo", 51))["healthy"]
-	assertTrue(t, healthy, "the healthy session classifies item 51")
-	failures := must(store.LoadGithubClassificationFailures("acme", "repo"))
-	assertEqual(t, len(failures), 51)
-	badItem := store.GithubClassificationFailureKey{Number: 1, SessionID: "bad"}
-	failure := failures[badItem]
-	assertEqual(t, failure.Attempts, 1)
-	assertEqual(t, failure.NextAttemptAtMs-failure.LastAttemptAtMs, 60_000)
-	// Retry durable failures beyond the one-hour cap; they never give up.
-	for attempt := int64(2); attempt <= 8; attempt++ {
-		mustNil(t, store.SeedGithubRetryDue("acme", "repo", 1, "bad"))
-		classify()
-		failure := must(store.LoadGithubClassificationFailures("acme", "repo"))[badItem]
-		assertEqual(t, failure.Attempts, attempt)
-		assertTrue(t, failure.NextAttemptAtMs-failure.LastAttemptAtMs <= 3_600_000)
-	}
-	failing.Store(false)
-	mustNil(t, store.SeedGithubRetryDue("acme", "repo", 1, "bad"))
-	classify()
-	_, stillFailing := must(store.LoadGithubClassificationFailures("acme", "repo"))[badItem]
-	assertTrue(t, !stillFailing)
-	_, classified := must(store.LoadGithubItemClassifiedSessions("acme", "repo", 1))["bad"]
-	assertTrue(t, classified)
-}
-
-// Hard-won: d3fd6f01e: Jev denied items a session's own `gh pr create` opened and claimed bot batches.
-func TestClassificationUsesOpeningToolCallsAndTheCredentialAuthor(t *testing.T) {
-	if !runIsolatedChild(t) {
-		return
-	}
-	installIsolatedTestWriter(t)
-	cursor := repoCursor(t)
-	createdTime := parseTimestamp(t, cursor.WatchStartedAt).Add(time.Second)
-	createdMs := createdTime.UnixMilli()
-	created := core.FormatChronoRFC3339(createdTime)
-	opened := githubItem(1, 1, "interesting synthetic change", created, true)
-	opened["user"] = map[string]any{"login": "Watcher-Bot"}
-	batch := githubItem(2, 2, "interesting created batch", created, true)
-	batch["user"] = map[string]any{"login": "merge-bot[bot]"}
-	mustNil(t, store.RecordGithubPage("acme", "repo",
-		[]store.GithubSeenItem{parsedGithubItem(t, opened), parsedGithubItem(t, batch)},
-		store.GithubFeedProgressMain{Through: created}))
-	var sessions []core.SessionRecord
-	for _, id := range []string{"opener", "other"} {
-		session := store.TestSession(id, "project")
-		session.CreatedAt = cursor.WatchStartedAt
-		mustNil(t, store.SaveSession(&session))
-		sessions = append(sessions, session)
+	tool := &core.TranscriptItem{
+		StableID: "tool:1", Position: 1,
+		CreatedAtMs: 1_767_225_600_000, LastChangedAtMs: 1_767_225_601_000,
+		Body: core.TranscriptBodyTool{
+			Call: core.OpaqueToolCallFromValue(call),
+			TerminalOutputs: []core.TerminalOutputRecord{{
+				TerminalID: "call-1", Output: core.NewPackedText(output), Truncated: false, ExitCode: ptr(uint32(0)), Signal: nil,
+			}},
+			TerminalRefs: []string{},
+		},
 	}
 	mustNil(t, store.SaveMaterializedSession(&core.MaterializedSession{
-		SessionID:           "opener",
+		SessionID:           sessionID,
 		AppliedEventOrdinal: 1,
 		AppliedEventDigest:  strings.Repeat("1", 64),
-		LastActivityAtMs:    ptr(int64(1)),
+		LastActivityAtMs:    ptr(tool.LastChangedAtMs),
 		Execution:           core.MaterializedExecutionStateIdle{},
-		Transcript: []*core.TranscriptItem{{
-			StableID:        "tool:1",
-			Position:        1,
-			CreatedAtMs:     createdMs - 3000,
-			LastChangedAtMs: createdMs + 2000,
-			Body: core.TranscriptBodyTool{
-				Call: core.OpaqueToolCallFromValue(json.RawMessage(
-					`{"toolCallId":"call-1","title":"Open the pull request","kind":"execute","status":"completed","rawInput":{"command":"python open_item.py"}}`)),
-				TerminalOutputs: []core.TerminalOutputRecord{{
-					TerminalID: "call-1",
-					Output:     core.NewPackedText("https://github.com/acme/repo/pull/1\n"),
-					Truncated:  false,
-					ExitCode:   ptr(uint32(0)),
-				}},
-			},
-		}},
+		Transcript:          []*core.TranscriptItem{tool},
+		QueuedPrompts:       []core.MaterializedQueuedPrompt{},
+		PendingElicitations: []core.ElicitationRequest{},
 	}))
-	api, server := startFakeGithub(t, newFakeGithub(t))
-	defer server.Close()
-	mustNil(t, classifyRecordedItems(context.Background(), "acme", "repo", sessions, newFakeClassifier(), cursor.WatchStartedAt, api))
-	type creatorOf struct {
-		number  int64
-		creator string
-	}
-	var creators []creatorOf
-	for _, watch := range githubWatches(t) {
-		creator := "<none>"
-		if watch.CreatorSessionID != nil {
-			creator = *watch.CreatorSessionID
-		}
-		creators = append(creators, creatorOf{watch.Number, creator})
-	}
-	assertTrue(t, slices.Equal(creators, []creatorOf{{1, "opener"}, {2, "<none>"}}),
-		"the opening call claims item 1; another account's batch is watched for its interested sessions, with no creator: ", creators)
-	var interest []string
-	for _, row := range pendingMailboxEvents(t, 1000) {
-		interest = append(interest, row.EventKey)
-	}
-	slices.Sort(interest)
-	assertTrue(t, slices.Equal(interest, []string{
-		"github:acme/repo#1:interest:other",
-		"github:acme/repo#2:interest:opener",
-		"github:acme/repo#2:interest:other",
-	}), interest)
 }
 
-// TestGithubTimelineReadOnlyDryRun runs with MJ_GITHUB_DRY_RUN pointing to a
-// private JSON file containing
-// {since, items:[{item:<issues entry>, timeline:[<timeline entries>]}]}.
-// This entry point never opens a store or sends a request.
-func TestGithubTimelineReadOnlyDryRun(t *testing.T) {
-	// Rust: #[ignore = "requires private read-only GitHub capture"].
-	if os.Getenv(targets.IncludeIgnoredEnv) != "1" {
-		t.Skip("requires private read-only GitHub capture")
+func saveTestSession(t *testing.T, id string) core.SessionRecord {
+	t.Helper()
+	session := store.TestSession(id, "project")
+	mustNil(t, store.SaveSession(&session))
+	return session
+}
+
+func seenGithubItem(t *testing.T, number uint64, title, createdAt string, pullRequest bool) store.GithubSeenItem {
+	t.Helper()
+	return parsedGithubItem(t, githubItem(number, number, title, createdAt, pullRequest))
+}
+
+func scanTestActor(host GithubWatchHost, config core.GithubWatchConfig, control pollControl, actor, owner *core.SessionRecord, observedAt map[ownerRepo]int64) error {
+	return scanActor(context.Background(), host, &config, control, actor, owner, observedAt)
+}
+
+func githubSubscriptions(t *testing.T, number int64) []store.GithubWatchSubscription {
+	t.Helper()
+	return must(store.LoadGithubWatchSubscriptions("acme", "repo", number))
+}
+
+func hasToolBatch(t *testing.T, sessionID string) bool {
+	t.Helper()
+	_, ok, err := store.LoadGithubSessionToolBatch(sessionID)
+	mustNil(t, err)
+	return ok
+}
+
+func TestWorkerActionsRegisterOwnerOnExistingAndCreatedItems(t *testing.T) {
+	if !runIsolatedChild(t) {
+		return
 	}
-	path, ok := os.LookupEnv("MJ_GITHUB_DRY_RUN")
-	if !ok {
-		t.Fatal("MJ_GITHUB_DRY_RUN")
+	installIsolatedTestWriter(t)
+	owner := saveTestSession(t, "owner")
+	host := testHost{}
+	for _, entry := range []struct {
+		actorID   string
+		command   string
+		number    uint64
+		role      store.GithubSubscriptionRole
+		hasOutput bool
+	}{
+		{"worker-pr-create", "gh pr create -R acme/repo", 10, store.GithubSubscriptionRoleCreator, true},
+		{"worker-issue-comment", "gh issue comment 11 -R acme/repo --body hello", 11, store.GithubSubscriptionRoleParticipant, true},
+		{"worker-issue-create", "gh issue create -R acme/repo", 12, store.GithubSubscriptionRoleCreator, true},
+		{"worker-api-create", "gh api repos/acme/repo/issues -f title=hello", 13, store.GithubSubscriptionRoleCreator, true},
+		{"worker-review", "gh pr review 14 -R acme/repo --approve", 14, store.GithubSubscriptionRoleParticipant, false},
+		{"worker-api-comment", "gh api repos/acme/repo/issues/15/comments -f body=hello", 15, store.GithubSubscriptionRoleParticipant, false},
+		{"worker-pr-comment", "gh pr comment 16 -R acme/repo --body hello", 16, store.GithubSubscriptionRoleParticipant, false},
+	} {
+		actor := saveTestSession(t, entry.actorID)
+		output := ""
+		if entry.hasOutput {
+			output = fmt.Sprintf("https://github.com/acme/repo/issues/%d", entry.number)
+		}
+		saveTool(t, entry.actorID, entry.command, output, "completed")
+		item := seenGithubItem(t, entry.number, "item", "2025-12-01T00:00:00Z", false)
+		mustNil(t, store.UpsertGithubSeenItem("acme", "repo", item))
+		mustNil(t, scanTestActor(host, core.DefaultGithubWatchConfig(), alwaysEnabledPollControl(), &actor, &owner, map[ownerRepo]int64{}))
+		subscribers := githubSubscriptions(t, int64(entry.number))
+		assertEqual(t, len(subscribers), 1, entry.actorID)
+		assertEqual(t, subscribers[0].SessionID, "owner", entry.actorID)
+		assertEqual(t, subscribers[0].Role, entry.role, entry.actorID)
 	}
-	capture := must(jsonvalue.Parse(must(os.ReadFile(path))))
-	counts := map[string]any{}
-	examples := []any{}
-	captured, _ := jsonArray(jsonIndex(capture, "items"))
-	since, _ := jsonStr(jsonIndex(capture, "since"))
-	for _, entry := range captured {
-		item, ok := parseGithubItem(jsonIndex(entry, "item"))
+}
+
+func TestOpaqueScriptOutputRegistersMatchingFeedCreation(t *testing.T) {
+	if !runIsolatedChild(t) {
+		return
+	}
+	installIsolatedTestWriter(t)
+	session := saveTestSession(t, "opaque-create")
+	saveTool(t, session.ID, "python open.py", "https://github.com/acme/repo/issues/20", "completed")
+	item := seenGithubItem(t, 20, "item", "2026-01-01T00:00:00Z", false)
+	item.Author = "watcher-bot"
+	mustNil(t, store.UpsertGithubSeenItem("acme", "repo", item))
+	api, server := startFakeGithub(t, newFakeGithub(t))
+	defer server.Close()
+	config := core.DefaultGithubWatchConfig()
+	config.APIBase = api.base
+	mustNil(t, scanTestActor(testHost{}, config, alwaysEnabledPollControl(), &session, &session, map[ownerRepo]int64{}))
+	subscriptions := githubSubscriptions(t, 20)
+	assertEqual(t, len(subscriptions), 1)
+	assertEqual(t, subscriptions[0].Role, store.GithubSubscriptionRoleCreator)
+}
+
+func TestUnsettledToolIsRetriedAfterItSettles(t *testing.T) {
+	if !runIsolatedChild(t) {
+		return
+	}
+	installIsolatedTestWriter(t)
+	session := saveTestSession(t, "settling")
+	item := seenGithubItem(t, 10, "item", "2025-12-01T00:00:00Z", true)
+	mustNil(t, store.UpsertGithubSeenItem("acme", "repo", item))
+	command := "gh pr create -R acme/repo"
+	url := "https://github.com/acme/repo/pull/10"
+	host := testHost{}
+	saveTool(t, session.ID, command, url, "in_progress")
+	mustNil(t, scanTestActor(host, core.DefaultGithubWatchConfig(), alwaysEnabledPollControl(), &session, &session, map[ownerRepo]int64{}))
+	assertTrue(t, len(githubSubscriptions(t, 10)) == 0, "an unsettled tool must not subscribe")
+	saveTool(t, session.ID, command, url, "completed")
+	mustNil(t, scanTestActor(host, core.DefaultGithubWatchConfig(), alwaysEnabledPollControl(), &session, &session, map[ownerRepo]int64{}))
+	assertEqual(t, len(githubSubscriptions(t, 10)), 1)
+}
+
+func withProjectRepo(session *core.SessionRecord, owner, repo string) {
+	session.Project = &core.ProjectBundleSnapshot{
+		Bundle: core.ProjectBundle{
+			PrimaryRepo: "primary",
+			Repositories: []core.ProjectRepository{{
+				ID:          "primary",
+				Github:      ptr(owner + "/" + repo),
+				Destination: "primary",
+			}},
+		},
+		Identities:     map[string]core.RepositoryIdentity{"primary": core.RepositoryIdentityGithub{Owner: owner, Repository: repo}},
+		NetworkSources: map[string]core.NetworkGitSource{},
+	}
+}
+
+func TestOpaqueMissingItemDefersUntilALaterFeedObservation(t *testing.T) {
+	if !runIsolatedChild(t) {
+		return
+	}
+	installIsolatedTestWriter(t)
+	session := store.TestSession("opaque-pending", "project")
+	withProjectRepo(&session, "acme", "repo")
+	mustNil(t, store.SaveSession(&session))
+	saveTool(t, session.ID, "python open.py", "https://github.com/acme/repo/issues/20", "completed")
+	host := testHost{}
+	config := core.DefaultGithubWatchConfig()
+	key := ownerRepo{Owner: "acme", Repo: "repo"}
+	observations := map[ownerRepo]int64{key: 1_767_225_600_000}
+	mustNil(t, scanTestActor(host, config, alwaysEnabledPollControl(), &session, &session, observations))
+	assertTrue(t, hasToolBatch(t, session.ID), "the tool must wait for a later feed observation")
+	observations[key] = 1_767_225_601_000
+	mustNil(t, scanTestActor(host, config, alwaysEnabledPollControl(), &session, &session, observations))
+	assertTrue(t, !hasToolBatch(t, session.ID), "the later observation settles the tool")
+}
+
+func TestCrossRepoCommentHydratesOnlyTheItemAndDeliversReplies(t *testing.T) {
+	if !runIsolatedChild(t) {
+		return
+	}
+	installIsolatedTestWriter(t)
+	session := store.TestSession("cross-repo", "project")
+	withProjectRepo(&session, "acme", "frontend")
+	mustNil(t, store.SaveSession(&session))
+	saveTool(t, session.ID, "gh issue comment 77 -R acme/backend --body hello", "", "completed")
+	fake := newFakeGithub(t)
+	fake.mu.Lock()
+	item := githubItem(77, 77, "old issue", "2025-01-01T00:00:00Z", false)
+	item["updated_at"] = "2026-01-02T00:00:00Z"
+	fake.items = append(fake.items, item)
+	fake.timelines[77] = []map[string]any{{"event": "commented", "id": 88, "created_at": "2026-01-02T00:00:00Z", "user": map[string]any{"login": "other"}, "body": "reply"}}
+	fake.mu.Unlock()
+	api, server := startFakeGithub(t, fake)
+	defer server.Close()
+	config := core.DefaultGithubWatchConfig()
+	config.APIBase = api.base
+	host := testHost{}
+	mustNil(t, scanTestActor(host, config, alwaysEnabledPollControl(), &session, &session, map[ownerRepo]int64{}))
+	state := core.NewStateState()
+	state.Sessions.Insert(session.ID, session)
+	mustNil(t, pollCycle(context.Background(), host, GithubWatchSnapshot{Enabled: true, Config: config, State: state}))
+	fake.mu.Lock()
+	assertTrue(t, slices.Equal(fake.itemRequests, []uint64{77, 77}), "item requests ", fake.itemRequests)
+	assertEqual(t, len(fake.feedQueries), 0)
+	assertTrue(t, slices.Equal(fake.timelineRequests, []uint64{77}), "timeline requests ", fake.timelineRequests)
+	fake.mu.Unlock()
+	assertEqual(t, len(pendingMailboxEvents(t, 100)), 1)
+}
+
+func TestSubscriberReceivesOtherOwnersExactActionDuringOwnTurn(t *testing.T) {
+	if !runIsolatedChild(t) {
+		return
+	}
+	installIsolatedTestWriter(t)
+	a := saveTestSession(t, "creator-a")
+	b := saveTestSession(t, "participant-b")
+	worker := saveTestSession(t, "worker-a")
+	item := seenGithubItem(t, 10, "item", "2025-12-01T00:00:00Z", true)
+	item.UpdatedAt = "2026-01-01T00:00:02Z"
+	mustNil(t, store.UpsertGithubSeenItem("acme", "repo", item))
+	must(store.CommitGithubWatchRegistration(registration("acme", "repo", &a, 0, item, store.GithubSubscriptionRoleCreator, item.CreatedAt, nil)))
+	host := testHost{}
+	saveTool(t, b.ID, "gh pr comment 10 -R acme/repo --body hello", "https://github.com/acme/repo/pull/10#issuecomment-300", "completed")
+	mustNil(t, scanTestActor(host, core.DefaultGithubWatchConfig(), alwaysEnabledPollControl(), &b, &b, map[ownerRepo]int64{}))
+	saveTool(t, worker.ID, "gh pr comment 10 -R acme/repo --body hello", "https://github.com/acme/repo/pull/10#issuecomment-301", "completed")
+	mustNil(t, scanTestActor(host, core.DefaultGithubWatchConfig(), alwaysEnabledPollControl(), &worker, &a, map[ownerRepo]int64{}))
+	mustNil(t, store.SeedGithubTestTurns(b.ID, 1, 2, 1_767_225_600_000))
+	fake := newFakeGithub(t)
+	fake.mu.Lock()
+	fake.timelines[10] = []map[string]any{
+		{"event": "commented", "id": 100, "created_at": "2025-12-31T23:59:59Z", "user": map[string]any{"login": "other"}, "body": "history"},
+		{"event": "commented", "id": 301, "created_at": "2026-01-01T00:00:01Z", "user": map[string]any{"login": "watcher-bot"}, "body": "a's comment"},
+	}
+	fake.mu.Unlock()
+	api, server := startFakeGithub(t, fake)
+	defer server.Close()
+	mustNil(t, pollRepositoryTimelines(context.Background(), "acme", "repo", api))
+	rows := pendingMailboxEvents(t, 100)
+	assertTrue(t, !slices.ContainsFunc(rows, func(r store.MailboxOutboxEntry) bool {
+		return r.TargetSessionID == a.ID && strings.Contains(r.EventKey, "comment:301")
+	}), "the creator's own action must not reach it")
+	assertTrue(t, !slices.ContainsFunc(rows, func(r store.MailboxOutboxEntry) bool {
+		return r.TargetSessionID == b.ID && strings.Contains(r.EventKey, "comment:100")
+	}), "history before the participant's subscription must not reach it")
+	index := slices.IndexFunc(rows, func(r store.MailboxOutboxEntry) bool {
+		return r.TargetSessionID == b.ID && strings.Contains(r.EventKey, "comment:301")
+	})
+	assertTrue(t, index >= 0, "the participant must receive the other owner's action")
+	event := decodeMailboxEvent(t, rows[index].EventJSON)
+	assertTrue(t, event.Wake, "the event must wake the participant")
+	comment, ok := event.Body.(core.MailboxEventBodyGithubComment)
+	assertTrue(t, ok && comment.Recipient == core.LifecycleRecipientInterested, "body ", event.Body)
+	fake.mu.Lock()
+	assertEqual(t, len(fake.commentQueries), 1)
+	fake.mu.Unlock()
+}
+
+func TestClearFencesInflightRegistrationAndOldWorkerAction(t *testing.T) {
+	if !runIsolatedChild(t) {
+		return
+	}
+	installIsolatedTestWriter(t)
+	owner := saveTestSession(t, "cleared-owner")
+	worker := saveTestSession(t, "old-worker")
+	saveTool(t, worker.ID, "gh issue comment 10 -R acme/repo --body old", "https://github.com/acme/repo/issues/10#issuecomment-1", "completed")
+	item := seenGithubItem(t, 10, "item", "2025-01-01T00:00:00Z", false)
+	mustNil(t, store.UpsertGithubSeenItem("acme", "repo", item))
+	stale := registration("acme", "repo", &owner, 0, item, store.GithubSubscriptionRoleCreator, item.CreatedAt, nil)
+	clear := core.MaterializedSessionMutation{
+		ClearMailbox: true,
+		Transcript: []core.TranscriptMutation{core.TranscriptMutationUpsert{Item: core.TranscriptItem{
+			StableID:        core.ContextBoundaryPrefix + "clear",
+			Position:        1,
+			CreatedAtMs:     1_767_225_602_000,
+			LastChangedAtMs: 1_767_225_602_000,
+			Body:            core.TranscriptBodySystem{Text: "clear"},
+		}}},
+	}
+	must(store.ApplyProjectionEvent(owner.ID, 1, "", strings.Repeat("1", 64), &clear))
+	assertTrue(t, !must(store.CommitGithubWatchRegistration(stale)), "a registration from before the clear must be refused")
+	mustNil(t, scanTestActor(testHost{}, core.DefaultGithubWatchConfig(), alwaysEnabledPollControl(), &worker, &owner, map[ownerRepo]int64{}))
+	assertTrue(t, len(githubSubscriptions(t, 10)) == 0, "a worker action from before the clear must not subscribe")
+}
+
+func TestTransientHydrationFailureKeepsToolCursorForRetry(t *testing.T) {
+	if !runIsolatedChild(t) {
+		return
+	}
+	installIsolatedTestWriter(t)
+	session := saveTestSession(t, "hydrate-retry")
+	saveTool(t, session.ID, "gh issue comment 77 -R acme/repo --body hi", "", "completed")
+	fake := newFakeGithub(t)
+	fake.mu.Lock()
+	fake.fail[77] = true
+	fake.items = append(fake.items, githubItem(77, 77, "old", "2025-01-01T00:00:00Z", false))
+	fake.mu.Unlock()
+	api, server := startFakeGithub(t, fake)
+	defer server.Close()
+	config := core.DefaultGithubWatchConfig()
+	config.APIBase = api.base
+	host := testHost{}
+	mustNil(t, scanTestActor(host, config, alwaysEnabledPollControl(), &session, &session, map[ownerRepo]int64{}))
+	assertTrue(t, hasToolBatch(t, session.ID), "a failed hydration must keep the tool for retry")
+	fake.mu.Lock()
+	delete(fake.fail, 77)
+	fake.mu.Unlock()
+	mustNil(t, scanTestActor(host, config, alwaysEnabledPollControl(), &session, &session, map[ownerRepo]int64{}))
+	assertEqual(t, len(githubSubscriptions(t, 77)), 1)
+}
+
+func TestMissingItemDoesNotWedgeScanAndGoneTimelineDoesNotFail(t *testing.T) {
+	if !runIsolatedChild(t) {
+		return
+	}
+	installIsolatedTestWriter(t)
+	session := saveTestSession(t, "gone-item")
+	saveTool(t, session.ID, "gh issue comment 77 -R acme/repo --body hi", "", "completed")
+	fake := newFakeGithub(t)
+	api, server := startFakeGithub(t, fake)
+	defer server.Close()
+	config := core.DefaultGithubWatchConfig()
+	config.APIBase = api.base
+	mustNil(t, scanTestActor(testHost{}, config, alwaysEnabledPollControl(), &session, &session, map[ownerRepo]int64{}))
+	assertTrue(t, !hasToolBatch(t, session.ID), "a missing item must not wedge the scan")
+	assertTrue(t, len(githubSubscriptions(t, 77)) == 0, "a missing item must not subscribe")
+	item := seenGithubItem(t, 78, "gone", "2026-01-01T00:00:00Z", false)
+	item.UpdatedAt = "2026-01-02T00:00:00Z"
+	mustNil(t, store.UpsertGithubSeenItem("acme", "repo", item))
+	must(store.CommitGithubWatchRegistration(registration("acme", "repo", &session, 0, item, store.GithubSubscriptionRoleCreator, item.CreatedAt, nil)))
+	fake.mu.Lock()
+	fake.gone[78] = true
+	fake.mu.Unlock()
+	mustNil(t, pollRepositoryTimelines(context.Background(), "acme", "repo", api))
+	assertEqual(t, len(pendingMailboxEvents(t, 100)), 0)
+}
+
+func TestDisabledPollDoesNotCommitScannedTool(t *testing.T) {
+	if !runIsolatedChild(t) {
+		return
+	}
+	installIsolatedTestWriter(t)
+	session := saveTestSession(t, "disabled")
+	saveTool(t, session.ID, "gh issue comment 10 -R acme/repo --body hi", "", "completed")
+	item := seenGithubItem(t, 10, "issue", "2025-01-01T00:00:00Z", false)
+	mustNil(t, store.UpsertGithubSeenItem("acme", "repo", item))
+	err := scanTestActor(testHost{}, core.DefaultGithubWatchConfig(), newPollControl(func() bool { return false }), &session, &session, map[ownerRepo]int64{})
+	assertTrue(t, err != nil && isGithubEventsDisabled(err), "error ", err)
+	assertTrue(t, len(githubSubscriptions(t, 10)) == 0, "a disabled poll must not subscribe")
+	assertTrue(t, hasToolBatch(t, session.ID), "a disabled poll must keep the tool")
+}
+
+// Hard-won: b4476dc76: same-account actions during a session turn were echoed to the actor.
+func TestOwnActivityWithoutExactActionUsesTurnWindow(t *testing.T) {
+	if !runIsolatedChild(t) {
+		return
+	}
+	installIsolatedTestWriter(t)
+	owner := saveTestSession(t, "turn-owner")
+	item := seenGithubItem(t, 10, "issue", "2025-01-01T00:00:00Z", false)
+	item.UpdatedAt = "2026-01-01T00:00:02Z"
+	mustNil(t, store.UpsertGithubSeenItem("acme", "repo", item))
+	must(store.CommitGithubWatchRegistration(registration("acme", "repo", &owner, 0, item, store.GithubSubscriptionRoleCreator, item.CreatedAt, nil)))
+	mustNil(t, store.SeedGithubTestTurns(owner.ID, 1, 2, 1_767_225_600_000))
+	fake := newFakeGithub(t)
+	fake.mu.Lock()
+	fake.timelines[10] = []map[string]any{{"event": "commented", "id": 301, "created_at": "2026-01-01T00:00:01Z", "user": map[string]any{"login": "watcher-bot"}, "body": "own"}}
+	fake.mu.Unlock()
+	api, server := startFakeGithub(t, fake)
+	defer server.Close()
+	mustNil(t, pollRepositoryTimelines(context.Background(), "acme", "repo", api))
+	assertEqual(t, len(pendingMailboxEvents(t, 100)), 0)
+}
+
+// Hard-won: 5f5e74082: a merged pull request could appear only as a close in its timeline.
+func TestCloseAtMergeTimeIsReportedAsMerge(t *testing.T) {
+	if !runIsolatedChild(t) {
+		return
+	}
+	installIsolatedTestWriter(t)
+	owner := saveTestSession(t, "merge-owner")
+	item := seenGithubItem(t, 10, "pull", "2026-01-01T00:00:00Z", true)
+	item.UpdatedAt = "2026-01-01T00:00:10Z"
+	mustNil(t, store.UpsertGithubSeenItem("acme", "repo", item))
+	must(store.CommitGithubWatchRegistration(registration("acme", "repo", &owner, 0, item, store.GithubSubscriptionRoleCreator, item.CreatedAt, nil)))
+	fake := newFakeGithub(t)
+	fake.mu.Lock()
+	fake.timelines[10] = []map[string]any{{"event": "closed", "id": 31, "created_at": "2026-01-01T00:00:05Z", "actor": map[string]any{"login": "merger"}}}
+	fake.pulls[10] = map[string]any{"merged_at": "2026-01-01T00:00:05Z"}
+	fake.mu.Unlock()
+	api, server := startFakeGithub(t, fake)
+	defer server.Close()
+	mustNil(t, pollRepositoryTimelines(context.Background(), "acme", "repo", api))
+	rows := pendingMailboxEvents(t, 100)
+	event := decodeMailboxEvent(t, rows[0].EventJSON)
+	lifecycle, ok := event.Body.(core.MailboxEventBodyGithubPullRequestLifecycle)
+	assertTrue(t, ok && lifecycle.Change == core.MailboxPullRequestChangeMerged, "body ", event.Body)
+	fake.mu.Lock()
+	assertTrue(t, slices.Equal(fake.pullRequests, []uint64{10}), "pull requests ", fake.pullRequests)
+	fake.mu.Unlock()
+}
+
+// Hard-won: review f2c1683: later review-comment reads must not advance the timeline cursor.
+func TestTimelineSourcesKeepIndependentCursorsAndEventIDs(t *testing.T) {
+	at := "2026-01-01T00:00:00Z"
+	watch := store.GithubItemWatch{
+		Owner: "acme", Repo: "repo", Number: 10, Kind: "pull_request", Title: "title", URL: "url",
+		CreatedAt: at, TimelineAt: at, TimelineID: 0, ReviewCommentsAt: at, ReviewCommentsID: 0,
+		ProcessedAt: at, RecordedUpdatedAt: nil,
+	}
+	events := []any{
+		jsonValueOf(t, map[string]any{"event": "commented", "id": 7, "created_at": "2026-01-01T00:00:01Z", "user": map[string]any{"login": "a"}, "body": "hello"}),
+	}
+	comments := []any{
+		jsonValueOf(t, map[string]any{"id": 9, "created_at": "2026-01-01T00:00:02Z", "updated_at": "2026-01-01T00:00:02Z", "user": map[string]any{"login": "b"}, "body": "review"}),
+	}
+	mapped := must(mapItemActivity(&watch, events, comments, nil))
+	assertEqual(t, mapped.cursorID, 7)
+	assertEqual(t, mapped.reviewCommentsID, 9)
+	var ids []*int64
+	for _, event := range mapped.events {
+		ids = append(ids, event.GithubID)
+	}
+	assertTrue(t, len(ids) == 2 && ids[0] != nil && *ids[0] == 7 && ids[1] != nil && *ids[1] == 9, "event IDs ", ids)
+}
+
+func TestOwnershipFollowsWorkerAncestryAndRejectsCyclesAndReviewers(t *testing.T) {
+	child := func(id, parent, kind string, orchestrator bool) core.SubagentMetadata {
+		var metadata core.SubagentMetadata
+		mustNil(t, json.Unmarshal(must(json.Marshal(map[string]any{
+			"kind": kind, "child_session_id": id, "parent_session_id": parent,
+			"task_name": "task", "profile_id": "profile", "working_directory": "/tmp",
+			"request_key": id, "created_at": "2026-01-01T00:00:00Z", "supervisor": orchestrator,
+		})), &metadata))
+		return metadata
+	}
+	ownerID := func(state *core.StateState, actor string) string {
+		owner, ok := resolveSubscriptionOwner(state, actor)
 		if !ok {
-			t.Fatal("captured item is not a GitHub item")
+			return ""
 		}
-		watch := store.GithubItemWatch{
-			Owner:             "brokkai",
-			Repo:              "bifrost-dev",
-			Number:            item.Number,
-			CreatorSessionID:  ptr("dry-run"),
-			Kind:              item.Kind,
-			Title:             item.Title,
-			URL:               item.URL,
-			CreatedAt:         item.CreatedAt,
-			TimelineAt:        since,
-			TimelineID:        0,
-			ReviewCommentsAt:  since,
-			ReviewCommentsID:  0,
-			ProcessedAt:       "",
-			RecordedUpdatedAt: ptr(item.UpdatedAt),
-		}
-		comments, _ := jsonArray(jsonIndex(entry, "review_comments"))
-		timeline, _ := jsonArray(jsonIndex(entry, "timeline"))
-		var mergedAt *string
-		if at, ok := jsonStr(jsonIndex(jsonIndex(entry, "pull"), "merged_at")); ok {
-			mergedAt = &at
-		}
-		mapped := must(mapItemActivity(&watch, timeline, comments, mergedAt))
-		for _, event := range mapped.events {
-			body := must(jsonvalue.Parse(must(jsonvalue.Marshal(event.Body))))
-			kind, _ := jsonStr(jsonIndex(body, "type"))
-			count, _ := counts[kind].(int)
-			counts[kind] = count + 1
-			if len(examples) < 12 {
-				// No titles, comment text, review text, or user logins leave this test.
-				examples = append(examples, jsonvalue.Object{
-					{Key: "key", Value: event.Key},
-					{Key: "type", Value: kind},
-					{Key: "at", Value: event.Timestamp},
-				})
-			}
-		}
+		return owner.ID
 	}
-	summary := must(jsonvalue.Marshal(jsonvalue.Object{
-		{Key: "items", Value: len(captured)},
-		{Key: "since", Value: jsonIndex(capture, "since")},
-		{Key: "counts", Value: jsonvalue.ObjectOf(counts)},
-		{Key: "examples", Value: examples},
-	}))
-	fmt.Println("DRY_RUN " + string(summary))
+	state := core.NewStateState()
+	for _, id := range []string{"root", "orchestrator", "worker", "reviewer", "oracle"} {
+		state.Sessions.Insert(id, store.TestSession(id, "project"))
+	}
+	state.Subagents.Insert("orchestrator", child("orchestrator", "root", "worker", true))
+	state.Subagents.Insert("worker", child("worker", "orchestrator", "worker", false))
+	state.Subagents.Insert("reviewer", child("reviewer", "root", "reviewer", false))
+	assertEqual(t, ownerID(&state, "worker"), "orchestrator")
+	state.Subagents.Insert("oracle", child("oracle", "root", "oracle", false))
+	assertEqual(t, ownerID(&state, "root"), "root")
+	assertEqual(t, ownerID(&state, "orchestrator"), "orchestrator")
+	_, ok := resolveSubscriptionOwner(&state, "reviewer")
+	assertTrue(t, !ok, "a reviewer has no subscription owner")
+	_, ok = resolveSubscriptionOwner(&state, "oracle")
+	assertTrue(t, !ok, "an oracle has no subscription owner")
+	state.Subagents.GetMut("worker").ParentSessionID = "root"
+	assertEqual(t, ownerID(&state, "worker"), "root")
+	state.Subagents.GetMut("worker").ParentSessionID = "orchestrator"
+	state.Sessions.GetMut("orchestrator").NoGithubEvents = true
+	_, ok = resolveSubscriptionOwner(&state, "worker")
+	assertTrue(t, !ok, "an owner without GitHub events takes no subscription")
+	state.Subagents.GetMut("worker").ParentSessionID = "worker"
+	_, ok = resolveSubscriptionOwner(&state, "worker")
+	assertTrue(t, !ok, "a cycle has no subscription owner")
 }

@@ -1,4 +1,4 @@
-// Port of mj-github-relevance/src/github_student/runtime.rs.
+// Port of mj-github-relevance/src/onnx_runtime/runtime.rs.
 
 // One native-runtime mechanism on every install: official pinned downloads,
 // verified and atomically cached by the same preparation owner as the model.
@@ -89,7 +89,7 @@ func (f *runtimeFile) UnmarshalJSON(data []byte) error {
 	return json.Unmarshal(data, (*wire)(f))
 }
 
-//go:embed data/github_student/runtime.json
+//go:embed data/onnx_runtime/runtime.json
 var runtimeManifestJSON []byte
 
 var pinnedRuntimeManifestValue = sync.OnceValue(func() *runtimeManifest {
@@ -151,9 +151,9 @@ func target() (string, error) {
 		return "x86_64-pc-windows-msvc", nil
 	default:
 		return "", &preparationFailure{
-			kind:   StudentFailureKindLoad,
+			kind:   FailureKindLoad,
 			cause:  fmt.Sprintf("local GitHub scoring is unavailable on %s/%s", os, arch),
-			notice: StudentNoticePlatformUnsupported{},
+			notice: RuntimeNoticePlatformUnsupported{},
 		}
 	}
 }
@@ -189,13 +189,6 @@ var runtimeSelection atomic.Pointer[selection]
 func directmlSelected() bool {
 	selected := runtimeSelection.Load()
 	return selected != nil && selected.directml
-}
-
-func gpuRequiresRestart() bool {
-	selected := runtimeSelection.Load()
-	return selected != nil &&
-		((runtime.GOOS == "windows" && !selected.directml) ||
-			(runtime.GOOS == "linux" && runtime.GOARCH == "amd64" && !selected.cuda))
 }
 
 func cudaSelected() bool {
@@ -240,7 +233,7 @@ func prepareSelected(ctx context.Context, root string, useGPU bool, notice Notic
 			return "", err
 		}
 		if runtimeSelection.CompareAndSwap(nil, &choice) && len(choice.missing) > 0 {
-			notice(StudentNoticeCUDALibrariesMissing{Missing: slices.Clone(choice.missing)})
+			notice(RuntimeNoticeCudaLibrariesMissing{Missing: slices.Clone(choice.missing)})
 		}
 	}
 	selected := runtimeSelection.Load()
@@ -316,10 +309,10 @@ func preparePlatform(ctx context.Context, root, target string, platform runtimeP
 		archive := &platform.Archives[i]
 		path := filepath.Join(staging.path(), fmt.Sprintf("download-%d", i))
 		if err := verifyFile(path, archive.Bytes, archive.SHA256); err != nil {
-			return "", preparationFailureError(StudentFailureKindVerification, err, nil)
+			return "", preparationFailureError(FailureKindVerification, err, nil)
 		}
 		if err := extract(path, archive, staging.path()); err != nil {
-			return "", preparationFailureError(StudentFailureKindVerification, err, nil)
+			return "", preparationFailureError(FailureKindVerification, err, nil)
 		}
 		if err := os.Remove(path); err != nil {
 			return "", err

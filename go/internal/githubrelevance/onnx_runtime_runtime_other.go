@@ -2,7 +2,7 @@
 
 package githubrelevance
 
-// Port of mj-github-relevance/src/github_student/runtime.rs: Rust defines
+// Port of mj-github-relevance/src/onnx_runtime/runtime.rs: Rust defines
 // the DirectX 12 probe only on Windows.
 func directx12Available() bool { return false }
 
