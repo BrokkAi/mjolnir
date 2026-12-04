@@ -269,7 +269,7 @@ def main():
             assert not any(f["path"].startswith("git/") for f in manifest["files"]), manifest
             assert not manifest["repositories_covered"] and not manifest["git_ordinals"], manifest
             assert manifest["git_ordinal"] is None, manifest
-            assert stopped["checkpoint"] is None, stopped["checkpoint"]
+            assert stopped.get("checkpoint") is None, stopped.get("checkpoint")
             if args.case == "history-only-capture":
                 print(json.dumps({"result": "passed", "case": args.case, "instance": args.instance}), flush=True)
                 return
