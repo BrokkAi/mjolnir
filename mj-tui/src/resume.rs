@@ -2735,7 +2735,7 @@ pub(crate) fn render_resume_dialog(
                 Some(state) => format!("No {} sessions", state.label()),
                 None => "No live sessions".to_owned(),
             },
-            (ResumeTab::Hel, _, true) => "No stopped Mjolnir sessions".to_owned(),
+            (ResumeTab::Hel, _, true) => "No suspended sessions".to_owned(),
             (ResumeTab::Import, _, true) => "No importable sessions".to_owned(),
             (ResumeTab::Archive, _, true) => "No archived sessions".to_owned(),
             _ => empty_search_message(dashboard, dialog),
@@ -2939,7 +2939,7 @@ fn resume_tab_labels(dashboard: &DashboardState, dialog: &ResumeDialog) -> Vec<S
     let searching = !dialog.search.is_empty();
     [
         (ResumeTab::Live, "Live"),
-        (ResumeTab::Hel, "Mjolnir"),
+        (ResumeTab::Hel, "Suspended"),
         (ResumeTab::Import, "Import"),
         (ResumeTab::Archive, "Archived"),
     ]
@@ -3019,7 +3019,7 @@ fn resume_list_title(
                 Span::raw(format!("Live sessions · {} · newest first", state.label()))
             }
             (ResumeTab::Live, None) => Span::raw("Live sessions · every workspace · newest first"),
-            (ResumeTab::Hel, _) => Span::raw("Mjolnir sessions · newest first"),
+            (ResumeTab::Hel, _) => Span::raw("Suspended sessions · newest first"),
             (ResumeTab::Import, _) => Span::raw("Importable sessions · newest first"),
             (ResumeTab::Archive, _) => Span::raw("Archived sessions · newest first"),
         });
@@ -3149,7 +3149,7 @@ fn match_count(rows: usize) -> String {
 fn empty_search_message(dashboard: &DashboardState, dialog: &ResumeDialog) -> String {
     let hits = dashboard.resume_hit_counts;
     let elsewhere = [
-        (ResumeTab::Hel, "Mjolnir"),
+        (ResumeTab::Hel, "Suspended"),
         (ResumeTab::Import, "Import"),
         (ResumeTab::Archive, "Archived"),
     ]

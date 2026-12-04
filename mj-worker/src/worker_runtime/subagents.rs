@@ -295,6 +295,59 @@ pub(super) fn configure_dsh_native_subagents(
         .with_context(|| format!("write DSH home patch {}", path.display()))
 }
 
+pub(super) fn configure_mcode_native_subagents(
+    root: &Path,
+    session_id: &str,
+    home: &Path,
+    suppress_native: bool,
+) -> Result<()> {
+    use yaml_rust2::{Yaml, YamlEmitter, YamlLoader, yaml::Hash};
+
+    if !private_staged_home(root, session_id, home) {
+        return Ok(());
+    }
+    let path = home.join("config.yaml");
+    anyhow::ensure!(
+        regular_file_or_absent(&path),
+        "mcode configuration is not a regular file"
+    );
+    let input = std::fs::read_to_string(&path)
+        .with_context(|| format!("read mcode configuration {}", path.display()))?;
+    let mut docs = YamlLoader::load_from_str(&input).context("parse mcode configuration")?;
+    anyhow::ensure!(
+        docs.len() == 1,
+        "mcode configuration must contain one document"
+    );
+    let mut node = &mut docs[0];
+    for key in ["agents", "default", "features"] {
+        let Yaml::Hash(map) = node else {
+            anyhow::bail!("mcode configuration must contain mappings")
+        };
+        node = map
+            .entry(Yaml::String(key.to_owned()))
+            .or_insert_with(|| Yaml::Hash(Hash::new()));
+    }
+    let Yaml::Hash(features) = node else {
+        anyhow::bail!("mcode features must be a mapping")
+    };
+    // `delegation` gates task and task_append; `mavis` gates session_create,
+    // the assignment tools and cron/self_reminder scheduling, which start work
+    // outside Mjolnir's child lifecycle too. task_query, task_output and
+    // task_stop stay: they also manage background shell commands.
+    for feature in ["delegation", "mavis"] {
+        features.insert(
+            Yaml::String(feature.into()),
+            Yaml::Boolean(!suppress_native),
+        );
+    }
+    let mut output = String::new();
+    YamlEmitter::new(&mut output)
+        .dump(&docs[0])
+        .context("render mcode configuration")?;
+    mj_core::config::atomic_write(&path, output.as_bytes())
+        .with_context(|| format!("write mcode configuration {}", path.display()))
+}
+
 /// Kimi binds stdio servers to a runtime through its private MCP profile.
 #[cfg(test)]
 fn configure_kimi_subagent_mcp(

@@ -3656,7 +3656,39 @@ async fn apply_profile_configuration(
             .context("prepare DSH profile")?;
             false // DSH receives its MCP servers through ACP.
         }
-        HarnessKind::Grok | HarnessKind::Muse | HarnessKind::Mcode => false,
+        HarnessKind::Mcode => {
+            let budget = preparation_step(
+                root,
+                status,
+                "harness-profile",
+                LOCAL_PREPARATION_STEP_TIMEOUT,
+                cancel,
+            )
+            .await?;
+            let home = credentials
+                .as_ref()
+                .map_err(|message| anyhow::anyhow!("{message}"))?
+                .home
+                .clone();
+            let root = root.to_owned();
+            let session_id = config.session_id.clone();
+            let suppress_native = config.subagents.suppresses_native();
+            bounded_blocking_preparation_step(&budget, cancel, move |step_cancel| {
+                if step_cancel.is_cancelled() {
+                    bail!("preparation cancelled before configuring the mcode profile");
+                }
+                super::subagents::configure_mcode_native_subagents(
+                    &root,
+                    &session_id,
+                    &home,
+                    suppress_native,
+                )
+            })
+            .await
+            .context("prepare mcode profile")?;
+            false
+        }
+        HarnessKind::Grok | HarnessKind::Muse => false,
     };
     let mut cache_environment = base_environment.clone();
     cache_environment.extend(config.environment.clone());
@@ -5466,6 +5498,44 @@ mod preparation_tests {
                 mj_core::harness_runtime::dsh_native_subagents_patch(policy.suppresses_native()),
                 "{policy:?}"
             );
+        }
+        config.harness = HarnessKind::Mcode;
+        config.environment = BTreeMap::from([(
+            HarnessKind::Mcode.home_env().to_owned(),
+            home.to_str().unwrap().to_owned(),
+        )]);
+        let mcode_config = home.join("config.yaml");
+        std::fs::write(&mcode_config, "defaultModel: minimax_api/MiniMax-M4\n").unwrap();
+        assert_eq!(
+            mj_core::subagent::SubagentPolicy::default_for(HarnessKind::Mcode),
+            mj_core::subagent::SubagentPolicy::Native
+        );
+        for policy in [
+            mj_core::subagent::SubagentPolicy::None,
+            mj_core::subagent::SubagentPolicy::Native,
+            mj_core::subagent::SubagentPolicy::Mjolnir {
+                orchestrators: false,
+                straightforward: None,
+                subtle: None,
+            },
+        ] {
+            config.subagents = policy.clone();
+            apply(&mut config).await;
+            let config = yaml_rust2::YamlLoader::load_from_str(
+                &std::fs::read_to_string(&mcode_config).unwrap(),
+            )
+            .unwrap();
+            assert_eq!(
+                config[0]["defaultModel"].as_str(),
+                Some("minimax_api/MiniMax-M4")
+            );
+            for feature in ["delegation", "mavis"] {
+                assert_eq!(
+                    config[0]["agents"]["default"]["features"][feature].as_bool(),
+                    Some(!policy.suppresses_native()),
+                    "{feature} under {policy:?}"
+                );
+            }
         }
     }
 

@@ -1,4 +1,13 @@
 === Top-level Sessions (108x26) ===
+╭ Notifications (0) ──────────────────────────────────────────────────────────────────────────────── ▁   ▄ ╮
+│Nothing needs you                                                                                         │
+│                                                                                                          │
+│                                                                                                          │
+│                                                                                                          │
+│                                                                                                          │
+│                                                                                                          │
+│                                                                                                          │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────────╯
 ╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Browse | Conversation ────────────────────────────────── ◇   ⋯───╮
 │ default                            ≡ ││                                                                  │
 ╰──────────────────────────────────────╯│                                                                  │
@@ -15,6 +24,8 @@
 │ + refreshing…                                                                                            ▐
 │OPENAI                                                                                                    │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b then c create · : / ? palette
+=== Depth-two sub-agents (108x26) ===
 ╭ Notifications (0) ──────────────────────────────────────────────────────────────────────────────── ▁   ▄ ╮
 │Nothing needs you                                                                                         │
 │                                                                                                          │
@@ -24,8 +35,6 @@
 │                                                                                                          │
 │                                                                                                          │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────╯
-Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b then c create · : / ? palette
-=== Depth-two sub-agents (108x26) ===
 ╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Browse | Conversation ────────────────────────────────── ◇   ⋯───╮
 │ Root › Orchestrator               [X]││                                                                  │
 ╰──────────────────────────────────────╯│                                                                  │
@@ -42,6 +51,8 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 │ + refreshing…                                                                                            ▐
 │OPENAI                                                                                                    │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b then c create · : / ? palette
+=== Depth-two reviewers (108x26) ===
 ╭ Notifications (0) ──────────────────────────────────────────────────────────────────────────────── ▁   ▄ ╮
 │Nothing needs you                                                                                         │
 │                                                                                                          │
@@ -51,8 +62,6 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 │                                                                                                          │
 │                                                                                                          │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────╯
-Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b then c create · : / ? palette
-=== Depth-two reviewers (108x26) ===
 ╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Browse | Conversation ────────────────────────────────── ◇   ⋯───╮
 │ Root › Reviewers · Orchestrator   [X]││                                                                  │
 ╰──────────────────────────────────────╯│                                                                  │
@@ -68,14 +77,5 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 │ANTHROPIC                                                                                                 ▐
 │ + refreshing…                                                                                            ▐
 │OPENAI                                                                                                    │
-╰──────────────────────────────────────────────────────────────────────────────────────────────────────────╯
-╭ Notifications (0) ──────────────────────────────────────────────────────────────────────────────── ▁   ▄ ╮
-│Nothing needs you                                                                                         │
-│                                                                                                          │
-│                                                                                                          │
-│                                                                                                          │
-│                                                                                                          │
-│                                                                                                          │
-│                                                                                                          │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────╯
 Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b then c create · : / ? palette

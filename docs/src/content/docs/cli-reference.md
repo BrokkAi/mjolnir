@@ -406,8 +406,9 @@ agent must not see what happened after a commit, for example to review a pull
 request as it stood. See
 [Start without later history](/api-reference/#start-without-later-history) for
 what the workspace holds and what the agent can still reach. `--base` must then
-be a full commit ID, the bundle must have one repository, and the session
-cannot be resumed or moved.
+be a full commit ID and the bundle must have one repository. `mj resume` and
+`mj move` keep the limit: the workspace gets back only that history and the
+session's own work.
 
 ```text
 mj new --workspace eval --bundle product --target builder \

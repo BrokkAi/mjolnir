@@ -11,6 +11,7 @@ import {
 } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { SessionRow } from '../../api/types';
+import { copySessionId } from '../../components/copySessionId';
 import { useLifecycleModal } from '../lifecycle/useLifecycleModal';
 import { useSessionStore } from '../../stores/useSessionStore';
 import { useUiStore } from '../../stores/useUiStore';
@@ -290,6 +291,7 @@ export function SessionCard({ session, workspaceName }: SessionCardProps) {
         run: () => useLifecycleModal.getState().openModal({ kind: 'destroy', sessionId: session.id }),
       });
     }
+    list.push({ id: 'copy_session_id', label: 'Copy session ID', run: () => copySessionId(session.id) });
     return list;
 
     function navigateSession() {

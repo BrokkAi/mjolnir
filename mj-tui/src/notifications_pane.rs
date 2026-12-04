@@ -2304,18 +2304,19 @@ pub(crate) mod tests {
             })
             .unwrap();
         let lines = buffer_lines(terminal.backend().buffer());
-        let (x, y) = point(&lines, mj_chat::components::Checkbox::marker(false));
-        assert!(
-            y < dashboard.notifications_area.unwrap().y,
-            "the pressed control belongs to the conversation"
+        let conversation = dashboard.conversation_area.unwrap();
+        let (x, y) = point(
+            &lines[usize::from(conversation.y)..usize::from(conversation.bottom())],
+            mj_chat::components::Checkbox::marker(false),
         );
+        let conversation_checkbox = (x, conversation.y + y);
         chats
             .get_mut("session-2")
             .unwrap()
             .handle_event_result(Event::Mouse(crossterm::event::MouseEvent {
                 kind: MouseEventKind::Down(MouseButton::Left),
-                column: x,
-                row: y,
+                column: conversation_checkbox.0,
+                row: conversation_checkbox.1,
                 modifiers: KeyModifiers::NONE,
             }));
         assert_eq!(
@@ -2432,14 +2433,13 @@ pub(crate) mod tests {
         // Put the competing conversation back before exercising its capture.
         dashboard.set_current_session(Some("session-2"));
         // Hard-won: e1b4abc81: lifecycle-owned conversation capture blocked an unrelated notification form.
-        let (x, y) = point(&lines, mj_chat::components::Checkbox::marker(false));
         chats
             .get_mut("session-2")
             .unwrap()
             .handle_event_result(Event::Mouse(crossterm::event::MouseEvent {
                 kind: MouseEventKind::Down(MouseButton::Left),
-                column: x,
-                row: y,
+                column: conversation_checkbox.0,
+                row: conversation_checkbox.1,
                 modifiers: KeyModifiers::NONE,
             }));
         assert_eq!(
@@ -4209,7 +4209,7 @@ pub(crate) mod tests {
         );
         assert_eq!(dashboard.focus, Focus::Prompt);
         assert_eq!(dashboard.notification_entries().len(), 3);
-        dashboard.focus = Focus::Quota;
+        dashboard.focus = Focus::Sessions;
         dashboard.handle_key(key(KeyCode::Tab));
         assert_eq!(dashboard.focus, Focus::Notifications);
         dashboard.set_pane_size(SupportPane::Targets, PaneSize::Maximized);
