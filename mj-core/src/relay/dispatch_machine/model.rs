@@ -98,9 +98,8 @@ impl State {
         let pending = match &self.machine.pending {
             None => serde_json::Value::Null,
             Some(PendingCommit::Journal) => serde_json::json!(["journal"]),
-            Some(PendingCommit::Claim(snapshot, claims)) => serde_json::json!([
+            Some(PendingCommit::Claim(claims)) => serde_json::json!([
                 "claim",
-                image(snapshot),
                 claims.iter().map(|c| &c.command_id).collect::<Vec<_>>()
             ]),
         };
@@ -120,7 +119,7 @@ impl State {
         };
         serde_json::json!([
             self.with_close,
-            image(&self.machine.committed),
+            self.machine.committed.as_deref().map(image),
             image(&self.durable),
             pending,
             write,
@@ -328,7 +327,7 @@ fn queued_id(snapshot: &RelaySnapshot) -> Option<String> {
         .map(|q| q.command_id.clone())
 }
 fn stage_journal(s: &mut State, id: String, observation: RelayObservation, interruption: bool) {
-    let mut next = s.machine.committed.as_ref().clone();
+    let mut next = s.machine.snapshot().clone();
     if interruption {
         let event = RelayEvent {
             format: super::super::RELAY_EVENT_FORMAT_V2,
@@ -386,12 +385,12 @@ impl Model for RelayModel {
                 out.push(Action::Resend(n));
             }
         }
-        if s.machine.committed.in_place_move_hold.is_some() {
+        if s.machine.snapshot().in_place_move_hold.is_some() {
             out.push(Action::ClearHold);
         } else if s.holds > 0
             && !s
                 .machine
-                .committed
+                .snapshot()
                 .dispatches
                 .values()
                 .any(|d| d.state == RelayDispatchState::Pending && d.command.is_queue_entry())
@@ -410,9 +409,9 @@ impl Model for RelayModel {
             out.extend([Action::Complete, Action::Fail, Action::Interrupt]);
             return;
         }
-        if let Some(id) = pending_id(&s.machine.committed) {
+        if let Some(id) = pending_id(s.machine.snapshot()) {
             out.push(Action::Claim(id));
-        } else if let Some(id) = queued_id(&s.machine.committed) {
+        } else if let Some(id) = queued_id(s.machine.snapshot()) {
             out.push(Action::Start(id));
         }
     }
@@ -453,7 +452,7 @@ impl Model for RelayModel {
             Action::SetHold => {
                 s.holds -= 1;
                 s.hold_seen = true;
-                s.durable = s.machine.committed.as_ref().clone();
+                s.durable = s.machine.snapshot().clone();
                 s.durable.in_place_move_hold = Some(InPlaceMoveHold {
                     reload_phase: None,
                     operation_id: "move".into(),
@@ -463,7 +462,7 @@ impl Model for RelayModel {
                 s.machine = DispatchMachine::new(s.durable.clone());
             }
             Action::ClearHold => {
-                s.durable = s.machine.committed.as_ref().clone();
+                s.durable = s.machine.snapshot().clone();
                 s.durable.in_place_move_hold = None;
                 s.machine = DispatchMachine::new(s.durable.clone());
             }
@@ -471,7 +470,7 @@ impl Model for RelayModel {
                 if id != "close" {
                     s.claimed_under_hold |= s.durable.in_place_move_hold.is_some();
                 }
-                let mut next = s.machine.committed.as_ref().clone();
+                let mut next = s.machine.snapshot().clone();
                 apply(
                     &mut next,
                     &RelayObservation::CommandStarted {
@@ -483,13 +482,13 @@ impl Model for RelayModel {
                 s.machine = DispatchMachine::new(next);
             }
             Action::Claim(id) => {
-                let dispatch = &s.machine.committed.dispatches[&id];
+                let dispatch = &s.machine.snapshot().dispatches[&id];
                 if dispatch.command.is_queue_entry() {
-                    s.claimed_under_hold |= s.machine.committed.in_place_move_hold.is_some();
+                    s.claimed_under_hold |= s.machine.snapshot().in_place_move_hold.is_some();
                 }
                 let claim = ClaimedRelayCommand {
                     command_id: id.clone(),
-                    accepted_ordinal: s.machine.committed.handled_commands[&id].accepted_ordinal,
+                    accepted_ordinal: s.machine.snapshot().handled_commands[&id].accepted_ordinal,
                     command: dispatch.command.clone(),
                     hidden_prompt_context: None,
                     quota_interrupted_input: Vec::new(),
@@ -522,6 +521,7 @@ impl Model for RelayModel {
                             s.durable = snapshot;
                         }
                         let effects = step(&mut s.machine, DispatchEvent::Committed(success));
+                        s.machine = DispatchMachine::new(s.durable.clone());
                         if success
                             && effects
                                 .iter()
@@ -598,7 +598,7 @@ impl Model for RelayModel {
             }
             Action::Receive => {
                 let id = s.send.take().unwrap();
-                let command = &s.machine.committed.dispatches[&id].command;
+                let command = &s.machine.snapshot().dispatches[&id].command;
                 let mut rendered = command
                     .prompt_blocks_for_command(&id)
                     .map(|blocks| blocks.into_owned())
@@ -789,7 +789,7 @@ impl Model for RelayModel {
                 if s.with_close {
                     ids.push("close");
                 }
-                for id in s.machine.committed.handled_commands.keys() {
+                for id in s.machine.snapshot().handled_commands.keys() {
                     if !ids.contains(&id.as_str()) {
                         ids.push(id);
                     }

@@ -15,26 +15,40 @@ pub fn queued_dispatch_held(snapshot: &RelaySnapshot) -> bool {
 /// State for an individual serialized dispatch operation.
 #[derive(Clone, Debug, PartialEq)]
 pub struct DispatchMachine<'a> {
-    committed: Cow<'a, RelaySnapshot>,
+    committed: Option<Cow<'a, RelaySnapshot>>,
     pending: Option<PendingCommit>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 enum PendingCommit {
-    Claim(Box<RelaySnapshot>, Vec<ClaimedRelayCommand>),
+    Claim(Vec<ClaimedRelayCommand>),
     Journal,
 }
 
 impl<'a> DispatchMachine<'a> {
     pub fn new(committed: RelaySnapshot) -> Self {
         Self {
-            committed: Cow::Owned(committed),
+            committed: Some(Cow::Owned(committed)),
             pending: None,
         }
     }
+    fn snapshot(&self) -> &RelaySnapshot {
+        self.committed.as_deref().expect("claim commit is pending")
+    }
+
+    /// The claim effect owns the staged image, so no snapshot borrow survives
+    /// across the worker's commit. The detached machine only accepts its result.
+    pub fn detach_claim(self) -> DispatchMachine<'static> {
+        assert!(self.committed.is_none() && matches!(self.pending, Some(PendingCommit::Claim(_))));
+        DispatchMachine {
+            committed: None,
+            pending: self.pending,
+        }
+    }
+
     pub fn borrowed(committed: &'a RelaySnapshot) -> Self {
         Self {
-            committed: Cow::Borrowed(committed),
+            committed: Some(Cow::Borrowed(committed)),
             pending: None,
         }
     }
@@ -115,7 +129,7 @@ pub fn recover<'a>(durable: Cow<'a, RelaySnapshot>) -> (DispatchMachine<'a>, Vec
     let commands = commands.into_iter().map(|(_, id)| id).collect();
     (
         DispatchMachine {
-            committed: durable,
+            committed: Some(durable),
             pending: None,
         },
         vec![DispatchEffect::RecoveryCommands(commands)],
@@ -146,7 +160,7 @@ pub fn step(machine: &mut DispatchMachine<'_>, event: DispatchEvent) -> Vec<Disp
             command_id,
             outcome,
         } => {
-            let dispatch = &machine.committed.dispatches[&command_id];
+            let dispatch = &machine.snapshot().dispatches[&command_id];
             let barrier_command_id = match &dispatch.command {
                 RelayCommand::CompleteCheckpoint { barrier_command_id }
                 | RelayCommand::ReleaseCheckpoint { barrier_command_id } => {
@@ -169,7 +183,7 @@ pub fn step(machine: &mut DispatchMachine<'_>, event: DispatchEvent) -> Vec<Disp
             message,
         } => {
             let decision = machine
-                .committed
+                .snapshot()
                 .dispatches
                 .get(&command_id)
                 .ok_or_else(|| anyhow::anyhow!("unknown relay command {command_id}"))
@@ -182,12 +196,12 @@ pub fn step(machine: &mut DispatchMachine<'_>, event: DispatchEvent) -> Vec<Disp
             vec![DispatchEffect::Outcome(decision)]
         }
         DispatchEvent::QueuedDispatchHold => vec![DispatchEffect::QueuedDispatchHeld(
-            queued_dispatch_held(&machine.committed),
+            queued_dispatch_held(machine.snapshot()),
         )],
         DispatchEvent::ValidateCompletion { command_id } => {
             let decision = (|| {
                 let dispatch = machine
-                    .committed
+                    .snapshot()
                     .dispatches
                     .get(&command_id)
                     .ok_or_else(|| anyhow::anyhow!("unknown relay command {command_id}"))?;
@@ -213,12 +227,12 @@ pub fn step(machine: &mut DispatchMachine<'_>, event: DispatchEvent) -> Vec<Disp
                 Some(PendingCommit::Journal)
             ));
             if let Some(durable) = durable {
-                machine.committed = Cow::Owned(*durable);
+                machine.committed = Some(Cow::Owned(*durable));
             }
             Vec::new()
         }
         DispatchEvent::RecoverCommand { command_id } => {
-            let disposition = match machine.committed.dispatches[&command_id].command {
+            let disposition = match machine.snapshot().dispatches[&command_id].command {
                 RelayCommand::Close { .. } => RecoveryCommand::RetryClose,
                 _ => RecoveryCommand::Other,
             };
@@ -229,7 +243,7 @@ pub fn step(machine: &mut DispatchMachine<'_>, event: DispatchEvent) -> Vec<Disp
             max_checkpoint_ordinal,
             steering_uses_acp,
         } => {
-            let snapshot = &machine.committed;
+            let snapshot = machine.snapshot();
             let barrier = snapshot.checkpoint_barrier.as_deref();
             let mut claimable: Vec<_> = snapshot
                 .dispatches
@@ -263,7 +277,7 @@ pub fn step(machine: &mut DispatchMachine<'_>, event: DispatchEvent) -> Vec<Disp
             reason,
             message,
         } => {
-            let snapshot = &machine.committed;
+            let snapshot = machine.snapshot();
             let decision = (|| {
                 if reason == OutcomeReason::WorkerRestarted
                     && let Some(terminal) = snapshot
@@ -300,11 +314,11 @@ pub fn step(machine: &mut DispatchMachine<'_>, event: DispatchEvent) -> Vec<Disp
             command,
         } => {
             let result = (|| {
-                let Some(handled) = machine.committed.handled_commands.get(&command_id) else {
+                let Some(handled) = machine.snapshot().handled_commands.get(&command_id) else {
                     return Ok(SubmitResult::New);
                 };
                 let live = machine
-                    .committed
+                    .snapshot()
                     .dispatches
                     .get(&command_id)
                     .map(|d| &d.command);
@@ -320,7 +334,11 @@ pub fn step(machine: &mut DispatchMachine<'_>, event: DispatchEvent) -> Vec<Disp
             if claims.is_empty() {
                 return Vec::new();
             }
-            let mut next = machine.committed.as_ref().clone();
+            let mut next = machine
+                .committed
+                .take()
+                .expect("claim requires a snapshot")
+                .into_owned();
             let mut native_prompt = false;
             for claim in &claims {
                 let dispatch = next
@@ -340,15 +358,14 @@ pub fn step(machine: &mut DispatchMachine<'_>, event: DispatchEvent) -> Vec<Disp
                 next.native_session_used = true;
                 next.record_native_use(NativeSessionUse::Unknown);
             }
-            machine.pending = Some(PendingCommit::Claim(Box::new(next.clone()), claims));
+            machine.pending = Some(PendingCommit::Claim(claims));
             vec![DispatchEffect::Persist(Box::new(next))]
         }
         DispatchEvent::Committed(success) => {
-            let Some(PendingCommit::Claim(next, claims)) = machine.pending.take() else {
+            let Some(PendingCommit::Claim(claims)) = machine.pending.take() else {
                 panic!("claim commit result without pending claim");
             };
             if success {
-                machine.committed = Cow::Owned(*next);
                 vec![DispatchEffect::SendToHarness(claims)]
             } else {
                 Vec::new()

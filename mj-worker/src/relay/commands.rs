@@ -2506,8 +2506,12 @@ impl DurableRelay {
                 steering_prompt,
             });
         }
-        let mut machine = DispatchMachine::new(self.snapshot.clone());
+        let mut machine = DispatchMachine::borrowed(&self.snapshot);
         let effects = step(&mut machine, DispatchEvent::ClaimReady(claimed));
+        if effects.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut machine = machine.detach_claim();
         for effect in effects {
             if let DispatchEffect::Persist(next) = effect {
                 let result = self.commit_snapshot(*next);
