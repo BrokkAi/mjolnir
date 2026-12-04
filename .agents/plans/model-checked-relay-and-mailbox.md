@@ -21,7 +21,9 @@ A developer sees it working by running `cargo test -p brokk-mj-core relay::dispa
 - [ ] Milestone R2: relay steering, uncertain-steer hold and automatic retry gating, mutant for `052b22174`.
 - [x] (2026-12-04 19:10Z) Plan review round 1: revised liveness checking (cycle check plus terminal-state properties), R1 harness receipt and rendered-input tracking, M1 receipt precedence and #1616 scoping, M2 sender-queue arbitration; added `mj-core/src/model_check.rs`.
 - [x] (2026-12-04 19:40Z) Plan review round 2: one shared successor function in `model_check.rs` for the cycle search and the new `is_terminal`; boundary applied to initial states; hold clearing made free; fingerprint collision finding overridden (Stateright uses the same fingerprints). Stream M found that senders can be told "delivery failed" for mail the worker accepted; recorded as a known defect.
+- [x] (2026-12-04 19:55Z) Plan review round 3: two P2 findings accepted and deferred to this commit (claims, not receipts, are blocked by a hold; finite normalized model state identity), per the AGENTS.md rule against further review loops; plan commits pushed to `master` as `b3a7efcdf`.
 - [ ] Milestone M1: daemon outbox delivery for one recipient extracted, wired, model-checked, mutants for `b0a5dd7c0`, `d0c45f144` and the clear-versus-queued-mail defect.
+- [ ] Milestone M1b: durable delivery attempts, fixing "delivery failed" for accepted mail, and the confirmed restore late-receipt loss (user approved the behaviour change, 2026-12-04).
 - [ ] Milestone M2: mailbox route ownership (peer fast path versus daemon claim), mutants for `2885ca996` and `5a652651b`.
 - [ ] Parent integration: review, merge each milestone into `master`, request review, push, check CI.
 
@@ -42,6 +44,14 @@ A developer sees it working by running `cargo test -p brokk-mj-core relay::dispa
 
 - Observation: a sender can be told "message delivery failed" for a message the worker accepted. When a child reaches a terminal state, `settle_failed_parent_messages_with` (`mj-store/src/database/mailbox.rs`) marks every pending parent message without a stored receipt as failed. `subagent_message_result` reports that state to the sender. A receipt that was already on its way then overrides the row to Accepted, so a resumed child may act on a message its parent was told had failed.
   Evidence: Stream M; `mj-daemon/src/server_runtime/api.rs:2204-2243,7156-7181`; `mj-store/src/database/mailbox.rs:26-41`; the ordering is exercised by `worker_receipt_wins_startup_archive_in_either_transaction_order`.
+
+- Observation: non-queue ACP controls are claimed while an in-place Move hold is active. A worker probe held dispatch, submitted `RestoreExecutionMode`, and claimed it. This matches the holds' documented scope, which is queue promotion only, so it is not treated as a defect here. Whether controls should also be held while the harness is being replaced belongs to `.agents/plans/relay-dispatch-hold-unification.md`.
+  Evidence: Stream R probe `probe_move_hold_control_claim`.
+
+- Observation: `.agents/plans/relay-dispatch-hold-unification.md` (committed `02aa7f974`, not started, scheduled after #1726) will replace the hold checks in `promote_next_queued_command` and `claim_pending_commands_up_to`. That is the same claim code R1 moves into `dispatch_machine::step`. Once R1 lands, that plan's `DispatchGate` predicate should be evaluated inside `step`, so the claim decision keeps one owner.
+
+- Observation, confirmed reachable by independent code reading on `master` and `origin/live-checkpoints`: the mailbox model found that a receipt from a worker superseded by a restore can commit after the restore's re-offer pass, losing the mail. `reoffer_mirror_mailbox_events_with` (`mj-store/src/database/mailbox.rs:293-318`) resets only rows already accepted after the cut. A row whose receipt is still on its way is left pending, and the late receipt (`mark_mailbox_event_accepted_with`, which checks no worker identity) then marks it accepted. The verifier's witness runs like this. A live mirror is captured at cut C (`mj-session-runtime/src/session_manager/live_sync_run.rs:152-209,329-348`). The worker keeps running and accepts mail after C. The delivery task has the worker's answer but has not yet submitted its receipt write (`mj-daemon/src/daemon/mailbox_delivery.rs:295-325`). The target is lost. Full recovery selects the older mirror and re-offers before provisioning (`mj-controller/src/controller/resume.rs:2982-2991,3355-3358`). Finally the delayed receipt marks the row accepted. Nothing orders the two writes. The database writer (`mj-store/src/database/writer.rs`) runs jobs in submission order, but the receipt has not been submitted when the restore runs. The actor's lifecycle lease and the recovery gate do not cover the receipt task, and no restore step stops or drains in-flight receipts. The window is narrow: it needs the target to be lost after acceptance and before the receipt is written, and then a restore from an older mirror. The live-checkpoints branch keeps the same code and widens mirror-based restore. A daemon crash cannot cause it, because the delayed task dies with the daemon. M1 pins the counterexample as `known_defect_restore_reoffer_misses_late_receipt`, and M1b fixes it.
+  Evidence: Stream M probe `check_restore_against_delayed_receipt`; verifier report from 2026-12-04 (session "Verify restore vs late mailbox receipt race").
 
 - Observation: the `8a8ea94d0` defect lived in rendering, not recovery: a new continuation command rendered the original payload again. `Close` is reset to Pending on recovery by design, and `commit_snapshot` can fail after its write committed.
   Evidence: `git show 8a8ea94d0 -- mj-core/src/relay/snapshot.rs mj-core/src/continuation.rs`; `mj-worker/src/relay/journal.rs:550,730`.
@@ -98,6 +108,10 @@ A developer sees it working by running `cargo test -p brokk-mj-core relay::dispa
   Rationale: the mutant tests show that the environment model can reach the bug's situation. If someone later weakens the model (for example by removing the crash action), the mutant tests fail.
   Date/Author: 2026-12-04, parent agent.
 
+- Decision: fix the "delivery failed for accepted mail" defect in a new Milestone M1b, by recording each delivery attempt durably before the offer and reporting uncertainty instead of failure when the target ends with an attempt outstanding. The same attempt record fences late receipts from a superseded worker, if that defect is confirmed.
+  Rationale: the user accepted this recommendation on 2026-12-04. It follows the plan's "durable before visible" rule and gives the store, as the single owner of a row, the information each decision needs, instead of letting cleanup and the delivery service each infer the row's fate.
+  Date/Author: 2026-12-04, user and parent agent.
+
 - Decision: the two implementers work in separate linked worktrees on detached HEADs, and the parent merges their commits into `master`.
   Rationale: the protocols touch disjoint files, and separate worktrees keep their builds from blocking each other or compiling each other's unfinished edits. Builds share the mbx cache, so a second worktree does not cost a full rebuild.
   Date/Author: 2026-12-04, parent agent.
@@ -144,7 +158,7 @@ Ownership. Stream R owns `mj-core/src/relay/**` (new module `mj-core/src/relay/d
 
 Neither stream edits `Cargo.toml` or `Cargo.lock`; ask the parent if a dependency is needed.
 
-Hashing machine state for the checker. `RelaySnapshot` does not implement `Hash`. Do not add derives to production types for the checker. In the test module, wrap the model state in a newtype that implements `Hash` by hashing its `serde_json` serialization, which is canonical because every map is a `BTreeMap`, and implements `PartialEq` by comparing values. Apply the same approach to any mailbox state type that lacks `Hash`.
+Model state identity. `RelaySnapshot` does not implement `Hash`. Do not add derives to production types for the checker. Wrap the model state in a test-only newtype whose `Hash` and `PartialEq` are defined on a normalized view of the state, not on the raw value. The view must be finite. Ordinals, `latest_ordinal`, `latest_digest`, timestamps, attempt counters and similar bookkeeping grow on every pass through a loop, so with raw values a looping protocol never revisits a state, and the cycle search runs forever instead of reporting the loop. The view drops digests and timestamps. It replaces each ordinal or counter with the coarsest value that keeps every comparison the step function, recovery and the properties make: the value's rank among those referenced if they compare only order, or differences capped at one more than the largest threshold if they compare differences, such as retention windows. Each stream records which comparisons it found and the normalization it chose, as the argument that the view is sound. The serialization of a canonical `BTreeMap`-based value is a convenient way to hash the view once it is normalized.
 
 Shared cycle check. `mj-core/src/model_check.rs` (test-only, declared `#[cfg(test)] pub(crate) mod model_check;` in `mj-core/src/lib.rs`) provides `assert_acyclic(&model)`, `find_cycle(&model) -> Option<String>` and `is_terminal(&model, &state) -> bool`. Both are generic over any `stateright::Model` whose state is `Hash + Debug` and whose action is `Clone + Debug`. Each model test calls `assert_acyclic` in addition to `checker().spawn_bfs().join().assert_properties()`. Each stream adds one livelock mutant: a wrapper that lets the protocol loop without progress (for example, re-queueing a settled item), with a test asserting that `find_cycle` returns `Some`. Until a model calls them, these functions carry `#[expect(dead_code, ...)]`. The first stream to call them deletes those attributes; the compiler warns about an unfulfilled expectation until it does.
 
@@ -183,7 +197,7 @@ Properties for R1:
 - `never_sent_twice`: no command ID is received by the harness twice, except `Close`.
 - `send_implies_native_use_recorded`: whenever the harness has received any prompt, the durable image does not record native use as Unused. This is `91b99f076`: the worker crashed after Codex wrote the first turn but before native use was saved, and restart treated the history as unused.
 - `same_id_same_result`: a resend with the same ID and payload gets the original accepted ordinal, and a different payload is refused.
-- `no_claim_under_hold`: nothing is sent while a claim-blocking hold is set.
+- `no_claim_under_hold`: no queued, turn-starting command (a prompt or queued `SetConfig`) moves to InFlight while a claim-blocking hold is active. Every hold is documented as a gate on promoting queued commands (`.agents/plans/relay-dispatch-hold-unification.md`, Purpose). Non-queue ACP controls such as `RestoreExecutionMode` are outside the hold by design and are not covered. A hold may legitimately begin after a durable claim and before the harness receives the command, and current code does not revoke that claim, so commands already claimed when the hold starts may still be received.
 - `terminal_commands_settled`: in every terminal state, every accepted command is terminal or explicitly marked uncertain. `assert_acyclic` must also pass.
 
 Add these `sometimes` witnesses:
@@ -265,6 +279,28 @@ Add these `sometimes` witnesses:
 - `clear_with_pending`.
 
 Add one mutant for each of `b0a5dd7c0` (an existing cleanup failure blocks the later receipt), `d0c45f144` and the clear defect, plus a livelock mutant caught by `find_cycle`. `assert_acyclic` must pass for the unmodified model.
+
+
+### Milestone M1b: durable delivery attempts (behaviour change, approved by the user)
+
+M1 leaves two known defects in place and pins each as an executable counterexample. M1b fixes the first, and the second if it is confirmed. Unlike the rest of the plan, M1b changes behaviour and adds a store migration. The user approved this on 2026-12-04.
+
+First defect, confirmed. A sender can be told "message delivery failed" for mail the worker accepted. Final startup cleanup infers failure for a row with no stored receipt, and the receipt can still be on its way. Second defect, confirmed reachable (see `Surprises & Discoveries`). A receipt from a worker that a restore has superseded can commit after the restore's re-offer pass. It then marks a row accepted that the restored worker never received, and the mail is lost.
+
+The fix is one mechanism. The row records its delivery attempt before the daemon offers it: the stable command ID and the identity of the worker it was offered to (that worker's relay store ID, which in-place Move already uses to bind queue retries to a destination). With that record, every decision about a row's fate has the information it needs, and the store, in its write transaction, stays the single owner of the row.
+
+- When final startup cleanup finds a row with an outstanding attempt, it records the outcome as uncertain, not failed. It still fails rows that were never offered, as today.
+- `subagent_message_result` reports an uncertain row as a successful result that says delivery is uncertain and why, so the sender does not resend automatically. It is not an error.
+- A receipt is accepted only if it matches the row's current attempt. The existing precedence rules still hold: a receipt overrides an inferred failure or uncertainty, and a clear is final.
+- Restore's re-offer supersedes every outstanding attempt to the old worker for rows the cut does not carry. That worker's late receipt then no longer matches, so the row is offered again to the restored worker.
+
+Store the attempt in the existing sidecar table `mailbox_delivery_state`, or in a new narrow sidecar table, not as new columns appended after `event_json` in `mailbox_outbox`. `AGENTS.md` forbids appending filtered columns after a large payload column. Classify the migration as compatible or breaking, with the reason next to it, as `AGENTS.md` requires. Check in particular that an older daemon's receipt writes, which do not know about attempts, cannot corrupt the new state. Write the migration and the new reads in `mj-store/src/database/mailbox.rs` and the store's migration module. `schema.rs` is on the live-checkpoints branch's list, so if the migration has to touch it, keep that change to the smallest additive edit and tell the parent before committing. Then do the following:
+
+- move these decisions into `apply_row`;
+- turn `known_defect_sender_told_failed_after_acceptance` and `known_defect_restore_reoffer_misses_late_receipt` into normal property checks that pass;
+- add mutants that remove the attempt check from receipts and the uncertainty rule from cleanup.
+
+Validate with the Stream M commands, plus the store migration tests (`cargo test -p brokk-mj-store migrat`; check the count) and the daemon's send-message tests.
 
 
 ### Milestone M2: route ownership
@@ -382,3 +418,7 @@ Later work, which needs a revision of this plan or a new plan:
 2026-12-04, review round 1 of the plan commit. Five review findings and two implementer findings changed the plan. Bounded fault budgets did not end every path, so liveness now uses a cycle check (`mj-core/src/model_check.rs`) plus properties on terminal states. R1 separates the harness's receipt from the claim's commit, and tracks rendered input through continuation ancestry, because the `8a8ea94d0` defect re-rendered the original payload under a new command ID. M1's cleanup property became "the receipt wins", because the store cannot see an acceptance whose receipt has not committed. M1 no longer claims to check #1616, because the defect was in the archive the model assumed correct. M2 now includes the sender worker's `QueueState` arbitration, where the `2885ca996` race happened.
 
 2026-12-04, review round 2. The cycle search and the settled properties now share one definition of a state's successors, `is_terminal` is in `model_check.rs`, and initial states outside the model's boundary are skipped, as in Stateright. A hold's clearing no longer spends budget, so a correctly waiting relay can always finish. The fingerprint-collision finding was declined because Stateright's checker uses the same 64-bit fingerprints. Stream M's first finding, that a sender can be told delivery failed for mail the worker accepted, is recorded as a known defect with an executable counterexample and left unfixed pending a decision.
+
+2026-12-04, review round 3. `no_claim_under_hold` now forbids new claims, not harness receipts, because a hold can begin between a durable claim and the send. The model's state identity is now a finite normalized view, because raw ordinals and digests grow on every loop and would hide a livelock from the cycle search. Both changes were sent to the implementers when the review arrived.
+
+2026-12-04, M1b. The user approved fixing the first defect the mailbox model found. M1b adds durable delivery attempts, a behaviour change with a compatible-or-breaking store migration that must be classified, and is the planned place to fix a second, possibly mail-losing, restore defect if independent verification confirms it.

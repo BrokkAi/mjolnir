@@ -26,6 +26,10 @@ impl HostState {
                 return Box::pin(self.handle_without_startup_failure(event)).await;
             }
             match event {
+                HostEvent::RecordSupervisorCheckin { session_id } => {
+                    tracing::warn!(%session_id, %reason, "dropping review check-in after startup failure");
+                    return false;
+                }
                 HostEvent::StartPush { reply, .. }
                 | HostEvent::OverridePush { reply, .. }
                 | HostEvent::SetPushBase { reply, .. } => {
@@ -59,7 +63,8 @@ impl HostState {
         if !self.startup_ready
             && matches!(
                 &event,
-                HostEvent::StartPush { .. }
+                HostEvent::RecordSupervisorCheckin { .. }
+                    | HostEvent::StartPush { .. }
                     | HostEvent::OverridePush { .. }
                     | HostEvent::SetPushBase { .. }
                     | HostEvent::Resolve { .. }
@@ -72,7 +77,8 @@ impl HostState {
         // These need the session's stored review state, which the host reads
         // once and then owns. They wait for it.
         let event = match &event {
-            HostEvent::StartPush { session_id, .. }
+            HostEvent::RecordSupervisorCheckin { session_id }
+            | HostEvent::StartPush { session_id, .. }
             | HostEvent::OverridePush { session_id, .. }
             | HostEvent::SetPushBase { session_id, .. } => {
                 let session_id = session_id.clone();
@@ -84,6 +90,16 @@ impl HostState {
             _ => event,
         };
         match event {
+            HostEvent::RecordSupervisorCheckin { session_id } => {
+                if self
+                    .review_state
+                    .get_mut(&session_id)
+                    .is_some_and(|owner| owner.part.record_supervisor_checkin())
+                    && let Err(error) = self.persist(&session_id, None)
+                {
+                    tracing::warn!(%session_id, %error, "could not persist review check-in");
+                }
+            }
             HostEvent::View {
                 session_id,
                 snapshot,
@@ -406,6 +422,9 @@ impl HostState {
                 }
                 for event in std::mem::take(&mut self.deferred_admissions) {
                     match event {
+                        HostEvent::RecordSupervisorCheckin { session_id } => {
+                            tracing::warn!(%session_id, %error, "dropping review check-in after startup failure");
+                        }
                         HostEvent::StartPush { reply, .. }
                         | HostEvent::OverridePush { reply, .. }
                         | HostEvent::SetPushBase { reply, .. } => {

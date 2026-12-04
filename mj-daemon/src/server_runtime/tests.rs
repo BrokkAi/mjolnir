@@ -2258,10 +2258,7 @@ fn phone_file_only_prompt_carries_a_resource_link_and_history_label() {
     else {
         panic!("expected a prompt");
     };
-    let (command, history) = super::actions::prepare_phone_prompt(text, images, files).unwrap();
-    let RelayCommand::Prompt { prompt } = command else {
-        panic!("expected a relay prompt");
-    };
+    let (prompt, history) = super::actions::prepare_phone_prompt(text, images, files).unwrap();
     assert_eq!(
         mj_core::attachment::file_references(&prompt).unwrap(),
         vec![file]
