@@ -146,10 +146,11 @@ the one writing agent may move it.
        go -C go test <the packages the batch changed, and those that use an
                      exported name you changed>
 
-   The packages `worker`, `tui` and `store` are slow (`worker` and `tui` each
-   take longer than Go's default ten-minute test timeout); for those, pass
-   `-run` with the tests the batch touches and the tests of the functions it
-   changes, in one invocation per package. The coordinator runs them whole on
+   The packages `worker` and `store` are slow (`worker` takes about ten
+   minutes, Go's default test timeout); for those, pass `-run` with the tests
+   the batch touches and the tests of the functions it changes, in one
+   invocation per package. `tui` takes about two minutes since `SnapshotMap`
+   stopped copying itself on every edit; run it whole, with `TZ=UTC`. The coordinator runs them whole on
    your pushed commits in a separate checkout and sends you failures. Fix what
    the batch run finds in follow-up commits titled
    `go port: fix <what> (rust <sha>)`, then rerun only the failing tests.
