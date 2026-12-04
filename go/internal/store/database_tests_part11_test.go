@@ -5,6 +5,7 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"log/slog"
@@ -2169,4 +2170,66 @@ func TestALocallyReportedFinishMovesOnlyTheReportedMarker(t *testing.T) {
 	var outbox int64
 	dtOK(t, dtOpen(t, path).QueryRow("SELECT COUNT(*) FROM mailbox_outbox WHERE target_session_id=?1", parent.ID).Scan(&outbox))
 	dtEqual(t, outbox, int64(0), "a local finish writes no duplicate outbox row")
+}
+
+// syncSubagentHandbacksTo is SyncSubagentHandbacks against the store at
+// path (Rust: cfg(test)).
+func syncSubagentHandbacksTo(path string, childSessionID string, handbacks []core.SubagentHandback) (int, error) {
+	missing, err := func() ([]core.SubagentHandback, error) {
+		reader, err := openReader(path)
+		if err != nil {
+			return nil, err
+		}
+		defer reader.Close()
+		return missingSubagentHandbacks(reader, childSessionID, handbacks)
+	}()
+	if err != nil {
+		return 0, err
+	}
+	if len(missing) == 0 {
+		return 0, nil
+	}
+	return writeMissingSubagentHandbacks(path, childSessionID, missing)
+}
+
+// Steady-state handback sweeps read first: a batch whose turns are already
+// stored opens no write transaction, and a mixed batch inserts only the
+// missing turns once, in one transaction.
+func TestSyncSubagentHandbacksWritesOnlyMissingTurnsAndReadsFirst(t *testing.T) {
+	path := dtDatabase(t, "sync-handbacks.sqlite3")
+	_, child := subagentPair(t, path)
+	handback := func(commandID, message string, recordedAtMs int64) core.SubagentHandback {
+		return core.SubagentHandback{CommandID: commandID, Message: message, RecordedAtMs: recordedAtMs}
+	}
+	first := handback("turn-a", "a", 1)
+	second := handback("turn-b", "b", 2)
+	// A restart continuation carries turn-a; it is not a new turn.
+	duplicate := handback("auto-continue-restart-1-turn-a", "duplicate", 3)
+	batch := []core.SubagentHandback{first, second, duplicate}
+	dtEqual(t, dtMust(syncSubagentHandbacksTo(path, child.ID, batch)), 2, "one row per carried turn")
+	rows := func() [][2]string {
+		connection := dtOpenReader(t, path)
+		return dtMust(valuesQueryMap(connection, "SELECT root_command_id, message FROM subagent_turn_handbacks WHERE session_id=?1 ORDER BY root_command_id",
+			[]any{child.ID}, func(rows *sql.Rows) ([2]string, error) {
+				var row [2]string
+				err := rows.Scan(&row[0], &row[1])
+				return row, err
+			}))
+	}()
+	dtEqual(t, rows, [][2]string{{"turn-a", "a"}, {"turn-b", "b"}})
+
+	dataVersion := func(path string) int64 {
+		var version int64
+		dtOK(t, dtOpenReader(t, path).QueryRow("PRAGMA data_version").Scan(&version))
+		return version
+	}
+	before := dataVersion(path)
+	dtEqual(t, dtMust(syncSubagentHandbacksTo(path, child.ID, batch)), 0, "an identical repeat records nothing")
+	dtEqual(t, dataVersion(path), before, "the steady-state repeat opens no write transaction")
+
+	// Only the new turn is written; an already-known turn in the same batch
+	// is skipped.
+	third := handback("turn-c", "c", 4)
+	dtEqual(t, dtMust(syncSubagentHandbacksTo(path, child.ID, []core.SubagentHandback{first, third})), 1)
+	dtEqual(t, dtMust(syncSubagentHandbacksTo(path, child.ID, []core.SubagentHandback{second})), 0)
 }
