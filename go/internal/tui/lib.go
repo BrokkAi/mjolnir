@@ -492,7 +492,7 @@ type DashboardActionInstallMbx struct {
 
 // DashboardActionPreviewArchiveSpace measures how much disk Mjolnir's session
 // copies use, and how much an `archive_after_days` value would free, for the
-// SessionWiki settings page. OlderThanDays is the value being shown or typed.
+// history index settings page. OlderThanDays is the value being shown or typed.
 type DashboardActionPreviewArchiveSpace struct {
 	Generation    uint64
 	OlderThanDays *uint32
@@ -749,7 +749,7 @@ type DashboardActionImportSession struct {
 	DisplayTitle    string
 }
 
-// DashboardActionSearchArchivedSessions searches the SessionWiki index for
+// DashboardActionSearchArchivedSessions searches the history index for
 // the resume dialog. Answers can arrive out of order, so the request id
 // decides which one the dialog keeps.
 type DashboardActionSearchArchivedSessions struct {

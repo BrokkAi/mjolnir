@@ -284,7 +284,7 @@ func (d *DashboardState) beginResumeInWorkspace(sessionID string, workspaceID st
 	return d.skipInitialProfile()
 }
 
-// beginArchiveRestore opens the resume wizard for an archived SessionWiki
+// beginArchiveRestore opens the resume wizard for an archived history index
 // session.
 //
 // The Mjolnir record is gone, but the index carries the profile and target

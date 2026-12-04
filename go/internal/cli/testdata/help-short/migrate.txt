@@ -30,12 +30,12 @@ Options:
           Inspect and report the migration without changing either host
       --include-logs
           Copy logs, diagnostics, backups, and other optional data
-      --include-sessionwiki
-          Copy the SessionWiki index
-      --skip-sessionwiki
-          Leave the destination SessionWiki index untouched
-      --overwrite-sessionwiki
-          Replace an existing destination SessionWiki index
+      --include-history
+          Copy the session history index
+      --skip-history
+          Leave the destination session history index untouched
+      --overwrite-history
+          Replace an existing destination session history index
       --disconnect-local
           Skip source-host connectivity checks when retiring this host
       --no-aws-modify

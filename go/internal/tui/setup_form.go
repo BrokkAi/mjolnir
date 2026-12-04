@@ -558,10 +558,10 @@ func (d *SetupDialog) emptyFieldHint(path []string) (string, bool) {
 	if slices.Equal(path, []string{"interface", "prefix"}) {
 		return core.DefaultPrefix, true
 	}
-	if hint, ok := d.buildCacheAutomaticLabel(key); ok {
-		return hint, true
+	if slices.Equal(path, []string{"sessionwiki", "archive_after_days"}) {
+		return "Never", true
 	}
-	if hint, ok := d.archiveSpaceAutomaticLabel(key); ok {
+	if hint, ok := d.buildCacheAutomaticLabel(key); ok {
 		return hint, true
 	}
 	if number, ok := client.WholeNumberOf(path); ok && number.Defaulted {

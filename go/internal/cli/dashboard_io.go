@@ -390,7 +390,7 @@ type dashboardIoUpdateWikiSync struct {
 	err     error
 }
 
-// dashboardIoUpdateWikiRows is one SessionWiki search result. The request
+// dashboardIoUpdateWikiRows is one session history search result. The request
 // id is the dialog's; an answer for an older one is dropped there.
 type dashboardIoUpdateWikiRows struct {
 	requestID uint64

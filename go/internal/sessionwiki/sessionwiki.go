@@ -1189,6 +1189,16 @@ func checkpointMayBeOriginDelta(checkpoint *core.CheckpointMetadata) bool {
 	panic("unported: mj-sessionwiki/src/sessionwiki.rs checkpoint_may_be_origin_delta")
 }
 
+func ArchiveProtectsOwnedSessions(state *core.StateState, sessionID string) (bool, error) {
+	panic("unported: mj-sessionwiki/src/sessionwiki.rs archive_protects_owned_sessions")
+}
+
+// EligibleSessionsToArchiveFromState applies the archive job's ownership
+// protections to the age-based candidates.
+func EligibleSessionsToArchiveFromState(state *core.StateState, now time.Time, olderThanDays uint32) ([]string, error) {
+	panic("unported: mj-sessionwiki/src/sessionwiki.rs eligible_sessions_to_archive_from_state")
+}
+
 func SessionsReadyToArchiveFromState(state *core.StateState, now time.Time, olderThanDays uint32) []string {
 	panic("unported: mj-sessionwiki/src/sessionwiki.rs sessions_ready_to_archive_from_state")
 }
@@ -1221,8 +1231,14 @@ func ArchiveSpacePreview(olderThanDays *uint32) (core.ArchiveSpacePreview, error
 
 // archiveSpaceOverState sizes archives using a State view so borrowed
 // checkout owners remain visible.
-func archiveSpaceOverState(sessionsRoot string, state *core.StateState, now time.Time, olderThanDays *uint32) core.ArchiveSpacePreview {
+func archiveSpaceOverState(sessionsRoot string, state *core.StateState, now time.Time, olderThanDays *uint32) (core.ArchiveSpacePreview, error) {
 	panic("unported: mj-sessionwiki/src/sessionwiki.rs archive_space_over_state")
+}
+
+// archiveSpaceOverStateWith is archiveSpaceOverState with the archive job's
+// selection rule passed in, so a test can size archives over a fixed set.
+func archiveSpaceOverStateWith(sessionsRoot string, state *core.StateState, now time.Time, olderThanDays *uint32, eligible func(*core.StateState, time.Time, uint32) ([]string, error)) (core.ArchiveSpacePreview, error) {
+	panic("unported: mj-sessionwiki/src/sessionwiki.rs archive_space_over_state_with")
 }
 
 // sessionBytes is what archiving one session would free: its checkpoint
