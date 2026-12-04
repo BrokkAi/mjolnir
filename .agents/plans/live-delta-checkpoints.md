@@ -369,6 +369,14 @@ To see it working, in an isolated test instance named `live-ckpt`:
   Rationale: AGENTS.md: after several review rounds with only P2 edge cases left, push and track.
   Date/Author: 2026-12-04, plan author.
 
+- Decision (supersedes the 2026-12-04 rulings that a Move from a confirmed-gone source runs as a Resume with a recovery confirmation): there is no recovery Move. Move preparation for a source confirmed gone returns no Move plan; it names the recovery copy Resume would use and its time, and the exact `mj resume <session> --target <destination>` command, through the existing MovePreparation notice field, and Move admission refuses with the same message without a loss transition. Resume onto another target is the one recovery operation.
+  Rationale: three review rounds kept finding Move-specific defects in the recovery path (queued work discarded despite Start, retained in-place Move operations blocking it, policy changes surviving a failed provisioning). It duplicated Resume with a second set of semantics; one mechanism per job.
+  Date/Author: 2026-12-04, plan author.
+
+- Decision: removing a machine from the configuration counts as the user's assertion that the host is gone (user ruling 2026-12-03), so the loss classification does not fence worker reconnection and does not revalidate the configuration through retirement; those two review findings were overridden. Configuration evidence never triggers automatic discard (the session stays Lost or Error for the user), a rename that keeps the same host is not a removal, and an explicit destroy classifies under its own admission. AWS-terminated evidence is physical; a terminated instance can't reconnect. Follow-up if removal must also be safe against a live host: a session-manager fence reservation serialized with actor spawn and retirement, interrupting in-flight connects, held until the committed sessions are no longer reconnect targets, with every affected session's loss committed in one revision-checked write.
+  Rationale: the fence needs manager-level ownership changes disproportionate to a user-asserted state, after three review rounds (AGENTS.md: step back when reviews keep finding problems).
+  Date/Author: 2026-12-04, plan author.
+
 ## Outcomes & Retrospective
 
 Not started.
