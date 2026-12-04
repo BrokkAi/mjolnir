@@ -2121,6 +2121,27 @@ func TestDshSelectionRejectsOldAmbientBridgesAndKeepsCustomWrappers(t *testing.T
 	if prompt, ok := image.Environment["DSH_ACP_SYSTEM_PROMPT"]; !ok || prompt != "" {
 		t.Fatal(image.Environment)
 	}
+	if len(image.Args) != 0 {
+		t.Fatalf("%q", image.Args)
+	}
+	bridge, _ := core.NpmBridgeFor(core.HarnessKindDsh)
+	for _, launch := range []struct {
+		command string
+		args    []string
+	}{
+		{"dsh-acp", []string{}},
+		{"sh", []string{"-c", bridge.BootstrapScript()}},
+	} {
+		for _, runtimePolicy := range []core.HarnessRuntimePolicy{core.HarnessRuntimePolicyManaged, core.HarnessRuntimePolicyAmbient, core.HarnessRuntimePolicyImage} {
+			located, err := Locate(context.Background(), runtimePolicy, core.HarnessKindDsh, policy, launch.command, launch.args, environment)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if located.Command == "sh" || len(located.Args) != 0 {
+				t.Fatalf("%v %s: %s %q", runtimePolicy, launch.command, located.Command, located.Args)
+			}
+		}
+	}
 	missing := maps.Clone(environment)
 	delete(missing, "DSH_ACP_DATA_DIR")
 	if _, err := Locate(context.Background(), core.HarnessRuntimePolicyImage, core.HarnessKindDsh, policy, command, args, missing); err == nil || !strings.Contains(err.Error(), "DSH_ACP_DATA_DIR") {

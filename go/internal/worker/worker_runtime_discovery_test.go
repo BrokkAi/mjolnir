@@ -7,6 +7,7 @@ package worker
 import (
 	"context"
 	"errors"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -16,6 +17,62 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
+
+func TestDiscoveryFreezesNodeAndProviderInNeutralCwd(t *testing.T) {
+	root := t.TempDir()
+	bin := filepath.Join(root, "bin")
+	if err := os.Mkdir(bin, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	entry := filepath.Join(bin, "dsh-acp")
+	provider := filepath.Join(bin, "provider")
+	for _, path := range []string{entry, provider} {
+		if err := os.WriteFile(path, []byte("#!/usr/bin/env node\n"), 0o666); err != nil {
+			t.Fatal(err)
+		}
+	}
+	core.InstallFakeCommand(bin, "node", "#!/bin/sh\n[ \"$PWD\" = / ] || exit 1\necho /opt/node/bin/node\n")
+	environment := map[string]string{"PATH": bin, "CODEX_PATH": provider}
+	sessionEnvironment := maps.Clone(environment)
+	prepared := PreparedHarnessLaunch{
+		Spec: AcpSupervisorSpec{
+			Command:             entry,
+			Args:                []string{},
+			Environment:         maps.Clone(environment),
+			ExcludedEnvironment: []string{},
+			Cwd:                 root,
+		},
+		environment: environment,
+	}
+	setup, err := freezeDiscoveryEntrypoints(context.Background(), &prepared, sessionEnvironment)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(setup)
+	if prepared.Spec.Command != "/opt/node/bin/node" {
+		t.Fatal(prepared.Spec.Command)
+	}
+	if !slices.Equal(prepared.Spec.Args, []string{entry}) {
+		t.Fatal(prepared.Spec.Args)
+	}
+	frozenProvider, ok := prepared.Spec.Environment["CODEX_PATH"]
+	if !ok {
+		t.Fatal("no CODEX_PATH")
+	}
+	if session, ok := sessionEnvironment["CODEX_PATH"]; !ok || session != frozenProvider {
+		t.Fatalf("%q, want %q", session, frozenProvider)
+	}
+	if !core.PathStartsWith(frozenProvider, setup) {
+		t.Fatalf("%s is not inside %s", frozenProvider, setup)
+	}
+	launcher, err := os.ReadFile(frozenProvider)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(launcher), "/opt/node/bin/node") {
+		t.Fatal(string(launcher))
+	}
+}
 
 func TestDiscoveryCleanupErrorsDoNotReplaceResults(t *testing.T) {
 	config := discovered(core.HarnessKindKimi, nil, nil)

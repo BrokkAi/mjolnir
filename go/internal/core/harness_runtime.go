@@ -492,6 +492,16 @@ func dshACPRequiredVersion() [3]uint64 {
 	return version
 }
 
+// dshACPVersionLess orders versions as Rust's tuple comparison does.
+func dshACPVersionLess(left, right [3]uint64) bool {
+	for index := range left {
+		if left[index] != right[index] {
+			return left[index] < right[index]
+		}
+	}
+	return false
+}
+
 // DshACPVersionSupported reports whether `dsh-acp --version` output names a
 // release at least as new as DshACPVersion. Unparsable output is
 // unsupported.
@@ -553,12 +563,18 @@ func FallbackLaunch(harness HarnessKind, policy ExecutionPolicy) (string, []stri
 	case HarnessKindAntigravity:
 		flag, _ := harness.LaunchFlagFor(policy)
 		return "sh", []string{"-c", fmt.Sprintf("if command -v agy >/dev/null 2>&1; then agy=agy; elif [ -x \"$HOME/.local/bin/agy\" ]; then agy=\"$HOME/.local/bin/agy\"; else echo 'Antigravity requires agy installed on this target (PATH or ~/.local/bin/agy)' >&2; exit 127; fi; exec \"$agy\" acp --gemini-dir \"$MJ_ANTIGRAVITY_HOME\" --disable-telemetry %s", flag)}
-	case HarnessKindCodex, HarnessKindClaude, HarnessKindMuse, HarnessKindDsh:
+	case HarnessKindCodex, HarnessKindClaude, HarnessKindMuse:
 		bridge, ok := NpmBridgeFor(harness)
 		if !ok {
 			panic("npm harness has a bridge")
 		}
 		return "sh", []string{"-c", bridge.BootstrapScript()}
+	case HarnessKindDsh:
+		script, ok := dshACPLaunchScriptForVersion(DshACPVersion, true)
+		if !ok {
+			panic("DSH_ACP_VERSION is numeric major.minor.patch")
+		}
+		return "sh", []string{"-c", script}
 	case HarnessKindKimi:
 		return "sh", []string{"-c", "if command -v kimi >/dev/null 2>&1; then exec kimi acp; elif [ -x \"$HOME/.kimi-code/bin/kimi\" ]; then exec \"$HOME/.kimi-code/bin/kimi\" acp; else echo 'Mjolnir needs compatible Kimi Code on PATH or a Mjolnir-managed installation' >&2; exit 127; fi"}
 	case HarnessKindGrok:
@@ -608,7 +624,7 @@ func isDshFallbackLaunch(command string, args []string) bool {
 		}
 		// Earlier pre-image releases used a nested PATH check and did not
 		// yet require a Node version probe or an isolated DSH home.
-		if minor <= 5 {
+		if minor <= 7 {
 			gateStart := strings.Index(baked, "{ reported=\"")
 			gateEnd := strings.Index(baked, "; then set -- dsh-acp;")
 			if gateStart < 0 {
@@ -636,7 +652,7 @@ func isDshFallbackLaunch(command string, args []string) bool {
 			}
 		}
 	}
-	if version != "0.8.1" && version != "0.8.2" {
+	if parsed, ok := parseDshACPVersion(version); !ok || dshACPVersionLess(parsed, [3]uint64{0, 8, 1}) {
 		return false
 	}
 	for _, includeBaked := range []bool{true, false} {
