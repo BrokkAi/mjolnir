@@ -121,6 +121,9 @@ To see it working, in an isolated test instance named `live-ckpt`:
   - **SqlitePages:** OpenCode 32–49 KB per turn against 13.56 MB; Antigravity 295–360 KB per turn on a new conversation; 3,080,192 bytes over 3.5 minutes on a live 506 MB database (75 pages changed and 19 appended, of 15,473).
   Evidence: `.mj/agents/694b966e1bdcd30cb5a1d60c9feb3293/findings.md`, `page-deltas.jsonl`, `large-db-delta.json`.
 
+- Observation (end-to-end, first run): for a local Podman target, the managed clone lives on the host and is bind-mounted into the container. Removing the container and its volumes therefore leaves the checkout, and Resume classifies the session as retained-container-missing, which repairs in place on the same target and refuses `--target local` with "Resume repairs the existing environment…". Simulating real target loss also requires removing the host-side clone, as a lost EC2 host would. The CLI reports that intended refusal as HTTP 500; that's pre-existing and recorded as a follow-up. Everything before Resume passed: live syncs published a generation (trigger `turn_settled`, Git ordinal, `repositories_covered`), the mirror permissions were 700, and the session became Error. Integrated validation: every targeted filter, clippy over nine packages, fmt, web unit 7 and deterministic Playwright 29 pass on master.
+  Evidence: `.mj/agents/1669db5c5fb846f97e60324047a81026/` (resume-daemon.log, manifest.json, mirror-permissions.txt).
+
 ## Decision Log
 
 - Decision: one checkpoint mechanism. A checkpoint is a published generation of the daemon's session mirror. Suspend, Move, Resume and recovery after target loss all use it, and bundle export uses its Git part. No separate snapshot path exists.
