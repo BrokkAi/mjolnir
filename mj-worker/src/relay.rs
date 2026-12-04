@@ -1955,6 +1955,14 @@ impl DurableRelay {
         let mut next = self.snapshot.clone();
         next.native_session_used = true;
         next.record_native_use(NativeSessionUse::Used);
+        // Mark any ready checkpoint cut spoiled before persistence can fail so
+        // an already-used native session cannot be archived as unused.
+        if next.native_use_evidence != self.snapshot.native_use_evidence
+            && self.snapshot.checkpoint_ready_through.is_some()
+            && let Some(barrier) = self.snapshot.checkpoint_barrier.clone()
+        {
+            self.cut_spoiled_for = Some(barrier);
+        }
         self.commit_snapshot(next)
     }
 
