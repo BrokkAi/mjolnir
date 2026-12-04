@@ -314,6 +314,10 @@ To see it working, in an isolated test instance named `live-ckpt`:
   Rationale: fix the debug crash without adding production cost (evidence from the Move-fix slice).
   Date/Author: 2026-12-03, plan author.
 
+- Decision: materialization runs in two phases. Phase 1 (async transfer, abortable) writes everything received only into the sync's unique build directory, including staged AppendLog ranges, and never touches `live/`, published files or the store. Phase 2 (commit) is one blocking task, using synchronous `std::fs` only, that owns the sync-slot guard and the build directory for its whole duration. It truncates `live/` to the published lengths, appends the staged ranges, finalizes SQLite parts, fsyncs files and directories, writes the manifest, publishes the row and cleans up. All mutation of shared mirror state therefore happens inside one owner, so an aborted task can't release the slot while writes continue.
+  Rationale: review rounds 3 and 4 found the same class of bug twice: a lifecycle abort freed the slot while a blocking write, including Tokio fs operations that run on the blocking pool, continued and raced a replacement actor's truncation. Owning the guard per operation was whack-a-mole. The extra cost is one copy of each sync's new bytes.
+  Date/Author: 2026-12-04, plan author.
+
 ## Outcomes & Retrospective
 
 Not started.
