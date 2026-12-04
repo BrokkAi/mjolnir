@@ -950,20 +950,11 @@ impl Controller {
             {
                 let primary = manifest.primary_repository.as_deref().unwrap_or("");
                 if manifest.history_only {
-                    let conversion = if plan == ResumePlan::NeedsDaemonDecision {
-                        super::worktree::plan_raw_history_only_mirror(
-                            session,
-                            &self.config,
-                            executor,
-                        )?
-                    } else {
-                        super::worktree::plan_raw_to_workspace_for_session(
-                            session,
-                            &checkout,
-                            &self.config,
-                            executor,
-                        )?
-                    };
+                    let conversion = super::worktree::plan_raw_history_only_mirror(
+                        session,
+                        &self.config,
+                        executor,
+                    )?;
                     let workspace = match session.container_workspace.clone() {
                         Some(workspace) => workspace,
                         None => mj_core::targets::new_container_workspace(&session.id)?,
@@ -3443,7 +3434,9 @@ impl Controller {
             ResumePlan::InPlace => None,
             ResumePlan::NeedsDaemonDecision => unreachable!("daemon decision resolved above"),
             ResumePlan::RawToWorkspace => Some(ResumeConversion::RawToWorkspace(Box::new(
-                if origin_delta || lost_raw_history_only {
+                if marked_history_only {
+                    super::worktree::plan_raw_history_only_mirror(&previous, &self.config, executor)
+                } else if origin_delta || lost_raw_history_only {
                     plan_raw_to_workspace_from_origin_delta(
                         &previous,
                         archive_manifest,
