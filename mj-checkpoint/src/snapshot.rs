@@ -8679,3 +8679,10 @@ mod tests {
         );
     }
 }
+/// Return the path of the working directory inside its Git checkout.
+pub fn checkout_subdirectory(
+    runner: &dyn crate::archive::GitCommandRunner,
+    directory: &std::path::Path,
+) -> anyhow::Result<Option<std::path::PathBuf>> {
+    Ok(crate::archive::git::locate_checkout(runner, directory)?.subdirectory)
+}

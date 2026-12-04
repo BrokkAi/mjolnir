@@ -129,8 +129,15 @@ pub(super) fn prepare(
             &pack,
             None,
             Some(&launch.session_id),
-        ) {
-            Ok(snapshot) => {
+        )
+        .and_then(|snapshot| {
+            let subdirectory = mj_checkpoint::snapshot::checkout_subdirectory(
+                &mj_checkpoint::archive::SystemGit,
+                &launch.cwd,
+            )?;
+            Ok((snapshot, subdirectory))
+        }) {
+            Ok((snapshot, subdirectory)) => {
                 let metadata = prepared.directory.join("capture.json");
                 std::fs::write(&metadata, serde_json::to_vec(&snapshot.metadata)?)?;
                 add_file(
@@ -139,6 +146,21 @@ pub(super) fn prepare(
                     &known,
                     "git/metadata.json".into(),
                     &metadata,
+                    SyncType::WholeFile,
+                )?;
+                let checkout = prepared.directory.join("checkout.json");
+                std::fs::write(
+                    &checkout,
+                    serde_json::to_vec(&serde_json::json!({
+                        "checkout_subdirectory": subdirectory,
+                    }))?,
+                )?;
+                add_file(
+                    &mut prepared,
+                    &mut files,
+                    &known,
+                    "git/checkout.json".into(),
+                    &checkout,
                     SyncType::WholeFile,
                 )?;
                 if let Some(pack) = snapshot.pack {

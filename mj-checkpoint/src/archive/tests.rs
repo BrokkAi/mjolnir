@@ -4768,6 +4768,7 @@ fn mirror_archive_trims_published_logs_and_removes_staging() {
         patches: vec![],
     };
     let mut mirror = Manifest {
+        repositories_covered: Vec::new(),
         files: vec![
             file("native/log", "log", SyncType::AppendLog, log.len() as u64),
             file(

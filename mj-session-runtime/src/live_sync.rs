@@ -625,6 +625,7 @@ pub(crate) async fn materialize_generation(
     };
     let manifest = Manifest {
         files,
+        repositories_covered: Vec::new(),
         worker_fields_ordinal: answer.worker_fields_ordinal,
         trigger,
         git: answer.git.clone(),

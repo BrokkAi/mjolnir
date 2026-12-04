@@ -6282,6 +6282,7 @@ fn mirror_archive_restores_git_and_native_to_fresh_workspace() {
         SyncType::AppendLog,
     );
     let manifest = Manifest {
+        repositories_covered: Vec::new(),
         files,
         worker_fields_ordinal: 0,
         trigger: "test".into(),

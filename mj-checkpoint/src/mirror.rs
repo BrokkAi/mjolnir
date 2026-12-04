@@ -10,6 +10,9 @@ use std::{
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Manifest {
     pub files: Vec<ManifestFile>,
+    /// Older manifests covered only the primary repository.
+    #[serde(default)]
+    pub repositories_covered: Vec<String>,
     pub worker_fields_ordinal: u64,
     pub trigger: String,
     pub git: GitCapture,

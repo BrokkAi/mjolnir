@@ -346,6 +346,7 @@ mod tests {
             let bytes = serde_json::to_vec(&fields).unwrap();
             std::fs::write(dir.path().join("fields.json"), &bytes).unwrap();
             let manifest = mj_checkpoint::mirror::Manifest {
+                repositories_covered: Vec::new(),
                 files: vec![mj_checkpoint::mirror::ManifestFile {
                     path: "fields.json".into(),
                     sync_type: mj_core::relay::SyncType::WholeFile,

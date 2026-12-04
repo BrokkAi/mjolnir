@@ -570,7 +570,8 @@ impl Controller {
     ) -> Result<MaterializedSession> {
         let record = self.state.sessions[session_id].clone();
         let (backend, _) = self.worker_placement(session_id)?;
-        if record.checkpoint.is_none() {
+        let source = select_restore_source(&record, &self.config)?;
+        if matches!(source, RestoreSource::None) {
             let profile = self.config.named_profile(&record.last_profile)?;
             let home = super::super::target_profile_home(&backend, session_id, profile);
             if super::super::environment::directory_available(&backend, &home, executor)? {
@@ -581,11 +582,25 @@ impl Controller {
             let message = without_checkpoint_message(self, &record, &backend);
             return Err(self.persist_missing_native_history(session_id, message)?);
         }
-        let checkpoint = record
-            .checkpoint
-            .as_ref()
-            .expect("checkpoint checked above");
-        let archive = verify_resume_checkpoint(session_id, checkpoint)?;
+        let mut _transient = None;
+        let archive = match &source {
+            RestoreSource::LegacyArchive(checkpoint) => {
+                verify_resume_checkpoint(session_id, checkpoint)?
+            }
+            RestoreSource::Mirror(generation) => {
+                let generated = self.mirror_repair_archive(&record, generation, false)?;
+                let checkpoint = mj_core::state::CheckpointMetadata {
+                    archive_path: generated.path.clone(),
+                    sha256: generated.sha256.clone(),
+                    created_at: generation.published_at.clone(),
+                    event_frontier: 0,
+                };
+                let verified = verify_resume_checkpoint(session_id, &checkpoint)?;
+                _transient = Some(generated);
+                verified
+            }
+            RestoreSource::None => unreachable!(),
+        };
         if record
             .native_session_id
             .as_deref()
@@ -644,6 +659,7 @@ impl Controller {
         )?;
         let remote_archive = format!("{root}/resume-parent-recovery.hel.zip");
         let remote_spec = format!("{root}/resume-parent-recovery.json");
+        let remote_source = format!("{root}/resume-parent-recovery-source.json");
         let remote_seed = format!("{root}/resume-parent-current-seed.json");
         let spec = CheckpointRestoreSpec {
             archive_path: restore_archive_path(
@@ -667,6 +683,23 @@ impl Controller {
             primary_repository_root: Some(target_path(Path::new(&checkout))),
         };
         let staging = tempfile::tempdir()?;
+        let local_source = staging.path().join("resume-parent-recovery-source.json");
+        std::fs::write(
+            &local_source,
+            serde_json::to_vec(
+                &source
+                    .id()
+                    .context("recovery source disappeared")?
+                    .receipt_key(),
+            )?,
+        )?;
+        super::super::checkpoint::upload_checkpoint_spec(
+            executor,
+            &backend,
+            session_id,
+            &local_source,
+            &remote_source,
+        )?;
         let local_spec = staging.path().join("resume-parent-recovery.json");
         std::fs::write(&local_spec, serde_json::to_vec(&spec)?)?;
         super::super::checkpoint::upload_checkpoint_spec(
@@ -690,7 +723,8 @@ impl Controller {
         // completed since that archive was captured.
         let (canonical, lost_wakes) = current_parent_projection(
             session_id,
-            Some(&archive.canonical_session),
+            matches!(source, RestoreSource::LegacyArchive(_))
+                .then_some(archive.canonical_session.as_ref()),
             spec.queue_policy,
         )?;
         let seed =
@@ -710,7 +744,13 @@ impl Controller {
             &backend,
             &root,
             executor,
-            super::super::worker_binary::LaunchHistory::Restored(&archive.canonical_session),
+            super::super::worker_binary::LaunchHistory::Restored(
+                if matches!(source, RestoreSource::Mirror(_)) {
+                    &canonical
+                } else {
+                    &archive.canonical_session
+                },
+            ),
         )?;
         // Build the argv before SSH/container wrapping. Old workers reject
         // this explicit mode rather than treating it as a whole restore.
@@ -780,6 +820,14 @@ impl Controller {
                 _ => return Ok(recorded),
             };
             let checkpoint = self.state.sessions[session_id].checkpoint.as_ref();
+            let checkout_source = if kind == "checkout-partial" {
+                Some(select_restore_source(
+                    &self.state.sessions[session_id],
+                    &self.config,
+                )?)
+            } else {
+                None
+            };
             let seed = if kind == "partial" {
                 let output = execute_checked(
                     executor,
@@ -862,13 +910,28 @@ impl Controller {
                     "The missing parent runtime was rebuilt from durable state; native history, current files and live children were kept.".to_owned()
                 }
             } else {
-                let checkpoint = checkpoint.context("recovery copy disappeared")?;
+                let created_at = match checkout_source
+                    .as_ref()
+                    .context("recovery copy disappeared")?
+                {
+                    RestoreSource::LegacyArchive(checkpoint) => &checkpoint.created_at,
+                    RestoreSource::Mirror(generation) => &generation.published_at,
+                    RestoreSource::None => bail!("recovery copy disappeared"),
+                };
                 format!(
                     "Checkout recovery completed using the recovery copy taken at {}; any current files and parent history were kept.",
-                    checkpoint.created_at
+                    created_at
                 )
             };
-            let notice_id = if let Some(checkpoint) = checkpoint {
+            let notice_id = if let Some(source) = checkout_source.as_ref() {
+                format!(
+                    "{prefix}-{}",
+                    source
+                        .id()
+                        .context("recovery copy disappeared")?
+                        .receipt_key()
+                )
+            } else if let Some(checkpoint) = checkpoint {
                 format!("{prefix}-{}", checkpoint.sha256)
             } else {
                 format!(
@@ -883,7 +946,11 @@ impl Controller {
                 .submit(notice_id, RelayCommand::RecordNotice { text })
                 .await?;
             if kind == "checkout-partial" {
-                let checkpoint = checkpoint.context("recovery copy disappeared")?;
+                let source_id = checkout_source
+                    .as_ref()
+                    .and_then(RestoreSource::id)
+                    .context("recovery copy disappeared")?
+                    .receipt_key();
                 let output = execute_checked(
                     executor,
                     targets::command_on_locator(
@@ -906,7 +973,11 @@ impl Controller {
                     .unwrap_or(&recovery.destination_checkout);
                 ensure!(
                     recovery.version == 1
-                        && recovery.checkpoint_sha256 == checkpoint.sha256
+                        && (recovery.checkpoint_sha256 == source_id
+                            || (matches!(checkout_source, Some(RestoreSource::LegacyArchive(_)))
+                                && checkpoint
+                                    .is_some_and(|checkpoint| recovery.checkpoint_sha256
+                                        == checkpoint.sha256)))
                         && stage.parent()
                             == self
                                 .state
@@ -965,6 +1036,23 @@ impl Controller {
                     "finish recovery receipt",
                 )?,
             )?;
+            if kind == "partial" {
+                execute_checked(
+                    executor,
+                    targets::command_on_locator(
+                        SshTrafficClass::Control,
+                        backend,
+                        session_id,
+                        vec![
+                            "rm".into(),
+                            "-f".into(),
+                            "--".into(),
+                            format!("{root}/resume-parent-recovery-source.json"),
+                        ],
+                        "finish parent recovery source receipt",
+                    )?,
+                )?;
+            }
             // Each iteration removes its durable retry input. A crash before
             // removal replays the same notice command ID, never another line.
             recorded = true;
@@ -973,6 +1061,83 @@ impl Controller {
 }
 
 impl Controller {
+    fn mirror_repair_archive(
+        &self,
+        record: &SessionRecord,
+        generation: &crate::database::SessionMirrorRecord,
+        repository_only: bool,
+    ) -> Result<mj_checkpoint::mirror::TransientArchive> {
+        let session_id = &record.id;
+        let layout = mj_core::config::DataLayout::current();
+        let session_dir = layout.session_mirror_build_dir(session_id, "");
+        let mut manifest: mj_checkpoint::mirror::Manifest =
+            serde_json::from_str(&generation.manifest_json)?;
+        if repository_only {
+            ensure!(
+                !matches!(manifest.git, mj_core::relay::GitCapture::Borrowed),
+                "mirror has no repository payload for checkout repair"
+            );
+            manifest.files.retain(|file| file.path.starts_with("git/"));
+        } else {
+            manifest.files.retain(|file| {
+                file.path
+                    .starts_with(mj_core::relay::LIVE_SYNC_NATIVE_PREFIX)
+            });
+        }
+        let (primary, repository) = self.mirror_repository_template(&record)?;
+        let canonical = CanonicalSessionSnapshot {
+            command_ledger: None,
+            assessment_state: None,
+            notification_stack: None,
+            event_frontier: 0,
+            event_frontier_digest: mj_core::archive::EVENT_FRONTIER_GENESIS_DIGEST.into(),
+            session: mj_core::archive::CanonicalSessionState {
+                execution: mj_core::archive::CanonicalExecutionState::Idle,
+                last_activity_at_ms: None,
+                session_title: None,
+                configuration: Default::default(),
+            },
+            transcript: Vec::new(),
+            queued_prompts: Vec::new(),
+            mailbox: None,
+            native_use_evidence: None,
+            pending_prompt_context: None,
+        };
+        let session = mj_core::archive::SessionManifest {
+            id: record.id.clone(),
+            title: record.title.clone(),
+            harness_kind: record.harness_kind,
+            profile_id: record.last_profile.clone(),
+            native_session_id: record.native_session_id.clone().unwrap_or_default(),
+            created_at: record.created_at.clone(),
+            checkpointed_at: generation.published_at.clone(),
+            hel_version: env!("CARGO_PKG_VERSION").into(),
+            relay_version: env!("CARGO_PKG_VERSION").into(),
+            adapter_version: "acp-v1".into(),
+        };
+        let target = mj_core::archive::TargetManifest {
+            template_id: record.target_template_id.clone(),
+            target_kind: "mirror".into(),
+            details: Default::default(),
+        };
+        let bundle = mj_core::archive::BundleManifest {
+            id: record.bundle_id.clone(),
+            primary_repository: primary,
+        };
+        // The inert canonical is never imported or seeded by partial repair;
+        // the worker consumes only the selected repository or native payload.
+        mj_checkpoint::mirror::synthesize_mirror_archive(
+            &session_dir,
+            &manifest,
+            canonical,
+            session,
+            target,
+            bundle,
+            repository_only.then_some(repository),
+            &layout.mirror_archive_temp_dir(),
+        )
+    }
+
     pub(in crate::controller) async fn recover_missing_checkout(
         &mut self,
         session_id: &str,
@@ -981,9 +1146,29 @@ impl Controller {
     ) -> Result<MaterializedSession> {
         use mj_checkpoint::checkpoint::{CheckoutRecoveryPublication, CheckoutRecoverySpec};
         let record = self.state.sessions[session_id].clone();
-        let checkpoint = record.checkpoint.as_ref().context(
-            "The parent history was kept but its checkout is missing and no recovery archive holds the files. Supply a recovery archive or restore the checkout, then retry Resume.")?;
-        let archive = verify_resume_checkpoint(session_id, checkpoint)?;
+        let source = select_restore_source(&record, &self.config)?;
+        let source_id = source.id().context("The parent history was kept but its checkout is missing and no recovery copy holds the files.")?.receipt_key();
+        let mut _transient = None;
+        let archive = match &source {
+            RestoreSource::LegacyArchive(checkpoint) => {
+                verify_resume_checkpoint(session_id, checkpoint)?
+            }
+            RestoreSource::Mirror(generation) => {
+                let generated = self.mirror_repair_archive(&record, generation, true)?;
+                let checkpoint = mj_core::state::CheckpointMetadata {
+                    archive_path: generated.path.clone(),
+                    sha256: generated.sha256.clone(),
+                    created_at: generation.published_at.clone(),
+                    event_frontier: 0,
+                };
+                let verified = verify_resume_checkpoint(session_id, &checkpoint)?;
+                _transient = Some(generated);
+                verified
+            }
+            RestoreSource::None => bail!(
+                "The parent history was kept but its checkout is missing and no recovery copy holds the files."
+            ),
+        };
         ensure!(
             !archive
                 .manifest
@@ -1057,7 +1242,7 @@ impl Controller {
             "cannot inspect checkout recovery; everything was kept"
         );
         let remote_spec = format!("{root}/resume-checkout-recovery.json");
-        let recovery: CheckoutRecoverySpec =
+        let mut recovery: CheckoutRecoverySpec =
             if String::from_utf8_lossy(&pending.stdout).trim() == "checkout-partial" {
                 let output = execute_checked(
                     executor,
@@ -1116,7 +1301,7 @@ impl Controller {
                 let profile = self.config.named_profile(&record.last_profile)?;
                 CheckoutRecoverySpec {
                     version: 1,
-                    checkpoint_sha256: checkpoint.sha256.clone(),
+                    checkpoint_sha256: source_id.clone(),
                     staging_root: target_path(&stage),
                     staged_checkout: target_path(&staged_checkout),
                     destination_checkout: target_path(&destination),
@@ -1204,7 +1389,12 @@ impl Controller {
             .context("checkout has no parent")?;
         ensure!(
             recovery.version == 1
-                && recovery.checkpoint_sha256 == checkpoint.sha256
+                && (recovery.checkpoint_sha256 == source_id
+                    || record
+                        .checkpoint
+                        .as_ref()
+                        .is_some_and(|checkpoint| recovery.checkpoint_sha256 == checkpoint.sha256
+                            && matches!(source, RestoreSource::LegacyArchive(_))))
                 && allowed_destination
                 && recovery.staging_root.parent() == Some(target_path(stage_parent).as_path())
                 && recovery.staging_root.file_name().is_some_and(|name| name
@@ -1226,6 +1416,17 @@ impl Controller {
                     .any(|part| part == std::path::Component::ParentDir)),
             "pending checkout recovery identity changed; all files were kept"
         );
+        if matches!(source, RestoreSource::Mirror(_)) {
+            // A prior attempt's transient archive is gone. The source ID
+            // above binds this retry; pass this attempt's fresh archive path.
+            recovery.restore.archive_path = restore_archive_path(
+                &backend,
+                &archive.archive_path,
+                &target_path(Path::new(&format!(
+                    "{root}/resume-checkout-recovery.hel.zip"
+                ))),
+            );
+        }
         execute_checked(
             executor,
             targets::command_on_locator(

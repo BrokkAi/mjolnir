@@ -192,7 +192,7 @@ async fn run_live_sync_inner(
     let result = async {
         #[cfg(test)]
         let materialize_started = std::time::Instant::now();
-        let built = live_sync::materialize_generation(
+        let mut built = live_sync::materialize_generation(
             &dir,
             published.as_ref(),
             &answer,
@@ -213,6 +213,26 @@ async fn run_live_sync_inner(
         if cancel.is_cancelled() {
             bail!("live sync cancelled");
         }
+        if built.manifest.git_ordinal.is_some() {
+            let primary = mj_core::runtime::spawn_blocking({
+                let session_id = session_id.clone();
+                move || -> Result<String> {
+                    let session = crate::database::load_session_record(&session_id)?
+                        .context("mirror session disappeared")?;
+                    if let Some(project) = &session.project {
+                        return Ok(project.bundle.primary_repo.clone());
+                    }
+                    let config = mj_core::config::Config::load()?;
+                    Ok(session
+                        .project_bundle(&config)
+                        .context("mirror session bundle is missing")?
+                        .primary_repo
+                        .clone())
+                }
+            })
+            .await??;
+            built.manifest.repositories_covered = vec![primary];
+        }
         let build_name = built
             .build_dir
             .path()
@@ -222,6 +242,16 @@ async fn run_live_sync_inner(
             .context("non-UTF8 mirror build name")?
             .to_owned();
         let manifest_json = serde_json::to_string(&built.manifest)?;
+        {
+            use tokio::io::AsyncWriteExt;
+            let mut file = tokio::fs::OpenOptions::new()
+                .write(true)
+                .truncate(true)
+                .open(built.build_dir.join("manifest.json"))
+                .await?;
+            file.write_all(manifest_json.as_bytes()).await?;
+            file.sync_all().await?;
+        }
         let ordinal = i64::try_from(worker_fields_ordinal)?;
         #[cfg(test)]
         let publish_started = std::time::Instant::now();

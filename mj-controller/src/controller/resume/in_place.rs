@@ -145,6 +145,10 @@ impl Controller {
         mode: InPlaceRestoreMode,
     ) -> Result<std::result::Result<MaterializedSession, InPlaceRestartError>> {
         crate::worker_lifecycle::run(session_id, "restore session in place", executor, async {
+            let owner = crate::worker_lifecycle::require(session_id)?;
+            let (gate, _) = owner.admission().gate_and_session();
+            let slot = gate.project_memory_sync_slot(session_id);
+            let sync_exclusion = slot.checkpoint().await;
             if let Err(error) = crate::worker_lifecycle::require(session_id)
                 .and_then(|owner| owner.verify_cached_target(&self.state))
             {
@@ -311,6 +315,7 @@ impl Controller {
                 // harness installed.
                 self.restore_into_target(
                     session_id,
+                    &sync_exclusion,
                     RestoreIntoTarget {
                         profile: &profile,
                         archive: &verified_archive,
