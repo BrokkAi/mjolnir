@@ -1431,267 +1431,671 @@ func TestMaterializedForegroundToolSettlesAfterActorReload(t *testing.T) {
 	dtEqual(t, stored("tool:hel-terminal:detached"), row{false, "in_progress"})
 }
 
-// unansweredWakeTurn is a completed turn of the unanswered-wake tests.
-func unansweredWakeTurn(id string, accepted, start, end uint64, reason string) core.MaterializedTurnOutcome {
+// mailboxTurn is a completed turn of the mailbox delivery tests: accepted
+// and started one position before it completes.
+func mailboxTurn(id string, ordinal uint64, outcome core.TurnOutcomeKind) core.MaterializedTurnOutcome {
+	previous := ordinal - 1
+	start := ordinal - 1
 	return core.MaterializedTurnOutcome{
 		CommandID:         id,
-		AcceptedOrdinal:   &accepted,
+		AcceptedOrdinal:   &previous,
 		TurnStartPosition: &start,
-		CompletedOrdinal:  end,
-		CompletedAtMs:     int64(end),
-		Outcome:           core.TurnOutcomeKindCompleted{StopReason: reason},
+		CompletedOrdinal:  ordinal,
+		CompletedAtMs:     int64(ordinal),
+		Outcome:           outcome,
 	}
 }
 
-// unansweredWakeMarker is the system row a wake leaves at position.
-func unansweredWakeMarker(position uint64) core.MaterializedSessionMutation {
-	return core.MaterializedSessionMutation{Transcript: []core.TranscriptMutation{core.TranscriptMutationUpsert{Item: core.TranscriptItem{
-		StableID:        fmt.Sprintf("wake-marker:%d", position),
-		Position:        position,
-		CreatedAtMs:     int64(position),
-		LastChangedAtMs: int64(position),
-		Body:            core.TranscriptBodySystem{Text: "Agent continued on its own"},
-	}}}}
+// mailboxInsertTurn is the tests' `INSERT INTO session_turn_usage VALUES
+// (?1,?2,?3,?4,?5)` of a turn.
+func mailboxInsertTurn(t testing.TB, connection Queryer, verb, sessionID string, turn core.MaterializedTurnOutcome) {
+	t.Helper()
+	dtExec(t, connection, verb+" INTO session_turn_usage VALUES (?1,?2,?3,?4,?5)",
+		sessionID, turn.CommandID, int64(turn.CompletedOrdinal), turn.TurnStartPosition, dtMust(serializeTurnOutcome(&turn)))
 }
 
-// unansweredWakeKeys is the keys of the report's messages, in order.
-func unansweredWakeKeys(report *UnansweredWakeReport) []string {
+// mailboxStatusKeys is the keys of the deliveries in status, in order.
+func mailboxStatusKeys(deliveries []ProjectedMailboxDelivery, status core.ProjectedMailboxStatus) []string {
 	keys := []string{}
-	for _, message := range report.Messages {
-		keys = append(keys, message.Key)
+	for _, delivery := range deliveries {
+		if delivery.Status == status {
+			keys = append(keys, delivery.EventKey)
+		}
 	}
 	return keys
 }
 
-// unansweredWakeMessage is a parent's wake message at position.
-func unansweredWakeMessage(key string, position uint64, text string) core.TranscriptMutation {
-	return core.TranscriptMutationUpsert{Item: core.TranscriptItem{
-		StableID:        "message:" + key,
-		Position:        position,
-		CreatedAtMs:     int64(position),
-		LastChangedAtMs: int64(position),
-		Body: core.TranscriptBodyMessage{Event: &core.MailboxEvent{
-			Key:         key,
-			Source:      "parent",
-			Wake:        true,
-			CreatedAtMs: position,
-			Body:        core.MailboxEventBodyParentMessage{Text: text},
-		}},
-	}}
-}
-
 // Hard-won: #1705: an unanswered mailbox wake replaced the child's earlier report.
 func TestUnansweredWakeReadsPriorTurnAndAllMessageKeysFromTheStore(t *testing.T) {
-	directory := t.TempDir()
-	database := filepath.Join(directory, "store.sqlite3")
+	path := dtDatabase(t, "store.sqlite3")
 	record := session("session-1", "project-1")
-	dtOK(t, SaveSessionTo(database, &record))
-	prior := unansweredWakeTurn("subagent-input-original", 1, 1, 3, "EndTurn")
-	wake := unansweredWakeTurn("mailbox-wake-12345678", 4, 5, 6, core.PromptUnansweredStopReason)
-	two := uint64(2)
-	agent := core.TranscriptItem{
-		StableID:                  "agent:2",
-		Position:                  2,
-		LatestContentEventOrdinal: &two,
-		CreatedAtMs:               2,
-		LastChangedAtMs:           2,
-		Body: core.TranscriptBodyAgent{
-			Chunks:    []json.RawMessage{json.RawMessage(`{"content":{"type":"text","text":"earlier report"}}`)},
-			Streaming: false,
+	dtOK(t, SaveSessionTo(path, &record))
+	connection := dtOpen(t, path)
+	for _, turn := range []core.MaterializedTurnOutcome{
+		mailboxTurn("original", 3, core.TurnOutcomeKindCompleted{StopReason: "EndTurn"}),
+		mailboxTurn("mailbox-wake-12345678", 6, core.TurnOutcomeKindCompleted{StopReason: core.PromptUnansweredStopReason}),
+	} {
+		mailboxInsertTurn(t, connection, "INSERT", "session-1", turn)
+	}
+	agent := core.TranscriptBodyAgent{
+		Chunks:    []json.RawMessage{json.RawMessage(`{"content":{"type":"text","text":"earlier report"}}`)},
+		Streaming: false,
+	}
+	dtExec(t, connection, "INSERT INTO materialized_transcript_items(session_id,stable_id,position,latest_content_event_ordinal,created_at_ms,last_changed_at_ms,item_kind,body_json) VALUES ('session-1','answer',3,3,3,3,'agent',?1)",
+		string(dtMust(databaseMarshalJSON(agent))))
+	for _, key := range []string{"parent-1", "parent-2"} {
+		dtExec(t, connection, "INSERT INTO mailbox_delivery_state(session_id,event_key,from_parent,delivery_path,carrier_command_id,updated_at_ms) VALUES ('session-1',?1,1,'wake','mailbox-wake-12345678',1)", key)
+	}
+	report := dtMust(LoadChildReportView(connection, "session-1"))
+	if report == nil {
+		t.Fatal("no report")
+	}
+	dtEqual(t, report.CommandID, "original")
+	dtEqual(t, report.FinalMessage, dtPtr("earlier report"))
+	deliveries := dtMust(LoadProjectedMailboxDeliveries(connection, "session-1"))
+	dtEqual(t, mailboxStatusKeys(deliveries, core.ProjectedMailboxStatusUnanswered), []string{"parent-1", "parent-2"})
+}
+
+func TestMailboxDeliveryStateReplayReplacementAndLargeOutbox(t *testing.T) {
+	path := dtDatabase(t, "store.sqlite3")
+	record := session("session-1", "project-1")
+	dtOK(t, SaveSessionTo(path, &record))
+	keys := make([]string, 0, 600)
+	for i := range 600 {
+		keys = append(keys, fmt.Sprintf("key-%d", i))
+	}
+	sender := "sender"
+	facts := make([]core.MaterializedMailboxDeliveryEvent, 0, len(keys)+1)
+	for _, key := range keys {
+		facts = append(facts, core.MaterializedMailboxDeliveryEventAccepted{
+			EventKey:        key,
+			SenderSessionID: &sender,
+			FromParent:      false,
+			Ordinal:         1,
+		})
+	}
+	facts = append(facts, core.MaterializedMailboxDeliveryEventClaimedByCommand{
+		EventKeys:        slices.Clone(keys),
+		CarrierCommandID: "old-wake",
+		Path:             core.ProjectedMailboxPathWake,
+		Ordinal:          1,
+	})
+	mutation := core.MaterializedSessionMutation{MailboxDeliveries: facts}
+	_, aborted := applyProjectionPageTo(path, "session-1", func(page *ProjectionPage) (core.ProjectionApplyOutcome, error) {
+		if _, err := page.Apply(1, core.RelayEventGenesisDigest, EventDigest(1), &mutation); err != nil {
+			return 0, err
+		}
+		return page.Apply(3, EventDigest(1), EventDigest(3), &core.MaterializedSessionMutation{})
+	})
+	dtErr(t, aborted)
+	connection := dtOpen(t, path)
+	dtEqual(t, dtQuery[int64](t, connection, "SELECT count(*) FROM mailbox_delivery_state"), int64(0))
+	connection.Close()
+	apply := func() (core.ProjectionApplyOutcome, error) {
+		return applyProjectionEventTo(path, "session-1", 1, core.RelayEventGenesisDigest, EventDigest(1), &mutation)
+	}
+	dtEqual(t, dtMust(apply()), core.ProjectionApplyOutcomeApplied)
+	dtEqual(t, dtMust(apply()), core.ProjectionApplyOutcomeAlreadyApplied)
+	connection = dtOpen(t, path)
+	for i := range 70 {
+		event := core.MailboxEvent{
+			Key:         fmt.Sprintf("outbox-%d", i),
+			Source:      "parent",
+			Wake:        true,
+			CreatedAtMs: 1,
+			Body:        core.MailboxEventBodyParentMessage{Text: "message"},
+		}
+		var acceptedAt *string
+		if i%2 == 0 {
+			acceptedAt = dtPtr("now")
+		}
+		dtExec(t, connection, "INSERT INTO mailbox_outbox(event_key,target_session_id,event_json,wake,created_at,accepted_at) VALUES (?1,'session-1',?2,1,'now',?3)",
+			event.Key, string(dtMust(databaseMarshalJSON(event))), acceptedAt)
+	}
+	deliveries := dtMust(LoadProjectedMailboxDeliveries(connection, "session-1"))
+	dtEqual(t, len(deliveries), 670)
+	dtEqual(t, len(mailboxStatusKeys(deliveries, core.ProjectedMailboxStatusSent)), 600)
+	dtEqual(t, len(mailboxStatusKeys(deliveries, core.ProjectedMailboxStatusUnknown)), 35)
+	dtEqual(t, len(mailboxStatusKeys(deliveries, core.ProjectedMailboxStatusQueued)), 35)
+	// A create retry resets the projection frontier but retains its lineage.
+	dtExec(t, connection, "UPDATE materialized_sessions SET applied_event_ordinal=0, applied_event_digest=?2 WHERE session_id=?1", "session-1", core.RelayEventGenesisDigest)
+	connection.Close()
+	redelivery := core.MaterializedSessionMutation{MailboxDeliveries: []core.MaterializedMailboxDeliveryEvent{
+		core.MaterializedMailboxDeliveryEventClaimedByCommand{
+			EventKeys:        []string{keys[0]},
+			CarrierCommandID: "new-wake",
+			Path:             core.ProjectedMailboxPathWake,
+			Ordinal:          1,
+		},
+	}}
+	dtMust(applyProjectionEventTo(path, "session-1", 1, core.RelayEventGenesisDigest, EventDigest(1), &redelivery))
+	connection = dtOpen(t, path)
+	deliveries = dtMust(LoadProjectedMailboxDeliveries(connection, "session-1"))
+	index := slices.IndexFunc(deliveries, func(delivery ProjectedMailboxDelivery) bool { return delivery.EventKey == keys[0] })
+	if index < 0 {
+		t.Fatal("the redelivered key is gone")
+	}
+	dtEqual(t, deliveries[index].CarrierCommandID, dtPtr("new-wake"))
+	dtEqual(t, deliveries[index].SenderSessionID, dtPtr("sender"))
+	dtEqual(t, len(deliveries), 670)
+}
+
+func TestMailboxDeliveryStateTurnHandbacksAndReportOrder(t *testing.T) {
+	path := dtDatabase(t, "store.sqlite3")
+	_, child := subagentPair(t, path)
+	wake := "mailbox-wake-12345678"
+	connection := dtOpen(t, path)
+	completed := func(reason string) core.TurnOutcomeKind { return core.TurnOutcomeKindCompleted{StopReason: reason} }
+	for _, turn := range []core.MaterializedTurnOutcome{
+		mailboxTurn("initial-prompt", 2, completed("EndTurn")),
+		mailboxTurn(wake, 4, completed(core.PromptUnansweredStopReason)),
+		mailboxTurn("newer-prompt", 6, completed("EndTurn")),
+	} {
+		mailboxInsertTurn(t, connection, "INSERT", child.ID, turn)
+	}
+	connection.Close()
+	delivery := core.MaterializedSessionMutation{MailboxDeliveries: []core.MaterializedMailboxDeliveryEvent{
+		core.MaterializedMailboxDeliveryEventClaimedByCommand{
+			EventKeys:        []string{"wake-key"},
+			CarrierCommandID: wake,
+			Path:             core.ProjectedMailboxPathWake,
+			Ordinal:          1,
+		},
+	}}
+	dtMust(applyProjectionEventTo(path, child.ID, 1, core.RelayEventGenesisDigest, EventDigest(1), &delivery))
+	report := func(commandID, message string, recordedAtMs int64) *core.SubagentHandback {
+		return &core.SubagentHandback{CommandID: commandID, Message: message, RecordedAtMs: recordedAtMs}
+	}
+	dtTrue(t, dtMust(recordSubagentHandbackTo(path, child.ID, report("newer-prompt", "new", 1))))
+	dtTrue(t, dtMust(recordSubagentHandbackTo(path, child.ID, report(wake, "old", 99))))
+	dtTrue(t, !dtMust(recordSubagentHandbackTo(path, child.ID, report(wake, "duplicate", 100))))
+	stored := dtMust(loadSubagentReportFrom(path, child.ID))
+	dtEqual(t, dtSome(stored.Handback).Message, "new")
+	connection = dtOpen(t, path)
+	dtEqual(t, dtMust(LoadProjectedMailboxDeliveries(connection, child.ID))[0].Status, core.ProjectedMailboxStatusAcknowledged)
+	view := dtMust(LoadChildReportView(connection, child.ID))
+	if view == nil {
+		t.Fatal("no report")
+	}
+	dtEqual(t, view.FinalMessage, dtPtr("new"))
+}
+
+func TestChildReportViewSkipsUnansweredAndInterruptedWakesButKeepsOrdinaryFailures(t *testing.T) {
+	path := dtDatabase(t, "store.sqlite3")
+	record := session("session-1", "project-1")
+	dtOK(t, SaveSessionTo(path, &record))
+	connection := dtOpen(t, path)
+	complete := func(stopReason string) core.TurnOutcomeKind {
+		return core.TurnOutcomeKindCompleted{StopReason: stopReason}
+	}
+	put := func(turn core.MaterializedTurnOutcome) {
+		t.Helper()
+		mailboxInsertTurn(t, connection, "INSERT OR REPLACE", "session-1", turn)
+	}
+	view := func() *ChildReportView {
+		t.Helper()
+		found := dtMust(LoadChildReportView(connection, "session-1"))
+		if found == nil {
+			t.Fatal("no report")
+		}
+		return found
+	}
+	put(mailboxTurn("ordinary-prompt", 2, complete("EndTurn")))
+	put(mailboxTurn("mailbox-wake-12345678", 4, complete(core.PromptUnansweredStopReason)))
+	put(mailboxTurn("mailbox-wake-87654321", 6, core.TurnOutcomeKindInterrupted{Message: "worker restarted", Reason: nil}))
+	dtEqual(t, view().CommandID, "ordinary-prompt")
+	dtExec(t, connection, "INSERT INTO subagent_handbacks(child_session_id,handback_command_id,handback_message,handback_recorded_at_ms) VALUES ('session-1','mailbox-wake-12345678','legacy answer',1)")
+	legacy := view()
+	dtEqual(t, legacy.CommandID, "mailbox-wake-12345678")
+	dtEqual(t, legacy.FinalMessage, dtPtr("legacy answer"))
+	put(mailboxTurn("ordinary-failure", 8, core.TurnOutcomeKindRejected{Message: "error", Reason: nil}))
+	failure := view()
+	dtEqual(t, failure.CommandID, "ordinary-failure")
+	if failure.FinalMessage != nil {
+		t.Fatalf("final message %q", *failure.FinalMessage)
+	}
+	put(mailboxTurn("thought-only", 10, complete("EndTurn")))
+	thought := core.TranscriptBodyThought{
+		Chunks:    []json.RawMessage{json.RawMessage(`{"content":{"type":"text","text":"thinking"}}`)},
+		Streaming: false,
+	}
+	dtExec(t, connection, "INSERT INTO materialized_transcript_items(session_id,stable_id,position,created_at_ms,last_changed_at_ms,item_kind,body_json) VALUES ('session-1','thought',10,10,10,'thought',?1)",
+		string(dtMust(databaseMarshalJSON(thought))))
+	thoughtOnly := view()
+	dtEqual(t, thoughtOnly.CommandID, "thought-only")
+	if thoughtOnly.FinalMessage != nil {
+		t.Fatalf("final message %q", *thoughtOnly.FinalMessage)
+	}
+}
+
+func TestSessionHandbackTurnOrderIncludesUnprojectedCurrentTurn(t *testing.T) {
+	directory := t.TempDir()
+	for _, test := range []struct {
+		name          string
+		olderFirst    bool
+		completeNewer bool
+	}{
+		{"ahead", true, false},
+		{"late-unprojected", false, false},
+		{"late-completed", false, true},
+	} {
+		path := filepath.Join(directory, test.name+".sqlite3")
+		_, child := subagentPair(t, path)
+		connection := dtOpen(t, path)
+		insert := func(id string, ordinal uint64) {
+			t.Helper()
+			mailboxInsertTurn(t, connection, "INSERT", child.ID, mailboxTurn(id, ordinal, core.TurnOutcomeKindCompleted{StopReason: "EndTurn"}))
+		}
+		insert("older-turn", 2)
+		if test.completeNewer {
+			insert("newer-turn", 4)
+		}
+		connection.Close()
+		handback := func(commandID, message string) *core.SubagentHandback {
+			return &core.SubagentHandback{CommandID: commandID, Message: message, RecordedAtMs: 1}
+		}
+		if test.olderFirst {
+			dtTrue(t, dtMust(recordSubagentHandbackTo(path, child.ID, handback("older-turn", "old"))))
+		}
+		dtTrue(t, dtMust(recordSubagentHandbackTo(path, child.ID, handback("newer-turn", "new"))))
+		if !test.olderFirst {
+			dtTrue(t, dtMust(recordSubagentHandbackTo(path, child.ID, handback("older-turn", "old"))))
+		}
+		stored := dtMust(loadSubagentReportFrom(path, child.ID))
+		dtEqual(t, dtSome(stored.Handback).Message, "new", test.name)
+	}
+}
+
+func TestMailboxDeliveryStateDerivesTurnOutcomesAndExplicitAcknowledgements(t *testing.T) {
+	path := dtDatabase(t, "store.sqlite3")
+	record := session("session-1", "project-1")
+	dtOK(t, SaveSessionTo(path, &record))
+	connection := dtOpen(t, path)
+	for _, turn := range []core.MaterializedTurnOutcome{
+		mailboxTurn("empty", 2, core.TurnOutcomeKindCompleted{StopReason: core.PromptUnansweredStopReason}),
+		mailboxTurn("success", 4, core.TurnOutcomeKindCompleted{StopReason: "EndTurn"}),
+		mailboxTurn("failure", 6, core.TurnOutcomeKindRejected{Message: "provider failed", Reason: nil}),
+		mailboxTurn("interrupted", 8, core.TurnOutcomeKindInterrupted{Message: "worker lost", Reason: nil}),
+	} {
+		mailboxInsertTurn(t, connection, "INSERT", "session-1", turn)
+	}
+	connection.Close()
+	facts := []core.MaterializedMailboxDeliveryEvent{
+		core.MaterializedMailboxDeliveryEventAccepted{EventKey: "accepted", SenderSessionID: nil, FromParent: true, Ordinal: 1},
+		core.MaterializedMailboxDeliveryEventExplicitlyAcknowledged{EventKeys: []string{"hook"}, Path: core.ProjectedMailboxPathToolHook, Ordinal: 1},
+		core.MaterializedMailboxDeliveryEventExplicitlyAcknowledged{EventKeys: []string{"toolhook"}, Path: core.ProjectedMailboxPathToolHook, Ordinal: 1},
+		core.MaterializedMailboxDeliveryEventExplicitlyAcknowledged{EventKeys: []string{"steering"}, Path: core.ProjectedMailboxPathSteering, Ordinal: 1},
+	}
+	for _, id := range []string{"empty", "success", "failure", "interrupted", "inflight"} {
+		facts = append(facts, core.MaterializedMailboxDeliveryEventClaimedByCommand{
+			EventKeys:        []string{id},
+			CarrierCommandID: id,
+			Path:             core.ProjectedMailboxPathPrompt,
+			Ordinal:          1,
+		})
+	}
+	facts = append(facts, core.MaterializedMailboxDeliveryEventClaimedByCommand{
+		EventKeys:        []string{"hook"},
+		CarrierCommandID: "inflight",
+		Path:             core.ProjectedMailboxPathWake,
+		Ordinal:          1,
+	})
+	dtMust(applyProjectionEventTo(path, "session-1", 1, core.RelayEventGenesisDigest, EventDigest(1),
+		&core.MaterializedSessionMutation{MailboxDeliveries: facts}))
+	connection = dtOpen(t, path)
+	byKey := map[string]ProjectedMailboxDelivery{}
+	for _, delivery := range dtMust(LoadProjectedMailboxDeliveries(connection, "session-1")) {
+		byKey[delivery.EventKey] = delivery
+	}
+	at := func(key string) ProjectedMailboxDelivery {
+		t.Helper()
+		delivery, ok := byKey[key]
+		if !ok {
+			t.Fatalf("no delivery %q", key)
+		}
+		return delivery
+	}
+	for _, entry := range []struct {
+		key    string
+		status core.ProjectedMailboxStatus
+	}{
+		{"accepted", core.ProjectedMailboxStatusAccepted},
+		{"empty", core.ProjectedMailboxStatusUnanswered},
+		{"success", core.ProjectedMailboxStatusAcknowledged},
+		{"failure", core.ProjectedMailboxStatusFailed},
+		{"interrupted", core.ProjectedMailboxStatusUnknown},
+		{"inflight", core.ProjectedMailboxStatusSent},
+		{"hook", core.ProjectedMailboxStatusAcknowledged},
+		{"toolhook", core.ProjectedMailboxStatusAcknowledged},
+		{"steering", core.ProjectedMailboxStatusAcknowledged},
+	} {
+		dtEqual(t, at(entry.key).Status, entry.status, entry.key)
+	}
+	dtEqual(t, at("hook").DeliveryPath, dtPtr(core.ProjectedMailboxPathWake))
+	dtEqual(t, at("toolhook").DeliveryPath, dtPtr(core.ProjectedMailboxPathToolHook))
+	dtEqual(t, at("steering").DeliveryPath, dtPtr(core.ProjectedMailboxPathSteering))
+	dtEqual(t, at("failure").Reason, dtPtr("provider failed"))
+}
+
+func TestMailboxDeliveryStateSurvivesCheckpointProjectionReplacement(t *testing.T) {
+	path := dtDatabase(t, "store.sqlite3")
+	record := session("session-1", "project-1")
+	dtOK(t, SaveSessionTo(path, &record))
+	wake := "mailbox-wake-12345678"
+	queued := []core.MaterializedQueuedPrompt{{
+		CommandID:       wake,
+		Kind:            core.QueuedCommandKindPrompt{},
+		Content:         []any{},
+		QueuedAtMs:      1,
+		AcceptedOrdinal: dtPtr(uint64(1)),
+	}}
+	mutation := core.MaterializedSessionMutation{
+		MailboxDeliveries: []core.MaterializedMailboxDeliveryEvent{
+			core.MaterializedMailboxDeliveryEventAccepted{EventKey: "key", SenderSessionID: nil, FromParent: true, Ordinal: 1},
+			core.MaterializedMailboxDeliveryEventClaimedByCommand{
+				EventKeys:        []string{"key"},
+				CarrierCommandID: wake,
+				Path:             core.ProjectedMailboxPathWake,
+				Ordinal:          1,
+			},
+		},
+		QueuedPrompts: &queued,
+	}
+	dtMust(applyProjectionEventTo(path, "session-1", 1, core.RelayEventGenesisDigest, EventDigest(1), &mutation))
+	snapshot := dtMust(LoadMaterializedSessionFrom(path, "session-1"))
+	if snapshot == nil {
+		t.Fatal("no projection")
+	}
+	canonical := dtMust(transcript.CanonicalSessionFromMaterialized(snapshot))
+	archiveBytes := dtMust(json.Marshal(canonical))
+	var restoredArchive core.CanonicalSessionSnapshot
+	dtOK(t, json.Unmarshal(archiveBytes, &restoredArchive))
+	restored := dtMust(transcript.MaterializedSessionFromCanonical("session-1", &restoredArchive))
+	dtEqual(t, restored.QueuedPrompts[0].CommandID, wake)
+	dtOK(t, SaveMaterializedSessionTo(path, &restored))
+	connection := dtOpen(t, path)
+	deliveries := dtMust(LoadProjectedMailboxDeliveries(connection, "session-1"))
+	if len(deliveries) == 0 {
+		t.Fatal("no delivery")
+	}
+	delivery := deliveries[len(deliveries)-1]
+	dtEqual(t, delivery.CarrierCommandID, dtPtr(wake))
+	dtEqual(t, delivery.Status, core.ProjectedMailboxStatusSent)
+}
+
+func TestSessionHandbackPreservesPre168AnswerWhenLatestIsReplaced(t *testing.T) {
+	path := dtDatabase(t, "store.sqlite3")
+	_, child := subagentPair(t, path)
+	connection := dtOpen(t, path)
+	dtExec(t, connection, "INSERT INTO subagent_handbacks(child_session_id,handback_command_id,handback_message,handback_recorded_at_ms) VALUES (?1,'mailbox-wake-12345678','legacy',1)", child.ID)
+	connection.Close()
+	next := core.SubagentHandback{CommandID: "next-turn", Message: "new", RecordedAtMs: 2}
+	dtTrue(t, dtMust(recordSubagentHandbackTo(path, child.ID, &next)))
+	connection = dtOpen(t, path)
+	dtEqual(t, dtQuery[string](t, connection, "SELECT message FROM subagent_turn_handbacks WHERE session_id=?1 AND root_command_id='mailbox-wake-12345678'", child.ID), "legacy")
+	connection.Close()
+	duplicate := core.SubagentHandback{CommandID: "mailbox-wake-12345678", Message: "duplicate", RecordedAtMs: 3}
+	dtTrue(t, !dtMust(recordSubagentHandbackTo(path, child.ID, &duplicate)))
+}
+
+func TestChildReportViewUsesSeededLatestTurnWithoutUsageHistory(t *testing.T) {
+	path := dtDatabase(t, "store.sqlite3")
+	record := session("session-1", "project-1")
+	dtOK(t, SaveSessionTo(path, &record))
+	projection := dtMust(LoadMaterializedSessionFrom(path, "session-1"))
+	if projection == nil {
+		t.Fatal("no projection")
+	}
+	one := uint64(1)
+	projection.LastTurnOutcome = &core.MaterializedTurnOutcome{
+		CommandID:         "ordinary-turn",
+		AcceptedOrdinal:   &one,
+		TurnStartPosition: &one,
+		CompletedOrdinal:  2,
+		CompletedAtMs:     2,
+		Outcome:           core.TurnOutcomeKindRejected{Message: "failed", Reason: nil},
+	}
+	projection.AppliedEventOrdinal = 2
+	projection.AppliedEventDigest = EventDigest(2)
+	dtOK(t, SaveMaterializedSessionTo(path, projection))
+	view := dtMust(ChildReportViewFrom(path, "session-1"))
+	if view == nil {
+		t.Fatal("no report")
+	}
+	dtEqual(t, view.CommandID, "ordinary-turn")
+	if _, ok := view.Outcome.(core.TurnOutcomeKindRejected); !ok {
+		t.Fatalf("outcome %#v", view.Outcome)
+	}
+}
+
+func TestMailboxDeliveryStateInterruptedWakeWithEmptyRestartIsUnknown(t *testing.T) {
+	path := dtDatabase(t, "store.sqlite3")
+	record := session("session-1", "project-1")
+	dtOK(t, SaveSessionTo(path, &record))
+	root := "mailbox-wake-12345678"
+	continuation := core.RestartContinuationID(root)
+	connection := dtOpen(t, path)
+	restarted := core.OutcomeReasonWorkerRestarted
+	for _, turn := range []core.MaterializedTurnOutcome{
+		mailboxTurn("ordinary-prompt", 2, core.TurnOutcomeKindCompleted{StopReason: "EndTurn"}),
+		mailboxTurn(root, 4, core.TurnOutcomeKindInterrupted{Message: "worker restarted", Reason: &restarted}),
+		mailboxTurn(continuation, 6, core.TurnOutcomeKindCompleted{StopReason: core.PromptUnansweredStopReason}),
+	} {
+		mailboxInsertTurn(t, connection, "INSERT", "session-1", turn)
+	}
+	connection.Close()
+	mutation := core.MaterializedSessionMutation{MailboxDeliveries: []core.MaterializedMailboxDeliveryEvent{
+		core.MaterializedMailboxDeliveryEventClaimedByCommand{
+			EventKeys:        []string{"key"},
+			CarrierCommandID: root,
+			Path:             core.ProjectedMailboxPathWake,
+			Ordinal:          1,
+		},
+	}}
+	dtMust(applyProjectionEventTo(path, "session-1", 1, core.RelayEventGenesisDigest, EventDigest(1), &mutation))
+	connection = dtOpen(t, path)
+	dtEqual(t, dtMust(LoadProjectedMailboxDeliveries(connection, "session-1"))[0].Status, core.ProjectedMailboxStatusUnknown)
+	view := dtMust(LoadChildReportView(connection, "session-1"))
+	if view == nil {
+		t.Fatal("no report")
+	}
+	dtEqual(t, view.CommandID, "ordinary-prompt")
+}
+
+func TestMailboxDeliveryStateProjectsWorkerOriginWakeWithoutOutbox(t *testing.T) {
+	path := dtDatabase(t, "store.sqlite3")
+	record := session("session-1", "project-1")
+	dtOK(t, SaveSessionTo(path, &record))
+	projection := core.MaterializedSessionEmpty("session-1")
+	wake := "mailbox-wake-12345678"
+	message := core.MailboxEvent{
+		Key:         "worker-origin",
+		Source:      "session_message",
+		Wake:        true,
+		CreatedAtMs: 1,
+		Body: core.MailboxEventBodySessionMessage{
+			From: core.Sender{Type: core.SenderSession, ID: "peer-id", Title: "peer"},
+			Text: "not stored in the sidecar",
 		},
 	}
-	var messages []core.TranscriptMutation
-	for _, key := range []string{"parent-1", "parent-2"} {
-		messages = append(messages, core.TranscriptMutationUpsert{Item: core.TranscriptItem{
-			StableID:        "message:" + key,
-			Position:        4,
-			CreatedAtMs:     4,
-			LastChangedAtMs: 4,
-			Body: core.TranscriptBodyMessage{Event: &core.MailboxEvent{
-				Key:         key,
-				Source:      "parent",
-				Wake:        true,
-				CreatedAtMs: 4,
-				Body:        core.MailboxEventBodyParentMessage{Text: "please continue"},
-			}},
-		}})
+	event := core.RelayEvent{
+		Format:         core.RelayEventFormatV1,
+		Ordinal:        1,
+		PreviousDigest: core.RelayEventGenesisDigest,
+		Digest:         "",
+		RecordedAtMs:   1,
+		CommandID:      nil,
+		Observation: core.RelayObservationCommandQueued{
+			CommandID:     wake,
+			Command:       core.RelayCommandMailboxWake{Events: []core.MailboxEvent{message}},
+			CreatedAtMs:   1,
+			InsertAtFront: false,
+		},
 	}
-	priorCopy, wakeCopy := prior, wake
-	mutations := []core.MaterializedSessionMutation{
-		{},
-		{Transcript: []core.TranscriptMutation{core.TranscriptMutationUpsert{Item: agent}}},
-		{LastTurnOutcome: &priorCopy},
-		{Transcript: messages},
-		{},
-		{LastTurnOutcome: &wakeCopy},
+	event.Digest = dtMust(core.RelayEventDigest(&event))
+	mutation := dtMust(transcript.ProjectRelayEvent(&projection, &event)).Mutation
+	dtMust(applyProjectionEventTo(path, "session-1", 1, event.PreviousDigest, event.Digest, &mutation))
+	connection := dtOpen(t, path)
+	dtEqual(t, dtQuery[int64](t, connection, "SELECT count(*) FROM mailbox_outbox WHERE target_session_id='session-1'"), int64(0))
+	deliveries := dtMust(LoadProjectedMailboxDeliveries(connection, "session-1"))
+	if len(deliveries) == 0 {
+		t.Fatal("no delivery")
 	}
-	for index := range mutations {
-		ordinal := uint64(index) + 1
+	delivery := deliveries[len(deliveries)-1]
+	dtEqual(t, delivery.EventKey, "worker-origin")
+	dtEqual(t, delivery.SenderSessionID, dtPtr("peer-id"))
+	dtTrue(t, !delivery.FromParent)
+	dtEqual(t, delivery.DeliveryPath, dtPtr(core.ProjectedMailboxPathWake))
+	dtEqual(t, delivery.Status, core.ProjectedMailboxStatusSent)
+}
+
+func TestMailboxDeliveryStateClearDiscardsOnlyPendingAndAllowsNewClaims(t *testing.T) {
+	path := dtDatabase(t, "store.sqlite3")
+	record := session("session-1", "project-1")
+	dtOK(t, SaveSessionTo(path, &record))
+	accepted := func(key string, ordinal uint64) core.MaterializedMailboxDeliveryEvent {
+		return core.MaterializedMailboxDeliveryEventAccepted{EventKey: key, SenderSessionID: nil, FromParent: true, Ordinal: ordinal}
+	}
+	apply := func(ordinal uint64, mutation core.MaterializedSessionMutation) {
+		t.Helper()
 		previous := core.RelayEventGenesisDigest
 		if ordinal != 1 {
 			previous = EventDigest(ordinal - 1)
 		}
-		dtMust(applyProjectionEventTo(database, "session-1", ordinal, previous, EventDigest(ordinal), &mutations[index]))
+		dtMust(applyProjectionEventTo(path, "session-1", ordinal, previous, EventDigest(ordinal), &mutation))
 	}
-	found := dtMust(loadUnansweredWakeReportFrom(database, "session-1", &wake, nil))
-	if found == nil || found.Turn == nil {
-		t.Fatalf("found %+v", found)
+	apply(1, core.MaterializedSessionMutation{MailboxDeliveries: []core.MaterializedMailboxDeliveryEvent{
+		accepted("pending", 1),
+		accepted("claimed", 1),
+		accepted("acknowledged", 1),
+		accepted("redelivered-claim", 1),
+		accepted("redelivered-ack", 1),
+		accepted("redelivered-unclaimed", 1),
+		core.MaterializedMailboxDeliveryEventClaimedByCommand{
+			EventKeys:        []string{"claimed"},
+			CarrierCommandID: "prompt",
+			Path:             core.ProjectedMailboxPathPrompt,
+			Ordinal:          1,
+		},
+		core.MaterializedMailboxDeliveryEventExplicitlyAcknowledged{
+			EventKeys: []string{"acknowledged"},
+			Path:      core.ProjectedMailboxPathToolHook,
+			Ordinal:   1,
+		},
+	}})
+	apply(2, core.MaterializedSessionMutation{ClearMailbox: true})
+	apply(3, core.MaterializedSessionMutation{MailboxDeliveries: []core.MaterializedMailboxDeliveryEvent{
+		accepted("new", 3),
+		accepted("redelivered-claim", 3),
+		accepted("redelivered-unclaimed", 3),
+		core.MaterializedMailboxDeliveryEventClaimedByCommand{
+			EventKeys:        []string{"redelivered-claim"},
+			CarrierCommandID: "new-prompt",
+			Path:             core.ProjectedMailboxPathPrompt,
+			Ordinal:          3,
+		},
+		core.MaterializedMailboxDeliveryEventExplicitlyAcknowledged{
+			EventKeys: []string{"redelivered-ack"},
+			Path:      core.ProjectedMailboxPathToolHook,
+			Ordinal:   3,
+		},
+	}})
+	connection := dtOpen(t, path)
+	// Replaying an old reset must not discard acceptances after that reset.
+	dtOK(t, clearMailboxWith(connection, "session-1", 2))
+	rows := map[string]ProjectedMailboxDelivery{}
+	for _, row := range dtMust(LoadProjectedMailboxDeliveries(connection, "session-1")) {
+		rows[row.EventKey] = row
 	}
-	dtEqual(t, found.Turn.CommandID, prior.CommandID)
-	dtEqual(t, unansweredWakeKeys(found), []string{"parent-1", "parent-2"})
-	ordinary := unansweredWakeTurn("subagent-input-new", 7, 8, 9, core.PromptUnansweredStopReason)
-	if report := dtMust(loadUnansweredWakeReportFrom(database, "session-1", &ordinary, nil)); report != nil {
-		t.Fatalf("an ordinary input is no wake: %+v", report)
-	}
-	laterWake := unansweredWakeTurn("mailbox-wake-later-12345", 10, 11, 12, core.PromptUnansweredStopReason)
-	for ordinal := uint64(7); ordinal <= 12; ordinal++ {
-		var mutation core.MaterializedSessionMutation
-		switch ordinal {
-		case 8:
-			mutation = core.MaterializedSessionMutation{Transcript: []core.TranscriptMutation{core.TranscriptMutationUpsert{Item: core.TranscriptItem{
-				StableID:        "user:8",
-				Position:        8,
-				CreatedAtMs:     8,
-				LastChangedAtMs: 8,
-				Body:            core.TranscriptBodyUser{Content: []json.RawMessage{json.RawMessage(`{"type":"text","text":"new assignment"}`)}},
-			}}}}
-		case 9:
-			ordinaryCopy := ordinary
-			nine := uint64(9)
-			mutation = core.MaterializedSessionMutation{
-				LastTurnOutcome: &ordinaryCopy,
-				Transcript: []core.TranscriptMutation{core.TranscriptMutationUpsert{Item: core.TranscriptItem{
-					StableID:                  "agent:9",
-					Position:                  9,
-					LatestContentEventOrdinal: &nine,
-					CreatedAtMs:               9,
-					LastChangedAtMs:           9,
-					Body: core.TranscriptBodyAgent{
-						Chunks:    []json.RawMessage{json.RawMessage(`{"content":{"type":"text","text":"specific failure"}}`)},
-						Streaming: false,
-					},
-				}}},
-			}
-		case 10:
-			mutation = core.MaterializedSessionMutation{Transcript: []core.TranscriptMutation{core.TranscriptMutationUpsert{Item: core.TranscriptItem{
-				StableID:        "message:parent-3",
-				Position:        10,
-				CreatedAtMs:     10,
-				LastChangedAtMs: 10,
-				Body: core.TranscriptBodyMessage{Event: &core.MailboxEvent{
-					Key:         "parent-3",
-					Source:      "session_message",
-					Wake:        true,
-					CreatedAtMs: 10,
-					Body: core.MailboxEventBodySessionMessage{
-						From: core.Sender{Type: core.SenderSession, ID: "peer-id", Title: "Peer"},
-						Text: "third",
-					},
-				}},
-			}}}}
-		case 11:
-			mutation = unansweredWakeMarker(11)
-		case 12:
-			laterCopy := laterWake
-			mutation = core.MaterializedSessionMutation{LastTurnOutcome: &laterCopy}
+	at := func(key string) ProjectedMailboxDelivery {
+		t.Helper()
+		row, ok := rows[key]
+		if !ok {
+			t.Fatalf("no delivery %q", key)
 		}
-		dtMust(applyProjectionEventTo(database, "session-1", ordinal, EventDigest(ordinal-1), EventDigest(ordinal), &mutation))
+		return row
 	}
-	found = dtMust(loadUnansweredWakeReportFrom(database, "session-1", &laterWake, nil))
-	if found == nil || found.Turn == nil {
-		t.Fatalf("found %+v", found)
-	}
-	dtEqual(t, found.Turn.CommandID, ordinary.CommandID, "an ordinary failed input remains the real turn")
-	if found.FailureMessage == nil || *found.FailureMessage != "specific failure" {
-		t.Fatalf("failure message %v", found.FailureMessage)
-	}
-	if _, reason, failed := core.FailedTurn(found.Turn, found.FailureMessage); !failed || reason != "specific failure" {
-		t.Fatalf("failed turn (%q, %v)", reason, failed)
-	}
-	nextWake := unansweredWakeTurn("mailbox-wake-next-12345", 13, 14, 15, core.PromptUnansweredStopReason)
-	for ordinal := uint64(13); ordinal <= 15; ordinal++ {
-		var mutation core.MaterializedSessionMutation
-		switch ordinal {
-		case 13:
-			mutation = core.MaterializedSessionMutation{Transcript: []core.TranscriptMutation{unansweredWakeMessage("parent-4", 13, "fourth")}}
-		case 15:
-			nextCopy := nextWake
-			mutation = core.MaterializedSessionMutation{LastTurnOutcome: &nextCopy}
+	dtEqual(t, at("pending").Status, core.ProjectedMailboxStatusFailed)
+	dtEqual(t, at("pending").Reason, dtPtr(MailboxClearedReason))
+	dtEqual(t, at("claimed").Status, core.ProjectedMailboxStatusSent)
+	dtEqual(t, at("acknowledged").Status, core.ProjectedMailboxStatusAcknowledged)
+	dtEqual(t, at("new").Status, core.ProjectedMailboxStatusAccepted)
+	dtEqual(t, at("redelivered-unclaimed").Status, core.ProjectedMailboxStatusFailed)
+	dtEqual(t, at("redelivered-claim").Status, core.ProjectedMailboxStatusSent)
+	dtEqual(t, at("redelivered-ack").Status, core.ProjectedMailboxStatusAcknowledged)
+	for _, key := range []string{"claimed", "acknowledged", "new", "redelivered-claim", "redelivered-ack"} {
+		reason := dtQuery[*string](t, connection, "SELECT discarded_reason FROM mailbox_delivery_state WHERE session_id='session-1' AND event_key=?1", key)
+		if reason != nil {
+			t.Fatalf("%s: discarded %q", key, *reason)
 		}
-		dtMust(applyProjectionEventTo(database, "session-1", ordinal, EventDigest(ordinal-1), EventDigest(ordinal), &mutation))
 	}
-	found = dtMust(loadUnansweredWakeReportFrom(database, "session-1", &nextWake, nil))
-	if found == nil || found.Turn == nil {
-		t.Fatalf("found %+v", found)
-	}
-	dtEqual(t, found.Turn.CommandID, ordinary.CommandID)
-	dtEqual(t, unansweredWakeKeys(found), []string{"parent-3", "parent-4"})
-	if found.Messages[0].FromParent {
-		t.Fatal("a peer's message counted as the parent's")
-	}
-	if !found.Messages[1].FromParent {
-		t.Fatal("the parent's message did not count as the parent's")
-	}
-	if !strings.Contains(found.Messages[0].Sender, "Peer") {
-		t.Fatalf("sender %q", found.Messages[0].Sender)
-	}
-	dtEqual(t, found.Messages[1].Sender, "Message from parent")
-	handback := core.SubagentHandback{
-		CommandID:    laterWake.CommandID,
-		Message:      "wake handback",
-		RecordedAtMs: 12,
-	}
-	found = dtMust(loadUnansweredWakeReportFrom(database, "session-1", &nextWake, &handback))
-	if found == nil || found.Turn == nil {
-		t.Fatalf("found %+v", found)
-	}
-	dtEqual(t, found.Turn.CommandID, laterWake.CommandID)
-	dtEqual(t, unansweredWakeKeys(found), []string{"parent-4"})
+}
 
-	failedWake := unansweredWakeTurn("mailbox-wake-failed-12345", 16, 17, 18, "error")
-	code := "provider_error"
-	status := uint16(503)
-	failedWake.Diagnostic = &core.TurnDiagnostic{
-		Message:    "provider unavailable",
-		Code:       &code,
-		HTTPStatus: &status,
-	}
-	finalWake := unansweredWakeTurn("mailbox-wake-final-12345", 19, 20, 21, core.PromptUnansweredStopReason)
-	for ordinal := uint64(16); ordinal <= 21; ordinal++ {
-		var mutation core.MaterializedSessionMutation
-		switch ordinal {
-		case 17:
-			mutation = unansweredWakeMarker(17)
-		case 18:
-			failedCopy := failedWake
-			mutation = core.MaterializedSessionMutation{LastTurnOutcome: &failedCopy}
-		case 19:
-			mutation = core.MaterializedSessionMutation{Transcript: []core.TranscriptMutation{unansweredWakeMessage("parent-5", 19, "fifth")}}
-		case 21:
-			finalCopy := finalWake
-			mutation = core.MaterializedSessionMutation{LastTurnOutcome: &finalCopy}
+func TestMailboxDeliveryStateRecoversPreUpgradeOutboxAttribution(t *testing.T) {
+	path := dtDatabase(t, "store.sqlite3")
+	record := session("session-1", "project-1")
+	dtOK(t, SaveSessionTo(path, &record))
+	connection := dtOpen(t, path)
+	for _, entry := range []struct {
+		key    string
+		parent bool
+	}{
+		{"parent-prompt", true},
+		{"parent-hook", true},
+		{"peer-prompt", false},
+		{"peer-hook", false},
+	} {
+		event := core.MailboxEvent{
+			Key:         entry.key,
+			Source:      "fixture",
+			Wake:        true,
+			CreatedAtMs: 1,
 		}
-		dtMust(applyProjectionEventTo(database, "session-1", ordinal, EventDigest(ordinal-1), EventDigest(ordinal), &mutation))
+		if entry.parent {
+			event.Body = core.MailboxEventBodyParentMessage{Text: "parent"}
+		} else {
+			event.Body = core.MailboxEventBodySessionMessage{
+				From: core.Sender{Type: core.SenderSession, ID: "peer", Title: "Peer"},
+				Text: "peer",
+			}
+		}
+		dtExec(t, connection, "INSERT INTO mailbox_outbox(event_key,target_session_id,event_json,wake,created_at,accepted_at,accepted_ordinal) VALUES (?1,'session-1',?2,1,'now','now',7)",
+			entry.key, string(dtMust(databaseMarshalJSON(event))))
 	}
-	found = dtMust(loadUnansweredWakeReportFrom(database, "session-1", &finalWake, nil))
-	if found == nil || found.Turn == nil {
-		t.Fatalf("found %+v", found)
+	connection.Close()
+	dtMust(applyProjectionEventTo(path, "session-1", 1, core.RelayEventGenesisDigest, EventDigest(1), &core.MaterializedSessionMutation{
+		MailboxDeliveries: []core.MaterializedMailboxDeliveryEvent{
+			core.MaterializedMailboxDeliveryEventClaimedByCommand{
+				EventKeys:        []string{"parent-prompt", "peer-prompt"},
+				CarrierCommandID: "prompt",
+				Path:             core.ProjectedMailboxPathPrompt,
+				Ordinal:          1,
+			},
+			core.MaterializedMailboxDeliveryEventExplicitlyAcknowledged{
+				EventKeys: []string{"parent-hook", "peer-hook"},
+				Path:      core.ProjectedMailboxPathToolHook,
+				Ordinal:   1,
+			},
+		},
+	}))
+	connection = dtOpen(t, path)
+	rows := map[string]ProjectedMailboxDelivery{}
+	for _, row := range dtMust(LoadProjectedMailboxDeliveries(connection, "session-1")) {
+		rows[row.EventKey] = row
 	}
-	dtEqual(t, unansweredWakeKeys(found), []string{"parent-5"})
-	dtEqual(t, found.Turn.CommandID, failedWake.CommandID)
-	if _, reason, failed := core.FailedTurn(found.Turn, found.FailureMessage); !failed || reason != "provider unavailable" {
-		t.Fatalf("failed turn (%q, %v)", reason, failed)
-	}
-	connection := dtRaw(t, database)
-	_, err := connection.Exec("DELETE FROM materialized_transcript_items WHERE session_id=?1 AND position IN (8, 9)", "session-1")
-	dtOK(t, err)
-	dtOK(t, connection.Close())
-	found = dtMust(loadUnansweredWakeReportFrom(database, "session-1", &laterWake, nil))
-	if found == nil || found.Turn == nil {
-		t.Fatalf("found %+v", found)
-	}
-	dtEqual(t, found.Turn.CommandID, ordinary.CommandID)
-	if found.FailureMessage != nil {
-		t.Fatalf("a missing span has no known explanation: %q", *found.FailureMessage)
+	for _, suffix := range []string{"prompt", "hook"} {
+		parent, ok := rows["parent-"+suffix]
+		if !ok {
+			t.Fatalf("no parent-%s", suffix)
+		}
+		dtTrue(t, parent.FromParent)
+		dtEqual(t, parent.AcceptedOrdinal, dtPtr(uint64(7)))
+		peer, ok := rows["peer-"+suffix]
+		if !ok {
+			t.Fatalf("no peer-%s", suffix)
+		}
+		dtTrue(t, !peer.FromParent)
+		dtEqual(t, peer.SenderSessionID, dtPtr("peer"))
+		dtEqual(t, peer.AcceptedOrdinal, dtPtr(uint64(7)))
 	}
 }

@@ -179,41 +179,50 @@ func AdoptMoveDestination(operation *core.MoveOperation, session *core.SessionRe
 // committed outcome. A failed rollback can settle its own Closing record as
 // retryable Error. Other session fields retain the values written by their
 // own owners.
-func SaveMoveOutcome(operation *core.MoveOperation, lastError *string, failClosingSource bool) error {
-	_, err := submitDatabaseWrite("save_move_outcome", func(connection *Connection) (struct{}, error) {
-		return struct{}{}, saveMoveOutcomeWith(connection, operation, lastError, failClosingSource)
+func SaveMoveOutcome(operation *core.MoveOperation, lastError *string, failClosingSource bool) (bool, error) {
+	return submitDatabaseWrite("save_move_outcome", func(connection *Connection) (bool, error) {
+		return saveMoveOutcomeWith(connection, operation, lastError, failClosingSource)
 	})
-	return err
 }
 
-func saveMoveOutcomeWith(connection *Connection, operation *core.MoveOperation, lastError *string, failClosingSource bool) error {
+func saveMoveOutcomeWith(connection *Connection, operation *core.MoveOperation, lastError *string, failClosingSource bool) (bool, error) {
 	tx, err := connection.BeginWith(TransactionImmediate)
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer tx.Rollback()
 	if err := saveMoveOperationWith(tx, operation); err != nil {
-		return err
+		return false, err
 	}
 	result, err := tx.Exec("UPDATE sessions SET last_error=?2, updated_at=?3 WHERE session_id=?1",
 		operation.Selection.SessionID, lastError, operation.UpdatedAt)
 	if err != nil {
-		return err
+		return false, err
 	}
 	updated, err := result.RowsAffected()
 	if err != nil {
-		return err
+		return false, err
 	}
 	if updated != 1 {
-		return errors.New("Move outcome session is missing")
+		return false, errors.New("Move outcome session is missing")
 	}
+	failedClosingSource := false
 	if failClosingSource {
-		if _, err := tx.Exec("UPDATE sessions SET state='error' WHERE session_id=?1 AND state='closing'",
-			operation.Selection.SessionID); err != nil {
-			return err
+		result, err := tx.Exec("UPDATE sessions SET state='error', closing_consent=NULL WHERE session_id=?1 AND state='closing' AND (?2=0 OR EXISTS (SELECT 1 FROM session_moves WHERE session_id=?1 AND operation_id=?3 AND close_requested_operation_id IS NOT operation_id))",
+			operation.Selection.SessionID, operation.InPlace, operation.OperationID)
+		if err != nil {
+			return false, err
 		}
+		changed, err := result.RowsAffected()
+		if err != nil {
+			return false, err
+		}
+		failedClosingSource = changed != 0
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return false, err
+	}
+	return failedClosingSource, nil
 }
 
 // saveMoveOperationWith writes the intent in the caller's transaction, or in

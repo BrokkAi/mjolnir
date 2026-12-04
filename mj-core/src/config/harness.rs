@@ -1464,7 +1464,9 @@ impl HarnessKind {
             // agy's conversation database and, beside it, the files each
             // conversation owns, such as the full output of a long command.
             Self::Antigravity => &["antigravity-cli/conversations", "antigravity-cli/brain"],
-            Self::Mcode => &[],
+            // MiniMax Code's conversation directories, the database whose
+            // session records point mcode at them, and its per-session files.
+            Self::Mcode => &["v2/sessions", "v2/sqlite", "sessions"],
         }
     }
 

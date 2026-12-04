@@ -247,6 +247,20 @@ pub fn native_artifacts_hold_conversation<'a>(
         HarnessKind::Antigravity => session_files.any(|path| {
             is_sqlite_native_database(harness, path) || is_antigravity_legacy_conversation(path)
         }),
+        // mcode creates its database when it starts, so the database alone is
+        // no conversation. The messages are in the session's directory, which
+        // the session's record in the database names.
+        HarnessKind::Mcode => {
+            let (mut database, mut messages) = (false, false);
+            for path in session_files {
+                database |= is_sqlite_native_database(harness, path);
+                messages |= path.starts_with("v2/sessions")
+                    && path
+                        .file_name()
+                        .is_some_and(|name| name == "messages.jsonl");
+            }
+            database && messages
+        }
         _ => session_files.next().is_some(),
     }
 }
@@ -633,7 +647,7 @@ pub(super) fn collect_native_tree(
         HarnessKind::Muse => inside && name == "session.jsonl",
         HarnessKind::OpenCode => is_opencode_native_artifact(relative),
         HarnessKind::Antigravity => is_antigravity_native_artifact(relative, session_id),
-        HarnessKind::Mcode => false,
+        HarnessKind::Mcode => is_mcode_native_artifact(relative, session_id),
         HarnessKind::Dsh => {
             is_dsh_session_record(relative, session_id) || is_dsh_native_log(relative, session_id)
         }
@@ -708,6 +722,51 @@ pub(super) use crate::native::opencode::DATABASE as OPENCODE_DATABASE;
 /// the database is the session's native state.
 pub(super) fn is_opencode_native_artifact(relative_path: &Path) -> bool {
     relative_path == Path::new(OPENCODE_DATABASE)
+}
+
+/// MiniMax Code's database of session records and message rows. A session's
+/// record names the directory under `v2/sessions` that holds its
+/// conversation. Every session of a data directory shares the database, and a
+/// session home has one data directory.
+pub(super) const MCODE_DATABASE: &str = "v2/sqlite/runtime-state.sqlite";
+
+/// A native session's own MiniMax Code files: its database,
+/// [`MCODE_DATABASE`]; everything in its conversation directory,
+/// `v2/sessions/<YYYY>/<MM>/<DD>/<time>-session_<encoded ID>/`, which holds
+/// `messages.jsonl`; and its directory `sessions/<session ID>/`. Never the
+/// database's backups or another session's directories. mcode 0.8 encodes the
+/// session ID as unpadded base64url and keeps the first 180 characters.
+pub(super) fn is_mcode_native_artifact(relative_path: &Path, session_id: &str) -> bool {
+    use base64::Engine as _;
+    if relative_path == Path::new(MCODE_DATABASE) {
+        return true;
+    }
+    let mut components = relative_path.components();
+    match components.next() {
+        Some(Component::Normal(dir)) if dir == "sessions" => {
+            components.next() == Some(Component::Normal(session_id.as_ref()))
+                && components.next().is_some()
+        }
+        Some(Component::Normal(dir)) if dir == "v2" => {
+            if components.next() != Some(Component::Normal("sessions".as_ref())) {
+                return false;
+            }
+            let mut encoded = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(session_id);
+            encoded.truncate(180);
+            let suffix = format!("-session_{encoded}");
+            // The last component is the file; only a directory above it names
+            // the session.
+            components.as_path().parent().is_some_and(|parents| {
+                parents.components().any(|component| {
+                    component
+                        .as_os_str()
+                        .to_str()
+                        .is_some_and(|name| name.ends_with(&suffix))
+                })
+            })
+        }
+        _ => false,
+    }
 }
 
 /// Where agy keeps one SQLite database per conversation, named by the ACP
@@ -836,6 +895,7 @@ pub(super) fn is_sqlite_native_database(harness: HarnessKind, relative_path: &Pa
             relative_path.parent() == Some(Path::new(ANTIGRAVITY_CONVERSATIONS))
                 && relative_path.extension().is_some_and(|ext| ext == "db")
         }
+        HarnessKind::Mcode => relative_path == Path::new(MCODE_DATABASE),
         _ => false,
     }
 }

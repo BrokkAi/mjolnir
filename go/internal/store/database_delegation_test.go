@@ -151,6 +151,7 @@ func TestFinishedReportOutboxAndMarkerCommitOrRollBackTogether(t *testing.T) {
 	delegationMust(t, SaveSubagentSession(&child, &relation))
 	report := delegationDecode[core.SubagentFinishedReport](t, `{
             "child_session_id":"child", "task_name":"audit", "state":"completed", "finished":true,
+            "unanswered_event_keys":["A","B"],
             "output":"the report", "report_dir":"/reports/child"
         }`)
 	identity := delegationDecode[core.SubagentFinishIdentity](t, `{
@@ -204,13 +205,44 @@ func TestFinishedReportOutboxAndMarkerCommitOrRollBackTogether(t *testing.T) {
 	newerReport := report
 	newOutput := "new report"
 	newerReport.Output = &newOutput
+	newerReport.UnansweredEventKeys = []string{"A", "B", "C"}
+	newerReport.MessageDeliveries = nil
+	for _, key := range []string{"A", "B", "C"} {
+		newerReport.MessageDeliveries = append(newerReport.MessageDeliveries,
+			json.RawMessage(fmt.Sprintf(`{"event_key":%q,"status":"unanswered"}`, key)))
+	}
 	delegationMust(t, EnqueueSubagentReports("parent", []SubagentFinishReport{{Identity: newer, Report: newerReport}}, nil))
 	stale := report
 	parked := true
 	stale.Parked = &parked
 	delegationMust(t, EnqueueSubagentReports("parent", []SubagentFinishReport{{Identity: identity, Report: stale}}, nil))
-	if len(pending()) != 2 {
-		t.Fatalf("reports = %d", len(pending()))
+	rows := pending()
+	if len(rows) != 2 {
+		t.Fatalf("reports = %d", len(rows))
+	}
+	var advised [][]string
+	for _, row := range rows {
+		var event core.MailboxEvent
+		delegationMust(t, json.Unmarshal([]byte(row.EventJSON), &event))
+		finished, ok := event.Body.(core.MailboxEventBodySubagentFinished)
+		if !ok {
+			t.Fatalf("wrong report %#v", event.Body)
+		}
+		if slices.Equal(finished.Report.UnansweredEventKeys, []string{"C"}) {
+			if len(finished.Report.MessageDeliveries) != 1 {
+				t.Fatalf("deliveries %s", finished.Report.MessageDeliveries)
+			}
+			var delivery map[string]any
+			delegationMust(t, json.Unmarshal(finished.Report.MessageDeliveries[0], &delivery))
+			if delivery["event_key"] != "C" {
+				t.Fatalf("delivery %v", delivery)
+			}
+		}
+		advised = append(advised, finished.Report.UnansweredEventKeys)
+	}
+	slices.SortFunc(advised, slices.Compare[[]string])
+	if !reflect.DeepEqual(advised, [][]string{{"A", "B"}, {"C"}}) {
+		t.Fatalf("advised %q", advised)
 	}
 	if marker := reportedFinish(); marker == nil || !reflect.DeepEqual(*marker, newer) {
 		t.Fatalf("marker = %+v", marker)
