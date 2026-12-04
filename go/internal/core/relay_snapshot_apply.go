@@ -1439,35 +1439,16 @@ func applyCommandCompleted(snapshot *RelaySnapshot, event *RelayEvent, completed
 			return incompatible()
 		}
 	case RelayCommandRecordLocalHandback:
-		if _, ok := outcome.(RelayCommandOutcomeNoticeRecorded); !ok {
-			return incompatible()
-		}
-		handback := command.Handback
-		if assessment := snapshot.Assessment; assessment != nil && handback.Answers(assessment.TurnID) {
-			var moveRetry *string
-			if hold := snapshot.InPlaceMoveHold; hold != nil {
-				id := GeneratedPromptQuotaRetry.CommandID(hold.OperationID)
-				moveRetry = &id
-			}
-			removed := []string{}
-			for _, queued := range snapshot.QueuedPrompts {
-				retryOrdinal, retry := GeneratedPromptQuotaRetry.RetryOrdinal(queued.CommandID)
-				if (retry && retryOrdinal == assessment.CompletedOrdinal) ||
-					(moveRetry != nil && *moveRetry == queued.CommandID) {
-					removed = append(removed, queued.CommandID)
-				}
-			}
-			if err := terminalizeRemovedPrompts(snapshot, removed, ordinal); err != nil {
+		switch outcome := outcome.(type) {
+		case RelayCommandOutcomeNoticeRecorded:
+			settleHandbackQuota(snapshot, &command.Handback)
+		case RelayCommandOutcomeQueueChanged:
+			if err := terminalizeRemovedPrompts(snapshot, outcome.RemovedCommandIds, ordinal); err != nil {
 				return err
 			}
-		}
-		if recovery := snapshot.Continuation.QuotaRecovery; recovery != nil && recovery.RetryAtMs != nil &&
-			handback.Answers(recovery.CompletedCommandID) {
-			// A copy: the previous snapshot may share the pointer.
-			cleared := *recovery
-			cleared.ResetAtMs = nil
-			cleared.RetryAtMs = nil
-			snapshot.Continuation.QuotaRecovery = &cleared
+			settleHandbackQuota(snapshot, &command.Handback)
+		default:
+			return incompatible()
 		}
 	case RelayCommandSeedAssessmentContext, RelayCommandDismissQuestion, RelayCommandClearNotifications,
 		RelayCommandNotificationsRead, RelayCommandInstallPromptContext, RelayCommandSetReviewOpen,
@@ -2239,6 +2220,17 @@ func ReleasesHistory(command RelayCommand) bool {
 		return true
 	}
 	return false
+}
+
+func settleHandbackQuota(snapshot *RelaySnapshot, handback *SubagentHandback) {
+	if recovery := snapshot.Continuation.QuotaRecovery; recovery != nil && recovery.RetryAtMs != nil &&
+		handback.Answers(recovery.CompletedCommandID) {
+		// A copy: the previous snapshot may share the pointer.
+		cleared := *recovery
+		cleared.ResetAtMs = nil
+		cleared.RetryAtMs = nil
+		snapshot.Continuation.QuotaRecovery = &cleared
+	}
 }
 
 func terminalizeRemovedPrompts(snapshot *RelaySnapshot, removedCommandIDs []string, terminalOrdinal uint64) error {

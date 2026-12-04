@@ -314,6 +314,10 @@ func TestHandbackWithdrawsAnAdmittedHeldQuotaRetryAndReplays(t *testing.T) {
 		if err := json.Unmarshal(afterJSON, &after); err != nil {
 			t.Fatal(err)
 		}
+		if outcome := after.HandledCommands["record-handback"].Outcome; outcome == nil ||
+			!core.ValueEqual(outcome, core.RelayCommandOutcome(core.RelayCommandOutcomeQueueChanged{RemovedCommandIds: []string{retry}})) {
+			t.Fatalf("handback outcome = %#v", outcome)
+		}
 		if len(after.QueuedPrompts) != 1 || after.QueuedPrompts[0].CommandID != "parent-followup" {
 			t.Fatalf("queued = %#v", after.QueuedPrompts)
 		}
@@ -362,6 +366,67 @@ func TestHandbackWithdrawsAnAdmittedHeldQuotaRetryAndReplays(t *testing.T) {
 		if !slices.ContainsFunc(claimed, func(command core.ClaimedRelayCommand) bool { return command.CommandID == "parent-followup" }) {
 			t.Fatalf("parent-followup was not claimed: %#v", claimed)
 		}
+	}
+}
+
+// Hard-won: 5216fb54: a legacy handback replay removed its subsequently started retry.
+func TestLegacyHandbackNoticeKeepsTheQueuedRetryDuringReplay(t *testing.T) {
+	root := t.TempDir()
+	relay := continuationOpen(t, root)
+	continuationQuotaLimited(t, relay)
+	continuationAuthorize(t, relay, core.AssessmentActionRecoverQuota)
+	ordinal := relay.snapshot.Assessment.CompletedOrdinal
+	retry := core.GeneratedPromptQuotaRetry.CommandID(ordinal)
+	store := *relay.snapshot.StoreID
+	if _, refusal, err := relay.holdInPlaceMoveDispatch("move", store); err != nil || refusal != nil {
+		t.Fatalf("hold: %v, %#v", err, refusal)
+	}
+	if _, refusal, err := relay.submitFrontCommand("move", store, retry, prompt("Continue")); err != nil || refusal != nil {
+		t.Fatalf("front: %v, %#v", err, refusal)
+	}
+	if err := relay.persistSnapshot(); err != nil {
+		t.Fatal(err)
+	}
+	snapshotPath := filepath.Join(root, "relay-state.json")
+	before, err := os.ReadFile(snapshotPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	command := core.RelayCommandRecordLocalHandback{Handback: core.SubagentHandback{
+		CommandID:    "user-request",
+		Message:      "Finished",
+		RecordedAtMs: core.EpochMillis(),
+	}}
+	legacy := "legacy-handback"
+	kind := core.RelayCommandKindOf(command)
+	for _, observation := range []core.RelayObservation{
+		core.RelayObservationCommandQueued{CommandID: legacy, Command: command, CreatedAtMs: core.EpochMillis(), InsertAtFront: false},
+		core.RelayObservationCommandStarted{CommandID: legacy, StartedAtMs: core.EpochMillis()},
+		core.RelayObservationCommandCompleted{CommandID: legacy, Command: &kind, BarrierCommandID: nil, Outcome: core.RelayCommandOutcomeNoticeRecorded{}},
+	} {
+		if _, err := relay.appendRelayEvent(&legacy, observation); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := relay.appendRelayEvent(&retry, core.RelayObservationCommandStarted{CommandID: retry, StartedAtMs: core.EpochMillis()}); err != nil {
+		t.Fatal(err)
+	}
+	relay.Shutdown()
+	if err := os.WriteFile(snapshotPath, before, 0o666); err != nil {
+		t.Fatal(err)
+	}
+	replayed, err := DurableRelayOpen(root, session, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if replayed.snapshot.ActivePrompt == nil || replayed.snapshot.ActivePrompt.CommandID != retry {
+		t.Fatalf("active prompt = %#v", replayed.snapshot.ActivePrompt)
+	}
+	if state := replayed.snapshot.Dispatches[retry].State; state != core.RelayDispatchStatePending {
+		t.Fatalf("dispatch state = %v", state)
+	}
+	if got := len(replayed.snapshot.RecordedHandbacks); got != 1 {
+		t.Fatalf("recorded handbacks = %d", got)
 	}
 }
 

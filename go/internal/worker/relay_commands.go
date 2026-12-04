@@ -1657,6 +1657,21 @@ func (r *DurableRelay) finishRelayLocalCommand(commandID string) error {
 
 	removedCommandIDs := []string{}
 	switch command := command.(type) {
+	case core.RelayCommandRecordLocalHandback:
+		if assessment := r.snapshot.Assessment; assessment != nil && command.Handback.Answers(assessment.TurnID) {
+			var moveRetry *string
+			if hold := r.snapshot.InPlaceMoveHold; hold != nil {
+				id := core.GeneratedPromptQuotaRetry.CommandID(hold.OperationID)
+				moveRetry = &id
+			}
+			for _, queued := range r.snapshot.QueuedPrompts {
+				retryOrdinal, retry := core.GeneratedPromptQuotaRetry.RetryOrdinal(queued.CommandID)
+				if (retry && retryOrdinal == assessment.CompletedOrdinal) ||
+					(moveRetry != nil && *moveRetry == queued.CommandID) {
+					removedCommandIDs = append(removedCommandIDs, queued.CommandID)
+				}
+			}
+		}
 	case core.RelayCommandRemoveQueuedPrompt:
 		if slices.ContainsFunc(r.snapshot.QueuedPrompts, func(queued core.QueuedRelayPrompt) bool {
 			return queued.CommandID == command.QueuedCommandID
@@ -1676,7 +1691,13 @@ func (r *DurableRelay) finishRelayLocalCommand(commandID string) error {
 		outcome = core.RelayCommandOutcomeCheckpointReleased{}
 	case core.RelayCommandAdvanceRecoveryFloor:
 		outcome = core.RelayCommandOutcomeRecoveryFloorAdvanced{}
-	case core.RelayCommandSetReviewOpen, core.RelayCommandRecordLocalHandback, core.RelayCommandRecordLocalFinish,
+	case core.RelayCommandRecordLocalHandback:
+		if len(removedCommandIDs) != 0 {
+			outcome = core.RelayCommandOutcomeQueueChanged{RemovedCommandIds: removedCommandIDs}
+		} else {
+			outcome = core.RelayCommandOutcomeNoticeRecorded{}
+		}
+	case core.RelayCommandSetReviewOpen, core.RelayCommandRecordLocalFinish,
 		core.RelayCommandRecordNotice, core.RelayCommandSetSubagentWait, core.RelayCommandSetQuotaRecovery,
 		core.RelayCommandSeedAssessmentContext, core.RelayCommandDismissQuestion, core.RelayCommandClearNotifications,
 		core.RelayCommandNotificationsRead, core.RelayCommandInstallPromptContext, core.RelayCommandDeliverMailboxEvent,
