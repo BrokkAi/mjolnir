@@ -402,7 +402,7 @@ fn inspect_relay_journal_file(
     }))
 }
 
-fn sealed_relay_journal_metadata(path: &Path) -> Result<RelayJournalSpan> {
+pub(super) fn sealed_relay_journal_metadata(path: &Path) -> Result<RelayJournalSpan> {
     let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
         bail!("relay segment has a non-UTF-8 name: {}", path.display());
     };
@@ -712,11 +712,14 @@ impl DurableRelay {
         command_id: Option<&str>,
         observation: &RelayObservation,
     ) -> Result<()> {
+        self.flush_pending_text_chunk()?;
         if let Some(failure) = &self.journal_append_failure {
             bail!("relay journal appends disabled after failed rollback: {failure}");
         }
         // If this event ends the hold, deferred writes must be recorded first.
-        self.end_checkpoint_hold_for(command_id, observation)
+        self.end_checkpoint_hold_for(command_id, observation)?;
+        // Releasing a hold can replay a final buffered text chunk.
+        self.flush_pending_text_chunk()
     }
 
     /// Budget failures here precede journal commit. A submit ends any hold
@@ -1213,6 +1216,17 @@ impl DurableRelay {
         result?;
         self.timing.snapshot_persists += 1;
         self.unpersisted_journal_bytes = 0;
+        let previous = self.durable_acknowledged_through;
+        self.durable_acknowledged_through = self.snapshot.acknowledged_through;
+        if self.durable_acknowledged_through > previous {
+            self.acknowledgement_gc_pending = true;
+        }
+        if let Err(error) = self.finish_acknowledgement_gc() {
+            tracing::warn!(
+                session_id = %self.snapshot.session_id,
+                "deferred relay acknowledgement cleanup failed after snapshot persist; will retry: {error:#}"
+            );
+        }
         Ok(())
     }
 
@@ -1239,10 +1253,21 @@ impl DurableRelay {
         result?;
         self.timing.snapshot_persists += 1;
         self.snapshot = next_snapshot;
+        let previous = self.durable_acknowledged_through;
+        self.durable_acknowledged_through = self.snapshot.acknowledged_through;
         self.checkpoint_mailbox_text = None;
         self.unpersisted_journal_bytes = 0;
         if cut_changed {
             self.spoil_checkpoint_cut()?;
+        }
+        if self.durable_acknowledged_through > previous {
+            self.acknowledgement_gc_pending = true;
+        }
+        if let Err(error) = self.finish_acknowledgement_gc() {
+            tracing::warn!(
+                session_id = %self.snapshot.session_id,
+                "deferred relay acknowledgement cleanup failed after snapshot persist; will retry: {error:#}"
+            );
         }
         Ok(())
     }
@@ -1416,8 +1441,22 @@ impl DurableRelay {
         Ok(false)
     }
 
+    pub(super) fn finish_acknowledgement_gc(&mut self) -> Result<()> {
+        if self.acknowledgement_gc_pending {
+            self.acknowledgement_gc_pending = false;
+            if let Err(error) = self.garbage_collect_relay_history() {
+                self.acknowledgement_gc_pending = true;
+                return Err(error);
+            }
+        }
+        Ok(())
+    }
+
     pub(crate) fn garbage_collect_relay_history(&mut self) -> Result<()> {
-        let through = self.snapshot.retained_through();
+        let through = self
+            .snapshot
+            .retained_through()
+            .min(self.durable_acknowledged_through);
         let journal_floor = self
             .journal_spans
             .first()

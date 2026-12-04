@@ -526,6 +526,13 @@ fn run_relay_coordinator(
             }
             let mailbox_lease_wake_at =
                 mailbox_lease_timer.map_or_else(tokio::time::Instant::now, |(_, wake)| wake);
+            let text_deadline = relay
+                .lock()
+                .expect("relay state lock poisoned")
+                .pending_text_chunk_deadline();
+            let text_wake_at = text_deadline
+                .map(tokio::time::Instant::from_std)
+                .unwrap_or_else(tokio::time::Instant::now);
             let unanswered_stop = relay
                 .lock()
                 .expect("relay state lock poisoned")
@@ -633,6 +640,12 @@ fn run_relay_coordinator(
                             &mut user_shells,
                         )?;
                     }
+                }
+                _ = tokio::time::sleep_until(text_wake_at), if text_deadline.is_some() => {
+                    relay
+                        .lock()
+                        .expect("relay state lock poisoned")
+                        .flush_pending_text_chunk()?;
                 }
                 event = events.recv() => {
                     let Some(event) = event else {
@@ -2513,6 +2526,9 @@ pub(crate) fn release_checkpoint_barriers(
     dispatch_wake: &mpsc::Sender<()>,
     checkpoint_barriers: BTreeSet<String>,
 ) -> Result<()> {
+    if checkpoint_barriers.is_empty() {
+        return Ok(());
+    }
     let mut released = false;
     {
         let mut relay = relay.lock().expect("relay state lock poisoned");

@@ -118,6 +118,7 @@ fn current_turn_work_receipt_survives_acknowledged_control_flood_and_restart() {
     }
     let through = relay.latest_ordinal();
     acknowledge_relay(&mut relay, "ack-work-notices", through);
+    relay.flush_for_clean_shutdown().unwrap();
     assert!(
         !relay
             .snapshot
@@ -160,6 +161,7 @@ fn acknowledged_worker_reopens_after_interrupted_sealed_segment_cleanup() {
                 payload: RelayResponsePayload::Acknowledged { .. }
             }
         ));
+        relay.flush_for_clean_shutdown().unwrap();
         assert_eq!(
             fs::metadata(
                 temp.path()
@@ -187,6 +189,7 @@ fn acknowledged_worker_reopens_after_interrupted_sealed_segment_cleanup() {
         assert_eq!(relay.latest_ordinal(), frontier);
         assert_eq!(relay.latest_digest(), digest);
         let retried = acknowledge_relay(&mut relay, "retry-identical-ack", frontier);
+        relay.garbage_collect_relay_history().unwrap();
         assert!(matches!(
             retried.body,
             RelayResponseBody::Ok {
@@ -492,6 +495,7 @@ fn a_relay_that_dies_mid_stream_recovers_its_unpersisted_chunks() {
             )))
             .unwrap();
     }
+    relay.flush_pending_text_chunk().unwrap();
     let frontier = relay.latest_ordinal();
     let digest = relay.latest_digest().to_owned();
     // No teardown: the process is gone before anything else is written.
@@ -517,6 +521,7 @@ fn a_relay_that_dies_mid_stream_recovers_its_unpersisted_chunks() {
             ContentBlock::from("chunk 8"),
         )))
         .unwrap();
+    reopened.flush_pending_text_chunk().unwrap();
     let evidence = reopened.turn_context().evidence(
         mj_core::config::HarnessKind::Codex,
         mj_core::activity::verdict::TurnPhase::Running,
@@ -1400,7 +1405,8 @@ fn failed_gc_persistence_keeps_command_idempotency_in_memory() {
     relay.snapshot.acknowledged_digest.clone_from(&digest);
     relay.snapshot.recovery_floor_ordinal = terminal;
     relay.snapshot.recovery_floor_digest = digest;
-    relay.persist_snapshot().unwrap();
+    persist_relay_snapshot(&relay.root, &relay.snapshot).unwrap();
+    relay.durable_acknowledged_through = terminal;
 
     let state_path = temp.path().join(RELAY_STATE_FILE);
     fs::remove_file(&state_path).unwrap();
@@ -1476,114 +1482,26 @@ fn retry_resumes_a_relay_local_command_after_snapshot_persistence_failure() {
 }
 
 #[test]
-fn duplicate_acknowledgement_retries_incomplete_journal_gc() {
+fn failed_ack_persistence_does_not_advance_durable_cursor() {
     let temp = tempfile::tempdir().unwrap();
     let mut relay = DurableRelay::open(temp.path(), SESSION, "1.0.0").unwrap();
     relay
         .record_observation(RelayObservation::Warning {
-            message: "collect after retry".into(),
+            message: "retain until durable".into(),
         })
         .unwrap();
     let through = relay.latest_ordinal();
-    let digest = relay.latest_digest().to_owned();
-    relay.snapshot.acknowledged_through = through;
-    relay.snapshot.acknowledged_digest.clone_from(&digest);
-    relay.snapshot.recovery_floor_ordinal = through;
-    relay.snapshot.recovery_floor_digest.clone_from(&digest);
-    // The snapshot stays unpersisted, so the collection below has to make
-    // the retained frontier durable before it drops history under it.
-
+    acknowledge_relay(&mut relay, "deferred-ack", through);
     let state_path = temp.path().join(RELAY_STATE_FILE);
     fs::remove_file(&state_path).unwrap();
     fs::create_dir(&state_path).unwrap();
-    let failed = relay.handle(relay_request(
-        "gc-fails-after-ack",
-        RelayRequest::Acknowledge {
-            through_ordinal: through,
-            through_digest: digest.clone(),
-        },
-    ));
-    assert!(matches!(
-        failed.body,
-        RelayResponseBody::Error {
-            error: RelayProtocolError {
-                code: RelayErrorCode::Internal,
-                ..
-            }
-        }
-    ));
-
+    assert!(relay.flush_for_clean_shutdown().is_err());
+    assert_eq!(relay.durable_acknowledged_through, 0);
+    assert_eq!(relay.hot_events.len(), 1);
     fs::remove_dir(&state_path).unwrap();
-    let retried = relay.handle(relay_request(
-        "gc-retry-after-ack",
-        RelayRequest::Acknowledge {
-            through_ordinal: through,
-            through_digest: digest.clone(),
-        },
-    ));
-    assert!(matches!(
-        retried.body,
-        RelayResponseBody::Ok {
-            payload: RelayResponsePayload::Acknowledged {
-                through_ordinal,
-                ..
-            }
-        } if through_ordinal == through
-    ));
+    relay.flush_for_clean_shutdown().unwrap();
+    assert_eq!(relay.durable_acknowledged_through, through);
     assert_eq!(relay.retained_event_body_count(), 0);
-    assert!(relay.events_after(through, &digest).unwrap().is_empty());
-}
-
-#[test]
-fn failed_ack_persistence_does_not_advance_the_live_cursor() {
-    let temp = tempfile::tempdir().unwrap();
-    let mut relay = DurableRelay::open(temp.path(), SESSION, "1.0.0").unwrap();
-    relay
-        .record_observation(RelayObservation::Warning {
-            message: "retain until ACK is durable".into(),
-        })
-        .unwrap();
-    let digest = relay.latest_digest().to_owned();
-    let state_path = temp.path().join(RELAY_STATE_FILE);
-    fs::remove_file(&state_path).unwrap();
-    fs::create_dir(&state_path).unwrap();
-
-    let failed = relay.handle(relay_request(
-        "ack-persistence-fails",
-        RelayRequest::Acknowledge {
-            through_ordinal: 1,
-            through_digest: digest.clone(),
-        },
-    ));
-    assert!(matches!(
-        failed.body,
-        RelayResponseBody::Error {
-            error: RelayProtocolError {
-                code: RelayErrorCode::Internal,
-                ..
-            }
-        }
-    ));
-    assert_eq!(relay.acknowledged_through(), 0);
-    assert_eq!(retained_events(&relay).len(), 1);
-
-    fs::remove_dir(&state_path).unwrap();
-    let retry = relay.handle(relay_request(
-        "ack-persistence-retry",
-        RelayRequest::Acknowledge {
-            through_ordinal: 1,
-            through_digest: digest,
-        },
-    ));
-    assert!(matches!(
-        retry.body,
-        RelayResponseBody::Ok {
-            payload: RelayResponsePayload::Acknowledged {
-                through_ordinal: 1,
-                ..
-            }
-        }
-    ));
 }
 
 #[test]
@@ -1702,6 +1620,7 @@ fn sealed_relay_segments_replay_and_are_removed_after_acknowledgement() {
     );
     let _ = attach_relay(&mut relay, "attach-sealed", 0);
     let _ = acknowledge_relay(&mut relay, "ack-sealed", 1);
+    relay.flush_for_clean_shutdown().unwrap();
     assert!(
         !fs::read_dir(temp.path().join(RELAY_JOURNAL_DIR))
             .unwrap()
@@ -2028,6 +1947,7 @@ fn restored_relay_continues_after_canonical_event_frontier() {
         )))
         .unwrap();
     assert!(relay.snapshot.assessment_context.is_none());
+    relay.flush_pending_text_chunk().unwrap();
     drop(relay);
     let relay = DurableRelay::open(temp.path(), SESSION, "reopened-without-assessment").unwrap();
     let evidence = relay.turn_context().evidence(
@@ -2106,8 +2026,6 @@ fn relay_writes_fail_instead_of_recreating_a_deleted_worker_root() {
     let digest = relay.latest_digest().to_owned();
     fs::remove_dir_all(&root).unwrap();
 
-    // Acknowledging writes the snapshot and nothing else, so this is the
-    // path that used to recreate the root behind teardown's back.
     let acknowledged = relay.handle(relay_request(
         "acknowledge-after-teardown",
         RelayRequest::Acknowledge {
@@ -2115,19 +2033,8 @@ fn relay_writes_fail_instead_of_recreating_a_deleted_worker_root() {
             through_digest: digest,
         },
     ));
-    assert!(
-        matches!(
-            acknowledged.body,
-            RelayResponseBody::Error {
-                error: RelayProtocolError {
-                    code: RelayErrorCode::Internal,
-                    ..
-                }
-            }
-        ),
-        "acknowledging into a removed root must fail: {:?}",
-        acknowledged.body
-    );
+    assert!(matches!(acknowledged.body, RelayResponseBody::Ok { .. }));
+    assert!(relay.flush_for_clean_shutdown().is_err());
     assert!(!root.exists(), "the snapshot write resurrected the root");
 
     assert!(
@@ -3082,4 +2989,212 @@ fn restart_continuation_preserves_slash_command_routing() {
         );
         assert!(mj_core::acp::prompt_is_slash_command(&blocks));
     }
+}
+
+#[test]
+fn acknowledge_defers_persistence_and_coalescing_ignores_attach() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut relay = DurableRelay::open(temp.path(), SESSION, "test").unwrap();
+    relay
+        .record_observation(RelayObservation::Warning {
+            message: "first".into(),
+        })
+        .unwrap();
+    let through = relay.latest_ordinal();
+    relay.persist_snapshot().unwrap();
+    let before = relay.timing.snapshot_persists;
+    acknowledge_relay(&mut relay, "ack", through);
+    assert_eq!(relay.timing.snapshot_persists, before);
+    assert_eq!(relay.durable_acknowledged_through, 0);
+    relay.garbage_collect_relay_history().unwrap();
+    assert_eq!(relay.durable_acknowledged_through, 0);
+    assert_eq!(relay.retained_event_body_count(), 1);
+    for _ in 0..100 {
+        relay
+            .record_session_update(SessionUpdate::AgentMessageChunk(ContentChunk::new(
+                ContentBlock::from("a"),
+            )))
+            .unwrap();
+    }
+    let before = relay.latest_ordinal();
+    assert!(relay.pending_text_chunk_deadline().is_some());
+    relay.handle(relay_request("status", RelayRequest::Status));
+    relay.handle(relay_request(
+        "attach",
+        RelayRequest::Attach {
+            after_ordinal: through,
+            after_digest: relay.latest_digest().to_owned(),
+            known_state_digest: None,
+        },
+    ));
+    assert_eq!(relay.latest_ordinal(), before);
+    assert!(relay.pending_text_chunk.is_some());
+    relay.flush_for_clean_shutdown().unwrap();
+    assert_eq!(relay.durable_acknowledged_through, through);
+    assert_eq!(relay.latest_ordinal(), before + 1);
+    let last = relay.hot_events.back().unwrap();
+    let RelayObservation::SessionUpdate { update } = &last.observation else {
+        panic!("expected chunk")
+    };
+    let SessionUpdate::AgentMessageChunk(chunk) = update.as_ref() else {
+        panic!("expected message")
+    };
+    let ContentBlock::Text(text) = &chunk.content else {
+        panic!("expected text")
+    };
+    assert_eq!(text.text, "a".repeat(100));
+    drop(relay);
+    let reopened = DurableRelay::open(temp.path(), SESSION, "test").unwrap();
+    assert_eq!(reopened.snapshot.acknowledged_through, through);
+    assert_eq!(reopened.latest_ordinal(), before + 1);
+}
+
+#[test]
+fn coalescing_flushes_on_size_and_nonmergeable_boundary() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut relay = DurableRelay::open(temp.path(), SESSION, "test").unwrap();
+    relay
+        .record_session_update(SessionUpdate::AgentMessageChunk(ContentChunk::new(
+            ContentBlock::from("a".repeat(16 * 1024)),
+        )))
+        .unwrap();
+    assert!(relay.pending_text_chunk.is_none());
+    let first = relay.latest_ordinal();
+    relay
+        .record_session_update(SessionUpdate::AgentMessageChunk(ContentChunk::new(
+            ContentBlock::from("message"),
+        )))
+        .unwrap();
+    relay
+        .record_session_update(SessionUpdate::AgentThoughtChunk(ContentChunk::new(
+            ContentBlock::from("thought"),
+        )))
+        .unwrap();
+    assert_eq!(relay.latest_ordinal(), first + 1);
+    // An expired pending chunk flushes immediately even when another mergeable
+    // chunk arrives continuously without a quiet pause.
+    relay.pending_text_chunk.as_mut().unwrap().first_buffered_at -=
+        std::time::Duration::from_millis(60);
+    relay
+        .record_session_update(SessionUpdate::AgentThoughtChunk(ContentChunk::new(
+            ContentBlock::from(" continued"),
+        )))
+        .unwrap();
+    assert!(relay.pending_text_chunk.is_none());
+    assert_eq!(relay.latest_ordinal(), first + 2);
+}
+
+#[test]
+fn seed_assessment_context_flushes_buffered_text_before_cursor_check() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut relay = DurableRelay::open(temp.path(), SESSION, "test").unwrap();
+    submit_relay(&mut relay, "seed-prompt-1", prompt("hello"));
+    relay.claim_pending_commands(true).unwrap();
+    let stale_cursor = RelayCursor {
+        ordinal: relay.latest_ordinal(),
+        digest: relay.latest_digest().to_owned(),
+    };
+    relay
+        .record_session_update(SessionUpdate::AgentMessageChunk(ContentChunk::new(
+            ContentBlock::from("buffered reply"),
+        )))
+        .unwrap();
+    assert!(relay.pending_text_chunk.is_some());
+    let mut seed_context = mj_core::assessment::ContextHistory::default();
+    seed_context.user("seed-prompt-1", &[ContentBlock::from("hello")]);
+    seed_context.assistant(None, stale_cursor.ordinal, "older reply");
+    let rejected = relay.handle(relay_request(
+        "seed-stale-cursor",
+        RelayRequest::Submit {
+            command_id: "seed-assessment-stale".into(),
+            command: RelayCommand::SeedAssessmentContext {
+                expected: stale_cursor,
+                context: Box::new(seed_context),
+            },
+        },
+    ));
+    assert!(matches!(
+        rejected.body,
+        RelayResponseBody::Error {
+            error: RelayProtocolError {
+                code: RelayErrorCode::InvalidState,
+                ..
+            }
+        }
+    ));
+    assert!(relay.pending_text_chunk.is_none());
+    assert!(
+        relay
+            .snapshot
+            .authorization_context()
+            .unwrap()
+            .messages
+            .iter()
+            .any(|m| m.role == "assistant" && m.text.contains("buffered reply"))
+    );
+}
+
+#[test]
+fn ack_cleanup_error_does_not_fail_committed_dispatch_claim() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut relay = DurableRelay::open(temp.path(), SESSION, "test").unwrap();
+    relay
+        .record_observation(RelayObservation::SessionConfigured {
+            config_options: Vec::new(),
+        })
+        .unwrap();
+    let through = relay.latest_ordinal();
+    acknowledge_relay(&mut relay, "ack-before-claim", through);
+    // Replace a covered sealed segment with a non-empty directory so segment
+    // unlink fails during deferred GC while snapshot persistence still succeeds.
+    let bad_segment = temp
+        .path()
+        .join(RELAY_JOURNAL_DIR)
+        .join("segment-00000000000000000001-00000000000000000001.jsonl.gz");
+    fs::create_dir(&bad_segment).unwrap();
+    fs::write(bad_segment.join("keep"), b"x").unwrap();
+    relay.journal_spans.insert(
+        0,
+        RelayJournalSpan {
+            path: bad_segment.clone(),
+            file_first_ordinal: 1,
+            file_first_previous_digest: Some(RELAY_EVENT_GENESIS_DIGEST.to_owned()),
+            file_last_ordinal: 1,
+            file_last_digest: Some(relay.latest_digest().to_owned()),
+            after_ordinal: 0,
+        },
+    );
+    submit_relay(&mut relay, "claim-during-gc-error", prompt("run me"));
+    let claimed = relay.claim_pending_commands(true).unwrap();
+    assert_eq!(claimed.len(), 1);
+    assert_eq!(claimed[0].command_id, "claim-during-gc-error");
+    assert!(relay.acknowledgement_gc_pending);
+    fs::remove_dir_all(&bad_segment).unwrap();
+    fs::write(&bad_segment, b"").unwrap();
+    relay.flush_for_clean_shutdown().unwrap();
+    assert!(!relay.acknowledgement_gc_pending);
+}
+
+#[test]
+fn routine_prepare_pending_assessment_does_not_flush_buffered_text() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut relay = DurableRelay::open(temp.path(), SESSION, "test").unwrap();
+    relay.set_turn_verdict_harness(mj_core::config::HarnessKind::Claude);
+    let before = relay.latest_ordinal();
+    relay
+        .record_observation(RelayObservation::SessionUpdate {
+            update: Box::new(SessionUpdate::AgentMessageChunk(ContentChunk::new(
+                ContentBlock::from("hello"),
+            ))),
+        })
+        .unwrap();
+    assert_eq!(relay.latest_ordinal(), before);
+    assert!(relay.pending_text_chunk.is_some());
+    relay.prepare_pending_assessment().unwrap();
+    assert_eq!(
+        relay.latest_ordinal(),
+        before,
+        "routine assessment polling during streaming must not flush buffered chunks"
+    );
+    assert!(relay.pending_text_chunk.is_some());
 }

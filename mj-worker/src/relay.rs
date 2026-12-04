@@ -33,6 +33,7 @@ mod checkpoint_hold_tests;
 mod commands;
 #[cfg(test)]
 mod in_place_move_tests;
+pub mod inspect;
 mod journal;
 mod native_history;
 mod replay;
@@ -46,6 +47,7 @@ mod reviewer_admission;
 pub(crate) use reviewer_admission::ReviewerAdmission;
 mod serving;
 mod verdict;
+pub(crate) mod view;
 use background::{AirTaskEntry, KimiProvisionalTask, KimiTaskEntry, is_agent_output};
 use commands::validate_identifier;
 pub use replay::{DeferredRelayAttach, RelayReplayPlan};
@@ -288,7 +290,10 @@ fn local_turn_belongs_to(turn: &LocalTurnReport, command_id: &str) -> bool {
 /// and is not counted, so waits never wake one another.
 pub struct RelayCell {
     relay: std::sync::Mutex<DurableRelay>,
+    root: PathBuf,
+    session_id: String,
     released: tokio::sync::watch::Sender<u64>,
+    drain_gate: tokio::sync::watch::Sender<Arc<view::DrainGateSnapshot>>,
     #[cfg(unix)]
     pub(crate) git_ref_changes: tokio::sync::watch::Sender<u64>,
     #[cfg(unix)]
@@ -301,7 +306,13 @@ pub struct RelayCell {
 
 impl RelayCell {
     pub fn new(relay: DurableRelay) -> Self {
+        let root = relay.root().to_path_buf();
+        let session_id = relay.operational_state().session_id;
+        let drain_gate = tokio::sync::watch::Sender::new(Arc::new(relay.drain_gate_snapshot()));
         Self {
+            root,
+            session_id,
+            drain_gate,
             relay: std::sync::Mutex::new(relay),
             released: tokio::sync::watch::Sender::new(0),
             #[cfg(unix)]
@@ -318,12 +329,31 @@ impl RelayCell {
     pub fn lock(&self) -> std::sync::LockResult<RelayGuard<'_>> {
         let released = &self.released;
         match self.relay.lock() {
-            Ok(guard) => Ok(RelayGuard { guard, released }),
+            Ok(guard) => Ok(RelayGuard {
+                guard,
+                released,
+                drain_gate: &self.drain_gate,
+                mutated: false,
+            }),
             Err(poisoned) => Err(std::sync::PoisonError::new(RelayGuard {
                 guard: poisoned.into_inner(),
                 released,
+                drain_gate: &self.drain_gate,
+                mutated: false,
             })),
         }
+    }
+
+    pub(crate) fn connection_identity(&self) -> (PathBuf, String) {
+        (self.root.clone(), self.session_id.clone())
+    }
+
+    pub(crate) fn drain_gate_is_antigravity(&self) -> bool {
+        self.drain_gate.borrow().harness_turns == HarnessTurnPolicy::Antigravity
+    }
+
+    pub(crate) fn drain_gate(&self) -> Arc<view::DrainGateSnapshot> {
+        self.drain_gate.borrow().clone()
     }
 
     /// Read the relay without counting as a possible change. The guard only
@@ -341,6 +371,8 @@ impl RelayCell {
 pub struct RelayGuard<'a> {
     guard: std::sync::MutexGuard<'a, DurableRelay>,
     released: &'a tokio::sync::watch::Sender<u64>,
+    drain_gate: &'a tokio::sync::watch::Sender<Arc<view::DrainGateSnapshot>>,
+    mutated: bool,
 }
 
 impl std::ops::Deref for RelayGuard<'_> {
@@ -353,12 +385,17 @@ impl std::ops::Deref for RelayGuard<'_> {
 
 impl std::ops::DerefMut for RelayGuard<'_> {
     fn deref_mut(&mut self) -> &mut DurableRelay {
+        self.mutated = true;
         &mut self.guard
     }
 }
 
 impl Drop for RelayGuard<'_> {
     fn drop(&mut self) {
+        if self.mutated {
+            self.drain_gate
+                .send_if_modified(|current| self.guard.refresh_drain_gate(current));
+        }
         // A woken waiter takes the lock to look, so it sees this holder's
         // writes once the mutex guard below is released.
         self.released
@@ -382,6 +419,13 @@ pub enum NativeSessionHistory {
 /// `RelaySnapshot` is the canonical operational state. Journal spans retain
 /// observations newer than the durable controller acknowledgement. Operation-owned
 /// command receipts survive separately until their consumers finish.
+struct BufferedSessionChunk {
+    command_id: Option<String>,
+    update: SessionUpdate,
+    buffered_bytes: usize,
+    first_buffered_at: std::time::Instant,
+}
+
 pub struct DurableRelay {
     active_hook_lease: Option<mj_core::relay::MailboxHookLease>,
     // Process-local measurements; relay mutations are serialized by RelayCell.
@@ -436,6 +480,9 @@ pub struct DurableRelay {
     /// permits a `PostToolUse` delivery.
     mailbox_delivery_mode: Option<mj_core::mailbox::MailboxDeliveryMode>,
     snapshot: RelaySnapshot,
+    durable_acknowledged_through: u64,
+    acknowledgement_gc_pending: bool,
+    pending_text_chunk: Option<BufferedSessionChunk>,
     /// The running turn's report span and last assistant message segment.
     /// Process-local: a restart reconstructs what it can from `hot_events`,
     /// and defers a turn whose start is no longer retained.
@@ -1341,6 +1388,9 @@ impl DurableRelay {
                 .map(|harness| SteeringDeliveryMode::for_harness(harness, false))
                 .unwrap_or_default(),
             mailbox_delivery_mode: None,
+            durable_acknowledged_through: snapshot.acknowledged_through,
+            acknowledgement_gc_pending: snapshot.acknowledged_through > 0,
+            pending_text_chunk: None,
             snapshot,
             active_hook_lease: None,
             local_turn: LocalTurnReport::default(),
@@ -2320,6 +2370,11 @@ impl DurableRelay {
         {
             self.consume_claude_stop_acknowledgement(Some(session_id), update);
         }
+        if let RelayObservation::SessionUpdate { update } = &observation
+            && self.buffer_session_text(None, update.as_ref())?
+        {
+            return Ok(self.snapshot.latest_ordinal);
+        }
         let acp_ready = match &observation {
             RelayObservation::SessionConfigured { .. } => Some(true),
             RelayObservation::AgentInitialized { .. }
@@ -2345,6 +2400,105 @@ impl DurableRelay {
             self.session_setup = setup;
         }
         Ok(ordinal)
+    }
+
+    fn buffer_session_text(
+        &mut self,
+        command_id: Option<&str>,
+        update: &SessionUpdate,
+    ) -> Result<bool> {
+        const COALESCE_FLUSH_BYTES: usize = 16 * 1024;
+        const COALESCE_FLUSH_INTERVAL: std::time::Duration = std::time::Duration::from_millis(50);
+        let chunk = match update {
+            SessionUpdate::AgentMessageChunk(chunk) | SessionUpdate::AgentThoughtChunk(chunk)
+                if matches!(&chunk.content, ContentBlock::Text(_)) =>
+            {
+                chunk
+            }
+            _ => return Ok(false),
+        };
+        let ContentBlock::Text(new_text) = &chunk.content else {
+            unreachable!();
+        };
+        let bytes = new_text.text.len();
+        let merged = if let Some(pending) = self.pending_text_chunk.as_mut() {
+            let old = match (&mut pending.update, update) {
+                (SessionUpdate::AgentMessageChunk(old), SessionUpdate::AgentMessageChunk(_))
+                | (SessionUpdate::AgentThoughtChunk(old), SessionUpdate::AgentThoughtChunk(_))
+                    if pending.command_id.as_deref() == command_id =>
+                {
+                    Some(old)
+                }
+                _ => None,
+            };
+            if let Some(old) = old
+                && pending.buffered_bytes.saturating_add(bytes) <= COALESCE_FLUSH_BYTES
+                && old.message_id == chunk.message_id
+                && old.meta == chunk.meta
+                && let ContentBlock::Text(old_text) = &mut old.content
+                && old_text.annotations == new_text.annotations
+                && old_text.meta == new_text.meta
+            {
+                old_text.text.push_str(&new_text.text);
+                pending.buffered_bytes += bytes;
+                true
+            } else {
+                false
+            }
+        } else {
+            false
+        };
+        if !merged {
+            self.flush_pending_text_chunk()?;
+            if bytes >= COALESCE_FLUSH_BYTES {
+                return Ok(false);
+            }
+            self.pending_text_chunk = Some(BufferedSessionChunk {
+                command_id: command_id.map(str::to_owned),
+                update: update.clone(),
+                buffered_bytes: bytes,
+                first_buffered_at: std::time::Instant::now(),
+            });
+        }
+        if self.pending_text_chunk.as_ref().is_some_and(|p| {
+            p.buffered_bytes >= COALESCE_FLUSH_BYTES
+                || p.first_buffered_at.elapsed() >= COALESCE_FLUSH_INTERVAL
+        }) {
+            self.flush_pending_text_chunk()?;
+        }
+        Ok(true)
+    }
+
+    pub(crate) fn pending_text_chunk_deadline(&self) -> Option<std::time::Instant> {
+        self.pending_text_chunk
+            .as_ref()
+            .map(|pending| pending.first_buffered_at + std::time::Duration::from_millis(50))
+    }
+
+    pub(crate) fn flush_pending_text_chunk(&mut self) -> Result<()> {
+        if let Some(pending) = self.pending_text_chunk.take() {
+            let before = self.snapshot.latest_ordinal;
+            let result = self.append_relay_event(
+                pending.command_id.as_deref(),
+                RelayObservation::SessionUpdate {
+                    update: Box::new(pending.update.clone()),
+                },
+            );
+            if result.is_err() && self.snapshot.latest_ordinal == before {
+                self.pending_text_chunk = Some(pending);
+            }
+            result?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn flush_for_clean_shutdown(&mut self) -> Result<()> {
+        self.flush_pending_text_chunk()?;
+        if self.snapshot.acknowledged_through > self.durable_acknowledged_through {
+            self.persist_snapshot()?;
+        }
+        self.finish_acknowledgement_gc()?;
+        Ok(())
     }
 
     pub fn record_session_update(&mut self, mut update: SessionUpdate) -> Result<u64> {

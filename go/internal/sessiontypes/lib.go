@@ -33,6 +33,25 @@ type RelaySessionTarget struct {
 	ProjectMemory  *ProjectMemorySyncTarget
 }
 
+// SameActorIdentity reports whether other keeps the live session actor: the
+// same session, command, project memory and recovery source target. Other
+// recovery plan changes are applied to the running actor in place.
+func (t *RelaySessionTarget) SameActorIdentity(other *RelaySessionTarget) bool {
+	return t.SessionID == other.SessionID &&
+		t.Spec.Equal(other.Spec) &&
+		core.ValueEqual(t.ProjectMemory, other.ProjectMemory) &&
+		core.ValueEqual(recoverySourceTarget(t.WorkerRecovery), recoverySourceTarget(other.WorkerRecovery))
+}
+
+// recoverySourceTarget is the plan's source target, nil without a plan
+// (Rust's `worker_recovery.as_ref().map(|plan| &plan.source_target)`).
+func recoverySourceTarget(plan *WorkerRecoveryPlan) *core.TargetLocator {
+	if plan == nil {
+		return nil
+	}
+	return &plan.SourceTarget
+}
+
 type ProjectMemorySyncTarget struct {
 	CanonicalRoot string
 }

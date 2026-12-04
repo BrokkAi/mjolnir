@@ -859,7 +859,7 @@ func TestFailedHostLoginPreparationNeverRequestsHandoff(t *testing.T) {
 	check(t, err)
 	defer startup.release()
 	prepared := &preparedDaemonLaunch{}
-	err = replaceDaemonWithResolver(context.Background(), startup, &metadata,
+	err = replaceDaemonWithResolver(context.Background(), heldStartLock(startup), &metadata,
 		&client.DaemonPlacement{Kind: client.DaemonPlacementKindHost}, prepared,
 		func() (map[string]string, bool, error) {
 			return nil, false, errors.New("simulated login discovery failure")

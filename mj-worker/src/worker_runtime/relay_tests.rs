@@ -4666,6 +4666,7 @@ fn typed_acp_observations_are_journaled() {
     )
     .unwrap();
 
+    relay.lock().unwrap().flush_for_clean_shutdown().unwrap();
     let events = relay
         .lock()
         .unwrap()
@@ -6286,6 +6287,23 @@ async fn a_removed_worker_root_reports_a_fatal_failure_to_the_daemon() {
         request: RelayRequest::Acknowledge {
             through_ordinal: through,
             through_digest: digest,
+        },
+    };
+    let mut encoded = serde_json::to_vec(&request).unwrap();
+    encoded.push(b'\n');
+    writer.write_all(&encoded).await.unwrap();
+    let response: mj_core::relay::RelayResponseEnvelope =
+        serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap();
+    assert!(matches!(response.body, RelayResponseBody::Ok { .. }));
+    // ACK is deferred; the next durable command exposes the removed root.
+    let request = RelayRequestEnvelope {
+        request_id: "submit-after-teardown".into(),
+        protocol_version: RELAY_PROTOCOL_VERSION,
+        request: RelayRequest::Submit {
+            command_id: "notice-after-teardown".into(),
+            command: RelayCommand::RecordNotice {
+                text: "after teardown".into(),
+            },
         },
     };
     let mut encoded = serde_json::to_vec(&request).unwrap();
@@ -14058,6 +14076,94 @@ async fn submit_peer_mailbox_socket_acceptance_wakes_dispatch() {
     );
     drop(writer);
     server_task.await.unwrap().unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn injected_sync_stall_does_not_block_empty_claude_or_codex_hook() {
+    use crate::relay::HarnessTurnPolicy;
+    for (policy, hook) in [
+        (HarnessTurnPolicy::ClaudeAdapter, "PostToolBatch"),
+        (HarnessTurnPolicy::CodexAdapter, "PostToolUse"),
+    ] {
+        let temp = tempfile::tempdir().unwrap();
+        let mut durable = DurableRelay::open(temp.path(), SESSION_ID, "test").unwrap();
+        durable.set_harness_turn_policy(policy);
+        durable.set_mailbox_delivery_mode(mj_core::mailbox::MailboxDeliveryMode::ToolBoundary);
+        let relay = Arc::new(RelayCell::new(durable));
+        let (server, client) = tokio::net::UnixStream::pair().unwrap();
+        let (wake, _rx) = mpsc::channel(1);
+        let task = mj_core::runtime::spawn(unix::serve_client_with_memory(
+            server,
+            relay.clone(),
+            wake,
+            test_credentials(),
+            unix::ConnectionRuntime::default(),
+            fatal_reports().0,
+        ));
+        let (held_tx, held_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let relay_for_holder = relay.clone();
+        let holder = std::thread::spawn(move || {
+            let _guard = relay_for_holder.lock().unwrap();
+            held_tx.send(()).unwrap();
+            release_rx.recv().unwrap();
+        });
+        held_rx.recv().unwrap();
+        let (reader, mut writer) = client.into_split();
+        let mut lines = BufReader::new(reader).lines();
+        let payload = delegation_exchange(
+            &mut lines,
+            &mut writer,
+            RelayRequest::DrainMailbox {
+                hook_event: hook.into(),
+                conversation_id: None,
+                initial_num_steps: None,
+            },
+        )
+        .await;
+        assert!(matches!(
+            payload,
+            RelayResponsePayload::MailboxDrained {
+                lease_id: None,
+                count: 0,
+                ..
+            }
+        ));
+        drop(writer);
+        drop(lines);
+        task.await.unwrap().unwrap();
+        release_tx.send(()).unwrap();
+        holder.join().unwrap();
+    }
+}
+
+#[tokio::test]
+async fn coalescing_deadline_flushes_without_another_event() {
+    let temp = tempfile::tempdir().unwrap();
+    let relay = Arc::new(RelayCell::new(
+        DurableRelay::open(temp.path(), SESSION_ID, "test").unwrap(),
+    ));
+    let (event_tx, event_rx) = runtime_event_channel();
+    let (wake_tx, wake_rx) = mpsc::channel(1);
+    let (command_tx, _command_rx) = mpsc::channel(4);
+    let coordinator = mj_core::runtime::spawn(run_relay_coordinator(
+        relay.clone(),
+        event_rx,
+        wake_rx,
+        command_tx,
+    ));
+    event_tx
+        .send(RuntimeEvent::SessionUpdate {
+            update: serde_json::to_value(SessionUpdate::AgentMessageChunk(ContentChunk::new(
+                ContentBlock::from("timer"),
+            )))
+            .unwrap(),
+        })
+        .unwrap();
+    wait_until(|| relay.lock().unwrap().events_after(0, RELAY_EVENT_GENESIS_DIGEST).unwrap().iter().any(|event| matches!(&event.observation, RelayObservation::SessionUpdate { update } if matches!(update.as_ref(), SessionUpdate::AgentMessageChunk(_)))), "coalesced chunk did not flush on its timer").await;
+    drop(event_tx);
+    drop(wake_tx);
+    coordinator.await.unwrap().unwrap();
 }
 
 #[tokio::test]

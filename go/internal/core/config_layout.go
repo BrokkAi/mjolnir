@@ -215,21 +215,19 @@ var configEntries = []layoutEntry{
 // layoutNames is the relative path's components, each a normal UTF-8 name.
 // ok is false when the path is empty, absolute, climbs out of the directory,
 // or is not UTF-8 within the first count components. Like Rust's
-// Path::components, empty and `.` components are skipped.
+// Path::components, empty components and `.` after the first component are
+// skipped; a leading `.` is a current-directory component, not a normal name.
 func layoutNames(relative string, count int) ([]string, bool) {
 	if relative == "" || filepath.IsAbs(relative) || filepath.VolumeName(relative) != "" ||
 		strings.HasPrefix(filepath.ToSlash(relative), "/") {
 		return nil, false
 	}
 	var names []string
-	for _, part := range strings.Split(filepath.ToSlash(relative), "/") {
-		if part == "" || part == "." {
-			continue
-		}
+	for _, part := range layoutComponents(relative) {
 		if len(names) == count {
 			break
 		}
-		if part == ".." || !utf8.ValidString(part) {
+		if !layoutNormalName(part) {
 			return nil, false
 		}
 		names = append(names, part)
@@ -238,6 +236,25 @@ func layoutNames(relative string, count int) ([]string, bool) {
 		return nil, false
 	}
 	return names, true
+}
+
+// layoutComponents splits a relative path as Rust's Path::components does:
+// empty components are dropped, and so is `.` except as the first component.
+func layoutComponents(relative string) []string {
+	var components []string
+	for index, part := range strings.Split(filepath.ToSlash(relative), "/") {
+		if part == "" || (part == "." && index != 0) {
+			continue
+		}
+		components = append(components, part)
+	}
+	return components
+}
+
+// layoutNormalName reports whether a component is Rust's Component::Normal
+// with UTF-8 text.
+func layoutNormalName(part string) bool {
+	return part != "." && part != ".." && utf8.ValidString(part)
 }
 
 func layoutLookup(table []layoutEntry, name string) Classification {
@@ -299,20 +316,11 @@ func ClassifyDataEntry(relative string) Classification {
 // layoutThirdName is the third component when it is a normal UTF-8 name. ok
 // is false when there is no third component or it is not a normal name.
 func layoutThirdName(relative string) (string, bool) {
-	index := 0
-	for _, part := range strings.Split(filepath.ToSlash(relative), "/") {
-		if part == "" || part == "." {
-			continue
-		}
-		if index == 2 {
-			if part == ".." || !utf8.ValidString(part) {
-				return "", false
-			}
-			return part, true
-		}
-		index++
+	components := layoutComponents(relative)
+	if len(components) < 3 || !layoutNormalName(components[2]) {
+		return "", false
 	}
-	return "", false
+	return components[2], true
 }
 
 // ClassifyConfigEntry classifies a path relative to a configuration

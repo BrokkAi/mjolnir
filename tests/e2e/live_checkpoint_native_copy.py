@@ -21,6 +21,8 @@ import tomllib
 import uuid
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / 'scripts'))
+import relay_control
 INSTANCE = 'live-ckpt-proto'
 PROFILES = {'claude': 'claude', 'codex': 'codex', 'kimi': 'kimi',
             'grok': 'grok', 'muse': 'muse', 'dsh': 'dsh',
@@ -219,7 +221,7 @@ class Lab:
         self.sessions.append(session)
         root = self.data / 'workers' / session
         deadline = time.monotonic() + 180
-        while not (root / 'relay-state.json').exists():
+        while not (root / 'control.sock').exists():
             rows = json.loads(self.cli('sessions', '--json'))['sessions']
             row = next((r for r in rows if r['id'] == session), {})
             if row.get('has_error'):
@@ -266,7 +268,7 @@ class Lab:
         self.message(session, f'Remember this exact word for a later question: {word}. Reply OK.')
         answer = self.wait(session)
         self.record('established', {'profile': profile, 'result': answer})
-        state = json.loads((root / 'relay-state.json').read_text())
+        state = relay_control.inspect_relay(root, Path(ENV['MJ_WORKER_BINARY']), 'summary')
         native = state['native_session_id']
         home = Path(json.loads((root / 'launch.json').read_text())['harness_home'])
         initial = self.scratch / f'{profile}-baseline'
@@ -432,7 +434,7 @@ class Lab:
                                     self.cli('interrupt-turn', '--session', session, '--json', check=False)
                                 self.cli('stop-task', '--session', session, '--all', '--json', check=False)
                                 self.wait(session, check=False)
-                            current = json.loads((root / 'relay-state.json').read_text())
+                            current = relay_control.inspect_relay(root, Path(ENV['MJ_WORKER_BINARY']), 'summary')
                             if current.get('native_session_id') != native:
                                 raise RuntimeError('native session identity changed during load')
                             question = f'In this {label} test, repeat the original remembered word only.'

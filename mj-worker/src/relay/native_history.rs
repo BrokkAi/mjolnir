@@ -306,6 +306,7 @@ mod tests {
         let frontier = relay.latest_ordinal();
         let digest = relay.latest_digest().to_owned();
         acknowledge_relay(&mut relay, "old-acked-question", frontier);
+        relay.flush_for_clean_shutdown().unwrap();
         drop(relay);
         let path = temp.path().join(RELAY_STATE_FILE);
         let mut saved: serde_json::Value =
@@ -442,6 +443,7 @@ mod tests {
                 ContentBlock::from("startup greeting"),
             )))
             .unwrap();
+        relay.flush_pending_text_chunk().unwrap();
         relay.persist_snapshot().unwrap();
         drop(relay);
         let path = temp.path().join(RELAY_STATE_FILE);
@@ -572,7 +574,7 @@ mod tests {
                     })
                     .unwrap();
             }
-            relay.persist_snapshot().unwrap();
+            relay.flush_for_clean_shutdown().unwrap();
             drop(relay);
             remove_history_evidence(temp.path());
             let relay = DurableRelay::open(temp.path(), SESSION, "upgraded").unwrap();

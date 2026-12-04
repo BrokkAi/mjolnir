@@ -338,17 +338,12 @@ pub fn clear_relay_state_plan(
     let session_worker_root = worker_root(locator, session_id)?;
     let staged_home = posix_quote(&format!("{session_worker_root}/profile"));
     let script = stop_worker_daemon_script(&session_worker_root).map_script(|stop| {
-        format!(
-            "{stop}\nrm -rf -- {} {}\nif [ -L {staged_home} ]; then rm -f -- {staged_home}; fi\n",
-            posix_quote(&format!(
-                "{session_worker_root}/{}",
-                mj_core::relay::RELAY_STATE_FILE
-            )),
-            posix_quote(&format!(
-                "{session_worker_root}/{}",
-                mj_core::relay::RELAY_JOURNAL_DIR
-            )),
-        )
+        let artifacts = mj_core::relay::RELAY_ROOT_ARTIFACTS
+            .iter()
+            .map(|name| posix_quote(&format!("{session_worker_root}/{name}")))
+            .collect::<Vec<_>>()
+            .join(" ");
+        format!("{stop}\nrm -rf -- {artifacts}\nif [ -L {staged_home} ]; then rm -f -- {staged_home}; fi\n")
     });
     let command = match locator {
         TargetLocator::LocalBare { .. } => Some(script.into_command(|script| {
@@ -444,25 +439,22 @@ fn worker_reset_plan(
     // (`controller::local_profile_homes`) is unlinked, never followed: the path
     // carries no trailing slash, so `rm` removes the link itself.
     let script = stop_worker_daemon_script(&session_worker_root).map_script(|stop| {
-        let mut script = format!(
-            "{stop}\nrm -rf -- {} {}\n",
-            posix_quote(&format!(
-                "{session_worker_root}/{}",
-                mj_core::relay::RELAY_STATE_FILE
-            )),
-            posix_quote(&format!(
-                "{session_worker_root}/{}",
-                mj_core::relay::RELAY_JOURNAL_DIR
-            )),
-        );
+        let artifacts = if previous_profile_root.is_some() {
+            mj_core::relay::RELAY_ROOT_DURABLE_ARTIFACTS
+        } else {
+            mj_core::relay::RELAY_ROOT_ARTIFACTS
+        };
+        let artifacts = artifacts
+            .iter()
+            .map(|name| posix_quote(&format!("{session_worker_root}/{name}")))
+            .collect::<Vec<_>>()
+            .join(" ");
+        let mut script = format!("{stop}\nrm -rf -- {artifacts}\n");
         let mut metadata = vec!["launch.json", "ownership.json"];
         if previous_profile_root.is_some() {
             metadata.insert(0, "hel");
         } else {
-            metadata.extend([
-                mj_core::relay::NATIVE_SESSION_IDENTITY_FILE,
-                mj_core::relay::RESTORED_RELAY_SEED_FILE,
-            ]);
+            metadata.push(mj_core::relay::NATIVE_SESSION_IDENTITY_FILE);
         }
         script.push_str(&format!(
             "rm -f -- {}\n",
@@ -591,7 +583,11 @@ mod tests {
         std::fs::create_dir_all(root.join("profile")).unwrap();
         let record = root.join(mj_core::relay::REVIEW_UNTRACKED_FILE);
         std::fs::write(&record, "original review record").unwrap();
-        std::fs::write(root.join(mj_core::relay::RELAY_STATE_FILE), "{}").unwrap();
+        for name in mj_core::relay::RELAY_ROOT_DURABLE_ARTIFACTS {
+            if *name != mj_core::relay::RELAY_JOURNAL_DIR {
+                std::fs::write(root.join(name), "{}").unwrap();
+            }
+        }
         let plan = in_place_worker_reset_plan(
             &TargetLocator::LocalBare {
                 worker_root: root.to_string_lossy().into_owned(),
@@ -606,7 +602,9 @@ mod tests {
             std::fs::read_to_string(record).unwrap(),
             "original review record"
         );
-        assert!(!root.join(mj_core::relay::RELAY_STATE_FILE).exists());
+        for name in mj_core::relay::RELAY_ROOT_DURABLE_ARTIFACTS {
+            assert!(!root.join(name).exists(), "{name} was not removed");
+        }
         assert!(!root.join("profile").exists());
     }
 }

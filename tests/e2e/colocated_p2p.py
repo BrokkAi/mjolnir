@@ -31,6 +31,8 @@ import sys
 import time
 import uuid
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
+import relay_control
 import reliability_lab
 
 WAIT_SECONDS = 120
@@ -308,8 +310,12 @@ def main():
                 time.sleep(0.05)
             raise RuntimeError(f"no worker {name} for {session}")
 
+        worker_roots = {}
+
         def worker_root(session):
-            return endpoint(session).parent
+            if session not in worker_roots:
+                worker_roots[session] = endpoint(session).parent
+            return worker_roots[session]
 
         def tool(session, action, params=None, *, expect_error=False):
             request = {
@@ -484,15 +490,7 @@ def main():
 
         def relay_text(session):
             root = worker_root(session)
-            journal = root / "relay-journal"
-            texts = []
-            for path in sorted(journal.glob("*")):
-                if path.suffix in (".jsonl", ".json"):
-                    texts.append(path.read_text(errors="replace"))
-            state = root / "relay-state.json"
-            if state.exists():
-                texts.append(state.read_text(errors="replace"))
-            return "\n".join(texts)
+            return json.dumps(relay_control.inspect_relay(root, args.worker.resolve()))
 
         def wait_relay_text(session, text):
             wait_until(
@@ -586,9 +584,7 @@ def main():
         release(turn_one)
         wait_relay_text(parent, "turn one report")
         wait_relay_text(parent, "subagent_finished")
-        child_state = json.loads(
-            wait_owner(worker_root(child) / "relay-state.json", "child relay state").read_text()
-        )
+        child_state = worker_status(child)
         receipts = child_state.get("locally_reported_finishes", [])
         assert receipts, child_state
         assert receipts[-1]["parent_accepted_ordinal"] is not None, receipts[-1]
@@ -754,7 +750,7 @@ def main():
         assert handback.get("delivered") is True, handback
         release(turn_three)
         wait_relay_text(parent, "turn three report")
-        child_state = json.loads((worker_root(child) / "relay-state.json").read_text())
+        child_state = worker_status(child)
         assert len(child_state.get("locally_reported_finishes", [])) >= 3, child_state
         turn_three_key = child_state["locally_reported_finishes"][-1]["event_key"]
         lab.record_action(

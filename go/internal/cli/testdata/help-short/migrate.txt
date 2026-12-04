@@ -1,0 +1,46 @@
+Move this Mjolnir store to another Unix host
+
+Usage: mj migrate [OPTIONS] <DESTINATION>
+
+Arguments:
+  <DESTINATION>  Configured SSH machine ID or OpenSSH destination for the new host
+
+Options:
+  -i, --instance <NAME>
+          Isolate configuration, database, daemon, and logs under `instances/<name>`. This is a different `mj` world, not a harness profile; explicit `MJ_CONFIG_DIR`/`MJ_DATA_DIR` still take precedence [env: MJ_INSTANCE=]
+      --source-host <SOURCE_HOST>
+          Stable SSH destination that the new host can use to reach this host
+      --no-splash
+          Start the dashboard without the animated startup splash, for example over a slow remote connection [env: MJ_NO_SPLASH=]
+      --source-machine-id <SOURCE_MACHINE_ID>
+          Machine ID to assign to this host in the migrated configuration
+      --source-ssh-arg <SOURCE_SSH_ARG>
+          OpenSSH argument used from the destination to reach this host (repeatable)
+      --ssh-arg <SSH_ARG>
+          OpenSSH argument used to reach the destination (repeatable)
+      --dest-instance <DEST_INSTANCE>
+          Destination instance name
+      --dest-data-dir <DEST_DATA_DIR>
+          Override the destination data directory
+      --dest-config-dir <DEST_CONFIG_DIR>
+          Override the destination configuration directory
+      --remote-command <REMOTE_COMMAND>
+          Path to the mj executable on the destination [default: mj]
+      --dry-run
+          Inspect and report the migration without changing either host
+      --include-logs
+          Copy logs, diagnostics, backups, and other optional data
+      --include-sessionwiki
+          Copy the SessionWiki index
+      --skip-sessionwiki
+          Leave the destination SessionWiki index untouched
+      --overwrite-sessionwiki
+          Replace an existing destination SessionWiki index
+      --disconnect-local
+          Skip source-host connectivity checks when retiring this host
+      --no-aws-modify
+          Report EC2 SSH ingress gaps without changing security groups
+      --no-start
+          Do not start the destination daemon after activation
+  -h, --help
+          Print help

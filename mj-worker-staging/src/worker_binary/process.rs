@@ -137,6 +137,64 @@ pub fn probe_worker_liveness(
     )
 }
 
+/// Read command receipts with the root's own current worker or the daemon's
+/// staged control worker while the caller holds lifecycle ownership for the
+/// root.
+pub fn inspect_worker_receipts(
+    executor: &impl CommandExecutor,
+    locator: &targets::TargetLocator,
+    session_id: &str,
+    worker_root: &str,
+    command_ids: &[String],
+) -> Result<std::collections::BTreeMap<String, bool>> {
+    let mut args = vec![
+        "worker".into(),
+        "inspect-root".into(),
+        "--root".into(),
+        worker_root.into(),
+        "--mode".into(),
+        "receipt-check".into(),
+    ];
+    for id in command_ids {
+        args.push("--command-id".into());
+        args.push(id.clone());
+    }
+    let session_worker = targets::posix_quote(&mj_core::target_path::text(
+        &mj_core::target_path::join(Path::new(worker_root), Path::new("hel")),
+    ));
+    let control_worker = targets::posix_quote(&targets::control_worker_path(worker_root));
+    let build = targets::posix_quote(mj_core::worker_build::worker_build_id());
+    let script = format!(
+        "if [ -x {session_worker} ] && [ \"$({session_worker} worker build-id 2>/dev/null)\" = {build} ]; then \
+         worker={session_worker}; \
+         elif [ -x {control_worker} ] && [ \"$({control_worker} worker build-id 2>/dev/null)\" = {build} ]; then \
+         worker={control_worker}; \
+         else exit 78; fi\nexec \"$worker\" {}",
+        targets::join_remote_command(&args)
+    );
+    let command = targets::locator_command(
+        SshTrafficClass::Control,
+        locator,
+        vec!["sh".into(), "-c".into(), script],
+    )
+    .purpose("inspect worker command receipts");
+    let output = run_control_command(executor, locator, session_id, &command)?;
+    let output = mj_core::targets::checked_command_output(&command, output)?;
+    #[derive(serde::Deserialize)]
+    struct Receipts {
+        handled_commands: std::collections::BTreeMap<String, bool>,
+    }
+    let result: Receipts =
+        serde_json::from_slice(&output.stdout).context("parse relay receipt inspection")?;
+    for id in command_ids {
+        ensure!(
+            result.handled_commands.contains_key(id),
+            "inspection omitted receipt {id}"
+        );
+    }
+    Ok(result.handled_commands)
+}
+
 /// Restore a stopped Podman target before signaling its worker. Checkpoint
 /// recovery uses this instead of assuming every persisted target is running.
 pub fn stop_worker_after_target_recovery(
@@ -214,10 +272,14 @@ pub fn directory_presence_command(
 }
 
 const FIND_LISTED_ENTRY: &str = r#"hel_lists() {
+  hel_entries=$1
+  shift
   while IFS= read -r hel_entry; do
-    case "$hel_entry" in "$2"|"$3") return 0 ;; esac
+    for hel_name in "$@"; do
+      if [ "$hel_entry" = "$hel_name" ]; then return 0; fi
+    done
   done <<MJ_ENTRIES
-$1
+$hel_entries
 MJ_ENTRIES
   return 1
 };"#;
@@ -257,10 +319,13 @@ fn directory_probe_command(
         format!(
             "if hel_lists \"$entries\" resume-checkout-recovery.json resume-checkout-recovery.json; then printf 'checkout-partial\\n'; \
              elif hel_lists \"$entries\" resume-parent-recovery.json resume-parent-recovery.json; then printf 'partial\\n'; \
-             elif hel_lists \"$entries\" {state} {journal}; then \
+             elif hel_lists \"$entries\" {artifacts}; then \
              printf 'recoverable\\n'; else printf 'nothing\\n'; fi;",
-            state = targets::posix_quote(mj_core::relay::RELAY_STATE_FILE),
-            journal = targets::posix_quote(mj_core::relay::RELAY_JOURNAL_DIR),
+            artifacts = mj_core::relay::RELAY_ROOT_DURABLE_ARTIFACTS
+                .iter()
+                .map(|name| targets::posix_quote(name))
+                .collect::<Vec<_>>()
+                .join(" "),
         )
     } else {
         "printf 'present\\n';".into()
@@ -852,6 +917,30 @@ pub fn failure_line(error: &anyhow::Error) -> String {
 #[cfg(test)]
 mod probe_tests {
     use super::*;
+
+    #[test]
+    fn worker_binary_probe_finds_each_durable_relay_artifact() {
+        let root = tempfile::tempdir().unwrap();
+        let locator = targets::TargetLocator::LocalBare {
+            worker_root: root.path().to_string_lossy().into_owned(),
+        };
+        for name in mj_core::relay::RELAY_ROOT_DURABLE_ARTIFACTS {
+            let path = root.path().join(name);
+            std::fs::write(&path, b"state").unwrap();
+            let command = worker_recovery_command(&locator, &root.path().to_string_lossy());
+            let output = std::process::Command::new(&command.program)
+                .args(&command.args)
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{name}");
+            assert_eq!(
+                String::from_utf8_lossy(&output.stdout).trim(),
+                "recoverable",
+                "{name}"
+            );
+            std::fs::remove_file(path).unwrap();
+        }
+    }
 
     /// R8-2 (cli/048): a resume whose worker exited stored the whole probe
     /// as the session's error, 96 lines long. The error keeps one line: the

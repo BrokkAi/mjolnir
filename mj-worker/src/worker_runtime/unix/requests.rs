@@ -1,6 +1,39 @@
 use super::*;
 use tracing::{Instrument, instrument::WithSubscriber};
 
+pub(super) fn is_empty_drain(relay: &RelayCell, envelope: &RelayRequestEnvelope) -> bool {
+    if envelope.protocol_version != mj_core::relay::RELAY_PROTOCOL_VERSION
+        || envelope.request_id.trim().is_empty()
+        || envelope.request_id.len() > 256
+    {
+        return false;
+    }
+    if let RelayRequest::DrainMailbox {
+        hook_event,
+        conversation_id,
+        ..
+    } = &envelope.request
+    {
+        !crate::relay::view::drain_needs_lock(
+            &relay.drain_gate(),
+            hook_event,
+            conversation_id.as_deref(),
+        )
+    } else {
+        false
+    }
+}
+
+#[cfg(test)]
+pub(crate) async fn handle_request(
+    relay: &Arc<RelayCell>,
+    envelope: RelayRequestEnvelope,
+    harness_preparation: Option<mj_core::relay::HarnessPreparation>,
+) -> Result<RelayResponseEnvelope> {
+    let empty_drain = is_empty_drain(relay, &envelope);
+    handle_request_with_gate(relay, envelope, harness_preparation, empty_drain).await
+}
+
 pub(super) async fn live_sync_response(
     relay: &Arc<RelayCell>,
     envelope: RelayRequestEnvelope,
@@ -135,13 +168,35 @@ pub(super) async fn live_sync_response(
 /// `record_runtime_event`, and once its bounded event channel fills the
 /// agent's turn stalls with it. So attach captures a plan under the lock
 /// and does its reading on a blocking thread with the lock released.
-pub(crate) async fn handle_request(
+pub(crate) async fn handle_request_with_gate(
     relay: &Arc<RelayCell>,
     envelope: RelayRequestEnvelope,
     harness_preparation: Option<mj_core::relay::HarnessPreparation>,
+    empty_drain: bool,
 ) -> Result<RelayResponseEnvelope> {
     let started = std::time::Instant::now();
     let method = envelope.request.method_name();
+    if empty_drain {
+        tracing::debug!(
+            method,
+            lock_wait_us = 0u64,
+            total_us = started.elapsed().as_micros() as u64,
+            "relay request timing"
+        );
+        return Ok(RelayResponseEnvelope {
+            request_id: envelope.request_id,
+            protocol_version: envelope.protocol_version,
+            body: RelayResponseBody::Ok {
+                payload: RelayResponsePayload::MailboxDrained {
+                    lease_id: None,
+                    text: None,
+                    count: 0,
+                    contexts: Vec::new(),
+                },
+            },
+        });
+    }
+
     // Sealing and garbage collection can move the segments a plan named
     // while it is being read. That is not the controller's fault and not
     // its problem: plan again against the journal as it now stands. The

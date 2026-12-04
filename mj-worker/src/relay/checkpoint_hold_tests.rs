@@ -412,3 +412,27 @@ fn a_project_memory_notice_cannot_move_a_ready_checkpoint_cut() {
         ["project-memory:session:before:after:nonce"]
     );
 }
+
+#[test]
+fn checkpoint_hold_replayed_text_precedes_event_that_ends_hold() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut relay = configured(&temp);
+    let cut = ready_checkpoint(&mut relay, "buffered-hold");
+    relay
+        .record_session_update(agent_output("held text"))
+        .unwrap();
+    assert_eq!(relay.latest_ordinal(), cut.ordinal);
+    relay
+        .append_relay_event(None, RelayObservation::SessionRestarted)
+        .unwrap();
+    let events = journal(&relay);
+    let text = events
+        .iter()
+        .position(|event| matches!(&event.observation, RelayObservation::SessionUpdate { .. }))
+        .unwrap();
+    let restart = events
+        .iter()
+        .position(|event| matches!(&event.observation, RelayObservation::SessionRestarted))
+        .unwrap();
+    assert!(text < restart);
+}

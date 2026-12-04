@@ -2486,6 +2486,7 @@ pub async fn run_daemon_owned(
         _: PathBuf,
         _: String,
         _: mj_core::worker_suspend::SuspendRequest,
+        _: Option<String>,
     ) -> Result<()> {
         unreachable!("unsupported suspend signal is always pending")
     }
@@ -2577,7 +2578,13 @@ pub async fn run_daemon_owned(
             stop_preparation(&preparation_cancel, &mut prep_task).await;
             client_task.abort();
             let _ = client_task.await;
-            return finish_suspend(root, suspend_session_id, request).await;
+            let flush_error = relay
+                .lock()
+                .expect("relay state lock poisoned")
+                .flush_for_clean_shutdown()
+                .err()
+                .map(|error| format!("flush relay state before suspend: {error:#}"));
+            return finish_suspend(root, suspend_session_id, request, flush_error).await;
         }
         fatal = fatal_rx.recv() => {
             stop_preparation(&preparation_cancel, &mut prep_task).await;
@@ -2596,11 +2603,15 @@ pub async fn run_daemon_owned(
         _ = &mut ctrl_c => {
             stop_preparation(&preparation_cancel, &mut prep_task).await;
             client_task.abort();
+            let _ = client_task.await;
+            relay.lock().expect("relay state lock poisoned").flush_for_clean_shutdown()?;
             return Ok(());
         }
         _ = terminate.recv() => {
             stop_preparation(&preparation_cancel, &mut prep_task).await;
             client_task.abort();
+            let _ = client_task.await;
+            relay.lock().expect("relay state lock poisoned").flush_for_clean_shutdown()?;
             return Ok(());
         }
     };
@@ -2633,9 +2644,16 @@ pub async fn run_daemon_owned(
             let _dispatch_wakes = dispatch_wakes;
             tokio::select! {
                 request = wait_for_suspend(&mut suspend_signal) => {
+                    let request = request?;
                     client_task.abort();
                     let _ = client_task.await;
-                    return finish_suspend(root, suspend_session_id, request?).await;
+                    let flush_error = relay
+                        .lock()
+                        .expect("relay state lock poisoned")
+                        .flush_for_clean_shutdown()
+                        .err()
+                        .map(|error| format!("flush relay state before suspend: {error:#}"));
+                    return finish_suspend(root, suspend_session_id, request, flush_error).await;
                 }
                 fatal = fatal_rx.recv() => {
                     client_task.abort();
@@ -2651,10 +2669,14 @@ pub async fn run_daemon_owned(
                 }
                 _ = &mut ctrl_c => {
                     client_task.abort();
+                    let _ = client_task.await;
+                    relay.lock().expect("relay state lock poisoned").flush_for_clean_shutdown()?;
                     return Ok(());
                 }
                 _ = terminate.recv() => {
                     client_task.abort();
+                    let _ = client_task.await;
+                    relay.lock().expect("relay state lock poisoned").flush_for_clean_shutdown()?;
                     return Ok(());
                 }
             }
@@ -2798,12 +2820,28 @@ pub async fn run_daemon_owned(
     if let Some(request) = suspend_request {
         client_task.abort();
         let _ = client_task.await;
-        return finish_suspend(root, suspend_session_id, request).await;
+        let flush_error = relay
+            .lock()
+            .expect("relay state lock poisoned")
+            .flush_for_clean_shutdown()
+            .err()
+            .map(|error| format!("flush relay state before suspend: {error:#}"));
+        return finish_suspend(root, suspend_session_id, request, flush_error).await;
     }
     if !closed {
         // Includes a harness that did not open its session: the coordinator's
         // typed startup failure ends the worker and reaches the exit record.
         client_task.abort();
+        let _ = client_task.await;
+        let flush = relay
+            .lock()
+            .expect("relay state lock poisoned")
+            .flush_for_clean_shutdown();
+        if acp_result.is_ok() {
+            flush?;
+        } else if let Err(error) = flush {
+            tracing::warn!(%error, "clean-shutdown relay flush failed after ACP error");
+        }
         return acp_result;
     }
     if let Err(error) = &acp_result {
@@ -2826,10 +2864,14 @@ pub async fn run_daemon_owned(
         }
         _ = &mut ctrl_c => {
             client_task.abort();
+            let _ = client_task.await;
+            relay.lock().expect("relay state lock poisoned").flush_for_clean_shutdown()?;
             Ok(())
         }
         _ = terminate.recv() => {
             client_task.abort();
+            let _ = client_task.await;
+            relay.lock().expect("relay state lock poisoned").flush_for_clean_shutdown()?;
             Ok(())
         }
     }
@@ -4476,16 +4518,7 @@ pub(super) async fn serve_client_with_shared_credentials(
         has_subagent_tools,
         presence,
     } = runtime;
-    let relay_root = relay
-        .lock()
-        .expect("relay state lock poisoned")
-        .root()
-        .to_path_buf();
-    let session_id = relay
-        .lock()
-        .expect("relay state lock poisoned")
-        .operational_state()
-        .session_id;
+    let (relay_root, session_id) = relay.connection_identity();
     // Dropping this guard is the one place a link becomes disconnected.
     let presence_connection = presence.as_ref().map(|presence| presence.connect());
     let connection_id = presence_connection
@@ -5196,10 +5229,13 @@ pub(super) async fn serve_client_with_shared_credentials(
             );
             let hook_activity_changed = matches!(
                 &envelope.request,
-                RelayRequest::DrainMailbox { .. }
-                    | RelayRequest::AckMailbox { .. }
+                RelayRequest::AckMailbox { .. }
                     | RelayRequest::AntigravityStop { .. }
             );
+            let is_drain = matches!(&envelope.request, RelayRequest::DrainMailbox { .. });
+            let drain_antigravity = is_drain && relay.drain_gate_is_antigravity();
+            let drain_had_active_lease = is_drain && relay.drain_gate().has_active_lease;
+            let empty_drain = requests::is_empty_drain(&relay, &envelope);
             let checkpoint_change = checkpoint_change(&envelope.request);
             let operation = envelope.request.method_name();
             // An attach's state carries the preparation before the relay
@@ -5233,7 +5269,7 @@ pub(super) async fn serve_client_with_shared_credentials(
             else if matches!(envelope.request, RelayRequest::AntigravityStop { .. }) {
                 Ok(handle_antigravity_stop(&relay, envelope, &credentials).await)
             } else {
-                handle_request(&relay, envelope, attach_preparation).await
+                handle_request_with_gate(&relay, envelope, attach_preparation, empty_drain).await
             };
             let mut response = match result {
                 Ok(response) => response,
@@ -5263,13 +5299,17 @@ pub(super) async fn serve_client_with_shared_credentials(
             // handler completes checkpoint and Close commands itself, and a
             // Close that sealed the relay cancels preparation so no bridge
             // starts. Once Started is visible here, the coordinator owns them.
-            let current_preparation = {
+            let mut current_preparation = preparation
+                .as_ref()
+                .map(|receiver| receiver.borrow().clone())
+                .unwrap_or_default();
+            if preparation.is_some() && current_preparation.is_pending() && !empty_drain {
                 let mut state = relay.lock().expect("relay state lock poisoned");
-                let current = preparation
+                current_preparation = preparation
                     .as_ref()
                     .map(|receiver| receiver.borrow().clone())
                     .unwrap_or_default();
-                if preparation.is_some() && current.is_pending() {
+                if current_preparation.is_pending() {
                     state.dispatch_preparation_lifecycle()?;
                     if state.sealed_by_close()
                         && let Some(cancel) = &preparation_cancel
@@ -5277,8 +5317,7 @@ pub(super) async fn serve_client_with_shared_credentials(
                         cancel.cancel();
                     }
                 }
-                current
-            };
+            }
             if worker_root_was_removed(&response.body, &relay_root) {
                 // One report is enough; the daemon is already winding down.
                 report_fatal(
@@ -5311,7 +5350,21 @@ pub(super) async fn serve_client_with_shared_credentials(
                     None => {}
                 }
             }
-            if (wakes_dispatch && accepted) || hook_activity_changed {
+            let drain_changed_lease = matches!(
+                &response.body,
+                RelayResponseBody::Ok {
+                    payload: RelayResponsePayload::MailboxDrained {
+                        lease_id: Some(_),
+                        ..
+                    }
+                }
+            ) || (drain_had_active_lease
+                && !relay.drain_gate().has_active_lease);
+            if (wakes_dispatch && accepted)
+                || hook_activity_changed
+                || drain_changed_lease
+                || drain_antigravity
+            {
                 wake_dispatch(&relay, &dispatch_wake)?;
             }
             overlay_preparation_state(&mut response, &current_preparation);

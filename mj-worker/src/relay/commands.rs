@@ -1677,6 +1677,16 @@ impl DurableRelay {
                 None,
             )));
         }
+        if matches!(
+            &command,
+            RelayCommand::AdvanceRecoveryFloor { .. }
+                | RelayCommand::Close { .. }
+                | RelayCommand::SetQuotaRecovery { .. }
+                | RelayCommand::ResumeAfterQuota { .. }
+                | RelayCommand::SeedAssessmentContext { .. }
+        ) {
+            self.flush_pending_text_chunk()?;
+        }
         if let RelayCommand::AdvanceRecoveryFloor { through } = &command
             && let Some(message) = self.recovery_floor_rejection(through)?
         {
@@ -2552,7 +2562,7 @@ impl DurableRelay {
         }
     }
 
-    fn acp_can_steer_mailbox_wake(&self) -> bool {
+    pub(super) fn acp_can_steer_mailbox_wake(&self) -> bool {
         self.steering_delivery_mode == SteeringDeliveryMode::AcpWithMailbox
             && self.snapshot.in_place_move_hold.is_none()
             && self.snapshot.queued_prompts.is_empty()
@@ -3586,7 +3596,7 @@ impl DurableRelay {
         self.verdict_harness == Some(mj_core::config::HarnessKind::Codex)
     }
 
-    fn codex_parent_steering(&self) -> bool {
+    pub(super) fn codex_parent_steering(&self) -> bool {
         self.is_codex()
             && self.mailbox_delivery_mode
                 == Some(mj_core::mailbox::MailboxDeliveryMode::ToolBoundary)
@@ -3602,7 +3612,7 @@ impl DurableRelay {
                 if events.iter().all(mj_core::mailbox::MailboxEvent::is_parent_message))
     }
 
-    fn unleased_pending_mailbox_events(
+    pub(super) fn unleased_pending_mailbox_events(
         &self,
     ) -> impl Iterator<Item = &mj_core::mailbox::MailboxEvent> {
         let leased_keys: std::collections::HashSet<&str> = self
@@ -3618,7 +3628,7 @@ impl DurableRelay {
             .filter(move |event| !leased_keys.contains(event.key.as_str()))
     }
 
-    fn pending_mailbox_partition(
+    pub(super) fn pending_mailbox_partition(
         &self,
         parent_partition: Option<bool>,
     ) -> impl Iterator<Item = &mj_core::mailbox::MailboxEvent> {
@@ -3652,11 +3662,12 @@ impl DurableRelay {
         Ok(())
     }
 
-    fn pending_hook_steering(&self, hook_event: &str) -> Option<(MailboxHookSteering, String)> {
+    pub(super) fn pending_hook_steering(
+        &self,
+        hook_event: &str,
+    ) -> Option<(MailboxHookSteering, String)> {
         if hook_event != "PostToolBatch"
             || self.steering_delivery_mode != SteeringDeliveryMode::HookPostToolBatch
-            // A turn being interrupted discards its input; the prompt runs next.
-            || self.turn_cancellation_pending()
         {
             return None;
         }
@@ -3665,6 +3676,10 @@ impl DurableRelay {
             .steering
             .as_ref()
             .filter(|steering| steering.is_settling())?;
+        // A turn being interrupted discards its input; the prompt runs next.
+        if self.turn_cancellation_pending() {
+            return None;
+        }
         if self.snapshot.active_prompt.as_ref()?.command_id != operation.active_prompt_id {
             return None;
         }
@@ -3730,6 +3745,15 @@ impl DurableRelay {
             matches!(hook_event, "PostToolUse" | "PostToolBatch"),
             "unsupported mailbox hook event"
         );
+        if !super::view::drain_needs_lock(&self.drain_gate_snapshot(), hook_event, conversation_id)
+        {
+            return Ok(RelayResponsePayload::MailboxDrained {
+                lease_id: None,
+                text: None,
+                count: 0,
+                contexts: Vec::new(),
+            });
+        }
         if let (Some(incoming), Some(expected)) = (
             conversation_id.filter(|id| !id.is_empty()),
             self.snapshot.native_session_id.as_deref(),
@@ -3768,13 +3792,7 @@ impl DurableRelay {
                 contexts: Vec::new(),
             });
         }
-        if self.has_live_checkpoint_cut()
-            || self.close_pending()
-            || matches!(
-                self.snapshot.execution,
-                RelayExecutionState::Closing | RelayExecutionState::Closed
-            )
-        {
+        if self.has_live_checkpoint_cut() || self.sealed_by_close() {
             return Ok(RelayResponsePayload::MailboxDrained {
                 lease_id: None,
                 text: None,

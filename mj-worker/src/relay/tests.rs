@@ -108,6 +108,7 @@ fn legacy_startup_with_pruned_receipt(clear: bool, omit_watermark: bool, removed
     }
     let acknowledged = relay.latest_ordinal();
     acknowledge_relay(&mut relay, "prune-old-startup", acknowledged);
+    relay.flush_for_clean_shutdown().unwrap();
     assert!(
         !relay
             .snapshot
@@ -284,6 +285,7 @@ fn initial_brief_is_not_reseeded_after_clear_and_ack_pruning() {
     }
     let latest = relay.latest_ordinal();
     acknowledge_relay(&mut relay, "ack-after-clear", latest);
+    relay.flush_for_clean_shutdown().unwrap();
     assert!(
         !relay
             .snapshot
@@ -681,6 +683,7 @@ fn running_turn_context_tracks_durable_authorization_updates() {
             .unwrap(),
         )
         .unwrap();
+    relay.flush_pending_text_chunk().unwrap();
     let authorization = turn_context.authorization_context().unwrap();
     assert_eq!(authorization.messages.last().unwrap().role, "assistant");
     assert_eq!(
@@ -2904,6 +2907,7 @@ fn acknowledgement_collects_only_covered_files_and_preserves_live_segments() {
         spans[0].path.exists(),
         "a straddling file is retained until completely covered"
     );
+    relay.flush_for_clean_shutdown().unwrap();
     assert_eq!(relay.journal_spans[0].after_ordinal, partial);
     assert_ne!(
         relay.journal_generation(),
@@ -2921,6 +2925,7 @@ fn acknowledgement_collects_only_covered_files_and_preserves_live_segments() {
         matches!(response.body, RelayResponseBody::Ok { .. }),
         "{response:?}"
     );
+    relay.flush_for_clean_shutdown().unwrap();
     assert!(!spans[0].path.exists());
     for span in &spans[1..] {
         assert!(span.path.exists(), "a fully live segment was replaced");
@@ -2966,6 +2971,7 @@ fn a_deferred_attach_refuses_a_page_from_a_collected_journal() {
         },
     );
     acknowledge_relay(&mut relay, "ack-everything", frontier);
+    relay.flush_for_clean_shutdown().unwrap();
     assert_eq!(sealed(temp.path()), 0, "collection kept sealed segments");
 
     let response = deferred.finish();
@@ -7246,7 +7252,8 @@ fn claude_relay_with_stoppable_task(root: &std::path::Path) -> DurableRelay {
     relay
 }
 
-fn assert_chunk_opened_a_harness_turn(relay: &DurableRelay) {
+fn assert_chunk_opened_a_harness_turn(relay: &mut DurableRelay) {
+    relay.flush_pending_text_chunk().unwrap();
     let state = relay.operational_state();
     assert_eq!(state.execution, RelayExecutionState::Running);
     assert!(state.harness_turn.is_some(), "the chunk must open a turn");
@@ -7278,6 +7285,7 @@ fn a_requested_stop_acknowledgement_does_not_open_a_harness_turn() {
         .record_session_update(agent_text_chunk(&claude_stop_acknowledgement("Sleep 600")))
         .unwrap();
 
+    relay.flush_pending_text_chunk().unwrap();
     let state = relay.operational_state();
     assert_eq!(state.execution, RelayExecutionState::Idle);
     assert!(
@@ -7386,7 +7394,7 @@ fn an_unrequested_stop_text_still_opens_a_harness_turn() {
         .record_session_update(agent_text_chunk(&claude_stop_acknowledgement("Sleep 600")))
         .unwrap();
 
-    assert_chunk_opened_a_harness_turn(&relay);
+    assert_chunk_opened_a_harness_turn(&mut relay);
 }
 
 #[test]
@@ -7402,7 +7410,7 @@ fn a_failed_stop_clears_its_acknowledgement() {
         .record_session_update(agent_text_chunk(&claude_stop_acknowledgement("Sleep 600")))
         .unwrap();
 
-    assert_chunk_opened_a_harness_turn(&relay);
+    assert_chunk_opened_a_harness_turn(&mut relay);
 }
 
 #[test]
@@ -7421,6 +7429,7 @@ fn stop_acknowledgements_clear_on_restart() {
         .record_session_update(agent_text_chunk(&claude_stop_acknowledgement("Sleep 600")))
         .unwrap();
 
+    relay.flush_pending_text_chunk().unwrap();
     let state = relay.operational_state();
     assert!(state.harness_turn.is_some(), "the chunk must open a turn");
     assert!(matches!(
@@ -9241,9 +9250,11 @@ fn jev_user_boundary_moves_only_after_confirmed_steering_and_survives_reopen() {
     relay.record_session_update(serde_json::from_value(serde_json::json!({
         "sessionUpdate":"agent_message_chunk", "content":{"type":"text","text":"REPLY AFTER THE CORRECTION"}
     })).unwrap()).unwrap();
+    relay.flush_pending_text_chunk().unwrap();
     let expected = evidence(&relay);
     let through = relay.latest_ordinal();
     acknowledge_relay(&mut relay, "collect-judgment-history", through);
+    relay.flush_for_clean_shutdown().unwrap();
     drop(relay);
     let relay = DurableRelay::open(temp.path(), SESSION, "after-ack").unwrap();
     let recovered = evidence(&relay);
@@ -9449,6 +9460,7 @@ fn mailbox_reopen_keeps_latest_instructions_without_the_previous_reply() {
             .unwrap(),
         )
         .unwrap();
+    relay.flush_pending_text_chunk().unwrap();
     drop(relay);
     let mut relay = DurableRelay::open(temp.path(), SESSION, "mailbox-with-output").unwrap();
     assert_eq!(evidence(&relay).assistant_text_tail, "mailbox prefix");
@@ -9461,6 +9473,7 @@ fn mailbox_reopen_keeps_latest_instructions_without_the_previous_reply() {
             .unwrap(),
         )
         .unwrap();
+    relay.flush_pending_text_chunk().unwrap();
     assert_eq!(
         evidence(&relay).assistant_text_tail,
         "mailbox prefix plus suffix"
@@ -9478,6 +9491,7 @@ fn mailbox_reopen_keeps_latest_instructions_without_the_previous_reply() {
             .unwrap(),
         )
         .unwrap();
+    relay.flush_pending_text_chunk().unwrap();
     drop(relay);
     let mut relay = DurableRelay::open(temp.path(), SESSION, "mailbox-after-thought").unwrap();
     relay
@@ -9488,6 +9502,7 @@ fn mailbox_reopen_keeps_latest_instructions_without_the_previous_reply() {
             .unwrap(),
         )
         .unwrap();
+    relay.flush_pending_text_chunk().unwrap();
     assert_eq!(evidence(&relay).assistant_text_tail, "new reply");
 }
 
@@ -9581,6 +9596,7 @@ fn restart_continuation_preserves_confirmed_steering_context() {
             &format!("collect-recovery-{generation}"),
             through,
         );
+        relay.flush_for_clean_shutdown().unwrap();
         assert_eq!(relay.snapshot.retained_through(), through);
         assert!(
             !relay
@@ -10254,7 +10270,7 @@ fn relay_timing_persistence_counters_track_mailbox_chunks_and_acknowledgements()
         .unwrap();
     assert_eq!(
         relay.timing.agent_message_chunk_appends,
-        before.agent_message_chunk_appends + 1
+        before.agent_message_chunk_appends
     );
     submit_relay(
         &mut relay,
@@ -10262,6 +10278,10 @@ fn relay_timing_persistence_counters_track_mailbox_chunks_and_acknowledgements()
         RelayCommand::DeliverMailboxEvent {
             event: mailbox_fixture_event("timing", false),
         },
+    );
+    assert_eq!(
+        relay.timing.agent_message_chunk_appends,
+        before.agent_message_chunk_appends + 1
     );
     let (_, count, lease) = request_mailbox_drain_for_test(&mut relay, "drain");
     assert_eq!(count, 1);
@@ -10283,7 +10303,7 @@ fn relay_timing_persistence_counters_track_mailbox_chunks_and_acknowledgements()
     assert!(matches!(response.body, RelayResponseBody::Ok { .. }));
     assert_eq!(
         relay.timing.acknowledge_snapshot_persists,
-        before.acknowledge_snapshot_persists + 1
+        before.acknowledge_snapshot_persists
     );
 }
 
@@ -10786,6 +10806,7 @@ fn guardian_parent_upgrade_seeds_pruned_deliveries_before_replaying_the_suffix()
         },
     );
     acknowledge_relay(&mut relay, "ack-old-prefix", through);
+    relay.flush_for_clean_shutdown().unwrap();
     assert!(!pruned.exists());
     assert_eq!(relay.snapshot.retained_through(), through);
     assert!(relay.events_after(0, RELAY_EVENT_GENESIS_DIGEST).is_err());
@@ -12493,7 +12514,7 @@ fn interrupted_move_receipts_survive_ack_pruning_and_worker_restart() {
     // the journal, and its Move has not registered pins with this new protocol.
     relay.snapshot.acknowledged_through = relay.latest_ordinal();
     relay.snapshot.acknowledged_digest = relay.latest_digest().to_owned();
-    relay.persist_snapshot().unwrap();
+    super::journal::persist_relay_snapshot(temp.path(), &relay.snapshot).unwrap();
     drop(relay);
     let path = temp.path().join(RELAY_STATE_FILE);
     let mut old: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
@@ -12564,6 +12585,7 @@ fn interrupted_move_receipts_survive_ack_pruning_and_worker_restart() {
             .body,
         RelayResponseBody::Ok { .. }
     ));
+    relay.flush_for_clean_shutdown().unwrap();
     assert_eq!(relay.snapshot.retained_through(), ordinal);
     assert_eq!(relay.snapshot.recovery_floor_ordinal, 0);
     assert_eq!(
@@ -12632,6 +12654,7 @@ fn unused_native_evidence_survives_ack_pruning_and_worker_restart() {
             through_digest: digest.clone(),
         },
     ));
+    relay.flush_for_clean_shutdown().unwrap();
     assert_eq!(relay.snapshot.acknowledged_through, ordinal);
     assert!(relay.events_after(0, RELAY_EVENT_GENESIS_DIGEST).is_err());
     assert!(
@@ -13316,9 +13339,11 @@ fn later_acknowledgements_collect_legacy_rewrite_duplicates_without_restarting()
     assert!(sealed.iter().all(|path| path.exists()));
     let first_end = spans[0].file_last_ordinal;
     acknowledge_relay(&mut relay, "first-duplicate-covered", first_end);
+    relay.flush_for_clean_shutdown().unwrap();
     assert!(!sealed[0].exists());
     assert!(relay.journal_cleanup_pending);
     acknowledge_relay(&mut relay, "all-duplicates-covered", frontier);
+    relay.flush_for_clean_shutdown().unwrap();
     assert!(sealed.iter().all(|path| !path.exists()));
     assert!(!relay.journal_cleanup_pending);
     assert!(relay.events_after(frontier, &digest).unwrap().is_empty());
@@ -13656,6 +13681,7 @@ fn restart_continuation_starts_a_new_authorization_message_for_an_unlabelled_que
             .unwrap(),
         )
         .unwrap();
+    relay.flush_for_clean_shutdown().unwrap();
     drop(relay);
     let mut relay = DurableRelay::open(temp.path(), SESSION, "recovery").unwrap();
     relay
@@ -13670,6 +13696,7 @@ fn restart_continuation_starts_a_new_authorization_message_for_an_unlabelled_que
     relay.record_session_update(serde_json::from_value(serde_json::json!({
         "sessionUpdate":"agent_message_chunk", "content":{"type":"text","text":"Which option?"}
     })).unwrap()).unwrap();
+    relay.flush_pending_text_chunk().unwrap();
     // Hard-won: 798a9157c: the auxiliary tail still inherited the old explicit message ID.
     let evidence = relay.turn_context().evidence(
         mj_core::config::HarnessKind::Codex,
@@ -13726,6 +13753,7 @@ fn autonomous_reply_after_completed_prompt_has_its_own_judgment_tail() {
     relay.record_session_update(serde_json::from_value(serde_json::json!({
         "sessionUpdate":"agent_message_chunk", "content":{"type":"text","text":"autonomous reply"}
     })).unwrap()).unwrap();
+    relay.flush_pending_text_chunk().unwrap();
     assert!(relay.snapshot.harness_turn.is_some());
     let check = |relay: &DurableRelay| {
         assert_eq!(
@@ -13781,6 +13809,7 @@ fn prompted_reply_survives_native_start_and_settle_markers() {
     relay.record_session_update(serde_json::from_value(serde_json::json!({
         "sessionUpdate":"agent_message_chunk", "content":{"type":"text","text":"after settle"}
     })).unwrap()).unwrap();
+    relay.flush_pending_text_chunk().unwrap();
     let check = |relay: &DurableRelay| {
         assert_eq!(
             relay
@@ -13950,6 +13979,7 @@ fn native_goal_reply_spans_acp_completion_and_reopen() {
     relay.record_session_update(serde_json::from_value(serde_json::json!({
         "sessionUpdate":"agent_message_chunk", "content":{"type":"text","text":"after completion"}
     })).unwrap()).unwrap();
+    relay.flush_pending_text_chunk().unwrap();
     let check = |relay: &DurableRelay| {
         assert_eq!(
             relay
@@ -14012,6 +14042,7 @@ fn answered_elicitation_starts_a_new_auxiliary_reply_before_unlabelled_chunks() 
     relay.record_session_update(serde_json::from_value(serde_json::json!({
         "sessionUpdate":"agent_message_chunk", "content":{"type":"text","text":"Implementing the selected option."}
     })).unwrap()).unwrap();
+    relay.flush_pending_text_chunk().unwrap();
     let check = |relay: &DurableRelay| {
         assert_eq!(
             relay

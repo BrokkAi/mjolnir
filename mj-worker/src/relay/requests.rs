@@ -773,17 +773,8 @@ impl DurableRelay {
             )));
         }
         if through_ordinal > self.snapshot.acknowledged_through {
-            let mut next_snapshot = self.snapshot.clone();
-            next_snapshot.acknowledged_through = through_ordinal;
-            next_snapshot.acknowledged_digest = through_digest.to_owned();
-            // The acknowledgement becomes durable before any journal GC.
-            self.commit_snapshot(next_snapshot)?;
-        }
-        // An earlier attempt may have durably advanced the ACK and then
-        // failed while rewriting or pruning history. Retrying the exact ACK
-        // must retry that cleanup instead of treating it as wholly complete.
-        if through_ordinal == self.snapshot.acknowledged_through {
-            self.garbage_collect_relay_history()?;
+            self.snapshot.acknowledged_through = through_ordinal;
+            self.snapshot.acknowledged_digest = through_digest.to_owned();
         }
         Ok(Ok(RelayResponsePayload::Acknowledged {
             through_ordinal: self.snapshot.acknowledged_through,

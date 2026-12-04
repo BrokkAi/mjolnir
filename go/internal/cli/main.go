@@ -672,6 +672,9 @@ func runMain(parsed cli) error {
 	if waitExit, ok := parsed.command.(commandDaemonWaitExit); ok {
 		return waitExitRun(waitExit.args)
 	}
+	if pin, ok := parsed.command.(commandMigratePin); ok {
+		return runMigratePin(pin.args)
+	}
 	// First, before any child: every child inherits the limit.
 	core.RaiseOpenFileLimit()
 	core.Install(buildid.Identity())
@@ -679,6 +682,12 @@ func runMain(parsed cli) error {
 	// derives its directories from the instance environment, and the daemon
 	// child inherits it. This also covers `daemon-run`, which is this same
 	// binary, so a per-instance daemon validates its own environment on boot.
+	if receive, ok := parsed.command.(commandMigrateReceive); ok {
+		if err := applyMigrateReceiveEnv(receive.args, parsed.instance); err != nil {
+			return err
+		}
+		return runMigrateReceive(receive.args)
+	}
 	if err := core.ApplyInstanceFlag(parsed.instance); err != nil {
 		return err
 	}
@@ -698,9 +707,14 @@ func runMain(parsed cli) error {
 			return fmt.Errorf("set background working directory to %s: %w", home, err)
 		}
 	}
-	log, err := client.StartControllerLog(commandName(parsed.command), processKindOf(parsed.command))
-	if err != nil {
-		return err
+	// A dry run of `mj migrate` starts no controller log.
+	var log *client.ControllerLog
+	if migrate, ok := parsed.command.(commandMigrate); !ok || !migrate.args.dryRun {
+		var err error
+		log, err = client.StartControllerLog(commandName(parsed.command), processKindOf(parsed.command))
+		if err != nil {
+			return err
+		}
 	}
 	result := runLoggingPanics(parsed)
 	if result != nil {
@@ -996,6 +1010,12 @@ func commandName(parsed command) string {
 		return "daemon-run"
 	case commandDaemonWaitExit:
 		return "daemon-wait-exit"
+	case commandMigrate:
+		return "migrate"
+	case commandMigrateReceive:
+		return "migrate-receive"
+	case commandMigratePin:
+		return "migrate-pin"
 	case commandAcp:
 		return "acp"
 	case commandDoctor:
@@ -1173,8 +1193,10 @@ func runCommand(ctx context.Context, parsed command, requestedWorkspace *string,
 		return runDaemonCommand(ctx, parsed.args)
 	case commandDaemonRun:
 		return fmt.Errorf("mj daemon-run: %w", errNotPorted)
-	case commandDaemonWaitExit:
-		panic("the waiter runs before anything else starts")
+	case commandDaemonWaitExit, commandMigrateReceive, commandMigratePin:
+		panic("internal command runs before anything else starts")
+	case commandMigrate:
+		return runMigrate(parsed.args)
 	case commandAcp:
 		return fmt.Errorf("mj acp: %w", errNotPorted)
 	case commandEc2:
