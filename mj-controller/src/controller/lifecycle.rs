@@ -247,7 +247,7 @@ impl Controller {
                                 *held_relay = Some(ControllerRelayLease::Managed { handle, lease: Some(lease) });
                             }
                             needs_upgrade = held_relay.as_mut().unwrap().connection_mut().protocol_version()
-                                < mj_core::relay::RELAY_LIVE_SYNC_PROTOCOL;
+                                < mj_core::relay::RELAY_SYNC_REPORT_DIRECTORIES_PROTOCOL;
                         }
                         if needs_upgrade {
                             let upgrade = async {
@@ -269,7 +269,7 @@ impl Controller {
                                 ).await?;
                                 needs_upgrade = !attempt.worker_capable(executor)?
                                     || (mirror_suspend && relay.connection_mut().protocol_version()
-                                        < mj_core::relay::RELAY_LIVE_SYNC_PROTOCOL);
+                                        < mj_core::relay::RELAY_SYNC_REPORT_DIRECTORIES_PROTOCOL);
                                 relay.release();
                             }
                             if needs_upgrade {
@@ -294,7 +294,7 @@ impl Controller {
                             });
                         }
                         if mirror_suspend && let Some(relay) = held_relay.as_mut()
-                            && relay.connection_mut().protocol_version() < mj_core::relay::RELAY_LIVE_SYNC_PROTOCOL
+                            && relay.connection_mut().protocol_version() < mj_core::relay::RELAY_SYNC_REPORT_DIRECTORIES_PROTOCOL
                         {
                             return Err(checkpoint_worker_upgrade_error(
                                 anyhow::anyhow!("upgraded worker does not support final live sync"), true,
@@ -637,7 +637,8 @@ impl Controller {
                 }
             }
             if held_relay.as_mut().is_some_and(|relay| {
-                relay.connection_mut().protocol_version() < mj_core::relay::RELAY_LIVE_SYNC_PROTOCOL
+                relay.connection_mut().protocol_version()
+                    < mj_core::relay::RELAY_SYNC_REPORT_DIRECTORIES_PROTOCOL
             }) {
                 if let Some(relay) = held_relay.take() {
                     relay.release();
@@ -689,7 +690,8 @@ impl Controller {
                 }
             }
             let relay = held_relay.as_mut().context("handoff has no relay")?;
-            if relay.connection_mut().protocol_version() < mj_core::relay::RELAY_LIVE_SYNC_PROTOCOL
+            if relay.connection_mut().protocol_version()
+                < mj_core::relay::RELAY_SYNC_REPORT_DIRECTORIES_PROTOCOL
             {
                 let error = checkpoint_worker_upgrade_error(
                     anyhow::anyhow!("upgraded worker does not support final live sync"),
@@ -817,7 +819,8 @@ impl Controller {
         // Recovery may reattach an older checkpoint-only worker. Replace it
         // with the current build before asking the actor for its final sync.
         if held_relay.as_mut().is_some_and(|relay| {
-            relay.connection_mut().protocol_version() < mj_core::relay::RELAY_LIVE_SYNC_PROTOCOL
+            relay.connection_mut().protocol_version()
+                < mj_core::relay::RELAY_SYNC_REPORT_DIRECTORIES_PROTOCOL
         }) {
             if let Some(relay) = held_relay.take() {
                 relay.release();
@@ -854,7 +857,8 @@ impl Controller {
                         .context(LifecycleFailureReason::Checkpoint));
                 }
             };
-            if relay.connection_mut().protocol_version() < mj_core::relay::RELAY_LIVE_SYNC_PROTOCOL
+            if relay.connection_mut().protocol_version()
+                < mj_core::relay::RELAY_SYNC_REPORT_DIRECTORIES_PROTOCOL
             {
                 relay.release();
                 let error = checkpoint_worker_upgrade_error(
