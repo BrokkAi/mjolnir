@@ -379,6 +379,19 @@ where
     tokio::task::spawn_blocking(boxed)
 }
 
+/// Configure the daemon's Tokio runtime, including its blocking pool.
+pub fn daemon_runtime_builder(worker_threads: usize) -> tokio::runtime::Builder {
+    let mut builder = tokio::runtime::Builder::new_multi_thread();
+    builder.worker_threads(worker_threads).enable_all();
+    // In debug builds Move, suspend and checkpoint poll frames measured about
+    // 343, 208 and 565 KiB respectively, exhausting Tokio's default 2 MiB
+    // stack with nested relay decoding. Allow four times that depth. Optimized
+    // release builds fit the default and keep Tokio's normal stack size.
+    #[cfg(debug_assertions)]
+    builder.thread_stack_size(8 * 1024 * 1024);
+    builder
+}
+
 /// Shut the process's runtime down in the order that keeps [`block_on`]
 /// callers safe: raise the shutdown signal, wait up to `grace` for every
 /// in-flight `block_on` to return, then shut the runtime down.

@@ -218,7 +218,7 @@ class Test:
         p = self.mj('move', '--session', sid, '--target', 'local', '--yes', check=False, timeout=240)
         assert p.returncode == 0, p.stderr
         self.wait(lambda: self.detail(sid).get('target_id') == 'local' and self.detail(sid).get('state') == 'running', 'move completion', 180)
-        notice = p.stdout + p.stderr + self.mj('notices', '--session', sid).stdout
+        notice = p.stdout + p.stderr + self.system_notices(sid)
         assert 'container' in notice.lower() and ('drop' in notice.lower() or 'remov' in notice.lower()), notice
 
     def cleanup(self):

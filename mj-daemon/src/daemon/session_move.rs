@@ -1607,9 +1607,8 @@ impl RuntimeState {
     /// from its durable phase. An in-place Move also releases the hold while
     /// draining durable delegation requests before sealing the source.
     ///
-    /// The Move's controller future holds a standard mutex guard across an
-    /// await, so it is not `Send` and cannot be the lifecycle future itself.
-    /// It is built and awaited on a blocking-pool thread of its own.
+    /// Controller work includes synchronous target operations, so it is built
+    /// and awaited on a blocking-pool thread instead of an async worker.
     pub(super) async fn run_move_controller_work<W, Fut>(
         self: Arc<Self>,
         session_id: String,

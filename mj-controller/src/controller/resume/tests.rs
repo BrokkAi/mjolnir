@@ -2802,6 +2802,14 @@ fn fresh_native_resume_for_each_harness(
         ))
         .env(FRESH_NATIVE_RESUME_CHILD, harness)
         .env(
+            "MJ_TEST_MOVE_DROP_NOTICE",
+            if test == "move_to_bare_records_dropped_settings_in_transcript" {
+                "1"
+            } else {
+                "0"
+            },
+        )
+        .env(
             "MJ_TEST_LIVE_SYNC_RESTORE",
             if test.starts_with("live_sync_") {
                 "1"
@@ -3022,6 +3030,23 @@ exit 0
         .enabled = false;
     let profile = controller.config.profiles[profile_id].clone();
 
+    let move_notice = if std::env::var_os("MJ_TEST_MOVE_DROP_NOTICE")
+        .is_some_and(|value| value == "1")
+    {
+        let mut source = checkpoint_test_session(session_id);
+        source.resource_allocation = Some(mj_core::state::SessionResourceAllocation::Container {
+            cpus: 2,
+            memory_bytes: 1024 * 1024 * 1024,
+        });
+        let mut operation =
+            crate::controller::move_session::test_fixtures::source_recovery_operation(&source);
+        operation.recovery_session = Some(source);
+        move_destination_notice(&TargetTemplate::LocalBare, &operation)
+            .into_iter()
+            .collect()
+    } else {
+        Vec::new()
+    };
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -3072,7 +3097,7 @@ exit 0
                     utility_handoff: (opening == FreshNativeOpening::CrossHarness)
                         .then(|| new_handoff.clone()),
                     projection_build: None,
-                    resume_notices: Vec::new(),
+                    resume_notices: move_notice,
                     include_in_place_subagents: false,
                     install_attached_resources: true,
                     worker_root_reset: WorkerRootReset::FreshTarget,
@@ -3218,6 +3243,20 @@ exit 0
                     projection.transcript
                 );
                 assert_eq!(mentions(projection, "[session restarted]"), replaced);
+                if std::env::var_os("MJ_TEST_MOVE_DROP_NOTICE").is_some_and(|value| value == "1") {
+                    assert_eq!(
+                        mentions(projection, "container size"),
+                        1,
+                        "{:#?}",
+                        projection.transcript
+                    );
+                    assert_eq!(
+                        mentions(projection, "were dropped"),
+                        1,
+                        "{:#?}",
+                        projection.transcript
+                    );
+                }
                 // The person sees one line about the stopped sub-agent.
                 assert_eq!(
                     mentions(projection, "Suspend stopped 1 working sub-agent"),
@@ -3264,6 +3303,17 @@ exit 0
             );
         }
     }
+}
+
+// Hard-won: live Move to bare omitted its dropped-settings transcript notice.
+#[cfg(unix)]
+#[test]
+fn move_to_bare_records_dropped_settings_in_transcript() {
+    fresh_native_resume_for_each_harness(
+        "move_to_bare_records_dropped_settings_in_transcript",
+        FreshNativeOpening::NothingToLoad,
+        StoppedSubagents::None,
+    );
 }
 
 #[cfg(unix)]

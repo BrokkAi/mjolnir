@@ -384,6 +384,23 @@ impl Controller {
     }
 }
 
+/// The Move record retains its source after destination settings are applied.
+fn move_destination_notice(
+    target: &mj_core::config::TargetTemplate,
+    operation: &mj_core::state::MoveOperation,
+) -> Option<String> {
+    operation.recovery_session.as_ref().and_then(|source| {
+        destination_settings(
+            target,
+            source.resource_allocation.clone(),
+            source.additional_mounts.clone(),
+            None,
+            None,
+        )
+        .2
+    })
+}
+
 /// A small timing scope for the expensive resume phases. Target commands
 /// already trace their own durations; this covers controller-side work and
 /// lets an operator see where a slow resume spent its wall-clock budget.
@@ -2779,7 +2796,11 @@ impl Controller {
         targets::validate_additional_mounts(&additional_mounts)?;
         let history_host = mount_history_host(&target_template);
         let history_mounts = additional_mounts.clone();
-        let mut resume_notices: Vec<String> = destination_notice.into_iter().collect();
+        // Move applies its resolved settings before restore; the retained
+        // source records the settings the shared destination decision dropped.
+        let move_notice = move_operation.as_deref()
+            .and_then(|operation| move_destination_notice(&target_template, operation));
+        let mut resume_notices: Vec<String> = destination_notice.or(move_notice).into_iter().collect();
         if transient_archive.is_some()
             && let RestoreSource::Mirror(generation) = &selected_source
         {
