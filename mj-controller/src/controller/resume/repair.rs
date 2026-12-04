@@ -1479,6 +1479,7 @@ impl Controller {
             mailbox: None,
             native_use_evidence: None,
             pending_prompt_context: None,
+            uncertain_steering: None,
         };
         let session = mj_core::archive::SessionManifest {
             id: record.id.clone(),
