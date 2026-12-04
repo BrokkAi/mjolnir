@@ -11,6 +11,24 @@ use std::{
     path::{Path, PathBuf},
     pin::Pin,
 };
+
+#[cfg(test)]
+tokio::task_local! {
+    pub(crate) static MATERIALIZER_BYTES: std::cell::RefCell<HashMap<&'static str, u64>>;
+}
+
+#[cfg(test)]
+fn record_materializer_write(kind: SyncType, bytes: usize) {
+    let name = match kind {
+        SyncType::AppendLog => "append_log",
+        SyncType::CompressedAppendLog => "compressed_append_log",
+        SyncType::WholeFile => "whole_file",
+        SyncType::SqlitePages => "sqlite_pages",
+    };
+    let _ = MATERIALIZER_BYTES.try_with(|counts| {
+        *counts.borrow_mut().entry(name).or_default() += bytes as u64;
+    });
+}
 use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 use tokio_util::sync::CancellationToken;
 
@@ -72,11 +90,14 @@ const CHUNK: u64 = 1024 * 1024;
 async fn transfer(
     source: &mut dyn SyncByteSource,
     path: &str,
+    sync_type: SyncType,
     start: u64,
     len: u64,
     output: &mut tokio::fs::File,
     cancel: &CancellationToken,
 ) -> Result<String> {
+    #[cfg(not(test))]
+    let _ = sync_type;
     let mut hash = Sha256::new();
     let mut done = 0;
     while done < len {
@@ -89,6 +110,8 @@ async fn transfer(
         ensure!(data.len() as u64 == n, "short sync read for {path}");
         hash.update(&data);
         output.write_all(&data).await?;
+        #[cfg(test)]
+        record_materializer_write(sync_type, data.len());
         done += n;
     }
     Ok(mj_core::hex::lower_hex(hash.finalize()))
@@ -138,8 +161,11 @@ async fn log_integrity(
 async fn copy_chunks(
     input: &mut (impl tokio::io::AsyncRead + Unpin + ?Sized),
     output: &mut tokio::fs::File,
+    sync_type: SyncType,
     cancel: &CancellationToken,
 ) -> Result<()> {
+    #[cfg(not(test))]
+    let _ = sync_type;
     let mut buffer = vec![0; CHUNK as usize];
     loop {
         ensure!(!cancel.is_cancelled(), "sync cancelled");
@@ -148,6 +174,8 @@ async fn copy_chunks(
             break;
         }
         output.write_all(&buffer[..len]).await?;
+        #[cfg(test)]
+        record_materializer_write(sync_type, len);
     }
     Ok(())
 }
@@ -336,7 +364,7 @@ pub(crate) async fn materialize_generation(
                         let mut input =
                             tokio::fs::File::open(session_dir.join(&old.storage)).await?;
                         let mut output = create_private_file(&destination).await?;
-                        copy_chunks(&mut input, &mut output, cancel).await?;
+                        copy_chunks(&mut input, &mut output, old.sync_type, cancel).await?;
                     }
                     tokio::fs::File::open(&destination)
                         .await?
@@ -366,7 +394,17 @@ pub(crate) async fn materialize_generation(
                 let path = session_dir.join(&relative);
                 let mut output = create_private_file(&path).await?;
                 ensure!(
-                    transfer(source, &item.path, 0, *len, &mut output, cancel).await? == *sha256,
+                    transfer(
+                        source,
+                        &item.path,
+                        item.sync_type,
+                        0,
+                        *len,
+                        &mut output,
+                        cancel
+                    )
+                    .await?
+                        == *sha256,
                     "hash mismatch for {}",
                     item.path
                 );
@@ -409,7 +447,16 @@ pub(crate) async fn materialize_generation(
                 let staging = build.path().join(format!("append-{index}"));
                 let mut tmp = create_private_file(&staging).await?;
                 ensure!(
-                    transfer(source, &item.path, *from, to - from, &mut tmp, cancel).await?
+                    transfer(
+                        source,
+                        &item.path,
+                        item.sync_type,
+                        *from,
+                        to - from,
+                        &mut tmp,
+                        cancel
+                    )
+                    .await?
                         == *range_sha256,
                     "hash mismatch for {}",
                     item.path
@@ -421,7 +468,7 @@ pub(crate) async fn materialize_generation(
                     .append(true)
                     .open(&path)
                     .await?;
-                copy_chunks(&mut input, &mut output, cancel).await?;
+                copy_chunks(&mut input, &mut output, item.sync_type, cancel).await?;
                 output.sync_all().await?;
                 tokio::fs::remove_file(staging).await?;
                 f.storage = old.storage.clone();
@@ -514,6 +561,7 @@ pub(crate) async fn materialize_generation(
                     hashes[*page as usize] = transfer(
                         source,
                         &item.path,
+                        item.sync_type,
                         offset,
                         u64::from(*page_size),
                         &mut out,
@@ -551,7 +599,7 @@ pub(crate) async fn materialize_generation(
                     let compact = PathBuf::from(&build_name).join(format!("db-{index}-compact"));
                     let mut input = open_published_file(session_dir, &f).await?;
                     let mut output = create_private_file(session_dir.join(&compact)).await?;
-                    copy_chunks(&mut *input, &mut output, cancel).await?;
+                    copy_chunks(&mut *input, &mut output, item.sync_type, cancel).await?;
                     output.sync_all().await?;
                     drop(input);
                     tokio::fs::remove_file(session_dir.join(&f.storage)).await?;

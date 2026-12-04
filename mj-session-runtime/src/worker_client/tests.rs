@@ -7252,3 +7252,327 @@ while True:
     daemon.abort();
     assert!(daemon.await.unwrap_err().is_cancelled());
 }
+
+#[cfg(unix)]
+#[tokio::test]
+#[ignore = "measures live-sync I/O on large native files"]
+async fn live_sync_measure_large() {
+    use std::io::Write as _;
+    const CHILD: &str = "MJ_TEST_LIVE_SYNC_MEASURE_LARGE";
+    if std::env::var_os(CHILD).is_none() {
+        let workspace_target = std::env::current_dir().unwrap().join("target");
+        std::fs::create_dir_all(&workspace_target).unwrap();
+        let root = tempfile::tempdir_in(&workspace_target).unwrap();
+        let output = crate::test_isolation::IsolatedTest::new(crate::test_isolation::test_name(
+            module_path!(),
+            "live_sync_measure_large",
+        ))
+        .include_ignored()
+        .env(CHILD, "1")
+        .env("MJ_INSTANCE", "live-sync-measure-large")
+        .isolated_store(root.path())
+        .output();
+        assert!(
+            output.status.success(),
+            "stderr:\n{}\nstdout:\n{}",
+            String::from_utf8_lossy(&output.stderr),
+            String::from_utf8_lossy(&output.stdout),
+        );
+        print!("{}", String::from_utf8_lossy(&output.stdout));
+        return;
+    }
+
+    let _writer = crate::database::install_isolated_test_writer();
+    crate::database::save_session(&crate::database::test_fixtures::checkpoint_test_session(
+        SESSION_ID,
+    ))
+    .unwrap();
+    let target_dir = std::env::current_dir().unwrap().join("target");
+    std::fs::create_dir_all(&target_dir).unwrap();
+    let temp = tempfile::tempdir_in(&target_dir).unwrap();
+    let root_storage = temp.path().join("worker");
+    std::fs::create_dir_all(&root_storage).unwrap();
+    let root = std::env::temp_dir().join(format!("mjls-{}", std::process::id()));
+    let _ = std::fs::remove_file(&root);
+    std::os::unix::fs::symlink(&root_storage, &root).unwrap();
+    struct RemoveWorkerRoot(std::path::PathBuf);
+    impl Drop for RemoveWorkerRoot {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+    let _remove_worker_root = RemoveWorkerRoot(root.clone());
+    let home = temp.path().join("agy-home");
+    let repo = temp.path().join("repo");
+    let origin = temp.path().join("origin.git");
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::create_dir_all(&repo).unwrap();
+    let git = |cwd: &std::path::Path, args: &[&str]| {
+        let status = std::process::Command::new("git")
+            .current_dir(cwd)
+            .args(args)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .unwrap();
+        assert!(status.success(), "git {args:?}");
+    };
+    git(temp.path(), &["init", "--bare", origin.to_str().unwrap()]);
+    git(&repo, &["init", "-b", "main"]);
+    git(&repo, &["config", "user.email", "test@example.org"]);
+    git(&repo, &["config", "user.name", "Test"]);
+    git(
+        &repo,
+        &["remote", "add", "origin", origin.to_str().unwrap()],
+    );
+    std::fs::write(repo.join("file"), b"measurement fixture\n").unwrap();
+    git(&repo, &["add", "file"]);
+    git(&repo, &["commit", "-m", "initial"]);
+    git(&repo, &["push", "origin", "main"]);
+
+    let mut durable = DurableRelay::open(&root, SESSION_ID, "measure").unwrap();
+    durable
+        .record_observation(RelayObservation::SessionOpened {
+            native_session_id: SESSION_ID.into(),
+            resumed: false,
+            native_continuity_lost: false,
+            replaced_unused_native_session_id: None,
+        })
+        .unwrap();
+    durable
+        .record_observation(RelayObservation::Closed)
+        .unwrap();
+    drop(durable);
+    let launch = serde_json::json!({
+        "session_id": SESSION_ID, "harness": "antigravity", "harness_home": home,
+        "bridge_command": "/bin/sleep", "bridge_args": ["3600"],
+        "environment": { "MJ_ANTIGRAVITY_HOME": home.to_string_lossy() },
+        "cwd": repo, "execution_policy": "configured_approvals"
+    });
+    std::fs::write(
+        root.join("launch.json"),
+        serde_json::to_vec(&launch).unwrap(),
+    )
+    .unwrap();
+    let config: mj_core::worker_launch::WorkerLaunchConfig =
+        serde_json::from_value(launch).unwrap();
+    let daemon =
+        mj_core::runtime::spawn(mj_worker::worker_runtime::run_daemon(root.clone(), config));
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while !root.join("control.sock").exists() {
+            assert!(!daemon.is_finished(), "real worker exited before accepting");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let proxy = r#"import os,select,socket,sys
+s=socket.socket(socket.AF_UNIX);s.connect(sys.argv[1]); total=0
+while True:
+    ready,_,_=select.select([0,s],[],[])
+    for source in ready:
+        data=os.read(0,65536) if source==0 else s.recv(65536)
+        if not data:
+            with open(sys.argv[2],'a') as f: f.write(str(total)+'\n')
+            sys.exit(0)
+        if source==0: s.sendall(data); total+=len(data)
+        else:
+            while data:
+                n=os.write(1,data);total+=n;data=data[n:]
+"#;
+    let wire_log = temp.path().join("wire-bytes");
+    let spec = CommandSpec::new(
+        "python3",
+        [
+            "-u".to_owned(),
+            "-c".to_owned(),
+            proxy.to_owned(),
+            root.join("control.sock").to_string_lossy().into_owned(),
+            wire_log.to_string_lossy().into_owned(),
+        ],
+    );
+    let target = crate::session_manager::RelaySessionTarget {
+        session_id: SESSION_ID.into(),
+        spec,
+        worker_recovery: None,
+        project_memory: None,
+    };
+    let slot = std::sync::Arc::new(mj_core::recovery_gate::ProjectMemorySyncSlot::default());
+    let guard = slot.checkpoint().await;
+    let transcript = home
+        .join("antigravity-cli/brain")
+        .join(SESSION_ID)
+        .join(".system_generated/logs")
+        .join("transcript.jsonl");
+    std::fs::create_dir_all(transcript.parent().unwrap()).unwrap();
+    let file = std::fs::File::create(&transcript).unwrap();
+    let mut writer = std::io::BufWriter::with_capacity(1024 * 1024, file);
+    let mut rng = 0x49a2_73d1_u32;
+    for index in 0..(410 * 1024) {
+        let mut text = String::with_capacity(980);
+        for _ in 0..960 {
+            rng ^= rng << 13;
+            rng ^= rng >> 17;
+            rng ^= rng << 5;
+            text.push(char::from(b'a' + (rng % 26) as u8));
+        }
+        writeln!(
+            writer,
+            "{{\"type\":\"message\",\"id\":{index},\"text\":\"{text}\"}}"
+        )
+        .unwrap();
+    }
+    writer.flush().unwrap();
+    let transcript_bytes = std::fs::metadata(&transcript).unwrap().len();
+    assert!((395..=405).contains(&(transcript_bytes / (1024 * 1024))));
+
+    async fn print_sync(
+        label: &str,
+        target: &crate::session_manager::RelaySessionTarget,
+        guard: &mj_core::recovery_gate::ProjectMemorySyncGuard,
+        wire_log: &std::path::Path,
+    ) {
+        let _ = std::fs::remove_file(wire_log);
+        let started = std::time::Instant::now();
+        let m = crate::session_manager::run_live_sync_measured(
+            target,
+            guard,
+            label.to_owned(),
+            tokio_util::sync::CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let wire = std::fs::read_to_string(wire_log)
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|line| line.parse::<u64>().ok())
+            .sum::<u64>();
+        println!(
+            "{label}: payload={} base64_payload={} wire_socket={} worker_read={} materializer_payload_writes={:?} prepare_ms={} transfer_ms={} materialize_ms={} publish_ms={} total_ms={}",
+            m.payload_bytes,
+            m.base64_bytes,
+            wire,
+            m.worker_read_bytes,
+            m.materializer_written_by_type,
+            m.prepare.as_millis(),
+            m.transfer.as_millis(),
+            m.materialize.as_millis(),
+            m.publish.as_millis(),
+            started.elapsed().as_millis()
+        );
+    }
+    print_sync("append-full", &target, &guard, &wire_log).await;
+    for n in 1..=3 {
+        let old_len = std::fs::metadata(&transcript).unwrap().len();
+        let file = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&transcript)
+            .unwrap();
+        let mut writer = std::io::BufWriter::new(file);
+        let mut text = String::new();
+        for i in 0..(50 * 1024) {
+            rng ^= rng << 13;
+            rng ^= rng >> 17;
+            rng ^= rng << 5;
+            text.push(char::from(b'a' + (rng % 26) as u8));
+            if text.len() == 900 {
+                writeln!(writer, "{{\"type\":\"message\",\"text\":\"{text}\"}}").unwrap();
+                text.clear();
+            }
+            if i % 900 == 899 && !text.is_empty() {
+                text.clear();
+            }
+        }
+        writer.flush().unwrap();
+        let append_bytes = std::fs::metadata(&transcript).unwrap().len() - old_len;
+        assert!((45 * 1024..=55 * 1024).contains(&append_bytes));
+        print_sync(
+            &format!("append-incremental-{n}"),
+            &target,
+            &guard,
+            &wire_log,
+        )
+        .await;
+    }
+
+    let db_path = home
+        .join("antigravity-cli/conversations")
+        .join(format!("{SESSION_ID}.db"));
+    std::fs::create_dir_all(db_path.parent().unwrap()).unwrap();
+    let db = rusqlite::Connection::open(&db_path).unwrap();
+    db.execute_batch("PRAGMA page_size=32768; VACUUM; CREATE TABLE conversation (id INTEGER PRIMARY KEY, body BLOB NOT NULL);").unwrap();
+    let page_size: i64 = db
+        .pragma_query_value(None, "page_size", |row| row.get(0))
+        .unwrap();
+    assert_eq!(page_size, 32 * 1024);
+    let mut blob = vec![0u8; 32_000];
+    let tx = db.unchecked_transaction().unwrap();
+    {
+        let mut insert = tx
+            .prepare("INSERT INTO conversation(body) VALUES (?1)")
+            .unwrap();
+        for row in 0..15_800 {
+            for byte in &mut blob {
+                rng ^= rng << 13;
+                rng ^= rng >> 17;
+                rng ^= rng << 5;
+                *byte = rng as u8;
+            }
+            insert.execute([&blob]).unwrap();
+            if row % 1000 == 0 {
+                println!("sqlite fixture rows: {row}");
+            }
+        }
+    }
+    tx.commit().unwrap();
+    drop(db);
+    let db_bytes = std::fs::metadata(&db_path).unwrap().len();
+    assert!((480..=520).contains(&(db_bytes / (1024 * 1024))));
+    print_sync("sqlite-full", &target, &guard, &wire_log).await;
+    for n in 1..=3 {
+        let db = rusqlite::Connection::open(&db_path).unwrap();
+        let tx = db.unchecked_transaction().unwrap();
+        {
+            let mut insert = tx
+                .prepare("INSERT INTO conversation(body) VALUES (?1)")
+                .unwrap();
+            for _ in 0..32 {
+                for byte in &mut blob {
+                    rng ^= rng << 13;
+                    rng ^= rng >> 17;
+                    rng ^= rng << 5;
+                    *byte = rng as u8;
+                }
+                insert.execute([&blob]).unwrap();
+            }
+        }
+        {
+            let mut update = tx
+                .prepare("UPDATE conversation SET body=?1 WHERE id=?2")
+                .unwrap();
+            for id in [2i64, 11, 42, 99] {
+                for byte in &mut blob {
+                    rng ^= rng << 13;
+                    rng ^= rng >> 17;
+                    rng ^= rng << 5;
+                    *byte = rng as u8;
+                }
+                update.execute(rusqlite::params![&blob, id]).unwrap();
+            }
+        }
+        tx.commit().unwrap();
+        drop(db);
+        print_sync(
+            &format!("sqlite-incremental-{n}"),
+            &target,
+            &guard,
+            &wire_log,
+        )
+        .await;
+    }
+    drop(guard);
+    daemon.abort();
+    assert!(daemon.await.unwrap_err().is_cancelled());
+}

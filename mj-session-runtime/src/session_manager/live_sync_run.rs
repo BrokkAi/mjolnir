@@ -8,6 +8,12 @@ struct RelaySource<'a> {
     client: &'a mut RelayClient,
     prepare_id: String,
     cancel: CancellationToken,
+    #[cfg(test)]
+    payload_bytes: u64,
+    #[cfg(test)]
+    base64_bytes: u64,
+    #[cfg(test)]
+    transfer_time: std::time::Duration,
 }
 
 impl SyncByteSource for RelaySource<'_> {
@@ -18,6 +24,8 @@ impl SyncByteSource for RelaySource<'_> {
         len: u64,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Vec<u8>>> + Send + 'a>> {
         Box::pin(async move {
+            #[cfg(test)]
+            let started = std::time::Instant::now();
             let response = tokio::select! {
                 () = self.cancel.cancelled() => bail!("live sync cancelled"),
                 response = self.client.call(RelayRequest::ReadSyncRange {
@@ -30,9 +38,41 @@ impl SyncByteSource for RelaySource<'_> {
             use base64::Engine as _;
             let bytes = base64::engine::general_purpose::STANDARD.decode(data)?;
             ensure!(bytes.len() as u64 == len, "live sync range length mismatch");
+            #[cfg(test)]
+            {
+                self.payload_bytes += bytes.len() as u64;
+                self.base64_bytes += (bytes.len() as u64).div_ceil(3) * 4;
+                self.transfer_time += started.elapsed();
+            }
             Ok(bytes)
         })
     }
+}
+
+#[cfg(test)]
+#[derive(Debug, Default, Clone)]
+pub(crate) struct LiveSyncMeasurement {
+    pub prepare: std::time::Duration,
+    pub transfer: std::time::Duration,
+    pub materialize: std::time::Duration,
+    pub publish: std::time::Duration,
+    pub payload_bytes: u64,
+    pub base64_bytes: u64,
+    pub worker_read_bytes: u64,
+    pub materializer_written_by_type: std::collections::BTreeMap<String, u64>,
+}
+
+#[cfg(test)]
+fn process_read_bytes() -> u64 {
+    std::fs::read_to_string("/proc/self/io")
+        .ok()
+        .and_then(|io| {
+            io.lines().find_map(|line| {
+                line.strip_prefix("rchar:")
+                    .and_then(|v| v.trim().parse().ok())
+            })
+        })
+        .unwrap_or(0)
 }
 
 /// Run a sync while the caller owns the session's sync exclusion.
@@ -41,6 +81,42 @@ pub async fn run_live_sync(
     _guard: &mj_core::recovery_gate::ProjectMemorySyncGuard,
     trigger: String,
     cancel: CancellationToken,
+) -> Result<()> {
+    run_live_sync_inner(target, _guard, trigger, cancel, None).await
+}
+
+#[cfg(test)]
+pub(crate) async fn run_live_sync_measured(
+    target: &RelaySessionTarget,
+    guard: &mj_core::recovery_gate::ProjectMemorySyncGuard,
+    trigger: String,
+    cancel: CancellationToken,
+) -> Result<LiveSyncMeasurement> {
+    let mut measurement = LiveSyncMeasurement::default();
+    live_sync::MATERIALIZER_BYTES
+        .scope(
+            std::cell::RefCell::new(std::collections::HashMap::new()),
+            async {
+                run_live_sync_inner(target, guard, trigger, cancel, Some(&mut measurement)).await?;
+                let counts = live_sync::MATERIALIZER_BYTES.with(|counts| counts.borrow().clone());
+                measurement.materializer_written_by_type = counts
+                    .into_iter()
+                    .map(|(kind, bytes)| (kind.to_owned(), bytes))
+                    .collect();
+                Ok::<_, anyhow::Error>(())
+            },
+        )
+        .await?;
+    Ok(measurement)
+}
+
+async fn run_live_sync_inner(
+    target: &RelaySessionTarget,
+    _guard: &mj_core::recovery_gate::ProjectMemorySyncGuard,
+    trigger: String,
+    cancel: CancellationToken,
+    #[cfg(test)] mut measurement: Option<&mut LiveSyncMeasurement>,
+    #[cfg(not(test))] _measurement: Option<&mut ()>,
 ) -> Result<()> {
     let session_id = target.session_id.clone();
     let record = mj_core::runtime::spawn_blocking({
@@ -63,6 +139,10 @@ pub async fn run_live_sync(
         .spec
         .ssh_bulk_variant()
         .unwrap_or_else(|| target.spec.clone());
+    #[cfg(test)]
+    let prepare_started = std::time::Instant::now();
+    #[cfg(test)]
+    let worker_read_before = process_read_bytes();
     let mut client = tokio::select! {
         () = cancel.cancelled() => bail!("live sync cancelled"),
         result = RelayClient::connect(&bulk_spec, &session_id) => result?,
@@ -90,14 +170,28 @@ pub async fn run_live_sync(
         worker_fields_ordinal,
         git,
     };
+    #[cfg(test)]
+    if let Some(metrics) = measurement.as_deref_mut() {
+        metrics.prepare = prepare_started.elapsed();
+        metrics.worker_read_bytes = process_read_bytes().saturating_sub(worker_read_before);
+    }
     let layout = mj_core::config::DataLayout::current();
     let dir = layout.session_mirror_build_dir(&session_id, "");
     let mut source = RelaySource {
         client: bulk,
         prepare_id: prepare_id.clone(),
         cancel: cancel.clone(),
+        #[cfg(test)]
+        payload_bytes: 0,
+        #[cfg(test)]
+        base64_bytes: 0,
+        #[cfg(test)]
+        #[cfg(test)]
+        transfer_time: std::time::Duration::ZERO,
     };
     let result = async {
+        #[cfg(test)]
+        let materialize_started = std::time::Instant::now();
         let built = live_sync::materialize_generation(
             &dir,
             published.as_ref(),
@@ -107,6 +201,15 @@ pub async fn run_live_sync(
             &cancel,
         )
         .await?;
+        #[cfg(test)]
+        if let Some(metrics) = measurement.as_deref_mut() {
+            metrics.transfer = source.transfer_time;
+            metrics.payload_bytes = source.payload_bytes;
+            metrics.base64_bytes = source.base64_bytes;
+            metrics.materialize = materialize_started
+                .elapsed()
+                .saturating_sub(source.transfer_time);
+        }
         if cancel.is_cancelled() {
             bail!("live sync cancelled");
         }
@@ -120,6 +223,8 @@ pub async fn run_live_sync(
             .to_owned();
         let manifest_json = serde_json::to_string(&built.manifest)?;
         let ordinal = i64::try_from(worker_fields_ordinal)?;
+        #[cfg(test)]
+        let publish_started = std::time::Instant::now();
         let outcome = mj_core::runtime::spawn_blocking({
             let session_id = session_id.clone();
             let build_name = build_name.clone();
@@ -139,6 +244,10 @@ pub async fn run_live_sync(
             }
         })
         .await??;
+        #[cfg(test)]
+        if let Some(metrics) = measurement.as_deref_mut() {
+            metrics.publish = publish_started.elapsed();
+        }
         match outcome {
             crate::database::PublishOutcome::Published { replaced_build_dir } => {
                 if let Some(old) = replaced_build_dir {
