@@ -857,6 +857,27 @@ func preparationError(snapshot *preparationSnapshot, operation string) (string, 
 	return fmt.Sprintf("harness is preparing at %s; %s is not available yet", preparing.Step, operation), true
 }
 
+// removeDirAll is std::fs::remove_dir_all: a directory goes with everything
+// under it, a symbolic link goes without its target, a path that is not
+// there is no error, and anything else (a regular file) is refused with
+// "not a directory" and left alone. os.RemoveAll would remove that file.
+func removeDirAll(path string) error {
+	info, err := os.Lstat(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	switch {
+	case info.Mode()&fs.ModeSymlink != 0:
+		return os.Remove(path)
+	case info.IsDir():
+		return os.RemoveAll(path)
+	}
+	return &fs.PathError{Op: "remove", Path: path, Err: syscall.ENOTDIR}
+}
+
 // waitForChange holds a WaitForChange until the relay's latest event or
 // operational state, or this connection's sub-agent queue, differs from what
 // the controller names, or until core.RelayChangeWaitBound passes. The state
@@ -1291,6 +1312,11 @@ func RunDaemonOwned(ctx context.Context, owner *WorkerRootOwner, config core.Wor
 		}
 	} else {
 		logControlSocket(socket, "startup: absent", nil)
+	}
+	// A crashed worker cannot have a live sync reader. Discard its private
+	// staging only after excluding another worker that owns this root.
+	if err := removeDirAll(filepath.Join(root, "sync-staging")); err != nil {
+		return fmt.Errorf("clear stale live-sync staging: %w", err)
 	}
 	// A dead daemon can leave its socket inode behind. Remove it before
 	// journal recovery so controller liveness can distinguish a worker that
