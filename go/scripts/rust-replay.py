@@ -122,18 +122,21 @@ def go_homes(crate):
     return (f"go/internal/{package}/", f"go/cmd/{crate}/")
 
 
-def copies_of(path, copies):
+def copies_of(path, copies, added=False):
     """Go copies of a fixture or asset: same name, kept in the Go package of
     the crate the file belongs to, and in the same parent directory when one
     of the copies is. A crate whose package holds no copy of the file has
-    none, however many other crates have a file of that name."""
+    none, however many other crates have a file of that name. A file the
+    commit adds has a copy only in its own parent directory: a same-named
+    file elsewhere (harnesses/claude/package.json for a new
+    harnesses/dsh/package.json) is another file's copy."""
     found = copies.get(os.path.basename(path), [])
     if is_crate_path(path):
         homes = go_homes(path.split("/")[0])
         found = [copy for copy in found if copy.startswith(homes)]
     parent = os.path.basename(os.path.dirname(path))
     close = [copy for copy in found if os.path.basename(os.path.dirname(copy)) == parent]
-    return sorted(close or found)
+    return sorted(close if added else close or found)
 
 
 def classify(commit, status, path, ported, copies, whole):
@@ -154,7 +157,7 @@ def classify(commit, status, path, ported, copies, whole):
             return None
         if path.endswith(".rs"):
             return ("unnamed", []) if crate in whole else None
-        found = copies_of(path, copies)
+        found = copies_of(path, copies, added=status.startswith("A"))
         if found:
             return "copy", found
         return ("new-file", []) if crate in whole and status.startswith("A") else None
