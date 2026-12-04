@@ -894,6 +894,25 @@ impl Controller {
                 checkpoint_sha256: source.id().expect("mirror has identity").receipt_key(),
                 repositories: Vec::new(),
             };
+            if describe_conversion && plan == ResumePlan::NeedsDaemonDecision {
+                let loss = super::environment::classify_target_loss(self, session_id, executor);
+                if !matches!(
+                    loss,
+                    Ok(super::environment::TargetLossClassification::Lost(_))
+                ) {
+                    let mut live_session = session.clone();
+                    live_session.published_mirror_at_ms = None;
+                    return Err(anyhow::anyhow!(
+                        resume_compatibility_with_checkout(
+                            &live_session,
+                            &checkout,
+                            &self.config,
+                            target_id,
+                        )
+                        .unwrap_err()
+                    ));
+                }
+            }
             if describe_conversion
                 && matches!(
                     plan,

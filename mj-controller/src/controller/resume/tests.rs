@@ -30,10 +30,18 @@ fn isolated_restore_source_test(name: &str) -> bool {
         return true;
     }
     let dir = tempfile::tempdir().unwrap();
-    IsolatedTest::new(test_name(module_path!(), name))
+    let test = IsolatedTest::new(test_name(module_path!(), name))
         .env(CHILD, "1")
-        .isolated_store(dir.path())
-        .run();
+        .isolated_store(dir.path());
+    let test = if name == "removed_raw_host_previews_the_selected_mirror_without_a_source_probe" {
+        test.env(
+            "MJ_WORKER_BINARY",
+            mj_core::test_hooks::fake_worker_dispatcher(),
+        )
+    } else {
+        test
+    };
+    test.run();
     false
 }
 
@@ -5798,7 +5806,7 @@ fn removed_raw_host_previews_the_selected_mirror_without_a_source_probe() {
     };
     let mut config = resume_compatibility_config();
     config.bundles.insert(session.bundle_id.clone(), bundle);
-    let controller = Controller {
+    let mut controller = Controller {
         config,
         state: State {
             environment_owners: [(id.clone(), id.clone())].into(),
@@ -5819,6 +5827,46 @@ fn removed_raw_host_previews_the_selected_mirror_without_a_source_probe() {
         &serde_json::to_string(&manifest).unwrap(),
     )
     .unwrap();
+    struct Probe(i32);
+    impl CommandExecutor for Probe {
+        fn execute(&self, _: &CommandSpec) -> Result<CommandOutput> {
+            Ok(CommandOutput {
+                status: self.0,
+                stdout: vec![],
+                stderr: vec![],
+            })
+        }
+        fn execute_without_deadline(&self, command: &CommandSpec) -> Result<CommandOutput> {
+            self.execute(command)
+        }
+        fn execute_with_stdin_without_deadline(
+            &self,
+            command: &CommandSpec,
+            _: &mut (dyn std::io::Read + Send),
+        ) -> Result<CommandOutput> {
+            self.execute(command)
+        }
+        fn cancellation_requested_without_deadline(&self) -> bool {
+            false
+        }
+        fn pause_deadline(&self) -> mj_core::targets::DeadlinePause {
+            mj_core::targets::DeadlinePause::none()
+        }
+    }
+    let config_dir = tempfile::tempdir().unwrap();
+    let config_path = config_dir.path().join("config.toml");
+    std::fs::write(&config_path, "version = 1\n[machines.lost-host]\nkind = \"ssh\"\nhost = \"gone.example.test\"\n[targets.lost-host]\nkind = \"bare\"\nmachine = \"lost-host\"\n").unwrap();
+    let host_config = Config::load_from(&config_path).unwrap();
+    controller.config.machines = host_config.machines;
+    controller.config.targets.extend(host_config.targets);
+    for status in [0, 255] {
+        let error = controller
+            .preflight_resume_repository_sources_with_token(&id, "podman", None, &Probe(status))
+            .unwrap_err();
+        assert!(format!("{error:#}").contains("on an SSH host"), "{error:#}");
+    }
+    controller.config.machines.clear();
+    controller.config.targets.remove("lost-host");
     std::fs::remove_dir_all(checkout.path()).unwrap();
     let result = controller
         .preflight_resume_repository_sources_with_token(&id, "podman", None, &executor)
@@ -5896,6 +5944,84 @@ fn removed_raw_host_previews_the_selected_mirror_without_a_source_probe() {
     assert_eq!(
         std::fs::read_to_string(target.join("nested/file.txt")).unwrap(),
         "tracked edit\n"
+    );
+    // Suspend cleared the worker locator, but the reclaimed environment keeps
+    // the attached checkout's host identity for normal Resume admission.
+    let environment = crate::database::session_environment(&id).unwrap().unwrap();
+    crate::database::begin_environment_retirement(&environment.id).unwrap();
+    crate::database::finish_environment_retirement(&environment.id).unwrap();
+    let mut stopped = controller.state.sessions[&id].clone();
+    stopped.state = SessionState::Stopped;
+    stopped.target = None;
+    crate::database::save_session(&stopped).unwrap();
+    controller.state.sessions.insert(id.clone(), stopped);
+    let loss = match super::super::environment::classify_target_loss(&controller, &id, &executor)
+        .unwrap()
+    {
+        super::super::environment::TargetLossClassification::Lost(loss) => *loss,
+        other => panic!("expected confirmed loss, got {other:?}"),
+    };
+    let profile_dir = tempfile::tempdir().unwrap();
+    controller.config.profiles.insert(
+        "codex".into(),
+        HarnessProfile::new(mj_core::config::HarnessKind::Codex, profile_dir.path()),
+    );
+    let accepted = std::sync::atomic::AtomicBool::new(false);
+    struct StopAfterAdmission<'a> {
+        accepted: &'a std::sync::atomic::AtomicBool,
+        git: FixtureRemoteExecutor,
+    }
+    impl CommandExecutor for StopAfterAdmission<'_> {
+        fn execute(&self, command: &CommandSpec) -> Result<CommandOutput> {
+            if self.accepted.load(std::sync::atomic::Ordering::SeqCst) {
+                anyhow::bail!("stop after resume admission")
+            }
+            self.git.execute(command)
+        }
+        fn execute_without_deadline(&self, command: &CommandSpec) -> Result<CommandOutput> {
+            self.execute(command)
+        }
+        fn execute_with_stdin_without_deadline(
+            &self,
+            command: &CommandSpec,
+            _: &mut (dyn std::io::Read + Send),
+        ) -> Result<CommandOutput> {
+            self.execute(command)
+        }
+        fn cancellation_requested_without_deadline(&self) -> bool {
+            false
+        }
+        fn pause_deadline(&self) -> mj_core::targets::DeadlinePause {
+            mj_core::targets::DeadlinePause::none()
+        }
+    }
+    let resume_executor = StopAfterAdmission {
+        accepted: &accepted,
+        git: FixtureRemoteExecutor {
+            remote: remote.clone(),
+        },
+    };
+    let result = runtime.block_on(crate::controller::test_support::worker_test_scope_async(
+        &id,
+        controller.resume_session_with_confirmed_loss(
+            &id,
+            "codex",
+            "podman",
+            SessionResumeOptions {
+                additional_mounts: None,
+                resource_allocation: None,
+                discard_queue: false,
+            },
+            None,
+            Some(loss),
+            &resume_executor,
+            || accepted.store(true, std::sync::atomic::Ordering::SeqCst),
+        ),
+    ));
+    assert!(
+        accepted.load(std::sync::atomic::Ordering::SeqCst),
+        "Resume did not admit conversion: {:?}",
+        result.err().map(|error| format!("{error:#}"))
     );
     assert_eq!(preview.fetch_url, FIXTURE_FETCH_URL);
     assert!(
