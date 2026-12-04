@@ -151,7 +151,7 @@ func antigravityDispatchRelay(t *testing.T, root string) *RelayCell {
 	if err != nil {
 		t.Fatal(err)
 	}
-	relay.SetTurnVerdictHarness(core.HarnessKindAntigravity)
+	setVerdictHarness(t, relay, core.HarnessKindAntigravity)
 	relay.SetHarnessTurnPolicy(HarnessTurnPolicyAntigravity)
 	relay.SetBackgroundWorkPolicy(BackgroundWorkPolicyAntigravityTasks)
 	return NewRelayCell(relay)
@@ -1221,7 +1221,7 @@ func startAntigravityReloadFixture(t *testing.T, root string, harness core.Harne
 	if err != nil {
 		t.Fatal(err)
 	}
-	state.SetTurnVerdictHarness(harness)
+	setVerdictHarness(t, state, harness)
 	state.SetHarnessTurnPolicy(harnessTurnPolicyFor(harness))
 	state.SetBackgroundWorkPolicy(backgroundWorkPolicyFor(harness))
 	relay := NewRelayCell(state)

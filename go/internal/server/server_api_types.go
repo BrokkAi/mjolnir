@@ -83,7 +83,10 @@ type GithubTokenResponse struct {
 // PendingElicitations is written through v1_elicitations (the call ID of a
 // permission form removed): an encoder still to port.
 type ApiSession struct {
-	Attention core.SessionAttention `json:"attention" serde:"default"`
+	// LiveCheckpointPublishedAt is the time at which the daemon published the
+	// latest live checkpoint.
+	LiveCheckpointPublishedAt *string               `json:"live_checkpoint_published_at,omitempty" serde:"default"`
+	Attention                 core.SessionAttention `json:"attention" serde:"default"`
 	// BackgroundTasks are the tasks currently observed by the daemon,
 	// including their stop capability.
 	BackgroundTasks []ViewerBackgroundTask `json:"background_tasks" serde:"default"`

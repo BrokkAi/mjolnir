@@ -1471,7 +1471,15 @@ func refuseAdoptionWith(connection *Connection, expected *core.SessionRecord, de
 		return core.SessionRecord{}, err
 	}
 	current.Target = nil
-	current.State = core.SessionStateLost
+	hasCheckpoint, err := hasCheckpointWith(tx, current.ID)
+	if err != nil {
+		return core.SessionRecord{}, err
+	}
+	if hasCheckpoint {
+		current.State = core.SessionStateError
+	} else {
+		current.State = core.SessionStateLost
+	}
 	lastError := detail
 	if current.LastError != nil {
 		lastError = *current.LastError + "\n" + detail
@@ -2111,20 +2119,18 @@ func markSessionTargetMissingIfCurrentTo(path string, sessionID string, detail s
 	if err != nil {
 		return "", false, err
 	}
+	hasCheckpoint, err := hasCheckpointWith(tx, sessionID)
+	if err != nil {
+		return "", false, err
+	}
 	changed, err := changedRows(tx.Exec(`UPDATE sessions
-         SET state = CASE
-                 WHEN EXISTS(
-                     SELECT 1 FROM session_checkpoints
-                     WHERE session_checkpoints.session_id = sessions.session_id
-                 ) THEN 'error'
-                 ELSE 'lost'
-             END,
+         SET state = CASE WHEN ?5 THEN 'error' ELSE 'lost' END,
              last_error = ?2,
              updated_at = ?3
          WHERE session_id = ?1
            AND (?4 IS NULL OR updated_at = ?4)
            AND state IN ('running', 'disconnected')`,
-		sessionID, detail, updatedAt, observedUpdatedAt))
+		sessionID, detail, updatedAt, observedUpdatedAt, hasCheckpoint))
 	if err != nil {
 		return "", false, err
 	}
@@ -2594,6 +2600,40 @@ func saveLifecycleSessionTo(path string, session *core.SessionRecord) error {
 		return err
 	}
 	return tx.Commit()
+}
+
+// SaveLostIfNoCheckpoint marks an absent session lost only if neither
+// checkpoint form exists at commit.
+func SaveLostIfNoCheckpoint(session *core.SessionRecord) (bool, error) {
+	sessionCopy := *session
+	return submitDatabaseWrite("mark absent session lost", func(connection *Connection) (bool, error) {
+		return saveLostIfNoCheckpointWith(connection, &sessionCopy)
+	})
+}
+
+func saveLostIfNoCheckpointWith(connection *Connection, session *core.SessionRecord) (bool, error) {
+	if err := validateSessionRecord(session); err != nil {
+		return false, err
+	}
+	tx, err := connection.BeginWith(TransactionImmediate)
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+	hasCheckpoint, err := hasCheckpointWith(tx, session.ID)
+	if err != nil {
+		return false, err
+	}
+	if hasCheckpoint {
+		return false, nil
+	}
+	if err := updateLifecycleFields(tx, session); err != nil {
+		return false, err
+	}
+	if err := tx.Commit(); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // SaveStartupCleanupOutcome settles teardown and archives failed children in

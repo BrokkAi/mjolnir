@@ -1,5 +1,7 @@
 //! Session mailbox events shared by the daemon, relay, and worker.
 
+pub mod delivery_machine;
+
 use serde::{Deserialize, Deserializer, Serialize};
 use std::borrow::Cow;
 

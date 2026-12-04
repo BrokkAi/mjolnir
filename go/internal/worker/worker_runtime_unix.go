@@ -857,14 +857,51 @@ func preparationError(snapshot *preparationSnapshot, operation string) (string, 
 	return fmt.Sprintf("harness is preparing at %s; %s is not available yet", preparing.Step, operation), true
 }
 
+// removeDirAll is std::fs::remove_dir_all, except that a path that is not
+// there is no error: a directory goes with everything under it, a symbolic
+// link goes without its target, and anything else (a regular file) is
+// refused with "not a directory" and left alone. os.RemoveAll would remove
+// that file.
+func removeDirAll(path string) error {
+	if err := removeDirAllStrict(path); !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	return nil
+}
+
+// removeDirAllStrict is std::fs::remove_dir_all: removeDirAll, and a path
+// that is not there is an error.
+func removeDirAllStrict(path string) error {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return err
+	}
+	switch {
+	case info.Mode()&fs.ModeSymlink != 0:
+		return os.Remove(path)
+	case info.IsDir():
+		return os.RemoveAll(path)
+	}
+	return &fs.PathError{Op: "remove", Path: path, Err: syscall.ENOTDIR}
+}
+
+// clearSyncStaging discards the private staging a crashed worker left.
+func clearSyncStaging(root string) error {
+	if err := removeDirAll(filepath.Join(root, "sync-staging")); err != nil {
+		return fmt.Errorf("clear stale live-sync staging: %w", err)
+	}
+	return nil
+}
+
 // waitForChange holds a WaitForChange until the relay's latest event or
 // operational state, or this connection's sub-agent queue, differs from what
 // the controller names, or until core.RelayChangeWaitBound passes. The state
 // is built as an attach builds it, preparation included, so its digest is
 // the one the controller holds.
-func waitForChange(ctx context.Context, relay *RelayCell, preparation *core.Watch[preparationSnapshot], subagents *SubagentEndpoint, feed *subagentFeed, guardianGeneration *uint64, afterOrdinal uint64, stateDigest *string) (core.RelayResponseBody, error) {
+func waitForChange(ctx context.Context, relay *RelayCell, preparation *core.Watch[preparationSnapshot], subagents *SubagentEndpoint, feed *subagentFeed, guardianGeneration *uint64, gitRefGeneration *uint64, supportsGitRefs bool, afterOrdinal uint64, stateDigest *string) (core.RelayResponseBody, error) {
 	releases := relay.Releases()
 	guardian := relay.guardian.Changes()
+	gitRefs := relay.gitRefChanges
 	jev := core.RateLimitChanges()
 	var generations *core.Watch[uint64]
 	if subagents != nil {
@@ -901,6 +938,12 @@ func waitForChange(ctx context.Context, relay *RelayCell, preparation *core.Watc
 		// pass.
 		jevChanged, stopJev := jev.Subscribe()
 		guardianChanged := guardian.Changed()
+		// Only a controller that negotiated protocol 103 is told of ref
+		// changes; the others never wake for them.
+		var gitRefsChanged <-chan struct{}
+		if supportsGitRefs {
+			gitRefsChanged = gitRefs.Changed()
+		}
 		var harnessPreparation core.HarnessPreparation
 		if prepSnapshot != nil {
 			harnessPreparation = prepSnapshot.state
@@ -919,7 +962,11 @@ func waitForChange(ctx context.Context, relay *RelayCell, preparation *core.Watc
 		generation := guardian.Borrow()
 		guardianQueueChanged := generation != *guardianGeneration
 		*guardianGeneration = generation
-		changed := guardianQueueChanged ||
+		gitGeneration := gitRefs.Borrow()
+		gitRefsChangedNow := supportsGitRefs && gitGeneration != *gitRefGeneration
+		*gitRefGeneration = gitGeneration
+		changed := gitRefsChangedNow ||
+			guardianQueueChanged ||
 			latestOrdinal != afterOrdinal ||
 			stateDigest == nil || *stateDigest != digest ||
 			subagentQueueChanged
@@ -928,6 +975,7 @@ func waitForChange(ctx context.Context, relay *RelayCell, preparation *core.Watc
 			StateDigest:          digest,
 			SubagentQueueChanged: subagentQueueChanged,
 			GuardianQueueChanged: guardianQueueChanged,
+			GitRefsChanged:       gitRefsChangedNow,
 		}}
 		if changed {
 			stopJev()
@@ -946,6 +994,7 @@ func waitForChange(ctx context.Context, relay *RelayCell, preparation *core.Watc
 		case <-preparationChanged:
 		case <-jevChanged:
 		case <-guardianChanged:
+		case <-gitRefsChanged:
 		case <-deadline.C:
 			timedOut = true
 		case <-ctx.Done():
@@ -1279,6 +1328,11 @@ func RunDaemonOwned(ctx context.Context, owner *WorkerRootOwner, config core.Wor
 	} else {
 		logControlSocket(socket, "startup: absent", nil)
 	}
+	// A crashed worker cannot have a live sync reader. Discard its private
+	// staging only after excluding another worker that owns this root.
+	if err := clearSyncStaging(root); err != nil {
+		return err
+	}
 	// A dead daemon can leave its socket inode behind. Remove it before
 	// journal recovery so controller liveness can distinguish a worker that
 	// is still starting from one that has published its endpoint.
@@ -1597,6 +1651,7 @@ func RunDaemonOwned(ctx context.Context, owner *WorkerRootOwner, config core.Wor
 	antigravityRefresh := newAntigravityRefreshChannel()
 	runtime.antigravityRefresh = antigravityRefresh
 	monitors := newTaskMonitors(config.Harness, credentials)
+	monitors.watchGitRefs(config.Cwd, relay)
 	monitorsProjectMemory := projectMemory
 	monitors.projectMemory = &monitorsProjectMemory
 	sharedCredentials := newSharedCredentials(credentials)
@@ -3492,8 +3547,19 @@ func serveClientWithSharedCredentials(ctx context.Context, stream *net.UnixConn,
 	checkpointBarriers := map[string]struct{}{}
 	var feed subagentFeed
 	var guardianGeneration uint64
+	var gitRefGeneration uint64
 	var transfer connectionProjectMemoryTransfer
 	var liveBaselineDownload *core.FrozenSnapshotDownload
+	// The connection owns its one prepared live sync until it releases it or
+	// ends. A connection aborted from outside skips the cleanup below, as
+	// Rust's dropped task does; this releases the sync's staging and lock
+	// then, as Rust's Drop does.
+	var liveSync *preparedSync
+	defer func() {
+		if liveSync != nil {
+			liveSync.drop()
+		}
+	}()
 	servingResult := func() error {
 		for {
 			var frame connectionFrame
@@ -3550,6 +3616,15 @@ func serveClientWithSharedCredentials(ctx context.Context, stream *net.UnixConn,
 				}
 				continue
 			}
+			switch envelope.Request.(type) {
+			case core.RelayRequestPrepareSync, core.RelayRequestReadSyncRange, core.RelayRequestReleaseSync:
+				operation := core.RelayRequestMethodName(envelope.Request)
+				response := liveSyncResponse(relay, envelope, &liveSync)
+				if err := writeLoggedResponse(writer, &response, sessionID, operation); err != nil {
+					return err
+				}
+				continue
+			}
 			var prepSnapshot preparationSnapshot
 			if preparation != nil {
 				prepSnapshot = preparation.Borrow()
@@ -3589,7 +3664,8 @@ func serveClientWithSharedCredentials(ctx context.Context, stream *net.UnixConn,
 				waitCtx, stopWait := context.WithCancel(ctx)
 				changed := make(chan waited, 1)
 				go func() {
-					body, err := waitForChange(waitCtx, relay, preparation, requestSubagents, &feed, &guardianGeneration, request.AfterOrdinal, request.StateDigest)
+					body, err := waitForChange(waitCtx, relay, preparation, requestSubagents, &feed, &guardianGeneration, &gitRefGeneration,
+						envelope.ProtocolVersion >= core.RelayLiveSyncProtocol, request.AfterOrdinal, request.StateDigest)
 					changed <- waited{body: body, err: err}
 				}()
 				var outcome waited
@@ -4309,6 +4385,16 @@ func serveClientWithSharedCredentials(ctx context.Context, stream *net.UnixConn,
 		return err
 	}
 
+	if prepared := liveSync; prepared != nil {
+		liveSync = nil
+		_, err := core.SpawnBlocking(func() struct{} {
+			prepared.drop()
+			return struct{}{}
+		}).Join(context.Background())
+		if err != nil {
+			return fmt.Errorf("live sync cleanup task stopped: %w", err)
+		}
+	}
 	cleanupResult := releaseCheckpointBarriers(relay, dispatchWake, checkpointBarriers)
 	var outcome error
 	switch {

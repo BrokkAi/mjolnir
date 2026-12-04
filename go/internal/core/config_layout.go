@@ -76,6 +76,8 @@ const (
 	layoutDatabaseSHM            = "mj.sqlite3-shm"
 	layoutToolDetails            = "tool-details"
 	layoutSessions               = "sessions"
+	layoutSessionMirrors         = "session-mirrors"
+	layoutMirrorArchiveTemp      = "mirror-archive-temp"
 	layoutProjects               = "projects"
 	layoutConfigRenameJournal    = "config-rename.json"
 	layoutInstanceIdentity       = "instance-identity"
@@ -121,6 +123,10 @@ const (
 	layoutInstances    = instanceDir
 )
 
+// SessionMirrorLiveDir is the reserved directory of shared files that
+// published mirror manifests reference.
+const SessionMirrorLiveDir = "live"
+
 // Configuration directory names.
 const (
 	layoutConfigTOML     = "config.toml"
@@ -153,6 +159,8 @@ var dataEntries = []layoutEntry{
 	{layoutDatabaseSHM, MigrateActionSkip},
 	{layoutToolDetails, MigrateActionCopy},
 	{layoutProjects, MigrateActionCopy},
+	{layoutSessionMirrors, MigrateActionCopy},
+	{layoutMirrorArchiveTemp, MigrateActionSkip},
 	{layoutConfigRenameJournal, MigrateActionCopy},
 	{layoutInstanceIdentity, MigrateActionCopy},
 	{layoutAPIToken, MigrateActionCopy},
@@ -367,6 +375,15 @@ func (l DataLayout) SessionsDir() string { return l.entry(layoutSessions) }
 func (l DataLayout) SessionAttachmentsDir(sessionID string) string {
 	return filepath.Join(l.SessionsDir(), sessionID, AttachmentDir)
 }
+
+// SessionMirrorBuildDir is one published build of a session's live mirror.
+func (l DataLayout) SessionMirrorBuildDir(sessionID string, buildDir string) string {
+	return filepath.Join(l.entry(layoutSessionMirrors), sessionID, buildDir)
+}
+
+// MirrorArchiveTempDir holds the transient archives synthesized from session
+// mirrors; never carried to another host.
+func (l DataLayout) MirrorArchiveTempDir() string   { return l.entry(layoutMirrorArchiveTemp) }
 func (l DataLayout) ProjectsDir() string            { return l.entry(layoutProjects) }
 func (l DataLayout) ConfigRenameJournal() string    { return l.entry(layoutConfigRenameJournal) }
 func (l DataLayout) InstanceIdentity() string       { return l.entry(layoutInstanceIdentity) }

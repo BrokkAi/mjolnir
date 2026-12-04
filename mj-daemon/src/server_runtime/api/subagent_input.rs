@@ -155,29 +155,21 @@ impl ApiBackend {
                     .get(&target_id)
                     .is_some_and(|relation| relation.parent_session_id == sender_for_auth);
             let managed_child = state.subagents.contains_key(&target_id);
-            if target.state == SessionState::DestroyedWithDataLoss {
-                anyhow::bail!(mj_core::refusal::Refusal::precondition(
-                    "target session was destroyed and cannot receive messages"
-                ));
-            }
-            let moving = !own_child
+            let moving = !own_child && target.state != SessionState::DestroyedWithDataLoss
                 && mj_controller::database::load_move_operation(&target_id)?
                     .is_some_and(|operation| operation.is_active());
-            if !own_child {
-                if target.state == SessionState::Stopped && !moving {
+            use mj_core::mailbox::delivery_machine::{admit, Admission};
+            match admit(target.state, own_child, managed_child, moving) {
+                Admission::Allowed => {},
+                Admission::Destroyed => anyhow::bail!(mj_core::refusal::Refusal::precondition(
+                    "target session was destroyed and cannot receive messages"
+                )),
+                Admission::Stopped => {
                     anyhow::bail!(mj_core::refusal::Refusal::precondition(
                         "target session is stopped (suspended); resume it before sending a message"
                     ));
-                }
-                if matches!(
-                    target.state,
-                    SessionState::Destroying
-                        | SessionState::StartupCleanup
-                        | SessionState::Lost
-                        | SessionState::Error
-                ) || (target.state == SessionState::Closing && !moving)
-                    || (target.state == SessionState::Parked && !managed_child)
-                {
+                },
+                Admission::Unavailable => {
                     anyhow::bail!(mj_core::refusal::Refusal::precondition(format!(
                         "target session is {:?} and cannot receive messages{}",
                         target.state,
@@ -187,7 +179,7 @@ impl ApiBackend {
                             _ => "",
                         }
                     )));
-                }
+                },
             }
             Ok((
                 target_id,

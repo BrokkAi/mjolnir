@@ -27,6 +27,7 @@ import (
 	"github.com/BrokkAi/acp-go/jsonvalue"
 	acpschema "github.com/BrokkAi/acp-go/schema"
 
+	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
@@ -1251,4 +1252,55 @@ func TestProseOnlyQuotaStillAsksGlide(t *testing.T) {
 
 func TestTypedQuotaRespectsAPausedGoalWithoutAskingGlide(t *testing.T) {
 	completedQuotaTurn(t, quotaCasePausedGoal)
+}
+
+func liveSyncRefGit(t *testing.T, path string, args ...string) {
+	t.Helper()
+	output, err := checkpoint.SystemGit{}.Run(path, &checkpoint.GitCommand{Arguments: args})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if output.Status != 0 {
+		t.Fatalf("git %v: %s", args, fromUTF8Lossy(output.Stderr))
+	}
+}
+
+func TestLiveSyncReportsRefChangesAfterToolCompletions(t *testing.T) {
+	temp := t.TempDir()
+	repo := filepath.Join(temp, "repo")
+	if err := os.Mkdir(repo, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	liveSyncRefGit(t, repo, "init", "-q")
+	liveSyncRefGit(t, repo, "-c", "user.name=Test", "-c", "user.email=test@example.com",
+		"commit", "--allow-empty", "-qm", "initial")
+	durable, err := DurableRelayOpen(filepath.Join(temp, "relay"), "018f9dd2-a3b4-7c8d-9000-123456789abc", "1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	relay := NewRelayCell(durable)
+	changes := relay.gitRefChanges
+	changed := changes.Changed()
+	monitor := startRefMonitor(repo, relay)
+	defer monitor.close()
+	completed := core.RuntimeEventSessionUpdate{
+		Update: json.RawMessage(`{"sessionUpdate":"tool_call_update","toolCallId":"one","status":"completed"}`),
+	}
+	if !toolCallFinished(completed) {
+		t.Fatal("a completed tool call update was not recognized")
+	}
+	monitor.toolFinished()
+	select {
+	case <-changed:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the first tool completion was not reported")
+	}
+	changed = changes.Changed()
+	liveSyncRefGit(t, repo, "branch", "new-ref")
+	monitor.toolFinished()
+	select {
+	case <-changed:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the new ref was not reported")
+	}
 }
