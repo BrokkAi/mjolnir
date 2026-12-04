@@ -7311,6 +7311,98 @@ async fn withdrawing_a_queued_startup_prompt_before_delivery_cancels_it() {
     );
 }
 
+#[tokio::test]
+async fn submit_human_prompt_checks_in_only_for_a_new_acceptance() {
+    let Some(_writer) =
+        startup_prompt_test_store("submit_human_prompt_checks_in_only_for_a_new_acceptance")
+    else {
+        return;
+    };
+    let mut manager = TestRemoteManager::new().await;
+    let state = test_runtime_state_with_manager(&manager);
+    insert_starting_session(&state, "");
+    let mut review = mj_core::storage::TurnReviewState::default();
+    for id in ["one", "two", "three"] {
+        review.record_findings_round(&["/workspace/app".into()], id);
+    }
+    mj_controller::database::save_turn_review_state("session-1", &review).unwrap();
+    let mut view = ready_startup_view();
+    view.snapshot
+        .as_mut()
+        .unwrap()
+        .materialized
+        .applied_event_ordinal = 10;
+    manager
+        .publisher
+        .publish("session-1".into(), view)
+        .await
+        .unwrap();
+    let handle = manager.control.session("session-1").await.unwrap().client();
+    assert_eq!(
+        handle
+            .view()
+            .snapshot
+            .as_ref()
+            .unwrap()
+            .materialized
+            .applied_event_ordinal,
+        10
+    );
+    for (id, response, accepted) in [
+        ("failed", Err(refused("not accepted")), false),
+        ("replayed", Ok(10), false),
+        ("new", Ok(11), true),
+    ] {
+        let task = {
+            let state = state.clone();
+            let handle = handle.clone();
+            mj_core::runtime::spawn(async move {
+                state
+                    .submit_human_prompt("session-1", &handle, id.into(), vec![], None)
+                    .await
+            })
+        };
+        let (_, submitted_id, reply) = manager.next_submit().await;
+        assert_eq!(submitted_id, id);
+        reply.send(response).unwrap();
+        assert_eq!(task.await.unwrap().is_ok(), id != "failed");
+        if accepted {
+            tokio::time::timeout(Duration::from_secs(5), async {
+                while mj_controller::database::turn_review_state("session-1")
+                    .unwrap()
+                    .review_chains[&std::path::PathBuf::from("/workspace/app")]
+                    .is_armed()
+                {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .unwrap();
+        } else {
+            tokio::time::timeout(Duration::from_secs(5), async {
+                while state
+                    .review_host()
+                    .has_open_review("session-1")
+                    .await
+                    .is_err()
+                {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .unwrap();
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            assert!(
+                mj_controller::database::turn_review_state("session-1")
+                    .unwrap()
+                    .review_chains[&std::path::PathBuf::from("/workspace/app")]
+                    .is_armed()
+            );
+        }
+    }
+    state.review_host().shutdown().await.unwrap();
+}
+
 /// Once the daemon has started delivering, the prompt is on its way and a
 /// withdrawal is refused with the fact that it was sent.
 #[tokio::test]

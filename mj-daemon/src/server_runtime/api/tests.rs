@@ -6671,6 +6671,123 @@ async fn send_message_refuses_a_stopped_child_without_queueing() {
 }
 
 #[tokio::test]
+async fn parent_checkin_requires_new_mailbox_or_legacy_prompt_acceptance() {
+    if !isolated_parked_test("parent_checkin_requires_new_mailbox_or_legacy_prompt_acceptance") {
+        return;
+    }
+    let _writer = mj_controller::database::install_isolated_test_writer();
+    store_parent_and_child("child-1");
+    let exports = ParkingExports::with_modern_worker(SessionState::Running, None, true);
+    let (modern, _) = parking_backend_with_protocol(
+        exports.clone(),
+        &[],
+        Arc::new(|| {}),
+        mj_core::relay::RELAY_PROTOCOL_VERSION,
+    );
+    for (request_id, peer_accepted) in [
+        ("mailbox", false),
+        ("mailbox", false),
+        ("peer-catchup", true),
+        ("peer-catchup", true),
+    ] {
+        modern
+            .deliver_to_own_child(
+                "child-1".into(),
+                "continue".into(),
+                request_id.into(),
+                7,
+                peer_accepted,
+            )
+            .await
+            .unwrap();
+    }
+    assert_eq!(
+        *exports.checkins.lock().unwrap(),
+        vec!["child-1", "child-1"]
+    );
+    exports.checkins.lock().unwrap().clear();
+    exports.set_child_state(SessionState::Stopped);
+    assert!(
+        modern
+            .deliver_to_own_child(
+                "child-1".into(),
+                "continue".into(),
+                "stopped".into(),
+                7,
+                false
+            )
+            .await
+            .is_err()
+    );
+    assert!(exports.checkins.lock().unwrap().is_empty());
+    exports.set_child_state(SessionState::Running);
+    let (legacy_failure, _) = parking_backend_with_protocol(
+        exports.clone(),
+        &[true],
+        Arc::new(|| {}),
+        mj_core::relay::RELAY_LEGACY_MAILBOX_PROTOCOL,
+    );
+    assert!(
+        legacy_failure
+            .deliver_to_own_child(
+                "child-1".into(),
+                "continue".into(),
+                "failed-turn".into(),
+                7,
+                false
+            )
+            .await
+            .is_err()
+    );
+    assert!(exports.checkins.lock().unwrap().is_empty());
+    let mut projection = mj_core::state::MaterializedSession::empty("child-1");
+    projection.applied_event_ordinal = 9;
+    projection.applied_event_digest = format!("{:064x}", 9);
+    projection
+        .queued_prompts
+        .push(mj_core::state::MaterializedQueuedPrompt {
+            command_id: mj_core::continuation::GeneratedPrompt::subagent_input_id("replayed-turn"),
+            kind: mj_core::state::QueuedCommandKind::Prompt,
+            content: Vec::new(),
+            queued_at_ms: 1,
+            accepted_ordinal: Some(9),
+        });
+    mj_controller::database::save_materialized_session(&projection).unwrap();
+    let (legacy, mut delivered) = parking_backend_with_protocol(
+        exports.clone(),
+        &[],
+        Arc::new(|| {}),
+        mj_core::relay::RELAY_LEGACY_MAILBOX_PROTOCOL,
+    );
+    let replay = legacy
+        .deliver_to_own_child(
+            "child-1".into(),
+            "continue".into(),
+            "replayed-turn".into(),
+            7,
+            false,
+        )
+        .await
+        .unwrap();
+    assert_eq!(replay.turn_id, Some(9));
+    assert!(delivered.try_recv().is_err());
+    assert!(exports.checkins.lock().unwrap().is_empty());
+    let accepted = legacy
+        .deliver_to_own_child(
+            "child-1".into(),
+            "continue".into(),
+            "new-turn".into(),
+            7,
+            false,
+        )
+        .await
+        .unwrap();
+    assert_eq!(accepted.turn_id, Some(9));
+    assert!(delivered.try_recv().is_ok());
+    assert_eq!(*exports.checkins.lock().unwrap(), vec!["child-1"]);
+}
+
+#[tokio::test]
 async fn send_message_uses_a_turn_for_a_protocol_33_child() {
     if !isolated_parked_test("send_message_uses_a_turn_for_a_protocol_33_child") {
         return;

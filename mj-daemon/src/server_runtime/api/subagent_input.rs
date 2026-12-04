@@ -386,7 +386,6 @@ impl ApiBackend {
         created_at_ms: i64,
         peer_accepted: bool,
     ) -> Result<crate::server::api::SessionMessageResponse> {
-        self.exports.record_supervisor_checkin(&child_session_id);
         let request = SubagentToolRequest {
             originating_command_id: None,
             request_id,
@@ -831,6 +830,11 @@ impl ApiBackend {
                 !self.exports.close_is_requested(child),
                 "child session is closing; queued message was not delivered"
             );
+            let prior_ordinal = handle
+                .view()
+                .snapshot
+                .as_ref()
+                .map_or(0, |snapshot| snapshot.materialized.applied_event_ordinal);
             let result = handle
                 .submit(
                     command_id.clone(),
@@ -840,7 +844,12 @@ impl ApiBackend {
                 )
                 .await;
             match result {
-                Ok(ordinal) => return Ok(SubagentInputDelivery::Turn { ordinal }),
+                Ok(ordinal) => {
+                    if ordinal > prior_ordinal {
+                        self.exports.record_supervisor_checkin(child);
+                    }
+                    return Ok(SubagentInputDelivery::Turn { ordinal });
+                }
                 Err(error)
                     if error
                         .downcast_ref::<mj_client::session::DeliveryUnconfirmed>()
@@ -924,6 +933,9 @@ impl ApiBackend {
                 ),
             }
             .into());
+        }
+        if enqueued.inserted() {
+            self.exports.record_supervisor_checkin(child);
         }
         Ok(())
     }
