@@ -199,6 +199,62 @@ func (f *SyncFile) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
+// GitCapture is the outcome of capturing this worker's checkout. Failed
+// captures inherit the previously published Git part; an initial owned
+// capture must succeed. Internally tagged by "type".
+type GitCapture interface {
+	json.Marshaler
+	isGitCapture()
+}
+
+type GitCaptureBorrowed struct{}
+
+func (GitCaptureBorrowed) isGitCapture() {}
+
+// MarshalJSON writes the serde-tagged form of GitCaptureBorrowed.
+func (v GitCaptureBorrowed) MarshalJSON() ([]byte, error) {
+	return relayInternalJSON("type", "borrowed", nil)
+}
+
+type GitCaptureCaptured struct{}
+
+func (GitCaptureCaptured) isGitCapture() {}
+
+// MarshalJSON writes the serde-tagged form of GitCaptureCaptured.
+func (v GitCaptureCaptured) MarshalJSON() ([]byte, error) {
+	return relayInternalJSON("type", "captured", nil)
+}
+
+type GitCaptureFailed struct {
+	Error string `json:"error"`
+}
+
+func (GitCaptureFailed) isGitCapture() {}
+
+// MarshalJSON writes the serde-tagged form of GitCaptureFailed.
+func (v GitCaptureFailed) MarshalJSON() ([]byte, error) {
+	type plain GitCaptureFailed
+	return relayInternalJSON("type", "failed", plain(v))
+}
+
+// UnmarshalGitCaptureJSON decodes the serde-tagged form of GitCapture.
+func UnmarshalGitCaptureJSON(data []byte) (GitCapture, error) {
+	name, err := relaySplitInternal(data, "type")
+	if err != nil {
+		return nil, fmt.Errorf("decode GitCapture: %w", err)
+	}
+	switch name {
+	case "borrowed":
+		return GitCaptureBorrowed{}, nil
+	case "captured":
+		return GitCaptureCaptured{}, nil
+	case "failed":
+		var v GitCaptureFailed
+		return v, SerdeDecodeStruct(data, &v, false)
+	}
+	return nil, serdeUnknownVariant(name, "borrowed", "captured", "failed")
+}
+
 // SyncFileDelta is the change a worker reports for one file. Internally
 // tagged by "type".
 type SyncFileDelta interface {
@@ -3224,9 +3280,35 @@ type RelayResponsePayloadSyncPrepared struct {
 	PrepareID           string     `json:"prepare_id"`
 	Files               []SyncFile `json:"files"`
 	WorkerFieldsOrdinal uint64     `json:"worker_fields_ordinal"`
+	Git                 GitCapture `json:"git"`
 }
 
 func (RelayResponsePayloadSyncPrepared) isRelayResponsePayload() {}
+
+// UnmarshalJSON decodes as serde's derive does: every field is required and
+// git goes through its variant decoder.
+func (v *RelayResponsePayloadSyncPrepared) UnmarshalJSON(data []byte) error {
+	var decoded struct {
+		PrepareID           string          `json:"prepare_id"`
+		Files               []SyncFile      `json:"files"`
+		WorkerFieldsOrdinal uint64          `json:"worker_fields_ordinal"`
+		Git                 json.RawMessage `json:"git"`
+	}
+	if err := SerdeDecodeStruct(data, &decoded, false); err != nil {
+		return err
+	}
+	git, err := UnmarshalGitCaptureJSON(decoded.Git)
+	if err != nil {
+		return err
+	}
+	*v = RelayResponsePayloadSyncPrepared{
+		PrepareID:           decoded.PrepareID,
+		Files:               decoded.Files,
+		WorkerFieldsOrdinal: decoded.WorkerFieldsOrdinal,
+		Git:                 git,
+	}
+	return nil
+}
 
 // MarshalJSON writes the serde-tagged form of RelayResponsePayloadSyncPrepared.
 func (v RelayResponsePayloadSyncPrepared) MarshalJSON() ([]byte, error) {
