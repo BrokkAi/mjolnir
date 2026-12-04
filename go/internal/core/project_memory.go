@@ -723,6 +723,9 @@ func loadCanonicalLocked(root string) (CanonicalMemory, error) {
 }
 
 func writeCanonicalLocked(root string, state *CanonicalMemory) error {
+	if err := validateRenderableTree(&state.Tree); err != nil {
+		return err
+	}
 	return writeCanonicalBeforeRename(root, state, func() error { return nil })
 }
 
@@ -832,7 +835,7 @@ func ReadCanonical(canonicalRoot string) (ProjectMemorySnapshot, error) {
 // one session (absorbed nil for none). A stale tree or session
 // acknowledgement must be read and merged again.
 func CommitCanonical(canonicalRoot string, expected *CanonicalMemory, sessionID string, tree *ProjectMemorySnapshot, absorbed *string) (SwapOutcome, error) {
-	if err := validateTree(tree); err != nil {
+	if err := validateRenderableTree(tree); err != nil {
 		return 0, err
 	}
 	for {
@@ -1397,7 +1400,7 @@ func (s *ProjectMemoryStore) ReplaceTree(tree *ProjectMemorySnapshot) (bool, err
 		relative string
 		content  string
 	}
-	if err := validateTree(tree); err != nil {
+	if err := validateRenderableTree(tree); err != nil {
 		return false, err
 	}
 	desired := map[string]desiredDocument{}
@@ -1469,7 +1472,7 @@ func (s *ProjectMemoryStore) ReplaceTree(tree *ProjectMemorySnapshot) (bool, err
 	return changed, nil
 }
 
-func validateTree(tree *ProjectMemorySnapshot) error {
+func validateRenderableTree(tree *ProjectMemorySnapshot) error {
 	relativePaths := map[string]struct{}{}
 	for _, path := range sortedMemoryPaths(tree.Files) {
 		relative, err := validateVirtualPath(path)
@@ -1677,7 +1680,7 @@ func clearRenderEntries(directory *ConfinedDir, removeHidden bool) error {
 // destination. Existing hidden entries are left alone. Set readOnly for the
 // canonical view.
 func RenderMemoryTree(root string, tree *ProjectMemorySnapshot, readOnly bool) error {
-	if err := validateTree(tree); err != nil {
+	if err := validateRenderableTree(tree); err != nil {
 		return err
 	}
 	directory, err := ConfinedDirOpenRoot(root)
@@ -1962,6 +1965,9 @@ func validateVirtualPath(path string) (string, error) {
 	}
 	if path == "/" {
 		return "", errors.New("memory document path cannot be the root")
+	}
+	if strings.HasSuffix(path, "/") {
+		return "", errors.New("memory document path cannot end with a slash")
 	}
 	// Rust's Path::components: repeated separators and `.` segments vanish
 	// and `..` is a parent component.

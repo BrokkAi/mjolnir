@@ -380,6 +380,65 @@ func TestSwapCanonicalReportsAChangedVersionWithoutWriting(t *testing.T) {
 	}
 }
 
+// Hard-won: 518a785f0: a project merge committed an unrenderable tree before rendering.
+func TestProjectMergeRejectsUnrenderableTreeBeforeWritingDestination(t *testing.T) {
+	directory := memoryRenderTempDir(t)
+	source := filepath.Join(directory, "old/memory")
+	destination := filepath.Join(directory, "new/memory")
+	sourceState := mustMemory(ReadCanonicalState(source))
+	sourceTree := memorySnapshotOf(map[string]string{"/notes/topic.md": "source"})
+	if got := mustMemory(CommitCanonical(source, &sourceState, "source", &sourceTree, nil)); got != SwapOutcomeSwapped {
+		t.Fatalf("outcome = %v", got)
+	}
+	destinationState := mustMemory(ReadCanonicalState(destination))
+	destinationFile := mustMemory(canonicalFile(destination))
+	beforeInvalidCommit := readMemoryFixture(t, destinationFile)
+	for _, tree := range []ProjectMemorySnapshot{
+		memorySnapshotOf(map[string]string{"/notes/": "old alias"}),
+		memorySnapshotOf(map[string]string{"/notes": "parent", "/notes/topic.md": "child"}),
+	} {
+		if _, err := CommitCanonical(destination, &destinationState, "destination", &tree, nil); err == nil {
+			t.Fatalf("committed the unrenderable %v", tree.Files)
+		}
+		if err := RenderMemoryTree(filepath.Join(directory, "rejected"), &tree, false); err == nil {
+			t.Fatalf("rendered the unrenderable %v", tree.Files)
+		}
+		if got := readMemoryFixture(t, destinationFile); got != beforeInvalidCommit {
+			t.Fatalf("the destination changed: %q", got)
+		}
+	}
+
+	// A previously accepted on-disk canonical tree can contain this alias.
+	// Merge used to miss its collision with /notes/topic.md and commit it.
+	legacy := destinationState.clone()
+	legacy.Tree.Files["/notes/"] = "old alias"
+	legacy.Version = legacy.Tree.Version()
+	encoded, err := projectMemoryMarshalJSON(&legacy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(destinationFile, encoded, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	beforeMerge := readMemoryFixture(t, destinationFile)
+	empty := ProjectMemorySnapshot{Files: map[string]string{}}
+	merged := MergeTrees(&empty, &legacy.Tree, &sourceTree)
+	for _, path := range []string{"/notes/", "/notes/topic.md"} {
+		if _, ok := merged.Tree.Files[path]; !ok {
+			t.Fatalf("the merge lacks %s: %v", path, merged.Tree.Files)
+		}
+	}
+	if _, err := MergeCanonicalStores(source, destination); err == nil {
+		t.Fatal("the merge committed an unrenderable tree")
+	}
+	if got := readMemoryFixture(t, destinationFile); got != beforeMerge {
+		t.Fatalf("the destination changed: %q", got)
+	}
+	if _, err := os.Stat(filepath.Join(filepath.Dir(source), "memory-redirect.json")); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("the redirect was published: %v", err)
+	}
+}
+
 func TestProjectMergeRedirectsStaleCanonicalSwaps(t *testing.T) {
 	directory := memoryRenderTempDir(t)
 	old := filepath.Join(directory, "old/memory")
