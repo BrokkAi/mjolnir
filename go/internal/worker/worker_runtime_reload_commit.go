@@ -629,9 +629,7 @@ func RollForwardPendingReloadIfAny(root string) (*string, error) {
 	case !errors.Is(err, fs.ErrNotExist):
 		return nil, err
 	}
-	if err := retireAbandonedCandidates(root); err != nil {
-		return nil, err
-	}
+	retireAbandonedCandidates(root)
 	spawnAbandonedCandidateCleanup(root)
 	return operation, nil
 }
@@ -643,52 +641,75 @@ const abandonedCandidatesDir = "abandoned-reload-candidates"
 // are O(1); deletion happens later, detached. A candidate that appears
 // after this snapshot stays live and is never touched by the abandoned
 // cleanup.
-func retireAbandonedCandidates(root string) error {
+func retireAbandonedCandidates(root string) {
 	live := filepath.Join(root, core.ReloadCandidatesDir)
 	info, err := os.Lstat(live)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
-		return nil
+		return
 	case err != nil:
-		return err
+		slog.Warn("could not inspect reload candidates root; leaving abandoned candidates in place",
+			"path", live, "error", err.Error())
+		return
 	case !info.IsDir():
-		return errors.New("reload candidates root is not a directory")
+		slog.Warn("reload candidates root is not a directory; leaving abandoned candidates in place", "path", live)
+		return
 	}
 	abandoned := filepath.Join(root, abandonedCandidatesDir)
 	info, err = os.Lstat(abandoned)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
 		if err := os.Mkdir(abandoned, 0o777); err != nil {
-			return err
+			slog.Warn("could not create abandoned reload candidates root; leaving abandoned candidates in place",
+				"path", abandoned, "error", err.Error())
+			return
 		}
 	case err != nil:
-		return err
+		slog.Warn("could not inspect abandoned reload candidates root; leaving abandoned candidates in place",
+			"path", abandoned, "error", err.Error())
+		return
 	case !info.IsDir():
-		return errors.New("abandoned reload candidates root is not a directory")
+		slog.Warn("abandoned reload candidates root is not a directory; leaving abandoned candidates in place", "path", abandoned)
+		return
 	}
 	entries, err := os.ReadDir(live)
 	if err != nil {
-		return err
+		slog.Warn("could not scan reload candidates; leaving abandoned candidates in place",
+			"path", live, "error", err.Error())
+		return
 	}
 	nonce := time.Now().UnixNano()
 	if nonce < 0 {
 		nonce = 0
 	}
+	// The destination deliberately omits the entry name: a long candidate
+	// name may not fit in one component. The sequence keeps destinations
+	// unique across entries; uint64 arithmetic wraps as Rust's
+	// wrapping_add does.
+	var sequence uint64
 	for _, entry := range entries {
 		path := filepath.Join(live, entry.Name())
-		for attempt := uint64(0); ; attempt++ {
-			destination := filepath.Join(abandoned, fmt.Sprintf("%s.abandoned-%d-%d-%d", entry.Name(), os.Getpid(), nonce, attempt))
+		for {
+			destination := filepath.Join(abandoned, fmt.Sprintf("abandoned-%d-%d-%d", os.Getpid(), nonce, sequence))
 			err := os.Rename(path, destination)
 			if err == nil || errors.Is(err, fs.ErrNotExist) {
+				sequence++
 				break
 			}
 			if errors.Is(err, fs.ErrExist) || errors.Is(err, syscall.ENOTEMPTY) {
-				continue
+				// Retry only when the destination really exists; any other
+				// error with this shape is this entry's failure.
+				if _, statErr := os.Stat(destination); statErr == nil {
+					sequence++
+					continue
+				}
 			}
-			return fmt.Errorf("retire abandoned reload candidate %s: %w", path, err)
+			slog.Warn("could not retire an abandoned reload candidate; leaving it in place",
+				"path", path, "error", err.Error())
+			sequence++
+			break
 		}
 	}
-	return nil
 }
 
 // spawnAbandonedCandidateCleanup deletes the worker-owned abandoned trees
@@ -731,8 +752,15 @@ func removeAbandonedEntry(path string) error {
 	case err != nil:
 		return err
 	case info.IsDir():
-		_, err := core.RemoveDirAll(path)
-		return err
+		outcome, err := core.RemoveDirAll(path)
+		if err != nil {
+			return err
+		}
+		if outcome.IsLeftovers() {
+			slog.Warn("could not empty an abandoned reload candidate; the next worker start will retry",
+				"path", outcome.LeftoversPath)
+		}
+		return nil
 	}
 	// os.Remove falls back to removing an empty directory, as Rust does
 	// after remove_file fails.

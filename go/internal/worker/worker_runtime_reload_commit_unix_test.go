@@ -1006,9 +1006,7 @@ func TestTheWorkerGCRemovesAStrayFileFromTheCandidatesDirectory(t *testing.T) {
 	}
 	stray := filepath.Join(candidates, "stray")
 	reloadCommitWrite(t, stray, "x")
-	if err := retireAbandonedCandidates(root); err != nil {
-		t.Fatal(err)
-	}
+	retireAbandonedCandidates(root)
 	if _, err := os.Lstat(stray); !errors.Is(err, fs.ErrNotExist) {
 		t.Fatalf("the stray stayed in the live namespace: %v", err)
 	}
@@ -1065,6 +1063,27 @@ func TestAnAbandonedCandidateThatWillNotDeleteDoesNotFailWorkerStart(t *testing.
 	}
 }
 
+// Hard-won: b15961b: abandoned-candidate retirement failure blocked worker startup
+func TestAbandonedCandidateRetirementFailureDoesNotBlockStartup(t *testing.T) {
+	root := t.TempDir()
+	candidates := filepath.Join(root, core.ReloadCandidatesDir)
+	if err := os.MkdirAll(filepath.Join(candidates, "leftover"), 0o777); err != nil {
+		t.Fatal(err)
+	}
+	reloadCommitWrite(t, filepath.Join(candidates, "leftover/launch.json"), "x")
+	reloadCommitWrite(t, filepath.Join(root, abandonedCandidatesDir), "not a directory")
+	operation, err := RollForwardPendingReloadIfAny(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if operation != nil {
+		t.Fatalf("operation = %q", *operation)
+	}
+	if _, err := os.Stat(filepath.Join(candidates, "leftover")); err != nil {
+		t.Fatalf("the leftover candidate must still be reported: %v", err)
+	}
+}
+
 func TestAbandonedCandidatesLeaveTheLiveNamespaceBeforeCleanup(t *testing.T) {
 	root := t.TempDir()
 	candidates := filepath.Join(root, core.ReloadCandidatesDir)
@@ -1073,9 +1092,7 @@ func TestAbandonedCandidatesLeaveTheLiveNamespaceBeforeCleanup(t *testing.T) {
 	}
 	reloadCommitWrite(t, filepath.Join(candidates, "candidate/launch.json"), "x")
 	reloadCommitWrite(t, filepath.Join(candidates, "stray"), "x")
-	if err := retireAbandonedCandidates(root); err != nil {
-		t.Fatal(err)
-	}
+	retireAbandonedCandidates(root)
 	entries, err := os.ReadDir(candidates)
 	if err != nil {
 		t.Fatal(err)
@@ -1506,8 +1523,10 @@ func TestReloadCommitOrphanSweepRefusesALinkedCandidatesRoot(t *testing.T) {
 	if err := os.Symlink(outside, filepath.Join(root, core.ReloadCandidatesDir)); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := RollForwardPendingReloadIfAny(root); err == nil {
-		t.Fatal("the sweep followed a linked candidates root")
+	// The sweep is garbage collection; refusing to follow the link must
+	// warn and let startup continue.
+	if _, err := RollForwardPendingReloadIfAny(root); err != nil {
+		t.Fatal(err)
 	}
 	if got := reloadCommitRead(t, filepath.Join(outside, "keep")); got != "outside data" {
 		t.Fatal(got)
