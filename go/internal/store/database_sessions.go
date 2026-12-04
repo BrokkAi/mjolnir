@@ -1938,6 +1938,13 @@ func renameProfileReferencesAt(path string, oldID string, newID string) (int, er
 	if _, err := tx.Exec("DELETE FROM oracle_preference WHERE profile_id = ?1", oldID); err != nil {
 		return 0, err
 	}
+	if _, err := tx.Exec(`INSERT OR IGNORE INTO quota_preferred_profiles(profile_id)
+         SELECT ?2 FROM quota_preferred_profiles WHERE profile_id = ?1`, oldID, newID); err != nil {
+		return 0, err
+	}
+	if _, err := tx.Exec("DELETE FROM quota_preferred_profiles WHERE profile_id = ?1", oldID); err != nil {
+		return 0, err
+	}
 	if err := tx.Commit(); err != nil {
 		return 0, err
 	}

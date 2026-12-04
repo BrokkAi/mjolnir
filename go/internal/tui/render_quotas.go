@@ -1116,7 +1116,12 @@ func (d *PoolDetail) fiveHourSpans(five *FiveHourDetail, accent chat.Color) []ch
 
 // memberLines is a member's detail rows: its reading, the wrapped 5H and
 // BANK columns, its Fable sub-row, and its notes.
-func (d *PoolDetail) memberLines(member *PoolMember, readings *MemberReadings, selected, refreshing bool, accent chat.Color) []chat.Line {
+func dashboardQuotaPreferred(dashboard *DashboardState, id string) bool {
+	_, preferred := dashboard.QuotaPreferred[id]
+	return preferred
+}
+
+func (d *PoolDetail) memberLines(member *PoolMember, readings *MemberReadings, selected, refreshing, preferred bool, accent chat.Color) []chat.Line {
 	palette := chat.ThemePalette()
 	usable := member.Remaining > 0 && !member.AwaitingReading
 	var nameStyle chat.Style
@@ -1151,6 +1156,9 @@ func (d *PoolDetail) memberLines(member *PoolMember, readings *MemberReadings, s
 	var notes []string
 	if refreshing {
 		notes = append(notes, "refreshing"+chat.ThemeGlyphs().Ellipsis)
+	}
+	if preferred {
+		notes = append(notes, "pinned")
 	}
 	if member.AwaitingReading {
 		notes = append(notes, "reset due, awaiting reading")
@@ -1358,6 +1366,11 @@ func quotaLines(dashboard *DashboardState, width int, now uint64, focused bool) 
 				laid.profileRows = append(laid.profileRows, ProfileRowLine{ID: pool.Members[0].ID, Line: len(laid.lines)})
 			}
 			laid.lines = append(laid.lines, chat.LineFrom(spans...))
+			if !expanded && len(pool.Members) == 1 && dashboardQuotaPreferred(dashboard, pool.Members[0].ID) {
+				laid.profileRows = append(laid.profileRows, ProfileRowLine{ID: pool.Members[0].ID, Line: len(laid.lines)})
+				laid.poolRows = append(laid.poolRows, QuotaRowLine{Row: QuotaRowPool{Key: pool.Key}, Line: len(laid.lines)})
+				laid.lines = append(laid.lines, chat.StyledLine("  pinned", chat.Muted()))
+			}
 			if pool.Missing > 0 {
 				plural := "s"
 				if pool.Missing == 1 {
@@ -1377,7 +1390,8 @@ func quotaLines(dashboard *DashboardState, width int, now uint64, focused bool) 
 				member := &pool.Members[m]
 				var row QuotaRow = QuotaRowLane{Key: pool.Key, ID: member.ID}
 				selected := isSelected(row)
-				for _, line := range detail.memberLines(member, &detail.readings[m], selected, isRefreshing(member.ID), accent) {
+				_, preferred := dashboard.QuotaPreferred[member.ID]
+				for _, line := range detail.memberLines(member, &detail.readings[m], selected, isRefreshing(member.ID), preferred, accent) {
 					laid.poolRows = append(laid.poolRows, QuotaRowLine{Row: row, Line: len(laid.lines)})
 					laid.profileRows = append(laid.profileRows, ProfileRowLine{ID: member.ID, Line: len(laid.lines)})
 					laid.lines = append(laid.lines, line)
@@ -1390,6 +1404,9 @@ func quotaLines(dashboard *DashboardState, width int, now uint64, focused bool) 
 			}
 			id := text.ID
 			label := profileStatus(id, text.Text, dashboard.quotaRefreshing)
+			if _, preferred := dashboard.QuotaPreferred[id]; preferred {
+				label += " · pinned"
+			}
 			var row QuotaRow = QuotaRowProfile{ID: id}
 			selected := isSelected(row)
 			for index, wrapped := range wrapNote(id+": "+label, max(width-2, 0)) {

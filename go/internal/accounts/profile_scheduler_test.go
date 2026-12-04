@@ -5,6 +5,7 @@ package accounts
 import (
 	"fmt"
 	"math"
+	"reflect"
 	"slices"
 	"testing"
 
@@ -262,6 +263,235 @@ func schedulerCloneCandidates(candidates []*ScheduledCandidate) []*ScheduledCand
 		cloned[index] = &copied
 	}
 	return cloned
+}
+
+func TestPreferredProfilesRankWithinTiersAndShareWeightedDraws(t *testing.T) {
+	now := int64(1_000_000)
+	telemetryStore := NewQuotaTelemetryStore()
+	telemetryStore.ReplacePreferredProfiles(map[string]struct{}{"pin": {}})
+	if telemetryStore.SetPreferredProfile("pin", true) {
+		t.Fatal("pinning a pinned profile changes nothing")
+	}
+	if !telemetryStore.SetPreferredProfile("second", true) {
+		t.Fatal("pinning a new profile changes the set")
+	}
+	if !telemetryStore.IsPreferred("second") {
+		t.Fatal("second is pinned")
+	}
+	if !reflect.DeepEqual(telemetryStore.PreferredProfiles(), telemetryStore.Snapshot().PreferredProfiles) {
+		t.Fatal("the snapshot publishes the store's preferences")
+	}
+	if !telemetryStore.SetPreferredProfile("second", false) {
+		t.Fatal("unpinning a pinned profile changes the set")
+	}
+	telemetry := telemetryStore.Snapshot()
+	candidateOf := func(id string, price uint32, short, weekly uint8) *ScheduledCandidate {
+		return scheduledSub(id, core.HarnessKindCodex, "gpt-6.1-terra", nil, schedulerU32(price),
+			[]client.QuotaWindow{
+				schedulerClaudeWindow(short, schedulerI64(now+3600), nil).Windows[0],
+				weekWindow(weekly, now+6*86_400),
+			}, nil, false)
+	}
+	pinned := candidateOf("pin", 20, 100, 100)
+	peer := candidateOf("peer", 200, 100, 100)
+	category := "subtle"
+	context := func(telemetry *QuotaTelemetrySnapshot) *SchedulingContext {
+		return &SchedulingContext{
+			Placement:    PlacementChild,
+			Category:     &category,
+			Telemetry:    telemetry,
+			PowerRanking: PowerRankingSnapshotBaseline(),
+			NowSeconds:   1_000_000,
+		}
+	}
+	scores := prepareScoredPools([]*ScheduledCandidate{cloneScheduled(peer), cloneScheduled(pinned)}, context(&telemetry))
+	if scores[0].item.ProfileID != "pin" || scores[0].tier != 0 || !(scores[0].weight < scores[1].weight) {
+		t.Fatalf("%+v", scores)
+	}
+	drawn := []*ScheduledCandidate{cloneScheduled(peer), cloneScheduled(pinned)}
+	OrderScheduledCandidatesByDraw(&drawn, []float64{0.00001, 1.0}, context(&telemetry))
+	if drawn[0].ProfileID != "pin" {
+		t.Fatalf("%v", scheduledIDs(drawn))
+	}
+
+	// A pin cannot bypass either reserve floor or exhaustion.
+	for _, entry := range []struct {
+		short, weekly uint8
+		expected      *uint8
+	}{
+		{1, 100, schedulerU8(4)},
+		{100, 1, schedulerU8(4)},
+		{0, 100, nil},
+		{100, 0, nil},
+	} {
+		bad := candidateOf("pin", 20, entry.short, entry.weekly)
+		scores := prepareScoredPools([]*ScheduledCandidate{cloneScheduled(bad), cloneScheduled(peer)}, context(&telemetry))
+		var tier *uint8
+		for _, score := range scores {
+			if score.item.ProfileID == "pin" {
+				found := score.tier
+				tier = &found
+				break
+			}
+		}
+		if !reflect.DeepEqual(tier, entry.expected) {
+			t.Fatalf("short %d weekly %d: tier %v, want %v", entry.short, entry.weekly, tier, entry.expected)
+		}
+		drawn := []*ScheduledCandidate{bad, cloneScheduled(peer)}
+		OrderScheduledCandidatesByDraw(&drawn, []float64{0.5, 0.5}, context(&telemetry))
+		if drawn[0].ProfileID != "peer" {
+			t.Fatalf("%v", scheduledIDs(drawn))
+		}
+	}
+	// Measured short-window burn makes the pin runway-unsafe.
+	telemetry.Windows[WindowKey{ProfileID: "pin", CacheIdentity: "id-pin", WindowKind: WindowKindShort5h}] =
+		WindowTelemetry{Trailing60mPctPerHour: 1000.0}
+	drawn = []*ScheduledCandidate{cloneScheduled(pinned), cloneScheduled(peer)}
+	scores = prepareScoredPools(schedulerCloneCandidates(drawn), context(&telemetry))
+	if tier := schedulerScore(t, scores, "pin").tier; tier != 3 {
+		t.Fatalf("tier %d", tier)
+	}
+	OrderScheduledCandidatesByDraw(&drawn, []float64{0.5, 0.5}, context(&telemetry))
+	if drawn[0].ProfileID != "peer" {
+		t.Fatalf("%v", scheduledIDs(drawn))
+	}
+	clear(telemetry.Windows)
+	telemetry.PreferredProfiles["second"] = struct{}{}
+	second := candidateOf("second", 200, 100, 100)
+	scores = prepareScoredPools([]*ScheduledCandidate{cloneScheduled(peer), cloneScheduled(pinned), cloneScheduled(second)}, context(&telemetry))
+	if !scores[0].isPreferred || !scores[1].isPreferred || scores[2].isPreferred {
+		t.Fatalf("%+v", scores)
+	}
+	// Equal uniforms preserve weight ordering; opposing uniforms let the
+	// lighter pin win.
+	for _, entry := range []struct {
+		units  []float64
+		winner string
+	}{{[]float64{0.5, 0.5, 1.0}, "second"}, {[]float64{0.00001, 1.0, 1.0}, "pin"}} {
+		drawn := []*ScheduledCandidate{cloneScheduled(peer), cloneScheduled(pinned), cloneScheduled(second)}
+		OrderScheduledCandidatesByDraw(&drawn, entry.units, context(&telemetry))
+		if drawn[0].ProfileID != entry.winner {
+			t.Fatalf("%v", scheduledIDs(drawn))
+		}
+		if _, preferred := telemetry.PreferredProfiles[drawn[1].ProfileID]; !preferred {
+			t.Fatalf("%v", scheduledIDs(drawn))
+		}
+	}
+}
+
+func TestPreferredBypassesWeeklyPacingAndCrossRoleReserve(t *testing.T) {
+	now := int64(1_000_000)
+	pool := reservePoolID("acct:pin", nil)
+	group := reserveGroupOf(pool)
+	telemetry := reserveSnapshot(
+		[]reserveRoleEntry{{"subtle", RoleReserveFlexible}},
+		nil,
+		[]reserveProfilePool{{"pin", nil, pool}},
+		[]reservePoolAllocation{{pool, reserveAllocationOf(50.0, group)}},
+	)
+	ranking := PowerRankingSnapshotBaseline()
+	candidate := scheduledSub("pin", core.HarnessKindCodex, "gpt-6.1-terra", nil, schedulerU32(200),
+		[]client.QuotaWindow{
+			schedulerClaudeWindow(100, schedulerI64(now+3600), nil).Windows[0],
+			weekWindow(51, now+6*86_400),
+		}, nil, false)
+	category := "subtle"
+	score := func(telemetry *QuotaTelemetrySnapshot) scoredPool[*ScheduledCandidate] {
+		return prepareScoredPools([]*ScheduledCandidate{cloneScheduled(candidate)}, &SchedulingContext{
+			Placement:    PlacementChild,
+			Category:     &category,
+			Telemetry:    telemetry,
+			PowerRanking: ranking,
+			NowSeconds:   now,
+		})[0]
+	}
+	if tier := score(telemetry).tier; tier != 4 {
+		t.Fatalf("tier %d", tier)
+	}
+	telemetry.PreferredProfiles = map[string]struct{}{"pin": {}}
+	if tier := score(telemetry).tier; tier != 0 {
+		t.Fatalf("tier %d", tier)
+	}
+	if score(telemetry).crossRoleReserved {
+		t.Fatal("a pin is not cross-role reserved")
+	}
+	// Isolate ordinary weekly runway failure from the cross-role reserve.
+	telemetry.WeeklyReserves = &CrossRoleReservePlan{}
+	telemetry.Windows = map[WindowKey]WindowTelemetry{
+		{ProfileID: "pin", CacheIdentity: "id-pin", WindowKind: WindowKindLong}: {Trailing60mPctPerHour: 1000.0},
+	}
+	if tier := score(telemetry).tier; tier != 0 {
+		t.Fatalf("tier %d", tier)
+	}
+	clear(telemetry.PreferredProfiles)
+	if tier := score(telemetry).tier; tier != 4 {
+		t.Fatalf("tier %d", tier)
+	}
+}
+
+func TestPreferredGoogleAccountAndAliasOverrideLatchedProfile(t *testing.T) {
+	now := int64(1_000_000)
+	scope := schedulerText("gemini,!argon")
+	pool := reservePoolID("shared", scope)
+	telemetry := reserveSnapshot(nil, nil,
+		[]reserveProfilePool{{"alias", scope, pool}, {"pin", scope, pool}},
+		nil,
+	)
+	telemetry.ActiveGoogleProfile = schedulerText("latched")
+	telemetry.PreferredProfiles = map[string]struct{}{"pin": {}}
+	var candidates []*ScheduledCandidate
+	for _, id := range []string{"latched", "alias", "pin"} {
+		candidates = append(candidates, scheduledSub(id, core.HarnessKindAntigravity, "gemini-4-neon", nil, schedulerU32(200),
+			[]client.QuotaWindow{scopedWeekWindow(80, now+6*86_400, scope)}, nil, false))
+	}
+	category := "subtle"
+	ctx := SchedulingContext{
+		Placement:    PlacementChild,
+		Category:     &category,
+		Telemetry:    telemetry,
+		PowerRanking: PowerRankingSnapshotBaseline(),
+		NowSeconds:   now,
+	}
+	OrderScheduledCandidatesByDraw(&candidates, []float64{0.5, 0.5, 0.5}, &ctx)
+	if candidates[0].ProfileID != "pin" {
+		t.Fatalf("%v", scheduledIDs(candidates))
+	}
+}
+
+func TestPrimaryWeeklyFloorRespectsResetAndAntigravityPool(t *testing.T) {
+	now := int64(1_000_000)
+	report := schedulerClaudeWindow(0, schedulerI64(now+3600), nil)
+	if PrimaryWeeklyAtFloor(&report, now) {
+		t.Fatal("a five-hour window is no weekly floor")
+	}
+	for _, entry := range []struct {
+		remaining uint8
+		reset     *int64
+		expected  bool
+	}{
+		{0, schedulerI64(now + 1), true},
+		{1, nil, true},
+		{2, nil, false},
+		{1, schedulerI64(now), false},
+	} {
+		report.Windows = []client.QuotaWindow{weekWindow(entry.remaining, now+1)}
+		report.Windows[0].ResetsAtEpochSeconds = entry.reset
+		if got := PrimaryWeeklyAtFloor(&report, now); got != entry.expected {
+			t.Fatalf("remaining %d reset %v: %v", entry.remaining, entry.reset, got)
+		}
+	}
+	report.Harness = core.HarnessKindAntigravity
+	report.Windows = []client.QuotaWindow{
+		scopedWeekWindow(90, now+1, schedulerText("claude,gpt")),
+		scopedWeekWindow(1, now+1, schedulerText("gemini,!argon")),
+	}
+	if !PrimaryWeeklyAtFloor(&report, now) {
+		t.Fatal("the Gemini pool is at its floor")
+	}
+	report.Windows = report.Windows[:1]
+	if PrimaryWeeklyAtFloor(&report, now) {
+		t.Fatal("only the Claude/GPT pool remains")
+	}
 }
 
 func TestColdStartPreservesRelativeWeightsAndCentersReservationsOnCategoryDefault(t *testing.T) {

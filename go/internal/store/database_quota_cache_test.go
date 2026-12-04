@@ -32,6 +32,27 @@ func quotaTestClone(t *testing.T, report client.ProfileQuota) client.ProfileQuot
 	return clone
 }
 
+func TestPreferredProfilesPersistIdempotentlyAndMergeOnRename(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "preferred.sqlite3")
+	connection := dtMust(open(path))
+	dtOK(t, quotaCacheSetPreferred(connection, "old", true))
+	dtOK(t, quotaCacheSetPreferred(connection, "old", true))
+	dtOK(t, quotaCacheSetPreferred(connection, "new", true))
+	dtOK(t, connection.Close())
+	dtMust(renameProfileReferencesAt(path, "old", "new"))
+	connection = dtMust(open(path))
+	dtEqual(t, dtMust(quotaCacheLoadPreferred(connection)), map[string]struct{}{"new": {}})
+	dtOK(t, quotaCacheSetPreferred(connection, "new", false))
+	dtOK(t, quotaCacheSetPreferred(connection, "new", false))
+	dtTrue(t, len(dtMust(quotaCacheLoadPreferred(connection))) == 0)
+	dtOK(t, quotaCacheSetPreferred(connection, "old", true))
+	dtOK(t, connection.Close())
+	dtMust(renameProfileReferencesAt(path, "old", "renamed"))
+	connection = dtMust(open(path))
+	defer connection.Close()
+	dtEqual(t, dtMust(quotaCacheLoadPreferred(connection)), map[string]struct{}{"renamed": {}})
+}
+
 func TestQuotaHistoryRetainsRawProbesWhileTheCachePreservesResetTimes(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "quota.sqlite3")
 	connection, err := open(path)

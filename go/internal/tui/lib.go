@@ -729,6 +729,13 @@ type DashboardActionProbeQuotaProfile struct {
 	ProfileID string
 }
 
+// DashboardActionSetQuotaPreferredProfile pins or unpins a profile as
+// preferred for load balancing until weekly quota hits the floor.
+type DashboardActionSetQuotaPreferredProfile struct {
+	ProfileID string
+	Preferred bool
+}
+
 type DashboardActionOpenResumeDialog struct{}
 
 type DashboardActionOpenFilteredResumeDialog struct {
@@ -1007,6 +1014,7 @@ func (DashboardActionDismissNotification) isDashboardAction()            {}
 func (DashboardActionDismissNotifications) isDashboardAction()           {}
 func (DashboardActionSetSessionNotificationsIgnored) isDashboardAction() {}
 func (DashboardActionProbeQuotaProfile) isDashboardAction()              {}
+func (DashboardActionSetQuotaPreferredProfile) isDashboardAction()       {}
 func (DashboardActionOpenResumeDialog) isDashboardAction()               {}
 func (DashboardActionOpenFilteredResumeDialog) isDashboardAction()       {}
 func (DashboardActionImportSession) isDashboardAction()                  {}
@@ -1421,6 +1429,7 @@ type DashboardState struct {
 	state           Tracked[core.StateState]
 	quotas          map[string]client.ProfileQuota
 	quotaRefreshing map[string]struct{}
+	QuotaPreferred  map[string]struct{}
 	sessionDetails  Tracked[map[string]*SessionDetail]
 	// unreachableSessions are sessions whose relay worker the controller
 	// currently cannot reach. Their summary band renders red so an
@@ -1817,6 +1826,7 @@ func NewDashboardState(config core.Config, state core.StateState, quotas map[str
 		state:                      NewTracked(state),
 		quotas:                     quotas,
 		quotaRefreshing:            map[string]struct{}{},
+		QuotaPreferred:             map[string]struct{}{},
 		sessionDetails:             NewTracked(map[string]*SessionDetail{}),
 		unreachableSessions:        NewTracked(map[string]struct{}{}),
 		sessionReviewsField:        NewTracked(map[string][]client.RuntimeReviewView{}),

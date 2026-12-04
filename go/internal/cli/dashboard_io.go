@@ -509,6 +509,10 @@ type dashboardIoUpdateArchiveSpacePreviewed struct {
 	err           error
 }
 
+type dashboardIoUpdateQuotaPreferredSaved struct {
+	err error
+}
+
 type dashboardIoUpdateSpinnerStyleSaved struct {
 	config core.Config
 	err    error
@@ -753,6 +757,7 @@ func (dashboardIoUpdateAvailabilityCheckRequested) isDashboardIoUpdate()    {}
 func (dashboardIoUpdateBuildCachePreviewed) isDashboardIoUpdate()           {}
 func (dashboardIoUpdateMbxInstalled) isDashboardIoUpdate()                  {}
 func (dashboardIoUpdateArchiveSpacePreviewed) isDashboardIoUpdate()         {}
+func (dashboardIoUpdateQuotaPreferredSaved) isDashboardIoUpdate()           {}
 func (dashboardIoUpdateSpinnerStyleSaved) isDashboardIoUpdate()             {}
 func (dashboardIoUpdateTerminalDraft) isDashboardIoUpdate()                 {}
 func (dashboardIoUpdateReadReceipt) isDashboardIoUpdate()                   {}

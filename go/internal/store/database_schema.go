@@ -4966,6 +4966,28 @@ CREATE INDEX IF NOT EXISTS idx_role_assignment_changes_time ON role_assignment_c
 			return err
 		}
 	}
+	// Revision 170 is compatible: an additive preference table that older
+	// readers and writers leave untouched.
+	if version < 170 {
+		if err := func() error {
+			transaction, err := connection.BeginWith(TransactionImmediate)
+			if err != nil {
+				return err
+			}
+			defer transaction.Rollback()
+			if _, err := transaction.Exec(`CREATE TABLE IF NOT EXISTS quota_preferred_profiles (
+                 profile_id TEXT PRIMARY KEY NOT NULL
+             );
+             INSERT INTO schema_migrations(version, applied_at)
+                 VALUES (170, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
+             PRAGMA user_version=170;`); err != nil {
+				return err
+			}
+			return transaction.Commit()
+		}(); err != nil {
+			return err
+		}
+	}
 
 	/// Trigger body that removes a gone session's rows. `gone` is `OLD` or `NEW`.
 	///

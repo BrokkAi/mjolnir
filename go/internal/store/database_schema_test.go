@@ -1467,6 +1467,24 @@ func TestGithubTimelineMigrationResetsProgressAndKeepsWatches(t *testing.T) {
 	schemaTestMustFail(t, state.ensureSupportedBy(84), "a revision-84 build")
 }
 
+func TestRevision170PreferencesAreAdditiveAndSurviveReopening(t *testing.T) {
+	directory := t.TempDir()
+	path := filepath.Join(directory, "170.sqlite3")
+	connection, err := openWriter(path)
+	schemaTestMust(t, err)
+	schemaTestExec(t, connection, "DROP TABLE quota_preferred_profiles; DELETE FROM schema_migrations WHERE version=170; PRAGMA user_version=169;")
+	schemaTestMust(t, migrateSchema(connection, nil))
+	state := schemaTestState(t, connection)
+	schemaTestExpectState(t, state, 170, 169)
+	schemaTestMust(t, state.ensureSupportedBy(169))
+	schemaTestExec(t, connection, "INSERT INTO quota_preferred_profiles(profile_id) VALUES (?1)", "pinned")
+	schemaTestMust(t, connection.Close())
+	connection = schemaTestWriter(t, path)
+	if profile := schemaTestText(t, connection, "SELECT profile_id FROM quota_preferred_profiles"); profile != "pinned" {
+		t.Fatalf("profile %q", profile)
+	}
+}
+
 func TestRevision169InPlaceDestinationCommittedRoundTripsAndRefusesRevision168(t *testing.T) {
 	directory := t.TempDir()
 	path := filepath.Join(directory, "169.sqlite3")
