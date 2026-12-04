@@ -9188,7 +9188,7 @@ mod reader_tests {
         let connection = open_writer(&path).unwrap();
         let state = read_schema_state(&connection).unwrap();
         assert_eq!(state.revision, SCHEMA_VERSION);
-        assert_eq!(state.minimum_compatible, Some(MIRROR_SEAL_REVISION));
+        assert_eq!(state.minimum_compatible, Some(MINIMUM_COMPATIBLE_VERSION));
         assert!(state.ensure_supported_by(172).is_err());
         let stored: (i64, String) = connection
             .query_row(
