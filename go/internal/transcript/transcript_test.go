@@ -593,7 +593,7 @@ func TestGoldenTranscriptToolRowSummary(t *testing.T) {
 
 	for _, row := range []struct {
 		label   string
-		command []string
+		command any
 	}{
 		{"git registered verb", []string{"git", "--no-pager", "status", "--short"}},
 		{"cargo registered verb", []string{"cargo", "+nightly", "test", "--package", "hel"}},
@@ -603,6 +603,14 @@ func TestGoldenTranscriptToolRowSummary(t *testing.T) {
 		{"uv registered namespace", []string{"uv", "--project", "app", "pip", "install", "ruff"}},
 		{"rustup registered namespace", []string{"rustup", "toolchain", "list"}},
 		{"npm registered namespace", []string{"npm", "--prefix", "web", "run", "build"}},
+		{"mj ec2 shell command", "mj --instance transcript-depth ec2 list --json"},
+		{"mj ec2 argv command", []string{"mj", "ec2", "destroy", "builder"}},
+		{"mj image shell command", "mj image build --target builder"},
+		{"mj ui argv command", []string{"mj", "-itranscript-depth", "ui", "show", "abc123"}},
+		{"mj doctor shell command", "mj doctor instructions --platform linux"},
+		{"mj group without subcommand", "mj doctor --json"},
+		{"mj dynamic subcommand", `mj ec2 "$action" builder`},
+		{"mj positional argument", "mj message --session abc123 'check the build'"},
 	} {
 		transcriptAppendToolRow(&output, row.label,
 			newTranscriptTestCall("argv", "Bash").kind(acp.ToolKindExecute).rawInput(transcriptCommand(row.command)).build())
@@ -714,6 +722,7 @@ func TestGoldenTranscriptToolRowSummary(t *testing.T) {
 	}{
 		{"cached wrapper summary", "nice -n 10 timeout 30 git status", "nice timeout", 4},
 		{"cached ssh summary", "ssh builder 'git status'", "ssh", 5},
+		{"cached mj ec2 summary", "mj ec2 tune builder", "mj ec2", 11},
 	} {
 		cached := newTranscriptTestCall("cached-wrapper", "Bash").kind(acp.ToolKindExecute).
 			rawInput(transcriptCommand(row.command)).build()

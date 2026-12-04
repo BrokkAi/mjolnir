@@ -43,7 +43,7 @@ const unnamedCommandSummary = "…"
 
 // ToolSummaryVersion is the parser-rule version stored with cached tool
 // summaries.
-const ToolSummaryVersion uint8 = 11
+const ToolSummaryVersion uint8 = 12
 
 const errorLineBytes = 256
 const editSnippetBytes = 512
@@ -1398,7 +1398,7 @@ func allowsSecondVerb(basename, firstVerb string) bool {
 	case "mbx":
 		return in("cache", "explain", "settings")
 	case "mj":
-		return in("daemon", "import", "recover", "review", "setup", "workspaces")
+		return in("daemon", "doctor", "ec2", "image", "import", "recover", "review", "setup", "ui", "workspaces")
 	case "rustup":
 		return in("component", "override", "target", "toolchain")
 	}
