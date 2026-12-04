@@ -135,6 +135,8 @@ func TestRelayWireWritesEmptyCollectionsAsSerdeDoes(t *testing.T) {
 		"peer_mailbox_accepted":     `{"command_id":"","ordinal":0}`,
 		"subagent_requests_claimed": `{"claimed":[]}`,
 		"set_review_open":           `{"open":false}`,
+		"sync_prepared":             `{"prepare_id":"","files":[],"worker_fields_ordinal":0,"git":[]}`,
+		"sync_range":                `{"data":""}`,
 		"record_local_handback":     `{"handback":{"command_id":"","message":"","recorded_at_ms":0}}`,
 		"record_local_finish":       `{"receipt":{"completed_ordinal":0,"command_id":"","event_key":"","identity":{"kind":"turn","start_position":0,"completed_ordinal":0,"state":""}}}`,
 	}
