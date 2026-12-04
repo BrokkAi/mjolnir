@@ -303,7 +303,7 @@ impl Controller {
                         if let Some(relay) = held_relay.as_mut() {
                             if exclusivity.close_purpose().is_some() {
                                 super::checkpoint::begin_close_barrier(
-                                    relay, session_id, previous.harness_kind, exclusivity,
+                                    admission, relay, session_id, previous.harness_kind, exclusivity,
                                     super::checkpoint::CHECKPOINT_BARRIER_TIMEOUT, None,
                                 ).await?;
                             } else if relay.sync_snapshot().await?.operational.execution == RelayExecutionState::Running {
@@ -585,6 +585,8 @@ impl Controller {
         operation: &'static str,
         repositories: Option<Vec<mj_core::relay::SyncRepository>>,
         history_only: bool,
+        consent: &mj_core::suspend_consent::SuspendConsent,
+        move_keep: Option<&mj_core::session_keep::MoveKeep>,
         executor: &(impl CommandExecutor + Sync),
         manager: Option<&SessionManagerControl>,
         origin_delta: &mut Option<OriginDeltaSuspend>,
@@ -707,6 +709,7 @@ impl Controller {
                     .await);
             }
             let (snapshot, command_id) = match super::checkpoint::begin_close_barrier(
+                admission,
                 relay,
                 session_id,
                 previous.harness_kind,
@@ -771,6 +774,16 @@ impl Controller {
             handoff || attempt.is_some(),
             "final suspend sync requires quiescence"
         );
+        if !handoff
+            && let Err(error) =
+                self.check_origin_delta_preflight(session_id, consent, move_keep, executor)
+        {
+            return Err(self
+                .rollback_final_capture(
+                    admission, session_id, executor, manager, attempt, previous, held_relay, error,
+                )
+                .await);
+        }
         let Some(manager) = manager else {
             let error = anyhow::anyhow!("final suspend sync requires a session manager");
             return Err(self
@@ -2284,7 +2297,7 @@ impl Controller {
                 && origin_delta
                     .as_ref()
                     .is_some_and(|attempt| !attempt.accepted());
-            let _capture_consent = match preflight_result {
+            let capture_consent = match preflight_result {
                 Ok(consent) => consent,
                 Err(error) => {
                     if let Some(attempt) =
@@ -2353,6 +2366,8 @@ impl Controller {
                             || checkpoint_export_policy == CheckpointExportPolicy::HistoryOnly)
                             .then(Vec::new),
                         checkpoint_export_policy == CheckpointExportPolicy::HistoryOnly,
+                        consent,
+                        capture_consent.move_keep.as_ref(),
                         executor,
                         manager,
                         &mut origin_delta,
@@ -4730,17 +4745,13 @@ fn verify_published_suspend_mirror(
         ensure!(
             manifest.repositories_covered.is_empty()
                 && manifest.git_ordinals.is_empty()
+                && manifest.retained_checkouts.is_empty()
                 && manifest.git_ordinal.is_none()
                 && manifest
                     .files
                     .iter()
                     .all(|file| !file.path.starts_with("git/")),
             "history-only mirror contains Git"
-        );
-    } else {
-        ensure!(
-            super::resume::mirror_missing_repositories(record, config, mirror)?.is_empty(),
-            "mirror is missing repositories"
         );
     }
     let directory = mj_core::config::DataLayout::current().session_mirror_build_dir(session_id, "");
@@ -4756,13 +4767,25 @@ fn verify_published_suspend_mirror(
         .targets
         .get(&record.target_template_id)
         .and_then(|target| super::worktree::managed_worktree_target(target).ok());
+    let owner_checkout = record
+        .project_directory
+        .as_deref()
+        .or_else(|| worktree.map(|w| w.worktree_root.as_path()));
     super::resume::validate_mirror_git_preflight(
         &directory,
         manifest,
         worktree,
         destination.as_ref(),
+        destination.as_ref().zip(owner_checkout),
+        &record.target_template_id,
         executor,
     )?;
+    if !history_only {
+        ensure!(
+            super::resume::mirror_missing_repositories(record, config, mirror)?.is_empty(),
+            "mirror is missing repositories"
+        );
+    }
     Ok(())
 }
 

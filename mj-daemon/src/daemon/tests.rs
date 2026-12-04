@@ -6503,6 +6503,15 @@ async fn restart_intent_checks_cancellation_and_records_its_sealed_checkpoint() 
         saved[0].checkpoint_sha256.as_deref(),
         Some("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
     );
+    mj_controller::database::publish_generation("session-1", 1, 0, "cancel-test", "{}", true)
+        .unwrap();
+    mj_controller::database::record_suspend_generation("session-1", 1, false).unwrap();
+    mj_controller::database::finish_session_restart("session-1", "superseded").unwrap();
+    assert!(
+        mj_controller::database::load_suspend_generation("session-1")
+            .unwrap()
+            .is_some()
+    );
     state
         .cancel_lifecycle_with_intent("session-1")
         .await
@@ -6528,6 +6537,11 @@ async fn restart_intent_checks_cancellation_and_records_its_sealed_checkpoint() 
         mj_controller::database::load_session_restarts()
             .unwrap()
             .is_empty()
+    );
+    assert!(
+        mj_controller::database::load_suspend_generation("session-1")
+            .unwrap()
+            .is_none()
     );
 
     let session = runtime_test_session(
@@ -6619,6 +6633,9 @@ async fn restart_intent_checks_cancellation_and_records_its_sealed_checkpoint() 
         true,
     )
     .unwrap();
+    mj_controller::database::publish_generation(&session.id, 1, 0, "cancel-recovery", "{}", true)
+        .unwrap();
+    mj_controller::database::record_suspend_generation(&session.id, 1, false).unwrap();
     mj_controller::database::request_session_restart_cancel(&session.id, &intent.operation_id)
         .unwrap();
     assert!(
@@ -6632,6 +6649,11 @@ async fn restart_intent_checks_cancellation_and_records_its_sealed_checkpoint() 
         mj_controller::database::load_session_restarts()
             .unwrap()
             .is_empty()
+    );
+    assert!(
+        mj_controller::database::load_suspend_generation(&session.id)
+            .unwrap()
+            .is_none()
     );
     assert_eq!(
         mj_controller::database::load_state().unwrap().sessions[&session.id].state,

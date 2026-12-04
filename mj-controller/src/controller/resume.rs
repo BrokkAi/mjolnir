@@ -87,6 +87,7 @@ enum RestoreSourceId {
 
 #[derive(Debug, Clone)]
 pub(super) struct SelectedMirror {
+    pub generation: i64,
     pub build_dir: String,
     pub manifest_sha256: String,
     pub published_at: String,
@@ -97,6 +98,7 @@ impl From<&crate::database::SessionMirrorRecord> for SelectedMirror {
     fn from(mirror: &crate::database::SessionMirrorRecord) -> Self {
         use sha2::Digest;
         Self {
+            generation: mirror.generation,
             build_dir: mirror.build_dir.clone(),
             manifest_sha256: mj_core::hex::lower_hex(sha2::Sha256::digest(
                 mirror.manifest_json.as_bytes(),
@@ -174,11 +176,15 @@ pub(super) fn mirror_missing_repositories(
                     .git_capture_times
                     .as_ref()
                     .is_none_or(|times| times.contains_key("")));
-        return Ok(if reported && has_git_parts(primary) {
-            Vec::new()
-        } else {
-            vec![primary.to_owned()]
-        });
+        return Ok(
+            if (reported && has_git_parts(primary))
+                || manifest.retained_checkouts.contains_key(primary)
+            {
+                Vec::new()
+            } else {
+                vec![primary.to_owned()]
+            },
+        );
     };
     let mut covered = if manifest.repositories_covered.is_empty()
         && manifest
@@ -191,6 +197,7 @@ pub(super) fn mirror_missing_repositories(
         manifest.repositories_covered.clone()
     };
     covered.retain(|id| has_git_parts(id));
+    covered.extend(manifest.retained_checkouts.keys().cloned());
     if let Some(project) = &session.project {
         covered.extend(project.plain_directories.iter().cloned());
     }
@@ -475,6 +482,7 @@ pub(super) fn select_restore_source(
             let bundle = session.project_bundle(config);
             let manifest = verified.manifest();
             let mut complete = std::collections::HashSet::new();
+            complete.extend(manifest.retained_checkouts.keys().cloned());
             for file in &manifest.files {
                 if let Some((id, "metadata.json")) =
                     mj_checkpoint::mirror::git_part(&file.path, &primary)
@@ -578,6 +586,8 @@ pub(super) fn validate_mirror_git_preflight(
     manifest: &mj_checkpoint::mirror::Manifest,
     worktree: Option<&mj_core::state::ManagedWorktree>,
     destination: Option<&mj_core::state::ManagedWorktreeTarget>,
+    retained_owner: Option<(&mj_core::state::ManagedWorktreeTarget, &Path)>,
+    owner_name: &str,
     executor: &impl CommandExecutor,
 ) -> Result<()> {
     #[derive(serde::Deserialize)]
@@ -621,7 +631,7 @@ pub(super) fn validate_mirror_git_preflight(
         )?;
         if let Some(origin) = metadata.origin_url.as_deref() {
             validate_snapshot_origin(
-                origin,
+                SnapshotOrigin::Configured(origin),
                 &metadata.prerequisites,
                 worktree,
                 destination,
@@ -633,16 +643,105 @@ pub(super) fn validate_mirror_git_preflight(
             );
         }
     }
+    for checkout in manifest.retained_checkouts.values() {
+        validate_snapshot_origin(
+            SnapshotOrigin::Retained {
+                checkout,
+                owner: retained_owner,
+                owner_name,
+            },
+            &[],
+            worktree,
+            destination,
+            executor,
+        )?;
+    }
     Ok(())
 }
 
+pub(super) fn validate_mirror_restore_location(
+    session: &SessionRecord,
+    config: &Config,
+    target_id: &str,
+    manifest: &mj_checkpoint::mirror::Manifest,
+    executor: &impl CommandExecutor,
+) -> Result<()> {
+    let owner = config
+        .targets
+        .get(&session.target_template_id)
+        .and_then(|target| managed_worktree_target(target).ok());
+    let destination = config
+        .targets
+        .get(target_id)
+        .and_then(|target| managed_worktree_target(target).ok());
+    let worktree = session.managed_worktree.as_deref();
+    let checkout = session
+        .project_directory
+        .as_deref()
+        .or_else(|| worktree.map(|w| w.worktree_root.as_path()));
+    let directory =
+        mj_core::config::DataLayout::current().session_mirror_build_dir(&session.id, "");
+    validate_mirror_git_preflight(
+        &directory,
+        manifest,
+        worktree,
+        destination.as_ref(),
+        owner.as_ref().zip(checkout),
+        &session.target_template_id,
+        executor,
+    )
+}
+
+enum SnapshotOrigin<'a> {
+    Configured(&'a str),
+    Retained {
+        checkout: &'a Path,
+        owner: Option<(&'a mj_core::state::ManagedWorktreeTarget, &'a Path)>,
+        owner_name: &'a str,
+    },
+}
+
 fn validate_snapshot_origin(
-    origin: &str,
+    origin: SnapshotOrigin<'_>,
     prerequisites: &[String],
     worktree: Option<&mj_core::state::ManagedWorktree>,
     destination: Option<&mj_core::state::ManagedWorktreeTarget>,
     executor: &impl CommandExecutor,
 ) -> Result<()> {
+    if let SnapshotOrigin::Retained {
+        checkout,
+        owner,
+        owner_name,
+    } = origin
+    {
+        let (owner_target, owner_checkout) = owner
+            .with_context(|| format!("this repository has no remote; resume on {owner_name}"))?;
+        let destination = destination
+            .filter(|target| target.same_location(owner_target))
+            .with_context(|| format!("this repository has no remote; resume on {owner_name}"))?;
+        ensure!(
+            owner_checkout.starts_with(checkout),
+            "this repository has no remote; resume on {owner_name}"
+        );
+        let command = super::worktree::managed_git_command(
+            SshTrafficClass::Control,
+            destination,
+            checkout,
+            ["rev-parse", "--git-dir"],
+            "check retained checkout",
+        );
+        let output = executor
+            .execute(&command)
+            .context("retained checkout host is unreachable")?;
+        ensure!(
+            output.status == 0,
+            "this repository has no remote; resume on {owner_name} with its retained checkout"
+        );
+        return Ok(());
+    }
+    let SnapshotOrigin::Configured(origin) = origin else {
+        unreachable!()
+    };
     let network_error = match mj_core::remote_git::validate_network_url(origin) {
         Ok(()) => return Ok(()),
         Err(error) => error,
@@ -1022,11 +1121,19 @@ impl Controller {
                 .targets
                 .get(target_id)
                 .and_then(|target| managed_worktree_target(target).ok());
+            let owner_target = self
+                .config
+                .targets
+                .get(&session.target_template_id)
+                .and_then(|target| managed_worktree_target(target).ok());
+            let owner_checkout = checkout.project_directory();
             validate_mirror_git_preflight(
                 &session_dir,
                 &manifest,
                 checkout.managed_worktree(),
                 destination.as_ref(),
+                owner_target.as_ref().zip(owner_checkout.as_deref()),
+                &session.target_template_id,
                 executor,
             )?;
             let receipt = ResumeRepositorySourceReceipt {
@@ -1297,7 +1404,7 @@ impl Controller {
                     .get(target_id)
                     .and_then(|target| managed_worktree_target(target).ok());
                 validate_snapshot_origin(
-                    origin,
+                    SnapshotOrigin::Configured(origin),
                     &delta.prerequisites,
                     checkout.managed_worktree(),
                     destination.as_ref(),
@@ -3230,6 +3337,10 @@ impl Controller {
             None
         };
         let mut selection = select_restore_source(&source_record, &self.config, if matches!(&condition, Some(ResumeEnvironment::CheckoutMissing)) { RestoreScope::GitOnly } else { RestoreScope::FullRestore }, pinned_generation,)?;
+        if let Some(mirror) = selection.mirror.as_ref().filter(|mirror| !mirror.manifest().retained_checkouts.is_empty()) {
+            let owner = move_operation.as_deref().and_then(|op| op.recovery_session.as_ref()).unwrap_or(&source_record);
+            validate_mirror_restore_location(owner, &self.config, target_id, mirror.manifest(), executor)?;
+        }
         let selected_source = selection.source.clone();
         if self.state.environment_owner_id(session_id)
             .is_some_and(|owner| owner != session_id && !self.state.sessions.contains_key(owner))
@@ -3336,6 +3447,7 @@ impl Controller {
         // target, capture source placement & keep directory BEFORE the session
         // record is updated for the destination.
         let direct_move_source = if let Some(operation) = move_operation.as_deref()
+            && (operation.source_snapshot.is_some() || operation.checkpoint.is_none())
         {
             let source_record = operation.recovery_session.as_ref().unwrap_or(&previous);
             let source_locator = operation.source_target.as_ref()

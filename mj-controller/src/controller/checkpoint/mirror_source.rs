@@ -10,6 +10,7 @@ pub(in crate::controller) struct PreparedMirrorArchive {
     pub mailbox: mj_core::archive::CanonicalMailbox,
     pub worker_fields_ordinal: u64,
     pub frontier: u64,
+    pub settled_sealed_cut: bool,
 }
 
 impl Controller {
@@ -54,7 +55,9 @@ impl Controller {
                     && (manifest.history_only
                         || plain
                         || (!borrowed
-                            && if manifest.repositories_covered.is_empty() {
+                            && if manifest.retained_checkouts.contains_key(id) {
+                                true
+                            } else if manifest.repositories_covered.is_empty() {
                                 id == &primary
                             } else {
                                 manifest.repositories_covered.contains(id)
@@ -62,6 +65,7 @@ impl Controller {
             })
             .map(
                 |(id, relative_destination, base_commit)| mj_core::archive::RepositoryMetadata {
+                    review_refs_metadata_only: manifest.retained_checkouts.contains_key(&id),
                     id,
                     relative_destination,
                     checkout_subdirectory: None,
@@ -72,7 +76,6 @@ impl Controller {
                     base_commit,
                     head_commit: String::new(),
                     branch: None,
-                    review_refs_metadata_only: false,
                     review_baseline_ref: None,
                     saved_refs: Default::default(),
                     stash_stack: Vec::new(),
@@ -127,6 +130,7 @@ impl Controller {
                     .mirror_fields
                     .clone()
                     .context("selected mirror fields were not verified")?,
+                Some(generation.generation),
             )?;
         let (primary, mut repositories) =
             self.mirror_repository_templates(record, manifest, &selection.missing_repositories)?;
@@ -200,6 +204,7 @@ impl Controller {
             mailbox: prepared.seed_mailbox,
             worker_fields_ordinal: manifest.worker_fields_ordinal,
             frontier,
+            settled_sealed_cut: prepared.settled_sealed_cut,
         })
     }
 }

@@ -4789,6 +4789,7 @@ fn mirror_archive_trims_published_logs_and_removes_staging() {
         git: GitCapture::Borrowed,
         git_ordinal: None,
         git_ordinals: Default::default(),
+        retained_checkouts: Default::default(),
         git_capture_times: None,
         history_only: false,
         git_notices: vec![],

@@ -90,6 +90,7 @@ impl BarrierBusyPolicy {
 
 /// Open the close barrier and check the same idle predicate on both sides.
 pub(in crate::controller) async fn begin_close_barrier(
+    admission: &crate::recovery_gate::SessionAdmission,
     relay: &mut ControllerRelayLease,
     session_id: &str,
     harness: HarnessKind,
@@ -97,11 +98,15 @@ pub(in crate::controller) async fn begin_close_barrier(
     timeout: Duration,
     operation_id: Option<&str>,
 ) -> Result<(ManagedSessionSnapshot, String)> {
+    let mut quota_recovery = None;
     if let Some(purpose) = exclusivity.close_purpose() {
         let snapshot = relay.connection_mut().sync().await?;
         if !snapshot.operational.safe_to_move(harness, purpose) {
             relay.end_latch();
             return Err(CheckpointDeferred::harness_busy().into());
+        }
+        if exclusivity == LatchExclusivity::Quota {
+            quota_recovery = Some(quota_move_recovery(&snapshot.operational)?.clone());
         }
     }
     let command_id = new_command_id("checkpoint")?;
@@ -136,7 +141,78 @@ pub(in crate::controller) async fn begin_close_barrier(
             return Err(CheckpointDeferred::harness_busy().into());
         }
     }
+    if let Some(expected) = &quota_recovery
+        && let Err(error) = validate_quota_move_recovery(expected, &snapshot.operational)
+    {
+        relay.cancel_abandoned_barrier(admission).await?;
+        return Err(error);
+    }
     Ok((snapshot, command_id))
+}
+
+fn validate_quota_move_recovery(
+    expected: &mj_core::continuation::QuotaRecovery,
+    operational: &mj_core::relay::RelayOperationalState,
+) -> Result<()> {
+    ensure!(
+        quota_move_recovery(operational).ok() == Some(expected),
+        "quota Move recovery changed before source close"
+    );
+    Ok(())
+}
+
+fn quota_move_recovery(
+    operational: &mj_core::relay::RelayOperationalState,
+) -> Result<&mj_core::continuation::QuotaRecovery> {
+    let continuation = &operational.continuation;
+    let recovery = continuation
+        .quota_recovery
+        .as_ref()
+        .context("quota Move recovery was superseded")?;
+    ensure!(
+        !continuation.quota_suppressed
+            && !recovery.submitted
+            && continuation.user_command_id.as_deref() == Some(recovery.user_command_id.as_str())
+            && continuation.completed_command_id.as_deref()
+                == Some(recovery.completed_command_id.as_str()),
+        "quota Move recovery was superseded"
+    );
+    Ok(recovery)
+}
+
+#[cfg(test)]
+mod quota_tests {
+    use super::*;
+
+    #[test]
+    fn quota_recovery_must_still_identify_the_same_turn_after_the_barrier() {
+        let root = tempfile::tempdir().unwrap();
+        let relay = mj_worker::relay::DurableRelay::open(root.path(), "quota-cut", "test").unwrap();
+        let mut operational = relay.operational_state();
+        operational.continuation.user_command_id = Some("prompt".into());
+        operational.continuation.completed_command_id = Some("turn".into());
+        let expected = mj_core::continuation::QuotaRecovery {
+            user_command_id: "prompt".into(),
+            completed_command_id: "turn".into(),
+            profile_id: "profile".into(),
+            reset_at_ms: None,
+            retry_at_ms: None,
+            notice: "retry".into(),
+            submitted: false,
+        };
+        operational.continuation.quota_recovery = Some(expected.clone());
+        validate_quota_move_recovery(&expected, &operational).unwrap();
+        operational
+            .continuation
+            .quota_recovery
+            .as_mut()
+            .unwrap()
+            .profile_id = "new-profile".into();
+        assert!(validate_quota_move_recovery(&expected, &operational).is_err());
+        operational.continuation.quota_recovery = Some(expected.clone());
+        operational.continuation.quota_suppressed = true;
+        assert!(validate_quota_move_recovery(&expected, &operational).is_err());
+    }
 }
 
 pub(in crate::controller) async fn wait_for_checkpoint_barrier(

@@ -166,6 +166,7 @@ mod mirror_tests {
             git: GitCapture::Captured,
             git_ordinal: None,
             git_ordinals: Default::default(),
+            retained_checkouts: Default::default(),
             git_capture_times: None,
             history_only: false,
             git_notices: vec![],
@@ -543,6 +544,7 @@ mod mirror_tests {
             git: GitCapture::Borrowed,
             git_ordinal: None,
             git_ordinals: Default::default(),
+            retained_checkouts: Default::default(),
             git_capture_times: None,
             history_only: false,
             git_notices: vec![],
@@ -2416,17 +2418,35 @@ fn mirror_restore_preflight_reads_repository_parts() {
         git: GitCapture::Captured,
         git_ordinal: Some(1),
         git_ordinals: Default::default(),
+        retained_checkouts: Default::default(),
         git_capture_times: None,
         history_only: false,
         git_notices: vec![],
     };
-    validate_mirror_git_preflight(dir.path(), &manifest, None, None, &ProcessExecutor).unwrap();
+    validate_mirror_git_preflight(
+        dir.path(),
+        &manifest,
+        None,
+        None,
+        None,
+        "test",
+        &ProcessExecutor,
+    )
+    .unwrap();
     let mut incomplete = manifest.clone();
     incomplete
         .files
         .retain(|f| f.path != "git/second/checkout.json");
     assert!(
-        validate_mirror_git_preflight(dir.path(), &incomplete, None, None, &ProcessExecutor)
-            .is_err()
+        validate_mirror_git_preflight(
+            dir.path(),
+            &incomplete,
+            None,
+            None,
+            None,
+            "test",
+            &ProcessExecutor
+        )
+        .is_err()
     );
 }

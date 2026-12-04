@@ -87,6 +87,7 @@ fn originless_clone_mirror_verifies_and_restores_on_its_source_host() {
         git: GitCapture::Captured,
         git_ordinal: Some(0),
         git_ordinals: Default::default(),
+        retained_checkouts: Default::default(),
         git_capture_times: None,
         history_only: false,
         git_notices: vec![],
@@ -96,6 +97,8 @@ fn originless_clone_mirror_verifies_and_restores_on_its_source_host() {
         &manifest,
         Some(worktree),
         Some(&worktree.target),
+        None,
+        "test",
         &ProcessExecutor,
     )
     .unwrap();
@@ -106,6 +109,8 @@ fn originless_clone_mirror_verifies_and_restores_on_its_source_host() {
         &manifest,
         Some(&missing_source),
         Some(&worktree.target),
+        None,
+        "test",
         &ProcessExecutor,
     )
     .unwrap();
@@ -115,13 +120,15 @@ fn originless_clone_mirror_verifies_and_restores_on_its_source_host() {
             &manifest,
             Some(worktree),
             None,
+            None,
+            "test",
             &ProcessExecutor
         )
         .is_err()
     );
     assert!(
         validate_snapshot_origin(
-            source.path().to_str().unwrap(),
+            SnapshotOrigin::Configured(source.path().to_str().unwrap()),
             &["0000000000000000000000000000000000000001".into()],
             Some(worktree),
             Some(&worktree.target),
@@ -129,6 +136,38 @@ fn originless_clone_mirror_verifies_and_restores_on_its_source_host() {
         )
         .is_err()
     );
+    let retained = mj_checkpoint::mirror::Manifest {
+        files: vec![],
+        repositories_covered: vec![],
+        primary_repository: Some("project".into()),
+        git: GitCapture::Retained {
+            checkout: checkout.clone(),
+        },
+        git_ordinal: None,
+        retained_checkouts: [("project".into(), checkout.clone())].into_iter().collect(),
+        ..manifest.clone()
+    };
+    validate_mirror_git_preflight(
+        mirror.path(),
+        &retained,
+        Some(worktree),
+        Some(&worktree.target),
+        Some((&worktree.target, checkout)),
+        "local-mirror",
+        &ProcessExecutor,
+    )
+    .unwrap();
+    let error = validate_mirror_git_preflight(
+        mirror.path(),
+        &retained,
+        Some(worktree),
+        None,
+        Some((&worktree.target, checkout)),
+        "local-mirror",
+        &ProcessExecutor,
+    )
+    .unwrap_err();
+    assert!(format!("{error:#}").contains("this repository has no remote; resume on local-mirror"));
     let restored = source.path().join("restored");
     test_git(
         source.path(),
@@ -144,6 +183,19 @@ fn originless_clone_mirror_verifies_and_restores_on_its_source_host() {
     assert_eq!(
         std::fs::read(restored.join("nested/file.txt")).unwrap(),
         b"dirty\n"
+    );
+    std::fs::remove_dir_all(checkout).unwrap();
+    assert!(
+        validate_mirror_git_preflight(
+            mirror.path(),
+            &retained,
+            Some(worktree),
+            Some(&worktree.target),
+            Some((&worktree.target, checkout)),
+            "local-mirror",
+            &ProcessExecutor,
+        )
+        .is_err()
     );
 }
 
@@ -227,6 +279,7 @@ fn multi_repo_live_mirror_restore_selects_newest_complete_source() {
         git: mj_core::relay::GitCapture::Borrowed,
         git_ordinal: None,
         git_ordinals: Default::default(),
+        retained_checkouts: Default::default(),
         git_capture_times: None,
         history_only: false,
         git_notices: Vec::new(),
@@ -465,6 +518,7 @@ fn restore_source_verification_falls_back_and_reports_every_failure() {
         git: mj_core::relay::GitCapture::Borrowed,
         git_ordinal: None,
         git_ordinals: Default::default(),
+        retained_checkouts: Default::default(),
         git_capture_times: None,
         history_only: false,
         git_notices: Vec::new(),
@@ -1274,6 +1328,7 @@ async fn a_local_checkout_resuming_into_a_container_preflights_its_conversion() 
                 git: mj_core::relay::GitCapture::Captured,
                 git_ordinal: None,
                 git_ordinals: Default::default(),
+                retained_checkouts: Default::default(),
                 git_capture_times: None,
                 history_only: false,
                 git_notices: vec![],
@@ -6215,6 +6270,7 @@ fn resume_missing_checkout_rejects_a_new_mirror_after_preflight() {
         git: mj_core::relay::GitCapture::Borrowed,
         git_ordinal: None,
         git_ordinals: Default::default(),
+        retained_checkouts: Default::default(),
         git_capture_times: None,
         history_only: false,
         git_notices: vec![],
@@ -6309,6 +6365,7 @@ fn direct_move_uses_source_snapshot_when_older_recovery_copy_fails() {
     let dir = tempfile::tempdir().unwrap();
     let archive =
         crate::controller::test_support::write_network_checkpoint_archive(dir.path(), id, 7);
+    let legacy_checkpoint = archive.clone();
     let verified = verify_archive_streaming(&archive.archive_path).unwrap();
     let mut session = checkpoint_test_session(id);
     session.state = SessionState::Stopped;
@@ -6366,6 +6423,35 @@ fn direct_move_uses_source_snapshot_when_older_recovery_copy_fails() {
     assert!(
         format!("{error:#}").contains("missing-profile"),
         "snapshot branch should reach destination profile lookup: {error:#}"
+    );
+    operation.source_snapshot = None;
+    operation.checkpoint = Some(legacy_checkpoint);
+    let error = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(crate::controller::test_support::worker_test_scope_async(
+            id,
+            controller.resume_session_with_origin(
+                id,
+                "missing-profile",
+                "missing-target",
+                SessionResumeOptions {
+                    additional_mounts: None,
+                    resource_allocation: None,
+                    discard_queue: false,
+                },
+                None,
+                Some(&mut operation),
+                None,
+                &RefusingExecutor("legacy local archive"),
+                || {},
+            ),
+        ))
+        .unwrap_err();
+    assert!(
+        format!("{error:#}").contains("missing-profile"),
+        "legacy archive should not contact its source: {error:#}"
     );
 }
 
@@ -6456,6 +6542,7 @@ fn removed_raw_host_previews_the_selected_mirror_without_a_source_probe() {
         git: mj_core::relay::GitCapture::Captured,
         git_ordinal: Some(0),
         git_ordinals: Default::default(),
+        retained_checkouts: Default::default(),
         git_capture_times: None,
         history_only: false,
         git_notices: vec![],

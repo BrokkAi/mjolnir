@@ -4,6 +4,7 @@
 //! concerns of its own.
 
 use std::io::{BufRead, Write};
+use std::path::PathBuf;
 
 use anyhow::{Context, Result, anyhow, bail};
 use serde::{Deserialize, Serialize, Serializer};
@@ -110,6 +111,7 @@ pub struct RepositoryGitCapture {
 pub enum GitCapture {
     Borrowed,
     Captured,
+    Retained { checkout: PathBuf },
     Failed { error: String },
 }
 

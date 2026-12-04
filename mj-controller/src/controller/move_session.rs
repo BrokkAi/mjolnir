@@ -5536,6 +5536,21 @@ impl Controller {
             super::resume::RestoreScope::FullRestore,
             Some(generation),
         )?;
+        super::resume::validate_mirror_restore_location(
+            source,
+            &self.config,
+            operation
+                .selection
+                .target_template_id
+                .as_deref()
+                .context("Move destination target is missing")?,
+            selection
+                .mirror
+                .as_ref()
+                .context("selected mirror was not verified")?
+                .manifest(),
+            executor,
+        )?;
         let prepared = self.prepare_mirror_archive(source, &selection, false, None, &guard)?;
         let mut validation = operation.clone();
         validation.checkpoint = Some(mj_core::state::CheckpointMetadata {
