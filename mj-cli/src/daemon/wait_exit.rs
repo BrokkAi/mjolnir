@@ -8,13 +8,16 @@ use std::process::Command;
 use anyhow::{Context, Result};
 use chrono::{SecondsFormat, Utc};
 use mj_core::daemon_exit::{
-    DAEMON_EXIT_SCHEMA, DaemonExitRecord, STORE_OWNED_EXIT_CODE, write_daemon_exit_record,
+    DAEMON_EXIT_SCHEMA, DaemonExitRecord, STORE_OWNED_EXIT_CODE, SUPERSEDED_LAUNCH_EXIT_CODE,
+    write_daemon_exit_record,
 };
 
 #[derive(Debug, clap::Args)]
 pub(crate) struct DaemonWaitExitArgs {
     #[arg(long)]
     exit_dir: PathBuf,
+    #[arg(long, hide = true)]
+    launch_id: Option<String>,
     #[arg(long, hide = true)]
     clean_environment: bool,
     #[arg(long, hide = true)]
@@ -43,8 +46,18 @@ pub(crate) fn run(args: DaemonWaitExitArgs) -> Result<()> {
     let file = options
         .open(&path)
         .context("open daemon exit waiter lock")?;
-    let lock = mj_core::file_lock::FileLock::acquire_cancellable(file, &|| false)
-        .context("lock daemon exit waiter")?;
+    let lock = match file.try_lock() {
+        Ok(()) => mj_core::file_lock::FileLock::new(file),
+        Err(std::fs::TryLockError::WouldBlock) => {
+            eprintln!(
+                "another daemon exit waiter owns the instance; not starting a duplicate daemon"
+            );
+            return Ok(());
+        }
+        Err(std::fs::TryLockError::Error(error)) => {
+            return Err(error).context("lock daemon exit waiter");
+        }
+    };
     lock.file()
         .set_len(0)
         .context("clear daemon exit waiter pid")?;
@@ -77,6 +90,11 @@ pub(crate) fn run(args: DaemonWaitExitArgs) -> Result<()> {
     }
     #[cfg(not(target_os = "linux"))]
     command.args(child_args);
+
+    // Arguments are not inherited by the daemon's workers or other children.
+    if let Some(id) = &args.launch_id {
+        command.args(["--launch-id", id]);
+    }
 
     #[cfg(unix)]
     {
@@ -124,7 +142,10 @@ pub(crate) fn run(args: DaemonWaitExitArgs) -> Result<()> {
         .with_context(|| format!("spawn daemon program {program:?}"))?;
     let child_pid = child.id();
     let status = child.wait().context("wait for daemon process")?;
-    if matches!(status.code(), Some(0 | STORE_OWNED_EXIT_CODE)) {
+    if matches!(
+        status.code(),
+        Some(0 | STORE_OWNED_EXIT_CODE | SUPERSEDED_LAUNCH_EXIT_CODE)
+    ) {
         return Ok(());
     }
 
@@ -171,6 +192,7 @@ mod tests {
             let root = PathBuf::from(root);
             run(DaemonWaitExitArgs {
                 exit_dir: root.join("daemon-exits"),
+                launch_id: None,
                 clean_environment: true,
                 keep_env: vec!["HOME".into()],
                 command: vec![

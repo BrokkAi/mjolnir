@@ -7,6 +7,18 @@ use serde::{Deserialize, Serialize};
 
 pub const DAEMON_EXIT_SCHEMA: u32 = 1;
 pub const STORE_OWNED_EXIT_CODE: i32 = 75;
+pub const SUPERSEDED_LAUNCH_EXIT_CODE: i32 = 76;
+
+#[derive(Debug)]
+pub struct SupersededDaemonLaunch;
+
+impl std::fmt::Display for SupersededDaemonLaunch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("daemon launch was superseded")
+    }
+}
+
+impl std::error::Error for SupersededDaemonLaunch {}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DaemonExitRecord {

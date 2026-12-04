@@ -116,7 +116,7 @@ enum Command {
     Daemon(DaemonArgs),
     /// Internal persistent controller process.
     #[command(hide = true)]
-    DaemonRun,
+    DaemonRun(DaemonRunArgs),
     #[command(hide = true)]
     DaemonWaitExit(daemon::wait_exit::DaemonWaitExitArgs),
     /// Move this Mjolnir store to another Unix host.
@@ -617,6 +617,12 @@ enum SetupPlatform {
     Macos,
 }
 
+#[derive(Debug, clap::Args)]
+struct DaemonRunArgs {
+    #[arg(long, hide = true)]
+    launch_id: Option<String>,
+}
+
 fn main() -> Result<()> {
     let cli = Cli::parse();
     if let Some(notice) = replacement_notice(cli.command.as_ref()) {
@@ -652,7 +658,7 @@ fn main() -> Result<()> {
         print_noninteractive_welcome();
         return Ok(());
     }
-    if matches!(cli.command, Some(Command::DaemonRun)) {
+    if matches!(cli.command, Some(Command::DaemonRun(_))) {
         // Set this before starting threads: the launcher's session checkout
         // can be removed while the daemon is still running.
         let home = mj_core::path_input::user_home()
@@ -669,7 +675,7 @@ fn main() -> Result<()> {
         )?)
     };
     install_panic_logging();
-    let daemon_run = matches!(cli.command, Some(Command::DaemonRun));
+    let daemon_run = matches!(cli.command, Some(Command::DaemonRun(_)));
     let result = run(cli);
     if let Err(error) = &result {
         tracing::error!(error = format!("{error:#}"), "Mjolnir exited with an error");
@@ -687,6 +693,15 @@ fn main() -> Result<()> {
         eprintln!("Error: {error:?}");
         std::process::exit(mj_core::daemon_exit::STORE_OWNED_EXIT_CODE);
     }
+    if daemon_run
+        && let Err(error) = &result
+        && error
+            .chain()
+            .any(|cause| cause.is::<mj_core::daemon_exit::SupersededDaemonLaunch>())
+    {
+        eprintln!("Error: {error:?}");
+        std::process::exit(mj_core::daemon_exit::SUPERSEDED_LAUNCH_EXIT_CODE);
+    }
     result
 }
 
@@ -696,7 +711,7 @@ const MAX_RUNTIME_THREADS: usize = 16;
 
 fn run(cli: Cli) -> Result<()> {
     let cores = std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get);
-    let daemon = matches!(cli.command, Some(Command::DaemonRun));
+    let daemon = matches!(cli.command, Some(Command::DaemonRun(_)));
     let workers = cores.min(MAX_RUNTIME_THREADS);
     let runtime = if daemon {
         mj_core::runtime::daemon_runtime_builder(workers).build()
@@ -978,7 +993,7 @@ fn install_panic_logging() {
 /// short CLI invocations never push a long-running process's log out of it.
 fn process_kind(command: Option<&Command>) -> logging::ProcessKind {
     match command {
-        Some(Command::DaemonRun) => logging::ProcessKind::Daemon,
+        Some(Command::DaemonRun(_)) => logging::ProcessKind::Daemon,
         None
         | Some(Command::Go(_))
         | Some(Command::Simple(_))
@@ -995,7 +1010,7 @@ fn command_name(command: Option<&Command>) -> &'static str {
         Some(Command::Simple(_)) => "simple",
         Some(Command::Workspaces(_)) => "workspaces",
         Some(Command::Daemon(_)) => "daemon",
-        Some(Command::DaemonRun) => "daemon-run",
+        Some(Command::DaemonRun(_)) => "daemon-run",
         Some(Command::DaemonWaitExit(_)) => "daemon-wait-exit",
         Some(Command::Migrate(_)) => "migrate",
         Some(Command::MigrateReceive(_)) => "migrate-receive",
@@ -1193,7 +1208,7 @@ async fn run_command(
                 .map(|()| DashboardExit::Normal),
         },
         Some(Command::Daemon(args)) => daemon_command(args).await.map(|()| DashboardExit::Normal),
-        Some(Command::DaemonRun) => daemon::run_daemon_process()
+        Some(Command::DaemonRun(args)) => daemon::run_daemon_process(args.launch_id.as_deref())
             .await
             .map(|()| DashboardExit::Normal),
         Some(Command::DaemonWaitExit(_) | Command::MigrateReceive(_) | Command::MigratePin(_)) => {

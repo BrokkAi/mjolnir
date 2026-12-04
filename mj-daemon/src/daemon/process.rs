@@ -323,7 +323,7 @@ fn parse_api_listen_address(
     Ok(address)
 }
 
-pub async fn run_daemon_process() -> Result<()> {
+pub async fn run_daemon_process(launch_id: Option<&str>) -> Result<()> {
     if let Some(worker) = mj_core::daemon_ancestry::worker_ancestor(std::process::id()) {
         tracing::warn!(worker_root = %worker.root.display(), "{}", mj_core::daemon_ancestry::warning(&worker));
     }
@@ -333,6 +333,37 @@ pub async fn run_daemon_process() -> Result<()> {
     let cancellation = mj_controller::termination::Coordinator::install().token();
     let opening = Instant::now();
     let guard = ControllerStoreGuard::acquire()?;
+    if let Some(id) = launch_id {
+        if id.len() != 64 || !id.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            return Err(mj_core::daemon_exit::SupersededDaemonLaunch.into());
+        }
+        let path = mj_core::config::DataLayout::current().daemon_launch_lock(id);
+        let file = match std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&path)
+        {
+            Ok(file) => file,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Err(mj_core::daemon_exit::SupersededDaemonLaunch.into());
+            }
+            Err(error) => return Err(error).context("open daemon launch lock"),
+        };
+        // This unique lock belongs only to the launch client. If it exits,
+        // including by SIGKILL, the OS releases the lock; no other client can
+        // make this launch appear live. The store lock serializes this check
+        // with all other daemons before any database work or requests are served.
+        match file.try_lock() {
+            Ok(()) => {
+                mj_core::file_lock::FileLock::new(file).release()?;
+                return Err(mj_core::daemon_exit::SupersededDaemonLaunch.into());
+            }
+            Err(std::fs::TryLockError::WouldBlock) => {}
+            Err(std::fs::TryLockError::Error(error)) => {
+                return Err(error).context("check daemon launch lock");
+            }
+        }
+    }
     super::previous_daemon::report_unclean_previous_daemon();
     let database_writer = guard.start_database_writer()?;
     log_startup_phase("open the store", opening);
