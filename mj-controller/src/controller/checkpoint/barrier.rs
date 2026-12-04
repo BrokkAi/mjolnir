@@ -90,6 +90,57 @@ impl BarrierBusyPolicy {
     }
 }
 
+/// Open the close barrier and check the same idle predicate on both sides.
+pub(in crate::controller) async fn begin_close_barrier(
+    relay: &mut ControllerRelayLease,
+    session_id: &str,
+    harness: HarnessKind,
+    exclusivity: LatchExclusivity,
+    timeout: Duration,
+    operation_id: Option<&str>,
+) -> Result<(ManagedSessionSnapshot, String)> {
+    if let Some(purpose) = exclusivity.close_purpose() {
+        let snapshot = relay.connection_mut().sync().await?;
+        if !snapshot.operational.safe_to_move(harness, purpose) {
+            relay.end_latch();
+            return Err(CheckpointDeferred::harness_busy().into());
+        }
+    }
+    let command_id = new_command_id("checkpoint")?;
+    if let Some(operation_id) = operation_id {
+        crate::database::correlate_checkpoint_barrier(session_id, operation_id, &command_id)?;
+    }
+    let connection = relay.connection_mut();
+    let preserves_uncertain_steering = connection.protocol_version()
+        >= mj_core::relay::RELAY_CHECKPOINT_UNCERTAIN_STEERING_PROTOCOL;
+    connection
+        .submit(
+            command_id.clone(),
+            RelayCommand::BeginCheckpoint {
+                reason: Some("controller checkpoint".into()),
+                preserves_uncertain_steering,
+            },
+        )
+        .await?;
+    let snapshot = wait_for_checkpoint_barrier(
+        connection,
+        session_id,
+        &command_id,
+        timeout,
+        BarrierBusyPolicy::of(exclusivity),
+        harness,
+    )
+    .await?;
+    if let Some(purpose) = exclusivity.close_purpose() {
+        let mut operational = snapshot.operational.clone();
+        operational.checkpoint_barrier = None;
+        if !operational.safe_to_move(harness, purpose) {
+            return Err(CheckpointDeferred::harness_busy().into());
+        }
+    }
+    Ok((snapshot, command_id))
+}
+
 pub(in crate::controller) async fn wait_for_checkpoint_barrier(
     relay: &mut StandaloneSession,
     session_id: &str,

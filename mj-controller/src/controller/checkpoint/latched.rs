@@ -460,17 +460,6 @@ impl Controller {
                         .await?;
                 }
             }
-            if let Some(purpose) = exclusivity.close_purpose() {
-                // Ask the predicate the upgrade observer asked, again, before
-                // opening a barrier: the session can start working after the
-                // observation, and an automatic close must not wait behind
-                // that work or interrupt it.
-                let snapshot = relay.connection_mut().sync().await?;
-                if !snapshot.operational.safe_to_move(session.harness_kind, purpose) {
-                    relay.release();
-                    return Err(CheckpointDeferred::harness_busy().into());
-                }
-            }
             if exclusivity == LatchExclusivity::ReleaseAfterLatch {
                 let snapshot = relay.connection_mut().sync().await?;
                 if let Some(wait) = snapshot
@@ -487,44 +476,17 @@ impl Controller {
                     return Err(CheckpointDeferred::from(wait).into());
                 }
             }
-            let barrier_command_id = new_command_id("checkpoint")?;
-            if let Some(operation_id) = requested_operation_id {
-                crate::database::correlate_checkpoint_barrier(
-                    session_id,
-                    operation_id,
-                    &barrier_command_id,
-                )?;
-            }
             let timeout = if restarted_worker {
                 CHECKPOINT_BARRIER_TIMEOUT_AFTER_RESTART
             } else {
                 CHECKPOINT_BARRIER_TIMEOUT
             };
-            let result = {
-                let connection = relay.connection_mut();
-                let preserves_uncertain_steering = connection.protocol_version()
-                    >= mj_core::relay::RELAY_CHECKPOINT_UNCERTAIN_STEERING_PROTOCOL;
-                connection
-                    .submit(
-                        barrier_command_id.clone(),
-                        RelayCommand::BeginCheckpoint {
-                            reason: Some("controller archive checkpoint".into()),
-                            preserves_uncertain_steering,
-                        },
-                    )
-                    .await?;
-                wait_for_checkpoint_barrier(
-                    connection,
-                    session_id,
-                    &barrier_command_id,
-                    timeout,
-                    BarrierBusyPolicy::of(exclusivity),
-                    session.harness_kind,
-                )
-                .await
-            };
+            let result = begin_close_barrier(
+                &mut relay, session_id, session.harness_kind, exclusivity,
+                timeout, requested_operation_id,
+            ).await;
             match result {
-                Ok(barrier) => break (barrier, barrier_command_id),
+                Ok(result) => break result,
                 Err(error) if !restarted_worker && exclusivity.close_purpose().is_none() =>
                 {
                     let recovery = self.recover_checkpoint_barrier(
@@ -546,17 +508,6 @@ impl Controller {
                 Err(error) => return Err(error),
             }
         };
-        if let Some(purpose) = exclusivity.close_purpose() {
-            // The barrier freezes new turns, but background commands and
-            // agent terminals run on. Tearing the target down would end them,
-            // so an automatic close lets go instead.
-            let mut settled = barrier.operational.clone();
-            settled.checkpoint_barrier = None;
-            if !settled.safe_to_move(session.harness_kind, purpose) {
-                relay.cancel_abandoned_barrier(admission).await?;
-                return Err(CheckpointDeferred::harness_busy().into());
-            }
-        }
         if let Some(expected) = &quota_recovery
             && super::super::move_session::quota_move_recovery(&barrier.operational).ok() != Some(expected)
         {
