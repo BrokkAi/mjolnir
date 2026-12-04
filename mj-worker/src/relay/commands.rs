@@ -3125,13 +3125,20 @@ impl DurableRelay {
         command_id: &str,
         outcome: RelayCommandOutcome,
     ) -> Result<u64> {
-        self.require_in_flight(command_id)?;
-        if matches!(
-            self.snapshot.dispatches[command_id].command,
-            RelayCommand::BeginCheckpoint { .. }
-        ) {
-            bail!("checkpoint barriers complete through record_checkpoint_ready");
-        }
+        use mj_core::relay::dispatch_machine::{
+            DispatchEffect, DispatchEvent, DispatchMachine, step,
+        };
+        let mut machine = DispatchMachine::borrowed(&self.snapshot);
+        let mut effects = step(
+            &mut machine,
+            DispatchEvent::ValidateCompletion {
+                command_id: command_id.to_owned(),
+            },
+        );
+        let Some(DispatchEffect::CompletionValidation(validation)) = effects.pop() else {
+            unreachable!("completion must be validated");
+        };
+        validation?;
         // Reportability is decided with the completion's own facts, after the
         // promotion below. Keep them before the outcome moves into the journal.
         let prompt_finish = match &outcome {
@@ -3176,21 +3183,18 @@ impl DurableRelay {
         if let Some(message) = notice {
             self.append_relay_event(Some(command_id), RelayObservation::Notice { message })?;
         }
-        let ordinal = self.append_relay_event(
-            Some(command_id),
-            RelayObservation::CommandCompleted {
-                barrier_command_id: match &self.snapshot.dispatches[command_id].command {
-                    RelayCommand::CompleteCheckpoint { barrier_command_id }
-                    | RelayCommand::ReleaseCheckpoint { barrier_command_id } => {
-                        Some(barrier_command_id.clone())
-                    }
-                    _ => None,
-                },
-                command: Some(self.snapshot.dispatches[command_id].command.kind()),
+        let mut machine = DispatchMachine::borrowed(&self.snapshot);
+        let mut effects = step(
+            &mut machine,
+            DispatchEvent::Complete {
                 command_id: command_id.to_owned(),
                 outcome,
             },
-        )?;
+        );
+        let Some(DispatchEffect::Outcome(observation)) = effects.pop() else {
+            unreachable!("completion must produce an observation")
+        };
+        let ordinal = self.append_relay_event(Some(command_id), observation?)?;
         if finishes_turn && !self.snapshot.goal.running() {
             self.persist_activity_transition()?;
         }
@@ -3230,17 +3234,24 @@ impl DurableRelay {
         reason: mj_core::event_outcome::OutcomeReason,
         message: impl Into<String>,
     ) -> Result<u64> {
-        self.require_dispatch(command_id)?;
-        let command = self.snapshot.dispatches[command_id].command.kind();
-        let ordinal = self.append_relay_event(
-            Some(command_id),
-            RelayObservation::CommandRejected {
-                reason: Some(reason),
+        use mj_core::relay::dispatch_machine::{
+            DispatchEffect, DispatchEvent, DispatchMachine, step,
+        };
+        let mut machine = DispatchMachine::borrowed(&self.snapshot);
+        let mut effects = step(
+            &mut machine,
+            DispatchEvent::Reject {
                 command_id: command_id.to_owned(),
-                command,
+                reason,
                 message: message.into(),
             },
-        )?;
+        );
+        let Some(DispatchEffect::Outcome(observation)) = effects.pop() else {
+            unreachable!("rejection must produce an observation")
+        };
+        let observation = observation?;
+        let command = self.snapshot.dispatches[command_id].command.kind();
+        let ordinal = self.append_relay_event(Some(command_id), observation)?;
         self.ensure_initial_commands_succeeded()?;
         if command == RelayCommandKind::Prompt {
             self.persist_activity_transition()?;
@@ -3259,30 +3270,40 @@ impl DurableRelay {
         reason: mj_core::event_outcome::OutcomeReason,
         message: impl Into<String>,
     ) -> Result<u64> {
-        // Terminal payloads have already been compacted out of dispatches.
-        // Repeated restart recovery must not create another event or wake.
-        if reason == mj_core::event_outcome::OutcomeReason::WorkerRestarted
-            && let Some(terminal) = self
-                .snapshot
-                .handled_commands
-                .get(command_id)
-                .and_then(|handled| handled.terminal_ordinal)
-        {
-            return Ok(terminal);
-        }
-        self.require_dispatch(command_id)?;
-        let command = self.snapshot.dispatches[command_id].command.kind();
-        let continuation_id = (reason == mj_core::event_outcome::OutcomeReason::WorkerRestarted)
-            .then(|| self.restart_continuation_for(command_id))
-            .flatten();
-        let observation = RelayObservation::CommandInterrupted {
-            continuation_id,
-            reason: Some(reason),
-            command_id: command_id.to_owned(),
-            command,
-            message: message.into(),
+        use mj_core::relay::dispatch_machine::{
+            DispatchEffect, DispatchEvent, DispatchMachine, InterruptDecision, step,
         };
-        let ordinal = match self.append_relay_event(Some(command_id), observation.clone()) {
+        let mut machine = DispatchMachine::borrowed(&self.snapshot);
+        let mut effects = step(
+            &mut machine,
+            DispatchEvent::Interrupt {
+                command_id: command_id.to_owned(),
+                reason,
+                message: message.into(),
+            },
+        );
+        let Some(DispatchEffect::Interrupted(decision)) = effects.pop() else {
+            unreachable!("interruption must return a decision");
+        };
+        let observation = match decision? {
+            InterruptDecision::AlreadyTerminal(ordinal) => return Ok(ordinal),
+            InterruptDecision::Record(observation) => observation,
+        };
+        let command = self.snapshot.dispatches[command_id].command.kind();
+        let commit = (|| {
+            self.prepare_journal_append(Some(command_id), &observation)?;
+            let event = self.prepare_relay_event(Some(command_id), observation.clone(), false)?;
+            let mut machine = DispatchMachine::new(self.snapshot.clone());
+            let mut effects = step(&mut machine, DispatchEvent::PreparedInterrupt(event));
+            let Some(DispatchEffect::PersistJournal(event)) = effects.pop() else {
+                unreachable!("prepared interruption must be persisted");
+            };
+            let result = self.commit_prepared_relay_event(event, false);
+            let durable = result.as_ref().ok().map(|_| self.snapshot.clone());
+            step(&mut machine, DispatchEvent::JournalCommitted(durable));
+            result
+        })();
+        let ordinal = match commit {
             Ok(ordinal) => ordinal,
             Err(error)
                 if error.downcast_ref::<RelayBudgetExceeded>().is_some()
@@ -3336,24 +3357,6 @@ impl DurableRelay {
             self.promote_next_queued_command()?;
         }
         Ok(ordinal)
-    }
-
-    /// The interruption event transfers this payload to recovery atomically.
-    fn restart_continuation_for(&self, command_id: &str) -> Option<String> {
-        use mj_core::relay::dispatch_machine::{
-            DispatchEffect, DispatchEvent, DispatchMachine, step,
-        };
-        let mut machine = DispatchMachine::borrowed(&self.snapshot);
-        let mut effects = step(
-            &mut machine,
-            DispatchEvent::RestartContinuation {
-                command_id: command_id.to_owned(),
-            },
-        );
-        let Some(DispatchEffect::Continuation(continuation)) = effects.pop() else {
-            unreachable!("restart decision must return a continuation");
-        };
-        continuation
     }
 
     pub fn record_checkpoint_ready(&mut self, command_id: &str) -> Result<u64> {
@@ -3419,13 +3422,6 @@ impl DurableRelay {
         self.settle_held_writes()?;
         self.promote_next_queued_command()?;
         Ok(Some(ordinal))
-    }
-
-    fn require_dispatch(&self, command_id: &str) -> Result<()> {
-        if !self.snapshot.dispatches.contains_key(command_id) {
-            bail!("unknown relay command {command_id}");
-        }
-        Ok(())
     }
 
     fn require_in_flight(&self, command_id: &str) -> Result<()> {
@@ -3503,10 +3499,15 @@ impl DurableRelay {
     /// Start the head of the durable command queue once the relay is idle.
     /// Entries run one at a time; restart recovery precedes previously queued input.
     pub(super) fn promote_next_queued_command(&mut self) -> Result<Option<u64>> {
-        if self.pending_parked_move.is_some()
-            || self.live_baseline_pending()
-            || self.snapshot.in_place_move_hold.is_some()
-        {
+        use mj_core::relay::dispatch_machine::{
+            DispatchEffect, DispatchEvent, DispatchMachine, step,
+        };
+        let mut machine = DispatchMachine::borrowed(&self.snapshot);
+        let mut effects = step(&mut machine, DispatchEvent::QueuedDispatchHold);
+        let Some(DispatchEffect::QueuedDispatchHeld(held)) = effects.pop() else {
+            unreachable!("queue hold decision must return a result");
+        };
+        if self.pending_parked_move.is_some() || self.live_baseline_pending() || held {
             return Ok(None);
         }
         let recovery = self

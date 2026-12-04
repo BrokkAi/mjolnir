@@ -1,14 +1,28 @@
 //! Pure decisions for durable relay dispatch.
 
 use super::{
-    ClaimedRelayCommand, NativeSessionUse, RelayCommand, RelayDispatchState, RelaySnapshot,
+    ClaimedRelayCommand, NativeSessionUse, RelayCommand, RelayCommandOutcome, RelayDispatchState,
+    RelayEvent, RelayObservation, RelaySnapshot,
 };
+use crate::event_outcome::OutcomeReason;
 use std::borrow::Cow;
 
+/// An in-place move holds promotion of queued prompts and configuration.
+pub fn queued_dispatch_held(snapshot: &RelaySnapshot) -> bool {
+    snapshot.in_place_move_hold.is_some()
+}
+
 /// State for an individual serialized dispatch operation.
+#[derive(Clone, Debug, PartialEq)]
 pub struct DispatchMachine<'a> {
     committed: Cow<'a, RelaySnapshot>,
-    pending: Option<(RelaySnapshot, Vec<ClaimedRelayCommand>)>,
+    pending: Option<PendingCommit>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum PendingCommit {
+    Claim(RelaySnapshot, Vec<ClaimedRelayCommand>),
+    Journal,
 }
 
 impl<'a> DispatchMachine<'a> {
@@ -32,23 +46,80 @@ pub enum DispatchEvent {
         command: RelayCommand,
     },
     ClaimReady(Vec<ClaimedRelayCommand>),
+    QueuedDispatchHold,
     SelectClaims {
         maximum: usize,
         max_checkpoint_ordinal: Option<u64>,
         steering_uses_acp: bool,
     },
-    RestartContinuation {
+    Interrupt {
+        command_id: String,
+        reason: OutcomeReason,
+        message: String,
+    },
+    ValidateCompletion {
         command_id: String,
     },
+    Complete {
+        command_id: String,
+        outcome: RelayCommandOutcome,
+    },
+    Reject {
+        command_id: String,
+        reason: OutcomeReason,
+        message: String,
+    },
+    RecoverCommand {
+        command_id: String,
+    },
+    PreparedInterrupt(RelayEvent),
     Committed(bool),
+    JournalCommitted(Option<RelaySnapshot>),
 }
 
 pub enum DispatchEffect {
     Reply(anyhow::Result<SubmitResult>),
-    Continuation(Option<String>),
+    Interrupted(anyhow::Result<InterruptDecision>),
+    CompletionValidation(anyhow::Result<()>),
+    Outcome(anyhow::Result<RelayObservation>),
     Claimable(Vec<(u64, String)>),
+    QueuedDispatchHeld(bool),
+    RecoveryCommands(Vec<String>),
+    RecoveryCommand(RecoveryCommand),
+    PersistJournal(RelayEvent),
     Persist(RelaySnapshot),
     SendToHarness(Vec<ClaimedRelayCommand>),
+}
+
+pub enum RecoveryCommand {
+    RetryClose,
+    Other,
+}
+
+/// Select in-flight work after relay-local and checkpoint recovery have finished.
+pub fn recover<'a>(durable: Cow<'a, RelaySnapshot>) -> (DispatchMachine<'a>, Vec<DispatchEffect>) {
+    let mut commands: Vec<_> = durable
+        .dispatches
+        .iter()
+        .filter_map(|(id, dispatch)| {
+            if dispatch.state != RelayDispatchState::InFlight {
+                return None;
+            }
+            durable
+                .handled_commands
+                .get(id)
+                .map(|handled| (handled.accepted_ordinal, id.clone()))
+        })
+        .collect();
+    commands.sort();
+    let commands = commands.into_iter().map(|(_, id)| id).collect();
+    (
+        DispatchMachine {
+            committed: durable,
+            pending: None,
+        },
+        vec![DispatchEffect::RecoveryCommands(commands)],
+    )
 }
 
 pub enum SubmitResult {
@@ -57,9 +128,102 @@ pub enum SubmitResult {
     Conflict,
 }
 
+pub enum InterruptDecision {
+    AlreadyTerminal(u64),
+    Record(RelayObservation),
+}
+
 pub fn step(machine: &mut DispatchMachine<'_>, event: DispatchEvent) -> Vec<DispatchEffect> {
-    debug_assert!(machine.pending.is_none() || matches!(event, DispatchEvent::Committed(_)));
+    debug_assert!(
+        machine.pending.is_none()
+            || matches!(
+                event,
+                DispatchEvent::Committed(_) | DispatchEvent::JournalCommitted(_)
+            )
+    );
     match event {
+        DispatchEvent::Complete {
+            command_id,
+            outcome,
+        } => {
+            let dispatch = &machine.committed.dispatches[&command_id];
+            let barrier_command_id = match &dispatch.command {
+                RelayCommand::CompleteCheckpoint { barrier_command_id }
+                | RelayCommand::ReleaseCheckpoint { barrier_command_id } => {
+                    Some(barrier_command_id.clone())
+                }
+                _ => None,
+            };
+            vec![DispatchEffect::Outcome(Ok(
+                RelayObservation::CommandCompleted {
+                    barrier_command_id,
+                    command: Some(dispatch.command.kind()),
+                    command_id,
+                    outcome,
+                },
+            ))]
+        }
+        DispatchEvent::Reject {
+            command_id,
+            reason,
+            message,
+        } => {
+            let decision = machine
+                .committed
+                .dispatches
+                .get(&command_id)
+                .ok_or_else(|| anyhow::anyhow!("unknown relay command {command_id}"))
+                .map(|dispatch| RelayObservation::CommandRejected {
+                    reason: Some(reason),
+                    command_id,
+                    command: dispatch.command.kind(),
+                    message,
+                });
+            vec![DispatchEffect::Outcome(decision)]
+        }
+        DispatchEvent::QueuedDispatchHold => vec![DispatchEffect::QueuedDispatchHeld(
+            queued_dispatch_held(&machine.committed),
+        )],
+        DispatchEvent::ValidateCompletion { command_id } => {
+            let decision = (|| {
+                let dispatch = machine
+                    .committed
+                    .dispatches
+                    .get(&command_id)
+                    .ok_or_else(|| anyhow::anyhow!("unknown relay command {command_id}"))?;
+                anyhow::ensure!(
+                    dispatch.state == RelayDispatchState::InFlight,
+                    "relay command {command_id} is not in flight"
+                );
+                anyhow::ensure!(
+                    !matches!(dispatch.command, RelayCommand::BeginCheckpoint { .. }),
+                    "checkpoint barriers complete through record_checkpoint_ready"
+                );
+                Ok(())
+            })();
+            vec![DispatchEffect::CompletionValidation(decision)]
+        }
+        DispatchEvent::PreparedInterrupt(event) => {
+            machine.pending = Some(PendingCommit::Journal);
+            vec![DispatchEffect::PersistJournal(event)]
+        }
+        DispatchEvent::JournalCommitted(durable) => {
+            assert!(matches!(
+                machine.pending.take(),
+                Some(PendingCommit::Journal)
+            ));
+            if let Some(durable) = durable {
+                machine.committed = Cow::Owned(durable);
+            }
+            Vec::new()
+        }
+        DispatchEvent::RecoverCommand { command_id } => {
+            let disposition = match machine.committed.dispatches[&command_id].command {
+                RelayCommand::Close { .. } => RecoveryCommand::RetryClose,
+                _ => RecoveryCommand::Other,
+            };
+            vec![DispatchEffect::RecoveryCommand(disposition)]
+        }
         DispatchEvent::SelectClaims {
             maximum,
             max_checkpoint_ordinal,
@@ -94,14 +258,42 @@ pub fn step(machine: &mut DispatchMachine<'_>, event: DispatchEvent) -> Vec<Disp
             claimable.truncate(maximum);
             vec![DispatchEffect::Claimable(claimable)]
         }
-        DispatchEvent::RestartContinuation { command_id } => {
+        DispatchEvent::Interrupt {
+            command_id,
+            reason,
+            message,
+        } => {
             let snapshot = &machine.committed;
-            let dispatch = &snapshot.dispatches[&command_id];
-            let continuation = (dispatch.command.kind() == super::RelayCommandKind::Prompt
-                && dispatch.state == RelayDispatchState::InFlight
-                && snapshot.cancelling_prompt_id.as_deref() != Some(&command_id))
-            .then(|| snapshot.restart_continuation_id(&command_id));
-            vec![DispatchEffect::Continuation(continuation)]
+            let decision = (|| {
+                if reason == OutcomeReason::WorkerRestarted
+                    && let Some(terminal) = snapshot
+                        .handled_commands
+                        .get(&command_id)
+                        .and_then(|handled| handled.terminal_ordinal)
+                {
+                    return Ok(InterruptDecision::AlreadyTerminal(terminal));
+                }
+                let dispatch = snapshot
+                    .dispatches
+                    .get(&command_id)
+                    .ok_or_else(|| anyhow::anyhow!("unknown relay command {command_id}"))?;
+                let command = dispatch.command.kind();
+                let continuation_id = (reason == OutcomeReason::WorkerRestarted
+                    && command == super::RelayCommandKind::Prompt
+                    && dispatch.state == RelayDispatchState::InFlight
+                    && snapshot.cancelling_prompt_id.as_deref() != Some(&command_id))
+                .then(|| snapshot.restart_continuation_id(&command_id));
+                Ok(InterruptDecision::Record(
+                    RelayObservation::CommandInterrupted {
+                        continuation_id,
+                        reason: Some(reason),
+                        command_id,
+                        command,
+                        message,
+                    },
+                ))
+            })();
+            vec![DispatchEffect::Interrupted(decision)]
         }
         DispatchEvent::Submit {
             command_id,
@@ -148,14 +340,13 @@ pub fn step(machine: &mut DispatchMachine<'_>, event: DispatchEvent) -> Vec<Disp
                 next.native_session_used = true;
                 next.record_native_use(NativeSessionUse::Unknown);
             }
-            machine.pending = Some((next.clone(), claims));
+            machine.pending = Some(PendingCommit::Claim(next.clone(), claims));
             vec![DispatchEffect::Persist(next)]
         }
         DispatchEvent::Committed(success) => {
-            let (next, claims) = machine
-                .pending
-                .take()
-                .expect("commit result without pending commit");
+            let Some(PendingCommit::Claim(next, claims)) = machine.pending.take() else {
+                panic!("claim commit result without pending claim");
+            };
             if success {
                 machine.committed = Cow::Owned(next);
                 vec![DispatchEffect::SendToHarness(claims)]
@@ -165,3 +356,6 @@ pub fn step(machine: &mut DispatchMachine<'_>, event: DispatchEvent) -> Vec<Disp
         }
     }
 }
+
+#[cfg(test)]
+mod model;
