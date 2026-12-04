@@ -498,6 +498,9 @@ func projectObservation(current *core.MaterializedSession, index *ProjectionInde
 			pushSystemWithID(mutation, event, stableID, observation.Message)
 		}
 	case core.RelayObservationMailboxEventsDelivered:
+		for i := range observation.Events {
+			acceptMailboxEvent(mutation, &observation.Events[i], event.Ordinal)
+		}
 		switch observation.Path {
 		case core.MailboxDeliveryPathPrompt:
 			if commandID := observation.PromptCommandID; commandID != nil {

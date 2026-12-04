@@ -4923,6 +4923,7 @@ CREATE INDEX IF NOT EXISTS idx_role_assignment_changes_time ON role_assignment_c
                 event_key TEXT NOT NULL, sender_session_id TEXT, from_parent INTEGER NOT NULL DEFAULT 0,
                 delivery_path TEXT, carrier_command_id TEXT, explicitly_acknowledged INTEGER NOT NULL DEFAULT 0,
                 accepted_ordinal INTEGER, claimed_ordinal INTEGER, updated_at_ms INTEGER NOT NULL,
+                discarded_reason TEXT,
                 PRIMARY KEY(session_id, event_key)
             ) STRICT;
             CREATE TABLE IF NOT EXISTS subagent_turn_handbacks (

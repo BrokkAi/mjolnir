@@ -1948,3 +1948,154 @@ func TestMailboxDeliveryStateProjectsWorkerOriginWakeWithoutOutbox(t *testing.T)
 	dtEqual(t, delivery.DeliveryPath, dtPtr(core.ProjectedMailboxPathWake))
 	dtEqual(t, delivery.Status, core.ProjectedMailboxStatusSent)
 }
+
+func TestMailboxDeliveryStateClearDiscardsOnlyPendingAndAllowsNewClaims(t *testing.T) {
+	path := dtDatabase(t, "store.sqlite3")
+	record := session("session-1", "project-1")
+	dtOK(t, SaveSessionTo(path, &record))
+	accepted := func(key string, ordinal uint64) core.MaterializedMailboxDeliveryEvent {
+		return core.MaterializedMailboxDeliveryEventAccepted{EventKey: key, SenderSessionID: nil, FromParent: true, Ordinal: ordinal}
+	}
+	apply := func(ordinal uint64, mutation core.MaterializedSessionMutation) {
+		t.Helper()
+		previous := core.RelayEventGenesisDigest
+		if ordinal != 1 {
+			previous = EventDigest(ordinal - 1)
+		}
+		dtMust(applyProjectionEventTo(path, "session-1", ordinal, previous, EventDigest(ordinal), &mutation))
+	}
+	apply(1, core.MaterializedSessionMutation{MailboxDeliveries: []core.MaterializedMailboxDeliveryEvent{
+		accepted("pending", 1),
+		accepted("claimed", 1),
+		accepted("acknowledged", 1),
+		accepted("redelivered-claim", 1),
+		accepted("redelivered-ack", 1),
+		accepted("redelivered-unclaimed", 1),
+		core.MaterializedMailboxDeliveryEventClaimedByCommand{
+			EventKeys:        []string{"claimed"},
+			CarrierCommandID: "prompt",
+			Path:             core.ProjectedMailboxPathPrompt,
+			Ordinal:          1,
+		},
+		core.MaterializedMailboxDeliveryEventExplicitlyAcknowledged{
+			EventKeys: []string{"acknowledged"},
+			Path:      core.ProjectedMailboxPathToolHook,
+			Ordinal:   1,
+		},
+	}})
+	apply(2, core.MaterializedSessionMutation{ClearMailbox: true})
+	apply(3, core.MaterializedSessionMutation{MailboxDeliveries: []core.MaterializedMailboxDeliveryEvent{
+		accepted("new", 3),
+		accepted("redelivered-claim", 3),
+		accepted("redelivered-unclaimed", 3),
+		core.MaterializedMailboxDeliveryEventClaimedByCommand{
+			EventKeys:        []string{"redelivered-claim"},
+			CarrierCommandID: "new-prompt",
+			Path:             core.ProjectedMailboxPathPrompt,
+			Ordinal:          3,
+		},
+		core.MaterializedMailboxDeliveryEventExplicitlyAcknowledged{
+			EventKeys: []string{"redelivered-ack"},
+			Path:      core.ProjectedMailboxPathToolHook,
+			Ordinal:   3,
+		},
+	}})
+	connection := dtOpen(t, path)
+	// Replaying an old reset must not discard acceptances after that reset.
+	dtOK(t, clearMailboxWith(connection, "session-1", 2))
+	rows := map[string]ProjectedMailboxDelivery{}
+	for _, row := range dtMust(LoadProjectedMailboxDeliveries(connection, "session-1")) {
+		rows[row.EventKey] = row
+	}
+	at := func(key string) ProjectedMailboxDelivery {
+		t.Helper()
+		row, ok := rows[key]
+		if !ok {
+			t.Fatalf("no delivery %q", key)
+		}
+		return row
+	}
+	dtEqual(t, at("pending").Status, core.ProjectedMailboxStatusFailed)
+	dtEqual(t, at("pending").Reason, dtPtr(MailboxClearedReason))
+	dtEqual(t, at("claimed").Status, core.ProjectedMailboxStatusSent)
+	dtEqual(t, at("acknowledged").Status, core.ProjectedMailboxStatusAcknowledged)
+	dtEqual(t, at("new").Status, core.ProjectedMailboxStatusAccepted)
+	dtEqual(t, at("redelivered-unclaimed").Status, core.ProjectedMailboxStatusFailed)
+	dtEqual(t, at("redelivered-claim").Status, core.ProjectedMailboxStatusSent)
+	dtEqual(t, at("redelivered-ack").Status, core.ProjectedMailboxStatusAcknowledged)
+	for _, key := range []string{"claimed", "acknowledged", "new", "redelivered-claim", "redelivered-ack"} {
+		reason := dtQuery[*string](t, connection, "SELECT discarded_reason FROM mailbox_delivery_state WHERE session_id='session-1' AND event_key=?1", key)
+		if reason != nil {
+			t.Fatalf("%s: discarded %q", key, *reason)
+		}
+	}
+}
+
+func TestMailboxDeliveryStateRecoversPreUpgradeOutboxAttribution(t *testing.T) {
+	path := dtDatabase(t, "store.sqlite3")
+	record := session("session-1", "project-1")
+	dtOK(t, SaveSessionTo(path, &record))
+	connection := dtOpen(t, path)
+	for _, entry := range []struct {
+		key    string
+		parent bool
+	}{
+		{"parent-prompt", true},
+		{"parent-hook", true},
+		{"peer-prompt", false},
+		{"peer-hook", false},
+	} {
+		event := core.MailboxEvent{
+			Key:         entry.key,
+			Source:      "fixture",
+			Wake:        true,
+			CreatedAtMs: 1,
+		}
+		if entry.parent {
+			event.Body = core.MailboxEventBodyParentMessage{Text: "parent"}
+		} else {
+			event.Body = core.MailboxEventBodySessionMessage{
+				From: core.Sender{Type: core.SenderSession, ID: "peer", Title: "Peer"},
+				Text: "peer",
+			}
+		}
+		dtExec(t, connection, "INSERT INTO mailbox_outbox(event_key,target_session_id,event_json,wake,created_at,accepted_at,accepted_ordinal) VALUES (?1,'session-1',?2,1,'now','now',7)",
+			entry.key, string(dtMust(databaseMarshalJSON(event))))
+	}
+	connection.Close()
+	dtMust(applyProjectionEventTo(path, "session-1", 1, core.RelayEventGenesisDigest, EventDigest(1), &core.MaterializedSessionMutation{
+		MailboxDeliveries: []core.MaterializedMailboxDeliveryEvent{
+			core.MaterializedMailboxDeliveryEventClaimedByCommand{
+				EventKeys:        []string{"parent-prompt", "peer-prompt"},
+				CarrierCommandID: "prompt",
+				Path:             core.ProjectedMailboxPathPrompt,
+				Ordinal:          1,
+			},
+			core.MaterializedMailboxDeliveryEventExplicitlyAcknowledged{
+				EventKeys: []string{"parent-hook", "peer-hook"},
+				Path:      core.ProjectedMailboxPathToolHook,
+				Ordinal:   1,
+			},
+		},
+	}))
+	connection = dtOpen(t, path)
+	rows := map[string]ProjectedMailboxDelivery{}
+	for _, row := range dtMust(LoadProjectedMailboxDeliveries(connection, "session-1")) {
+		rows[row.EventKey] = row
+	}
+	for _, suffix := range []string{"prompt", "hook"} {
+		parent, ok := rows["parent-"+suffix]
+		if !ok {
+			t.Fatalf("no parent-%s", suffix)
+		}
+		dtTrue(t, parent.FromParent)
+		dtEqual(t, parent.AcceptedOrdinal, dtPtr(uint64(7)))
+		peer, ok := rows["peer-"+suffix]
+		if !ok {
+			t.Fatalf("no peer-%s", suffix)
+		}
+		dtTrue(t, !peer.FromParent)
+		dtEqual(t, peer.SenderSessionID, dtPtr("peer"))
+		dtEqual(t, peer.AcceptedOrdinal, dtPtr(uint64(7)))
+	}
+}

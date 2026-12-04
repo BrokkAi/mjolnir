@@ -2504,20 +2504,20 @@ func (p *ProjectionPage) Apply(eventOrdinal uint64, previousEventDigest string, 
 		}
 		switch delivery := delivery.(type) {
 		case core.MaterializedMailboxDeliveryEventAccepted:
-			if _, err := p.transaction.Exec("INSERT INTO mailbox_delivery_state(session_id,event_key,sender_session_id,from_parent,accepted_ordinal,updated_at_ms) VALUES (?1,?2,?3,?4,?5,?6) ON CONFLICT(session_id,event_key) DO UPDATE SET sender_session_id=COALESCE(excluded.sender_session_id,mailbox_delivery_state.sender_session_id), from_parent=MAX(mailbox_delivery_state.from_parent,excluded.from_parent), accepted_ordinal=COALESCE(mailbox_delivery_state.accepted_ordinal,excluded.accepted_ordinal), updated_at_ms=excluded.updated_at_ms",
+			if _, err := p.transaction.Exec("INSERT INTO mailbox_delivery_state(session_id,event_key,sender_session_id,from_parent,accepted_ordinal,updated_at_ms) VALUES (?1,?2,?3,?4,?5,?6) ON CONFLICT(session_id,event_key) DO UPDATE SET sender_session_id=COALESCE(mailbox_delivery_state.sender_session_id,excluded.sender_session_id), from_parent=MAX(mailbox_delivery_state.from_parent,excluded.from_parent), accepted_ordinal=COALESCE(mailbox_delivery_state.accepted_ordinal,excluded.accepted_ordinal), updated_at_ms=excluded.updated_at_ms",
 				sessionID, delivery.EventKey, delivery.SenderSessionID, delivery.FromParent, int64(delivery.Ordinal), now); err != nil {
 				return 0, err
 			}
 		case core.MaterializedMailboxDeliveryEventClaimedByCommand:
 			for _, key := range delivery.EventKeys {
-				if _, err := p.transaction.Exec("INSERT INTO mailbox_delivery_state(session_id,event_key,delivery_path,carrier_command_id,claimed_ordinal,updated_at_ms) VALUES (?1,?2,?3,?4,?5,?6) ON CONFLICT(session_id,event_key) DO UPDATE SET delivery_path=excluded.delivery_path, carrier_command_id=excluded.carrier_command_id, claimed_ordinal=excluded.claimed_ordinal, updated_at_ms=excluded.updated_at_ms",
+				if _, err := p.transaction.Exec("INSERT INTO mailbox_delivery_state(session_id,event_key,delivery_path,carrier_command_id,claimed_ordinal,updated_at_ms) VALUES (?1,?2,?3,?4,?5,?6) ON CONFLICT(session_id,event_key) DO UPDATE SET delivery_path=excluded.delivery_path, carrier_command_id=excluded.carrier_command_id, claimed_ordinal=excluded.claimed_ordinal, discarded_reason=NULL, updated_at_ms=excluded.updated_at_ms",
 					sessionID, key, mailboxPath(delivery.Path), delivery.CarrierCommandID, int64(delivery.Ordinal), now); err != nil {
 					return 0, err
 				}
 			}
 		case core.MaterializedMailboxDeliveryEventExplicitlyAcknowledged:
 			for _, key := range delivery.EventKeys {
-				if _, err := p.transaction.Exec("INSERT INTO mailbox_delivery_state(session_id,event_key,delivery_path,explicitly_acknowledged,claimed_ordinal,updated_at_ms) VALUES (?1,?2,?3,1,?4,?5) ON CONFLICT(session_id,event_key) DO UPDATE SET delivery_path=excluded.delivery_path, explicitly_acknowledged=1, claimed_ordinal=excluded.claimed_ordinal, updated_at_ms=excluded.updated_at_ms",
+				if _, err := p.transaction.Exec("INSERT INTO mailbox_delivery_state(session_id,event_key,delivery_path,explicitly_acknowledged,claimed_ordinal,updated_at_ms) VALUES (?1,?2,?3,1,?4,?5) ON CONFLICT(session_id,event_key) DO UPDATE SET delivery_path=excluded.delivery_path, explicitly_acknowledged=1, claimed_ordinal=excluded.claimed_ordinal, discarded_reason=NULL, updated_at_ms=excluded.updated_at_ms",
 					sessionID, key, mailboxPath(delivery.Path), int64(delivery.Ordinal), now); err != nil {
 					return 0, err
 				}
@@ -3196,12 +3196,13 @@ func LoadProjectedMailboxDeliveries(connection Queryer, sessionID string) ([]Pro
 		carrier         *string
 		acknowledged    bool
 		acceptedOrdinal *uint64
+		discarded       *string
 	}
 	stateRows, err := valuesQueryMap(connection,
-		"SELECT event_key,sender_session_id,from_parent,delivery_path,carrier_command_id,explicitly_acknowledged,accepted_ordinal FROM mailbox_delivery_state WHERE session_id=?1 ORDER BY event_key",
+		"SELECT event_key,sender_session_id,from_parent,delivery_path,carrier_command_id,explicitly_acknowledged,accepted_ordinal,discarded_reason FROM mailbox_delivery_state WHERE session_id=?1 ORDER BY event_key",
 		[]any{sessionID}, func(rows *sql.Rows) (stateRow, error) {
 			var row stateRow
-			err := rows.Scan(&row.eventKey, &row.senderSessionID, &row.fromParent, &row.path, &row.carrier, &row.acknowledged, &row.acceptedOrdinal)
+			err := rows.Scan(&row.eventKey, &row.senderSessionID, &row.fromParent, &row.path, &row.carrier, &row.acknowledged, &row.acceptedOrdinal, &row.discarded)
 			return row, err
 		})
 	if err != nil {
@@ -3282,6 +3283,9 @@ func LoadProjectedMailboxDeliveries(connection Queryer, sessionID string) ([]Pro
 			default:
 				status = core.ProjectedMailboxStatusSent
 			}
+		case row.discarded != nil:
+			reason = row.discarded
+			status = core.ProjectedMailboxStatusFailed
 		default:
 			status = core.ProjectedMailboxStatusAccepted
 		}
@@ -3314,9 +3318,6 @@ func LoadProjectedMailboxDeliveries(connection Queryer, sessionID string) ([]Pro
 		return nil, err
 	}
 	for _, row := range outboxRows {
-		if _, ok := deliveries[row.eventKey]; ok {
-			continue
-		}
 		var event core.MailboxEvent
 		if err := json.Unmarshal([]byte(row.eventJSON), &event); err != nil {
 			return nil, err
@@ -3325,6 +3326,17 @@ func LoadProjectedMailboxDeliveries(connection Queryer, sessionID string) ([]Pro
 		if body, ok := event.Body.(core.MailboxEventBodySessionMessage); ok && body.From.Type == core.SenderSession {
 			id := body.From.ID
 			senderSessionID = &id
+		}
+		if existing, ok := deliveries[row.eventKey]; ok {
+			if existing.SenderSessionID == nil {
+				existing.SenderSessionID = senderSessionID
+			}
+			existing.FromParent = existing.FromParent || event.IsParentMessage()
+			if existing.AcceptedOrdinal == nil {
+				existing.AcceptedOrdinal = row.acceptedOrdinal
+			}
+			deliveries[row.eventKey] = existing
+			continue
 		}
 		status := core.ProjectedMailboxStatusQueued
 		switch {

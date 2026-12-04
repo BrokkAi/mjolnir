@@ -1093,11 +1093,17 @@ func TestAPostToolBatchSteerHasTheSameTurnProjectionAsACPSteering(t *testing.T) 
 	projectionStartPromptAndQueueASteer(t, &session)
 	hookEvent, leaseID := "PostToolBatch", "hook-lease"
 	delivery := projectionEvent(t, &session, core.RelayObservationMailboxEventsDelivered{
-		EventKeys: []string{},
+		EventKeys: []string{"parent-key"},
 		Path:      core.MailboxDeliveryPathToolHook,
 		HookEvent: &hookEvent,
-		Events:    []core.MailboxEvent{},
-		LeaseID:   &leaseID,
+		Events: []core.MailboxEvent{{
+			Key:         "parent-key",
+			Source:      "parent",
+			Wake:        true,
+			CreatedAtMs: 1,
+			Body:        core.MailboxEventBodyParentMessage{Text: "message"},
+		}},
+		LeaseID: &leaseID,
 		Steering: &core.MailboxHookSteering{
 			CommandID:      "steer-1",
 			ActivePromptID: "prompt-1",
@@ -1108,11 +1114,19 @@ func TestAPostToolBatchSteerHasTheSameTurnProjectionAsACPSteering(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := []core.MaterializedMailboxDeliveryEvent{core.MaterializedMailboxDeliveryEventExplicitlyAcknowledged{
-		EventKeys: []string{},
-		Path:      core.ProjectedMailboxPathSteering,
-		Ordinal:   delivery.Ordinal,
-	}}; !reflect.DeepEqual(projected.Mutation.MailboxDeliveries, want) {
+	if want := []core.MaterializedMailboxDeliveryEvent{
+		core.MaterializedMailboxDeliveryEventAccepted{
+			EventKey:        "parent-key",
+			SenderSessionID: nil,
+			FromParent:      true,
+			Ordinal:         delivery.Ordinal,
+		},
+		core.MaterializedMailboxDeliveryEventExplicitlyAcknowledged{
+			EventKeys: []string{"parent-key"},
+			Path:      core.ProjectedMailboxPathSteering,
+			Ordinal:   delivery.Ordinal,
+		},
+	}; !reflect.DeepEqual(projected.Mutation.MailboxDeliveries, want) {
 		t.Fatalf("mailbox deliveries = %#v", projected.Mutation.MailboxDeliveries)
 	}
 	events := projected.Mutation.APIEvents
@@ -3294,13 +3308,14 @@ func TestMailboxDeliveryFactsCoverAcceptanceWakePromptAndHook(t *testing.T) {
 			Path:            path,
 			PromptCommandID: promptCommandID,
 			HookEvent:       nil,
-			Events:          []core.MailboxEvent{},
+			Events:          []core.MailboxEvent{message},
 			LeaseID:         nil,
 			Steering:        nil,
 		}
 	}
 	prompt := "auto-continue-restart-1-prompt-id"
 	expect(project(delivered(core.MailboxDeliveryPathPrompt, &prompt)), []core.MaterializedMailboxDeliveryEvent{
+		accepted,
 		core.MaterializedMailboxDeliveryEventClaimedByCommand{
 			EventKeys:        []string{"key"},
 			CarrierCommandID: "prompt-id",
@@ -3309,6 +3324,7 @@ func TestMailboxDeliveryFactsCoverAcceptanceWakePromptAndHook(t *testing.T) {
 		},
 	})
 	expect(project(delivered(core.MailboxDeliveryPathToolHook, nil)), []core.MaterializedMailboxDeliveryEvent{
+		accepted,
 		core.MaterializedMailboxDeliveryEventExplicitlyAcknowledged{
 			EventKeys: []string{"key"},
 			Path:      core.ProjectedMailboxPathToolHook,

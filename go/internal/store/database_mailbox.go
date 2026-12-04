@@ -88,6 +88,12 @@ func clearMailboxWith(conn Queryer, sessionID string, ordinal uint64) error {
 		if err := clearGithubSubscriptionsWith(conn, sessionID, ordinal); err != nil {
 			return err
 		}
+		if _, err := conn.Exec(`UPDATE mailbox_delivery_state SET discarded_reason=?2
+             WHERE session_id=?1 AND carrier_command_id IS NULL
+               AND explicitly_acknowledged=0 AND discarded_reason IS NULL`,
+			sessionID, MailboxClearedReason); err != nil {
+			return err
+		}
 		if _, err := conn.Exec(`UPDATE mailbox_outbox SET accepted_at=?2, failure=?3
              WHERE target_session_id=?1 AND accepted_at IS NULL`,
 			sessionID, core.FormatChronoRFC3339(time.Now()), MailboxClearedReason); err != nil {
