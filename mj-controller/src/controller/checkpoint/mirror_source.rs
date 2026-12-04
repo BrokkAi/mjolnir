@@ -80,11 +80,9 @@ impl Controller {
         generation: &crate::database::SessionMirrorRecord,
         _sync_exclusion: &mj_core::recovery_gate::ProjectMemorySyncGuard,
     ) -> Result<PreparedMirrorArchive> {
-        let manifest: mj_checkpoint::mirror::Manifest =
-            serde_json::from_str(&generation.manifest_json)?;
+        let manifest = crate::controller::resume::verify_published_mirror(&record.id, generation)?;
         let layout = mj_core::config::DataLayout::current();
         let session_dir = layout.session_mirror_build_dir(&record.id, "");
-        mj_checkpoint::mirror::validate_published_files(&session_dir, &manifest)?;
         let prepared = crate::controller::resume::mirror_canonical::prepare_mirror_canonical(
             &record.id,
             &session_dir,

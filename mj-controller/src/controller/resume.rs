@@ -258,6 +258,19 @@ pub(super) fn destination_settings(
     )
 }
 
+/// Decode a published mirror manifest and verify every file it names.
+pub(super) fn verify_published_mirror(
+    session_id: &str,
+    generation: &crate::database::SessionMirrorRecord,
+) -> Result<mj_checkpoint::mirror::Manifest> {
+    let manifest = serde_json::from_str(&generation.manifest_json)
+        .context("decode published mirror manifest")?;
+    let directory = mj_core::config::DataLayout::current().session_mirror_build_dir(session_id, "");
+    mj_checkpoint::mirror::validate_published_files(&directory, &manifest)
+        .context("verify published mirror files")?;
+    Ok(manifest)
+}
+
 pub(super) fn select_restore_source(
     session: &SessionRecord,
     config: &Config,
@@ -309,10 +322,8 @@ pub(super) fn select_verified_restore_source(
                 mirror_missing_repositories(session, config, mirror)?.is_empty(),
                 "mirror is missing repositories"
             );
-            let manifest = serde_json::from_str(&mirror.manifest_json)?;
-            let directory =
-                mj_core::config::DataLayout::current().session_mirror_build_dir(&session.id, "");
-            mj_checkpoint::mirror::validate_published_files(&directory, &manifest)
+            verify_published_mirror(&session.id, mirror)?;
+            Ok(())
         })()
         .is_ok()
     };
@@ -622,11 +633,9 @@ impl Controller {
             let plan =
                 resume_compatibility_with_checkout(session, &checkout, &self.config, target_id)
                     .map_err(|reason| anyhow::anyhow!(reason))?;
-            let manifest: mj_checkpoint::mirror::Manifest =
-                serde_json::from_str(&generation.manifest_json)?;
+            let manifest = verify_published_mirror(session_id, generation)?;
             let session_dir =
                 mj_core::config::DataLayout::current().session_mirror_build_dir(session_id, "");
-            mj_checkpoint::mirror::validate_published_files(&session_dir, &manifest)?;
             validate_mirror_git_preflight(&session_dir, &manifest)?;
             let receipt = ResumeRepositorySourceReceipt {
                 session_id: session_id.to_owned(),
