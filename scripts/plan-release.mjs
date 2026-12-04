@@ -28,7 +28,7 @@ export const BUILDS = {
   'windows-x86_64-pc-windows-msvc': ['native-x86_64-pc-windows-msvc'],
 };
 
-export function planRelease({ available, releasePublished, freshNotices = false, preflight = false }) {
+export const planRelease = ({ available, releasePublished, freshNotices = false, preflight = false }) => {
   const have = new Set(available);
   const plan = { import: [], build: [], macos: [], notices: false, package: [], publishRelease: !preflight && !releasePublished };
   // A published release already carries its archives; npm reads them from it.

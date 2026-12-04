@@ -61,7 +61,7 @@ const run = (file, args, options = {}) => execFileSync(file, args, {
 });
 const gh = (args, options = {}) => run('gh', ['--hostname', HOST, ...args], options);
 const ghJson = endpoint => JSON.parse(gh(['api', endpoint]));
-function ghSucceeds(endpoint) {
+const ghSucceeds = (endpoint) => {
   try {
     gh(['api', endpoint, '--silent']);
     return true;
@@ -73,43 +73,43 @@ function ghSucceeds(endpoint) {
 }
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 
-function metadataPackages() {
+const metadataPackages = () => {
   const metadata = JSON.parse(run('cargo', ['metadata', '--locked', '--no-deps', '--format-version', '1']));
   return metadata.packages.filter(pkg => pkg.publish !== []);
 }
-function cratePath(crate) {
+const cratePath = (crate) => {
   if (crate.length === 1) return `1/${crate}`;
   if (crate.length === 2) return `2/${crate}`;
   if (crate.length === 3) return `3/${crate[0]}/${crate}`;
   return `${crate.slice(0, 2)}/${crate.slice(2, 4)}/${crate}`;
 }
-async function registryJson(response) {
+const registryJson = async (response) => {
   const text = await response.text();
   return text ? JSON.parse(text) : null;
 }
-async function cratesIndex(crate) {
+const cratesIndex = async (crate) => {
   const response = await fetch(`https://index.crates.io/${cratePath(crate)}`, {
     headers: { 'user-agent': 'mjolnir-release-preflight' },
   });
   assert.equal(response.status, 200, `crates.io index lookup failed for ${crate}`);
   return (await response.text()).split('\n').filter(Boolean).map(line => JSON.parse(line));
 }
-async function npmVersion(pkg, wanted = version) {
+const npmVersion = async (pkg, wanted = version) => {
   return fetch(`https://registry.npmjs.org/${encodeURIComponent(pkg)}/${wanted}`, {
     headers: { 'user-agent': 'mjolnir-release-preflight' },
   });
 }
-async function ghcrToken() {
+const ghcrToken = async () => {
   const response = await fetch('https://ghcr.io/token?scope=repository:brokkai/mjolnir/daemon:pull');
   assert.equal(response.status, 200, 'could not obtain anonymous GHCR pull token');
   return (await response.json()).token;
 }
-async function ghcrManifest(ref, token, accept = 'application/vnd.oci.image.index.v1+json,application/vnd.docker.distribution.manifest.list.v2+json') {
+const ghcrManifest = async (ref, token, accept = 'application/vnd.oci.image.index.v1+json,application/vnd.docker.distribution.manifest.list.v2+json') => {
   return fetch(`https://ghcr.io/v2/brokkai/mjolnir/daemon/manifests/${ref}`, {
     headers: { authorization: `Bearer ${token}`, accept },
   });
 }
-async function ghcrRevisions(imageTag) {
+const ghcrRevisions = async (imageTag) => {
   const token = await ghcrToken();
   const indexResponse = await ghcrManifest(imageTag, token);
   assert.equal(indexResponse.status, 200, `GHCR image tag ${imageTag} is missing`);
@@ -129,21 +129,21 @@ async function ghcrRevisions(imageTag) {
   }
   return revisions;
 }
-function homebrewFormula() {
+const homebrewFormula = () => {
   const encoded = gh(['api', 'repos/BrokkAi/homebrew-tap/contents/Formula/mjolnir.rb', '--jq', '.content']).trim();
   return Buffer.from(encoded, 'base64').toString('utf8');
 }
-function destinationKind() {
+const destinationKind = () => {
   return plan.destinations.find(item => item.name === destination).kind;
 }
-function assertGitHubJob(runId, jobName, runRepo = REPO) {
+const assertGitHubJob = (runId, jobName, runRepo = REPO) => {
   const jobs = ghJson(`repos/${runRepo}/actions/runs/${runId}/jobs?per_page=100`).jobs;
   const job = jobs.find(item => item.name === jobName);
   assert.ok(job, `run ${runId} has no job named ${jobName}`);
   assert.equal(job.status, 'completed', `${jobName} is not complete`);
   assert.equal(job.conclusion, 'success', `${jobName} did not succeed`);
 }
-async function preflightRun() {
+const preflightRun = async () => {
   assert.ok(plan.preflight_run_id, 'plan is missing preflight_run_id');
   const runData = ghJson(`repos/${REPO}/actions/runs/${plan.preflight_run_id}`);
   assert.equal(runData.name, 'GitHub Release', 'preflight run is not GitHub Release');
@@ -173,15 +173,15 @@ async function preflightRun() {
   }
   return runData;
 }
-function artifactNames(runId) {
+const artifactNames = (runId) => {
   const response = ghJson(`repos/${REPO}/actions/runs/${runId}/artifacts?per_page=100`);
   assert.ok(!response.artifacts.some(item => item.expired), 'a required Actions artifact has expired');
   return new Set(response.artifacts.map(item => item.name));
 }
-function downloadArtifact(runId, name, directory) {
+const downloadArtifact = (runId, name, directory) => {
   gh(['run', 'download', String(runId), '--repo', REPO, '--name', name, '--dir', directory], { inherit: true });
 }
-async function verifyArchives(root, names) {
+const verifyArchives = async (root, names) => {
   for (const target of TARGETS) {
     const name = `brokk-mjolnir-${tag}-${target}`;
     const extension = target.endsWith('windows-msvc') ? 'zip' : 'tar.gz';
@@ -200,7 +200,7 @@ async function verifyArchives(root, names) {
     }
   }
 }
-async function verifyBuild() {
+const verifyBuild = async () => {
   await preflightRun();
   assert.equal(run('git', ['rev-parse', 'HEAD']).trim(), commit, 'checkout is not RELEASE_COMMIT');
   const packages = metadataPackages();
@@ -236,7 +236,7 @@ async function verifyBuild() {
   console.log(`build: exact preflight ${plan.preflight_run_id} at ${commit} (${tag}) contains CI/build/package evidence and validated archives, crates, npm tarballs, and a non-publication marker`);
 }
 
-async function verifyVersion() {
+const verifyVersion = async () => {
   assert.equal(run('git', ['ls-remote', '--tags', 'origin', `refs/tags/${tag}`]).trim(), '', `remote tag ${tag} already exists`);
   assert.equal(ghSucceeds(`repos/${REPO}/releases/tags/${tag}`), false, `GitHub release ${tag} already exists`);
   for (const crate of CRATES) {
@@ -256,7 +256,7 @@ async function verifyVersion() {
   console.log(`version: ${tag}, all ${CRATES.length} crates, all ${NPM.length} npm packages, GHCR daemon image, GitHub release/tag, and Homebrew formula are unused at this version`);
 }
 
-async function verifyAuthorization() {
+const verifyAuthorization = async () => {
   assert.equal(plan.previous_release_commit, '9ff3f88f459e45c4900b6ce2fc518a8f941c9ecb');
   assert.equal(plan.previous_release_tag, 'v2.81.1');
   const evidence = plan.publisher_evidence;
@@ -290,7 +290,7 @@ async function verifyAuthorization() {
   console.log('authorization: prior successful GitHub Release, crates.io environment/OIDC publication, npm trusted-publisher provenance, GHCR multi-arch publication, and Homebrew update job all exercise the configured publishing identities');
 }
 
-async function githubReleasePublished() {
+const githubReleasePublished = async () => {
   const release = JSON.parse(gh(['release', 'view', tag, '--repo', REPO, '--json', 'tagName,isDraft,publishedAt,assets,url']));
   assert.equal(release.tagName, tag);
   assert.equal(release.isDraft, false);
@@ -312,7 +312,7 @@ async function githubReleasePublished() {
   console.log(`github/BrokkAi/mjolnir-release: ${release.url} is published with all 11 assets and is the latest update feed`);
 }
 
-async function cratesPublished() {
+const cratesPublished = async () => {
   for (const crate of CRATES) {
     const records = await cratesIndex(crate);
     const record = records.find(item => item.vers === version);
@@ -329,7 +329,7 @@ async function cratesPublished() {
   console.log(`crates.io: all ${CRATES.length} packages at ${version} are published, unyanked, downloadable, and match registry checksums`);
 }
 
-async function npmPublished() {
+const npmPublished = async () => {
   for (const pkg of NPM) {
     const response = await npmVersion(pkg);
     assert.equal(response.status, 200, `${pkg}@${version} is missing from npm`);
@@ -353,7 +353,7 @@ async function npmPublished() {
   console.log(`npm: all ${NPM.length} packages at ${version} are present with GitHub trusted-publisher identity, provenance, downloadable tarballs, and valid integrity`);
 }
 
-async function imagePublished() {
+const imagePublished = async () => {
   const revisions = await ghcrRevisions(version);
   assert.ok(revisions.length >= 2, 'release image has fewer than two architectures');
   assert.ok(revisions.every(revision => revision === commit), 'release image labels do not identify RELEASE_COMMIT');
@@ -364,7 +364,7 @@ async function imagePublished() {
   console.log(`ghcr.io/brokkai/mjolnir/daemon:${version}: multi-arch manifest exists, every platform records revision ${commit}, and the release pointer is present`);
 }
 
-async function homebrewPublished() {
+const homebrewPublished = async () => {
   const formula = homebrewFormula();
   assert.match(formula, new RegExp(`^  version "${version.replaceAll('.', '\\.')}"$`, 'm'), `Homebrew formula has not advanced to ${version}`);
   assert.ok(formula.includes(`/download/${tag}/`), 'Homebrew formula does not consume this release');
