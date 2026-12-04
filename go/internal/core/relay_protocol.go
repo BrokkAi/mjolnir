@@ -72,23 +72,23 @@ func (t *SyncType) UnmarshalJSON(data []byte) error {
 	return err
 }
 
-// KnownFile is a file already present in the daemon mirror. Identity detects
-// replacement even when the old prefix happens to be identical.
+// KnownFile is a file already present in the daemon mirror. The inode
+// detects replacement even when the tail happens to be identical.
 type KnownFile struct {
 	Path     string         `json:"path"`
 	SyncType SyncType       `json:"sync_type"`
-	Identity *string        `json:"identity"`
+	Inode    *string        `json:"inode"`
 	State    KnownFileState `json:"state"`
 }
 
 // UnmarshalJSON decodes as serde's derive does: path, sync_type and state
-// are required (identity is an Option) and the state goes through its
+// are required (inode is an Option) and the state goes through its
 // variant decoder.
 func (f *KnownFile) UnmarshalJSON(data []byte) error {
 	var decoded struct {
 		Path     string          `json:"path"`
 		SyncType SyncType        `json:"sync_type"`
-		Identity *string         `json:"identity"`
+		Inode    *string         `json:"inode"`
 		State    json.RawMessage `json:"state"`
 	}
 	if err := SerdeDecodeStruct(data, &decoded, false); err != nil {
@@ -98,12 +98,12 @@ func (f *KnownFile) UnmarshalJSON(data []byte) error {
 	if err != nil {
 		return err
 	}
-	*f = KnownFile{Path: decoded.Path, SyncType: decoded.SyncType, Identity: decoded.Identity, State: state}
+	*f = KnownFile{Path: decoded.Path, SyncType: decoded.SyncType, Inode: decoded.Inode, State: state}
 	return nil
 }
 
 // KnownFileState is what the daemon mirror holds of a known file: an append
-// log (its length and the hash of that prefix), a whole file (its hash) or
+// log (its length and the hash of its tail), a whole file (its hash) or
 // the pages of a database. Internally tagged by "type".
 type KnownFileState interface {
 	json.Marshaler
@@ -111,8 +111,8 @@ type KnownFileState interface {
 }
 
 type KnownFileStateAppend struct {
-	Len          uint64 `json:"len"`
-	PrefixSha256 string `json:"prefix_sha256"`
+	Len        uint64 `json:"len"`
+	TailSha256 string `json:"tail_sha256"`
 }
 
 func (KnownFileStateAppend) isKnownFileState() {}
@@ -174,18 +174,18 @@ func UnmarshalKnownFileStateJSON(data []byte) (KnownFileState, error) {
 type SyncFile struct {
 	Path     string        `json:"path"`
 	SyncType SyncType      `json:"sync_type"`
-	Identity *string       `json:"identity"`
+	Inode    *string       `json:"inode"`
 	Delta    SyncFileDelta `json:"delta"`
 }
 
 // UnmarshalJSON decodes as serde's derive does: path, sync_type and delta
-// are required (identity is an Option) and the delta goes through its
-// variant decoder.
+// are required (inode is an Option) and the delta goes through its variant
+// decoder.
 func (f *SyncFile) UnmarshalJSON(data []byte) error {
 	var decoded struct {
 		Path     string          `json:"path"`
 		SyncType SyncType        `json:"sync_type"`
-		Identity *string         `json:"identity"`
+		Inode    *string         `json:"inode"`
 		Delta    json.RawMessage `json:"delta"`
 	}
 	if err := SerdeDecodeStruct(data, &decoded, false); err != nil {
@@ -195,7 +195,7 @@ func (f *SyncFile) UnmarshalJSON(data []byte) error {
 	if err != nil {
 		return err
 	}
-	*f = SyncFile{Path: decoded.Path, SyncType: decoded.SyncType, Identity: decoded.Identity, Delta: delta}
+	*f = SyncFile{Path: decoded.Path, SyncType: decoded.SyncType, Inode: decoded.Inode, Delta: delta}
 	return nil
 }
 
@@ -3753,6 +3753,45 @@ func (r *CheckpointMailboxRead) UnmarshalJSON(data []byte) error {
 		}
 	}
 	*r = CheckpointMailboxRead(decoded)
+	return nil
+}
+
+// SyncWorkerFields are the worker-owned restore fields read atomically with
+// the relay ordinal. AssessmentState is nil when the worker has none.
+type SyncWorkerFields struct {
+	Ordinal              uint64                    `json:"ordinal"`
+	AssessmentState      json.RawMessage           `json:"assessment_state"`
+	NotificationStack    *NotificationStack        `json:"notification_stack"`
+	Mailbox              CheckpointMailboxRead     `json:"mailbox"`
+	NativeUseEvidence    *NativeSessionUseEvidence `json:"native_use_evidence"`
+	PendingPromptContext *string                   `json:"pending_prompt_context"`
+}
+
+// UnmarshalJSON decodes as serde's derive does: ordinal and mailbox are
+// required and the other fields are Options, so a missing member or a null
+// is None.
+func (f *SyncWorkerFields) UnmarshalJSON(data []byte) error {
+	var decoded struct {
+		Ordinal              uint64                    `json:"ordinal"`
+		AssessmentState      *json.RawMessage          `json:"assessment_state"`
+		NotificationStack    *NotificationStack        `json:"notification_stack"`
+		Mailbox              CheckpointMailboxRead     `json:"mailbox"`
+		NativeUseEvidence    *NativeSessionUseEvidence `json:"native_use_evidence"`
+		PendingPromptContext *string                   `json:"pending_prompt_context"`
+	}
+	if err := SerdeDecodeStruct(data, &decoded, false); err != nil {
+		return err
+	}
+	*f = SyncWorkerFields{
+		Ordinal:              decoded.Ordinal,
+		NotificationStack:    decoded.NotificationStack,
+		Mailbox:              decoded.Mailbox,
+		NativeUseEvidence:    decoded.NativeUseEvidence,
+		PendingPromptContext: decoded.PendingPromptContext,
+	}
+	if decoded.AssessmentState != nil {
+		f.AssessmentState = *decoded.AssessmentState
+	}
 	return nil
 }
 
