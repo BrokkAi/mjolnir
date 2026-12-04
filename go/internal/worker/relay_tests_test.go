@@ -6243,7 +6243,7 @@ func TestCodexParentMailboxKeepsPeerTextOutOfSteersAndReturnedWakes(t *testing.T
 	} {
 		temp := t.TempDir()
 		relay := rtMust(DurableRelayOpenForHarness(temp, session, "test", core.HarnessKindCodex, nil))
-		relay.SetTurnVerdictHarness(core.HarnessKindCodex)
+		setVerdictHarness(t, relay, core.HarnessKindCodex)
 		relay.SetMailboxDeliveryMode(tc.mode)
 		supported := true
 		relay.SetSteeringSupported(&supported)
@@ -6507,7 +6507,7 @@ func TestGuardianParentUpgradeReportsMissingLegacyEvidence(t *testing.T) {
 func TestGuardianParentUpgradeRespectsARetainedClearReceipt(t *testing.T) {
 	temp := t.TempDir()
 	relay := rtMust(DurableRelayOpen(temp, session, "old"))
-	relay.SetTurnVerdictHarness(core.HarnessKindCodex)
+	setVerdictHarness(t, relay, core.HarnessKindCodex)
 	rtMust(relay.RecordObservation(core.RelayObservationSessionOpened{NativeSessionID: "original-thread"}))
 	spawn := "subagent-spawn-original"
 	queuePrompt(t, relay, spawn, "Previous conversation.")

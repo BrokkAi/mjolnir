@@ -16,7 +16,7 @@ func kimiNativeRelay(t *testing.T, root string) *DurableRelay {
 	relay := rtMust(DurableRelayOpen(root, session, "1.0.0"))
 	relay.SetHarnessTurnPolicy(HarnessTurnPolicyKimiNative)
 	relay.SetBackgroundWorkPolicy(BackgroundWorkPolicyKimiTasks)
-	relay.SetTurnVerdictHarness(core.HarnessKindKimi)
+	setVerdictHarness(t, relay, core.HarnessKindKimi)
 	relay.setAcpReady(true)
 	rtMust(relay.RecordObservation(core.RelayObservationSessionConfigured{ConfigOptions: nil}))
 	rtNoErr(relay.KimiBackgroundTasksChanged(nil, map[string]struct{}{}, map[string]struct{}{}))
