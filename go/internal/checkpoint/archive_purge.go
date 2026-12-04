@@ -276,7 +276,7 @@ func PrepareUntrackedPurge(sourceArchive, destinationArchive string, dryRun bool
 	for index := range manifest.Payloads {
 		payload := &manifest.Payloads[index]
 		if isUntracked(&payload.Role) && payload.Size > emptyLen {
-			uncompressedReclaim = saturatingAdd(uncompressedReclaim, payload.Size-emptyLen)
+			uncompressedReclaim = core.SaturatingAddUint64(uncompressedReclaim, payload.Size-emptyLen)
 		}
 	}
 	originDelta := len(manifest.Repositories) > 0 &&
@@ -371,13 +371,6 @@ func fileLen(path string) (uint64, error) {
 		return 0, fmt.Errorf("read the size of %s: %w", path, err)
 	}
 	return uint64(info.Size()), nil
-}
-
-func saturatingAdd(left, right uint64) uint64 {
-	if left+right < left {
-		return ^uint64(0)
-	}
-	return left + right
 }
 
 func saturatingSub(left, right uint64) uint64 {
@@ -674,7 +667,7 @@ func compressedReclaimEstimate(sourceArchive string, manifest *core.ArchiveManif
 			if err != nil {
 				return 0, fmt.Errorf("read compressed size of untracked entry '%s': %w", name, err)
 			}
-			removed = saturatingAdd(removed, entry.CompressedSize64)
+			removed = core.SaturatingAddUint64(removed, entry.CompressedSize64)
 		}
 	}
 	overhead, err := replacementCompressedOverhead(planned)
@@ -710,7 +703,7 @@ func replacementCompressedOverhead(planned []plannedReplacement) (uint64, error)
 	}
 	var overhead uint64
 	for _, entry := range probe.File {
-		overhead = saturatingAdd(overhead, entry.CompressedSize64)
+		overhead = core.SaturatingAddUint64(overhead, entry.CompressedSize64)
 	}
 	return overhead, nil
 }
@@ -920,7 +913,7 @@ func copyBundleEntry(archive *archiveZip, path string, expectedSize uint64, expe
 			}
 			part.Write(chunk)
 			whole.Write(chunk)
-			copied = saturatingAdd(copied, uint64(read))
+			copied = core.SaturatingAddUint64(copied, uint64(read))
 			if copied > expectedSize {
 				return "", fmt.Errorf("payload '%s' exceeds its declared size", path)
 			}
@@ -1410,7 +1403,7 @@ func noteDiscardedRead(read int) {
 	discardReads.Lock()
 	defer discardReads.Unlock()
 	discardReads.peak = max(discardReads.peak, read)
-	discardReads.total = saturatingAdd(discardReads.total, uint64(read))
+	discardReads.total = core.SaturatingAddUint64(discardReads.total, uint64(read))
 }
 
 // resetBundleDiscardStats and bundleDiscardStats read the peak read and

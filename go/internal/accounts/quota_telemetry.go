@@ -527,7 +527,7 @@ func normalizedCellEffort(effort *string) *string {
 	if trimmed == "" {
 		return nil
 	}
-	normalized := quotaASCIILower(trimmed)
+	normalized := core.ASCIILowercase(trimmed)
 	return &normalized
 }
 
@@ -1284,7 +1284,7 @@ func weeklyWindowForScope(report *client.ProfileQuota, scope *string) *client.Qu
 // fresh weekly reading at 0% remaining, keyed by `(profile_id,
 // model_scope)`.
 func checkCensoredHours(resolution *PhysicalPoolResolution, histories map[string][]client.ProfileQuota, now int64) map[ProfilePoolKey]map[int64]bool {
-	currentHour := core.HourStartMs(quotaSaturatingMulInt64(now, 1000))
+	currentHour := core.HourStartMs(core.SaturatingMulInt64(now, 1000))
 	censored := map[ProfilePoolKey]map[int64]bool{}
 	for key := range resolution.ProfileToPool {
 		history, ok := histories[key.ProfileID]
@@ -2404,7 +2404,7 @@ func (s *QuotaTelemetryStore) RefreshRoleDemandBucketsWithLoader(catalogs core.M
 	lastFingerprint := s.inner.roleDemand.LastCatalogFingerprint
 	s.mu.RUnlock()
 	fingerprint := catalogFingerprint(catalogs)
-	nowMs := quotaSaturatingMulInt64(nowSeconds, 1000)
+	nowMs := core.SaturatingMulInt64(nowSeconds, 1000)
 	currentHour := core.HourStartMs(nowMs)
 	horizonStart := core.SaturatingSubInt64(currentHour, 168*core.HourMs)
 	// A missing clock (first run), a clock that stepped backwards, a gap
@@ -2413,10 +2413,10 @@ func (s *QuotaTelemetryStore) RefreshRoleDemandBucketsWithLoader(catalogs core.M
 	// reprices turns cached hours earlier.
 	fullLoad := lastFingerprint == nil || !maps.EqualFunc(lastFingerprint, fingerprint, slices.Equal[[][2]string]) ||
 		lastRefresh == nil || nowSeconds < *lastRefresh ||
-		core.SaturatingSubInt64(core.HourStartMs(quotaSaturatingMulInt64(*lastRefresh, 1000)), core.HourMs) <= horizonStart
+		core.SaturatingSubInt64(core.HourStartMs(core.SaturatingMulInt64(*lastRefresh, 1000)), core.HourMs) <= horizonStart
 	var tailStart *int64
 	if lastRefresh != nil {
-		start := min(core.SaturatingSubInt64(core.HourStartMs(quotaSaturatingMulInt64(*lastRefresh, 1000)), core.HourMs),
+		start := min(core.SaturatingSubInt64(core.HourStartMs(core.SaturatingMulInt64(*lastRefresh, 1000)), core.HourMs),
 			core.SaturatingSubInt64(currentHour, core.HourMs))
 		tailStart = &start
 	}

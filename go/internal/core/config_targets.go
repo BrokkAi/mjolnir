@@ -38,7 +38,7 @@ func ParseContainerMemory(text string) (uint64, error) {
 	})
 	var shift uint
 	var unit string
-	switch configASCIILower(text[len(value):]) {
+	switch ASCIILowercase(text[len(value):]) {
 	case "", "b":
 		shift, unit = 0, "B"
 	case "k", "kb", "ki", "kib":
@@ -422,7 +422,7 @@ func MbxS3Location(remote string) (string, string, error) {
 
 func isBuildCacheSchedulerMemory(value string) bool {
 	value = strings.TrimSpace(value)
-	return configASCIILower(value) == "none" || parseByteSize(value)
+	return ASCIILowercase(value) == "none" || parseByteSize(value)
 }
 
 // parseByteSize is whether the bytesize crate's FromStr accepts value.
@@ -453,7 +453,7 @@ func parseByteSizeValue(value string) (uint64, error) {
 	float, _ := strconv.ParseFloat(number, 64)
 	suffix := strings.TrimLeftFunc(value[end:], unicode.IsSpace)
 	var factor uint64
-	switch configASCIILower(suffix) {
+	switch ASCIILowercase(suffix) {
 	case "b":
 		factor = 1
 	case "k", "kb":

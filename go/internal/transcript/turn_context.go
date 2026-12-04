@@ -689,7 +689,7 @@ func (c *TurnContext) Evidence(harness core.HarnessKind, phase core.TurnPhase, f
 	}
 	var silentForS uint64
 	if facts.LastAcpActivityAtMs != nil {
-		silentForS = uint64(max(saturatingSubI64(nowMs, *facts.LastAcpActivityAtMs), 0)) / 1000
+		silentForS = uint64(max(core.SaturatingSubInt64(nowMs, *facts.LastAcpActivityAtMs), 0)) / 1000
 	}
 	toolsInFlight := []core.ToolEvidence{}
 	for _, tool := range facts.ToolsInFlight[:min(len(facts.ToolsInFlight), core.InFlightTools)] {
@@ -702,7 +702,7 @@ func (c *TurnContext) Evidence(harness core.HarnessKind, phase core.TurnPhase, f
 		}
 		toolsInFlight = append(toolsInFlight, core.ToolEvidence{
 			Title:    core.ToolTitle(title),
-			RunningS: uint64(max(saturatingSubI64(nowMs, tool.StartedAtMs), 0)) / 1000,
+			RunningS: uint64(max(core.SaturatingSubInt64(nowMs, tool.StartedAtMs), 0)) / 1000,
 		})
 	}
 	userPromptTail := ""
@@ -728,18 +728,6 @@ func (c *TurnContext) Evidence(harness core.HarnessKind, phase core.TurnPhase, f
 		AssistantTextTail:  assistantTextTail,
 		Completion:         nil,
 	}
-}
-
-// saturatingSubI64 is Rust's i64::saturating_sub.
-func saturatingSubI64(a, b int64) int64 {
-	difference := a - b
-	if (b < 0 && difference < a) || (b > 0 && difference > a) {
-		if b < 0 {
-			return math.MaxInt64
-		}
-		return math.MinInt64
-	}
-	return difference
 }
 
 func completeMessage(state *turnContextState) {

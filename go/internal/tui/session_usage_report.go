@@ -778,7 +778,7 @@ func sessionTokens(session *core.SessionUsageEstimate) string {
 			continue
 		}
 		reported = true
-		total = usageSaturatingAdd(total, counter.Tokens)
+		total = core.SaturatingAddUint64(total, counter.Tokens)
 		partial = partial || model.UnreportedTurns > 0
 	}
 	if !reported {
@@ -809,14 +809,6 @@ type usageRole struct {
 	subTokens   uint64
 	models      map[string]uint64
 	unreported  uint64
-}
-
-// usageSaturatingAdd is u64::saturating_add.
-func usageSaturatingAdd(a, b uint64) uint64 {
-	if a > math.MaxUint64-b {
-		return math.MaxUint64
-	}
-	return a + b
 }
 
 // usageF64ToU64 is Rust's `f64 as u64`: saturating, with NaN as zero.
@@ -1155,7 +1147,7 @@ func providerRows(dashboard *DashboardState, dialog *SessionUsageDialog, report 
 		usage := &report.ProfileUsage[index]
 		provider := entry(keyOf(usage.Profile))
 		if !usage.CostUsdTicks.Unknown {
-			provider.cost = usageSaturatingAdd(provider.cost, usage.CostUsdTicks.Ticks)
+			provider.cost = core.SaturatingAddUint64(provider.cost, usage.CostUsdTicks.Ticks)
 		}
 		provider.unknownCost = provider.unknownCost || usage.CostUsdTicks.Unknown
 		provider.partial = provider.partial || usage.Coverage.IsPartial()
@@ -1176,22 +1168,22 @@ func providerRows(dashboard *DashboardState, dialog *SessionUsageDialog, report 
 			if !model.CostUsdTicks.Unknown {
 				amount = model.CostUsdTicks.Ticks
 			}
-			role.cost = usageSaturatingAdd(role.cost, amount)
+			role.cost = core.SaturatingAddUint64(role.cost, amount)
 			role.unknownCost = role.unknownCost || model.CostUsdTicks.Unknown
 			tokens := uint64(0)
 			if total, ok := model.Totals["total_tokens"]; ok {
 				tokens = total.Tokens
 			}
 			if subscription {
-				role.subCost = usageSaturatingAdd(role.subCost, amount)
-				role.subTokens = usageSaturatingAdd(role.subTokens, tokens)
+				role.subCost = core.SaturatingAddUint64(role.subCost, amount)
+				role.subTokens = core.SaturatingAddUint64(role.subTokens, tokens)
 			}
-			role.tokens = usageSaturatingAdd(role.tokens, tokens)
+			role.tokens = core.SaturatingAddUint64(role.tokens, tokens)
 			name := "Unknown model"
 			if model.Model != nil {
 				name = *model.Model
 			}
-			role.models[name] = usageSaturatingAdd(role.models[name], amount)
+			role.models[name] = core.SaturatingAddUint64(role.models[name], amount)
 			role.unreported += model.UnreportedTurns
 		}
 	}

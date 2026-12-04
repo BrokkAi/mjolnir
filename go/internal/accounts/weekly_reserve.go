@@ -2144,7 +2144,7 @@ func BuildCrossRoleReservePlan(
 		poolCensored[pool.Identity] = hours
 	}
 
-	nowMs := quotaSaturatingMulInt64(nowSeconds, 1000)
+	nowMs := core.SaturatingMulInt64(nowSeconds, 1000)
 	var lpPools []ReserveLpPool
 	lpIndexOf := map[int]int{}
 	for index, pool := range pools {

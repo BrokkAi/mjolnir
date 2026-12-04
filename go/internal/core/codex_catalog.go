@@ -356,7 +356,7 @@ func MergeOverrides(catalog *CodexCatalog, overrides *CodexCatalog) {
 func GuardianReviewModel(slugs []string) (string, bool) {
 	best, found := "", false
 	for _, slug := range slugs {
-		if !strings.Contains(modelCatalogASCIILower(slug), "flash") {
+		if !strings.Contains(ASCIILowercase(slug), "flash") {
 			continue
 		}
 		// Rust's max_by keeps the last of equal maxima.
@@ -400,7 +400,7 @@ func StampReviewer(catalog *CodexCatalog, reviewer string) {
 // Case-insensitive; matches when any `- _ . /`-separated part of the id
 // equals `luna`.
 func IsLunaModel(id string) bool {
-	parts := strings.FieldsFunc(modelCatalogASCIILower(id), func(r rune) bool {
+	parts := strings.FieldsFunc(ASCIILowercase(id), func(r rune) bool {
 		return r == '-' || r == '_' || r == '.' || r == '/'
 	})
 	for _, part := range parts {

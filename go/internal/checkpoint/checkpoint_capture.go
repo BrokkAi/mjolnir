@@ -521,15 +521,6 @@ func checkpointReportSources(workspaceRoot string, directories *[]string) ([]che
 	return roots, nil
 }
 
-// checkpointSaturatingAdd is u64::saturating_add.
-func checkpointSaturatingAdd(left, right uint64) uint64 {
-	sum, carry := bits.Add64(left, right, 0)
-	if carry != 0 {
-		return math.MaxUint64
-	}
-	return sum
-}
-
 // collectSubagentReports returns the newest regular report files that fit,
 // plus metadata about the files left out.
 func collectSubagentReports(workspaceRoot string, reportDirectories *[]string) ([]core.NativeArtifact, CheckpointReportOmissions, error) {
@@ -577,7 +568,7 @@ func collectSubagentReports(workspaceRoot string, reportDirectories *[]string) (
 				relative := core.Join(next.prefix, stripped)
 				if parent, ok := checkpointParent(relative); ok && parent != "" {
 					child := checkpointLossy([]byte(checkpointComponents(relative)[0].text))
-					directories[child] = checkpointSaturatingAdd(directories[child], uint64(info.Size()))
+					directories[child] = core.SaturatingAddUint64(directories[child], uint64(info.Size()))
 				}
 				files = append(files, reportFile{modified: info.ModTime(), size: uint64(info.Size()), path: path, relative: relative})
 			}
@@ -593,9 +584,9 @@ func collectSubagentReports(workspaceRoot string, reportDirectories *[]string) (
 	artifacts := []core.NativeArtifact{}
 	var omitted CheckpointReportOmissions
 	for _, report := range files {
-		if checkpointSaturatingAdd(total, report.size) > core.MaxCheckpointReportBytes {
+		if core.SaturatingAddUint64(total, report.size) > core.MaxCheckpointReportBytes {
 			omitted.Files++
-			omitted.Bytes = checkpointSaturatingAdd(omitted.Bytes, report.size)
+			omitted.Bytes = core.SaturatingAddUint64(omitted.Bytes, report.size)
 			continue
 		}
 		data, grown, err := readSubagentReport(report.path, core.MaxCheckpointReportBytes-total+1, total)
@@ -607,7 +598,7 @@ func collectSubagentReports(workspaceRoot string, reportDirectories *[]string) (
 		// generation.
 		if grown != nil {
 			omitted.Files++
-			omitted.Bytes = checkpointSaturatingAdd(omitted.Bytes, *grown)
+			omitted.Bytes = core.SaturatingAddUint64(omitted.Bytes, *grown)
 			continue
 		}
 		total += uint64(len(data))
@@ -655,7 +646,7 @@ func readSubagentReport(path string, limit uint64, total uint64) (data []byte, g
 	if err != nil {
 		return nil, nil, fmt.Errorf("read sub-agent report %s: %w", path, err)
 	}
-	if checkpointSaturatingAdd(total, uint64(len(data))) > core.MaxCheckpointReportBytes {
+	if core.SaturatingAddUint64(total, uint64(len(data))) > core.MaxCheckpointReportBytes {
 		info, err := file.Stat()
 		if err != nil {
 			return nil, nil, fmt.Errorf("inspect growing report %s: %w", path, err)
