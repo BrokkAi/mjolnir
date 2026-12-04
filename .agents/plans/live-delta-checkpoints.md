@@ -285,6 +285,10 @@ To see it working, in an isolated test instance named `live-ckpt`:
   Rationale: cutoff workspaces need the accepted fetch URL as an origin override, the facts are daemon-owned, and session-runtime can't depend on the controller (raised by the Milestone 3.5 implementer).
   Date/Author: 2026-12-03, plan author.
 
+- Decision: Milestone 4 scope includes every remaining place that decides from the legacy archive alone, because after Milestone 4 mirror-only stopped sessions become normal. These are the lifecycle verdict's Resume and Restart offers (`mj-daemon/src/daemon/verdicts.rs` around lines 359–371 and 402–405), the server's no-checkpoint refusal, SessionWiki's checkpointed transcript, legacy container-upgrade recovery (`resume/in_place.rs` `restore_legacy_container`), checkpoint export and the network-git checkpoint helpers. The final list comes from the fix slice's audit. The verdict stays a read of in-memory state, so a "has published generation" fact is kept on the in-memory session record, maintained by the publication owner.
+  Rationale: before Milestone 4 no mirror-only stopped session exists (suspend still writes an archive), so these are not live defects yet (found by the fix slice's audit).
+  Date/Author: 2026-12-03, plan author.
+
 ## Outcomes & Retrospective
 
 Not started.
