@@ -93,7 +93,7 @@ fn source_digest(root: &Path, seed: bool) -> Result<String> {
         .collect())
 }
 
-fn scan_journal_files(root: &Path) -> Result<Vec<(PathBuf, u64, u64)>> {
+fn scan_journal_files(root: &Path, needed_floor: u64) -> Result<Vec<(PathBuf, u64, u64)>> {
     let mut files: Vec<(PathBuf, u64, u64)> = Vec::new();
     let journal = root.join(RELAY_JOURNAL_DIR);
     if journal.exists() {
@@ -102,9 +102,7 @@ fn scan_journal_files(root: &Path) -> Result<Vec<(PathBuf, u64, u64)>> {
             .collect::<std::io::Result<Vec<_>>>()?;
         paths.sort();
         for path in paths {
-            if path.file_name().is_some_and(|n| n == RELAY_ACTIVE_SEGMENT)
-                || path.extension().is_some_and(|n| n == "gz")
-            {
+            if path.file_name().is_some_and(|n| n == RELAY_ACTIVE_SEGMENT) {
                 let mut first = None;
                 let mut last = None;
                 visit_relay_journal_file(&path, JournalReadMode::Strict, |event, _| {
@@ -112,8 +110,15 @@ fn scan_journal_files(root: &Path) -> Result<Vec<(PathBuf, u64, u64)>> {
                     last = Some(event.ordinal);
                     Ok(ControlFlow::Continue(()))
                 })?;
-                if let (Some(first), Some(last)) = (first, last) {
+                if let (Some(first), Some(last)) = (first, last)
+                    && last > needed_floor
+                {
                     files.push((path, first, last));
+                }
+            } else if path.extension().is_some_and(|n| n == "gz") {
+                let span = journal::sealed_relay_journal_metadata(&path)?;
+                if span.file_last_ordinal > needed_floor {
+                    files.push((path, span.file_first_ordinal, span.file_last_ordinal));
                 }
             }
         }
@@ -200,7 +205,17 @@ fn read_legacy(
     snapshot.compact_terminal_commands()?;
     validate_relay_snapshot_frontiers(&snapshot)?;
     let original_ordinal = snapshot.latest_ordinal;
-    let files = scan_journal_files(root)?;
+    let upgrading_native =
+        snapshot.native_session_id.is_some() && snapshot.native_use_evidence.is_none();
+    let upgrading_questions = !native_history::missing_legacy_elicitations(&snapshot).is_empty();
+    let needed_floor = if upgrading_native || upgrading_questions {
+        snapshot
+            .acknowledged_through
+            .min(snapshot.recovery_floor_ordinal)
+    } else {
+        snapshot.retained_through()
+    };
+    let files = scan_journal_files(root, needed_floor)?;
     let retained_through = snapshot.retained_through();
     let retained_digest = snapshot.retained_digest().to_owned();
     let last = files
@@ -450,11 +465,12 @@ impl RelayDb {
             let mut staging = schema::open_connection_at(&staging_path)?;
             let tx = staging.transaction_with_behavior(TransactionBehavior::Immediate)?;
             schema::create_schema(&tx)?;
-            let snapshot = match source {
+            let mut snapshot = match source {
                 Some(false) => read_legacy(root, session_id, &tx)?,
                 Some(true) => snapshot_from_restored_seed(root, session_id.to_owned())?,
                 None => RelaySnapshot::new(session_id.to_owned()),
             };
+            ensure_store_id(&mut snapshot)?;
             tx.execute(
                 "INSERT INTO meta VALUES(1,1,'in_progress',?1,?2,?3,?4,?5,?6,?7,?8,?9)",
                 params![

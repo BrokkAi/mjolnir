@@ -206,7 +206,10 @@ fn seed_authority_and_interrupted_initialization() {
         .unwrap();
     drop(conn);
     let (db, fresh) = RelayDb::open_or_migrate(root.path(), "test").unwrap();
-    assert_eq!(fresh, RelaySnapshot::new("test".into()));
+    assert!(fresh.store_id.is_some());
+    let mut expected = RelaySnapshot::new("test".into());
+    expected.store_id = fresh.store_id.clone();
+    assert_eq!(fresh, expected);
     drop(db);
 }
 
@@ -1144,7 +1147,10 @@ fn corrupt_partial_db_reimports_from_legacy_but_fence_refuses_corrupt_db() {
     .unwrap();
     std::fs::write(root.path().join("relay.db"), b"not a sqlite file").unwrap();
     let (db, imported) = RelayDb::open_or_migrate(root.path(), "test").unwrap();
-    assert_eq!(imported, legacy);
+    assert!(imported.store_id.is_some());
+    let mut expected = legacy;
+    expected.store_id = imported.store_id.clone();
+    assert_eq!(imported, expected);
     drop(db);
     // Now the downgrade fence is written and no recovery source exists: a
     // corrupt relay.db must fail loudly rather than wiping state.
@@ -1277,4 +1283,99 @@ fn legacy_import_applies_shipped_snapshot_upgrades_before_fencing() {
     assert_eq!(imported.continuation.withdrawn_ordinal, Some(0));
     assert!(imported.legacy_command_retention);
     drop(db);
+}
+
+#[test]
+fn legacy_import_skips_obsolete_damaged_sealed_segment() {
+    use mj_core::relay::{
+        RELAY_ACTIVE_SEGMENT, RELAY_EVENT_FORMAT_V1, RELAY_JOURNAL_DIR, RELAY_STATE_FILE,
+        RelayEvent, RelayObservation, apply_relay_event, relay_event_digest,
+    };
+    let root = tempfile::tempdir().unwrap();
+    let mut snap = RelaySnapshot::new("test".into());
+    let mut events = Vec::new();
+    for i in 1..=3u64 {
+        let obs = RelayObservation::Warning {
+            message: format!("w{i}"),
+        };
+        let mut ev = RelayEvent {
+            ordinal: i,
+            format: RELAY_EVENT_FORMAT_V1,
+            previous_digest: snap.latest_digest.clone(),
+            digest: String::new(),
+            recorded_at_ms: i as i64,
+            command_id: None,
+            observation: obs,
+        };
+        ev.digest = relay_event_digest(&ev).unwrap();
+        apply_relay_event(&mut snap, &ev).unwrap();
+        events.push(ev);
+    }
+    snap.acknowledged_through = 2;
+    snap.acknowledged_digest = events[1].digest.clone();
+    snap.recovery_floor_ordinal = 2;
+    snap.recovery_floor_digest = events[1].digest.clone();
+    let journal = root.path().join(RELAY_JOURNAL_DIR);
+    std::fs::create_dir_all(&journal).unwrap();
+    // Corrupt obsolete sealed segment completely below the retained frontier.
+    std::fs::write(
+        journal.join("segment-1-2.jsonl.gz"),
+        b"not a valid gzip stream",
+    )
+    .unwrap();
+    std::fs::write(
+        journal.join(RELAY_ACTIVE_SEGMENT),
+        format!("{}\n", serde_json::to_string(&events[2]).unwrap()),
+    )
+    .unwrap();
+    std::fs::write(
+        root.path().join(RELAY_STATE_FILE),
+        serde_json::to_vec(&snap).unwrap(),
+    )
+    .unwrap();
+    let (db, imported) = RelayDb::open_or_migrate(root.path(), "test").unwrap();
+    assert_eq!(imported.latest_ordinal, 3);
+    let page = db
+        .read_outbox_page(2, &events[1].digest, 64 * 1024)
+        .unwrap();
+    assert_eq!(page.events.len(), 1);
+    assert_eq!(page.events[0].ordinal, 3);
+}
+
+#[test]
+fn open_or_migrate_assigns_durable_store_id_and_preserves_existing() {
+    use mj_core::relay::RELAY_STATE_FILE;
+    // 1. Fresh root gets a durable 32-hex-char store_id that survives reopen.
+    let fresh = tempfile::tempdir().unwrap();
+    let (db, opened) = RelayDb::open_or_migrate(fresh.path(), "fresh").unwrap();
+    let assigned = opened
+        .store_id
+        .clone()
+        .expect("fresh root must assign store_id");
+    assert_eq!(assigned.len(), 32);
+    drop(db);
+    let (_db2, reopened) = RelayDb::open_or_migrate(fresh.path(), "fresh").unwrap();
+    assert_eq!(reopened.store_id.as_deref(), Some(assigned.as_str()));
+
+    // 2. Restored seed without store_id gets one assigned durably.
+    let seed_dir = tempfile::tempdir().unwrap();
+    write_seed(seed_dir.path(), "seeded");
+    let (db_seed, seeded) = RelayDb::open_or_migrate(seed_dir.path(), "seeded").unwrap();
+    assert_eq!(seeded.store_id.as_deref().map(str::len), Some(32));
+    drop(db_seed);
+
+    // 3. Legacy snapshot with an existing store_id preserves it verbatim.
+    let preserved = tempfile::tempdir().unwrap();
+    let mut legacy = RelaySnapshot::new("legacy".into());
+    legacy.store_id = Some("0123456789abcdef0123456789abcdef".into());
+    std::fs::write(
+        preserved.path().join(RELAY_STATE_FILE),
+        serde_json::to_vec(&legacy).unwrap(),
+    )
+    .unwrap();
+    let (_db3, imported) = RelayDb::open_or_migrate(preserved.path(), "legacy").unwrap();
+    assert_eq!(
+        imported.store_id.as_deref(),
+        Some("0123456789abcdef0123456789abcdef")
+    );
 }

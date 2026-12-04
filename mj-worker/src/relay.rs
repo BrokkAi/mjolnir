@@ -1080,13 +1080,7 @@ impl DurableRelay {
         }
         let registered_startup_owners = snapshot.initial_command_ids.len() != startup_owner_count;
         let compacted_terminal_commands = snapshot.compact_terminal_commands()?;
-        let assigned_store_id = snapshot.store_id.is_none();
-        if assigned_store_id {
-            let mut random = [0u8; 16];
-            getrandom::fill(&mut random)
-                .map_err(|error| anyhow::anyhow!("generate worker store identity: {error}"))?;
-            snapshot.store_id = Some(format!("{:032x}", u128::from_le_bytes(random)));
-        }
+        let assigned_store_id = ensure_store_id(&mut snapshot)?;
         validate_relay_snapshot_frontiers(&snapshot)?;
         // Upgrade native-use evidence before discarding the old retained prefix.
         let upgrading_native =
@@ -3296,6 +3290,18 @@ mod continuation_tests;
 mod handback_tests;
 #[cfg(test)]
 mod reporting_tests;
+
+/// Assign a durable 128-bit hex store identity if absent. Returns whether an ID was assigned.
+pub(crate) fn ensure_store_id(snapshot: &mut RelaySnapshot) -> Result<bool> {
+    if snapshot.store_id.is_some() {
+        return Ok(false);
+    }
+    let mut random = [0u8; 16];
+    getrandom::fill(&mut random)
+        .map_err(|error| anyhow::anyhow!("generate worker store identity: {error}"))?;
+    snapshot.store_id = Some(format!("{:032x}", u128::from_le_bytes(random)));
+    Ok(true)
+}
 
 /// Apply every shipped forward schema conversion to an older snapshot before
 /// journal replay or database import. Returns whether `format_version` advanced.
