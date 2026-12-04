@@ -3,9 +3,9 @@
 │ default                            ≡ ││                                                                  │
 ╰──────────────────────────────────────╯│                                                                  │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮╰──────────────────────────────────────────────────────────────────╯
-│ Create   Open   Filter: _____________│╭ No conversation open ────────────────────────────────────────────╮
-│                                      ││No conversation open.                                             │
-│                                  ◇ ⋯ ││Press Tab for Sessions, then Enter on the one to open.            │
+│ Create   Open   Filter: _____________▐╭ No conversation open ────────────────────────────────────────────╮
+│                                      ▐│No conversation open.                                             │
+│                                      ▐│Press Tab for Sessions, then Enter on the one to open.            │
 ╰──────────────────────────────────────╯╰──────────────────────────────────────────────────────────────────╯
 ╭ Targets ▾ ──────────────────────────────────────────────────────────────────────────────────────── ▁   ▄ ╮
 │  Host / fleet  Targets  CPU  RAM                                                                         │
@@ -30,9 +30,9 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 │ Root › Orchestrator               [X]││                                                                  │
 ╰──────────────────────────────────────╯│                                                                  │
 ╭ Sessions · not idle × ──── ▁   ▄   □ ╮╰──────────────────────────────────────────────────────────────────╯
-│ Create   Open   Filter: _____________│╭ No conversation open ────────────────────────────────────────────╮
-│                                      ││No conversation open.                                             │
-│                                  ◇ ⋯ ││Press Tab for Sessions, then Enter on the one to open.            │
+│ Create   Open   Filter: _____________▐╭ No conversation open ────────────────────────────────────────────╮
+│                                      ▐│No conversation open.                                             │
+│                                      ▐│Press Tab for Sessions, then Enter on the one to open.            │
 ╰──────────────────────────────────────╯╰──────────────────────────────────────────────────────────────────╯
 ╭ Targets ▾ ──────────────────────────────────────────────────────────────────────────────────────── ▁   ▄ ╮
 │  Host / fleet  Targets  CPU  RAM                                                                         │
@@ -57,9 +57,9 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 │ Root › Reviewers · Orchestrator   [X]││                                                                  │
 ╰──────────────────────────────────────╯│                                                                  │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮╰──────────────────────────────────────────────────────────────────╯
-│ Create   Open   Filter: _____________│╭ No conversation open ────────────────────────────────────────────╮
-│                                      ││No conversation open.                                             │
-│                                  ◇ ⋯ ││Press Tab for Sessions, then Enter on the one to open.            │
+│ Create   Open   Filter: _____________▐╭ No conversation open ────────────────────────────────────────────╮
+│                                      ▐│No conversation open.                                             │
+│                                      ▐│Press Tab for Sessions, then Enter on the one to open.            │
 ╰──────────────────────────────────────╯╰──────────────────────────────────────────────────────────────────╯
 ╭ Targets ▾ ──────────────────────────────────────────────────────────────────────────────────────── ▁   ▄ ╮
 │  Host / fleet  Targets  CPU  RAM                                                                         │

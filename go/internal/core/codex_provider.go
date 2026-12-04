@@ -238,7 +238,7 @@ func (p *CodexProvider) Host() (string, bool) {
 	if err != nil || parsed.Host == "" {
 		return "", false
 	}
-	return modelCatalogASCIILower(parsed.Hostname()), true
+	return ASCIILowercase(parsed.Hostname()), true
 }
 
 // Kind is which custom service this provider points at. Built-ins and
@@ -267,7 +267,7 @@ const (
 // CodexProviderKindFromHost classifies a host name. An unrecognized host is
 // Other.
 func CodexProviderKindFromHost(host string) CodexProviderKind {
-	switch modelCatalogASCIILower(host) {
+	switch ASCIILowercase(host) {
 	case "api.z.ai", "open.bigmodel.cn":
 		return CodexProviderKindZai
 	case "api.deepseek.com":

@@ -1042,6 +1042,95 @@ func minimizedSessionsDashboard(projects, perProject int) *DashboardState {
 	return dashboard
 }
 
+// Hard-won: #1707: a clipped Sessions row still drew pin/menu controls and accepted clicks.
+func TestSessionsRowsAndActionsSkipAProjectRowThatDoesNotFit(t *testing.T) {
+	dashboard := minimizedSessionsDashboard(1, 1)
+	firstSession := dashboard.state.Mut().Sessions.GetMut("session-00")
+	firstSession.Title = "First clipped"
+	firstSession.ACPSessionTitle = nil
+	dashboard.FocusSessions()
+	dashboard.SelectActiveSession("session-00")
+
+	// A compact session takes two lines; its project heading makes the first
+	// row three lines tall, while this frame leaves only two rows to display.
+	terminal := newRenderTerminal(50, 5)
+	render := func(frame *chat.Frame, dashboard *DashboardState) SessionRowsRendered {
+		layout := newSessionsLayout(dashboard, frame.Area().Dx()-2)
+		return renderSessions(frame, frame.Area(), dashboard, &layout)
+	}
+	var first SessionRowsRendered
+	terminal.draw(func(frame *chat.Frame) { first = render(frame, dashboard) })
+	if len(first.sessionRowAreas) != 0 || len(first.projectHeadingAreas) != 0 {
+		t.Fatalf("%v %v", first.sessionRowAreas, first.projectHeadingAreas)
+	}
+	lines := strings.Join(bufferLines(terminal.buffer), "\n")
+	if strings.Contains(lines, "First clipped") || strings.Contains(lines, "No sessions yet") {
+		t.Fatal(lines)
+	}
+
+	dashboard.sessionRowAreas = first.sessionRowAreas
+	dashboard.projectHeadingAreas = first.projectHeadingAreas
+	dashboard.beginSurfaceFrame()
+	terminal.draw(func(frame *chat.Frame) { renderSessionRowActions(frame, dashboard) })
+	dashboard.endSurfaceFrame()
+	firstIndex := slices.IndexFunc(dashboard.orderedSessions(), func(session *core.SessionRecord) bool { return session.ID == "session-00" })
+	if firstIndex < 0 {
+		t.Fatal("session-00 is not listed")
+	}
+	if _, ok := dashboard.surfaceForm.ControlArea(SurfaceControlSession(firstIndex)); ok {
+		t.Fatal("the clipped row has a session control")
+	}
+	if _, ok := dashboard.surfaceForm.ControlArea(SurfaceControlSessionPin(firstIndex)); ok {
+		t.Fatal("the clipped row has a pin control")
+	}
+	renderRequireAction(t, dashboard.HandleMouse(mouseAt(tea.MouseClickMsg{Button: tea.MouseRight}, uv.Pos(2, 3))), DashboardActionNone{})
+	if dashboard.paneMenu != nil {
+		t.Fatal("a click on the clipped row opened a menu")
+	}
+
+	// A final row whose content exactly fills the viewport is included even
+	// though its project separator spills below the viewport.
+	spacedDashboard := minimizedSessionsDashboard(2, 1)
+	firstSession = spacedDashboard.state.Mut().Sessions.GetMut("session-00")
+	firstSession.Title = "First fitting"
+	firstSession.ACPSessionTitle = nil
+	secondSession := spacedDashboard.state.Mut().Sessions.GetMut("session-01")
+	secondSession.Title = "Next project"
+	secondSession.ACPSessionTitle = nil
+	spacedDashboard.FocusSessions()
+	spacedDashboard.SelectActiveSession("session-00")
+	terminal = newRenderTerminal(50, 6)
+	var withSpacing SessionRowsRendered
+	terminal.draw(func(frame *chat.Frame) { withSpacing = render(frame, spacedDashboard) })
+	firstIndex = slices.IndexFunc(spacedDashboard.orderedSessions(), func(session *core.SessionRecord) bool { return session.ID == "session-00" })
+	if firstIndex < 0 {
+		t.Fatal("session-00 is not listed")
+	}
+	if len(withSpacing.sessionRowAreas) != 1 || withSpacing.sessionRowAreas[0].First != firstIndex ||
+		withSpacing.sessionRowAreas[0].Second.Dy() != 2 {
+		t.Fatalf("%v", withSpacing.sessionRowAreas)
+	}
+	if len(withSpacing.projectHeadingAreas) != 1 {
+		t.Fatalf("%v", withSpacing.projectHeadingAreas)
+	}
+	lines = strings.Join(bufferLines(terminal.buffer), "\n")
+	if !strings.Contains(lines, "First fitting") || strings.Contains(lines, "Next project") {
+		t.Fatal(lines)
+	}
+
+	spacedDashboard.sessionRowAreas = withSpacing.sessionRowAreas
+	spacedDashboard.projectHeadingAreas = withSpacing.projectHeadingAreas
+	spacedDashboard.beginSurfaceFrame()
+	terminal.draw(func(frame *chat.Frame) { renderSessionRowActions(frame, spacedDashboard) })
+	spacedDashboard.endSurfaceFrame()
+	if _, ok := spacedDashboard.surfaceForm.ControlArea(SurfaceControlSession(firstIndex)); !ok {
+		t.Fatal("the fitting row has no session control")
+	}
+	if _, ok := spacedDashboard.surfaceForm.ControlArea(SurfaceControlSessionPin(firstIndex)); !ok {
+		t.Fatal("the fitting row has no pin control")
+	}
+}
+
 // minimizedContentRows is the content rows of the Sessions pane (inside its
 // border) for a minimized list at the given terminal size.
 func minimizedContentRows(dashboard *DashboardState, width, height int) []string {
@@ -3430,42 +3519,44 @@ func TestSessionsWheelScrollKeepsClickAreasOnTheRowsDrawn(t *testing.T) {
 	}
 }
 
-// drawSessionsAlone draws the Sessions pane over the whole terminal, laid
-// out for its content width.
-func drawSessionsAlone(terminal *renderTerminal, dashboard *DashboardState) string {
-	terminal.draw(func(frame *chat.Frame) {
-		layout := newSessionsLayout(dashboard, frame.Area().Dx()-2)
-		renderSessions(frame, frame.Area(), dashboard, &layout)
-	})
-	return strings.Join(bufferLines(terminal.buffer), "\n")
-}
-
-// Hard-won: review of the wheel change: with a pane shorter than the last
-// session row the wheel scrolled past every session and drew an empty list.
-func TestSessionsWheelStopsAtTheLastSessionInAShortPane(t *testing.T) {
+// A row taller than the short viewport stays hidden as the wheel reaches the end.
+func TestSessionsWheelDoesNotDrawRowsThatDoNotFitInAShortPane(t *testing.T) {
 	dashboard, parent := dashboardWithSubagents([]string{"worker-a", "worker-b"})
 	dashboard.OpenSubagentWorkspace(parent)
 	dashboard.clearSessionsFilter()
 	dashboard.SelectActiveSession("worker-a")
 	dashboard.focus = FocusSessions
-	// Room for the borders, the action row and two lines of a row.
+	// The pane has room for two lines, shorter than an expanded child row.
 	terminal := newRenderTerminal(60, 5)
-	var rows string
+	drawSessions := func() SessionRowsRendered {
+		var rendered SessionRowsRendered
+		terminal.draw(func(frame *chat.Frame) {
+			layout := newSessionsLayout(dashboard, frame.Area().Dx()-2)
+			rendered = renderSessions(frame, frame.Area(), dashboard, &layout)
+		})
+		return rendered
+	}
 	for range 10 {
 		dashboard.scrollSessionsView(1)
-		rows = drawSessionsAlone(terminal, dashboard)
+		if rendered := drawSessions(); len(rendered.sessionRowAreas) != 0 {
+			t.Fatalf("%v", rendered.sessionRowAreas)
+		}
 	}
-	if !strings.Contains(rows, "worker-b") || strings.Contains(rows, "No sessions") {
+	rows := strings.Join(bufferLines(terminal.buffer), "\n")
+	if strings.Contains(rows, "worker-a") || strings.Contains(rows, "worker-b") || strings.Contains(rows, "No sessions") {
 		t.Fatal(rows)
 	}
 
-	// With the last session selected and taller than the pane, the wheel
-	// must not hand the table a selection it would scroll past.
+	// Explicit selection of the last child remains hidden too; it cannot
+	// produce a partial row or a hit area below the available viewport.
 	dashboard.SelectActiveSession("worker-b")
 	for _, delta := range []int{-1, 1, 1, -1} {
 		dashboard.scrollSessionsView(delta)
-		rows := drawSessionsAlone(terminal, dashboard)
-		if strings.Contains(rows, "No sessions") || (!strings.Contains(rows, "worker-a") && !strings.Contains(rows, "worker-b")) {
+		if rendered := drawSessions(); len(rendered.sessionRowAreas) != 0 {
+			t.Fatalf("%v", rendered.sessionRowAreas)
+		}
+		rows := strings.Join(bufferLines(terminal.buffer), "\n")
+		if strings.Contains(rows, "No sessions") || strings.Contains(rows, "worker-a") || strings.Contains(rows, "worker-b") {
 			t.Fatal(rows)
 		}
 	}

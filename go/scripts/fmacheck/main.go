@@ -21,7 +21,11 @@
 // Usage, from the repository root:
 //
 //	go -C go/scripts/fmacheck run . ../..            list unrounded products
-//	go -C go/scripts/fmacheck run . -fix ../..       wrap them in place
+//	go -C go/scripts/fmacheck run . -fix ../..       round them in place
+//
+// It also lists a float `x *= y`, whose product x holds unrounded; -fix
+// rewrites it as x = T(x * y) when x is a name or a field, and leaves an
+// indexed or computed target for a hand fix.
 //
 // The listing includes test files; a test's expected values must be computed
 // as Rust computes them too.
@@ -48,6 +52,10 @@ type site struct {
 	typeName string
 	line     int
 	column   int
+	// assign marks a float `x *= y`; replacement, when set, is the whole
+	// statement rewritten as x = T(x * y).
+	assign      bool
+	replacement string
 }
 
 func isFloat(t types.Type) bool {
@@ -56,24 +64,64 @@ func isFloat(t types.Type) bool {
 }
 
 func main() {
-	fix := flag.Bool("fix", false, "wrap each unrounded product in a conversion to its own type")
+	fix := flag.Bool("fix", false, "round each unrounded product with a conversion to its own type")
 	flag.Parse()
 	if flag.NArg() != 1 {
 		fmt.Fprintln(os.Stderr, "usage: fmacheck [-fix] <module directory>")
 		os.Exit(2)
 	}
-	cfg := &packages.Config{
-		Mode:  packages.NeedName | packages.NeedFiles | packages.NeedSyntax | packages.NeedTypes | packages.NeedTypesInfo,
-		Tests: true,
-		Dir:   flag.Arg(0),
-	}
-	pkgs, err := packages.Load(cfg, "./...")
+	sites, err := load(flag.Arg(0))
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(2)
 	}
+	if *fix {
+		// Each pass rewrites what it can and reloads; a pass that rewrites
+		// nothing leaves only sites that need a hand fix, so the loop ends.
+		total := 0
+		for len(sites) > 0 {
+			applied, err := rewrite(sites)
+			if err != nil {
+				fmt.Fprintln(os.Stderr, err)
+				os.Exit(2)
+			}
+			if applied == 0 {
+				break
+			}
+			total += applied
+			if sites, err = load(flag.Arg(0)); err != nil {
+				fmt.Fprintln(os.Stderr, err)
+				os.Exit(2)
+			}
+		}
+		fmt.Printf("rounded %d products\n", total)
+	}
+	for _, s := range sites {
+		what := "product"
+		if s.assign {
+			what = "*= (write x = T(x * y))"
+		}
+		fmt.Printf("%s:%d:%d: unrounded %s %s\n", s.file, s.line, s.column, s.typeName, what)
+	}
+	if len(sites) > 0 {
+		os.Exit(1)
+	}
+}
+
+// load type-checks the module, tests included, and returns every unrounded
+// product in file order.
+func load(dir string) ([]site, error) {
+	cfg := &packages.Config{
+		Mode:  packages.NeedName | packages.NeedFiles | packages.NeedSyntax | packages.NeedTypes | packages.NeedTypesInfo,
+		Tests: true,
+		Dir:   dir,
+	}
+	pkgs, err := packages.Load(cfg, "./...")
+	if err != nil {
+		return nil, err
+	}
 	if packages.PrintErrors(pkgs) > 0 {
-		os.Exit(2)
+		return nil, fmt.Errorf("%s does not type-check", dir)
 	}
 	found := map[string]site{}
 	for _, p := range pkgs {
@@ -91,20 +139,7 @@ func main() {
 		}
 		return sites[i].start < sites[j].start
 	})
-	if !*fix {
-		for _, s := range sites {
-			fmt.Printf("%s:%d:%d: unrounded %s product\n", s.file, s.line, s.column, s.typeName)
-		}
-		if len(sites) > 0 {
-			os.Exit(1)
-		}
-		return
-	}
-	if err := rewrite(sites); err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		os.Exit(2)
-	}
-	fmt.Printf("wrapped %d products\n", len(sites))
+	return sites, nil
 }
 
 func collect(p *packages.Package, f *ast.File, found map[string]site) {
@@ -115,6 +150,10 @@ func collect(p *packages.Package, f *ast.File, found map[string]site) {
 			return true
 		}
 		stack = append(stack, n)
+		if assign, ok := n.(*ast.AssignStmt); ok && assign.Tok == token.MUL_ASSIGN {
+			collectMulAssign(p, assign, found)
+			return true
+		}
 		product, ok := n.(*ast.BinaryExpr)
 		if !ok || product.Op != token.MUL {
 			return true
@@ -133,12 +172,6 @@ func collect(p *packages.Package, f *ast.File, found map[string]site) {
 		if parent >= 0 && !fusable(p, stack[parent]) {
 			return true
 		}
-		qualifier := func(other *types.Package) string {
-			if other == p.Types {
-				return ""
-			}
-			return other.Name()
-		}
 		start := p.Fset.Position(product.Pos())
 		end := p.Fset.Position(product.End())
 		// Nested products can start at one offset (a*b*c is (a*b)*c), so a
@@ -148,12 +181,72 @@ func collect(p *packages.Package, f *ast.File, found map[string]site) {
 			file:     start.Filename,
 			start:    start.Offset,
 			end:      end.Offset,
-			typeName: types.TypeString(tv.Type, qualifier),
+			typeName: types.TypeString(tv.Type, qualifier(p)),
 			line:     start.Line,
 			column:   start.Column,
 		}
 		return true
 	})
+}
+
+func qualifier(p *packages.Package) types.Qualifier {
+	return func(other *types.Package) string {
+		if other == p.Types {
+			return ""
+		}
+		return other.Name()
+	}
+}
+
+// collectMulAssign flags a float `x *= y`: the product is stored unrounded in
+// x and can fuse with a later x + z. -fix rewrites it as x = T(x * y) when x
+// is a name or a field of one, which evaluates the same way twice; any other
+// target (an index or a call) is listed for a hand fix.
+func collectMulAssign(p *packages.Package, assign *ast.AssignStmt, found map[string]site) {
+	if len(assign.Lhs) != 1 || len(assign.Rhs) != 1 {
+		return
+	}
+	tv, ok := p.TypesInfo.Types[assign.Lhs[0]]
+	if !ok || !isFloat(tv.Type) {
+		return
+	}
+	start := p.Fset.Position(assign.Pos())
+	end := p.Fset.Position(assign.End())
+	key := fmt.Sprintf("%s:%d:%d", start.Filename, start.Offset, end.Offset)
+	s := site{
+		file:     start.Filename,
+		start:    start.Offset,
+		end:      end.Offset,
+		typeName: types.TypeString(tv.Type, qualifier(p)),
+		line:     start.Line,
+		column:   start.Column,
+		assign:   true,
+	}
+	if simpleTarget(assign.Lhs[0]) {
+		var target, factor bytes.Buffer
+		format.Node(&target, p.Fset, assign.Lhs[0])
+		format.Node(&factor, p.Fset, assign.Rhs[0])
+		operand := factor.String()
+		if _, binary := assign.Rhs[0].(*ast.BinaryExpr); binary {
+			// x *= a*b is x * (a*b), never (x*a)*b.
+			operand = "(" + operand + ")"
+		}
+		s.replacement = fmt.Sprintf("%s = %s(%s * %s)", target.String(), s.typeName, target.String(), operand)
+	}
+	found[key] = s
+}
+
+// simpleTarget reports whether evaluating e twice is the same as once.
+func simpleTarget(e ast.Expr) bool {
+	switch e := e.(type) {
+	case *ast.Ident:
+		return true
+	case *ast.SelectorExpr:
+		return simpleTarget(e.X)
+	case *ast.ParenExpr:
+		return simpleTarget(e.X)
+	}
+	return false
 }
 
 // fusable reports whether a product whose value goes straight into parent
@@ -175,47 +268,65 @@ func fusable(p *packages.Package, parent ast.Node) bool {
 	return true
 }
 
-// rewrite wraps every site, innermost last so the byte offsets of enclosing
-// products stay valid, then formats each file.
-func rewrite(sites []site) error {
+// rewrite rounds the sites it can and returns how many it rounded. In a file
+// with unrounded products it wraps those (a product nested in another
+// starts or ends at the same offset, so all edits go in from the end of the
+// file backwards); a `*=` statement is replaced on a later pass, once its
+// operands hold no unrounded product, because a replacement covers the whole
+// statement.
+func rewrite(sites []site) (int, error) {
 	byFile := map[string][]site{}
 	for _, s := range sites {
 		byFile[s.file] = append(byFile[s.file], s)
 	}
+	applied := 0
 	for file, list := range byFile {
 		source, err := os.ReadFile(file)
 		if err != nil {
-			return err
+			return 0, err
 		}
 		type edit struct {
 			at   int
 			text string
 		}
 		var edits []edit
+		var replacements []site
 		for _, s := range list {
-			edits = append(edits, edit{s.start, s.typeName + "("}, edit{s.end, ")"})
-		}
-		// Apply from the end of the file backwards; at one offset a closing
-		// parenthesis goes before an opening one.
-		sort.SliceStable(edits, func(i, j int) bool {
-			if edits[i].at != edits[j].at {
-				return edits[i].at > edits[j].at
+			if !s.assign {
+				edits = append(edits, edit{s.start, s.typeName + "("}, edit{s.end, ")"})
+			} else if s.replacement != "" {
+				replacements = append(replacements, s)
 			}
-			return edits[i].text != ")" && edits[j].text == ")"
-		})
+		}
 		out := source
-		for _, e := range edits {
-			out = append(out[:e.at:e.at], append([]byte(e.text), out[e.at:]...)...)
+		if len(edits) > 0 {
+			// At one offset a closing parenthesis goes before an opening one.
+			sort.SliceStable(edits, func(i, j int) bool {
+				if edits[i].at != edits[j].at {
+					return edits[i].at > edits[j].at
+				}
+				return edits[i].text != ")" && edits[j].text == ")"
+			})
+			for _, e := range edits {
+				out = append(out[:e.at:e.at], append([]byte(e.text), out[e.at:]...)...)
+			}
+			applied += len(edits) / 2
+		} else {
+			sort.Slice(replacements, func(i, j int) bool { return replacements[i].start > replacements[j].start })
+			for _, r := range replacements {
+				out = append(out[:r.start:r.start], append([]byte(r.replacement), out[r.end:]...)...)
+			}
+			applied += len(replacements)
 		}
 		formatted, err := format.Source(out)
 		if err != nil {
-			return fmt.Errorf("%s: %w", file, err)
+			return 0, fmt.Errorf("%s: %w", file, err)
 		}
 		if !bytes.Equal(formatted, source) {
 			if err := os.WriteFile(file, formatted, 0o644); err != nil {
-				return err
+				return 0, err
 			}
 		}
 	}
-	return nil
+	return applied, nil
 }

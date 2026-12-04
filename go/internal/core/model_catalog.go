@@ -84,7 +84,7 @@ func ChoiceModelID(choice *SessionConfigChoice) string {
 			if text, ok := contextHint(value); ok {
 				hint = "[" + text + "]"
 			}
-			return "claude-" + modelCatalogASCIILower(family) + "-" + strings.Join(parts, "-") + hint
+			return "claude-" + ASCIILowercase(family) + "-" + strings.Join(parts, "-") + hint
 		}
 	}
 	return value
@@ -111,7 +111,7 @@ func ModelID(choices []SessionConfigChoice, wanted string) string {
 	if found {
 		return best
 	}
-	if isClaudeFamily(modelCatalogASCIILower(wanted)) {
+	if isClaudeFamily(ASCIILowercase(wanted)) {
 		var bestChoice *SessionConfigChoice
 		var bestVersion []uint32
 		for i := range choices {
@@ -229,7 +229,7 @@ func MergedChoices(choices []SessionConfigChoice) []SessionConfigChoice {
 // NormalizeModel normalizes provider qualifiers without losing versions or
 // context requirements.
 func NormalizeModel(model string) string {
-	model = modelCatalogASCIILower(model)
+	model = ASCIILowercase(model)
 	// Known provider qualifiers name the same underlying model.
 	model = modelCatalogCutFirstPrefix(model, "global.", "us.", "eu.")
 	model = modelCatalogCutFirstPrefix(model, "openai.", "anthropic.")
@@ -290,21 +290,9 @@ func modelCatalogCutFirstPrefix(value string, prefixes ...string) string {
 	return value
 }
 
-// modelCatalogASCIILower is Rust's `to_ascii_lowercase`: only ASCII letters
-// change.
-func modelCatalogASCIILower(value string) string {
-	lowered := []byte(value)
-	for i, c := range lowered {
-		if 'A' <= c && c <= 'Z' {
-			lowered[i] = c + ('a' - 'A')
-		}
-	}
-	return string(lowered)
-}
-
 // modelCatalogEqualFold is Rust's `eq_ignore_ascii_case`.
 func modelCatalogEqualFold(left, right string) bool {
-	return len(left) == len(right) && modelCatalogASCIILower(left) == modelCatalogASCIILower(right)
+	return len(left) == len(right) && ASCIILowercase(left) == ASCIILowercase(right)
 }
 
 // modelCatalogBoolCmp orders false before true, as Rust's bool Ord does.

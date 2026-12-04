@@ -71,18 +71,28 @@ func DiscoverProfileConfig(ctx context.Context, spec core.ProfileProbeSpec) (cor
 		delete(sessionEnvironment, name)
 	}
 	supervisor := filepath.Join(spec.Cwd, "acp-supervisor.json")
-	supervisorSpec := AcpSupervisorSpec{
-		Command:             located.Command,
-		Args:                located.Args,
-		Environment:         environment,
-		ExcludedEnvironment: spec.ExcludedEnvironment,
-		Cwd:                 spec.Cwd,
-		HarnessLease:        leasePath,
+	// The installation leases stay with their defers above, which the probe
+	// outlives as Rust's `prepared` does.
+	prepared := PreparedHarnessLaunch{
+		Spec: AcpSupervisorSpec{
+			Command:             located.Command,
+			Args:                located.Args,
+			Environment:         maps.Clone(environment),
+			ExcludedEnvironment: spec.ExcludedEnvironment,
+			Cwd:                 spec.Cwd,
+			HarnessLease:        leasePath,
+		},
+		environment: maps.Clone(environment),
 	}
 	if managedNode != nil {
-		supervisorSpec.NodeLease = managedNode.LeasePath()
+		prepared.Spec.NodeLease = managedNode.LeasePath()
 	}
-	if err := supervisorSpec.writeSpec(supervisor); err != nil {
+	setup, err := freezeDiscoveryEntrypoints(ctx, &prepared, sessionEnvironment)
+	if err != nil {
+		return core.ProfileConfig{}, err
+	}
+	defer os.RemoveAll(setup)
+	if err := prepared.Spec.writeSpec(supervisor); err != nil {
 		return core.ProfileConfig{}, err
 	}
 	worker, err := os.Executable()
@@ -97,6 +107,28 @@ func DiscoverProfileConfig(ctx context.Context, spec core.ProfileProbeSpec) (cor
 		supervisor,
 	}, sessionEnvironment, spec.Cwd)
 	return discoveryProbe(ctx, launch, spec.Model)
+}
+
+// freezeDiscoveryEntrypoints freezes the probe's Node and provider
+// entrypoints as a session launch does, and gives the session environment
+// every value the freeze changed. The returned setup directory holds the
+// launchers; the caller removes it when the probe is done.
+func freezeDiscoveryEntrypoints(ctx context.Context, prepared *PreparedHarnessLaunch, sessionEnvironment map[string]string) (string, error) {
+	setup, err := os.MkdirTemp(prepared.Spec.Cwd, ".tmp")
+	if err != nil {
+		return "", err
+	}
+	before := maps.Clone(prepared.Spec.Environment)
+	if err := freezeNodeEntrypoints(ctx, setup, prepared); err != nil {
+		os.RemoveAll(setup)
+		return "", err
+	}
+	for name, value := range prepared.Spec.Environment {
+		if previous, ok := before[name]; !ok || previous != value {
+			sessionEnvironment[name] = value
+		}
+	}
+	return setup, nil
 }
 
 // discoveryLaunchSpec is the launch of a throwaway session that never sends
