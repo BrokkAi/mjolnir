@@ -77,6 +77,27 @@ pub(super) fn run_resume_preflight(
         session, &checkout, &config, target_id,
     ) {
         Err(reason) => crate::server::PreflightResume::Unavailable { detail: reason },
+        Ok(mj_controller::controller::ResumePlan::NeedsDaemonDecision) => {
+            let executor =
+                CancellableProcessExecutor::new(cancelled).with_deadline(Duration::from_secs(30));
+            let controller = mj_controller::controller::Controller { config, state };
+            match controller.preflight_resume_repository_sources_with_token(
+                session_id, target_id, None, &executor,
+            ) {
+                Ok(mj_core::state::ResumeRepositorySourcePreflight::ConvertingRawCheckout {
+                    mut preview,
+                    ..
+                }) => {
+                    preview.fetch_url = display_network_url(&preview.fetch_url);
+                    preview.push_urls = display_network_urls(&preview.push_urls);
+                    crate::server::PreflightResume::ConvertingRawCheckout { preview }
+                }
+                Ok(_) => crate::server::PreflightResume::Ready,
+                Err(error) => crate::server::PreflightResume::Unavailable {
+                    detail: format!("{error:#}"),
+                },
+            }
+        }
         Ok(plan) if plan != mj_controller::controller::ResumePlan::RawToWorkspace => {
             crate::server::PreflightResume::Ready
         }

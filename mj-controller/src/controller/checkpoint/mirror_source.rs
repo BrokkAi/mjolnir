@@ -105,7 +105,7 @@ impl Controller {
                     .clone()
                     .context("selected mirror fields were not verified")?,
             )?;
-        let (primary, repositories) =
+        let (primary, mut repositories) =
             self.mirror_repository_templates(record, manifest, &selection.missing_repositories)?;
         let session = mj_core::archive::SessionManifest {
             id: record.id.clone(),
@@ -133,6 +133,19 @@ impl Controller {
         } else {
             None
         };
+        if let Some(id) = mapped_primary.as_deref()
+            && let Some(repository) = record.project_bundle(&self.config).and_then(|bundle| {
+                bundle
+                    .repositories
+                    .iter()
+                    .find(|repository| repository.id == id)
+            })
+            && let Some(template) = repositories
+                .iter_mut()
+                .find(|template| template.id == super::HOST_CHECKOUT_REPOSITORY)
+        {
+            template.relative_destination = repository.destination.clone();
+        }
         let bundle = mj_core::archive::BundleManifest {
             id: record.bundle_id.clone(),
             primary_repository: mapped_primary.clone().unwrap_or(primary),

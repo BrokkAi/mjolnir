@@ -740,7 +740,10 @@ impl Controller {
         };
         let plan = resume_compatibility_with_checkout(session, &checkout, &self.config, target_id)
             .map_err(|reason| anyhow::anyhow!(reason))?;
-        if plan == ResumePlan::RawToWorkspace {
+        if matches!(
+            plan,
+            ResumePlan::RawToWorkspace | ResumePlan::NeedsDaemonDecision
+        ) {
             return Ok(None);
         }
         // Advisory only: the lifecycle owner reclassifies under its permit.
@@ -778,6 +781,13 @@ impl Controller {
             .context("session missing")?;
         let checkout_missing = matches!(session.state, SessionState::Error | SessionState::Running)
             && session.target.is_some()
+            && !matches!(
+                self.state.checkout(session_id).ok().and_then(|checkout| {
+                    resume_compatibility_with_checkout(session, &checkout, &self.config, target_id)
+                        .ok()
+                }),
+                Some(ResumePlan::NeedsDaemonDecision)
+            )
             && matches!(
                 super::environment::classify_resume_environment(self, session_id, executor),
                 super::environment::ResumeEnvironment::CheckoutMissing
@@ -849,10 +859,14 @@ impl Controller {
                 .manifest()
                 .clone();
             let primary = manifest.primary_repository.clone().unwrap_or_else(|| {
-                session
-                    .project_bundle(&self.config)
-                    .map(|bundle| bundle.primary_repo.clone())
-                    .unwrap_or_else(|| super::checkpoint::HOST_CHECKOUT_REPOSITORY.to_owned())
+                if checkout.project_directory().is_some() {
+                    super::checkpoint::HOST_CHECKOUT_REPOSITORY.to_owned()
+                } else {
+                    session
+                        .project_bundle(&self.config)
+                        .map(|bundle| bundle.primary_repo.clone())
+                        .unwrap_or_else(|| super::checkpoint::HOST_CHECKOUT_REPOSITORY.to_owned())
+                }
             });
             manifest.primary_repository = Some(primary.clone());
             manifest.files.retain(|file| {
@@ -880,7 +894,12 @@ impl Controller {
                 checkpoint_sha256: source.id().expect("mirror has identity").receipt_key(),
                 repositories: Vec::new(),
             };
-            if describe_conversion && plan == ResumePlan::RawToWorkspace {
+            if describe_conversion
+                && matches!(
+                    plan,
+                    ResumePlan::RawToWorkspace | ResumePlan::NeedsDaemonDecision
+                )
+            {
                 let primary = manifest.primary_repository.as_deref().unwrap_or("");
                 let file = manifest
                     .files
@@ -976,8 +995,11 @@ impl Controller {
         };
 
         let checkout = self.state.checkout(session_id)?;
-        let plan = resume_compatibility_with_checkout(session, &checkout, &self.config, target_id)
-            .map_err(|reason| anyhow::anyhow!(reason))?;
+        let mut legacy_session = session.clone();
+        legacy_session.published_mirror_at_ms = None;
+        let plan =
+            resume_compatibility_with_checkout(&legacy_session, &checkout, &self.config, target_id)
+                .map_err(|reason| anyhow::anyhow!(reason))?;
         if checkout.project_directory().is_some() {
             debug_assert!(matches!(
                 plan,
@@ -3096,6 +3118,17 @@ impl Controller {
             target_id,
         )
             .map_err(|reason| anyhow::anyhow!("{reason}"))?;
+        let plan = if plan == ResumePlan::NeedsDaemonDecision {
+            if loss.is_some() && matches!(selected_source, RestoreSource::Mirror(_)) {
+                ResumePlan::RawToWorkspace
+            } else {
+                let mut live_session = previous.clone();
+                live_session.published_mirror_at_ms = None;
+                return Err(anyhow::anyhow!(resume_compatibility_with_checkout(
+                    &live_session, &checkout, &self.config, target_id,
+                ).unwrap_err()));
+            }
+        } else { plan };
         let is_attached_checkout =
             matches!(checkout.effective(), mj_core::state::Checkout::Attached { .. });
         let is_history_cutoff_origin_delta =
@@ -3212,6 +3245,7 @@ impl Controller {
         }
         let conversion = match plan {
             ResumePlan::InPlace => None,
+            ResumePlan::NeedsDaemonDecision => unreachable!("daemon decision resolved above"),
             ResumePlan::RawToWorkspace => Some(ResumeConversion::RawToWorkspace(Box::new(
                 if origin_delta {
                     plan_raw_to_workspace_from_origin_delta(
@@ -3268,6 +3302,9 @@ impl Controller {
                 "The recovery copy did not restore these repositories: {}.",
                 selection.missing_repositories.join(", ")
             ));
+        }
+        if loss.is_some() && origin_delta && plan == ResumePlan::RawToWorkspace && is_attached_checkout {
+            resume_notices.push("The original checkout was lost with its host. Restored captured Git, including any captured tracked edits; untracked files and submodule changes were not captured.".to_owned());
         }
         if history_only_archive && !is_attached_checkout {
             resume_notices.push("Resumed from a history-only checkpoint into a fresh workspace checkout; prior workspace Git changes were not saved.".to_owned());

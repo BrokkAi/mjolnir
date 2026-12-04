@@ -43,6 +43,8 @@ pub enum ResumePlan {
     /// conversion still requires that checkout to have a network Git remote,
     /// which only Git can answer.
     RawToWorkspace,
+    /// A remote raw checkout has a mirror; the daemon must classify its host.
+    NeedsDaemonDecision,
     /// Move a bundle session out of its workspace into a raw local worktree.
     WorkspaceToRaw,
 }
@@ -87,6 +89,26 @@ pub fn resume_compatibility_with_checkout(
         Checkout::ManagedWorkspace => None,
     };
     let Some(worktree) = worktree else {
+        if matches!(checkout, Checkout::Attached { .. })
+            && !is_bare_project_target(target)
+            && !session
+                .project
+                .as_ref()
+                .is_some_and(|project| project.primary_is_plain_directory())
+            && session.published_mirror_at_ms.is_some()
+            && (matches!(
+                session.target.as_deref(),
+                Some(
+                    mj_core::state::TargetLocator::SshBare { .. }
+                        | mj_core::state::TargetLocator::SshHostBare { .. }
+                )
+            ) || matches!(
+                config.targets.get(&session.target_template_id),
+                Some(TargetTemplate::SshBare { .. })
+            ))
+        {
+            return Ok(ResumePlan::NeedsDaemonDecision);
+        }
         let Some(previous) = config.targets.get(&session.target_template_id) else {
             return Err(
                 "the bare target this session last used is no longer configured".to_owned(),

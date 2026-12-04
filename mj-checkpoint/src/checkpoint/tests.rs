@@ -6460,6 +6460,7 @@ fn mirror_archive_restores_git_and_native_to_fresh_workspace() {
     git(&checkout, &["add", "new"]);
     git(&checkout, &["commit", "-m", "new"]);
     let expected = git(&checkout, &["rev-parse", "HEAD"]);
+    fs::write(checkout.join("new"), b"tracked edit").unwrap();
     export_checkpoint(&spec).unwrap();
     let mut repository = crate::archive::read_checkpoint_manifest(&spec.output_path)
         .unwrap()
@@ -6549,6 +6550,7 @@ fn mirror_archive_restores_git_and_native_to_fresh_workspace() {
     )
     .unwrap();
     assert_eq!(archive.manifest.repositories[0].metadata.id, destination_id);
+    fs::remove_dir_all(&checkout).unwrap();
     let workspace = temp.path().join("restored");
     fs::create_dir_all(&workspace).unwrap();
     let primary = workspace.join("app");
@@ -6578,6 +6580,7 @@ fn mirror_archive_restores_git_and_native_to_fresh_workspace() {
     )
     .unwrap();
     assert_eq!(git(&primary, &["rev-parse", "HEAD"]), expected);
+    assert_eq!(fs::read(primary.join("new")).unwrap(), b"tracked edit");
     assert_eq!(
         fs::read(home.join(format!("sessions/2026/08/09/rollout-{NATIVE}.jsonl"))).unwrap(),
         b"native\n"

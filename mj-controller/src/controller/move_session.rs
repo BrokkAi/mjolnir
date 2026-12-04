@@ -1673,6 +1673,19 @@ impl Controller {
                     executor,
                 )?));
             }
+            ResumePlan::NeedsDaemonDecision => {
+                let mut live_source = source.clone();
+                live_source.published_mirror_at_ms = None;
+                return Err(anyhow::anyhow!(
+                    super::worktree::resume_compatibility_with_checkout(
+                        &live_source,
+                        &checkout,
+                        &self.config,
+                        target_id,
+                    )
+                    .unwrap_err()
+                ));
+            }
             ResumePlan::WorkspaceToRaw => {
                 self.plan_workspace_to_raw(source, target_id, false, executor)?;
             }

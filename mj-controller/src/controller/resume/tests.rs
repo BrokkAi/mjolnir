@@ -5706,3 +5706,203 @@ fn direct_move_uses_source_snapshot_when_older_recovery_copy_fails() {
         "snapshot branch should reach destination profile lookup: {error:#}"
     );
 }
+
+#[test]
+fn removed_raw_host_previews_the_selected_mirror_without_a_source_probe() {
+    use sha2::Digest;
+    if !isolated_restore_source_test(
+        "removed_raw_host_previews_the_selected_mirror_without_a_source_probe",
+    ) {
+        return;
+    }
+    let _writer = crate::database::install_isolated_test_writer();
+    let (checkout, _remote_parent, remote) = checkout_with_network_remote();
+    let executor = FixtureRemoteExecutor {
+        remote: remote.clone(),
+    };
+    crate::controller::test_support::test_git(checkout.path(), &["checkout", "-b", "captured"]);
+    std::fs::write(
+        checkout.path().join("nested/file.txt"),
+        "committed change\n",
+    )
+    .unwrap();
+    crate::controller::test_support::test_git(checkout.path(), &["add", "nested/file.txt"]);
+    crate::controller::test_support::test_git(checkout.path(), &["commit", "-m", "captured"]);
+    let expected =
+        crate::controller::test_support::test_git(checkout.path(), &["rev-parse", "HEAD"]);
+    std::fs::write(checkout.path().join("nested/file.txt"), "tracked edit\n").unwrap();
+    let mut session = raw_session_on("lost-host", &checkout.path().to_string_lossy());
+    session.state = SessionState::Error;
+    session.published_mirror_at_ms = Some(1);
+    session.machine_id = Some(mj_core::config::MachineId::new("lost-host").unwrap());
+    session.target = Some(Box::new(TargetLocator::SshBare {
+        host: "gone.example.test".into(),
+        workspace: format!("/lost/{}", session.id).into(),
+        worker_id: None,
+    }));
+    let mut bundle = local_bundle(checkout.path());
+    bundle.primary_repo = "accepted".into();
+    bundle.repositories[0].id = "accepted".into();
+    bundle.repositories[0].destination = "destination".into();
+    session.project = Some(Arc::new(
+        crate::project_catalog::snapshot(&bundle, &executor, false).unwrap(),
+    ));
+    let snapshot = mj_checkpoint::snapshot::capture_live_workspace_snapshot(
+        &SystemGit,
+        checkout.path(),
+        &checkout.path().join("snapshot.pack"),
+        None,
+        None,
+    )
+    .unwrap();
+    let id = session.id.clone();
+    let root = mj_core::config::DataLayout::current().session_mirror_build_dir(&id, "");
+    let host = super::super::checkpoint::HOST_CHECKOUT_REPOSITORY;
+    let mut files = crate::controller::test_support::mirror_git_parts(&id, &[host]);
+    let file = files
+        .iter_mut()
+        .find(|file| file.path.ends_with("metadata.json"))
+        .unwrap();
+    let bytes = serde_json::to_vec(&snapshot.metadata).unwrap();
+    std::fs::write(root.join(&file.storage), &bytes).unwrap();
+    file.len = bytes.len() as u64;
+    file.sha256 = Some(mj_core::hex::lower_hex(sha2::Sha256::digest(&bytes)));
+    if let Some(pack) = snapshot.pack.as_ref() {
+        let data = std::fs::read(pack).unwrap();
+        std::fs::write(root.join("captured-pack"), &data).unwrap();
+        files.push(mj_checkpoint::mirror::ManifestFile {
+            path: format!("git/{host}/pack"),
+            storage: "captured-pack".into(),
+            sync_type: mj_core::relay::SyncType::WholeFile,
+            inode: None,
+            len: data.len() as u64,
+            sha256: Some(mj_core::hex::lower_hex(sha2::Sha256::digest(&data))),
+            chunk_hashes: vec![],
+            tail_sha256: None,
+            page_size: None,
+            page_hashes: vec![],
+            patches: vec![],
+        });
+    }
+    let manifest = mj_checkpoint::mirror::Manifest {
+        files,
+        repositories_covered: vec![host.into()],
+        primary_repository: Some(host.into()),
+        worker_fields_ordinal: 0,
+        trigger: "test".into(),
+        git: mj_core::relay::GitCapture::Captured,
+        git_ordinal: Some(0),
+        git_ordinals: Default::default(),
+        git_capture_times: None,
+        git_notices: vec![],
+    };
+    let mut config = resume_compatibility_config();
+    config.bundles.insert(session.bundle_id.clone(), bundle);
+    let controller = Controller {
+        config,
+        state: State {
+            environment_owners: [(id.clone(), id.clone())].into(),
+            sessions: [(id.clone(), session)].into(),
+            ..State::default()
+        },
+    };
+    crate::database::save_state(&controller.state).unwrap();
+    let input =
+        crate::controller::test_support::checkpoint_archive_input(&id, 0, Vec::new(), Vec::new());
+    let projection = materialized_session_from_canonical(&id, &input.canonical_session).unwrap();
+    crate::database::save_materialized_session(&projection).unwrap();
+    crate::database::publish_generation(
+        &id,
+        1,
+        0,
+        "one",
+        &serde_json::to_string(&manifest).unwrap(),
+    )
+    .unwrap();
+    std::fs::remove_dir_all(checkout.path()).unwrap();
+    let result = controller
+        .preflight_resume_repository_sources_with_token(&id, "podman", None, &executor)
+        .unwrap();
+    let ResumeRepositorySourcePreflight::ConvertingRawCheckout { preview, .. } = result else {
+        panic!("missing conversion preview")
+    };
+    let selection = select_restore_source(
+        &controller.state.sessions[&id],
+        &controller.config,
+        RestoreScope::FullRestore,
+    )
+    .unwrap();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let prepared = runtime.block_on(crate::controller::test_support::worker_test_scope_async(
+        &id,
+        async {
+            let owner = crate::worker_lifecycle::require(&id).unwrap();
+            let (gate, _) = owner.admission().gate_and_session();
+            let slot = gate.project_memory_sync_slot(&id);
+            let guard = slot.checkpoint().await;
+            controller
+                .prepare_mirror_archive(&controller.state.sessions[&id], &selection, &guard)
+                .unwrap()
+        },
+    ));
+    let conversion = plan_raw_to_workspace_from_origin_delta(
+        &controller.state.sessions[&id],
+        &prepared.archive.manifest,
+        &controller.config,
+        &executor,
+    )
+    .unwrap();
+    assert_eq!(conversion.repository_id, "accepted");
+    let spec = super::super::network_git::bundle_from_manifest_for_session(
+        &prepared.archive.manifest,
+        Some(&controller.state.sessions[&id]),
+        Some(&controller.config),
+    )
+    .unwrap();
+    assert_eq!(spec.primary, "destination");
+    let destination = tempfile::tempdir().unwrap();
+    let target = destination.path().join("destination");
+    let clone = Command::new("git")
+        .arg("clone")
+        .arg(&remote)
+        .arg(&target)
+        .output()
+        .unwrap();
+    assert!(
+        clone.status.success(),
+        "{}",
+        String::from_utf8_lossy(&clone.stderr)
+    );
+    mj_checkpoint::checkpoint::restore_checkpoint(
+        &mj_checkpoint::checkpoint::CheckpointRestoreSpec {
+            archive_path: prepared.archive.path.clone(),
+            workspace_root: destination.path().into(),
+            report_root: None,
+            relay_root: destination.path().join("relay"),
+            harness_home: destination.path().join("home"),
+            restore_repositories: true,
+            restore_native: true,
+            queue_policy: mj_checkpoint::checkpoint::QueueRestorePolicy::Restore,
+            primary_repository_root: Some(target.clone()),
+        },
+        &SystemGit,
+    )
+    .unwrap();
+    let actual = crate::controller::test_support::test_git(&target, &["rev-parse", "HEAD"]);
+    assert_eq!(actual, expected);
+    assert_eq!(
+        std::fs::read_to_string(target.join("nested/file.txt")).unwrap(),
+        "tracked edit\n"
+    );
+    assert_eq!(preview.fetch_url, FIXTURE_FETCH_URL);
+    assert!(
+        preview
+            .capture_description
+            .as_deref()
+            .unwrap()
+            .contains("untracked files")
+    );
+}
