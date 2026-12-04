@@ -34,22 +34,25 @@ type UnansweredMailboxMessage struct {
 	FromParent bool
 }
 
+// WakeAnswered reports a wake answered by the harness or by its handback
+// tool. The store keeps only the newest handback, so one replaced by a later
+// handback is unknown here and an otherwise empty wake remains unanswered
+// (see #1717).
+func WakeAnswered(turn *core.MaterializedTurnOutcome, handback *core.SubagentHandback) bool {
+	completed, ok := turn.Outcome.(core.TurnOutcomeKindCompleted)
+	unanswered := ok && completed.StopReason == core.PromptUnansweredStopReason
+	return !unanswered || (handback != nil && handback.Answers(turn.CommandID))
+}
+
 // LoadUnansweredWakeReport resolves an unanswered wake from existing turn
 // and transcript records. Missing turn spans or message projections are
 // unknown, not empty history.
-func LoadUnansweredWakeReport(sessionID string, wake *core.MaterializedTurnOutcome) (*UnansweredWakeReport, error) {
-	return loadUnansweredWakeReportFrom(DatabasePath(), sessionID, wake)
+func LoadUnansweredWakeReport(sessionID string, wake *core.MaterializedTurnOutcome, handback *core.SubagentHandback) (*UnansweredWakeReport, error) {
+	return loadUnansweredWakeReportFrom(DatabasePath(), sessionID, wake, handback)
 }
 
-// unansweredOutcome reports a turn that completed with the unanswered-prompt
-// stop reason.
-func unansweredOutcome(turn *core.MaterializedTurnOutcome) bool {
-	completed, ok := turn.Outcome.(core.TurnOutcomeKindCompleted)
-	return ok && completed.StopReason == core.PromptUnansweredStopReason
-}
-
-func loadUnansweredWakeReportFrom(path, sessionID string, wake *core.MaterializedTurnOutcome) (*UnansweredWakeReport, error) {
-	if !core.CarriesMailboxWake(wake.CommandID) || !unansweredOutcome(wake) {
+func loadUnansweredWakeReportFrom(path, sessionID string, wake *core.MaterializedTurnOutcome, handback *core.SubagentHandback) (*UnansweredWakeReport, error) {
+	if !core.CarriesMailboxWake(wake.CommandID) || WakeAnswered(wake, handback) {
 		return nil, nil
 	}
 	if wake.AcceptedOrdinal == nil {
@@ -115,55 +118,26 @@ func loadUnansweredWakeReportFrom(path, sessionID string, wake *core.Materialize
 	if err != nil {
 		return nil, err
 	}
-	exists := func(query string, args ...any) (bool, error) {
-		var present bool
-		err := tx.QueryRow(query, args...).Scan(&present)
-		return present, err
-	}
 	for _, body := range turnBodies {
 		turn, err := deserializeTurnOutcome(body)
 		if err != nil {
 			return nil, err
 		}
-		if core.CarriesMailboxWake(turn.CommandID) {
-			if turn.TurnStartPosition == nil {
-				break
+		if core.CarriesMailboxWake(turn.CommandID) && !WakeAnswered(&turn, handback) {
+			if turn.AcceptedOrdinal != nil {
+				keys, err := keysFor(*turn.AcceptedOrdinal)
+				if err != nil {
+					return nil, err
+				}
+				keyBatches = append(keyBatches, keys)
 			}
-			hasOutput, err := exists(
-				"SELECT EXISTS(SELECT 1 FROM materialized_transcript_items WHERE session_id=?1 AND position>=?2 AND position<=?3 AND item_kind IN ('agent','thought','tool'))",
-				sessionID, int64(*turn.TurnStartPosition), int64(turn.CompletedOrdinal))
-			if err != nil {
+			continue
+		}
+		var failureMessage *string
+		if turn.TurnStartPosition != nil {
+			if failureMessage, err = lastMaterializedAgentMessageWithin(tx, sessionID, *turn.TurnStartPosition, turn.CompletedOrdinal); err != nil {
 				return nil, err
 			}
-			if !hasOutput {
-				if unansweredOutcome(&turn) {
-					if turn.AcceptedOrdinal != nil {
-						keys, err := keysFor(*turn.AcceptedOrdinal)
-						if err != nil {
-							return nil, err
-						}
-						keyBatches = append(keyBatches, keys)
-					}
-					continue
-				}
-				break
-			}
-		}
-		if turn.TurnStartPosition == nil {
-			break
-		}
-		spanPresent, err := exists(
-			"SELECT EXISTS(SELECT 1 FROM materialized_transcript_items WHERE session_id=?1 AND position>=?2 AND position<=?3)",
-			sessionID, int64(*turn.TurnStartPosition), int64(turn.CompletedOrdinal))
-		if err != nil {
-			return nil, err
-		}
-		if !spanPresent {
-			break
-		}
-		failureMessage, err := lastMaterializedAgentMessageWithin(tx, sessionID, *turn.TurnStartPosition, turn.CompletedOrdinal)
-		if err != nil {
-			return nil, err
 		}
 		return &UnansweredWakeReport{Turn: &turn, Messages: orderedMessages(keyBatches), FailureMessage: failureMessage}, nil
 	}
