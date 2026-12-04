@@ -1,14 +1,16 @@
 Move a session to another configured profile and/or target
 
-Usage: mj move [OPTIONS] --session <SESSION> <--target <TARGET>|--profile <PROFILE>|--cpus <CPUS>>
+Usage: mj move [OPTIONS] --session <SESSION>
 
 Options:
+      --cancel
+          Cancel a dormant Move whose lifecycle is no longer running. A Move that already released dispatch finishes rather than cancelling
   -i, --instance <NAME>
           Isolate configuration, database, daemon, and logs under `instances/<name>`. This is a different `mj` world, not a harness profile; explicit `MJ_CONFIG_DIR`/`MJ_DATA_DIR` still take precedence [env: MJ_INSTANCE=]
-      --subagents <SUBAGENTS>
-          Destination delegation policy: native, mjolnir, or none (no delegation tools). Omit to retain the session's policy, or the recorded policy when retrying a sealed Move
       --no-splash
           Start the dashboard without the animated startup splash, for example over a slow remote connection [env: MJ_NO_SPLASH=]
+      --subagents <SUBAGENTS>
+          Destination delegation policy: native, mjolnir, or none (no delegation tools). Omit to retain the session's policy, or the recorded policy when retrying a sealed Move
       --oracle <ORACLE>
           Oracle availability for this session [possible values: enabled, disabled]
       --orchestrators

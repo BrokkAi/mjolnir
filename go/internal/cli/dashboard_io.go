@@ -39,6 +39,13 @@ type dashboardIoUpdateProviderProfileSelection struct {
 
 type dashboardIoUpdateRuntimeConfirmationMissing struct{ message string }
 
+// dashboardIoUpdateMoveCancellationRequested is a dormant in-place Move
+// cancellation the dashboard asked the daemon to start or settle.
+type dashboardIoUpdateMoveCancellationRequested struct {
+	sessionID string
+	err       error
+}
+
 type dashboardIoUpdateOperatorAway struct {
 	away     bool
 	revision uint64
@@ -677,6 +684,7 @@ type dashboardIoUpdateClipboardWritten struct{ err error }
 
 func (dashboardIoUpdateProviderProfileSelection) isDashboardIoUpdate()      {}
 func (dashboardIoUpdateRuntimeConfirmationMissing) isDashboardIoUpdate()    {}
+func (dashboardIoUpdateMoveCancellationRequested) isDashboardIoUpdate()     {}
 func (dashboardIoUpdateOperatorAway) isDashboardIoUpdate()                  {}
 func (dashboardIoUpdateProfileHydration) isDashboardIoUpdate()              {}
 func (dashboardIoUpdateSessionUsageFinished) isDashboardIoUpdate()          {}

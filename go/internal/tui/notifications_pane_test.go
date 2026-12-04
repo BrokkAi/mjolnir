@@ -164,7 +164,8 @@ func formChatWithError(
 	materialized.PendingElicitations = []core.ElicitationRequest{request}
 	relay := core.NewRelaySnapshot(session)
 	view := client.ManagedSessionView{
-		Connected: true,
+		Connected:            true,
+		ConnectionGeneration: 1,
 		Snapshot: &core.ManagedSessionSnapshot{
 			Materialized: materialized,
 			Operational:  core.NewSharedSnapshot(relay.OperationalState()),

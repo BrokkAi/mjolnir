@@ -551,6 +551,12 @@ type DashboardActionResumeMove struct {
 	Operation core.MoveOperation
 }
 
+// DashboardActionCancelMove cancels a dormant in-place Move whose lifecycle
+// is no longer running.
+type DashboardActionCancelMove struct {
+	SessionID string
+}
+
 type DashboardActionPreflightResumeRepositories struct {
 	Launch DashboardAction
 }
@@ -963,6 +969,7 @@ func (DashboardActionResumeSession) isDashboardAction()                  {}
 func (DashboardActionMoveSession) isDashboardAction()                    {}
 func (DashboardActionRetryMove) isDashboardAction()                      {}
 func (DashboardActionResumeMove) isDashboardAction()                     {}
+func (DashboardActionCancelMove) isDashboardAction()                     {}
 func (DashboardActionPreflightResumeRepositories) isDashboardAction()    {}
 func (DashboardActionConfirmRawConversion) isDashboardAction()           {}
 func (DashboardActionReplaceResumeRepositoryOrigin) isDashboardAction()  {}
