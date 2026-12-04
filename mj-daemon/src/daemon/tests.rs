@@ -1662,6 +1662,15 @@ impl TestRemoteManager {
 }
 
 pub(super) fn test_runtime_state_with_manager(manager: &TestRemoteManager) -> Arc<RuntimeState> {
+    test_runtime_state_with_live_upgrade(manager).0
+}
+
+pub(super) fn test_runtime_state_with_live_upgrade(
+    manager: &TestRemoteManager,
+) -> (
+    Arc<RuntimeState>,
+    crate::worker_upgrade::WorkerUpgradeCoordinator,
+) {
     let recovery = manager.control.session_gate.clone();
     let upgrades =
         crate::worker_upgrade::WorkerUpgradeCoordinator::spawn(manager.control.clone(), &recovery);
@@ -1684,7 +1693,7 @@ pub(super) fn test_runtime_state_with_manager(manager: &TestRemoteManager) -> Ar
     if std::env::var_os("MJ_TEST_DURABLE_STARTUP").is_some() {
         runtime.committed = Some(mj_controller::database::subscribe_committed_state().unwrap());
     }
-    Arc::new(runtime)
+    (Arc::new(runtime), upgrades)
 }
 
 pub(super) fn test_metadata(address: SocketAddr) -> DaemonMetadata {
