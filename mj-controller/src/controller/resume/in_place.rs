@@ -440,7 +440,11 @@ impl Controller {
             Some(super::select_restore_source(
                 previous,
                 &self.config,
-                super::RestoreScope::FullRestore,
+                if mode == InPlaceRestoreMode::Restart {
+                    super::RestoreScope::NativeOnly
+                } else {
+                    super::RestoreScope::FullRestore
+                },
                 pinned_generation,
             )?)
         } else {
@@ -470,17 +474,19 @@ impl Controller {
                 }
             }
             super::RestoreSource::Mirror(generation) => {
-                super::validate_mirror_restore_location(
-                    previous,
-                    &self.config,
-                    target_template_id,
-                    selection
-                        .as_ref()
-                        .and_then(|s| s.mirror.as_ref())
-                        .context("selected mirror was not verified")?
-                        .manifest(),
-                    executor,
-                )?;
+                if mode != InPlaceRestoreMode::Restart {
+                    super::validate_mirror_restore_location(
+                        previous,
+                        &self.config,
+                        target_template_id,
+                        selection
+                            .as_ref()
+                            .and_then(|s| s.mirror.as_ref())
+                            .context("selected mirror was not verified")?
+                            .manifest(),
+                        executor,
+                    )?;
+                }
                 let prepared = self.prepare_mirror_archive(
                     previous,
                     selection

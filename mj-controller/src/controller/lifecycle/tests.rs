@@ -4115,7 +4115,7 @@ fn lifecycle_refuses_to_destroy_from_replaced_suspend_generation() {
         let owner = crate::worker_lifecycle::require(id).unwrap();
         let _guard = hold_live_sync_on_blocking_thread(&owner).unwrap();
         let error = controller
-            .verify_suspend_generation(id, 1, &ProcessExecutor)
+            .verify_suspend_generation(id, 1, &ProcessExecutor, false)
             .unwrap_err();
         assert!(format!("{error:#}").contains("no longer published"));
     });
@@ -4493,6 +4493,7 @@ async fn lifecycle_recovers_published_suspend_and_seals_newer_destroying_generat
                 &mirror,
                 history_only,
                 &ProcessExecutor,
+                false,
             )
             .unwrap();
             if history_only {
@@ -4504,6 +4505,7 @@ async fn lifecycle_recovers_published_suspend_and_seals_newer_destroying_generat
                         &mirror,
                         false,
                         &ProcessExecutor,
+                        false,
                     )
                     .is_err(),
                     "a full suspend must reject a history-only generation"
@@ -4514,7 +4516,7 @@ async fn lifecycle_recovers_published_suspend_and_seals_newer_destroying_generat
         let recovery = if direct {
             crate::worker_lifecycle::run_admitted(&admission, id, async {
                 let guard = manager.control.hold_live_sync(id).await?;
-                controller.verify_suspend_generation(id, 1, &ProcessExecutor)?;
+                controller.verify_suspend_generation(id, 1, &ProcessExecutor, false)?;
                 if late_delete {
                     std::fs::remove_file(directory.join("fields.json"))?;
                 }
@@ -6832,6 +6834,38 @@ async fn interrupted_restart_with_sealed_generation_retains_target() {
     )
     .unwrap();
     crate::database::record_suspend_generation(LATCH_RELAY_SESSION, 1, false).unwrap();
+    let mut container_config = controller.config.clone();
+    container_config.targets.insert(
+        "removed-local".into(),
+        TargetTemplate::LocalPodman {
+            container: serde_json::from_value(serde_json::json!({})).unwrap(),
+        },
+    );
+    let mirror = crate::database::load_published_generation(LATCH_RELAY_SESSION)
+        .unwrap()
+        .unwrap();
+    verify_published_suspend_mirror(
+        LATCH_RELAY_SESSION,
+        &controller.state.sessions[LATCH_RELAY_SESSION],
+        &container_config,
+        &mirror,
+        false,
+        &ProcessExecutor,
+        true,
+    )
+    .unwrap();
+    assert!(
+        verify_published_suspend_mirror(
+            LATCH_RELAY_SESSION,
+            &controller.state.sessions[LATCH_RELAY_SESSION],
+            &container_config,
+            &mirror,
+            false,
+            &ProcessExecutor,
+            false
+        )
+        .is_err()
+    );
     let admission = crate::controller::test_support::session_admission(LATCH_RELAY_SESSION);
     let lease = handle.lease_connection(&admission).await.unwrap();
     let mut relay = ControllerRelayLease::Managed {
