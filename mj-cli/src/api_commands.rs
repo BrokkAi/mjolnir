@@ -121,8 +121,9 @@ pub(crate) struct NewArgs {
     at: Option<String>,
     /// With --at, give the workspace the full history up to that commit and
     /// --base, and nothing later: no later commits, branches, tags, or origin
-    /// remote. --base must then be a full commit ID. The session cannot be
-    /// resumed or moved.
+    /// remote. --base must then be a full commit ID. Resume and Move keep this
+    /// limit: the workspace gets back only that history and the session's own
+    /// work.
     #[arg(long, requires = "at")]
     no_later_history: bool,
     /// With --at, the new branch to create there; otherwise the existing branch to check out.

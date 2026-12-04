@@ -454,8 +454,20 @@ Requirements:
   There are no remote branches or tags to resolve a name against.
 - The bundle must have one repository. Others would start with their whole
   history.
-- The session cannot be resumed or moved, because both clone the repository
-  again with its full history. Start a new session instead.
+
+Resume and Move keep the limit. They rebuild the workspace from the same
+history plus the session's own commits, branches, stashes and changes to
+tracked files. Before the agent starts again, Mjolnir checks that the workspace
+has no `origin` remote, remote-tracking branches or tags, and the Resume or Move
+fails if it finds any, including a tag the agent created. Other limits:
+
+- On a local bare target the session keeps its own workspace. It is never
+  placed in a checkout on the host.
+- Git submodules that were initialized in the workspace cannot be restored,
+  because that would need later history.
+- You cannot export work from the checkpoint of a suspended session, because
+  rebuilding the workspace elsewhere would need later history. Resume the
+  session and export from there.
 
 What the agent can still reach: this limits the Git history in the workspace.
 It is not a network sandbox. The agent can still run `git fetch <url>`, call
