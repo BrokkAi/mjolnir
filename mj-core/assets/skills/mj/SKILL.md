@@ -283,11 +283,13 @@ machine until the user says yes.
    text, code from the user's project, and anything that looks like a token,
    key, or password. Include conversation or project content only if the user
    asks for it.
-4. Ask with your structured question tool (an elicitation), not a plain-text
-   question. For a new issue, show the proposed title verbatim; for a comment,
-   name the issue number and title it goes on. Give the path of the body file
-   and ask the user to read it and say whether to send it. Do not paste the
-   body into the question. The user may edit the file before answering.
+4. Ask with your structured question tool (an elicitation) when you have one;
+   otherwise ask the same question in plain text, end your turn, and treat
+   only the user's reply as the answer. For a new issue, show the proposed
+   title verbatim; for a comment, name the issue number and title it goes on.
+   Give the path of the body file and ask the user to read it and say whether
+   to send it. Do not paste the body into the question. The user may edit the
+   file before answering.
 5. Only after an explicit yes, send exactly what was approved. A new issue:
    `gh issue create -R BrokkAi/mjolnir --title "<title>" --body-file <path>`.
    A comment: `gh issue comment <number> -R BrokkAi/mjolnir --body-file <path>`.
