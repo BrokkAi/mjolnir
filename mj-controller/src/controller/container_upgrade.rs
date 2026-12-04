@@ -195,7 +195,12 @@ impl Controller {
             .get(session_id)
             .context("session missing")?
             .clone();
-        let source = super::resume::select_restore_source(&record, &self.config)?.into_source()?;
+        let source = super::resume::select_restore_source(
+            &record,
+            &self.config,
+            super::resume::RestoreScope::FullRestore,
+        )?
+        .into_source()?;
         if let super::resume::RestoreSource::LegacyArchive(checkpoint) = &source {
             super::resume::verify_resume_checkpoint(session_id, checkpoint)?;
         }
@@ -311,8 +316,11 @@ impl Controller {
             );
             match super::environment::classify_resume_environment(self, session_id, executor) {
                 super::environment::ResumeEnvironment::CheckoutMissing => {
-                    let selection =
-                        super::resume::select_restore_source_scope(&record, &self.config, true)?;
+                    let selection = super::resume::select_restore_source(
+                        &record,
+                        &self.config,
+                        super::resume::RestoreScope::GitOnly,
+                    )?;
                     self.recover_missing_checkout(session_id, discard_queue, executor, &selection)
                         .await
                         .map(|_| ())

@@ -426,7 +426,11 @@ impl Controller {
             .as_ref()
             .and_then(|intent| intent.handoff.as_ref());
         let mut selection = if handoff.is_none() {
-            Some(super::select_restore_source(previous, &self.config)?)
+            Some(super::select_restore_source(
+                previous,
+                &self.config,
+                super::RestoreScope::FullRestore,
+            )?)
         } else {
             None
         };

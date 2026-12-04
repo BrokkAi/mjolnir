@@ -3022,7 +3022,11 @@ impl Controller {
             "session {session_id} is already inactive"
         );
         let _verifying = ProvisionStageGuard::new(executor, ProvisionStage::Verifying);
-        let selection = super::resume::select_restore_source(session, &self.config)?;
+        let selection = super::resume::select_restore_source(
+            session,
+            &self.config,
+            super::resume::RestoreScope::FullRestore,
+        )?;
         let complete = selection.missing_repositories.is_empty();
         let has_verified_source =
             complete && !matches!(selection.source, super::resume::RestoreSource::None);
@@ -3386,7 +3390,11 @@ impl Controller {
                     "only an environment owner can retire a deferred target"
                 );
                 let cleanup = || -> Result<()> {
-                    let selection = super::resume::select_restore_source(&previous, &self.config)?;
+                    let selection = super::resume::select_restore_source(
+                        &previous,
+                        &self.config,
+                        super::resume::RestoreScope::FullRestore,
+                    )?;
                     ensure!(
                         selection.missing_repositories.is_empty(),
                         "deferred target cleanup kept the checkout: recovery copy is missing repositories: {}",

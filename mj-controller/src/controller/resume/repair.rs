@@ -172,24 +172,31 @@ mod mirror_tests {
             .unwrap()
             .unwrap();
         assert!(
-            select_restore_source(&session, &controller.config)
+            select_restore_source(&session, &controller.config, RestoreScope::FullRestore)
                 .unwrap()
                 .into_source()
                 .is_err()
         );
         assert!(matches!(
-            select_restore_source_scope(&session, &controller.config, true)
+            select_restore_source(&session, &controller.config, RestoreScope::GitOnly)
                 .unwrap()
                 .into_source()
                 .unwrap(),
             RestoreSource::Mirror(_)
         ));
-        let receipt = RestoreSource::Mirror(generation.clone())
+        let git_selection =
+            select_restore_source(&session, &controller.config, RestoreScope::GitOnly).unwrap();
+        let receipt = RestoreSource::Mirror(SelectedMirror::from(&generation))
             .id()
             .unwrap()
             .receipt_key();
         let first = controller
-            .mirror_repair_archive(&session, &generation, true)
+            .mirror_repair_archive_selected(
+                &session,
+                &SelectedMirror::from(&generation),
+                true,
+                &git_selection,
+            )
             .unwrap();
         let stale = first.path.clone();
         drop(first);
@@ -231,13 +238,23 @@ mod mirror_tests {
         let spec_path = temp.path().join("recovery.json");
         std::fs::write(&spec_path, serde_json::to_vec(&spec).unwrap()).unwrap();
         assert!(mj_worker::checkpoint::restore_checkout_from_spec_file(&spec_path).is_err());
+        // Completion reselects after the staged attempt; corrupt native data
+        // must not change the source identity recorded in the receipt.
+        let retry_selection =
+            select_restore_source(&session, &controller.config, RestoreScope::GitOnly).unwrap();
+        assert_eq!(retry_selection.source.id().unwrap().receipt_key(), receipt);
         let retry = controller
-            .mirror_repair_archive(&session, &generation, true)
+            .mirror_repair_archive_selected(
+                &session,
+                &SelectedMirror::from(&generation),
+                true,
+                &retry_selection,
+            )
             .unwrap();
         assert_ne!(stale, retry.path);
         assert_eq!(
             receipt,
-            RestoreSource::Mirror(generation)
+            RestoreSource::Mirror(SelectedMirror::from(&generation))
                 .id()
                 .unwrap()
                 .receipt_key()
@@ -274,6 +291,14 @@ mod mirror_tests {
         let mut partial = manifest.clone();
         partial.files.retain(|file| file.path.starts_with("git/"));
         partial.repositories_covered.push("second".into());
+        let mut orphan = partial
+            .files
+            .iter()
+            .find(|file| file.path == "git/metadata.json")
+            .unwrap()
+            .clone();
+        orphan.path = "git/second/metadata.json".into();
+        partial.files.push(orphan);
         let fields = mj_core::relay::SyncWorkerFields {
             ordinal: 0,
             assessment_state: None,
@@ -317,7 +342,8 @@ mod mirror_tests {
             &serde_json::to_string(&partial).unwrap(),
         )
         .unwrap();
-        let selection = select_restore_source(&session, &controller.config).unwrap();
+        let selection =
+            select_restore_source(&session, &controller.config, RestoreScope::FullRestore).unwrap();
         assert_eq!(selection.missing_repositories, ["second"]);
         controller.config.targets.insert(
             "preflight-test".into(),
@@ -366,13 +392,13 @@ mod mirror_tests {
         )
         .unwrap();
         assert!(
-            select_restore_source(&session, &controller.config)
+            select_restore_source(&session, &controller.config, RestoreScope::FullRestore)
                 .unwrap()
                 .into_source()
                 .is_err()
         );
         let checkout_selection =
-            select_restore_source_scope(&session, &controller.config, true).unwrap();
+            select_restore_source(&session, &controller.config, RestoreScope::GitOnly).unwrap();
         controller
             .preflight_repository_sources_with_source(
                 &session.id,
@@ -1083,7 +1109,14 @@ impl Controller {
     ) -> Result<MaterializedSession> {
         let record = self.state.sessions[session_id].clone();
         let (backend, _) = self.worker_placement(session_id)?;
-        let source = select_restore_source(&record, &self.config)?.into_source()?;
+        let selection = select_restore_source(&record, &self.config, RestoreScope::FullRestore)?;
+        let source = selection.source.clone();
+        if matches!(source, RestoreSource::None) && !selection.failures.is_empty() {
+            bail!(
+                "no recovery copy verifies: {}",
+                selection.failures.join("; ")
+            );
+        }
         if matches!(source, RestoreSource::None) {
             let profile = self.config.named_profile(&record.last_profile)?;
             let home = super::super::target_profile_home(&backend, session_id, profile);
@@ -1101,7 +1134,8 @@ impl Controller {
                 verify_resume_checkpoint(session_id, checkpoint)?
             }
             RestoreSource::Mirror(generation) => {
-                let generated = self.mirror_repair_archive(&record, generation, false)?;
+                let generated =
+                    self.mirror_repair_archive_selected(&record, generation, false, &selection)?;
                 let checkpoint = mj_core::state::CheckpointMetadata {
                     archive_path: generated.path.clone(),
                     sha256: generated.sha256.clone(),
@@ -1335,8 +1369,12 @@ impl Controller {
             let checkpoint = self.state.sessions[session_id].checkpoint.as_ref();
             let parent_source = if kind == "partial" {
                 Some(
-                    select_restore_source(&self.state.sessions[session_id], &self.config)?
-                        .into_source()?,
+                    select_restore_source(
+                        &self.state.sessions[session_id],
+                        &self.config,
+                        RestoreScope::FullRestore,
+                    )?
+                    .into_source()?,
                 )
             } else {
                 None
@@ -1370,6 +1408,7 @@ impl Controller {
                 Some(select_restore_source(
                     &self.state.sessions[session_id],
                     &self.config,
+                    RestoreScope::GitOnly,
                 )?)
             } else {
                 None
@@ -1659,12 +1698,8 @@ impl Controller {
                 .as_ref()
                 .context("selected archive was not verified")?,
             RestoreSource::Mirror(generation) => {
-                let generated = self.mirror_repair_archive_selected(
-                    &record,
-                    generation,
-                    true,
-                    Some(selection),
-                )?;
+                let generated =
+                    self.mirror_repair_archive_selected(&record, generation, true, selection)?;
                 let checkpoint = mj_core::state::CheckpointMetadata {
                     archive_path: generated.path.clone(),
                     sha256: generated.sha256.clone(),

@@ -1039,6 +1039,11 @@ mod tests {
                 patches: vec![],
             });
         }
+        // The secondary repository was only half captured. Its orphan part must
+        // not reach archive synthesis, while the primary remains restorable.
+        let mut orphan = files[0].clone();
+        orphan.path = "git/second/metadata.json".into();
+        files.push(orphan);
         let fields = mj_core::relay::SyncWorkerFields {
             ordinal: 0,
             assessment_state: None,
@@ -1089,8 +1094,12 @@ mod tests {
             &serde_json::to_string(&manifest).unwrap(),
         )
         .unwrap();
-        let selected =
-            crate::controller::resume::select_restore_source(&record, &controller.config).unwrap();
+        let selected = crate::controller::resume::select_restore_source(
+            &record,
+            &controller.config,
+            crate::controller::resume::RestoreScope::FullRestore,
+        )
+        .unwrap();
         assert!(matches!(
             selected.source,
             crate::controller::resume::RestoreSource::Mirror(_)
@@ -1124,6 +1133,8 @@ mod tests {
             std::fs::read(checkout.join("latin.txt")).unwrap(),
             std::fs::read(fixture.work.join("latin.txt")).unwrap()
         );
+        // Export only consumes Git and must tolerate corrupt worker fields.
+        std::fs::write(dir.join("fields"), b"corrupt").unwrap();
         let (record, _archive) = controller.checkpoint_for_export(&record, &guard).unwrap();
         drop(guard);
         let bundle = checkpoint_bundle(&record, &ProcessExecutor).unwrap();

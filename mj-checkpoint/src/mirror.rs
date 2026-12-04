@@ -227,6 +227,7 @@ pub fn git_part<'a>(path: &'a str, primary: &'a str) -> Option<(&'a str, &'a str
 }
 
 /// A published generation whose files were verified under its owner's sync slot.
+#[derive(Clone)]
 pub struct VerifiedPublishedMirror {
     directory: PathBuf,
     manifest: Manifest,
@@ -239,6 +240,27 @@ impl VerifiedPublishedMirror {
             directory,
             manifest,
         })
+    }
+
+    pub fn retain_files(&mut self, keep: impl FnMut(&ManifestFile) -> bool) {
+        self.manifest.files.retain(keep);
+    }
+
+    pub fn retain_repositories(&mut self, primary: &str, keep: impl Fn(&str) -> bool) {
+        self.manifest.files.retain(|file| {
+            if file.path.starts_with("git/") {
+                git_part(&file.path, primary).is_some_and(|(id, _)| keep(id))
+            } else {
+                true
+            }
+        });
+        self.manifest.repositories_covered.retain(|id| keep(id));
+        self.manifest
+            .git_ordinals
+            .retain(|id, _| keep(if id.is_empty() { primary } else { id }));
+        if let Some(times) = &mut self.manifest.git_capture_times {
+            times.retain(|id, _| keep(if id.is_empty() { primary } else { id }));
+        }
     }
 
     pub fn manifest(&self) -> &Manifest {

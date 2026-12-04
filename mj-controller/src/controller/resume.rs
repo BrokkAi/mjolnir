@@ -84,15 +84,36 @@ enum RestoreSourceId {
 }
 
 #[derive(Debug, Clone)]
+pub(super) struct SelectedMirror {
+    pub build_dir: String,
+    pub manifest_sha256: String,
+    pub published_at: String,
+    pub is_sealed: bool,
+}
+
+impl From<&crate::database::SessionMirrorRecord> for SelectedMirror {
+    fn from(mirror: &crate::database::SessionMirrorRecord) -> Self {
+        use sha2::Digest;
+        Self {
+            build_dir: mirror.build_dir.clone(),
+            manifest_sha256: mj_core::hex::lower_hex(sha2::Sha256::digest(
+                mirror.manifest_json.as_bytes(),
+            )),
+            published_at: mirror.published_at.clone(),
+            is_sealed: mirror.is_sealed,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
 pub(super) enum RestoreSource {
     LegacyArchive(mj_core::state::CheckpointMetadata),
-    Mirror(crate::database::SessionMirrorRecord),
+    Mirror(SelectedMirror),
     None,
 }
 
 impl RestoreSource {
     fn id(&self) -> Option<RestoreSourceId> {
-        use sha2::Digest;
         match self {
             Self::LegacyArchive(checkpoint) => Some(RestoreSourceId::LegacyArchive {
                 sha256: checkpoint.sha256.clone(),
@@ -100,9 +121,7 @@ impl RestoreSource {
             }),
             Self::Mirror(mirror) => Some(RestoreSourceId::Mirror {
                 build_dir: mirror.build_dir.clone(),
-                manifest_sha256: mj_core::hex::lower_hex(sha2::Sha256::digest(
-                    mirror.manifest_json.as_bytes(),
-                )),
+                manifest_sha256: mirror.manifest_sha256.clone(),
             }),
             Self::None => None,
         }
@@ -191,7 +210,7 @@ pub(super) fn mirror_missing_repositories(
         .collect())
 }
 
-fn mirror_restore_notice(generation: &crate::database::SessionMirrorRecord) -> Option<String> {
+fn mirror_restore_notice(generation: &SelectedMirror) -> Option<String> {
     (!generation.is_sealed).then(|| {
         format!(
             "Restored from the live checkpoint taken at {}; work after that time isn't included.",
@@ -277,13 +296,14 @@ pub(super) fn verify_published_mirror(
     session_id: &str,
     generation: &crate::database::SessionMirrorRecord,
 ) -> Result<mj_checkpoint::mirror::VerifiedPublishedMirror> {
-    verify_published_mirror_scope(session_id, generation, false).map(|(verified, _)| verified)
+    verify_published_mirror_scope(session_id, generation, RestoreScope::FullRestore)
+        .map(|(verified, _)| verified)
 }
 
 fn verify_published_mirror_scope(
     session_id: &str,
     generation: &crate::database::SessionMirrorRecord,
-    git_only: bool,
+    scope: RestoreScope,
 ) -> Result<(
     mj_checkpoint::mirror::VerifiedPublishedMirror,
     Option<mj_core::relay::SyncWorkerFields>,
@@ -291,14 +311,14 @@ fn verify_published_mirror_scope(
     let mut manifest: mj_checkpoint::mirror::Manifest =
         serde_json::from_str(&generation.manifest_json)
             .context("decode published mirror manifest")?;
-    if git_only {
+    if scope == RestoreScope::GitOnly {
         manifest.files.retain(|file| file.path.starts_with("git/"));
     }
     let directory = mj_core::config::DataLayout::current().session_mirror_build_dir(session_id, "");
     let verified =
         mj_checkpoint::mirror::VerifiedPublishedMirror::verify(directory.clone(), manifest)
             .context("verify published mirror files")?;
-    let fields = if git_only {
+    let fields = if scope == RestoreScope::GitOnly {
         None
     } else {
         Some(mirror_canonical::read_mirror_worker_fields(
@@ -328,17 +348,16 @@ impl RestoreSelection {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum RestoreScope {
+    FullRestore,
+    GitOnly,
+}
+
 pub(super) fn select_restore_source(
     session: &SessionRecord,
     config: &Config,
-) -> Result<RestoreSelection> {
-    select_restore_source_scope(session, config, false)
-}
-
-pub(super) fn select_restore_source_scope(
-    session: &SessionRecord,
-    config: &Config,
-    git_only: bool,
+    scope: RestoreScope,
 ) -> Result<RestoreSelection> {
     let mut candidates = Vec::new();
     let mut failures = Vec::new();
@@ -402,8 +421,52 @@ pub(super) fn select_restore_source_scope(
     }
     if let Some(mirror) = crate::database::load_published_generation(&session.id)? {
         let result = (|| -> Result<_> {
-            let (verified, fields) = verify_published_mirror_scope(&session.id, &mirror, git_only)?;
+            let (mut verified, fields) =
+                verify_published_mirror_scope(&session.id, &mirror, scope)?;
             let missing = mirror_missing_repositories(session, config, &mirror)?;
+            let primary = verified
+                .manifest()
+                .primary_repository
+                .clone()
+                .or_else(|| {
+                    session
+                        .project_bundle(config)
+                        .map(|b| b.primary_repo.clone())
+                })
+                .unwrap_or_else(|| super::checkpoint::HOST_CHECKOUT_REPOSITORY.to_owned());
+            let mut missing_git = missing.clone();
+            if (session.project_directory.is_some() || session.managed_worktree.is_some())
+                && session
+                    .project_bundle(config)
+                    .is_some_and(|bundle| missing.contains(&bundle.primary_repo))
+            {
+                missing_git.push(super::checkpoint::HOST_CHECKOUT_REPOSITORY.to_owned());
+            }
+            let bundle = session.project_bundle(config);
+            let manifest = verified.manifest();
+            let mut complete = std::collections::HashSet::new();
+            for file in &manifest.files {
+                if let Some((id, "metadata.json")) =
+                    mj_checkpoint::mirror::git_part(&file.path, &primary)
+                    && manifest.files.iter().any(|other| {
+                        mj_checkpoint::mirror::git_part(&other.path, &primary)
+                            == Some((id, "checkout.json"))
+                    })
+                {
+                    complete.insert(id.to_owned());
+                }
+            }
+            let attached =
+                session.project_directory.is_some() || session.managed_worktree.is_some();
+            verified.retain_repositories(&primary, |id| {
+                complete.contains(id)
+                    && !missing_git.iter().any(|missing| missing == id)
+                    && (id == primary
+                        || (attached && id == super::checkpoint::HOST_CHECKOUT_REPOSITORY)
+                        || bundle.as_ref().is_some_and(|bundle| {
+                            bundle.repositories.iter().any(|repo| repo.id == id)
+                        }))
+            });
             let time = chrono::DateTime::parse_from_rfc3339(&mirror.published_at)
                 .context("invalid mirror publication time")?;
             Ok((time, missing, verified, fields))
@@ -411,7 +474,7 @@ pub(super) fn select_restore_source_scope(
         match result {
             Ok((time, missing, verified, fields)) => candidates.push((
                 time,
-                RestoreSource::Mirror(mirror),
+                RestoreSource::Mirror(SelectedMirror::from(&mirror)),
                 missing,
                 None,
                 Some(verified),
@@ -457,7 +520,8 @@ pub fn move_recovery_source(
         .sessions
         .get(session_id)
         .context("Move session is missing")?;
-    let source = select_restore_source(session, &controller.config)?.into_source()?;
+    let source = select_restore_source(session, &controller.config, RestoreScope::FullRestore)?
+        .into_source()?;
     let notice = match source {
         RestoreSource::Mirror(mirror) => mj_core::state::MoveRecoveryNotice {
             created_at: mirror.published_at,
@@ -665,7 +729,9 @@ impl Controller {
         let checkout = match self.state.checkout(session_id) {
             Ok(checkout) => checkout,
             Err(error) => {
-                let source = select_restore_source(session, &self.config)?.into_source()?;
+                let source =
+                    select_restore_source(session, &self.config, RestoreScope::FullRestore)?
+                        .into_source()?;
                 self.ensure_mirror_session_owned(&source, session_id)?;
                 return Err(error);
             }
@@ -714,7 +780,15 @@ impl Controller {
                 super::environment::classify_resume_environment(self, session_id, executor),
                 super::environment::ResumeEnvironment::CheckoutMissing
             );
-        let selection = select_restore_source_scope(session, &self.config, checkout_missing)?;
+        let selection = select_restore_source(
+            session,
+            &self.config,
+            if checkout_missing {
+                RestoreScope::GitOnly
+            } else {
+                RestoreScope::FullRestore
+            },
+        )?;
         self.preflight_repository_sources_with_source(
             session_id,
             target_id,
@@ -748,7 +822,8 @@ impl Controller {
         let selection = match selected {
             Some(selection) => selection,
             None => {
-                owned_selection = select_restore_source(session, &self.config)?;
+                owned_selection =
+                    select_restore_source(session, &self.config, RestoreScope::FullRestore)?;
                 &owned_selection
             }
         };
@@ -1010,7 +1085,7 @@ impl Controller {
             || selected
                 .cloned()
                 .or_else(|| {
-                    select_restore_source(session, &self.config)
+                    select_restore_source(session, &self.config, RestoreScope::FullRestore)
                         .ok()
                         .and_then(|selection| selection.into_source().ok())
                 })
@@ -2722,7 +2797,7 @@ impl Controller {
         } else {
             None
         };
-        let mut selection = select_restore_source_scope(&source_record, &self.config, matches!(&condition, Some(ResumeEnvironment::CheckoutMissing)))?;
+        let mut selection = select_restore_source(&source_record, &self.config, if matches!(&condition, Some(ResumeEnvironment::CheckoutMissing)) { RestoreScope::GitOnly } else { RestoreScope::FullRestore })?;
         let selected_source = selection.source.clone();
         if self.state.environment_owner_id(session_id)
             .is_some_and(|owner| owner != session_id && !self.state.sessions.contains_key(owner))

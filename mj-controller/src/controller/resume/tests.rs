@@ -104,7 +104,7 @@ fn multi_repo_live_mirror_restore_selects_newest_complete_source() {
         .unwrap()
         .unwrap();
     assert_eq!(
-        mirror_restore_notice(&generation),
+        mirror_restore_notice(&SelectedMirror::from(&generation)),
         Some(format!(
             "Restored from the live checkpoint taken at {}; work after that time isn't included.",
             generation.published_at
@@ -112,7 +112,7 @@ fn multi_repo_live_mirror_restore_selects_newest_complete_source() {
     );
     let mut sealed = generation.clone();
     sealed.is_sealed = true;
-    assert!(mirror_restore_notice(&sealed).is_none());
+    assert!(mirror_restore_notice(&SelectedMirror::from(&sealed)).is_none());
     let missing = mirror_missing_repositories(&session, &config, &generation).unwrap();
     assert!(missing.is_empty());
     assert!(mirror_missing_repositories_notice(&missing).is_none());
@@ -135,7 +135,9 @@ fn multi_repo_live_mirror_restore_selects_newest_complete_source() {
         event_frontier: 0,
     }));
     assert!(matches!(
-        select_restore_source(&session, &config).unwrap().source,
+        select_restore_source(&session, &config, RestoreScope::FullRestore)
+            .unwrap()
+            .source,
         RestoreSource::Mirror(_)
     ));
     let mut recovery_controller = Controller {
@@ -150,7 +152,9 @@ fn multi_repo_live_mirror_restore_selects_newest_complete_source() {
     assert!(mirror_plan.notice.live_checkpoint);
     session.checkpoint.as_mut().unwrap().created_at = "9999-01-01T00:00:00Z".into();
     assert!(matches!(
-        select_restore_source(&session, &config).unwrap().source,
+        select_restore_source(&session, &config, RestoreScope::FullRestore)
+            .unwrap()
+            .source,
         RestoreSource::Mirror(_)
     ));
     recovery_controller
@@ -170,7 +174,9 @@ fn multi_repo_live_mirror_restore_selects_newest_complete_source() {
     )
     .unwrap();
     assert!(matches!(
-        select_restore_source(&session, &config).unwrap().source,
+        select_restore_source(&session, &config, RestoreScope::FullRestore)
+            .unwrap()
+            .source,
         RestoreSource::Mirror(_)
     ));
     manifest.repositories_covered.clear();
@@ -184,7 +190,9 @@ fn multi_repo_live_mirror_restore_selects_newest_complete_source() {
     )
     .unwrap();
     assert!(matches!(
-        select_restore_source(&session, &config).unwrap().source,
+        select_restore_source(&session, &config, RestoreScope::FullRestore)
+            .unwrap()
+            .source,
         RestoreSource::Mirror(_)
     ));
     manifest.repositories_covered = vec!["project".into()];
@@ -198,7 +206,9 @@ fn multi_repo_live_mirror_restore_selects_newest_complete_source() {
     .unwrap();
     session.checkpoint = None;
     let RestoreSource::Mirror(generation) =
-        select_restore_source(&session, &config).unwrap().source
+        select_restore_source(&session, &config, RestoreScope::FullRestore)
+            .unwrap()
+            .source
     else {
         panic!("mirror-only session must remain recoverable")
     };
@@ -232,7 +242,14 @@ fn multi_repo_live_mirror_restore_selects_newest_complete_source() {
             .to_string(),
         "this sub-agent shares its parent's checkout and can't be restored on its own"
     );
-    let missing = mirror_missing_repositories(&session, &config, &generation).unwrap();
+    let missing = mirror_missing_repositories(
+        &session,
+        &config,
+        &crate::database::load_published_generation(&session.id)
+            .unwrap()
+            .unwrap(),
+    )
+    .unwrap();
     assert_eq!(missing, vec!["second"]);
     assert_eq!(
         mirror_missing_repositories_notice(&missing).as_deref(),
@@ -247,7 +264,7 @@ fn multi_repo_live_mirror_restore_selects_newest_complete_source() {
         event_frontier: 0,
     }));
     assert!(
-        select_restore_source(&legacy, &config)
+        select_restore_source(&legacy, &config, RestoreScope::FullRestore)
             .unwrap()
             .into_source()
             .is_err()
@@ -329,7 +346,9 @@ fn restore_source_verification_falls_back_and_reports_every_failure() {
         .unwrap();
     assert!(verify_published_mirror(&session.id, &generation).is_err());
     assert!(matches!(
-        select_restore_source(&session, &config).unwrap().source,
+        select_restore_source(&session, &config, RestoreScope::FullRestore)
+            .unwrap()
+            .source,
         RestoreSource::LegacyArchive(_)
     ));
     let mut wrong_ordinal = missing_fields.clone();
@@ -349,7 +368,9 @@ fn restore_source_verification_falls_back_and_reports_every_failure() {
         .unwrap();
     assert!(verify_published_mirror(&session.id, &generation).is_err());
     assert!(matches!(
-        select_restore_source(&session, &config).unwrap().source,
+        select_restore_source(&session, &config, RestoreScope::FullRestore)
+            .unwrap()
+            .source,
         RestoreSource::LegacyArchive(_)
     ));
     for (ordinal, json) in [
@@ -357,7 +378,7 @@ fn restore_source_verification_falls_back_and_reports_every_failure() {
         (4, "{".to_owned()),
     ] {
         crate::database::publish_generation(&session.id, ordinal, 0, "bad", &json).unwrap();
-        let selected = select_restore_source(&session, &config).unwrap();
+        let selected = select_restore_source(&session, &config, RestoreScope::FullRestore).unwrap();
         assert!(matches!(selected.source, RestoreSource::LegacyArchive(_)));
         assert!(selected.missing_repositories.is_empty());
         let verified = selected.archive.unwrap();
@@ -403,7 +424,8 @@ fn restore_source_verification_falls_back_and_reports_every_failure() {
         assert!(selected.failures[0].contains("mirror"));
     }
     // Older records can have no configured bundle; the archive names its primary checkout.
-    let legacy = select_restore_source(&session, &Config::default()).unwrap();
+    let legacy =
+        select_restore_source(&session, &Config::default(), RestoreScope::FullRestore).unwrap();
     assert!(matches!(legacy.source, RestoreSource::LegacyArchive(_)));
     assert!(legacy.missing_repositories.is_empty());
 
@@ -430,7 +452,12 @@ fn restore_source_verification_falls_back_and_reports_every_failure() {
     );
     let mut plain_session = session.clone();
     plain_session.checkpoint = Some(Box::new(plain_archive));
-    let plain = select_restore_source(&plain_session, &Config::default()).unwrap();
+    let plain = select_restore_source(
+        &plain_session,
+        &Config::default(),
+        RestoreScope::FullRestore,
+    )
+    .unwrap();
     assert!(matches!(plain.source, RestoreSource::LegacyArchive(_)));
     assert!(plain.missing_repositories.is_empty());
 
@@ -444,14 +471,14 @@ fn restore_source_verification_falls_back_and_reports_every_failure() {
         &serde_json::to_string(&manifest).unwrap(),
     )
     .unwrap();
-    let preferred = select_restore_source(&session, &config).unwrap();
+    let preferred = select_restore_source(&session, &config, RestoreScope::FullRestore).unwrap();
     assert!(matches!(preferred.source, RestoreSource::LegacyArchive(_)));
     assert!(preferred.missing_repositories.is_empty());
     // Put an undecodable candidate back so the combined error names both sources.
     crate::database::publish_generation(&session.id, 4, 0, "bad-again", "{").unwrap();
 
     std::fs::write(&archive.archive_path, b"corrupt").unwrap();
-    let error = select_restore_source(&session, &config)
+    let error = select_restore_source(&session, &config, RestoreScope::FullRestore)
         .unwrap()
         .into_source()
         .unwrap_err();
@@ -484,7 +511,7 @@ fn restore_source_verification_falls_back_and_reports_every_failure() {
         &serde_json::to_string(&manifest).unwrap(),
     )
     .unwrap();
-    let selected = select_restore_source(&session, &config).unwrap();
+    let selected = select_restore_source(&session, &config, RestoreScope::FullRestore).unwrap();
     assert!(matches!(selected.source, RestoreSource::Mirror(_)));
     assert_eq!(selected.missing_repositories, ["second"]);
     let mut state = State::default();
@@ -512,7 +539,7 @@ fn restore_source_verification_falls_back_and_reports_every_failure() {
         Some("The mirror did not restore these repositories: second.")
     );
     config.bundles.clear();
-    let unknown = select_restore_source(&session, &config).unwrap();
+    let unknown = select_restore_source(&session, &config, RestoreScope::FullRestore).unwrap();
     assert!(matches!(unknown.source, RestoreSource::Mirror(_)));
     assert!(unknown.missing_repositories.is_empty());
 }
@@ -4626,7 +4653,7 @@ fn history_cutoff_origin_delta_archive_passes_resume_preflight_without_origin() 
     }));
 
     assert!(
-        select_restore_source(&session, &Config::default())
+        select_restore_source(&session, &Config::default(), RestoreScope::FullRestore)
             .unwrap()
             .missing_repositories
             .is_empty()
