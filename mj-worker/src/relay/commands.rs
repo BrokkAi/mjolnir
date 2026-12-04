@@ -3104,11 +3104,13 @@ impl DurableRelay {
             .map(|r| r.retry_at_ms)
     }
 
-    /// Admit a due retry through the same durable queue as an external prompt.
-    pub fn submit_due_capacity_retry(&mut self, now_ms: i64) -> Result<bool> {
+    /// The fired monotonic timer names the persisted deadline; `now_ms` is the
+    /// actual wall time used to judge activity, even after a clock adjustment.
+    pub fn submit_due_capacity_retry(&mut self, due_deadline_ms: i64, now_ms: i64) -> Result<bool> {
         if !self.may_retry_dispatch_now(
             mj_core::relay::dispatch_machine::RetryKind::Capacity {
                 pending_close: self.pending_close_barrier_id().is_some(),
+                due_deadline_ms,
             },
             now_ms,
         ) {

@@ -716,7 +716,7 @@ fn run_relay_coordinator(
                 }
                 _ = tokio::time::sleep_until(wake_at), if capacity_deadline.is_some() && !held => {
                     let deadline = capacity_deadline.expect("guarded retry timer");
-                    let admitted = relay.write(move |relay| relay.submit_due_capacity_retry(mj_core::clock::epoch_millis().max(deadline))).await?;
+                    let admitted = relay.write(move |relay| relay.submit_due_capacity_retry(deadline, mj_core::clock::epoch_millis())).await?;
                     if !admitted {
                         // Wait for readiness/control changes without spinning on an overdue timer.
                         capacity_timer = capacity_deadline.map(|deadline| (deadline,

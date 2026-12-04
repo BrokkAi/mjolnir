@@ -188,6 +188,7 @@ fn retry_allowed(snapshot: &RelaySnapshot, retry: Retry, old_gate: Option<Retry>
         },
         Retry::Capacity => RetryKind::Capacity {
             pending_close: false,
+            due_deadline_ms: 60_000,
         },
     };
     matches!(

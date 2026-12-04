@@ -9,8 +9,13 @@ use std::borrow::Cow;
 
 /// The retry's worker-owned barriers, evaluated at the same serialized cut.
 pub enum RetryKind {
-    Authentication { pending_checkpoint: bool },
-    Capacity { pending_close: bool },
+    Authentication {
+        pending_checkpoint: bool,
+    },
+    Capacity {
+        pending_close: bool,
+        due_deadline_ms: i64,
+    },
 }
 
 pub struct AutomaticSteerContext {
@@ -45,12 +50,15 @@ fn may_retry_dispatch_now(
                 && !crate::activity::driver_present_at(&facts, now_ms)
                 && !pending_checkpoint
         }
-        RetryKind::Capacity { pending_close } => {
+        RetryKind::Capacity {
+            pending_close,
+            due_deadline_ms,
+        } => {
             facts.capacity_retry_armed = false;
             snapshot
                 .capacity_retry
                 .as_ref()
-                .is_some_and(|retry| !retry.submitted && retry.retry_at_ms <= now_ms)
+                .is_some_and(|retry| !retry.submitted && retry.retry_at_ms == due_deadline_ms)
                 && snapshot.assessment_questions.is_empty()
                 && !snapshot.goal.budget_limited()
                 && !snapshot

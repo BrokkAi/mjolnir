@@ -11434,7 +11434,7 @@ fn capacity_retry_interrupt_is_local_until_the_same_retry_promotes() {
                     config_options: Vec::new(),
                 })
                 .unwrap();
-            assert!(relay.submit_due_capacity_retry(60_000).unwrap());
+            assert!(relay.submit_due_capacity_retry(60_000, 60_000).unwrap());
             assert_eq!(
                 relay.claim_pending_commands(true).unwrap()[0].command_id,
                 retry_id
