@@ -2394,7 +2394,7 @@ async fn unfenced_hold_waits_for_a_busy_gate_then_releases_and_reopens_admission
             .unwrap_or(false)
     };
     let hold = || {
-        mj_worker::relay::DurableRelay::open(&relay_root, LEASED_RELAY_SESSION, "1.0.0")
+        mj_worker::stand_in_relay::read_relay_snapshot(&relay_root)
             .unwrap()
             .operational_state()
             .in_place_move_hold
