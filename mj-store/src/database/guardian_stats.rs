@@ -136,7 +136,7 @@ mod tests {
                 |r| r.get(0),
             )
             .unwrap();
-        assert_eq!(floor, super::super::MIRROR_SEAL_REVISION);
+        assert_eq!(floor, super::super::schema::MINIMUM_COMPATIBLE_VERSION);
         drop(db);
         assert!(
             load_guardian_stats_from(&path)
