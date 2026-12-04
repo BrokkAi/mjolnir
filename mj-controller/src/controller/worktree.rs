@@ -1059,6 +1059,31 @@ pub(super) struct RawToWorkspaceConversion {
     pub(super) retire: Option<ManagedWorktree>,
 }
 
+/// Explain why a recorded remote checkout cannot be converted yet.
+pub(super) fn remote_raw_recovery_refusal(
+    session: &SessionRecord,
+    checkout: &mj_core::state::Checkout<'_>,
+    reason: &str,
+) -> String {
+    use mj_core::state::TargetLocator;
+    let host = super::environment::loss_placement(session)
+        .ok()
+        .flatten()
+        .and_then(|(target, _)| match target {
+            TargetLocator::SshBare { host, .. } | TargetLocator::SshHostBare { host, .. } => {
+                Some(host)
+            }
+            _ => None,
+        })
+        .or_else(|| session.machine_id.as_ref().map(ToString::to_string));
+    let host = host.map(|host| format!(" ({host})")).unwrap_or_default();
+    let directory = checkout
+        .project_directory()
+        .map(|path| path.display().to_string())
+        .unwrap_or_else(|| "its checkout".into());
+    format!("this session opens {directory} on an SSH host{host}; {reason}")
+}
+
 /// Plan a raw-to-workspace transition from an `OriginDelta` archive without
 /// touching the (possibly retired or deleted) local checkout on disk.
 pub(super) fn plan_raw_to_workspace_from_origin_delta(

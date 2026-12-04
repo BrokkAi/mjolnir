@@ -895,22 +895,21 @@ impl Controller {
                 repositories: Vec::new(),
             };
             if describe_conversion && plan == ResumePlan::NeedsDaemonDecision {
-                let loss = super::environment::classify_target_loss(self, session_id, executor);
-                if !matches!(
-                    loss,
-                    Ok(super::environment::TargetLossClassification::Lost(_))
-                ) {
-                    let mut live_session = session.clone();
-                    live_session.published_mirror_at_ms = None;
-                    return Err(anyhow::anyhow!(
-                        resume_compatibility_with_checkout(
-                            &live_session,
-                            &checkout,
-                            &self.config,
-                            target_id,
-                        )
-                        .unwrap_err()
-                    ));
+                let reason =
+                    match super::environment::classify_target_loss(self, session_id, executor) {
+                        Ok(super::environment::TargetLossClassification::Lost(_)) => None,
+                        Ok(super::environment::TargetLossClassification::Reachable) => {
+                            Some("the recorded host is reachable; resume it there")
+                        }
+                        Ok(super::environment::TargetLossClassification::Missing) | Err(_) => Some(
+                            "the host is not confirmed lost; restore access and resume it there",
+                        ),
+                    };
+                if let Some(reason) = reason {
+                    bail!(
+                        "{}",
+                        super::worktree::remote_raw_recovery_refusal(session, &checkout, reason)
+                    );
                 }
             }
             if describe_conversion
@@ -3143,11 +3142,9 @@ impl Controller {
             if loss.is_some() && matches!(selected_source, RestoreSource::Mirror(_)) {
                 ResumePlan::RawToWorkspace
             } else {
-                let mut live_session = previous.clone();
-                live_session.published_mirror_at_ms = None;
-                return Err(anyhow::anyhow!(resume_compatibility_with_checkout(
-                    &live_session, &checkout, &self.config, target_id,
-                ).unwrap_err()));
+                bail!("{}", super::worktree::remote_raw_recovery_refusal(
+                    &previous, &checkout, "the host is not confirmed lost; resume it there",
+                ));
             }
         } else { plan };
         let is_attached_checkout =

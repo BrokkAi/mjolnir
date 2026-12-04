@@ -1175,7 +1175,7 @@ pub struct ConfirmedTargetLoss {
 
 /// The stopped raw checkout outlives its worker placement. Its reclaimed
 /// environment is the durable owner of the host identity after target is cleared.
-fn loss_placement(
+pub(super) fn loss_placement(
     session: &SessionRecord,
 ) -> Result<
     Option<(

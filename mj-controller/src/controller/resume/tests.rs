@@ -5865,6 +5865,59 @@ fn removed_raw_host_previews_the_selected_mirror_without_a_source_probe() {
             .unwrap_err();
         assert!(format!("{error:#}").contains("on an SSH host"), "{error:#}");
     }
+    controller
+        .config
+        .targets
+        .insert("lost-host".into(), TargetTemplate::LocalBare);
+    let refusal = controller
+        .preflight_resume_repository_sources_with_token(&id, "podman", None, &Probe(0))
+        .unwrap_err();
+    assert!(
+        format!("{refusal:#}").contains("gone.example.test"),
+        "{refusal:#}"
+    );
+    let source = controller.state.sessions[&id].clone();
+    let refusal = controller
+        .validate_move_destination_paths(&source, "podman", &Probe(0))
+        .unwrap_err();
+    assert!(
+        format!("{refusal:#}").contains("gone.example.test"),
+        "{refusal:#}"
+    );
+    controller.state.sessions.get_mut(&id).unwrap().state = SessionState::Stopped;
+    let profile_dir = tempfile::tempdir().unwrap();
+    controller.config.profiles.insert(
+        "codex".into(),
+        HarnessProfile::new(mj_core::config::HarnessKind::Codex, profile_dir.path()),
+    );
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let refusal = runtime
+        .block_on(crate::controller::test_support::worker_test_scope_async(
+            &id,
+            controller.resume_session_with_confirmed_loss(
+                &id,
+                "codex",
+                "podman",
+                SessionResumeOptions {
+                    additional_mounts: None,
+                    resource_allocation: None,
+                    discard_queue: false,
+                },
+                None,
+                None,
+                &Probe(0),
+                || {},
+            ),
+        ))
+        .unwrap_err();
+    assert!(
+        format!("{refusal:#}").contains("gone.example.test"),
+        "{refusal:#}"
+    );
+    controller.state.sessions.get_mut(&id).unwrap().state = SessionState::Error;
     controller.config.machines.clear();
     controller.config.targets.remove("lost-host");
     std::fs::remove_dir_all(checkout.path()).unwrap();
