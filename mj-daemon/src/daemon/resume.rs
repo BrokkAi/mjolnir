@@ -710,9 +710,29 @@ impl RuntimeState {
         }
         let mut archived = 0;
         for session_id in selection.ready {
+            let current = self
+                .owner()
+                .controller()
+                .state
+                .sessions
+                .get(&session_id)
+                .cloned();
+            let unchanged = self
+                .blocked_archives
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .get(&session_id)
+                .is_some_and(|previous| Some(previous) == current.as_ref());
+            if unchanged {
+                continue;
+            }
             let child = selection.borrowed_children.contains(&session_id);
             match self.archive_stopped_session(session_id.clone()).await {
                 Ok(()) => {
+                    self.blocked_archives
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .remove(&session_id);
                     archived += 1;
                     tracing::info!(
                         %session_id,
@@ -721,11 +741,28 @@ impl RuntimeState {
                         "archived a stopped session; top-level conversations are retained in session history"
                     );
                 }
-                Err(error) => tracing::warn!(
-                    %session_id,
-                    error = %format!("{error:#}"),
-                    "could not archive a stopped session"
-                ),
+                Err(error) => {
+                    let record = self
+                        .owner()
+                        .controller()
+                        .state
+                        .sessions
+                        .get(&session_id)
+                        .cloned();
+                    if let Some(record) = record.filter(|record| {
+                        record.last_error.as_deref().is_some_and(|message| {
+                            message.starts_with(
+                                "Archive kept this session and its recovery data because",
+                            )
+                        })
+                    }) {
+                        self.blocked_archives
+                            .lock()
+                            .unwrap_or_else(PoisonError::into_inner)
+                            .insert(session_id.clone(), record);
+                    }
+                    tracing::warn!(%session_id, error = %format!("{error:#}"), "could not archive a stopped session");
+                }
             }
         }
         if archived > 0 {
@@ -794,8 +831,10 @@ impl RuntimeState {
             }
         })
         .await?;
-        self.stop_subagents(children, LifecycleKind::StopSubagent, None)
-            .await?;
+        if kind != LifecycleKind::ArchiveStopped {
+            self.stop_subagents(children.clone(), LifecycleKind::StopSubagent, None)
+                .await?;
+        }
         let exists = blocking({
             let session_id = session_id.clone();
             move || Ok(Controller::load()?.state.sessions.contains_key(&session_id))
@@ -855,9 +894,16 @@ impl RuntimeState {
                 }
                 let executor = DaemonStageReportingExecutor::new(
                     control.executor(),
-                    state,
+                    state.clone(),
                     session_id.clone(),
                 );
+                if kind == LifecycleKind::ArchiveStopped {
+                    controller.guard_stopped_archive_recovery(&session_id, &executor)?;
+                    state
+                        .stop_subagents(children, LifecycleKind::StopSubagent, None)
+                        .await?;
+                    controller = Controller::load()?;
+                }
                 // If archive won the queue before automatic cleanup, finish
                 // the stopped target's checkpoint-preserving retirement
                 // without holding daemon handoff admission.

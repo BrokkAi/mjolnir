@@ -45,6 +45,39 @@ impl PreparedManagedCheckout {
 }
 
 impl Controller {
+    /// Keep recovery data when the repository and checkout that would hold
+    /// the session branch are both gone. Run under archive lifecycle ownership.
+    pub fn guard_stopped_archive_recovery(
+        &mut self,
+        session_id: &str,
+        executor: &impl CommandExecutor,
+    ) -> Result<()> {
+        let checkout = self.state.checkout(session_id)?;
+        let Some(worktree) = checkout.managed_worktree() else {
+            return Ok(());
+        };
+        if worktree.kind != ManagedCheckoutKind::Worktree
+            || path_exists_on_managed_target(executor, &worktree.target, &worktree.worktree_root)?
+        {
+            return Ok(());
+        }
+        let source_exists =
+            path_exists_on_managed_target(executor, &worktree.target, &worktree.source_repository)?;
+        if source_exists
+            && resolve_git_root(&worktree.target, &worktree.source_repository, executor)?.is_some()
+        {
+            return Ok(());
+        }
+        let message = format!(
+            "Archive kept this session and its recovery data because its source repository {} is unavailable and its managed worktree is absent. Restore the repository; automatic archive retries after daemon restart. Alternatively, explicitly destroy the session.",
+            worktree.source_repository.display()
+        );
+        let record = self.state.sessions.get_mut(session_id).unwrap();
+        record.last_error = Some(message.clone());
+        crate::database::save_lifecycle_session(record)?;
+        bail!("{message}")
+    }
+
     /// Inspect in a supervised worker, never on a UI event loop.
     pub fn managed_worktree_options(
         &self,

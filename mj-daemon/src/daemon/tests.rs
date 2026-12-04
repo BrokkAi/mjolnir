@@ -19355,6 +19355,54 @@ async fn parent_suspend_records_only_children_it_stops_and_resume_keeps_failed_c
     );
 }
 
+// Hard-won: #1739: archive could remove the only recovery copy after the source disappeared.
+#[cfg(unix)]
+#[tokio::test]
+async fn archive_missing_repository_preserves_recovery_archive() {
+    const NAME: &str = "archive_missing_repository_preserves_recovery_archive";
+    if !in_isolated_parked_test(NAME) {
+        return;
+    }
+    let _writer = mj_controller::database::install_isolated_test_writer();
+    let root = tempfile::tempdir().unwrap();
+    let workspace = mj_controller::database::create_workspace("Archive recovery").unwrap();
+    let id = "11111111111111111111111111111111";
+    let mut session = runtime_test_session(id, &workspace.id, SessionState::Stopped);
+    let source = root.path().join("missing-source");
+    session.managed_worktree = Some(Box::new(mj_core::state::ManagedWorktree {
+        kind: mj_core::state::ManagedCheckoutKind::Worktree,
+        source_project_directory: source.clone(),
+        source_repository: source.clone(),
+        worktree_root: source.join(".mj/worktrees").join(id),
+        branch: format!("mj/{id}"),
+        target: mj_core::state::ManagedWorktreeTarget::Local,
+        base_commit: None,
+    }));
+    let archive = root.path().join("checkpoint.hel.zip");
+    std::fs::write(&archive, b"recovery data").unwrap();
+    session.checkpoint = Some(Box::new(mj_core::state::CheckpointMetadata {
+        archive_path: archive.clone(),
+        sha256: "a".repeat(64),
+        created_at: "2026-01-01T00:00:00Z".into(),
+        event_frontier: 0,
+    }));
+    mj_controller::database::save_session(&session).unwrap();
+    let state = test_runtime_state_loading_the_store();
+    assert!(state.archive_stopped_session(id.into()).await.is_err());
+    assert_eq!(std::fs::read(&archive).unwrap(), b"recovery data");
+    let saved = Controller::load().unwrap();
+    assert!(
+        saved.state.sessions[id]
+            .last_error
+            .as_deref()
+            .unwrap()
+            .contains("Restore the repository")
+    );
+    std::fs::create_dir(&source).unwrap();
+    assert!(state.archive_stopped_session(id.into()).await.is_err());
+    assert_eq!(std::fs::read(&archive).unwrap(), b"recovery data");
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn archive_refuses_parent_with_live_or_resume_eligible_owned_child() {
