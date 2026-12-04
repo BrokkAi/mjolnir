@@ -685,6 +685,8 @@ impl Controller {
                     .context(LifecycleFailureReason::Checkpoint));
             }
         };
+        mj_core::test_hooks::reach_test_hook("live_suspend_published_intent")?;
+        mj_core::test_hooks::reach_test_hook("live_suspend_cancel_after_publication")?;
         if let Some(before_close) = before_close
             && let Err(error) = before_close.await
         {
@@ -713,6 +715,7 @@ impl Controller {
             self.record_interrupted_close(session_id, &error)?;
             return Err(error.context(LifecycleFailureReason::SuspendPending));
         }
+        mj_core::test_hooks::reach_test_hook("live_suspend_worker_stopped")?;
         Ok(FinalCheckpointOutcome::Captured(FinalCheckpoint {
             generation: receipt.generation,
             sync_exclusion,
@@ -3647,6 +3650,9 @@ impl Controller {
                     "persist stopped state after target cleanup",
                     &persist,
                 )?;
+                if matches!(verified, VerifiedSuspendSource::Mirror(_)) {
+                    mj_core::test_hooks::reach_test_hook("live_suspend_seal_committed")?;
+                }
                 Ok(deferred)
             },
         )

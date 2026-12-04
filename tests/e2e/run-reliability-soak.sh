@@ -3,6 +3,7 @@ set -euo pipefail
 
 minutes=
 seed=
+scenario=multi-client-happy-path
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --minutes)
@@ -13,6 +14,11 @@ while [[ $# -gt 0 ]]; do
         --seed)
             [[ $# -ge 2 ]] || { echo "--seed requires a value" >&2; exit 2; }
             seed=$2
+            shift 2
+            ;;
+        --scenario)
+            [[ $# -ge 2 ]] || { echo "--scenario requires a value" >&2; exit 2; }
+            scenario=$2
             shift 2
             ;;
         --)
@@ -38,7 +44,7 @@ if [[ ! $seed =~ ^[0-9]+$ ]] || (( seed > 2147483647 )); then
     exit 2
 fi
 if [[ $# -ne 1 || ! -x $1 ]]; then
-    echo "usage: $0 --minutes 30 --seed NUMBER /path/to/hel" >&2
+    echo "usage: $0 --minutes 30 --seed NUMBER [--scenario NAME] /path/to/hel" >&2
     exit 2
 fi
 
@@ -52,13 +58,13 @@ while (( $(date +%s) < deadline )); do
     if (( replay_seed > 2147483647 )); then
         replay_seed=$((replay_seed - 2147483648))
     fi
-    echo "soak: iteration=$iteration seed=$replay_seed"
+    echo "soak: scenario=$scenario iteration=$iteration seed=$replay_seed"
     "$script_dir/run-reliability.sh" \
-        --scenario multi-client-happy-path \
+        --scenario "$scenario" \
         --seed "$replay_seed" \
         "$hel_binary"
     iteration=$((iteration + 1))
 done
 
 elapsed=$(( $(date +%s) - started ))
-echo "soak: passed iterations=$iteration elapsed_seconds=$elapsed first_seed=$seed"
+echo "soak: passed scenario=$scenario iterations=$iteration elapsed_seconds=$elapsed first_seed=$seed"
