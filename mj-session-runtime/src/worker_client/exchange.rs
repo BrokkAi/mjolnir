@@ -2,18 +2,16 @@ use super::*;
 use anyhow::ensure;
 
 // Finished-warning samples in relay-slow-triage.md (2026-12-04): memory
-// p95 38s, hello 24s, acknowledge 18s, change wait 23s, reviewer
-// capture 12s. These samples exclude calls faster than the old threshold.
+// p95 38s, hello 24s, acknowledge 18s. These samples exclude calls
+// faster than the old threshold.
 fn slow_operation_warning_after(request: &RelayRequest) -> Duration {
     match request {
         RelayRequest::ProjectMemoryTransfer { .. } => Duration::from_secs(40),
         RelayRequest::Hello { .. } => Duration::from_secs(25),
         RelayRequest::Acknowledge { .. } => Duration::from_secs(20),
-        RelayRequest::WaitForChange { .. } => Duration::from_secs(25),
-        RelayRequest::Reviewer {
-            request: ReviewerRequest::CaptureDelta { .. },
-            ..
-        } => Duration::from_secs(15),
+        RelayRequest::WaitForChange { .. } => {
+            RELAY_SLOW_OPERATION_WARNING + mj_core::relay::RELAY_CHANGE_WAIT_BOUND
+        }
         _ => RELAY_SLOW_OPERATION_WARNING,
     }
 }
