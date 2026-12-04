@@ -1213,3 +1213,48 @@ func TestNativeUseEvidenceOverridesEmptyTranscriptAndContentMatchesDetectsChange
 		t.Fatal("ContentMatches must not mask Unused -> Unknown evidence flip")
 	}
 }
+
+func TestLiveSyncSqliteStagingKeepsWalAndRemovesCredentials(t *testing.T) {
+	temp := t.TempDir()
+	home := filepath.Join(temp, "home")
+	data := filepath.Join(home, ".data/opencode")
+	staging := filepath.Join(temp, "staging")
+	checkpointMkdirAll(t, data)
+	checkpointMkdirAll(t, staging)
+	live := openTestDatabase(t, filepath.Join(data, "opencode.db"))
+	defer live.Close()
+	execTestDatabase(t, live, "PRAGMA journal_mode=WAL")
+	execTestDatabase(t, live, "PRAGMA wal_autocheckpoint=0")
+	execTestDatabase(t, live, "CREATE TABLE credential (secret TEXT); INSERT INTO credential VALUES ('secret'); CREATE TABLE session (value TEXT); INSERT INTO session VALUES ('live');")
+	selected := checkpointMust(CollectNativeSyncArtifacts(core.HarnessKindOpenCode, home, "session", false, staging))(t)
+	if len(selected) != 1 {
+		t.Fatalf("selected %d artifacts: %+v", len(selected), selected)
+	}
+	item := selected[0]
+	if !item.Derived {
+		t.Fatal("the database is not derived")
+	}
+	if item.SyncType != core.SyncTypeSqlitePages {
+		t.Fatalf("sync type %q", item.SyncType)
+	}
+	file, ok := item.Artifact.Data.(core.NativeArtifactDataFile)
+	if !ok {
+		t.Fatal("database must be staged to disk")
+	}
+	path := string(file)
+	if !checkpointPathStartsWith(path, staging) {
+		t.Fatalf("%s is outside %s", path, staging)
+	}
+	copied := openTestDatabase(t, path)
+	defer copied.Close()
+	var session string
+	checkpointNoError(t, copied.QueryRow("SELECT value FROM session").Scan(&session))
+	var credentials int64
+	checkpointNoError(t, copied.QueryRow("SELECT count(*) FROM credential").Scan(&credentials))
+	if session != "live" {
+		t.Fatalf("session value %q", session)
+	}
+	if credentials != 0 {
+		t.Fatalf("%d credentials were kept", credentials)
+	}
+}
