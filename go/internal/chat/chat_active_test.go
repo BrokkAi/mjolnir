@@ -414,7 +414,7 @@ func managedView(session core.MaterializedSession) client.ManagedSessionView {
 		},
 		Connected:            true,
 		ConnectionGeneration: 1,
-		Error:     nil,
+		Error:                nil,
 	}
 }
 
