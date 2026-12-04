@@ -43,7 +43,7 @@ const unnamedCommandSummary = "…"
 
 // ToolSummaryVersion is the parser-rule version stored with cached tool
 // summaries.
-const ToolSummaryVersion uint8 = 12
+const ToolSummaryVersion uint8 = 13
 
 const errorLineBytes = 256
 const editSnippetBytes = 512
@@ -580,12 +580,20 @@ func commandSource(raw json.RawMessage) toolSummarySource {
 	return nil
 }
 
-func isShellInterpreter(value string) bool {
-	executable := value
-	if index := strings.LastIndexByte(value, '/'); index >= 0 {
-		executable = value[index+1:]
+func executableBasename(executable string) string {
+	trimmed := strings.TrimRight(executable, `/\`)
+	name := trimmed
+	if index := strings.LastIndexAny(trimmed, `/\`); index >= 0 {
+		name = trimmed[index+1:]
 	}
-	switch executable {
+	if name == "" {
+		return executable
+	}
+	return name
+}
+
+func isShellInterpreter(value string) bool {
+	switch executableBasename(value) {
 	case "sh", "bash", "dash", "zsh":
 		return true
 	}
@@ -1187,15 +1195,12 @@ func summarizeInvocationWithLiterals(executable string, arguments []invocationAr
 	// than growing the call stack for long chains of nested commands.
 invocations:
 	for {
-		basename := executable
-		if index := strings.LastIndexAny(executable, `/\`); index >= 0 {
-			basename = executable[index+1:]
-		}
+		basename := executableBasename(executable)
 		if isShellInterpreter(basename) {
 			words = append(words, summarizeShellInvocation(basename, arguments, nesting))
 			break invocations
 		}
-		words = append(words, executable)
+		words = append(words, basename)
 		if !isSummaryExecutable(basename) {
 			break invocations
 		}
@@ -1306,10 +1311,7 @@ invocations:
 				// `uv run` is followed by a program, which may be given as a
 				// path.
 				if basename == "uv" && firstVerb == "run" {
-					name := argument.value
-					if slash := strings.LastIndexByte(name, '/'); slash >= 0 {
-						name = name[slash+1:]
-					}
+					name := executableBasename(argument.value)
 					inner, ok := normalizeCommandName(name)
 					if !ok {
 						break invocations

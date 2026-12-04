@@ -404,8 +404,48 @@ func TestShellSummaryRemovesStructuralLoopAndGroupSeparators(t *testing.T) {
 func TestShellSummaryHandlesALoopWithALeadingPipelineAndNice(t *testing.T) {
 	transcriptAssertCommandSummaries(t, [][2]string{
 		{"cd /tmp && for spec in a b; do set -- $spec; rm \"$spec\"; mkdir -p \"$spec\"; nice -n 10 ./bin/bifrost \"$spec\"; echo \"$spec\"; done; python3 script.py",
-			"cd && set ; rm ; mkdir ; nice ./bin/bifrost ; echo ; python3"},
+			"cd && set ; rm ; mkdir ; nice bifrost ; echo ; python3"},
 	})
+}
+
+func TestShellSummaryUsesExecutableBasename(t *testing.T) {
+	for _, entry := range []struct {
+		command  any
+		expected string
+	}{
+		{"/home/jonathan/Projects/i2m-simple/.venv/bin/python script.py", "python"},
+		{[]string{"/home/jonathan/Projects/i2m-simple/.venv/bin/python", "-m", "pytest"}, "python"},
+		{"./.venv/bin/python script.py", "python"},
+		{"/usr/local/bin/git -C repo status", "git status"},
+		{"/bin/bash -lc '/home/jonathan/Projects/i2m-simple/.venv/bin/python a.py'", "python"},
+		{`'C:\Users\dev\.venv\Scripts\python.exe' script.py`, "python.exe"},
+		{"/foo/bar/ arg", "bar"},
+		{"/ arg", "/"},
+	} {
+		call := newTranscriptTestCall("basename", "Bash").kind(acp.ToolKindExecute).
+			rawInput(transcriptCommand(entry.command)).build()
+		if got := ToolCallPresentation(call).Summary; got != entry.expected {
+			t.Fatalf("command: %v: summary %q, want %q", entry.command, got, entry.expected)
+		}
+	}
+
+	source := "/home/jonathan/Projects/i2m-simple/.venv/bin/python script.py"
+	call := newTranscriptTestCall("cached-path", "Bash").kind(acp.ToolKindExecute).
+		rawInput(transcriptCommand(source)).build()
+	stale := core.ToolCallPresentation{
+		Summary:        "/home/jonathan/Projects/i2m-simple/.venv/bin/python",
+		Source:         core.NewPackedText(source),
+		SourceKind:     core.ToolSummarySourceKindRawInput,
+		ToolKind:       acp.ToolKindExecute,
+		SummaryVersion: 12,
+	}
+	repaired := MaterializedToolCallPresentation(&stale, call)
+	if repaired.Summary != "python" {
+		t.Fatalf("summary %q", repaired.Summary)
+	}
+	if repaired.SummaryVersion != ToolSummaryVersion {
+		t.Fatalf("summary version %d", repaired.SummaryVersion)
+	}
 }
 
 func TestShellSummaryInsertsASeparatorAfterAHeredoc(t *testing.T) {
