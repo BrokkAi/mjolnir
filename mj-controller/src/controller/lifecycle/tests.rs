@@ -6935,7 +6935,7 @@ async fn interrupted_restart_with_unsealed_generation_retains_running_worker() {
     crate::database::publish_generation(LATCH_RELAY_SESSION, 1, 0, "one", "{}", false).unwrap();
     crate::database::record_suspend_generation(LATCH_RELAY_SESSION, 1, false).unwrap();
     let admission = crate::controller::test_support::session_admission(LATCH_RELAY_SESSION);
-    let error = controller
+    let deferred = controller
         .recover_interrupted_close_managed(
             &admission,
             LATCH_RELAY_SESSION,
@@ -6947,8 +6947,8 @@ async fn interrupted_restart_with_unsealed_generation_retains_running_worker() {
             SourceTargetDisposition::RetainForInPlaceSwap,
         )
         .await
-        .unwrap_err();
-    assert!(format!("{error:#}").contains("interrupted before its checkpoint was sealed"));
+        .unwrap();
+    assert!(!deferred);
     assert_eq!(
         controller.state.sessions[LATCH_RELAY_SESSION].state,
         SessionState::Running

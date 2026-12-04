@@ -2827,6 +2827,11 @@ impl Controller {
                             admission, session_id, executor, Some(manager), None, &previous,
                             &mut held_relay, anyhow::anyhow!("Restart was interrupted before its checkpoint was sealed; source retained"),
                         ).await;
+                        if self.state.sessions[session_id].state == SessionState::Running
+                            && crate::database::load_suspend_generation(session_id)?.is_none()
+                        {
+                            return Ok(false);
+                        }
                         return Err(error);
                     }
                 }
