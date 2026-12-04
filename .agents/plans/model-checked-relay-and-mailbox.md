@@ -36,7 +36,15 @@ A developer sees it working by running `cargo test -p brokk-mj-core relay::dispa
   - The clear property checks an independently recorded pre-clear pending set, and a `ClearLeavesPending` mutant is caught.
   - A failed receipt write drives `RowCommitFailed` back to Ready, and a `ReceiptWriteStuck` mutant is caught.
   Results: store mailbox 18 passed; restore 1 passed; model 12 passed in 1.16 s.
-- [ ] Milestone M1b: durable delivery attempts, fixing "delivery failed" for accepted mail, and the confirmed restore late-receipt loss (user approved the behaviour change, 2026-12-04).
+- [x] (2026-12-04 23:30Z) Milestone M1b committed as `48fb9d059` and merged locally as `17c683021`. It fixes both mailbox defects.
+  - Each delivery attempt is recorded in a new sidecar table, `mailbox_delivery_attempts`, immediately before the worker submit and after the availability and protocol checks.
+  - A receipt is accepted only for the row's current attempt. Restore supersedes outstanding attempts, so a superseded worker's late receipt is rejected and the row is offered again.
+  - Final startup cleanup or a final refusal with an attempt outstanding settles the row as uncertain. A row still being delivered keeps today's pending status, and destruction is unchanged.
+  - The old unfenced receipt API was deleted; only tests used it.
+  - Migration revision 179 (`MAILBOX_ATTEMPT_REVISION`) is breaking and raises the minimum compatible revision to 179, because an older daemon's SQL would mark an attempted row accepted without checking the attempt.
+  - Both known-defect tests now pass as ordinary properties. Mutants caught: restore ignoring the fence (`Restore, Receipt`) and cleanup ignoring an outstanding attempt (`Cleanup, SenderRead`).
+  - Results: model 18 passed; store mailbox 22; daemon mailbox 14; `subagent_input` 3; migration filter 63 passed, 1 ignored. Full clippy and fmt passed.
+  The live-checkpoints Move/Restart switchover takes revision 180.
 - [ ] Milestone M2: mailbox route ownership (peer fast path versus daemon claim), mutants for `2885ca996` and `5a652651b`.
 - [ ] Parent integration: review, merge each milestone into `master`, request review, push, check CI.
 
