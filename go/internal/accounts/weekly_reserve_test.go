@@ -668,15 +668,15 @@ func TestShortageWeekReservesOpenaiFullyForSubscriptionOnlyRoles(t *testing.T) {
 		codexPools = append(codexPools, PoolIdentity{AccountKey: "acct:hash-" + id})
 	}
 	codexGroup := NewProtectedGroupKey(codexPools...)
-	if !plan.RoleMembership["subtle"].Equal(RoleReserveFlexible) {
-		t.Fatalf("subtle = %+v", plan.RoleMembership["subtle"])
+	if !requireMembership(t, plan.RoleMembership, "subtle").Equal(RoleReserveFlexible) {
+		t.Fatalf("subtle = %+v", requireMembership(t, plan.RoleMembership, "subtle"))
 	}
 	for _, role := range []string{"primary", "orchestrator", "reviewer"} {
-		if !plan.RoleMembership[role].Equal(RoleReserveProtected(codexGroup)) {
-			t.Fatalf("%s = %+v", role, plan.RoleMembership[role])
+		if !requireMembership(t, plan.RoleMembership, role).Equal(RoleReserveProtected(codexGroup)) {
+			t.Fatalf("%s = %+v", role, requireMembership(t, plan.RoleMembership, role))
 		}
 	}
-	sfGroup := plan.RoleMembership["straightforward"]
+	sfGroup := requireMembership(t, plan.RoleMembership, "straightforward")
 	if !sfGroup.Protected {
 		t.Fatal("straightforward must be protected")
 	}
@@ -908,16 +908,16 @@ func TestAliasesResolveAcrossHarnessesAndPaidFallbacksStayFlexible(t *testing.T)
 	plan := BuildCrossRoleReservePlan(roles, profiles, PowerRankingSnapshotBaseline(), nil,
 		map[ProfilePoolKey]map[int64]bool{}, map[EmpiricalBudgetKey]float64{}, map[string]PinnedSession{}, 0.5, reserveTestNow)
 	both := NewProtectedGroupKey(PoolIdentity{AccountKey: "acct:hash-claude"}, PoolIdentity{AccountKey: "acct:hash-agy"})
-	if !plan.RoleMembership["oracle"].Equal(RoleReserveProtected(both)) {
-		t.Fatalf("oracle = %+v", plan.RoleMembership["oracle"])
+	if !requireMembership(t, plan.RoleMembership, "oracle").Equal(RoleReserveProtected(both)) {
+		t.Fatalf("oracle = %+v", requireMembership(t, plan.RoleMembership, "oracle"))
 	}
 	for _, key := range []string{"Claude Opus 5.5", "claude-opus-5-5", "opus"} {
 		if membership, ok := plan.ReviewerLegMembership[key]; !ok || !membership.Equal(RoleReserveProtected(both)) {
 			t.Fatalf("%s = %+v (%v)", key, membership, ok)
 		}
 	}
-	if !plan.RoleMembership["subtle"].Equal(RoleReserveFlexible) {
-		t.Fatalf("an OpenCode paid fallback must make the role flexible: %+v", plan.RoleMembership["subtle"])
+	if !requireMembership(t, plan.RoleMembership, "subtle").Equal(RoleReserveFlexible) {
+		t.Fatalf("an OpenCode paid fallback must make the role flexible: %+v", requireMembership(t, plan.RoleMembership, "subtle"))
 	}
 }
 
@@ -980,8 +980,8 @@ func TestPinnedSessionScopesSelectOnlyItsOwnModelPools(t *testing.T) {
 	plan := build(buckets, pinned)
 	gptPool := NewPoolIdentity("acct:hash-agy", &gptScope)
 	geminiPool := NewPoolIdentity("acct:hash-agy", &geminiScope)
-	if !plan.RoleMembership["primary"].Equal(RoleReserveProtected(NewProtectedGroupKey(gptPool))) {
-		t.Fatalf("only the claude,gpt scope offers the configured primary model: %+v", plan.RoleMembership["primary"])
+	if !requireMembership(t, plan.RoleMembership, "primary").Equal(RoleReserveProtected(NewProtectedGroupKey(gptPool))) {
+		t.Fatalf("only the claude,gpt scope offers the configured primary model: %+v", requireMembership(t, plan.RoleMembership, "primary"))
 	}
 	if membership, ok := plan.PinnedSessionMembership["session-gemini"]; !ok || !membership.Equal(RoleReserveProtected(NewProtectedGroupKey(geminiPool))) {
 		t.Fatalf("the pinned Gemini orchestrator reserves its own scoped pool: %+v", membership)
@@ -1019,11 +1019,11 @@ func TestAPaidFallbackWithoutTheConfiguredEffortKeepsTheRoleProtected(t *testing
 			profiles, PowerRankingSnapshotBaseline(), nil, map[ProfilePoolKey]map[int64]bool{},
 			map[EmpiricalBudgetKey]float64{}, map[string]PinnedSession{}, 0.5, reserveTestNow)
 	}
-	if got := planFor(schedulerText("xhigh")).RoleMembership["primary"]; !got.Equal(RoleReserveProtected(NewProtectedGroupKey(codexPool))) {
+	if got := requireMembership(t, planFor(schedulerText("xhigh")).RoleMembership, "primary"); !got.Equal(RoleReserveProtected(NewProtectedGroupKey(codexPool))) {
 		t.Fatalf("a paid fallback with no xhigh effort is not a paid fallback: %+v", got)
 	}
 	for _, effort := range []*string{schedulerText("medium"), nil} {
-		if got := planFor(effort).RoleMembership["primary"]; !got.Equal(RoleReserveFlexible) {
+		if got := requireMembership(t, planFor(effort).RoleMembership, "primary"); !got.Equal(RoleReserveFlexible) {
 			t.Fatalf("%v is served by the paid fallback: %+v", effort, got)
 		}
 	}
@@ -1083,18 +1083,18 @@ func TestIncludedSubscriptionWindowsKeepCreditsFromFlexingARole(t *testing.T) {
 			map[string]PinnedSession{}, 0.5, reserveTestNow)
 	}
 	included := planFor([]ReserveProfileInput{creditProfile("codex-sub", []client.QuotaWindow{reserveWeekWindow(reserveU8(40), &reset, nil)})})
-	if got := included.RoleMembership["primary"]; !got.Equal(RoleReserveProtected(NewProtectedGroupKey(codexPool))) {
+	if got := requireMembership(t, included.RoleMembership, "primary"); !got.Equal(RoleReserveProtected(NewProtectedGroupKey(codexPool))) {
 		t.Fatalf("a subscription with included windows stays protected despite usable credits: %+v", got)
 	}
 	if !(mustReserved(t, &included, codexPool) > 0.0) {
 		t.Fatal("the protected role still reserves its own demand")
 	}
 	creditOnly := creditProfile("codex-credit", nil)
-	if got := planFor([]ReserveProfileInput{subscription, creditOnly}).RoleMembership["primary"]; !got.Equal(RoleReserveFlexible) {
+	if got := requireMembership(t, planFor([]ReserveProfileInput{subscription, creditOnly}).RoleMembership, "primary"); !got.Equal(RoleReserveFlexible) {
 		t.Fatalf("a windowless credit-only profile is still a paid fallback: %+v", got)
 	}
 	usage := apiProfile("codex-api", core.HarnessKindCodex, []string{"gpt-6.1-terra"})
-	if got := planFor([]ReserveProfileInput{subscription, usage}).RoleMembership["primary"]; !got.Equal(RoleReserveFlexible) {
+	if got := requireMembership(t, planFor([]ReserveProfileInput{subscription, usage}).RoleMembership, "primary"); !got.Equal(RoleReserveFlexible) {
 		t.Fatalf("a usage-priced profile is still a paid fallback: %+v", got)
 	}
 }
@@ -1117,10 +1117,10 @@ func TestOrchestratorResolvesOnlyOverDelegationCapableHarnesses(t *testing.T) {
 		map[ProfilePoolKey]map[int64]bool{}, reserveBudgets(reserveBudgetSpec{"Google", nil, 1000.0}),
 		map[string]PinnedSession{}, 0.5, reserveTestNow)
 	agyPool := PoolIdentity{AccountKey: "acct:hash-agy"}
-	if got := plan.RoleMembership["primary"]; !got.Equal(RoleReserveFlexible) {
+	if got := requireMembership(t, plan.RoleMembership, "primary"); !got.Equal(RoleReserveFlexible) {
 		t.Fatalf("the usage-priced Kimi choice makes primary paid-flexible: %+v", got)
 	}
-	if got := plan.RoleMembership["orchestrator"]; !got.Equal(RoleReserveProtected(NewProtectedGroupKey(agyPool))) {
+	if got := requireMembership(t, plan.RoleMembership, "orchestrator"); !got.Equal(RoleReserveProtected(NewProtectedGroupKey(agyPool))) {
 		t.Fatalf("orchestrator can only run on the delegating Antigravity harness: %+v", got)
 	}
 	if !(mustReserved(t, &plan, agyPool) > 0.0) {
@@ -1155,7 +1155,7 @@ func TestLegacyPinDetectionKeepsPoolsTheCurrentPrimaryStillOffers(t *testing.T) 
 		pinned, 0.5, reserveTestNow)
 	codexPool := PoolIdentity{AccountKey: "acct:hash-codex"}
 	agyPool := PoolIdentity{AccountKey: "acct:hash-agy"}
-	if got := plan.RoleMembership["primary"]; !got.Equal(RoleReserveFlexible) {
+	if got := requireMembership(t, plan.RoleMembership, "primary"); !got.Equal(RoleReserveFlexible) {
 		t.Fatalf("primary = %+v", got)
 	}
 	if _, ok := plan.PinnedSessionMembership["session-primary"]; ok {
@@ -1170,4 +1170,15 @@ func TestLegacyPinDetectionKeepsPoolsTheCurrentPrimaryStillOffers(t *testing.T) 
 	if !(mustReserved(t, &plan, agyPool) > 0.0) {
 		t.Fatal("the legacy Antigravity session still reserves its own pool")
 	}
+}
+
+// requireMembership is Rust's `role_membership[role]`, which panics when
+// the role was never recorded; a plain Go index would return Flexible.
+func requireMembership(t *testing.T, memberships map[string]RoleReserveMembership, role string) RoleReserveMembership {
+	t.Helper()
+	membership, ok := memberships[role]
+	if !ok {
+		t.Fatalf("no membership recorded for %s", role)
+	}
+	return membership
 }
