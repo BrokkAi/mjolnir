@@ -3496,6 +3496,16 @@ func CaptureLiveWorkspaceSnapshot(inner GitCommandRunner, checkout string, packP
 	}, nil
 }
 
+// CheckoutSubdirectory is the path of directory inside its Git checkout, nil
+// at the checkout's top level.
+func CheckoutSubdirectory(runner GitCommandRunner, directory string) (*string, error) {
+	location, err := locateCheckout(runner, directory)
+	if err != nil {
+		return nil, err
+	}
+	return location.subdirectory, nil
+}
+
 // liveCutMoved reports whether refs or any HEAD changed since the cut was
 // pinned. Like Rust's `||` chain it stops at the first difference.
 func liveCutMoved(runner GitCommandRunner, checkout string, cut PinnedWorkspaceCut) (bool, error) {

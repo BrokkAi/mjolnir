@@ -167,6 +167,10 @@ func (prepared *preparedSync) stage(root string, known []core.KnownFile, fields 
 	} else {
 		pack := filepath.Join(prepared.directory, "capture.pack")
 		snapshot, captureErr := checkpoint.CaptureLiveWorkspaceSnapshot(checkpoint.SystemGit{}, launch.Cwd, pack, nil, &launch.SessionID)
+		var subdirectory *string
+		if captureErr == nil {
+			subdirectory, captureErr = checkpoint.CheckoutSubdirectory(checkpoint.SystemGit{}, launch.Cwd)
+		}
 		if captureErr != nil {
 			git = core.GitCaptureFailed{Error: captureErr.Error()}
 		} else {
@@ -179,6 +183,19 @@ func (prepared *preparedSync) stage(root string, known []core.KnownFile, fields 
 				return nil, err
 			}
 			if err := prepared.addFile(&files, known, "git/metadata.json", metadata, core.SyncTypeWholeFile); err != nil {
+				return nil, err
+			}
+			checkoutPath := filepath.Join(prepared.directory, "checkout.json")
+			checkoutJSON, err := core.SerdeJSON(struct {
+				CheckoutSubdirectory *string `json:"checkout_subdirectory"`
+			}{subdirectory})
+			if err != nil {
+				return nil, err
+			}
+			if err := os.WriteFile(checkoutPath, checkoutJSON, 0o666); err != nil {
+				return nil, err
+			}
+			if err := prepared.addFile(&files, known, "git/checkout.json", checkoutPath, core.SyncTypeWholeFile); err != nil {
 				return nil, err
 			}
 			if snapshot.Pack != nil {

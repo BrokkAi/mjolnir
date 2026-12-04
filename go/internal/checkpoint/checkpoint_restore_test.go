@@ -1318,6 +1318,7 @@ func TestMirrorArchiveRestoresGitAndNativeToFreshWorkspace(t *testing.T) {
 	}
 	add("native/sessions/2026/08/09/rollout-"+checkpointTestNative+".jsonl", "native", core.SyncTypeAppendLog)
 	mirror := Manifest{
+		RepositoriesCovered: []string{},
 		Files:               files,
 		WorkerFieldsOrdinal: 0,
 		Trigger:             "test",

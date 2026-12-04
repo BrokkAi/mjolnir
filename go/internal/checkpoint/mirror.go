@@ -19,7 +19,10 @@ import (
 
 // Manifest is the persisted manifest of one published mirror generation.
 type Manifest struct {
-	Files               []ManifestFile  `json:"files"`
+	Files []ManifestFile `json:"files"`
+	// RepositoriesCovered: older manifests covered only the primary
+	// repository.
+	RepositoriesCovered []string        `json:"repositories_covered" serde:"default"`
 	WorkerFieldsOrdinal uint64          `json:"worker_fields_ordinal"`
 	Trigger             string          `json:"trigger"`
 	Git                 core.GitCapture `json:"git"`
@@ -34,17 +37,22 @@ func (m Manifest) MarshalJSON() ([]byte, error) {
 	if value.Files == nil {
 		value.Files = []ManifestFile{}
 	}
+	if value.RepositoriesCovered == nil {
+		value.RepositoriesCovered = []string{}
+	}
 	if value.GitNotices == nil {
 		value.GitNotices = []string{}
 	}
 	return checkpointMarshal(value)
 }
 
-// UnmarshalJSON decodes as serde's derive does: every field but git_ordinal
-// (an Option) is required, and git goes through its variant decoder.
+// UnmarshalJSON decodes as serde's derive does: every field but
+// repositories_covered (which defaults) and git_ordinal (an Option) is
+// required, and git goes through its variant decoder.
 func (m *Manifest) UnmarshalJSON(data []byte) error {
 	var decoded struct {
 		Files               []ManifestFile  `json:"files"`
+		RepositoriesCovered []string        `json:"repositories_covered" serde:"default"`
 		WorkerFieldsOrdinal uint64          `json:"worker_fields_ordinal"`
 		Trigger             string          `json:"trigger"`
 		Git                 json.RawMessage `json:"git"`
@@ -60,6 +68,7 @@ func (m *Manifest) UnmarshalJSON(data []byte) error {
 	}
 	*m = Manifest{
 		Files:               decoded.Files,
+		RepositoriesCovered: decoded.RepositoriesCovered,
 		WorkerFieldsOrdinal: decoded.WorkerFieldsOrdinal,
 		Trigger:             decoded.Trigger,
 		Git:                 git,

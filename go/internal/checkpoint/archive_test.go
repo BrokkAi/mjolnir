@@ -4453,6 +4453,7 @@ func TestMirrorArchiveTrimsPublishedLogsAndRemovesStaging(t *testing.T) {
 		}
 	}
 	mirror := Manifest{
+		RepositoriesCovered: []string{},
 		Files: []ManifestFile{
 			file("native/log", "log", core.SyncTypeAppendLog, uint64(len(log))),
 			file("native/compressed", "compressed", core.SyncTypeCompressedAppendLog, uint64(len(compressed))),
