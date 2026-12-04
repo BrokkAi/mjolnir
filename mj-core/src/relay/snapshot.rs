@@ -590,8 +590,8 @@ impl SteeringOperation {
 /// a dead worker's hold is known at the projection's frontier. This is the
 /// minimal shape a projection page needs: the full relay event, including a
 /// prompt payload, is never retained for it. The worker's snapshot applies the
-/// same events through [`apply_relay_event`], and a differential test keeps
-/// the two transitions in step.
+/// same events through its stateful transition path, and a differential test
+/// keeps the two transitions in step.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SteeringEvent {
     Queued(SteeringOperation),

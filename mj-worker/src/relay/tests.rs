@@ -741,7 +741,17 @@ fn assert_steering_projection_matches(relay: &DurableRelay) {
     let mut replayed = RelaySnapshot::new(SESSION.into());
     let mut projected = None;
     for event in &events {
-        apply_relay_event(&mut replayed, event).unwrap();
+        if let Some(stateful) = event.observation.stateful() {
+            replayed
+                .apply_stateful_observation(
+                    stateful,
+                    event.ordinal,
+                    event.recorded_at_ms,
+                    &event.digest,
+                )
+                .unwrap();
+        }
+        replayed.advance_frontier(event.ordinal, event.digest.clone());
         if let Some(transition) = SteeringEvent::of(event) {
             transition.apply(&mut projected);
         }
