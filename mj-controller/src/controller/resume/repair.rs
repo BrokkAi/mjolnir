@@ -1131,7 +1131,7 @@ impl Controller {
                     .starts_with(mj_core::relay::LIVE_SYNC_NATIVE_PREFIX)
             });
         }
-        let (primary, repository) = self.mirror_repository_template(&record)?;
+        let (primary, repository) = self.mirror_repository_template(record)?;
         let canonical = CanonicalSessionSnapshot {
             command_ledger: None,
             assessment_state: None,

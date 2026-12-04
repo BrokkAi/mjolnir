@@ -327,6 +327,9 @@ mod tests {
         git(&repo, &["add", "file"]);
         git(&repo, &["commit", "-m", "initial"]);
         git(&repo, &["push", "origin", "main"]);
+        let subdirectory = repo.join("nested");
+        std::fs::create_dir_all(&subdirectory).unwrap();
+        std::fs::write(repo.join("file"), "edited outside nested cwd").unwrap();
         let id = "session-a";
         let log = home.join(format!(
             "antigravity-cli/brain/{id}/.system_generated/logs/transcript.jsonl"
@@ -338,7 +341,7 @@ mod tests {
         std::fs::create_dir_all(db.parent().unwrap()).unwrap();
         let conn = rusqlite::Connection::open(&db).unwrap();
         conn.execute_batch("CREATE TABLE steps (idx INTEGER PRIMARY KEY, value TEXT); INSERT INTO steps VALUES (1, 'saved');").unwrap();
-        let launch = serde_json::json!({"session_id": id, "harness": "antigravity", "harness_home": home, "bridge_command": "bridge", "bridge_args": [], "environment": {}, "cwd": repo, "execution_policy": "configured_approvals"});
+        let launch = serde_json::json!({"session_id": id, "harness": "antigravity", "harness_home": home, "bridge_command": "bridge", "bridge_args": [], "environment": {}, "cwd": subdirectory, "execution_policy": "configured_approvals"});
         std::fs::write(
             root.join("launch.json"),
             serde_json::to_vec(&launch).unwrap(),
@@ -367,6 +370,21 @@ mod tests {
         };
         assert_eq!(worker_fields_ordinal, ordinal);
         assert!(matches!(git, GitCapture::Captured));
+        let checkout: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&first.paths["git/checkout.json"]).unwrap())
+                .unwrap();
+        assert_eq!(checkout["checkout_subdirectory"], "nested");
+        let metadata: mj_core::archive::WorkspaceSnapshotMetadata =
+            serde_json::from_slice(&std::fs::read(&first.paths["git/metadata.json"]).unwrap())
+                .unwrap();
+        let state = metadata.working_state.expect("the root edit is captured");
+        let output = std::process::Command::new("git")
+            .current_dir(&repo)
+            .args(["show", &format!("{state}:file")])
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        assert_eq!(output.stdout, b"edited outside nested cwd");
         let fields_data = read(
             &first,
             &prepare_id,

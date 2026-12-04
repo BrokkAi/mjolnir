@@ -148,6 +148,15 @@ fn mirror_missing_repositories(
         .collect())
 }
 
+fn mirror_missing_repositories_notice(missing: &[String]) -> Option<String> {
+    (!missing.is_empty()).then(|| {
+        format!(
+            "The mirror did not restore these repositories: {}.",
+            missing.join(", ")
+        )
+    })
+}
+
 fn select_restore_source(session: &SessionRecord, config: &Config) -> Result<RestoreSource> {
     let mirror = crate::database::load_published_generation(&session.id)?;
     match (session.checkpoint.as_deref(), mirror) {
@@ -2284,7 +2293,11 @@ impl Controller {
             .get(session_id)
             .with_context(|| format!("unknown session {session_id}"))?
             .clone();
-        let selected_source = select_restore_source(&previous, &self.config)?;
+        let mut source_record = previous.clone();
+        if let Some(checkpoint) = move_operation.as_deref().and_then(|operation| operation.checkpoint.as_ref()) {
+            source_record.checkpoint = Some(Box::new(checkpoint.clone()));
+        }
+        let selected_source = select_restore_source(&source_record, &self.config)?;
         if let Some(receipt) = repository_preflight.as_ref()
             && !receipt.checkpoint_sha256.is_empty()
             && selected_source.id().map(|id| id.receipt_key()).as_ref() != Some(&receipt.checkpoint_sha256)
@@ -2446,7 +2459,6 @@ impl Controller {
             }
             match &selected_source {
                 RestoreSource::LegacyArchive(checkpoint) => {
-                    let checkpoint = move_operation.as_deref().and_then(|op| op.checkpoint.as_ref()).unwrap_or(checkpoint);
                     verify_resume_checkpoint(session_id, checkpoint)?
                 }
                 RestoreSource::Mirror(generation) => {
@@ -2653,9 +2665,7 @@ impl Controller {
         let mut resume_notices = Vec::new();
         if let RestoreSource::Mirror(generation) = &selected_source {
             let missing = mirror_missing_repositories(&previous, &self.config, generation)?;
-            if !missing.is_empty() {
-                resume_notices.push(format!("The mirror did not restore these repositories: {}.", missing.join(", ")));
-            }
+            resume_notices.extend(mirror_missing_repositories_notice(&missing));
         }
         if history_only_archive && !is_attached_checkout {
             resume_notices.push("Resumed from a history-only checkpoint into a fresh workspace checkout; prior workspace Git changes were not saved.".to_owned());
