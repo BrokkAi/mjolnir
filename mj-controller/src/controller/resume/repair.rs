@@ -93,10 +93,10 @@ mod mirror_tests {
             .environment_owners
             .insert(session.id.clone(), session.id.clone());
         state.sessions.insert(session.id.clone(), session.clone());
-        let controller = Controller { config, state };
+        let mut controller = Controller { config, state };
         let root = mj_core::config::DataLayout::current().session_mirror_build_dir(&session.id, "");
         std::fs::create_dir_all(&root).unwrap();
-        let snapshot = mj_checkpoint::snapshot::capture_live_workspace_snapshot(
+        let mut snapshot = mj_checkpoint::snapshot::capture_live_workspace_snapshot(
             &SystemGit,
             &source,
             &root.join("pack"),
@@ -107,6 +107,7 @@ mod mirror_tests {
         if let Some(pack) = &snapshot.pack {
             std::fs::copy(pack, root.join("pack")).unwrap();
         }
+        snapshot.metadata.origin_url = Some("https://example.com/repo.git".into());
         std::fs::write(
             root.join("metadata"),
             serde_json::to_vec(&snapshot.metadata).unwrap(),
@@ -134,6 +135,19 @@ mod mirror_tests {
                 patches: vec![],
             });
         }
+        files.push(mj_checkpoint::mirror::ManifestFile {
+            path: "native/corrupt".into(),
+            sync_type: SyncType::WholeFile,
+            inode: None,
+            storage: "missing-native".into(),
+            len: 1,
+            sha256: None,
+            chunk_hashes: vec![],
+            tail_sha256: None,
+            page_size: None,
+            page_hashes: vec![],
+            patches: vec![],
+        });
         let manifest = mj_checkpoint::mirror::Manifest {
             files,
             repositories_covered: vec!["project".into()],
@@ -157,12 +171,32 @@ mod mirror_tests {
         let generation = crate::database::load_published_generation(&session.id)
             .unwrap()
             .unwrap();
-        let receipt = RestoreSource::Mirror(generation.clone())
+        assert!(
+            select_restore_source(&session, &controller.config, RestoreScope::FullRestore)
+                .unwrap()
+                .into_source()
+                .is_err()
+        );
+        assert!(matches!(
+            select_restore_source(&session, &controller.config, RestoreScope::GitOnly)
+                .unwrap()
+                .into_source()
+                .unwrap(),
+            RestoreSource::Mirror(_)
+        ));
+        let git_selection =
+            select_restore_source(&session, &controller.config, RestoreScope::GitOnly).unwrap();
+        let receipt = RestoreSource::Mirror(SelectedMirror::from(&generation))
             .id()
             .unwrap()
             .receipt_key();
         let first = controller
-            .mirror_repair_archive(&session, &generation, true)
+            .mirror_repair_archive_selected(
+                &session,
+                &SelectedMirror::from(&generation),
+                true,
+                &git_selection,
+            )
             .unwrap();
         let stale = first.path.clone();
         drop(first);
@@ -204,13 +238,23 @@ mod mirror_tests {
         let spec_path = temp.path().join("recovery.json");
         std::fs::write(&spec_path, serde_json::to_vec(&spec).unwrap()).unwrap();
         assert!(mj_worker::checkpoint::restore_checkout_from_spec_file(&spec_path).is_err());
+        // Completion reselects after the staged attempt; corrupt native data
+        // must not change the source identity recorded in the receipt.
+        let retry_selection =
+            select_restore_source(&session, &controller.config, RestoreScope::GitOnly).unwrap();
+        assert_eq!(retry_selection.source.id().unwrap().receipt_key(), receipt);
         let retry = controller
-            .mirror_repair_archive(&session, &generation, true)
+            .mirror_repair_archive_selected(
+                &session,
+                &SelectedMirror::from(&generation),
+                true,
+                &retry_selection,
+            )
             .unwrap();
         assert_ne!(stale, retry.path);
         assert_eq!(
             receipt,
-            RestoreSource::Mirror(generation)
+            RestoreSource::Mirror(SelectedMirror::from(&generation))
                 .id()
                 .unwrap()
                 .receipt_key()
@@ -241,6 +285,161 @@ mod mirror_tests {
             std::fs::read_to_string(stage.join(".mj-checkouts-restored")).unwrap(),
             receipt
         );
+
+        // A manifest can report a repository whose Git files were never captured.
+        // Resume must synthesize and restore the captured repository and name the other.
+        let mut partial = manifest.clone();
+        partial.files.retain(|file| file.path.starts_with("git/"));
+        partial.repositories_covered.push("second".into());
+        let mut orphan = partial
+            .files
+            .iter()
+            .find(|file| file.path == "git/metadata.json")
+            .unwrap()
+            .clone();
+        orphan.path = "git/second/metadata.json".into();
+        partial.files.push(orphan);
+        let fields = mj_core::relay::SyncWorkerFields {
+            ordinal: 0,
+            assessment_state: None,
+            notification_stack: None,
+            mailbox: mj_core::relay::CheckpointMailboxRead {
+                mailbox: Default::default(),
+                wake_prompts: Default::default(),
+            },
+            native_use_evidence: None,
+            pending_prompt_context: None,
+        };
+        let bytes = serde_json::to_vec(&fields).unwrap();
+        std::fs::write(root.join("fields"), &bytes).unwrap();
+        partial.files.push(mj_checkpoint::mirror::ManifestFile {
+            path: "fields.json".into(),
+            sync_type: SyncType::WholeFile,
+            inode: None,
+            storage: "fields".into(),
+            len: bytes.len() as u64,
+            sha256: Some(mj_core::hex::lower_hex(sha2::Sha256::digest(&bytes))),
+            chunk_hashes: vec![],
+            tail_sha256: None,
+            page_size: None,
+            page_hashes: vec![],
+            patches: vec![],
+        });
+        let bundle = controller
+            .config
+            .bundles
+            .get_mut(&session.bundle_id)
+            .unwrap();
+        let mut second = bundle.repositories[0].clone();
+        second.id = "second".into();
+        second.destination = "second".into();
+        bundle.repositories.push(second);
+        crate::database::publish_generation(
+            &session.id,
+            2,
+            0,
+            "partial",
+            &serde_json::to_string(&partial).unwrap(),
+        )
+        .unwrap();
+        let selection =
+            select_restore_source(&session, &controller.config, RestoreScope::FullRestore).unwrap();
+        assert_eq!(selection.missing_repositories, ["second"]);
+        controller.config.targets.insert(
+            "preflight-test".into(),
+            mj_core::config::TargetTemplate::LocalPodman {
+                container: mj_core::config::ContainerTemplate {
+                    gpus: None,
+                    shm_size: None,
+                    memory_hard_limit: None,
+                    build_cache: None,
+                    image: "example.invalid/test".into(),
+                    pull_policy: Default::default(),
+                    platform: None,
+                    cpus: None,
+                    memory: None,
+                    environment: Default::default(),
+                    workspace_storage: Default::default(),
+                },
+            },
+        );
+        controller
+            .preflight_repository_sources_with_source(
+                &session.id,
+                "preflight-test",
+                false,
+                None,
+                &crate::controller::test_support::RefusingExecutor("mirror preflight"),
+                Some(&selection),
+            )
+            .unwrap();
+        // Checkout repair preflights the Git-only selection even when native data is corrupt.
+        let mut corrupt_native = partial.clone();
+        corrupt_native.files.push(
+            manifest
+                .files
+                .iter()
+                .find(|file| file.path == "native/corrupt")
+                .unwrap()
+                .clone(),
+        );
+        crate::database::publish_generation(
+            &session.id,
+            3,
+            0,
+            "corrupt-native",
+            &serde_json::to_string(&corrupt_native).unwrap(),
+        )
+        .unwrap();
+        assert!(
+            select_restore_source(&session, &controller.config, RestoreScope::FullRestore)
+                .unwrap()
+                .into_source()
+                .is_err()
+        );
+        let checkout_selection =
+            select_restore_source(&session, &controller.config, RestoreScope::GitOnly).unwrap();
+        controller
+            .preflight_repository_sources_with_source(
+                &session.id,
+                "preflight-test",
+                false,
+                None,
+                &crate::controller::test_support::RefusingExecutor("checkout preflight"),
+                Some(&checkout_selection),
+            )
+            .unwrap();
+        assert_eq!(
+            mirror_missing_repositories_notice(&selection.missing_repositories).as_deref(),
+            Some("The mirror did not restore these repositories: second.")
+        );
+        let slot = std::sync::Arc::new(mj_core::recovery_gate::ProjectMemorySyncSlot::default());
+        let guard = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(slot.checkpoint());
+        let prepared = controller
+            .prepare_mirror_archive(&session, &selection, &guard)
+            .unwrap();
+        let workspace = temp.path().join("partial-workspace");
+        std::fs::create_dir(&workspace).unwrap();
+        git(&workspace, &["clone", origin.to_str().unwrap(), "project"]);
+        mj_checkpoint::checkpoint::restore_repositories(
+            &prepared.archive.path,
+            &workspace,
+            &SystemGit,
+        )
+        .unwrap();
+        assert_eq!(
+            git(&workspace.join("project"), &["rev-parse", "HEAD"]),
+            head
+        );
+        assert_eq!(
+            std::fs::read(workspace.join("project/tracked")).unwrap(),
+            b"edited\n"
+        );
+        assert!(!workspace.join("second").exists());
     }
 
     #[test]
@@ -910,7 +1109,14 @@ impl Controller {
     ) -> Result<MaterializedSession> {
         let record = self.state.sessions[session_id].clone();
         let (backend, _) = self.worker_placement(session_id)?;
-        let source = select_restore_source(&record, &self.config)?;
+        let selection = select_restore_source(&record, &self.config, RestoreScope::FullRestore)?;
+        let source = selection.source.clone();
+        if matches!(source, RestoreSource::None) && !selection.failures.is_empty() {
+            bail!(
+                "no recovery copy verifies: {}",
+                selection.failures.join("; ")
+            );
+        }
         if matches!(source, RestoreSource::None) {
             let profile = self.config.named_profile(&record.last_profile)?;
             let home = super::super::target_profile_home(&backend, session_id, profile);
@@ -928,7 +1134,8 @@ impl Controller {
                 verify_resume_checkpoint(session_id, checkpoint)?
             }
             RestoreSource::Mirror(generation) => {
-                let generated = self.mirror_repair_archive(&record, generation, false)?;
+                let generated =
+                    self.mirror_repair_archive_selected(&record, generation, false, &selection)?;
                 let checkpoint = mj_core::state::CheckpointMetadata {
                     archive_path: generated.path.clone(),
                     sha256: generated.sha256.clone(),
@@ -1161,10 +1368,14 @@ impl Controller {
             };
             let checkpoint = self.state.sessions[session_id].checkpoint.as_ref();
             let parent_source = if kind == "partial" {
-                Some(select_restore_source(
-                    &self.state.sessions[session_id],
-                    &self.config,
-                )?)
+                Some(
+                    select_restore_source(
+                        &self.state.sessions[session_id],
+                        &self.config,
+                        RestoreScope::FullRestore,
+                    )?
+                    .into_source()?,
+                )
             } else {
                 None
             };
@@ -1193,14 +1404,27 @@ impl Controller {
                     "the session's checkpoint changed; run Resume again"
                 );
             }
-            let checkout_source = if kind == "checkout-partial" {
+            let checkout_selection = if kind == "checkout-partial" {
                 Some(select_restore_source(
                     &self.state.sessions[session_id],
                     &self.config,
+                    RestoreScope::GitOnly,
                 )?)
             } else {
                 None
             };
+            if let Some(selection) = &checkout_selection
+                && matches!(selection.source, RestoreSource::None)
+                && !selection.failures.is_empty()
+            {
+                bail!(
+                    "no recovery copy verifies: {}",
+                    selection.failures.join("; ")
+                );
+            }
+            let checkout_source = checkout_selection
+                .as_ref()
+                .map(|selection| selection.source.clone());
             let seed = if kind == "partial" {
                 let output = execute_checked(
                     executor,
@@ -1273,7 +1497,7 @@ impl Controller {
             } else {
                 None
             };
-            let text = if kind == "partial" {
+            let mut text = if kind == "partial" {
                 if let Some(RestoreSource::Mirror(generation)) = parent_source.as_ref() {
                     format!(
                         "Native history was restored from the recovery copy taken at {} where it was missing; files are current, existing native files and live children were kept.",
@@ -1301,6 +1525,14 @@ impl Controller {
                     created_at
                 )
             };
+            if let Some(selection) = &checkout_selection
+                && !selection.missing_repositories.is_empty()
+            {
+                text.push_str(&format!(
+                    " The recovery copy did not restore these repositories: {}.",
+                    selection.missing_repositories.join(", ")
+                ));
+            }
             let notice_id = if let Some(source) = checkout_source.as_ref() {
                 recovery_notice_id(prefix, &source.id().context("recovery copy disappeared")?)
             } else if let Some(RestoreSource::Mirror(_)) = parent_source.as_ref() {
@@ -1446,27 +1678,37 @@ impl Controller {
         session_id: &str,
         discard_queue: bool,
         executor: &(impl CommandExecutor + Sync),
+        selection: &RestoreSelection,
     ) -> Result<MaterializedSession> {
         use mj_checkpoint::checkpoint::{CheckoutRecoveryPublication, CheckoutRecoverySpec};
         let record = self.state.sessions[session_id].clone();
-        let source = select_restore_source(&record, &self.config)?;
+        if matches!(selection.source, RestoreSource::None) && !selection.failures.is_empty() {
+            bail!(
+                "no recovery copy verifies: {}",
+                selection.failures.join("; ")
+            );
+        }
+        let source = selection.source.clone();
         let source_id = source.id().context("The parent history was kept but its checkout is missing and no recovery copy holds the files.")?.receipt_key();
         let mut _transient = None;
+        let generated_archive;
         let archive = match &source {
-            RestoreSource::LegacyArchive(checkpoint) => {
-                verify_resume_checkpoint(session_id, checkpoint)?
-            }
+            RestoreSource::LegacyArchive(_) => selection
+                .archive
+                .as_ref()
+                .context("selected archive was not verified")?,
             RestoreSource::Mirror(generation) => {
-                let generated = self.mirror_repair_archive(&record, generation, true)?;
+                let generated =
+                    self.mirror_repair_archive_selected(&record, generation, true, selection)?;
                 let checkpoint = mj_core::state::CheckpointMetadata {
                     archive_path: generated.path.clone(),
                     sha256: generated.sha256.clone(),
                     created_at: generation.published_at.clone(),
                     event_frontier: 0,
                 };
-                let verified = verify_resume_checkpoint(session_id, &checkpoint)?;
+                generated_archive = verify_resume_checkpoint(session_id, &checkpoint)?;
                 _transient = Some(generated);
-                verified
+                &generated_archive
             }
             RestoreSource::None => bail!(
                 "The parent history was kept but its checkout is missing and no recovery copy holds the files."
@@ -1484,12 +1726,13 @@ impl Controller {
             .github_token_for_repository_preflight(session_id)
             .await?;
         if let ResumeRepositorySourcePreflight::RepositoryMoved(_) = self
-            .preflight_repository_sources(
+            .preflight_repository_sources_with_source(
                 session_id,
                 &record.target_template_id,
                 false,
                 github_token.as_deref(),
                 executor,
+                Some(selection),
             )?
         {
             bail!(

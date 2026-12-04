@@ -3022,16 +3022,25 @@ impl Controller {
             "session {session_id} is already inactive"
         );
         let _verifying = ProvisionStageGuard::new(executor, ProvisionStage::Verifying);
-        let source = super::resume::select_verified_restore_source(session, &self.config)?;
-        let has_verified_source = !matches!(source, super::resume::RestoreSource::None);
-        let (verified_checkpoint, clone_prerequisite) = match source {
+        let selection = super::resume::select_restore_source(
+            session,
+            &self.config,
+            super::resume::RestoreScope::FullRestore,
+        )?;
+        let complete = selection.missing_repositories.is_empty();
+        let has_verified_source =
+            complete && !matches!(selection.source, super::resume::RestoreSource::None);
+        let (verified_checkpoint, clone_prerequisite) = match selection.source {
             super::resume::RestoreSource::Mirror(_) => (
                 session.checkpoint.as_deref().cloned(),
                 super::worktree::CloneRetirementPrerequisite::None,
             ),
             super::resume::RestoreSource::LegacyArchive(checkpoint) => {
-                let prereq =
-                    super::worktree::clone_retirement_prerequisite_for_checkpoint(&checkpoint);
+                let prereq = if complete {
+                    super::worktree::clone_retirement_prerequisite_for_checkpoint(&checkpoint)
+                } else {
+                    super::worktree::CloneRetirementPrerequisite::None
+                };
                 (Some(checkpoint), prereq)
             }
             super::resume::RestoreSource::None => {
@@ -3381,10 +3390,17 @@ impl Controller {
                     "only an environment owner can retire a deferred target"
                 );
                 let cleanup = || -> Result<()> {
-                    let clone_prerequisite = match super::resume::select_verified_restore_source(
+                    let selection = super::resume::select_restore_source(
                         &previous,
                         &self.config,
-                    )? {
+                        super::resume::RestoreScope::FullRestore,
+                    )?;
+                    ensure!(
+                        selection.missing_repositories.is_empty(),
+                        "deferred target cleanup kept the checkout: recovery copy is missing repositories: {}",
+                        selection.missing_repositories.join(", ")
+                    );
+                    let clone_prerequisite = match selection.source {
                         super::resume::RestoreSource::LegacyArchive(checkpoint) => {
                             super::worktree::clone_retirement_prerequisite_for_checkpoint(
                                 &checkpoint,
@@ -4164,17 +4180,17 @@ fn verify_published_suspend_mirror(
         super::resume::mirror_missing_repositories(record, config, mirror)?.is_empty(),
         "mirror is missing repositories"
     );
-    let manifest: mj_checkpoint::mirror::Manifest = serde_json::from_str(&mirror.manifest_json)?;
+    let verified = super::resume::verify_published_mirror(session_id, mirror)?;
+    let manifest = verified.manifest();
     let directory = mj_core::config::DataLayout::current().session_mirror_build_dir(session_id, "");
-    mj_checkpoint::mirror::validate_published_files(&directory, &manifest)?;
-    let fields = super::resume::mirror_canonical::read_mirror_worker_fields(&directory, &manifest)?;
+    let fields = super::resume::mirror_canonical::read_mirror_worker_fields(&directory, manifest)?;
     let projection = crate::database::load_materialized_session(session_id)?
         .context("mirror session projection is missing")?;
     ensure!(
         projection.applied_event_ordinal >= fields.ordinal,
         "mirror projection does not cover worker fields"
     );
-    super::resume::validate_mirror_git_preflight(&directory, &manifest)?;
+    super::resume::validate_mirror_git_preflight(&directory, manifest)?;
     Ok(())
 }
 

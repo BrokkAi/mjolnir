@@ -375,6 +375,9 @@ pub fn pin_worker_binary_sources() -> Result<()> {
         elapsed_ms = started.elapsed().as_millis(),
         "worker sources pinned"
     );
+    // Before the snapshot is published, so nothing in this daemon can resolve
+    // a path the collection is about to remove.
+    collect_pinned_workers_reporting(&snapshot);
     // The daemon boot path calls this once. If a second caller races it, keep
     // the first complete snapshot and never replace paths it may already use.
     let _ = PINNED_WORKER_BINARY_SOURCES.set(snapshot);
@@ -398,6 +401,7 @@ pub fn warm_worker_binary_sources() -> Result<()> {
 fn capture_worker_binary_sources() -> Result<WorkerBinarySourceSnapshot> {
     let current = std::env::current_exe().context("resolve Mjolnir controller binary")?;
     let cache_root = DataLayout::current().pinned_workers_dir();
+    let _shared = PinnedCacheUse::shared(&cache_root)?;
     Ok(WorkerBinarySourceSnapshot::capture(
         &cache_root,
         |arch, requirement| {
@@ -411,6 +415,224 @@ fn capture_worker_binary_sources() -> Result<WorkerBinarySourceSnapshot> {
             )
         },
     ))
+}
+
+const PINNED_CACHE_LOCK: &str = ".lock";
+const PINNED_CACHE_INDEX: &str = "index";
+
+/// A hold on the pinned worker cache.
+///
+/// Every process that reads, copies or downloads into the cache holds it
+/// shared; collection holds it exclusively. Collection therefore never runs
+/// while another process is choosing or publishing a pin, and a staging file
+/// it finds while holding the lock has no writer.
+pub(super) struct PinnedCacheUse {
+    _lock: mj_core::file_lock::FileLock,
+}
+
+impl PinnedCacheUse {
+    fn open(cache_root: &Path) -> Result<File> {
+        std::fs::create_dir_all(cache_root)
+            .with_context(|| format!("create pinned worker cache {}", cache_root.display()))?;
+        let path = cache_root.join(PINNED_CACHE_LOCK);
+        std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(&path)
+            .with_context(|| format!("open pinned worker cache lock {}", path.display()))
+    }
+
+    pub(super) fn shared(cache_root: &Path) -> Result<Self> {
+        let file = Self::open(cache_root)?;
+        file.lock_shared()
+            .context("lock the pinned worker cache for use")?;
+        Ok(Self {
+            _lock: mj_core::file_lock::FileLock::new(file),
+        })
+    }
+
+    /// The exclusive hold, or `None` while another process uses the cache.
+    fn exclusive(cache_root: &Path) -> Result<Option<Self>> {
+        let file = Self::open(cache_root)?;
+        match file.try_lock() {
+            Ok(()) => Ok(Some(Self {
+                _lock: mj_core::file_lock::FileLock::new(file),
+            })),
+            Err(std::fs::TryLockError::WouldBlock) => Ok(None),
+            Err(std::fs::TryLockError::Error(error)) => {
+                Err(error).context("lock the pinned worker cache for collection")
+            }
+        }
+    }
+}
+
+fn is_worker_digest(name: &str) -> bool {
+    name.len() == 64
+        && name
+            .bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// The cache digests a snapshot uses.
+fn snapshot_digests(snapshot: &WorkerBinarySourceSnapshot) -> HashSet<String> {
+    snapshot
+        .entries
+        .values()
+        .filter_map(|entry| match entry {
+            Ok(WorkerBinaryAvailability::Local { path, .. }) => path
+                .parent()
+                .filter(|directory| directory.parent() == Some(snapshot.cache_root.as_path()))
+                .and_then(Path::file_name)
+                .and_then(|name| name.to_str())
+                .map(str::to_owned),
+            // A remote source is downloaded into the cache under its digest.
+            Ok(WorkerBinaryAvailability::Remote { sha256, .. }) => {
+                Some(sha256.to_ascii_lowercase())
+            }
+            Err(_) => None,
+        })
+        .collect()
+}
+
+fn collect_pinned_workers_reporting(snapshot: &WorkerBinarySourceSnapshot) {
+    let started = std::time::Instant::now();
+    match collect_pinned_workers(&snapshot.cache_root, &snapshot_digests(snapshot)) {
+        Ok(Some(collected)) => tracing::info!(
+            removed = collected.removed,
+            freed_bytes = collected.freed_bytes,
+            index_entries_removed = collected.index_entries_removed,
+            elapsed_ms = started.elapsed().as_millis(),
+            "collected unused pinned workers"
+        ),
+        Ok(None) => tracing::info!(
+            "another process is using the pinned worker cache; the next daemon start collects it"
+        ),
+        Err(error) => tracing::warn!(
+            error = format!("{error:#}"),
+            "could not collect unused pinned workers"
+        ),
+    }
+}
+
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(super) struct CollectedPins {
+    pub removed: usize,
+    pub freed_bytes: u64,
+    pub index_entries_removed: usize,
+}
+
+/// Remove every pinned worker that `keep` does not name, with the index
+/// entries that point at them and staging files left by interrupted copies.
+///
+/// Pinning happens on every daemon start, so without this the cache grows by a
+/// worker per build for as long as the machine runs Mjolnir. The starting
+/// daemon is the only process that serves from the cache, and it keeps the
+/// pins its snapshot uses; earlier daemons have exited. A process still
+/// pinning holds the cache shared, and collection then skips this start
+/// rather than wait. Session workers run from their own copies in the worker
+/// store, so removing a pin never removes a running worker; a pin hardlinked
+/// elsewhere is kept anyway, since removing it frees nothing.
+pub(super) fn collect_pinned_workers(
+    cache_root: &Path,
+    keep: &HashSet<String>,
+) -> Result<Option<CollectedPins>> {
+    if !cache_root.is_dir() {
+        return Ok(Some(CollectedPins::default()));
+    }
+    let Some(_exclusive) = PinnedCacheUse::exclusive(cache_root)? else {
+        return Ok(None);
+    };
+    let mut collected = CollectedPins::default();
+    let entries = std::fs::read_dir(cache_root)
+        .with_context(|| format!("list pinned worker cache {}", cache_root.display()))?;
+    for entry in entries {
+        let entry = entry.with_context(|| format!("list {}", cache_root.display()))?;
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else { continue };
+        let path = entry.path();
+        let removal = if name.starts_with(".tmp") {
+            // A staging file whose writer is gone: every writer holds the
+            // cache shared, and collection holds it exclusively.
+            remove_path(&path).map(drop)
+        } else if is_worker_digest(name) && !keep.contains(name) {
+            match unshared_pin_size(&path.join("hel")) {
+                Ok(Some(size)) => remove_path(&path).map(|()| {
+                    collected.removed += 1;
+                    collected.freed_bytes += size;
+                }),
+                Ok(None) => Ok(()),
+                Err(error) => Err(error),
+            }
+        } else {
+            Ok(())
+        };
+        if let Err(error) = removal {
+            tracing::warn!(path = %path.display(), error = format!("{error:#}"), "could not remove a pinned worker");
+        }
+    }
+    collected.index_entries_removed =
+        prune_pin_index(&cache_root.join(PINNED_CACHE_INDEX), cache_root)?;
+    Ok(Some(collected))
+}
+
+/// The size of a pin that only the cache links, or `None` for one linked
+/// elsewhere as well. A digest directory without its worker counts as empty.
+fn unshared_pin_size(worker: &Path) -> Result<Option<u64>> {
+    let metadata = match std::fs::symlink_metadata(worker) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Some(0)),
+        Err(error) => return Err(error).with_context(|| format!("stat {}", worker.display())),
+    };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if metadata.is_file() && metadata.nlink() > 1 {
+            return Ok(None);
+        }
+    }
+    Ok(Some(metadata.len()))
+}
+
+fn remove_path(path: &Path) -> Result<()> {
+    let result = if std::fs::symlink_metadata(path)?.is_dir() {
+        std::fs::remove_dir_all(path)
+    } else {
+        std::fs::remove_file(path)
+    };
+    result.with_context(|| format!("remove {}", path.display()))
+}
+
+/// Remove index entries whose pinned worker is gone, and staging files.
+fn prune_pin_index(index: &Path, cache_root: &Path) -> Result<usize> {
+    let entries = match std::fs::read_dir(index) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(0),
+        Err(error) => return Err(error).with_context(|| format!("list {}", index.display())),
+    };
+    let mut removed = 0;
+    for entry in entries {
+        let entry = entry.with_context(|| format!("list {}", index.display()))?;
+        let path = entry.path();
+        let live = entry
+            .file_name()
+            .to_str()
+            .is_some_and(|name| !name.starts_with(".tmp"))
+            && std::fs::read_to_string(&path).is_ok_and(|digest| {
+                let digest = digest.trim();
+                is_worker_digest(digest) && cache_root.join(digest).join("hel").is_file()
+            });
+        if live {
+            continue;
+        }
+        match remove_path(&path) {
+            Ok(()) => removed += 1,
+            Err(error) => {
+                tracing::warn!(path = %path.display(), error = format!("{error:#}"), "could not remove a pinned worker index entry")
+            }
+        }
+    }
+    Ok(removed)
 }
 
 fn build_pin_entry(
@@ -434,7 +656,9 @@ fn build_pin_entry(
         WorkerBinaryRequirement::Darwin => "darwin",
     };
     key.update(requirement_key.as_bytes());
-    cache_root.join("index").join(lower_hex(key.finalize()))
+    cache_root
+        .join(PINNED_CACHE_INDEX)
+        .join(lower_hex(key.finalize()))
 }
 
 fn record_build_pin(
@@ -538,7 +762,11 @@ fn index_entry_path(cache_root: &Path, source: &Path) -> Option<PathBuf> {
         let modified = metadata.modified().ok()?;
         key.update(format!("{modified:?}").as_bytes());
     }
-    Some(cache_root.join("index").join(lower_hex(key.finalize())))
+    Some(
+        cache_root
+            .join(PINNED_CACHE_INDEX)
+            .join(lower_hex(key.finalize())),
+    )
 }
 
 /// The pinned copy of `source` if the index says this exact file was already
@@ -753,6 +981,7 @@ fn resolve_worker_source_again(
 ) -> Result<WorkerBinaryAvailability> {
     let current = std::env::current_exe().context("resolve Mjolnir controller binary")?;
     let cache_root = DataLayout::current().pinned_workers_dir();
+    let _shared = PinnedCacheUse::shared(&cache_root)?;
     let resolved = worker_binary_prerequisite_with_cache(
         arch,
         requirement,

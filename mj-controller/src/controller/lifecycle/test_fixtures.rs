@@ -64,6 +64,10 @@ pub fn stopped_podman_cleanup_controller(session_id: &str) -> Controller {
         workspace_storage: mj_core::state::PodmanWorkspaceLocator::Volume { name: volume },
     }));
     let mut config = Config::default();
+    config.bundles.insert(
+        session.bundle_id.clone(),
+        crate::controller::test_support::local_bundle(std::path::Path::new("/project")),
+    );
     config.targets.insert(
         "podman".into(),
         TargetTemplate::LocalPodman {
