@@ -351,7 +351,9 @@ func (s *LaunchSpec) StartupModel() *string {
 const memoryMCPServer = core.MemoryMcpServer
 
 // stdioMCPServer is McpServer::Stdio(McpServerStdio::new(name,
-// command).args(args)): no environment, which serializes as `[]`.
+// command).args(args).env(env)): the environment is whatever the caller
+// set, which serializes as `[]` when there is none (the owned servers have
+// none; a configured one passes its resolved variables).
 func stdioMCPServer(server schema.McpServerStdio) schema.McpServer {
 	if server.Args == nil {
 		server.Args = []string{}

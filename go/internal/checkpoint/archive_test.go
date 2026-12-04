@@ -4453,6 +4453,8 @@ func TestMirrorArchiveTrimsPublishedLogsAndRemovesStaging(t *testing.T) {
 		}
 	}
 	mirror := Manifest{
+		RepositoriesCovered: []string{},
+		PrimaryRepository:   nil,
 		Files: []ManifestFile{
 			file("native/log", "log", core.SyncTypeAppendLog, uint64(len(log))),
 			file("native/compressed", "compressed", core.SyncTypeCompressedAppendLog, uint64(len(compressed))),
@@ -4461,6 +4463,7 @@ func TestMirrorArchiveTrimsPublishedLogsAndRemovesStaging(t *testing.T) {
 		Trigger:             "test",
 		Git:                 core.GitCaptureBorrowed{},
 		GitOrdinal:          nil,
+		GitOrdinals:         map[string]uint64{},
 		GitNotices:          []string{},
 	}
 	mirror.Files[0].ChunkHashes = []string{sha(log)}
@@ -4516,7 +4519,7 @@ func TestMirrorArchiveTrimsPublishedLogsAndRemovesStaging(t *testing.T) {
 	mirror.Files = append(mirror.Files, whole)
 	source := input()
 	archive := archiveMust[*TransientArchive](t)(SynthesizeMirrorArchive(root, &mirror, source.CanonicalSession,
-		source.Session, source.Target, source.Bundle, nil, root))
+		source.Session, source.Target, source.Bundle, []core.RepositoryMetadata{}, root))
 	verified := archiveMust[VerifiedArchive](t)(ReadArchiveVerified(archive.Path))
 	if got := len(verified.Payloads["native/log"]); got != 100*1024+1 {
 		t.Fatalf("the log kept %d bytes", got)
@@ -4543,4 +4546,18 @@ func TestMirrorArchiveTrimsPublishedLogsAndRemovesStaging(t *testing.T) {
 	path := archive.Path
 	checkpointNoError(t, archive.Close())
 	archiveAssertNotExists(t, path)
+}
+
+func TestArchiveOriginRejectsAndRedactsSshPasswords(t *testing.T) {
+	origin := "ssh://git:secret@example.com/project"
+	if !OriginContainsCredentials(origin) {
+		t.Fatal("an SSH password was not recognized")
+	}
+	redacted := archiveMust[string](t)(RedactOriginCredentials(origin))
+	if redacted != "ssh://git@example.com/project" {
+		t.Fatalf("redacted %q", redacted)
+	}
+	if OriginContainsCredentials("ssh://git@example.com/project") {
+		t.Fatal("an SSH user name alone was taken for a credential")
+	}
 }

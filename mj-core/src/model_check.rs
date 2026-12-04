@@ -20,10 +20,6 @@ use stateright::Model;
 /// state (see [`is_terminal`]), so `always(!is_terminal || settled)` covers
 /// every execution. States are identified by 64-bit fingerprints, as
 /// Stateright's own checker identifies them.
-#[expect(
-    dead_code,
-    reason = "the relay and mailbox models call it; remove this when they land"
-)]
 pub(crate) fn assert_acyclic<M>(model: &M)
 where
     M: Model,
@@ -38,10 +34,6 @@ where
 /// The depth-first search behind [`assert_acyclic`]. Returns the actions
 /// leading into the first cycle found, the cycle's actions, and the state
 /// where the cycle starts; mutant tests use it to show a livelock is caught.
-#[expect(
-    dead_code,
-    reason = "the relay and mailbox models call it; remove this when they land"
-)]
 pub(crate) fn find_cycle<M>(model: &M) -> Option<String>
 where
     M: Model,
@@ -132,10 +124,6 @@ where
 /// True when `state` has no successor in the graph [`find_cycle`] walks, so
 /// the cycle check and the settled properties judge the same graph. Use it in
 /// a property as `!is_terminal(model, state) || settled(state)`.
-#[expect(
-    dead_code,
-    reason = "the relay and mailbox models call it; remove this when they land"
-)]
 pub(crate) fn is_terminal<M>(model: &M, state: &M::State) -> bool
 where
     M: Model,

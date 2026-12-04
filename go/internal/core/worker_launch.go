@@ -1004,8 +1004,8 @@ func (s *ReviewMcpServer) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-// ReviewMcpDelivery is how a harness learns about a reviewing agent's MCP
-// servers.
+// ReviewMcpDelivery is how a harness learns about a session's or reviewing
+// agent's MCP servers.
 type ReviewMcpDelivery int
 
 const (

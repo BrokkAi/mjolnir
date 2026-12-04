@@ -10,7 +10,9 @@
 package core
 
 import (
+	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"slices"
@@ -38,6 +40,27 @@ func (c McpConfig) MarshalJSON() ([]byte, error) {
 	var object serdeObject
 	object.fieldUnless(len(c.Servers) == 0, "servers", c.Servers)
 	return object.finish()
+}
+
+// UnmarshalJSON reads the members by their exact names, as serde's derive
+// does (encoding/json would match `SERVERS` too): servers defaults to none
+// and members it does not know are ignored.
+func (c *McpConfig) UnmarshalJSON(data []byte) error {
+	members, err := mcpObjectMembers(data, "McpConfig", []string{"servers"})
+	if err != nil {
+		return err
+	}
+	var value McpConfig
+	if raw, ok := members["servers"]; ok {
+		if mcpIsNull(raw) {
+			return errors.New("invalid type: null, expected a map")
+		}
+		if err := json.Unmarshal(raw, &value.Servers); err != nil {
+			return err
+		}
+	}
+	*c = value
+	return nil
 }
 
 // Validate refuses a name or command that would make the server unusable or
@@ -92,17 +115,59 @@ func (s McpServerConfig) MarshalJSON() ([]byte, error) {
 	return object.finish()
 }
 
-// UnmarshalJSON reads every member as optional (serde default) and ignores
-// members it does not know.
+// UnmarshalJSON reads every member as optional (serde default), by its exact
+// name as serde's derive does (encoding/json would match `Command` and
+// `ARGS` too), and ignores members it does not know.
 func (s *McpServerConfig) UnmarshalJSON(data []byte) error {
-	type plain McpServerConfig
-	var value plain
-	if err := json.Unmarshal(data, &value); err != nil {
+	members, err := mcpObjectMembers(data, "McpServerConfig", []string{"command", "args", "env"})
+	if err != nil {
 		return err
 	}
-	*s = McpServerConfig(value)
+	var value McpServerConfig
+	if raw, ok := members["command"]; ok {
+		if mcpIsNull(raw) {
+			return errors.New("invalid type: null, expected path string")
+		}
+		if err := json.Unmarshal(raw, &value.Command); err != nil {
+			return err
+		}
+	}
+	if raw, ok := members["args"]; ok {
+		if mcpIsNull(raw) {
+			return errors.New("invalid type: null, expected a sequence")
+		}
+		if err := json.Unmarshal(raw, &value.Args); err != nil {
+			return err
+		}
+	}
+	if raw, ok := members["env"]; ok {
+		if mcpIsNull(raw) {
+			return errors.New("invalid type: null, expected a map")
+		}
+		if err := json.Unmarshal(raw, &value.Env); err != nil {
+			return err
+		}
+	}
+	*s = value
 	return nil
 }
+
+// mcpObjectMembers reads the members of a JSON object by exact name, failing
+// on a repeated known one as serde's derive does; any other JSON value is
+// serde's "invalid type" for the struct name.
+func mcpObjectMembers(data []byte, name string, known []string) (map[string]json.RawMessage, error) {
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) == 0 || trimmed[0] != '{' {
+		unexpected := serdeUnexpected(trimmed)
+		if mcpIsNull(trimmed) {
+			unexpected = "null"
+		}
+		return nil, fmt.Errorf("invalid type: %s, expected struct %s", unexpected, name)
+	}
+	return serdeObjectMembers(data, known)
+}
+
+func mcpIsNull(data []byte) bool { return string(bytes.TrimSpace(data)) == "null" }
 
 func (s McpServerConfig) toLaunch(name string) ReviewMcpServer {
 	env := map[string]string{}

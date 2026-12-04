@@ -124,6 +124,10 @@ func RelayCommandAcceptsPromptContext(command RelayCommand) bool {
 
 func RelayCommandMinimumProtocol(command RelayCommand) uint32 {
 	switch command := command.(type) {
+	case RelayCommandBeginCheckpoint:
+		if command.PreservesUncertainSteering {
+			return RelayCheckpointUncertainSteeringProtocol
+		}
 	case RelayCommandSetReviewOpen, RelayCommandRecordLocalHandback, RelayCommandRecordLocalFinish:
 		return RelayColocatedP2PProtocol
 	case RelayCommandDismissQuestion:
@@ -364,8 +368,33 @@ func (o *SteeringOperation) UnmarshalJSON(data []byte) error {
 	return json.Unmarshal(data, (*plain)(o))
 }
 
+// IsSettling reports a steer whose outcome is still being learned.
+func (o SteeringOperation) IsSettling() bool {
+	return o.Status == SteeringStatusPending
+}
+
+// UncertainHeldPrompt is the queued prompt an Unconfirmed steer holds.
+func (o SteeringOperation) UncertainHeldPrompt() (string, bool) {
+	if o.Status == SteeringStatusUnconfirmed {
+		return o.QueuedPromptID, true
+	}
+	return "", false
+}
+
+// QueuedWorkCount is the queue length without the prompt an uncertain steer
+// holds, which is not work that can run.
+func QueuedWorkCount(queuedCount int, steering *SteeringOperation) int {
+	if steering != nil {
+		if _, held := steering.UncertainHeldPrompt(); held && queuedCount > 0 {
+			return queuedCount - 1
+		}
+	}
+	return queuedCount
+}
+
 func (o SteeringOperation) HoldsQueue() bool {
-	return o.Status == SteeringStatusPending || o.Status == SteeringStatusUnconfirmed
+	_, held := o.UncertainHeldPrompt()
+	return o.IsSettling() || held
 }
 
 // QueuedRelayPrompt is the payload-free queue identity exposed in
@@ -989,7 +1018,8 @@ func (s *RelayOperationalState) Facts() ActivityFacts {
 		PromptStartedAtMs:      promptStartedAtMs,
 		HarnessTurnStartedAtMs: harnessTurnStartedAtMs,
 		TurnStartedAtMs:        s.ActivityTurnStartedAtMs,
-		QueuedCommands:         len(s.QueuedPrompts),
+		QueuedCommands:         QueuedWorkCount(len(s.QueuedPrompts), s.Steering),
+		SteeringSettling:       s.Steering != nil && s.Steering.IsSettling(),
 		ToolsInFlight:          toolsInFlight,
 		BackgroundStartedAtMs:  backgroundStartedAtMs,
 		BackgroundCommands:     len(s.BackgroundCommands) + s.NativeAgentCount,
@@ -2681,7 +2711,8 @@ func (v RelayCommandClose) MarshalJSON() ([]byte, error) {
 }
 
 type RelayCommandBeginCheckpoint struct {
-	Reason *string `json:"reason"`
+	Reason                     *string `json:"reason"`
+	PreservesUncertainSteering bool    `json:"preserves_uncertain_steering,omitempty"`
 }
 
 func (RelayCommandBeginCheckpoint) isRelayCommand() {}

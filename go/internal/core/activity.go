@@ -57,6 +57,8 @@ type ActivityFacts struct {
 	TurnStartedAtMs *int64 `json:"turn_started_at_ms"`
 	// QueuedCommands is the commands accepted and waiting behind the one in flight.
 	QueuedCommands int `json:"queued_commands"`
+	// SteeringSettling is whether a steering request is still settling.
+	SteeringSettling bool `json:"steering_settling"`
 	// ToolsInFlight is the tool calls the agent has open, oldest first.
 	ToolsInFlight []InFlightToolCall `json:"tools_in_flight"`
 	// BackgroundStartedAtMs is the oldest start among background commands
@@ -886,6 +888,9 @@ type CheckpointWait interface {
 	isCheckpointWait()
 }
 
+// CheckpointWaitSteeringSettling: a steering request is still settling.
+type CheckpointWaitSteeringSettling struct{}
+
 // CheckpointWaitProviderWork is provider-owned work that a checkpoint cut
 // would capture half done. The text is CheckpointBlocker's reason.
 type CheckpointWaitProviderWork struct {
@@ -897,8 +902,9 @@ type CheckpointWaitProviderWork struct {
 // HasWorkInFlight.
 type CheckpointWaitWorkInFlight struct{}
 
-func (CheckpointWaitProviderWork) isCheckpointWait() {}
-func (CheckpointWaitWorkInFlight) isCheckpointWait() {}
+func (CheckpointWaitSteeringSettling) isCheckpointWait() {}
+func (CheckpointWaitProviderWork) isCheckpointWait()     {}
+func (CheckpointWaitWorkInFlight) isCheckpointWait()     {}
 
 // RoutineCheckpointWait reports whether a routine checkpoint may start now
 // (nil), or why it has to wait.
@@ -913,6 +919,9 @@ func (CheckpointWaitWorkInFlight) isCheckpointWait() {}
 // asked different questions, the coordinator started copies that the barrier
 // then deferred, once a second for as long as the disagreement lasted.
 func RoutineCheckpointWait(facts *ActivityFacts, harness HarnessKind) CheckpointWait {
+	if facts.SteeringSettling {
+		return CheckpointWaitSteeringSettling{}
+	}
 	if reason, blocked := CheckpointBlocker(facts, harness); blocked {
 		return CheckpointWaitProviderWork{Reason: reason}
 	}

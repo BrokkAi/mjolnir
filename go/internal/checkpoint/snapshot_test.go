@@ -2218,6 +2218,40 @@ func TestHistoryCutoffCaptureAndRestoreWithoutOriginOrLaterHistory(t *testing.T)
 	if snapMust(runGit(fileGit{}, fresh, []string{"cat-file", "-e", later}, nil)).Status == 0 {
 		t.Fatal("later history was fetched")
 	}
+
+	// Live capture obeys the same cutoff even if the agent added an origin.
+	originURL := fileDirectoryURL(r.origin)
+	live := snapMust(CaptureLiveWorkspaceSnapshotWithCutoff(fileGit{}, cutoffCheckout, filepath.Join(r.temp, "live-cutoff.pack"),
+		&originURL, nil, &[]string{cutoff}))
+	if !live.Metadata.HistoryCutoff {
+		t.Fatal("the live capture is not a history cutoff")
+	}
+	if live.Metadata.OriginURL != nil {
+		t.Fatalf("the live capture kept the origin %q", *live.Metadata.OriginURL)
+	}
+	if len(live.Metadata.BranchTracking) != 0 {
+		t.Fatalf("branch tracking %v", live.Metadata.BranchTracking)
+	}
+	liveFresh := filepath.Join(r.temp, "live-cutoff-fresh")
+	snapMustDo(os.MkdirAll(liveFresh, 0o755))
+	snapGit(liveFresh, "init", "-b", "main")
+	snapGit(liveFresh, "config", "user.name", "Test")
+	snapGit(liveFresh, "config", "user.email", "test@example.com")
+	snapGit(liveFresh, "fetch", r.origin, cutoff)
+	snapGit(liveFresh, "checkout", "-B", "main", "FETCH_HEAD")
+	snapMust(RestoreWorkspaceSnapshot(fileGit{}, live, liveFresh))
+	if snapGit(liveFresh, "rev-parse", "HEAD") != workHead {
+		t.Fatal("the live restore's HEAD differs")
+	}
+	if got := string(snapMust(os.ReadFile(filepath.Join(liveFresh, "a.txt")))); got != "unstaged change\n" {
+		t.Fatalf("a.txt %q", got)
+	}
+	if snapMust(runGit(fileGit{}, liveFresh, []string{"cat-file", "-e", later}, nil)).Status == 0 {
+		t.Fatal("later history was fetched by the live restore")
+	}
+	if snapMust(runGit(fileGit{}, liveFresh, []string{"remote", "get-url", "origin"}, nil)).Status == 0 {
+		t.Fatal("the live restore created an origin")
+	}
 }
 
 func TestHistoryCutoffRestoreFailsVisiblyWhenPrerequisiteMissingWithoutFetching(t *testing.T) {
