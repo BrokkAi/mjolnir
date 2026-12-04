@@ -5071,6 +5071,74 @@ async fn park_declines_active_startup_and_worker_replacement_without_cancelling_
     .expect("ordinary Park admission must preempt the replacement");
     drop(replacement);
     failure_stop.await.unwrap().unwrap();
+
+    // A failed Restart's retained owner must survive every declined park.
+    let intent = mj_controller::database::begin_session_restart(
+        child,
+        "restart-retained",
+        Arc::new(AtomicBool::new(false)),
+        true,
+    )
+    .unwrap();
+    let (restart_started, started) = tokio::sync::oneshot::channel();
+    let (fail_restart, finish) = tokio::sync::oneshot::channel();
+    let failed = state
+        .start_or_join_lifecycle(
+            child.into(),
+            LifecycleKind::Restart,
+            move |_, _, _, _| async move {
+                restart_started.send(()).unwrap();
+                finish.await.unwrap();
+                Err(anyhow!("retained restart failed"))
+            },
+        )
+        .await
+        .unwrap();
+    started.await.unwrap();
+    state
+        .bind_restart_intent(child, &intent.operation_id)
+        .unwrap();
+    fail_restart.send(()).unwrap();
+    assert!(
+        RuntimeState::wait_lifecycle_result(failed.clone())
+            .await
+            .is_err()
+    );
+    state.remove_completed_lifecycle(&failed);
+    let assert_restart_retained = || {
+        let owner = state.owner();
+        let entry = owner
+            .lifecycle
+            .get(child)
+            .expect("failed Restart remains registered");
+        assert_eq!(entry.kind, LifecycleKind::Restart);
+        assert_eq!(
+            entry.restart_intent.as_deref(),
+            Some(intent.operation_id.as_str())
+        );
+        drop(owner);
+        assert_eq!(
+            mj_controller::database::load_session_restarts().unwrap(),
+            vec![intent.clone()]
+        );
+    };
+    let (sync, _) = slot.start_turn().unwrap();
+    assert_eq!(
+        state.park_subagent(child.into()).await.unwrap(),
+        mj_controller::controller::ParkOutcome::Busy
+    );
+    assert_restart_retained();
+    drop(sync);
+    let replacement = state
+        .session_gate()
+        .try_start(child, BackgroundWork::WorkerReplacement)
+        .unwrap();
+    assert_eq!(
+        state.park_subagent(child.into()).await.unwrap(),
+        mj_controller::controller::ParkOutcome::Busy
+    );
+    assert_restart_retained();
+    drop(replacement);
     mj_controller::upgrade::gate().begin_draining();
     assert_eq!(
         state.park_subagent(child.into()).await.unwrap(),
@@ -5087,7 +5155,14 @@ async fn park_declines_active_startup_and_worker_replacement_without_cancelling_
         .start_turn()
         .expect("a declined park leaves memory available");
     drop(sync_during_drain);
+    assert_restart_retained();
     mj_controller::upgrade::gate().expire_drain_for_test();
+    state.wait_before_close(child).await.unwrap();
+    assert!(
+        mj_controller::database::load_session_restarts()
+            .unwrap()
+            .is_empty()
+    );
     recovery.close();
     upgrades.shutdown().await.unwrap();
 }

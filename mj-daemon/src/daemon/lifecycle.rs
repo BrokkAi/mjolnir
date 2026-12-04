@@ -580,13 +580,18 @@ impl RuntimeState {
                         ),
                     "an interrupted container upgrade retains its source and storage; retry that upgrade or explicitly destroy the session"
                 );
-                superseded_restart_intent = lifecycle.remove(&session_id).and_then(|active| {
-                    (kind != LifecycleKind::UpgradeContainer)
-                        .then_some(active.restart_intent)
-                        .flatten()
-                });
+                if mode != AdmissionMode::HousekeepingPark {
+                    superseded_restart_intent = lifecycle.remove(&session_id).and_then(|active| {
+                        (kind != LifecycleKind::UpgradeContainer)
+                            .then_some(active.restart_intent)
+                            .flatten()
+                    });
+                }
             }
-            if let Some(active) = lifecycle.get(&session_id) {
+            if let Some(active) = lifecycle
+                .get(&session_id)
+                .filter(|_| !completed_other_request)
+            {
                 active.check_request(
                     &session_id,
                     kind,
@@ -700,6 +705,14 @@ impl RuntimeState {
                     None
                 };
                 let admitted = if resumable { None } else { Some(admit()?) };
+                if completed_other_request && mode == AdmissionMode::HousekeepingPark {
+                    // A deferral must leave the old result and its durable
+                    // Restart owner intact. All Park admission checks have
+                    // passed, so this locked decision can supersede it now.
+                    superseded_restart_intent = lifecycle
+                        .remove(&session_id)
+                        .and_then(|active| active.restart_intent);
+                }
                 let destroy_admission = (kind == LifecycleKind::ForceDestroy)
                     .then(|| admitted.clone())
                     .flatten();
