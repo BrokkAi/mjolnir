@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::future::Future;
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail, ensure};
 use chrono::{DateTime, SecondsFormat, Utc};
@@ -243,6 +243,7 @@ fn is_subscription_owner(state: &State, session: &SessionRecord) -> bool {
 /// Cancellable periodic poller. Poll progress lives only in the database; a
 /// replacement daemon can resume from the same repo cursors and event keys.
 pub async fn run(host: Arc<impl GithubWatchHost>, stop: CancellationToken) -> Result<()> {
+    let mut failures = HashMap::new();
     loop {
         let snapshot = host.github_watch_snapshot();
         let delay = if snapshot.enabled {
@@ -257,7 +258,7 @@ pub async fn run(host: Arc<impl GithubWatchHost>, stop: CancellationToken) -> Re
         }
         let result = tokio::select! {
             _ = stop.cancelled() => return Ok(()),
-            result = poll_cycle(host.clone(), snapshot, &stop) => result,
+            result = poll_cycle_with_backoff(host.clone(), snapshot, &stop, &mut failures) => result,
         };
         if let Err(error) = result
             && !is_github_events_disabled(&error)
@@ -267,10 +268,20 @@ pub async fn run(host: Arc<impl GithubWatchHost>, stop: CancellationToken) -> Re
     }
 }
 
+#[cfg(test)]
 async fn poll_cycle(
     host: Arc<impl GithubWatchHost>,
     snapshot: GithubWatchSnapshot,
     stop: &CancellationToken,
+) -> Result<()> {
+    poll_cycle_with_backoff(host, snapshot, stop, &mut HashMap::new()).await
+}
+
+async fn poll_cycle_with_backoff(
+    host: Arc<impl GithubWatchHost>,
+    snapshot: GithubWatchSnapshot,
+    stop: &CancellationToken,
+    failures: &mut HashMap<(String, String), (u32, Instant)>,
 ) -> Result<()> {
     let GithubWatchSnapshot { config, state, .. } = snapshot;
     let repos = sessions_by_github_repo(&state);
@@ -297,7 +308,17 @@ async fn poll_cycle(
     let control_host = host.clone();
     let control = PollControl::new(move || control_host.github_events_enabled());
     // Each stage completes before the next so a tool can see the feed acquired above.
-    let results = stream::iter(repos.clone())
+    failures.retain(|key, _| repos.contains_key(key));
+    let eligible = repos
+        .clone()
+        .into_iter()
+        .filter(|(key, _)| {
+            failures
+                .get(key)
+                .is_none_or(|(_, deadline)| *deadline <= Instant::now())
+        })
+        .collect::<Vec<_>>();
+    let results = stream::iter(eligible)
         .map(|((owner, repo), sessions)| {
             let host = host.clone();
             let control = control.clone();
@@ -330,11 +351,24 @@ async fn poll_cycle(
         .buffer_unordered(REPOSITORY_CONCURRENCY)
         .collect::<Vec<_>>()
         .await;
-    for (_repo, result) in results {
+    for (key, result) in results {
         match result {
-            Ok(()) => {}
+            Ok(()) => {
+                failures.remove(&key);
+            }
             Err(e) if is_github_events_disabled(&e) => return Err(e),
-            Err(e) => tracing::warn!(error=%format!("{e:#}"), "GitHub feed failed"),
+            Err(e) => {
+                let count = failures
+                    .get(&key)
+                    .map_or(0, |(count, _)| *count)
+                    .saturating_add(1);
+                // An increasing delay prevents persistent failures from retrying every poll.
+                let delay = Duration::from_secs(config.interval_seconds)
+                    .clamp(MIN_INTERVAL, MAX_INTERVAL)
+                    .saturating_mul(count.saturating_add(1));
+                failures.insert(key.clone(), (count, Instant::now() + delay));
+                tracing::warn!(owner=%key.0, repo=%key.1, error=%format!("{e:#}"), retry_seconds=delay.as_secs(), "GitHub feed failed");
+            }
         }
     }
     for actor in state.sessions.values() {
@@ -1532,10 +1566,29 @@ impl GithubApi {
             reqwest::header::HeaderValue::from_static("application/vnd.github+json"),
         );
         mj_targets::signing_key::install_rustls_crypto_provider();
+        let origin = parsed.origin();
+        let allowed_host = host.eq_ignore_ascii_case("api.github.com") || is_loopback_host(host);
         let mut builder = reqwest::Client::builder()
             .default_headers(headers)
             .timeout(API_TIMEOUT)
-            .redirect(reqwest::redirect::Policy::none())
+            .redirect(reqwest::redirect::Policy::custom(move |attempt| {
+                if allowed_host
+                    && attempt.url().origin() == origin
+                    && attempt
+                        .previous()
+                        .first()
+                        .is_some_and(|url| url.path().starts_with("/repos/"))
+                {
+                    if attempt.previous().contains(attempt.url()) {
+                        attempt.error("GitHub redirect loop")
+                    } else {
+                        attempt.follow()
+                    }
+                } else {
+                    let message = format!("refused GitHub redirect to {}", attempt.url());
+                    attempt.error(message)
+                }
+            }))
             .user_agent(concat!("mjolnir/", env!("CARGO_PKG_VERSION")));
         if let Some(token) = token {
             builder = builder.default_headers({
@@ -1667,7 +1720,17 @@ impl GithubApi {
         self.control.check_enabled()?;
         self.wait_for_rate_limit().await?;
         self.control.check_enabled()?;
-        let response = request.send().await.context("request GitHub REST API")?;
+        let request = request.build().context("build GitHub REST API request")?;
+        let original = request.url().clone();
+        let response = self
+            .client
+            .execute(request)
+            .await
+            .context("request GitHub REST API")?;
+        if response.url() != &original {
+            self.report_repository_redirect(&original, response.url())
+                .await;
+        }
         self.record_rate_limit(&response).await;
         let observed_at = response
             .headers()
@@ -1715,6 +1778,41 @@ impl GithubApi {
             not_modified: false,
             observed_at,
         })
+    }
+
+    async fn report_repository_redirect(&self, original: &url::Url, destination: &url::Url) {
+        static REPORTED: OnceLock<Mutex<BTreeSet<(String, String)>>> = OnceLock::new();
+        let old: Vec<_> = original.path_segments().into_iter().flatten().collect();
+        let new: Vec<_> = destination.path_segments().into_iter().flatten().collect();
+        if old.len() < 3
+            || old[0] != "repos"
+            || new.len() < 2
+            || new[0] != "repositories"
+            || !new[1].bytes().all(|b| b.is_ascii_digit())
+        {
+            return;
+        }
+        let key = (format!("{}/{}", old[1], old[2]), new[1].to_owned());
+        if !REPORTED
+            .get_or_init(Default::default)
+            .lock()
+            .unwrap()
+            .insert(key.clone())
+        {
+            return;
+        }
+        let mut url = destination.clone();
+        url.set_path(&format!("/repositories/{}", new[1]));
+        url.set_query(None);
+        if let Ok(response) = self.client.get(url).send().await
+            && let Ok(value) = response.json::<Value>().await
+            && let Some(name) = value["full_name"].as_str()
+        {
+            tracing::warn!(old=%key.0, canonical=%name, "GitHub repository renamed; update its remote");
+        } else {
+            // Permit another attempt if the metadata request failed.
+            REPORTED.get().unwrap().lock().unwrap().remove(&key);
+        }
     }
 
     async fn wait_for_rate_limit(&self) -> Result<()> {
@@ -1995,6 +2093,134 @@ mod tests {
         let server =
             mj_core::runtime::spawn(async move { axum::serve(listener, app).await.unwrap() });
         (GithubApi::new(&base, Some(base.clone())).unwrap(), server)
+    }
+
+    // Hard-won: #1741: renamed repository feeds failed on every poll.
+    #[tokio::test]
+    async fn redirected_feed_preserves_key_refuses_other_origin_and_backs_off() {
+        if !run_isolated_child("redirected_feed_preserves_key_refuses_other_origin_and_backs_off") {
+            return;
+        }
+        let _writer = database::install_isolated_test_writer();
+        let stolen = Arc::new(AtomicUsize::new(0));
+        let other_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let other_url = format!("http://{}/stolen", other_listener.local_addr().unwrap());
+        let counter = stolen.clone();
+        let other = Router::new().route(
+            "/stolen",
+            get(move || {
+                let counter = counter.clone();
+                async move {
+                    counter.fetch_add(1, Ordering::SeqCst);
+                    Json(json!([]))
+                }
+            }),
+        );
+        let other_server =
+            mj_core::runtime::spawn(
+                async move { axum::serve(other_listener, other).await.unwrap() },
+            );
+        let failures = Arc::new(AtomicUsize::new(0));
+        let failure_count = failures.clone();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let redirect_url = other_url.clone();
+        let app = Router::new()
+            .route(
+                "/repos/acme/old/issues",
+                get(|| async {
+                    (
+                        StatusCode::MOVED_PERMANENTLY,
+                        [(header::LOCATION, "/repositories/123/issues")],
+                    )
+                }),
+            )
+            .route(
+                "/repositories/123/issues",
+                get(|| async {
+                    Json(json!([github_item(
+                        42,
+                        42,
+                        "renamed",
+                        Utc::now().to_rfc3339(),
+                        false
+                    )]))
+                }),
+            )
+            .route(
+                "/repositories/123",
+                get(|| async { Json(json!({"full_name":"acme/new"})) }),
+            )
+            .route(
+                "/repos/acme/cross/issues",
+                get(move || {
+                    let url = redirect_url.clone();
+                    async move { (StatusCode::MOVED_PERMANENTLY, [(header::LOCATION, url)]) }
+                }),
+            )
+            .route(
+                "/repos/acme/fail/issues",
+                get(move || {
+                    let count = failure_count.clone();
+                    async move {
+                        count.fetch_add(1, Ordering::SeqCst);
+                        StatusCode::SERVICE_UNAVAILABLE
+                    }
+                }),
+            );
+        let server =
+            mj_core::runtime::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let api = GithubApi::new(&base, Some("secret".into())).unwrap();
+        let cursor = database::github_repo_cursor("acme", "old").unwrap();
+        record_repository("acme", "old", &cursor, &api, &CancellationToken::new())
+            .await
+            .unwrap();
+        assert_eq!(
+            database::load_github_seen_items("acme", "old")
+                .unwrap()
+                .len(),
+            1
+        );
+        assert!(
+            database::load_github_seen_items("acme", "new")
+                .unwrap()
+                .is_empty()
+        );
+        let error = api
+            .get_json("repos/acme/cross/issues", &[])
+            .await
+            .unwrap_err();
+        assert!(format!("{error:#}").contains("refused GitHub redirect"));
+        assert_eq!(stolen.load(Ordering::SeqCst), 0);
+        let mut session = database::test_session("backoff", "project");
+        session.state = SessionState::Running;
+        with_project_repo(&mut session, "acme", "fail");
+        database::save_session(&session).unwrap();
+        let mut state = mj_core::state::State::default();
+        state.sessions.insert(session.id.clone(), session);
+        let config = GithubWatchConfig {
+            api_base: base,
+            ..Default::default()
+        };
+        let host = Arc::new(TestHost);
+        let mut retries = HashMap::new();
+        for _ in 0..2 {
+            poll_cycle_with_backoff(
+                host.clone(),
+                GithubWatchSnapshot {
+                    enabled: true,
+                    config: config.clone(),
+                    state: state.clone(),
+                },
+                &CancellationToken::new(),
+                &mut retries,
+            )
+            .await
+            .unwrap();
+        }
+        assert_eq!(failures.load(Ordering::SeqCst), 1);
+        server.abort();
+        other_server.abort();
     }
 
     #[tokio::test]
