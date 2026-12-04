@@ -15,8 +15,8 @@ func setRenderDirectoryWritable(directory *ConfinedDir) error {
 // attribute before removing it only on Windows.
 func setRenderFileWritable(*ConfinedDir, string) error { return nil }
 
-// finishRenderDirectory makes the visible files read-only (0444) and the
-// directories read-only and searchable (0555).
+// finishRenderDirectory makes the visible files owner-read-only (0400) and
+// the directories owner-read-only and searchable (0500).
 func finishRenderDirectory(directory *ConfinedDir) error {
 	entries, err := directory.Entries()
 	if err != nil {
@@ -41,11 +41,11 @@ func finishRenderDirectory(directory *ConfinedDir) error {
 				}
 			}
 		case EntryKindFile:
-			if err := directory.setFilePermissions(name, 0o444); err != nil {
+			if err := directory.setFilePermissions(name, 0o400); err != nil {
 				return err
 			}
 		case EntryKindOther:
 		}
 	}
-	return directory.setDirectoryPermissions(0o555)
+	return directory.setDirectoryPermissions(0o500)
 }

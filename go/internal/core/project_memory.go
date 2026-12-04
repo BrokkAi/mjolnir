@@ -15,9 +15,11 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"log/slog"
 	"maps"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"unicode"
@@ -592,9 +594,17 @@ func lockCanonical(root string) (*canonicalLock, error) {
 	if err := os.MkdirAll(parent, 0o777); err != nil {
 		return nil, err
 	}
-	file, err := os.OpenFile(filepath.Join(parent, ".memory.lock"), os.O_RDWR|os.O_CREATE, 0o666)
+	path := filepath.Join(parent, ".memory.lock")
+	file, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o666)
 	if err != nil {
 		return nil, err
+	}
+	// The lock is created with the process umask. Restrict it to the owner.
+	if runtime.GOOS != "windows" {
+		if err := file.Chmod(0o600); err != nil {
+			file.Close()
+			return nil, fmt.Errorf("restrict %s: %w", path, err)
+		}
 	}
 	lock, err := AcquireFileLockCancellable(file, func() bool { return false })
 	if err != nil {
@@ -672,6 +682,14 @@ func writeCanonicalBeforeRename(root string, state *CanonicalMemory, beforeRenam
 	}
 	if _, err := temporary.Write(encoded); err != nil {
 		return err
+	}
+	// The temporary file follows the process umask in Rust. The canonical
+	// file must stay owner-only after the rename, which keeps this inode's
+	// mode.
+	if runtime.GOOS != "windows" {
+		if err := temporary.Chmod(0o600); err != nil {
+			return err
+		}
 	}
 	if err := temporary.Sync(); err != nil {
 		return err
@@ -774,8 +792,11 @@ func CommitCanonical(canonicalRoot string, expected *CanonicalMemory, sessionID 
 			if err := writeCanonicalLocked(root, &current); err != nil {
 				return 0, false, err
 			}
+			// The rename is the commit. A later render failure leaves the new
+			// tree in place; the next commit or daemon start renders it again.
 			if err := RenderMemoryTree(root, tree, true); err != nil {
-				return 0, false, err
+				slog.Warn("project memory render failed after the commit",
+					"project", projectMemoryKey(root), "error", err.Error())
 			}
 			return SwapOutcomeSwapped, false, nil
 		}()
@@ -1517,10 +1538,17 @@ func pruneEmptyMemoryDirectories(directory *ConfinedDir, changed *bool) error {
 	return nil
 }
 
-// clearRender removes visible entries using handles that never follow a
-// planted link. Hidden legacy material is retained but never read into
-// canonical after migration.
+// clearRender removes rendered entries through confined handles, which
+// never follow a planted link. A hidden name at the render root stays
+// (redirect metadata lives beside this directory, and a root-level dotfile
+// is not a document). Anything inside a directory the render owns is
+// removed, hidden names included, so a leftover dotfile cannot keep a
+// directory that a document now needs to replace.
 func clearRender(directory *ConfinedDir) error {
+	return clearRenderEntries(directory, false)
+}
+
+func clearRenderEntries(directory *ConfinedDir, removeHidden bool) error {
 	if err := setRenderDirectoryWritable(directory); err != nil {
 		return err
 	}
@@ -1530,7 +1558,7 @@ func clearRender(directory *ConfinedDir) error {
 	}
 	for _, entry := range entries {
 		name := entry.Name
-		if strings.HasPrefix(name, ".") {
+		if strings.HasPrefix(name, ".") && !removeHidden {
 			continue
 		}
 		switch entry.Kind {
@@ -1542,28 +1570,23 @@ func clearRender(directory *ConfinedDir) error {
 			if child == nil {
 				continue
 			}
-			if err := clearRender(child); err != nil {
-				closeConfinedDir(child)
-				return err
-			}
-			childEntries, err := child.Entries()
+			err = clearRenderEntries(child, true)
 			closeConfinedDir(child)
 			if err != nil {
 				return err
 			}
-			if len(childEntries) == 0 {
-				if err := directory.RemoveDir(name); err != nil {
+			if err := directory.RemoveDir(name); err != nil {
+				return err
+			}
+		case EntryKindFile, EntryKindOther:
+			if entry.Kind == EntryKindFile {
+				if err := setRenderFileWritable(directory, name); err != nil {
 					return err
 				}
-			}
-		case EntryKindFile:
-			if err := setRenderFileWritable(directory, name); err != nil {
-				return err
 			}
 			if err := directory.RemoveFile(name); err != nil {
 				return err
 			}
-		case EntryKindOther:
 		}
 	}
 	return nil
@@ -1605,7 +1628,10 @@ func RenderMemoryTree(root string, tree *ProjectMemorySnapshot, readOnly bool) e
 }
 
 // InitializeCanonicalMemories migrates each existing project once and
-// repairs rendered views at daemon start.
+// repairs rendered views at daemon start. One project's failure is logged
+// and skipped. The next canonical access, or the next daemon start, tries
+// that project again. A failed migration writes nothing, so a later read
+// reports the error instead of an empty tree.
 func InitializeCanonicalMemories(projects string) error {
 	entries, err := os.ReadDir(projects)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -1619,54 +1645,69 @@ func InitializeCanonicalMemories(projects string) error {
 			continue
 		}
 		project := filepath.Join(projects, entry.Name())
-		original := filepath.Join(project, "memory")
-		present := false
-		for _, path := range []string{original, filepath.Join(project, "memory.json"), filepath.Join(project, "memory-redirect.json")} {
-			exists, err := projectMemoryTryExists(path)
-			if err != nil {
-				return err
-			}
-			if exists {
-				present = true
-				break
-			}
-		}
-		if !present {
-			continue
-		}
-		for {
-			root, err := ResolveCanonicalRoot(original)
-			if err != nil {
-				return err
-			}
-			lock, err := lockCanonical(root)
-			if err != nil {
-				return err
-			}
-			retry, err := func() (bool, error) {
-				defer lock.release()
-				again, err := ResolveCanonicalRoot(original)
-				if err != nil {
-					return false, err
-				}
-				if !PathEqual(again, root) {
-					return true, nil
-				}
-				state, err := loadCanonicalLocked(root)
-				if err != nil {
-					return false, err
-				}
-				return false, RenderMemoryTree(root, &state.Tree, true)
-			}()
-			if err != nil {
-				return err
-			}
-			if !retry {
-				break
-			}
+		if err := initializeOneCanonicalMemory(project); err != nil {
+			slog.Warn("project memory initialization failed; it will be retried",
+				"project", projectMemoryKey(filepath.Join(project, "memory")), "error", err.Error())
 		}
 	}
 	return nil
+}
+
+func initializeOneCanonicalMemory(project string) error {
+	original := filepath.Join(project, "memory")
+	present := false
+	for _, path := range []string{original, filepath.Join(project, "memory.json"), filepath.Join(project, "memory-redirect.json")} {
+		exists, err := projectMemoryTryExists(path)
+		if err != nil {
+			return err
+		}
+		if exists {
+			present = true
+			break
+		}
+	}
+	if !present {
+		return nil
+	}
+	for {
+		root, err := ResolveCanonicalRoot(original)
+		if err != nil {
+			return err
+		}
+		lock, err := lockCanonical(root)
+		if err != nil {
+			return err
+		}
+		retry, err := func() (bool, error) {
+			defer lock.release()
+			again, err := ResolveCanonicalRoot(original)
+			if err != nil {
+				return false, err
+			}
+			if !PathEqual(again, root) {
+				return true, nil
+			}
+			state, err := loadCanonicalLocked(root)
+			if err != nil {
+				return false, err
+			}
+			return false, RenderMemoryTree(root, &state.Tree, true)
+		}()
+		if !retry {
+			return err
+		}
+	}
+}
+
+// projectMemoryKey names a memory root's project in logs: its project
+// directory's name, or the whole root when it has none.
+func projectMemoryKey(root string) string {
+	if parent, ok := memoryPathParent(root); ok {
+		if name := filepath.Base(parent); name != "." && name != ".." && name != string(filepath.Separator) {
+			return name
+		}
+	}
+	return root
 }
 
 // projectMemoryTryExists is Rust's Path::try_exists: false only when the

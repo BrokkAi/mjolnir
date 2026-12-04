@@ -5,11 +5,13 @@ package core
 import (
 	"errors"
 	"io/fs"
+	"log/slog"
 	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -510,6 +512,11 @@ func TestCanonicalMigrationAndRenderNeverReadStaleDirectory(t *testing.T) {
 	writeMemoryFixture(t, filepath.Join(root, "empty.md"), "")
 	writeMemoryFixture(t, filepath.Join(root, ".hidden"), "hidden")
 	writeMemoryFixture(t, filepath.Join(root, "sub/.hidden"), "nested hidden")
+	// A directory whose only leftover is hidden must not block a document
+	// that takes its name. The render owns everything inside it.
+	writeMemoryFixture(t, filepath.Join(root, "topic/.secret"), "secret")
+	bad := filepath.Join(projects, "bad-utf8/memory")
+	writeMemoryFixture(t, filepath.Join(bad, "note.md"), string([]byte{0xff, 0xfe}))
 	alias := filepath.Join(projects, "alias/memory")
 	redirect, err := projectMemoryMarshalJSON(root)
 	if err != nil {
@@ -525,20 +532,33 @@ func TestCanonicalMigrationAndRenderNeverReadStaleDirectory(t *testing.T) {
 	if got := readMemoryFixture(t, filepath.Join(root, ".hidden")); got != "hidden" {
 		t.Fatalf(".hidden = %q", got)
 	}
+	if _, err := os.Stat(filepath.Join(root, "topic")); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("topic survived the render: %v", err)
+	}
+	if _, err := ReadCanonical(bad); err == nil {
+		t.Fatal("invalid UTF-8 is an error, not an empty tree")
+	}
+	if _, err := os.Stat(filepath.Join(filepath.Dir(bad), "memory.json")); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("a failed migration writes no canonical file: %v", err)
+	}
 	if runtime.GOOS != "windows" {
-		info, err := os.Stat(filepath.Join(root, "MEMORY.md"))
-		if err != nil {
-			t.Fatal(err)
+		mode := func(path string) fs.FileMode {
+			info, err := os.Stat(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return info.Mode().Perm()
 		}
-		if mode := info.Mode().Perm(); mode != 0o444 {
-			t.Fatalf("MEMORY.md mode %o", mode)
-		}
-		info, err = os.Stat(root)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if mode := info.Mode().Perm(); mode != 0o555 {
-			t.Fatalf("root mode %o", mode)
+		for path, want := range map[string]fs.FileMode{
+			filepath.Join(root, "MEMORY.md"): 0o400,
+			filepath.Join(root, "sub"):       0o500,
+			root:                             0o500,
+			filepath.Join(filepath.Dir(root), "memory.json"):  0o600,
+			filepath.Join(filepath.Dir(root), ".memory.lock"): 0o600,
+		} {
+			if got := mode(path); got != want {
+				t.Fatalf("%s mode %o, want %o", path, got, want)
+			}
 		}
 	}
 	opened := mustMemory(ConfinedDirOpenRoot(root))
@@ -562,6 +582,46 @@ func TestCanonicalMigrationAndRenderNeverReadStaleDirectory(t *testing.T) {
 		t.Fatalf("MEMORY.md = %q", got)
 	}
 	assertMemorySnapshot(t, mustMemory(ReadCanonical(root)), expected)
+	if _, err := ReadCanonical(bad); err == nil {
+		t.Fatal("invalid UTF-8 read as a tree")
+	}
+}
+
+func TestCommitReportsSuccessWhenRenderFailsAfterRename(t *testing.T) {
+	log := NewCapturedLog()
+	previous := slog.Default()
+	slog.SetDefault(slog.New(log))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+	directory := memoryRenderTempDir(t)
+	root := filepath.Join(directory, "project/memory")
+	old := mustMemory(ReadCanonicalState(root))
+	if _, err := os.Stat(root); err == nil {
+		if err := os.RemoveAll(root); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(root, []byte("not a directory"), 0o666); err != nil {
+		t.Fatal(err)
+	}
+	tree := ProjectMemorySnapshot{Files: maps.Clone(old.Tree.Files)}
+	tree.Files["/note.md"] = "kept"
+	snap := "snap"
+	if got := mustMemory(CommitCanonical(root, &old, "session", &tree, &snap)); got != SwapOutcomeSwapped {
+		t.Fatalf("outcome = %v", got)
+	}
+	state := mustMemory(ReadCanonicalState(root))
+	if got := state.Tree.Files["/note.md"]; got != "kept" {
+		t.Fatalf("note.md = %q", got)
+	}
+	if got, ok := state.Absorbed["session"]; !ok || got != "snap" {
+		t.Fatalf("absorbed = %q, %v", got, ok)
+	}
+	warnings := log.At(slog.LevelWarn)
+	if !slices.ContainsFunc(warnings, func(line string) bool {
+		return strings.Contains(line, "project") && strings.Contains(line, "project memory render failed after the commit")
+	}) {
+		t.Fatalf("warnings = %q", warnings)
+	}
 }
 
 // memoryFileSnapshot is a tree holding /memory.md with content, or nothing
