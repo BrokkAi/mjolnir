@@ -80,9 +80,9 @@ type GithubWatchHost interface {
 	// stops an in-flight poll.
 	GithubEventsEnabled() bool
 
-	// GithubTokenForSession is the GitHub credential of the session; nil
-	// polls anonymously.
-	GithubTokenForSession(ctx context.Context, sessionID string) (*string, error)
+	// GithubTokenForRepository is a GitHub credential scoped to the
+	// repository, falling back to the session's; nil polls anonymously.
+	GithubTokenForRepository(ctx context.Context, owner, repo, sessionID string) (*string, error)
 }
 
 // GithubWatchSnapshot is a single runtime projection of watch settings and
@@ -173,60 +173,46 @@ func bufferUnordered[T, R any](items []T, limit int, work func(T) R) []R {
 	return results
 }
 
-// repositoryFeed is one repository's feed outcome: when its poll started, or
-// its error.
-type repositoryFeed struct {
-	repository ownerRepo
-	startedMs  int64
-	err        error
-}
-
 func pollCycle(ctx context.Context, host GithubWatchHost, snapshot GithubWatchSnapshot) error {
 	config, state := snapshot.Config, &snapshot.State
 	repos := sessionsByGithubRepo(state)
 	control := newPollControl(host.GithubEventsEnabled)
 	// Each stage completes before the next so a tool can see the feed acquired above.
 	keys := slices.SortedFunc(maps.Keys(repos), compareOwnerRepo)
-	results := bufferUnordered(keys, repositoryConcurrency, func(key ownerRepo) repositoryFeed {
+	results := bufferUnordered(keys, repositoryConcurrency, func(key ownerRepo) error {
 		owner, repo := key.Owner, key.Repo
-		startedMs, err := func() (int64, error) {
-			token, err := host.GithubTokenForSession(ctx, repos[key][0].ID)
-			if err != nil {
-				return 0, err
+		token, err := host.GithubTokenForRepository(ctx, owner, repo, repos[key][0].ID)
+		if err != nil {
+			return err
+		}
+		api, err := newGithubAPIWithControl(config.APIBase, token, control)
+		if err != nil {
+			return err
+		}
+		cursor, err := blockingDB(func() (store.GithubRepoCursor, error) {
+			return store.GithubRepoCursorFor(owner, repo)
+		})
+		if err != nil {
+			return err
+		}
+		if err := recordRepository(ctx, owner, repo, &cursor, api); err != nil {
+			return err
+		}
+		if err := reconcileRepository(ctx, owner, repo, api, time.Now().UTC()); err != nil {
+			if isGithubEventsDisabled(err) {
+				return err
 			}
-			api, err := newGithubAPIWithControl(config.APIBase, token, control)
-			if err != nil {
-				return 0, err
-			}
-			cursor, err := blockingDB(func() (store.GithubRepoCursor, error) {
-				return store.GithubRepoCursorFor(owner, repo)
-			})
-			if err != nil {
-				return 0, err
-			}
-			startedMs := core.EpochMillis()
-			if err := recordRepository(ctx, owner, repo, &cursor, api); err != nil {
-				return 0, err
-			}
-			if err := reconcileRepository(ctx, owner, repo, api, time.Now().UTC()); err != nil {
-				if isGithubEventsDisabled(err) {
-					return 0, err
-				}
-				slog.Warn("GitHub reconciliation failed", "error", err.Error())
-			}
-			return startedMs, nil
-		}()
-		return repositoryFeed{repository: key, startedMs: startedMs, err: err}
+			slog.Warn("GitHub reconciliation failed", "error", err.Error())
+		}
+		return nil
 	})
-	stage1ObservedAt := map[ownerRepo]int64{}
-	for _, result := range results {
+	for _, err := range results {
 		switch {
-		case result.err == nil:
-			stage1ObservedAt[result.repository] = result.startedMs
-		case isGithubEventsDisabled(result.err):
-			return result.err
+		case err == nil:
+		case isGithubEventsDisabled(err):
+			return err
 		default:
-			slog.Warn("GitHub feed failed", "error", result.err.Error())
+			slog.Warn("GitHub feed failed", "error", err.Error())
 		}
 	}
 	for actor := range state.Sessions.Values() {
@@ -240,7 +226,7 @@ func pollCycle(ctx context.Context, host GithubWatchHost, snapshot GithubWatchSn
 		if !ok {
 			continue
 		}
-		if err := scanActor(ctx, host, &config, control, actor, &owner, stage1ObservedAt); err != nil {
+		if err := scanActor(ctx, host, &config, control, actor, &owner); err != nil {
 			if isGithubEventsDisabled(err) {
 				return err
 			}
@@ -275,7 +261,7 @@ func pollCycle(ctx context.Context, host GithubWatchHost, snapshot GithubWatchSn
 			}
 			session = found.session
 		}
-		token, err := host.GithubTokenForSession(ctx, session)
+		token, err := host.GithubTokenForRepository(ctx, owner, repo, session)
 		if err != nil {
 			return err
 		}
@@ -385,7 +371,7 @@ func deferTool(deferred *int64, tool *store.GithubSettledTool) *int64 {
 	return &before
 }
 
-func scanActor(ctx context.Context, host GithubWatchHost, config *core.GithubWatchConfig, control pollControl, actor *core.SessionRecord, owner *core.SessionRecord, stage1ObservedAt map[ownerRepo]int64) error {
+func scanActor(ctx context.Context, host GithubWatchHost, config *core.GithubWatchConfig, control pollControl, actor *core.SessionRecord, owner *core.SessionRecord) error {
 	type clearState struct {
 		state store.SessionClearState
 		ok    bool
@@ -417,11 +403,23 @@ func scanActor(ctx context.Context, host GithubWatchHost, config *core.GithubWat
 	} else if len(ownerRepos) == 1 {
 		defaultRepo = &[2]string{ownerRepos[0].Owner, ownerRepos[0].Repo}
 	}
-	var api *githubAPI
+	apis := map[ownerRepo]*githubAPI{}
+	repoAPI := func(repoOwner, repo string) (*githubAPI, error) {
+		key := ownerRepo{Owner: repoOwner, Repo: repo}
+		if api, ok := apis[key]; ok {
+			return api, nil
+		}
+		api, err := makeRepoAPI(ctx, host, config, control, repoOwner, repo, owner)
+		if err != nil {
+			return nil, err
+		}
+		apis[key] = api
+		return api, nil
+	}
 	var deferred *int64
 	for i := range batch.Tools {
 		tool := &batch.Tools[i]
-		if actor.ID != owner.ID && clear.state.ClearBoundaryMs != nil && tool.LastChangedAtMs < *clear.state.ClearBoundaryMs {
+		if actor.ID != owner.ID && clear.state.ClearBoundaryMs != nil && tool.CreatedAtMs < *clear.state.ClearBoundaryMs {
 			continue
 		}
 		extracted := transcript.ExtractGithubToolActions(&tool.Call, tool.TerminalOutputs, defaultRepo)
@@ -432,19 +430,14 @@ func scanActor(ctx context.Context, host GithubWatchHost, config *core.GithubWat
 				return err
 			}
 			if item == nil {
-				if api == nil {
-					if api, err = makeActorAPI(ctx, host, config, control, actor, owner); err != nil {
-						return err
-					}
+				client, err := repoAPI(action.Owner, action.Repo)
+				if err != nil {
+					return err
 				}
-				if api == nil {
-					deferred = deferTool(deferred, tool)
-					break
-				}
-				hydrated, err := hydrateItem(ctx, api, action.Owner, action.Repo, number)
+				hydrated, err := hydrateItem(ctx, client, action.Owner, action.Repo, number)
 				if err != nil {
 					if isGone(err) {
-						slog.Debug("GitHub item disappeared", "error", err.Error())
+						slog.Warn("GitHub item missing or inaccessible; check credential scope", "error", err.Error(), "owner", action.Owner, "repo", action.Repo, "number", number)
 						continue
 					}
 					if isGithubEventsDisabled(err) {
@@ -462,14 +455,15 @@ func scanActor(ctx context.Context, host GithubWatchHost, config *core.GithubWat
 			}
 			subscribedAt := item.CreatedAt
 			if role != store.GithubSubscriptionRoleCreator {
-				subscribedAt = rfc3339Seconds(tool.LastChangedAtMs)
+				subscribedAt = participantSubscribedAt(tool, item)
 			}
 			reg := registration(action.Owner, action.Repo, owner, clear.state.ClearOrdinal, *item, role, subscribedAt,
 				&store.GithubSelfAction{
-					ToolStableID:  tool.StableID,
-					GithubEventID: action.GithubEventID,
-					StartedAtMs:   tool.CreatedAtMs,
-					CompletedAtMs: tool.LastChangedAtMs,
+					ToolStableID:    tool.StableID,
+					GithubEventKind: action.GithubEventKind,
+					GithubEventID:   action.GithubEventID,
+					StartedAtMs:     tool.CreatedAtMs,
+					CompletedAtMs:   tool.LastChangedAtMs,
 				})
 			if err := control.checkEnabled(); err != nil {
 				return err
@@ -480,52 +474,61 @@ func scanActor(ctx context.Context, host GithubWatchHost, config *core.GithubWat
 		}
 		for _, candidate := range extracted.OpaqueCandidates {
 			number := int64(candidate.Number)
-			item, err := loadSeenItem(candidate.Owner, candidate.Repo, number)
+			seen, err := loadSeenItem(candidate.Owner, candidate.Repo, number)
 			if err != nil {
 				return err
 			}
-			key := ownerRepo{Owner: candidate.Owner, Repo: candidate.Repo}
-			if item != nil {
-				createdMs, ok := timestampMillis(item.CreatedAt)
-				if !ok || createdMs < core.SaturatingSubInt64(tool.CreatedAtMs, 1000) ||
-					createdMs > core.SaturatingAddInt64(tool.LastChangedAtMs, 1000) {
-					continue
-				}
-				if api == nil {
-					if api, err = makeActorAPI(ctx, host, config, control, actor, owner); err != nil {
-						return err
-					}
-				}
-				var login *string
-				if api != nil {
-					if login, err = api.credentialLogin(ctx); err != nil {
-						return err
-					}
-				}
-				if login != nil && !asciiEqualFold(*login, item.Author) {
-					continue
-				}
-				created, err := blockingDB(func() (bool, error) {
-					return store.HasGithubCreatorSubscription(candidate.Owner, candidate.Repo, number)
-				})
+			api, err := repoAPI(candidate.Owner, candidate.Repo)
+			if err != nil {
+				return err
+			}
+			var item store.GithubSeenItem
+			if seen != nil {
+				item = *seen
+			} else {
+				hydrated, err := hydrateItem(ctx, api, candidate.Owner, candidate.Repo, number)
 				if err != nil {
-					return err
-				}
-				if created {
+					if isGone(err) {
+						slog.Debug("opaque GitHub item missing", "error", err.Error())
+						continue
+					}
+					if isGithubEventsDisabled(err) {
+						return err
+					}
+					slog.Warn("opaque GitHub item hydration deferred", "error", err.Error())
+					deferred = deferTool(deferred, tool)
 					continue
 				}
-				reg := registration(candidate.Owner, candidate.Repo, owner, clear.state.ClearOrdinal, *item,
-					store.GithubSubscriptionRoleCreator, item.CreatedAt, nil)
-				if err := control.checkEnabled(); err != nil {
-					return err
-				}
-				if _, err := blockingDB(func() (bool, error) { return store.CommitGithubWatchRegistration(reg) }); err != nil {
-					return err
-				}
-			} else if slices.Contains(actorRepos, key) || slices.Contains(ownerRepos, key) {
-				if observed, ok := stage1ObservedAt[key]; !ok || tool.LastChangedAtMs > observed {
-					deferred = deferTool(deferred, tool)
-				}
+				item = hydrated
+			}
+			createdMs, ok := timestampMillis(item.CreatedAt)
+			if !ok || createdMs < core.SaturatingSubInt64(tool.CreatedAtMs, 1000) ||
+				createdMs > core.SaturatingAddInt64(tool.LastChangedAtMs, 1000) {
+				continue
+			}
+			login, err := api.credentialLogin(ctx)
+			if err != nil {
+				return err
+			}
+			if login != nil && !asciiEqualFold(*login, item.Author) {
+				continue
+			}
+			created, err := blockingDB(func() (bool, error) {
+				return store.HasGithubCreatorSubscription(candidate.Owner, candidate.Repo, number)
+			})
+			if err != nil {
+				return err
+			}
+			if created {
+				continue
+			}
+			reg := registration(candidate.Owner, candidate.Repo, owner, clear.state.ClearOrdinal, item,
+				store.GithubSubscriptionRoleCreator, item.CreatedAt, nil)
+			if err := control.checkEnabled(); err != nil {
+				return err
+			}
+			if _, err := blockingDB(func() (bool, error) { return store.CommitGithubWatchRegistration(reg) }); err != nil {
+				return err
 			}
 		}
 	}
@@ -537,6 +540,20 @@ func scanActor(ctx context.Context, host GithubWatchHost, config *core.GithubWat
 		return struct{}{}, store.AdvanceGithubToolCursor(actor.ID, finalCursor, batch.ClearOrdinal)
 	})
 	return err
+}
+
+// participantSubscribedAt is the whole second the tool started (or last
+// changed, if earlier), but never before the item was created.
+func participantSubscribedAt(tool *store.GithubSettledTool, item *store.GithubSeenItem) string {
+	ms := min(tool.CreatedAtMs, tool.LastChangedAtMs)
+	seconds := ms / 1000
+	if ms%1000 < 0 {
+		seconds--
+	}
+	if created, ok := timestampMillis(item.CreatedAt); ok && seconds*1000 < created {
+		return item.CreatedAt
+	}
+	return time.Unix(seconds, 0).UTC().Format("2006-01-02T15:04:05Z")
 }
 
 // loadSeenItem is the recorded feed item, or nil when the feed has not
@@ -556,31 +573,11 @@ func loadSeenItem(owner, repo string, number int64) (*store.GithubSeenItem, erro
 	return &found.item, nil
 }
 
-// rfc3339Seconds is the whole second holding ms (Rust's
-// `from_timestamp_millis(ms.div_euclid(1000) * 1000)` with
-// `to_rfc3339_opts(SecondsFormat::Secs, true)`).
-func rfc3339Seconds(ms int64) string {
-	seconds := ms / 1000
-	if ms%1000 < 0 {
-		seconds--
-	}
-	return time.Unix(seconds, 0).UTC().Format("2006-01-02T15:04:05Z")
-}
-
-// makeActorAPI is a client with the owner's credential, or the actor's when
-// the owner has none; nil when neither has one.
-func makeActorAPI(ctx context.Context, host GithubWatchHost, config *core.GithubWatchConfig, control pollControl, actor *core.SessionRecord, owner *core.SessionRecord) (*githubAPI, error) {
-	token, err := host.GithubTokenForSession(ctx, owner.ID)
+// makeRepoAPI is a client with a credential scoped to the repository.
+func makeRepoAPI(ctx context.Context, host GithubWatchHost, config *core.GithubWatchConfig, control pollControl, repoOwner, repo string, session *core.SessionRecord) (*githubAPI, error) {
+	token, err := host.GithubTokenForRepository(ctx, repoOwner, repo, session.ID)
 	if err != nil {
 		return nil, err
-	}
-	if token == nil && owner.ID != actor.ID {
-		if token, err = host.GithubTokenForSession(ctx, actor.ID); err != nil {
-			return nil, err
-		}
-	}
-	if token == nil {
-		return nil, nil
 	}
 	return newGithubAPIWithControl(config.APIBase, token, control)
 }
@@ -1102,17 +1099,30 @@ func mapTimeline(watch *store.GithubItemWatch, entries []any, since *string, mer
 			default:
 				continue
 			}
+			var eventKind *core.GithubEventKind
+			if kind, ok := timelineEventKinds[eventType]; ok {
+				eventKind = &kind
+			}
 			result.events = append(result.events, store.MappedGithubEvent{
-				Key:       fmt.Sprintf("github:%s/%s#%d:%s:%d", watch.Owner, watch.Repo, watch.Number, suffix, id),
-				Timestamp: timestamp,
-				GithubID:  &id,
-				Author:    &filterAuthor,
-				Body:      eventBody,
-				Lifecycle: lifecycle,
+				Key:             fmt.Sprintf("github:%s/%s#%d:%s:%d", watch.Owner, watch.Repo, watch.Number, suffix, id),
+				Timestamp:       timestamp,
+				GithubEventKind: eventKind,
+				GithubID:        &id,
+				Author:          &filterAuthor,
+				Body:            eventBody,
+				Lifecycle:       lifecycle,
 			})
 		}
 	}
 	return result, nil
+}
+
+// timelineEventKinds is the GitHub ID space of each timeline entry that
+// carries a comment or review ID.
+var timelineEventKinds = map[string]core.GithubEventKind{
+	"commented":      core.GithubEventKindComment,
+	"reviewed":       core.GithubEventKindReview,
+	"line-commented": core.GithubEventKindReviewComment,
 }
 
 // parseGithubItem reads one issues-feed entry; false when it has no number

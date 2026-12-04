@@ -5,6 +5,7 @@ package transcript
 import (
 	"encoding/json"
 	"reflect"
+	"strings"
 	"testing"
 
 	acp "github.com/BrokkAi/acp-go/schema/unstable"
@@ -25,11 +26,31 @@ func githubActionsCall(id, title string, status acp.ToolCallStatus, input, outpu
 
 func githubActionsRun(command string, output any) ToolGithubActions {
 	call := githubActionsCall("test", "shell", acp.ToolCallStatusCompleted, map[string]any{"command": command}, output)
-	return ExtractGithubToolActions(call, nil, &[2]string{"Default", "Repo"})
+	var terminals []core.TerminalOutputRecord
+	if object, ok := output.(map[string]any); ok {
+		if text, ok := object["output"].(string); ok {
+			exitCode := uint32(0)
+			terminals = append(terminals, core.TerminalOutputRecord{
+				TerminalID: "test", Output: core.NewPackedText(text), Truncated: false, ExitCode: &exitCode, Signal: nil,
+			})
+		}
+	}
+	return ExtractGithubToolActions(call, terminals, &[2]string{"Default", "Repo"})
 }
 
 func githubAction(kind GithubActionKind, owner, repo string, number uint64, id *int64) DetectedGithubAction {
-	return DetectedGithubAction{Kind: kind, Owner: owner, Repo: repo, Number: number, GithubEventID: id}
+	action := DetectedGithubAction{Kind: kind, Owner: owner, Repo: repo, Number: number, GithubEventID: id}
+	if id != nil {
+		eventKind := core.GithubEventKindComment
+		action.GithubEventKind = &eventKind
+	}
+	return action
+}
+
+func githubTypedAction(owner, repo string, number uint64, id int64, eventKind core.GithubEventKind) DetectedGithubAction {
+	result := githubAction(GithubActionKindComment, owner, repo, number, &id)
+	result.GithubEventKind = &eventKind
+	return result
 }
 
 func githubID(id int64) *int64 { return &id }
@@ -38,6 +59,48 @@ func githubExpectActions(t *testing.T, label string, got ToolGithubActions, want
 	t.Helper()
 	if !reflect.DeepEqual(got.Actions, want) {
 		t.Fatalf("%s: actions %+v, want %+v", label, got.Actions, want)
+	}
+}
+
+// Hard-won: response body links must not become write targets.
+func TestWriteTargetsIgnoreBodyLinksAndKeepTypedIDs(t *testing.T) {
+	githubExpectActions(t, "comment endpoint",
+		githubActionsRun("gh api -X POST repos/acme/repo/issues/1/comments", map[string]any{
+			"html_url": "https://github.com/acme/repo/issues/1#issuecomment-55",
+			"body":     "see https://github.com/acme/repo/issues/2",
+		}),
+		githubTypedAction("acme", "repo", 1, 55, core.GithubEventKindComment))
+
+	call := githubActionsCall("test", "mcp", acp.ToolCallStatusCompleted,
+		map[string]any{"owner": "acme", "repo": "repo", "issue_number": 1},
+		map[string]any{"body": "see https://github.com/acme/repo/issues/2"})
+	name := "add_issue_comment"
+	call.Name = &name
+	githubExpectActions(t, "MCP comment", ExtractGithubToolActions(call, nil, nil),
+		githubAction(GithubActionKindComment, "acme", "repo", 1, nil))
+
+	githubExpectActions(t, "create endpoint",
+		githubActionsRun("gh api -X POST repos/acme/repo/issues", map[string]any{
+			"html_url": "https://github.com/acme/repo/issues/10",
+			"body":     "depends on https://github.com/acme/repo/issues/2",
+		}),
+		githubAction(GithubActionKindCreate, "acme", "repo", 10, nil))
+
+	githubExpectActions(t, "comment body link",
+		githubActionsRun("gh pr comment --body 'fixes https://github.com/acme/repo/issues/2'",
+			map[string]any{"output": "https://github.com/acme/repo/pull/7#issuecomment-88"}),
+		githubTypedAction("acme", "repo", 7, 88, core.GithubEventKindComment))
+
+	for _, entry := range []struct {
+		endpoint string
+		kind     core.GithubEventKind
+	}{
+		{"comments", core.GithubEventKindReviewComment},
+		{"reviews", core.GithubEventKindReview},
+	} {
+		githubExpectActions(t, entry.endpoint,
+			githubActionsRun("gh api -X POST repos/acme/repo/pulls/7/"+entry.endpoint, map[string]any{"id": 99}),
+			githubTypedAction("acme", "repo", 7, 99, entry.kind))
 	}
 }
 
@@ -60,7 +123,11 @@ func TestCreatesCommentsAndReviewsFromShellCommands(t *testing.T) {
 		"curl --json '{}' https://api.github.com/repos/o/r/pulls/12/reviews",
 	} {
 		got := githubActionsRun(command, map[string]any{"id": 99})
-		githubExpectActions(t, command, got, githubAction(GithubActionKindComment, "o", "r", 12, githubID(99)))
+		kind := core.GithubEventKindComment
+		if strings.Contains(command, "review") {
+			kind = core.GithubEventKindReview
+		}
+		githubExpectActions(t, command, got, githubTypedAction("o", "r", 12, 99, kind))
 	}
 	githubExpectActions(t, "gh pr review 7", githubActionsRun("gh pr review 7", map[string]any{}),
 		githubAction(GithubActionKindComment, "default", "repo", 7, nil))
@@ -75,7 +142,7 @@ func TestEndpointsGraphqlAndJSONFallback(t *testing.T) {
 		githubAction(GithubActionKindCreate, "default", "repo", 14, nil))
 	githubExpectActions(t, "placeholder reply",
 		githubActionsRun("gh api -X POST repos/:owner/:repo/pulls/7/comments/9/replies", map[string]any{"id": 18}),
-		githubAction(GithubActionKindComment, "default", "repo", 7, githubID(18)))
+		githubTypedAction("default", "repo", 7, 18, core.GithubEventKindReviewComment))
 	githubExpectActions(t, "graphql create",
 		githubActionsRun("gh api graphql -f query='mutation { createIssue(input: {}) { issue { number } } }'",
 			map[string]any{"url": "https://github.com/o/r/issues/3"}),
@@ -83,7 +150,7 @@ func TestEndpointsGraphqlAndJSONFallback(t *testing.T) {
 	githubExpectActions(t, "graphql review",
 		githubActionsRun("gh api graphql -f query='mutation { addPullRequestReview(input: {}) { id } }'",
 			map[string]any{"url": "https://github.com/o/r/pull/8#pullrequestreview-33"}),
-		githubAction(GithubActionKindComment, "o", "r", 8, githubID(33)))
+		githubTypedAction("o", "r", 8, 33, core.GithubEventKindReview))
 }
 
 func TestMcpNamesAndInputFallback(t *testing.T) {
@@ -104,12 +171,12 @@ func TestMcpNamesAndInputFallback(t *testing.T) {
 			map[string]any{"owner": "O", "repo": "R", "number": 12}, map[string]any{"number": 12, "id": 55})
 		name := entry.name
 		call.Name = &name
-		var id *int64
+		want := githubAction(entry.kind, "o", "r", 12, nil)
 		if entry.kind == GithubActionKindComment {
-			id = githubID(55)
+			eventKind, _ := githubMCPEventKind(entry.name)
+			want = githubTypedAction("o", "r", 12, 55, eventKind)
 		}
-		githubExpectActions(t, entry.name, ExtractGithubToolActions(call, nil, nil),
-			githubAction(entry.kind, "o", "r", 12, id))
+		githubExpectActions(t, entry.name, ExtractGithubToolActions(call, nil, nil), want)
 	}
 }
 
@@ -155,7 +222,7 @@ func TestArgvTerminalExitAndCompoundDeduplication(t *testing.T) {
 	}
 	result := githubActionsRun("gh pr comment 8 -R o/r; gh pr create -R o/r",
 		map[string]any{"output": "https://github.com/o/r/pull/8#issuecomment-22"})
-	githubExpectActions(t, "compound", result, githubAction(GithubActionKindCreate, "o", "r", 8, githubID(22)))
+	githubExpectActions(t, "compound", result, githubAction(GithubActionKindCreate, "o", "r", 8, nil))
 	read := githubActionsCall("test", "mcp", acp.ToolCallStatusCompleted, nil,
 		map[string]any{"url": "https://github.com/o/r/issues/8"})
 	readName := "github__get_issue"

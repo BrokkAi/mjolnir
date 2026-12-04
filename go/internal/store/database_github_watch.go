@@ -110,10 +110,11 @@ type GithubItemWatch struct {
 }
 
 type GithubSelfAction struct {
-	ToolStableID  string
-	GithubEventID *int64
-	StartedAtMs   int64
-	CompletedAtMs int64
+	ToolStableID    string
+	GithubEventKind *core.GithubEventKind
+	GithubEventID   *int64
+	StartedAtMs     int64
+	CompletedAtMs   int64
 }
 
 type GithubWatchRegistration struct {
@@ -689,56 +690,66 @@ func CommitGithubWatchRegistration(reg GithubWatchRegistration) (bool, error) {
 		return false, fmt.Errorf("unknown GitHub item kind %s", reg.Kind)
 	}
 	return submitDatabaseWrite("commit_github_watch_registration", func(c *Connection) (bool, error) {
-		tx, err := c.Begin()
-		if err != nil {
-			return false, err
-		}
-		defer tx.Rollback()
-		frontier, err := githubClearFrontierWith(tx, reg.SessionID)
-		if err != nil {
-			return false, err
-		}
-		if frontier == nil || *frontier != reg.ClearOrdinal {
-			return false, nil
-		}
-		var live bool
-		if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM sessions WHERE session_id=?1 AND state <> 'destroyed-with-data-loss')", reg.SessionID).Scan(&live); err != nil {
-			return false, err
-		}
-		if !live {
-			return false, nil
-		}
-		role := "creator"
-		if reg.Role == GithubSubscriptionRoleParticipant {
-			role = "participant"
-		}
-		if _, err := tx.Exec("INSERT INTO github_watch_subscriptions VALUES (?1,?2,?3,?4,?5,?6) ON CONFLICT(owner,repo,number,session_id) DO UPDATE SET role=CASE WHEN excluded.role='creator' THEN 'creator' ELSE github_watch_subscriptions.role END, subscribed_at=CASE WHEN julianday(excluded.subscribed_at)<julianday(github_watch_subscriptions.subscribed_at) THEN excluded.subscribed_at ELSE github_watch_subscriptions.subscribed_at END",
-			reg.Owner, reg.Repo, reg.Number, reg.SessionID, role, reg.SubscribedAt); err != nil {
-			return false, err
-		}
-		if _, err := tx.Exec("INSERT INTO github_watch_items(owner,repo,number,kind,title,url,created_at,timeline_at,timeline_id,review_comments_at,review_comments_id,processed_at) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,0,?8,0,?8) ON CONFLICT(owner,repo,number) DO UPDATE SET kind=excluded.kind,title=excluded.title,url=excluded.url,timeline_id=CASE WHEN julianday(excluded.timeline_at)<julianday(github_watch_items.timeline_at) THEN 0 ELSE github_watch_items.timeline_id END,review_comments_at=CASE WHEN julianday(excluded.timeline_at)<julianday(github_watch_items.timeline_at) THEN excluded.timeline_at ELSE github_watch_items.review_comments_at END,review_comments_id=CASE WHEN julianday(excluded.timeline_at)<julianday(github_watch_items.timeline_at) THEN 0 ELSE github_watch_items.review_comments_id END,processed_at=CASE WHEN julianday(excluded.timeline_at)<julianday(github_watch_items.timeline_at) THEN excluded.timeline_at ELSE github_watch_items.processed_at END,timeline_at=CASE WHEN julianday(excluded.timeline_at)<julianday(github_watch_items.timeline_at) THEN excluded.timeline_at ELSE github_watch_items.timeline_at END",
-			reg.Owner, reg.Repo, reg.Number, reg.Kind, reg.Title, reg.URL, reg.CreatedAt, reg.SubscribedAt); err != nil {
-			return false, err
-		}
-		if a := reg.SelfAction; a != nil {
-			if _, err := tx.Exec("INSERT INTO github_watch_self_actions VALUES (?1,?2,?3,?4,?5,?6,?7,?8) ON CONFLICT(owner,repo,number,session_id,tool_stable_id) DO UPDATE SET github_event_id=COALESCE(excluded.github_event_id,github_watch_self_actions.github_event_id),started_at_ms=excluded.started_at_ms,completed_at_ms=excluded.completed_at_ms",
-				reg.Owner, reg.Repo, reg.Number, reg.SessionID, a.ToolStableID, a.GithubEventID, a.StartedAtMs, a.CompletedAtMs); err != nil {
-				return false, err
-			}
-		}
-		return true, tx.Commit()
+		return commitGithubWatchRegistrationWith(c, reg)
 	})
+}
+
+func commitGithubWatchRegistrationWith(c *Connection, reg GithubWatchRegistration) (bool, error) {
+	tx, err := c.Begin()
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+	frontier, err := githubClearFrontierWith(tx, reg.SessionID)
+	if err != nil {
+		return false, err
+	}
+	if frontier == nil || *frontier != reg.ClearOrdinal {
+		return false, nil
+	}
+	var live bool
+	if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM sessions WHERE session_id=?1 AND state <> 'destroyed-with-data-loss')", reg.SessionID).Scan(&live); err != nil {
+		return false, err
+	}
+	if !live {
+		return false, nil
+	}
+	role := "creator"
+	if reg.Role == GithubSubscriptionRoleParticipant {
+		role = "participant"
+	}
+	if _, err := tx.Exec("INSERT INTO github_watch_subscriptions VALUES (?1,?2,?3,?4,?5,?6) ON CONFLICT(owner,repo,number,session_id) DO UPDATE SET role=CASE WHEN excluded.role='creator' THEN 'creator' ELSE github_watch_subscriptions.role END, subscribed_at=CASE WHEN julianday(excluded.subscribed_at)<julianday(github_watch_subscriptions.subscribed_at) THEN excluded.subscribed_at ELSE github_watch_subscriptions.subscribed_at END",
+		reg.Owner, reg.Repo, reg.Number, reg.SessionID, role, reg.SubscribedAt); err != nil {
+		return false, err
+	}
+	if _, err := tx.Exec("INSERT INTO github_watch_items(owner,repo,number,kind,title,url,created_at,timeline_at,timeline_id,review_comments_at,review_comments_id,processed_at) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,0,?8,0,?8) ON CONFLICT(owner,repo,number) DO UPDATE SET kind=excluded.kind,title=excluded.title,url=excluded.url,timeline_id=CASE WHEN julianday(excluded.timeline_at)<julianday(github_watch_items.timeline_at) THEN 0 ELSE github_watch_items.timeline_id END,review_comments_at=CASE WHEN julianday(excluded.timeline_at)<julianday(github_watch_items.timeline_at) THEN excluded.timeline_at ELSE github_watch_items.review_comments_at END,review_comments_id=CASE WHEN julianday(excluded.timeline_at)<julianday(github_watch_items.timeline_at) THEN 0 ELSE github_watch_items.review_comments_id END,processed_at=CASE WHEN julianday(excluded.timeline_at)<julianday(github_watch_items.timeline_at) THEN excluded.timeline_at ELSE github_watch_items.processed_at END,timeline_at=CASE WHEN julianday(excluded.timeline_at)<julianday(github_watch_items.timeline_at) THEN excluded.timeline_at ELSE github_watch_items.timeline_at END",
+		reg.Owner, reg.Repo, reg.Number, reg.Kind, reg.Title, reg.URL, reg.CreatedAt, reg.SubscribedAt); err != nil {
+		return false, err
+	}
+	if a := reg.SelfAction; a != nil {
+		var kind *string
+		if a.GithubEventKind != nil {
+			text := a.GithubEventKind.AsStr()
+			kind = &text
+		}
+		if _, err := tx.Exec("INSERT INTO github_watch_self_actions VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9) ON CONFLICT(owner,repo,number,session_id,tool_stable_id) DO UPDATE SET github_event_kind=CASE WHEN (excluded.github_event_id IS NOT NULL AND excluded.github_event_kind IS NOT NULL) OR (github_watch_self_actions.github_event_id IS NULL AND (excluded.github_event_id IS NOT NULL OR excluded.github_event_kind IS NOT NULL)) THEN excluded.github_event_kind ELSE github_watch_self_actions.github_event_kind END,github_event_id=CASE WHEN (excluded.github_event_id IS NOT NULL AND excluded.github_event_kind IS NOT NULL) OR (github_watch_self_actions.github_event_id IS NULL AND (excluded.github_event_id IS NOT NULL OR excluded.github_event_kind IS NOT NULL)) THEN excluded.github_event_id ELSE github_watch_self_actions.github_event_id END,started_at_ms=excluded.started_at_ms,completed_at_ms=excluded.completed_at_ms",
+			reg.Owner, reg.Repo, reg.Number, reg.SessionID, a.ToolStableID, kind, a.GithubEventID, a.StartedAtMs, a.CompletedAtMs); err != nil {
+			return false, err
+		}
+	}
+	return true, tx.Commit()
 }
 
 // MappedGithubEvent is an event mapped from a timeline read, before
 // recipients are known.
 type MappedGithubEvent struct {
-	Key       string
-	GithubID  *int64
-	Body      core.MailboxEventBody
-	Author    *string
-	Timestamp string
-	Lifecycle bool
+	Key             string
+	GithubID        *int64
+	GithubEventKind *core.GithubEventKind
+	Body            core.MailboxEventBody
+	Author          *string
+	Timestamp       string
+	Lifecycle       bool
 }
 
 type GithubItemProgress struct {
@@ -787,115 +798,8 @@ func githubEarlier(a, b string) bool {
 // transaction, which decides who is told; false when nobody is subscribed and
 // the watch was removed.
 func CommitGithubTimeline(watch GithubItemWatch, progress GithubItemProgress, events []MappedGithubEvent, credentialLogin *string) (bool, error) {
-	type outcome struct{ committed, enqueued bool }
-	result, err := submitDatabaseWrite("commit_github_timeline", func(c *Connection) (outcome, error) {
-		tx, err := c.Begin()
-		if err != nil {
-			return outcome{}, err
-		}
-		defer tx.Rollback()
-		type subscriber struct{ session, role, subscribedAt string }
-		subscribers, err := valuesQueryMap(tx, "SELECT session_id,role,subscribed_at FROM github_watch_subscriptions WHERE owner=?1 AND repo=?2 AND number=?3 ORDER BY session_id",
-			[]any{watch.Owner, watch.Repo, watch.Number}, func(r *sql.Rows) (subscriber, error) {
-				var row subscriber
-				err := r.Scan(&row.session, &row.role, &row.subscribedAt)
-				return row, err
-			})
-		if err != nil {
-			return outcome{}, err
-		}
-		if len(subscribers) == 0 {
-			if _, err := tx.Exec("DELETE FROM github_watch_items WHERE owner=?1 AND repo=?2 AND number=?3", watch.Owner, watch.Repo, watch.Number); err != nil {
-				return outcome{}, err
-			}
-			return outcome{}, tx.Commit()
-		}
-		type selfAction struct {
-			session       string
-			githubEventID *int64
-			startedAtMs   int64
-			completedAtMs int64
-		}
-		actions, err := valuesQueryMap(tx, "SELECT session_id,github_event_id,started_at_ms,completed_at_ms FROM github_watch_self_actions WHERE owner=?1 AND repo=?2 AND number=?3",
-			[]any{watch.Owner, watch.Repo, watch.Number}, func(r *sql.Rows) (selfAction, error) {
-				var row selfAction
-				err := r.Scan(&row.session, &row.githubEventID, &row.startedAtMs, &row.completedAtMs)
-				return row, err
-			})
-		if err != nil {
-			return outcome{}, err
-		}
-		windows := turnWindows{}
-		enqueued := false
-		for _, event := range events {
-			attributed := map[string]struct{}{}
-			for _, a := range actions {
-				if event.GithubID != nil && a.githubEventID != nil && *a.githubEventID == *event.GithubID {
-					attributed[a.session] = struct{}{}
-				}
-			}
-			if len(attributed) == 0 && credentialLogin != nil && event.Author != nil &&
-				githubASCIIEqualFold(*credentialLogin, *event.Author) {
-				if at, ok := core.ParseChronoRFC3339(event.Timestamp); ok {
-					ms := at.UnixMilli()
-					for _, a := range actions {
-						if a.githubEventID == nil &&
-							ms >= core.SaturatingSubInt64(floorToSecond(a.startedAtMs), 1000) &&
-							ms <= core.SaturatingAddInt64(ceilToSecond(a.completedAtMs), 1000) {
-							attributed[a.session] = struct{}{}
-						}
-					}
-				}
-			}
-			for _, sub := range subscribers {
-				if githubEarlier(event.Timestamp, sub.subscribedAt) {
-					continue
-				}
-				var skip bool
-				if len(attributed) == 0 {
-					timestamp := event.Timestamp
-					skip = authoredDuringSessionTurn(tx, windows, credentialLogin, event.Author, &timestamp, sub.session)
-				} else {
-					_, skip = attributed[sub.session]
-				}
-				if skip {
-					continue
-				}
-				role, err := githubSubscriptionRoleOf(sub.role)
-				if err != nil {
-					return outcome{}, err
-				}
-				if role == GithubSubscriptionRoleCreator {
-					var exists bool
-					if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM mailbox_outbox WHERE event_key=?1 AND target_session_id=?2)", event.Key, sub.session).Scan(&exists); err != nil {
-						return outcome{}, err
-					}
-					if exists {
-						continue
-					}
-				}
-				key := event.Key + ":" + sub.session
-				body := setRecipient(event.Body, role)
-				eventJSON, err := githubMailboxEventJSON(key, body, true, event.Timestamp)
-				if err != nil {
-					return outcome{}, err
-				}
-				stored, err := enqueueGithubEvent(tx, key, sub.session, eventJSON, true)
-				if err != nil {
-					return outcome{}, err
-				}
-				enqueued = enqueued || stored
-			}
-		}
-		if _, err := tx.Exec("UPDATE github_watch_items SET timeline_at=?4,timeline_id=?5,review_comments_at=?6,review_comments_id=?7,processed_at=?8 WHERE owner=?1 AND repo=?2 AND number=?3 AND timeline_at=?9 AND timeline_id=?10 AND review_comments_at=?11 AND review_comments_id=?12 AND processed_at=?13",
-			watch.Owner, watch.Repo, watch.Number, progress.TimelineAt, progress.TimelineID, progress.ReviewCommentsAt, progress.ReviewCommentsID, progress.ProcessedAt,
-			watch.TimelineAt, watch.TimelineID, watch.ReviewCommentsAt, watch.ReviewCommentsID, watch.ProcessedAt); err != nil {
-			return outcome{}, err
-		}
-		if err := tx.Commit(); err != nil {
-			return outcome{}, err
-		}
-		return outcome{committed: true, enqueued: enqueued}, nil
+	result, err := submitDatabaseWrite("commit_github_timeline", func(c *Connection) (githubTimelineOutcome, error) {
+		return commitGithubTimelineWith(c, watch, progress, events, credentialLogin)
 	})
 	if err != nil {
 		return false, err
@@ -904,6 +808,147 @@ func CommitGithubTimeline(watch GithubItemWatch, progress GithubItemProgress, ev
 		NotifyMailboxOutboxChanged()
 	}
 	return result.committed, nil
+}
+
+// githubTimelineOutcome is whether a timeline commit kept the watch and
+// whether it enqueued an event.
+type githubTimelineOutcome struct{ committed, enqueued bool }
+
+func commitGithubTimelineWith(c *Connection, watch GithubItemWatch, progress GithubItemProgress, events []MappedGithubEvent, credentialLogin *string) (githubTimelineOutcome, error) {
+	type outcome = githubTimelineOutcome
+	tx, err := c.Begin()
+	if err != nil {
+		return outcome{}, err
+	}
+	defer tx.Rollback()
+	type subscriber struct{ session, role, subscribedAt string }
+	subscribers, err := valuesQueryMap(tx, "SELECT session_id,role,subscribed_at FROM github_watch_subscriptions WHERE owner=?1 AND repo=?2 AND number=?3 ORDER BY session_id",
+		[]any{watch.Owner, watch.Repo, watch.Number}, func(r *sql.Rows) (subscriber, error) {
+			var row subscriber
+			err := r.Scan(&row.session, &row.role, &row.subscribedAt)
+			return row, err
+		})
+	if err != nil {
+		return outcome{}, err
+	}
+	if len(subscribers) == 0 {
+		if _, err := tx.Exec("DELETE FROM github_watch_items WHERE owner=?1 AND repo=?2 AND number=?3", watch.Owner, watch.Repo, watch.Number); err != nil {
+			return outcome{}, err
+		}
+		return outcome{}, tx.Commit()
+	}
+	type selfAction struct {
+		session         string
+		githubEventKind *string
+		githubEventID   *int64
+		startedAtMs     int64
+		completedAtMs   int64
+	}
+	actions, err := valuesQueryMap(tx, "SELECT session_id,github_event_kind,github_event_id,started_at_ms,completed_at_ms FROM github_watch_self_actions WHERE owner=?1 AND repo=?2 AND number=?3",
+		[]any{watch.Owner, watch.Repo, watch.Number}, func(r *sql.Rows) (selfAction, error) {
+			var row selfAction
+			err := r.Scan(&row.session, &row.githubEventKind, &row.githubEventID, &row.startedAtMs, &row.completedAtMs)
+			return row, err
+		})
+	if err != nil {
+		return outcome{}, err
+	}
+	windows := turnWindows{}
+	enqueued := false
+	for _, event := range events {
+		attributed := map[string]struct{}{}
+		for _, a := range actions {
+			if event.GithubID != nil && event.GithubEventKind != nil &&
+				a.githubEventID != nil && *a.githubEventID == *event.GithubID &&
+				sameGithubEventKind(parsedGithubEventKind(a.githubEventKind), event.GithubEventKind) {
+				attributed[a.session] = struct{}{}
+			}
+		}
+		if len(attributed) == 0 && credentialLogin != nil && event.Author != nil &&
+			githubASCIIEqualFold(*credentialLogin, *event.Author) {
+			if at, ok := core.ParseChronoRFC3339(event.Timestamp); ok {
+				ms := at.UnixMilli()
+				for _, a := range actions {
+					if a.githubEventID == nil &&
+						(a.githubEventKind == nil || sameGithubEventKind(parsedGithubEventKind(a.githubEventKind), event.GithubEventKind)) &&
+						ms >= core.SaturatingSubInt64(floorToSecond(a.startedAtMs), 1000) &&
+						ms <= core.SaturatingAddInt64(ceilToSecond(a.completedAtMs), 1000) {
+						attributed[a.session] = struct{}{}
+					}
+				}
+			}
+		}
+		for _, sub := range subscribers {
+			if githubEarlier(event.Timestamp, sub.subscribedAt) {
+				continue
+			}
+			var skip bool
+			if len(attributed) == 0 {
+				timestamp := event.Timestamp
+				skip = authoredDuringSessionTurn(tx, windows, credentialLogin, event.Author, &timestamp, sub.session)
+			} else {
+				_, skip = attributed[sub.session]
+			}
+			if skip {
+				continue
+			}
+			role, err := githubSubscriptionRoleOf(sub.role)
+			if err != nil {
+				return outcome{}, err
+			}
+			if role == GithubSubscriptionRoleCreator {
+				var exists bool
+				if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM mailbox_outbox WHERE event_key=?1 AND target_session_id=?2)", event.Key, sub.session).Scan(&exists); err != nil {
+					return outcome{}, err
+				}
+				if exists {
+					continue
+				}
+			}
+			key := event.Key + ":" + sub.session
+			body := setRecipient(event.Body, role)
+			eventJSON, err := githubMailboxEventJSON(key, body, true, event.Timestamp)
+			if err != nil {
+				return outcome{}, err
+			}
+			stored, err := enqueueGithubEvent(tx, key, sub.session, eventJSON, true)
+			if err != nil {
+				return outcome{}, err
+			}
+			enqueued = enqueued || stored
+		}
+	}
+	if _, err := tx.Exec("UPDATE github_watch_items SET timeline_at=?4,timeline_id=?5,review_comments_at=?6,review_comments_id=?7,processed_at=?8 WHERE owner=?1 AND repo=?2 AND number=?3 AND timeline_at=?9 AND timeline_id=?10 AND review_comments_at=?11 AND review_comments_id=?12 AND processed_at=?13",
+		watch.Owner, watch.Repo, watch.Number, progress.TimelineAt, progress.TimelineID, progress.ReviewCommentsAt, progress.ReviewCommentsID, progress.ProcessedAt,
+		watch.TimelineAt, watch.TimelineID, watch.ReviewCommentsAt, watch.ReviewCommentsID, watch.ProcessedAt); err != nil {
+		return outcome{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return outcome{}, err
+	}
+	return outcome{committed: true, enqueued: enqueued}, nil
+}
+
+// parsedGithubEventKind is a stored kind as Rust reads it
+// (`a.as_deref().and_then(GithubEventKind::parse)`): nil when absent or
+// unknown.
+func parsedGithubEventKind(stored *string) *core.GithubEventKind {
+	if stored == nil {
+		return nil
+	}
+	kind, ok := core.ParseGithubEventKind(*stored)
+	if !ok {
+		return nil
+	}
+	return &kind
+}
+
+// sameGithubEventKind is Option<GithubEventKind> equality.
+func sameGithubEventKind(a, b *core.GithubEventKind) bool {
+	if a == nil || b == nil {
+		return a == nil && b == nil
+	}
+	return *a == *b
 }
 
 type SessionClearState struct {

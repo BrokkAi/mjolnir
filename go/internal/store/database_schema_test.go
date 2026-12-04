@@ -1500,7 +1500,7 @@ func TestGithubRevision167MigratesCreatorsAndSeedsToolCursors(t *testing.T) {
 	}
 	for _, insert := range []string{
 		"INSERT INTO github_watch_subscriptions VALUES ('a','b',3,'missing','participant','2026')",
-		"INSERT INTO github_watch_self_actions VALUES ('a','b',3,'missing','tool',NULL,1,2)",
+		"INSERT INTO github_watch_self_actions VALUES ('a','b',3,'missing','tool',NULL,NULL,1,2)",
 	} {
 		result, err := c.Exec(insert)
 		schemaTestMust(t, err)

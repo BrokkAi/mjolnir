@@ -699,11 +699,37 @@ func (testHost) GithubWatchSnapshot() GithubWatchSnapshot {
 
 func (testHost) GithubEventsEnabled() bool { return true }
 
-func (testHost) GithubTokenForSession(context.Context, string) (*string, error) {
+func (testHost) GithubTokenForRepository(context.Context, string, string, string) (*string, error) {
 	return ptr("test-token"), nil
 }
 
+// scopedHost records the repositories it is asked for credentials for and
+// gives the right credential only for acme/backend.
+type scopedHost struct {
+	mu    sync.Mutex
+	calls []ownerRepo
+}
+
+func (*scopedHost) GithubWatchSnapshot() GithubWatchSnapshot { return testHost{}.GithubWatchSnapshot() }
+
+func (*scopedHost) GithubEventsEnabled() bool { return true }
+
+func (h *scopedHost) GithubTokenForRepository(_ context.Context, owner, repo, _ string) (*string, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.calls = append(h.calls, ownerRepo{Owner: owner, Repo: repo})
+	if owner == "acme" && repo == "backend" {
+		return ptr("test-token"), nil
+	}
+	return ptr("wrong-token"), nil
+}
+
 func saveTool(t *testing.T, sessionID, command, output, status string) {
+	t.Helper()
+	saveToolAt(t, sessionID, command, output, status, 1_767_225_601_000)
+}
+
+func saveToolAt(t *testing.T, sessionID, command, output, status string, completedAt int64) {
 	t.Helper()
 	call := must(json.Marshal(map[string]any{
 		"toolCallId": "call-1", "title": "Run command", "kind": "execute", "status": status,
@@ -711,7 +737,7 @@ func saveTool(t *testing.T, sessionID, command, output, status string) {
 	}))
 	tool := &core.TranscriptItem{
 		StableID: "tool:1", Position: 1,
-		CreatedAtMs: 1_767_225_600_000, LastChangedAtMs: 1_767_225_601_000,
+		CreatedAtMs: 1_767_225_600_000, LastChangedAtMs: completedAt,
 		Body: core.TranscriptBodyTool{
 			Call: core.OpaqueToolCallFromValue(call),
 			TerminalOutputs: []core.TerminalOutputRecord{{
@@ -744,8 +770,8 @@ func seenGithubItem(t *testing.T, number uint64, title, createdAt string, pullRe
 	return parsedGithubItem(t, githubItem(number, number, title, createdAt, pullRequest))
 }
 
-func scanTestActor(host GithubWatchHost, config core.GithubWatchConfig, control pollControl, actor, owner *core.SessionRecord, observedAt map[ownerRepo]int64) error {
-	return scanActor(context.Background(), host, &config, control, actor, owner, observedAt)
+func scanTestActor(host GithubWatchHost, config core.GithubWatchConfig, control pollControl, actor, owner *core.SessionRecord) error {
+	return scanActor(context.Background(), host, &config, control, actor, owner)
 }
 
 func githubSubscriptions(t *testing.T, number int64) []store.GithubWatchSubscription {
@@ -790,7 +816,7 @@ func TestWorkerActionsRegisterOwnerOnExistingAndCreatedItems(t *testing.T) {
 		saveTool(t, entry.actorID, entry.command, output, "completed")
 		item := seenGithubItem(t, entry.number, "item", "2025-12-01T00:00:00Z", false)
 		mustNil(t, store.UpsertGithubSeenItem("acme", "repo", item))
-		mustNil(t, scanTestActor(host, core.DefaultGithubWatchConfig(), alwaysEnabledPollControl(), &actor, &owner, map[ownerRepo]int64{}))
+		mustNil(t, scanTestActor(host, core.DefaultGithubWatchConfig(), alwaysEnabledPollControl(), &actor, &owner))
 		subscribers := githubSubscriptions(t, int64(entry.number))
 		assertEqual(t, len(subscribers), 1, entry.actorID)
 		assertEqual(t, subscribers[0].SessionID, "owner", entry.actorID)
@@ -807,15 +833,27 @@ func TestOpaqueScriptOutputRegistersMatchingFeedCreation(t *testing.T) {
 	saveTool(t, session.ID, "python open.py", "https://github.com/acme/repo/issues/20", "completed")
 	item := seenGithubItem(t, 20, "item", "2026-01-01T00:00:00Z", false)
 	item.Author = "watcher-bot"
-	mustNil(t, store.UpsertGithubSeenItem("acme", "repo", item))
-	api, server := startFakeGithub(t, newFakeGithub(t))
+	fake := newFakeGithub(t)
+	response := githubItem(20, 20, "item", "2026-01-01T00:00:00Z", false)
+	response["user"] = map[string]any{"login": item.Author}
+	fake.mu.Lock()
+	fake.items = append(fake.items, response)
+	fake.mu.Unlock()
+	api, server := startFakeGithub(t, fake)
 	defer server.Close()
 	config := core.DefaultGithubWatchConfig()
 	config.APIBase = api.base
-	mustNil(t, scanTestActor(testHost{}, config, alwaysEnabledPollControl(), &session, &session, map[ownerRepo]int64{}))
+	mustNil(t, scanTestActor(testHost{}, config, alwaysEnabledPollControl(), &session, &session))
 	subscriptions := githubSubscriptions(t, 20)
 	assertEqual(t, len(subscriptions), 1)
 	assertEqual(t, subscriptions[0].Role, store.GithubSubscriptionRoleCreator)
+	fake.mu.Lock()
+	assertTrue(t, slices.Equal(fake.itemRequests, []uint64{20}), "item requests ", fake.itemRequests)
+	fake.mu.Unlock()
+	bogus := saveTestSession(t, "opaque-bogus")
+	saveTool(t, bogus.ID, "python open.py", "https://github.com/acme/repo/issues/999", "completed")
+	mustNil(t, scanTestActor(testHost{}, config, alwaysEnabledPollControl(), &bogus, &bogus))
+	assertTrue(t, !hasToolBatch(t, bogus.ID), "a missing opaque item must not hold the scan")
 }
 
 func TestUnsettledToolIsRetriedAfterItSettles(t *testing.T) {
@@ -830,10 +868,10 @@ func TestUnsettledToolIsRetriedAfterItSettles(t *testing.T) {
 	url := "https://github.com/acme/repo/pull/10"
 	host := testHost{}
 	saveTool(t, session.ID, command, url, "in_progress")
-	mustNil(t, scanTestActor(host, core.DefaultGithubWatchConfig(), alwaysEnabledPollControl(), &session, &session, map[ownerRepo]int64{}))
+	mustNil(t, scanTestActor(host, core.DefaultGithubWatchConfig(), alwaysEnabledPollControl(), &session, &session))
 	assertTrue(t, len(githubSubscriptions(t, 10)) == 0, "an unsettled tool must not subscribe")
 	saveTool(t, session.ID, command, url, "completed")
-	mustNil(t, scanTestActor(host, core.DefaultGithubWatchConfig(), alwaysEnabledPollControl(), &session, &session, map[ownerRepo]int64{}))
+	mustNil(t, scanTestActor(host, core.DefaultGithubWatchConfig(), alwaysEnabledPollControl(), &session, &session))
 	assertEqual(t, len(githubSubscriptions(t, 10)), 1)
 }
 
@@ -850,26 +888,6 @@ func withProjectRepo(session *core.SessionRecord, owner, repo string) {
 		Identities:     map[string]core.RepositoryIdentity{"primary": core.RepositoryIdentityGithub{Owner: owner, Repository: repo}},
 		NetworkSources: map[string]core.NetworkGitSource{},
 	}
-}
-
-func TestOpaqueMissingItemDefersUntilALaterFeedObservation(t *testing.T) {
-	if !runIsolatedChild(t) {
-		return
-	}
-	installIsolatedTestWriter(t)
-	session := store.TestSession("opaque-pending", "project")
-	withProjectRepo(&session, "acme", "repo")
-	mustNil(t, store.SaveSession(&session))
-	saveTool(t, session.ID, "python open.py", "https://github.com/acme/repo/issues/20", "completed")
-	host := testHost{}
-	config := core.DefaultGithubWatchConfig()
-	key := ownerRepo{Owner: "acme", Repo: "repo"}
-	observations := map[ownerRepo]int64{key: 1_767_225_600_000}
-	mustNil(t, scanTestActor(host, config, alwaysEnabledPollControl(), &session, &session, observations))
-	assertTrue(t, hasToolBatch(t, session.ID), "the tool must wait for a later feed observation")
-	observations[key] = 1_767_225_601_000
-	mustNil(t, scanTestActor(host, config, alwaysEnabledPollControl(), &session, &session, observations))
-	assertTrue(t, !hasToolBatch(t, session.ID), "the later observation settles the tool")
 }
 
 func TestCrossRepoCommentHydratesOnlyTheItemAndDeliversReplies(t *testing.T) {
@@ -892,8 +910,8 @@ func TestCrossRepoCommentHydratesOnlyTheItemAndDeliversReplies(t *testing.T) {
 	defer server.Close()
 	config := core.DefaultGithubWatchConfig()
 	config.APIBase = api.base
-	host := testHost{}
-	mustNil(t, scanTestActor(host, config, alwaysEnabledPollControl(), &session, &session, map[ownerRepo]int64{}))
+	host := &scopedHost{}
+	mustNil(t, scanTestActor(host, config, alwaysEnabledPollControl(), &session, &session))
 	state := core.NewStateState()
 	state.Sessions.Insert(session.ID, session)
 	mustNil(t, pollCycle(context.Background(), host, GithubWatchSnapshot{Enabled: true, Config: config, State: state}))
@@ -903,6 +921,15 @@ func TestCrossRepoCommentHydratesOnlyTheItemAndDeliversReplies(t *testing.T) {
 	assertTrue(t, slices.Equal(fake.timelineRequests, []uint64{77}), "timeline requests ", fake.timelineRequests)
 	fake.mu.Unlock()
 	assertEqual(t, len(pendingMailboxEvents(t, 100)), 1)
+	host.mu.Lock()
+	backend := 0
+	for _, call := range host.calls {
+		if call.Owner == "acme" && call.Repo == "backend" {
+			backend++
+		}
+	}
+	host.mu.Unlock()
+	assertTrue(t, backend >= 2, "acme/backend credential requests ", backend)
 }
 
 func TestSubscriberReceivesOtherOwnersExactActionDuringOwnTurn(t *testing.T) {
@@ -919,9 +946,9 @@ func TestSubscriberReceivesOtherOwnersExactActionDuringOwnTurn(t *testing.T) {
 	must(store.CommitGithubWatchRegistration(registration("acme", "repo", &a, 0, item, store.GithubSubscriptionRoleCreator, item.CreatedAt, nil)))
 	host := testHost{}
 	saveTool(t, b.ID, "gh pr comment 10 -R acme/repo --body hello", "https://github.com/acme/repo/pull/10#issuecomment-300", "completed")
-	mustNil(t, scanTestActor(host, core.DefaultGithubWatchConfig(), alwaysEnabledPollControl(), &b, &b, map[ownerRepo]int64{}))
+	mustNil(t, scanTestActor(host, core.DefaultGithubWatchConfig(), alwaysEnabledPollControl(), &b, &b))
 	saveTool(t, worker.ID, "gh pr comment 10 -R acme/repo --body hello", "https://github.com/acme/repo/pull/10#issuecomment-301", "completed")
-	mustNil(t, scanTestActor(host, core.DefaultGithubWatchConfig(), alwaysEnabledPollControl(), &worker, &a, map[ownerRepo]int64{}))
+	mustNil(t, scanTestActor(host, core.DefaultGithubWatchConfig(), alwaysEnabledPollControl(), &worker, &a))
 	mustNil(t, store.SeedGithubTestTurns(b.ID, 1, 2, 1_767_225_600_000))
 	fake := newFakeGithub(t)
 	fake.mu.Lock()
@@ -953,6 +980,39 @@ func TestSubscriberReceivesOtherOwnersExactActionDuringOwnTurn(t *testing.T) {
 	fake.mu.Unlock()
 }
 
+// Hard-won: review round 1: replies and same-ID reviews must survive a long comment tool.
+func TestLongCommentKeepsReplyAndSameIDReview(t *testing.T) {
+	if !runIsolatedChild(t) {
+		return
+	}
+	installIsolatedTestWriter(t)
+	session := saveTestSession(t, "long-comment")
+	item := seenGithubItem(t, 10, "PR", "2025-01-01T00:00:00Z", true)
+	item.UpdatedAt = "2026-01-01T00:00:10Z"
+	mustNil(t, store.UpsertGithubSeenItem("acme", "repo", item))
+	saveToolAt(t, session.ID, "gh pr comment 10 -R acme/repo --body hello",
+		"https://github.com/acme/repo/pull/10#issuecomment-42", "completed", 1_767_225_630_000)
+	mustNil(t, scanTestActor(testHost{}, core.DefaultGithubWatchConfig(), alwaysEnabledPollControl(), &session, &session))
+	fake := newFakeGithub(t)
+	fake.mu.Lock()
+	fake.timelines[10] = []map[string]any{
+		{"event": "commented", "id": 42, "created_at": "2026-01-01T00:00:01Z", "user": map[string]any{"login": "watcher-bot"}, "body": "own"},
+		{"event": "commented", "id": 43, "created_at": "2026-01-01T00:00:10Z", "user": map[string]any{"login": "other"}, "body": "reply"},
+		{"event": "reviewed", "id": 42, "submitted_at": "2026-01-01T00:00:10Z", "user": map[string]any{"login": "watcher-bot"}, "body": "review", "state": "APPROVED"},
+	}
+	fake.mu.Unlock()
+	api, server := startFakeGithub(t, fake)
+	defer server.Close()
+	mustNil(t, pollRepositoryTimelines(context.Background(), "acme", "repo", api))
+	rows := pendingMailboxEvents(t, 100)
+	hasKey := func(part string) bool {
+		return slices.ContainsFunc(rows, func(r store.MailboxOutboxEntry) bool { return strings.Contains(r.EventKey, part) })
+	}
+	assertTrue(t, !hasKey("comment:42"), "the session's own comment must not come back")
+	assertTrue(t, hasKey("comment:43"), "the reply must be delivered")
+	assertTrue(t, hasKey("review:42"), "the review with the same ID must be delivered")
+}
+
 func TestClearFencesInflightRegistrationAndOldWorkerAction(t *testing.T) {
 	if !runIsolatedChild(t) {
 		return
@@ -960,7 +1020,7 @@ func TestClearFencesInflightRegistrationAndOldWorkerAction(t *testing.T) {
 	installIsolatedTestWriter(t)
 	owner := saveTestSession(t, "cleared-owner")
 	worker := saveTestSession(t, "old-worker")
-	saveTool(t, worker.ID, "gh issue comment 10 -R acme/repo --body old", "https://github.com/acme/repo/issues/10#issuecomment-1", "completed")
+	saveToolAt(t, worker.ID, "gh issue comment 10 -R acme/repo --body old", "https://github.com/acme/repo/issues/10#issuecomment-1", "completed", 1_767_225_630_000)
 	item := seenGithubItem(t, 10, "item", "2025-01-01T00:00:00Z", false)
 	mustNil(t, store.UpsertGithubSeenItem("acme", "repo", item))
 	stale := registration("acme", "repo", &owner, 0, item, store.GithubSubscriptionRoleCreator, item.CreatedAt, nil)
@@ -976,7 +1036,7 @@ func TestClearFencesInflightRegistrationAndOldWorkerAction(t *testing.T) {
 	}
 	must(store.ApplyProjectionEvent(owner.ID, 1, "", strings.Repeat("1", 64), &clear))
 	assertTrue(t, !must(store.CommitGithubWatchRegistration(stale)), "a registration from before the clear must be refused")
-	mustNil(t, scanTestActor(testHost{}, core.DefaultGithubWatchConfig(), alwaysEnabledPollControl(), &worker, &owner, map[ownerRepo]int64{}))
+	mustNil(t, scanTestActor(testHost{}, core.DefaultGithubWatchConfig(), alwaysEnabledPollControl(), &worker, &owner))
 	assertTrue(t, len(githubSubscriptions(t, 10)) == 0, "a worker action from before the clear must not subscribe")
 }
 
@@ -997,12 +1057,12 @@ func TestTransientHydrationFailureKeepsToolCursorForRetry(t *testing.T) {
 	config := core.DefaultGithubWatchConfig()
 	config.APIBase = api.base
 	host := testHost{}
-	mustNil(t, scanTestActor(host, config, alwaysEnabledPollControl(), &session, &session, map[ownerRepo]int64{}))
+	mustNil(t, scanTestActor(host, config, alwaysEnabledPollControl(), &session, &session))
 	assertTrue(t, hasToolBatch(t, session.ID), "a failed hydration must keep the tool for retry")
 	fake.mu.Lock()
 	delete(fake.fail, 77)
 	fake.mu.Unlock()
-	mustNil(t, scanTestActor(host, config, alwaysEnabledPollControl(), &session, &session, map[ownerRepo]int64{}))
+	mustNil(t, scanTestActor(host, config, alwaysEnabledPollControl(), &session, &session))
 	assertEqual(t, len(githubSubscriptions(t, 77)), 1)
 }
 
@@ -1018,7 +1078,7 @@ func TestMissingItemDoesNotWedgeScanAndGoneTimelineDoesNotFail(t *testing.T) {
 	defer server.Close()
 	config := core.DefaultGithubWatchConfig()
 	config.APIBase = api.base
-	mustNil(t, scanTestActor(testHost{}, config, alwaysEnabledPollControl(), &session, &session, map[ownerRepo]int64{}))
+	mustNil(t, scanTestActor(testHost{}, config, alwaysEnabledPollControl(), &session, &session))
 	assertTrue(t, !hasToolBatch(t, session.ID), "a missing item must not wedge the scan")
 	assertTrue(t, len(githubSubscriptions(t, 77)) == 0, "a missing item must not subscribe")
 	item := seenGithubItem(t, 78, "gone", "2026-01-01T00:00:00Z", false)
@@ -1041,7 +1101,7 @@ func TestDisabledPollDoesNotCommitScannedTool(t *testing.T) {
 	saveTool(t, session.ID, "gh issue comment 10 -R acme/repo --body hi", "", "completed")
 	item := seenGithubItem(t, 10, "issue", "2025-01-01T00:00:00Z", false)
 	mustNil(t, store.UpsertGithubSeenItem("acme", "repo", item))
-	err := scanTestActor(testHost{}, core.DefaultGithubWatchConfig(), newPollControl(func() bool { return false }), &session, &session, map[ownerRepo]int64{})
+	err := scanTestActor(testHost{}, core.DefaultGithubWatchConfig(), newPollControl(func() bool { return false }), &session, &session)
 	assertTrue(t, err != nil && isGithubEventsDisabled(err), "error ", err)
 	assertTrue(t, len(githubSubscriptions(t, 10)) == 0, "a disabled poll must not subscribe")
 	assertTrue(t, hasToolBatch(t, session.ID), "a disabled poll must keep the tool")

@@ -15,6 +15,98 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/transcript"
 )
 
+func TestSelfActionExactIDIsScopedToEventKind(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "github-watch.sqlite")
+	creator := session("session-1", "project-1")
+	if err := SaveSessionTo(path, &creator); err != nil {
+		t.Fatal(err)
+	}
+	connection, err := openWriter(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer connection.Close()
+	timestamp := "2026-01-01T00:00:00Z"
+	commentKind := core.GithubEventKindComment
+	id := int64(42)
+	reg := GithubWatchRegistration{
+		Owner:        "owner",
+		Repo:         "repo",
+		Number:       1,
+		SessionID:    "session-1",
+		ClearOrdinal: 0,
+		Role:         GithubSubscriptionRoleParticipant,
+		SubscribedAt: timestamp,
+		Kind:         "pull_request",
+		Title:        "title",
+		URL:          "url",
+		CreatedAt:    timestamp,
+		SelfAction: &GithubSelfAction{
+			ToolStableID:    "tool",
+			GithubEventKind: &commentKind,
+			GithubEventID:   &id,
+			StartedAtMs:     0,
+			CompletedAtMs:   1,
+		},
+	}
+	if committed, err := commitGithubWatchRegistrationWith(connection, reg); err != nil || !committed {
+		t.Fatalf("registration committed %v, %v", committed, err)
+	}
+	watch := GithubItemWatch{
+		Owner: "owner", Repo: "repo", Number: 1, Kind: "pull_request", Title: "title", URL: "url",
+		CreatedAt: timestamp, TimelineAt: timestamp, TimelineID: 0, ReviewCommentsAt: timestamp,
+		ReviewCommentsID: 0, ProcessedAt: timestamp, RecordedUpdatedAt: nil,
+	}
+	progress := GithubItemProgress{
+		TimelineAt: timestamp, TimelineID: 42, ReviewCommentsAt: timestamp, ReviewCommentsID: 42, ProcessedAt: timestamp,
+	}
+	review, reviewComment := core.GithubEventKindReview, core.GithubEventKindReviewComment
+	var events []MappedGithubEvent
+	for _, entry := range []struct {
+		key  string
+		kind *core.GithubEventKind
+	}{
+		{"comment", &commentKind},
+		{"review", &review},
+		{"review_comment", &reviewComment},
+		{"lifecycle", nil},
+	} {
+		author := "author"
+		events = append(events, MappedGithubEvent{
+			Key:             entry.key,
+			GithubID:        &id,
+			GithubEventKind: entry.kind,
+			Body:            core.MailboxEventBodyPlainText{Text: entry.key},
+			Author:          &author,
+			Timestamp:       timestamp,
+			Lifecycle:       entry.kind == nil,
+		})
+	}
+	outcome, err := commitGithubTimelineWith(connection, watch, progress, events, nil)
+	if err != nil || outcome != (githubTimelineOutcome{committed: true, enqueued: true}) {
+		t.Fatalf("timeline outcome %+v, %v", outcome, err)
+	}
+	rows, err := connection.Query("SELECT event_key FROM mailbox_outbox ORDER BY event_key")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var keys []string
+	for rows.Next() {
+		var key string
+		if err := rows.Scan(&key); err != nil {
+			t.Fatal(err)
+		}
+		keys = append(keys, key)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"lifecycle:session-1", "review:session-1", "review_comment:session-1"}; !reflect.DeepEqual(keys, want) {
+		t.Fatalf("keys %v, want %v", keys, want)
+	}
+}
+
 func githubTestUpdate(t *testing.T, update string) core.RelayObservation {
 	t.Helper()
 	var decoded acpschema.SessionUpdate
