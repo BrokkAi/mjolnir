@@ -704,6 +704,8 @@ mod model {
         discarded: bool,
         moving: bool,
         move_available: bool,
+        moving_attempt_available: bool,
+        moving_offer_held: bool,
         cleanup_available: bool,
         clear_available: bool,
         crash_available: bool,
@@ -766,6 +768,8 @@ mod model {
                 self.discarded,
                 self.moving,
                 self.move_available,
+                self.moving_attempt_available,
+                self.moving_offer_held,
                 self.cleanup_available,
                 self.clear_available,
                 self.crash_available,
@@ -832,6 +836,7 @@ mod model {
         None,
         CleanupBlocksReceipt,
         RefuseMoving,
+        ProceedWhileMoving,
         ReceiptRevivesClear,
         ReplayClearsNewer,
         ClearLeavesPending,
@@ -865,6 +870,8 @@ mod model {
                 discarded: false,
                 moving: false,
                 move_available: true,
+                moving_attempt_available: true,
+                moving_offer_held: false,
                 cleanup_available: true,
                 clear_available: true,
                 crash_available: true,
@@ -943,7 +950,7 @@ mod model {
             if s.phase == Phase::Idle
                 && !s.row.accepted
                 && s.row.failure.is_none()
-                && !s.moving
+                && (!s.moving || s.moving_attempt_available)
                 && s.life == Life::Running
             {
                 out.push(Action::Offer);
@@ -986,13 +993,16 @@ mod model {
             let mut n = s.clone();
             match action {
                 Action::Offer => {
-                    n.offered_after_clear |= n.cleared_pending;
-                    n.reoffered_after_write_failure |= n.write_failed;
                     n.retry_blocked = false;
                     let pace = step(&mut n.machine, DeliveryEvent::Pace { sweep: true });
                     if !matches!(pace.as_slice(), [DeliveryEffect::Ready]) {
                         return None;
                     }
+                    let DeliveryEffect::Submit { key: _, command_id } =
+                        step(&mut n.machine, DeliveryEvent::Sweep).pop()?
+                    else {
+                        return None;
+                    };
                     let effect = step(
                         &mut n.machine,
                         DeliveryEvent::RecipientObserved {
@@ -1001,14 +1011,23 @@ mod model {
                             unpark: false,
                         },
                     );
-                    if !matches!(effect.as_slice(), [DeliveryEffect::Proceed]) {
-                        return None;
+                    if n.moving {
+                        n.moving_attempt_available = false;
                     }
-                    let DeliveryEffect::Submit { key: _, command_id } =
-                        step(&mut n.machine, DeliveryEvent::Sweep).pop()?
-                    else {
-                        return None;
-                    };
+                    let proceed = matches!(effect.as_slice(), [DeliveryEffect::Proceed])
+                        || (self.0 == Mutant::ProceedWhileMoving && n.moving);
+                    if !proceed {
+                        n.moving_offer_held |=
+                            n.moving && matches!(effect.as_slice(), [DeliveryEffect::HoldMoving]);
+                        step(
+                            &mut n.machine,
+                            DeliveryEvent::AttemptResult(AttemptResult::Retry),
+                        );
+                        n.retry_blocked = true;
+                        return Some(n);
+                    }
+                    n.offered_after_clear |= n.cleared_pending;
+                    n.reoffered_after_write_failure |= n.write_failed;
                     if let Some(first) = &n.first_attempt {
                         n.id_changed |= first != &command_id;
                     } else {
@@ -1161,20 +1180,6 @@ mod model {
                     n.moving_refused =
                         admit(crate::state::SessionState::Closing, false, false, moving)
                             != Admission::Allowed;
-                    if !n.row.accepted || n.phase != Phase::Idle {
-                        n.sent_while_moving |= !matches!(
-                            step(
-                                &mut n.machine,
-                                DeliveryEvent::RecipientObserved {
-                                    moving: true,
-                                    parked: false,
-                                    unpark: false
-                                }
-                            )
-                            .as_slice(),
-                            [DeliveryEffect::HoldMoving]
-                        );
-                    }
                 }
                 Action::NotifyWhileBlocked => {
                     n.pace_checked = true;
@@ -1346,6 +1351,9 @@ mod model {
                 Property::sometimes("clear_with_pending", |_: &Self, s: &State| {
                     s.cleared_pending
                 }),
+                Property::sometimes("moving_offer_held", |_: &Self, s: &State| {
+                    s.moving_offer_held
+                }),
                 Property::sometimes("receipt_write_failure_reoffered", |_: &Self, s: &State| {
                     s.reoffered_after_write_failure
                 }),
@@ -1379,6 +1387,10 @@ mod model {
     #[test]
     fn moving_admission_mutant_is_caught() {
         assert_mutant(Mutant::RefuseMoving, "moving_recipient_holds_mail");
+    }
+    #[test]
+    fn moving_delivery_guard_mutant_is_caught() {
+        assert_mutant(Mutant::ProceedWhileMoving, "moving_recipient_holds_mail");
     }
     // Hard-won: 2b74434f9: a late receipt revived mail discarded by clear.
     #[test]
