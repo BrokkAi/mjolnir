@@ -299,7 +299,7 @@ func (q *ProfileQuota) PrimaryWeeklyWindow() *QuotaWindow {
 	if q.Harness == core.HarnessKindAntigravity {
 		for index := range q.Windows {
 			window := &q.Windows[index]
-			if pool, ok := AntigravityPoolOfWindow(window); window.HasWeeklyPeriodDuration() && ok && pool == AntigravityQuotaPoolGemini {
+			if pool, ok := AntigravityPoolOfWindow(window); window.HasWeeklyPeriodDuration() && ok && pool == core.AntigravityQuotaPoolGemini {
 				return window
 			}
 		}
