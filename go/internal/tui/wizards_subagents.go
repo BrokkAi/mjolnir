@@ -31,12 +31,11 @@ type SubagentDraft struct {
 	orchestratorsConfigured bool
 	// policy is the drafted intent. A harness without sub-agents of its own
 	// shows and submits Native as None; see selected.
-	policy              core.SubagentPolicy
-	chosenPolicy        *core.SubagentPolicy
-	hasRememberedPolicy bool
-	lastMjolnirPolicy   *core.SubagentPolicy
-	combo               chat.ComboBoxState[WizardControl]
-	discovery           *SubagentDiscovery
+	policy            core.SubagentPolicy
+	chosenPolicy      *core.SubagentPolicy
+	lastMjolnirPolicy *core.SubagentPolicy
+	combo             chat.ComboBoxState[WizardControl]
+	discovery         *SubagentDiscovery
 	// harness is the harness of the profile the choice is for, once known.
 	harness *core.HarnessKind
 	// profileID and providerKey are the profile and provider whose remembered
@@ -116,7 +115,7 @@ func (d *SubagentDraft) oracleIndex() int {
 // createOracle is the Oracle choice a Create launch submits: nil leaves it to
 // admission, which resolves the selected provider's default.
 func (d *SubagentDraft) createOracle() *bool {
-	if !d.oracleAvailable() || (d.autoPrimary() && !d.oracleEdited) {
+	if !d.oracleAvailable() || !d.oracleEdited {
 		return nil
 	}
 	enabled := d.oracle
@@ -165,9 +164,9 @@ func (d *SubagentDraft) selected() core.SubagentPolicy {
 }
 
 // createSelection is nil for an untouched Create default, which admission
-// resolves against current capabilities.
+// resolves against the current provider default.
 func (d *SubagentDraft) createSelection() *core.SubagentPolicy {
-	if d.chosenPolicy == nil && !(d.hasRememberedPolicy && d.profileID != nil && *d.profileID != "") {
+	if d.chosenPolicy == nil {
 		return nil
 	}
 	selected := d.selected()
@@ -434,13 +433,6 @@ func (d *SubagentDraft) refreshCreate(profile string, providerKey *string, confi
 	policy := desired
 	if _, unavailable := d.unavailableReason(); desired.UsesMjolnir() && unavailable {
 		policy = core.SubagentPolicy{Mode: core.SubagentPolicyNative}
-	}
-	// When the saved policy cannot be applied on this account, let the daemon
-	// resolve the fallback without replacing the provider choice.
-	d.hasRememberedPolicy = false
-	if remembered != nil {
-		shown := d.shown(&policy)
-		d.hasRememberedPolicy = subagentPolicyEqual(remembered, &shown)
 	}
 	if !subagentPolicyEqual(&d.policy, &policy) {
 		d.policy = policy

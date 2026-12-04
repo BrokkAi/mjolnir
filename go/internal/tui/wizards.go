@@ -527,7 +527,6 @@ func wizardSubagentDraftsEqual(left, right *SubagentDraft) bool {
 		left.orchestratorsConfigured == right.orchestratorsConfigured &&
 		wizardSubagentPoliciesEqual(&left.policy, &right.policy) &&
 		wizardOptionalSubagentPoliciesEqual(left.chosenPolicy, right.chosenPolicy) &&
-		left.hasRememberedPolicy == right.hasRememberedPolicy &&
 		wizardOptionalSubagentPoliciesEqual(left.lastMjolnirPolicy, right.lastMjolnirPolicy) &&
 		left.combo == right.combo &&
 		reflect.DeepEqual(left.discovery, right.discovery) &&
