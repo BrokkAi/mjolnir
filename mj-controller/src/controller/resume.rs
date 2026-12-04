@@ -1027,15 +1027,12 @@ impl Controller {
         };
 
         let checkout = self.state.checkout(session_id)?;
-        let mut legacy_session = session.clone();
-        legacy_session.published_mirror_at_ms = None;
-        let plan =
-            resume_compatibility_with_checkout(&legacy_session, &checkout, &self.config, target_id)
-                .map_err(|reason| anyhow::anyhow!(reason))?;
+        let plan = resume_compatibility_with_checkout(session, &checkout, &self.config, target_id)
+            .map_err(|reason| anyhow::anyhow!(reason))?;
         if checkout.project_directory().is_some() {
             debug_assert!(matches!(
                 plan,
-                ResumePlan::InPlace | ResumePlan::RawToWorkspace
+                ResumePlan::InPlace | ResumePlan::RawToWorkspace | ResumePlan::NeedsDaemonDecision
             ));
             // A raw session resumes from its live checkout. Its accepted
             // snapshot can outlive its configuration entry, so raw preflight
@@ -1050,6 +1047,71 @@ impl Controller {
                 .receipt_key(),
                 repositories: Vec::new(),
             };
+            if describe_conversion && plan == ResumePlan::NeedsDaemonDecision {
+                let reason =
+                    match super::environment::classify_target_loss(self, session_id, executor) {
+                        Ok(super::environment::TargetLossClassification::Lost(_)) => None,
+                        Ok(super::environment::TargetLossClassification::Reachable) => {
+                            Some("the recorded host is reachable; resume it there")
+                        }
+                        Ok(super::environment::TargetLossClassification::Missing) | Err(_) => Some(
+                            "the host is not confirmed lost; restore access and resume it there",
+                        ),
+                    };
+                if let Some(reason) = reason {
+                    bail!(
+                        "{}",
+                        super::worktree::remote_raw_recovery_refusal(session, &checkout, reason)
+                    );
+                }
+                let manifest = &selection
+                    .archive
+                    .as_ref()
+                    .context("selected archive was not verified")?
+                    .manifest;
+                let [repository] = manifest.repositories.as_slice() else {
+                    bail!("a raw checkout can only transition with a single-repository archive");
+                };
+                ensure!(
+                    repository.metadata.review_refs_metadata_only
+                        && repository.metadata.origin_delta.is_none(),
+                    "this older raw checkpoint cannot restore a lost checkout"
+                );
+                let conversion = super::worktree::plan_raw_to_workspace_from_metadata(
+                    session,
+                    &repository.metadata,
+                    &self.config,
+                    executor,
+                )?;
+                // The archive has no current view of the remote's default branch.
+                let default_branch = "unknown".to_owned();
+                let workspace = match session.container_workspace.clone() {
+                    Some(workspace) => workspace,
+                    None => mj_core::targets::new_container_workspace(&session.id)?,
+                };
+                let preview = mj_core::state::RawConversionPreview {
+                    checkout: conversion.checkout,
+                    destination: target_path::join(&workspace, &conversion.destination),
+                    branch: Some("origin default branch".to_owned()),
+                    fetch_url: conversion.source.fetch_url,
+                    push_urls: conversion.source.push_urls,
+                    default_branch,
+                    unpushed_commits: 0,
+                    staged_files: 0,
+                    unstaged_files: 0,
+                    untracked_files: 0,
+                    untracked_bytes: 0,
+                    host_checkout_retained: false,
+                    capture_description: Some(format!(
+                        "History-only checkpoint from {}. If the host is confirmed lost, the original checkout and its local changes cannot be recovered; the session will start from the origin's default branch.",
+                        checkpoint.created_at
+                    )),
+                };
+                return Ok(ResumeRepositorySourcePreflight::ConvertingRawCheckout {
+                    receipt,
+                    preview: Box::new(preview),
+                });
+            }
             // A conversion reads the checkout and its remote so the person
             // sees what will travel. Planning failures (no network remote, an
             // unreachable remote, a dirty submodule) are this preflight's
@@ -3152,8 +3214,13 @@ impl Controller {
             target_id,
         )
             .map_err(|reason| anyhow::anyhow!("{reason}"))?;
+        let history_only_archive = archive_manifest
+            .repositories.iter().any(|repository| repository.metadata.review_refs_metadata_only)
+            && archive_manifest.repositories.iter().all(|repository|
+                repository.metadata.review_refs_metadata_only || repository.metadata.plain_directory);
         let plan = if plan == ResumePlan::NeedsDaemonDecision {
-            if loss.is_some() && matches!(selected_source, RestoreSource::Mirror(_)) {
+            if loss.is_some() && (matches!(selected_source, RestoreSource::Mirror(_))
+                || (matches!(selected_source, RestoreSource::LegacyArchive(_)) && history_only_archive)) {
                 ResumePlan::RawToWorkspace
             } else {
                 bail!("{}", super::worktree::remote_raw_recovery_refusal(
@@ -3166,17 +3233,15 @@ impl Controller {
         let is_history_cutoff_origin_delta =
             super::network_git::manifest_has_history_cutoff_origin_delta(archive_manifest)
                 && super::backend::session_history_cutoff(&previous)?.is_some();
-        let history_only_archive = archive_manifest
-            .repositories
-            .iter()
-            .any(|repository| repository.metadata.review_refs_metadata_only)
-            && archive_manifest.repositories.iter().all(|repository| {
-                repository.metadata.review_refs_metadata_only || repository.metadata.plain_directory
-            });
         let origin_delta = manifest_uses_origin_delta(archive_manifest);
-        if loss.is_some() && is_attached_checkout && plan == ResumePlan::RawToWorkspace && !origin_delta {
+        let lost_raw_history_only = loss.is_some() && is_attached_checkout
+            && plan == ResumePlan::RawToWorkspace && history_only_archive
+            && matches!(selected_source, RestoreSource::LegacyArchive(_));
+        if loss.is_some() && is_attached_checkout && plan == ResumePlan::RawToWorkspace
+            && !origin_delta && !lost_raw_history_only {
             bail!("The selected recovery copy contains no captured Git, and the original raw checkout was lost with its host; its checkout cannot be restored from this copy.");
         }
+
         if origin_delta && plan != ResumePlan::InPlace {
             let originless = archive_manifest.repositories.iter().any(|repository| {
                 repository
@@ -3282,7 +3347,7 @@ impl Controller {
             ResumePlan::InPlace => None,
             ResumePlan::NeedsDaemonDecision => unreachable!("daemon decision resolved above"),
             ResumePlan::RawToWorkspace => Some(ResumeConversion::RawToWorkspace(Box::new(
-                if origin_delta {
+                if origin_delta || lost_raw_history_only {
                     plan_raw_to_workspace_from_origin_delta(
                         &previous,
                         archive_manifest,
@@ -3341,6 +3406,9 @@ impl Controller {
         if loss.is_some() && origin_delta && plan == ResumePlan::RawToWorkspace && is_attached_checkout {
             resume_notices.push("The original checkout was lost with its host. Restored captured Git, including any captured tracked edits; untracked files and submodule changes were not captured.".to_owned());
         }
+        if lost_raw_history_only {
+            resume_notices.push("The original checkout was lost with its host, and its local changes cannot be recovered. Resumed the conversation in a fresh checkout of the origin's default branch.".to_owned());
+        }
         if history_only_archive && !is_attached_checkout {
             resume_notices.push("Resumed from a history-only checkpoint into a fresh workspace checkout; prior workspace Git changes were not saved.".to_owned());
         }
@@ -3377,6 +3445,7 @@ impl Controller {
         // A retired checkout is recreated from the branch and archive below.
         if managed_checkout_present
             && !(origin_delta && plan == ResumePlan::RawToWorkspace)
+            && !lost_raw_history_only
             && let Some(project_directory) = previous_project_directory.as_deref()
         {
             let checkout = self.state.checkout(session_id)?;
@@ -3822,6 +3891,7 @@ impl Controller {
                 .and_then(ResumeConversion::raw_to_workspace)
                 && !transferring_workspace
                 && !origin_delta
+                && !lost_raw_history_only
                 && previous_managed_worktree.is_none()
             {
                 ensure!(
@@ -3902,7 +3972,9 @@ impl Controller {
                 self.state.sessions.get_mut(session_id).unwrap().checkpoint =
                     previous.checkpoint.clone();
             }
-            let restore_repositories = if origin_delta {
+            let restore_repositories = if lost_raw_history_only {
+                false
+            } else if origin_delta {
                 is_history_cutoff_origin_delta
                     || plan == ResumePlan::RawToWorkspace
                     || remote_origin_delta_clone_restore

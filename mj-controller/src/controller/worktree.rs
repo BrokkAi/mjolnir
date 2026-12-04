@@ -5,9 +5,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail, ensure};
 
-#[cfg(test)]
-use mj_core::config::ProjectRepository;
-use mj_core::config::{Config, TargetTemplate};
+use mj_core::config::{Config, ProjectRepository, TargetTemplate};
 use mj_core::local_git::canonical_repository;
 use mj_core::remote_git::{GITHUB_SSH_REWRITE_PREFIXES, Shorthand, uses_github_ssh_rewrite_prefix};
 use mj_core::remove_tree;
@@ -1104,13 +1102,13 @@ pub(super) fn plan_raw_to_workspace_from_metadata(
     config: &Config,
     executor: &impl CommandExecutor,
 ) -> Result<RawToWorkspaceConversion> {
-    let delta = metadata
-        .origin_delta
-        .as_deref()
-        .context("origin delta metadata is missing")?;
     ensure!(
-        !delta.history_cutoff,
-        "a history-cutoff origin-delta archive cannot convert from a raw checkout"
+        metadata
+            .origin_delta
+            .as_deref()
+            .is_some_and(|delta| !delta.history_cutoff)
+            || (metadata.origin_delta.is_none() && metadata.review_refs_metadata_only),
+        "raw recovery requires origin-delta or history-only metadata"
     );
     ensure!(
         !metadata.origin.is_empty(),
@@ -1126,7 +1124,42 @@ pub(super) fn plan_raw_to_workspace_from_metadata(
             metadata.origin
         )
     })?;
-    let project = accepted_project_snapshot(session, config, executor)?;
+    // Older attached sessions may have neither an accepted project snapshot
+    // nor a reachable configured directory. The archive's network origin is
+    // the identity available after host loss; never inspect the missing path.
+    let project = if let Some(project) = session.project.as_deref() {
+        project.clone()
+    } else {
+        let bundle = match session.project_bundle(config) {
+            Some(bundle) => bundle.clone(),
+            None => mj_core::config::ProjectBundle {
+                primary_repo: metadata.id.clone(),
+                repositories: vec![ProjectRepository {
+                    id: metadata.id.clone(),
+                    github: None,
+                    local: session
+                        .checkout()
+                        .project_directory()
+                        .map(std::borrow::Cow::into_owned),
+                    destination: metadata.relative_destination.clone(),
+                    git_ref: None,
+                    mbx_namespace: None,
+                }],
+            },
+        };
+        ensure!(
+            bundle.repositories.len() == 1,
+            "a raw checkout can only transition with a single-repository bundle"
+        );
+        let identity = RepositoryIdentity::from_remote(&metadata.origin)
+            .context("archived origin has no network identity")?;
+        ProjectBundleSnapshot {
+            identities: [(bundle.primary_repo.clone(), identity)].into(),
+            bundle,
+            network_sources: Default::default(),
+            plain_directories: Default::default(),
+        }
+    };
     ensure!(
         !project.primary_is_plain_directory(),
         "a directory project without a committed Git checkout cannot move into a target"

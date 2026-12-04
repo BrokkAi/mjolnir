@@ -33,7 +33,11 @@ fn isolated_restore_source_test(name: &str) -> bool {
     let test = IsolatedTest::new(test_name(module_path!(), name))
         .env(CHILD, "1")
         .isolated_store(dir.path());
-    let test = if name == "removed_raw_host_previews_the_selected_mirror_without_a_source_probe" {
+    let test = if matches!(
+        name,
+        "removed_raw_host_previews_the_selected_mirror_without_a_source_probe"
+            | "lost_raw_legacy_archive_restores_history_on_fresh_origin"
+    ) {
         test.env(
             "MJ_WORKER_BINARY",
             mj_core::test_hooks::fake_worker_dispatcher(),
@@ -6206,5 +6210,231 @@ fn removed_raw_host_previews_the_selected_mirror_without_a_source_probe() {
             .as_deref()
             .unwrap()
             .contains("untracked files")
+    );
+}
+
+#[test]
+fn lost_raw_legacy_archive_restores_history_on_fresh_origin() {
+    if !isolated_restore_source_test("lost_raw_legacy_archive_restores_history_on_fresh_origin") {
+        return;
+    }
+    let _writer = crate::database::install_isolated_test_writer();
+    let (checkout, _remote_parent, remote) = checkout_with_network_remote();
+    let executor = FixtureRemoteExecutor {
+        remote: remote.clone(),
+    };
+    let origin_head =
+        crate::controller::test_support::test_git(checkout.path(), &["rev-parse", "HEAD"]);
+    std::fs::write(checkout.path().join("nested/file.txt"), "lost commit\n").unwrap();
+    crate::controller::test_support::test_git(checkout.path(), &["add", "nested/file.txt"]);
+    crate::controller::test_support::test_git(checkout.path(), &["commit", "-m", "lost"]);
+    std::fs::write(checkout.path().join("nested/file.txt"), "lost edit\n").unwrap();
+    let mut session = raw_session_on("lost-host", &checkout.path().to_string_lossy());
+    session.state = SessionState::Error;
+    session.machine_id = Some(mj_core::config::MachineId::new("lost-host").unwrap());
+    session.target = Some(Box::new(TargetLocator::SshBare {
+        host: "gone.example.test".into(),
+        workspace: format!("/lost/{}", session.id).into(),
+        worker_id: None,
+    }));
+    let mut bundle = local_bundle(checkout.path());
+    bundle.primary_repo = "accepted".into();
+    bundle.repositories[0].id = "accepted".into();
+    bundle.repositories[0].destination = "destination".into();
+    // This predates accepted project snapshots; its configured source path
+    // disappears with the host before preflight.
+    assert!(session.project.is_none());
+    let snapshot = mj_checkpoint::archive::collect_git_metadata_snapshot(
+        &SystemGit,
+        checkout.path(),
+        &mj_checkpoint::archive::GitCollectionSpec {
+            id: super::super::checkpoint::HOST_CHECKOUT_REPOSITORY.into(),
+            relative_destination: "source".into(),
+            history: mj_checkpoint::archive::GitHistoryMode::NoBundle,
+            origin_override: None,
+        },
+    )
+    .unwrap();
+    assert!(snapshot.metadata.review_refs_metadata_only);
+    let temp = tempfile::tempdir().unwrap();
+    let native_path = PathBuf::from("sessions/2026/08/09/rollout-native-session.jsonl");
+    let input = crate::controller::test_support::checkpoint_archive_input(
+        &session.id,
+        0,
+        vec![snapshot],
+        vec![mj_checkpoint::archive::NativeArtifact {
+            relative_path: native_path.clone(),
+            data: b"history\n".to_vec().into(),
+            mode: 0o600,
+        }],
+    );
+    session.checkpoint = Some(Box::new(
+        crate::controller::test_support::write_checkpoint_archive_input(
+            temp.path(),
+            &session.id,
+            &input,
+        ),
+    ));
+    let id = session.id.clone();
+    let mut config = resume_compatibility_config();
+    config.bundles.insert(session.bundle_id.clone(), bundle);
+    let mut controller = Controller {
+        config,
+        state: State {
+            environment_owners: [(id.clone(), id.clone())].into(),
+            sessions: [(id.clone(), session)].into(),
+            ..State::default()
+        },
+    };
+    crate::database::save_state(&controller.state).unwrap();
+    std::fs::remove_dir_all(checkout.path()).unwrap();
+    let result = controller
+        .preflight_resume_repository_sources_with_token(&id, "podman", None, &executor)
+        .unwrap();
+    let ResumeRepositorySourcePreflight::ConvertingRawCheckout { preview, .. } = result else {
+        panic!("missing history-only preview")
+    };
+    assert!(
+        preview
+            .capture_description
+            .as_deref()
+            .unwrap()
+            .contains("local changes cannot be recovered")
+    );
+    let verified = verify_resume_checkpoint(
+        &id,
+        controller.state.sessions[&id].checkpoint.as_ref().unwrap(),
+    )
+    .unwrap();
+    let conversion = plan_raw_to_workspace_from_origin_delta(
+        &controller.state.sessions[&id],
+        &verified.manifest,
+        &controller.config,
+        &executor,
+    )
+    .unwrap();
+    let mut without_bundle = controller.config.clone();
+    without_bundle.bundles.clear();
+    let fallback = plan_raw_to_workspace_from_origin_delta(
+        &controller.state.sessions[&id],
+        &verified.manifest,
+        &without_bundle,
+        &executor,
+    )
+    .unwrap();
+    assert_eq!(fallback.source.fetch_url, FIXTURE_FETCH_URL);
+    let mut converted = controller.state.sessions[&id].clone();
+    super::super::worktree::apply_raw_to_workspace(&mut converted, &conversion).unwrap();
+    assert!(converted.project_directory.is_none());
+    let workspace = temp.path().join("workspace");
+    std::fs::create_dir(&workspace).unwrap();
+    let target = workspace.join("destination");
+    let clone = Command::new("git")
+        .arg("clone")
+        .arg(&remote)
+        .arg(&target)
+        .output()
+        .unwrap();
+    assert!(
+        clone.status.success(),
+        "{}",
+        String::from_utf8_lossy(&clone.stderr)
+    );
+    let home = temp.path().join("home");
+    mj_checkpoint::checkpoint::restore_checkpoint(
+        &mj_checkpoint::checkpoint::CheckpointRestoreSpec {
+            archive_path: verified.archive_path,
+            workspace_root: workspace,
+            report_root: None,
+            relay_root: temp.path().join("relay"),
+            harness_home: home.clone(),
+            restore_repositories: false,
+            restore_native: true,
+            queue_policy: mj_checkpoint::checkpoint::QueueRestorePolicy::Restore,
+            primary_repository_root: Some(target.clone()),
+        },
+        &SystemGit,
+    )
+    .unwrap();
+    assert_eq!(
+        crate::controller::test_support::test_git(&target, &["rev-parse", "HEAD"]),
+        origin_head
+    );
+    assert_eq!(
+        std::fs::read_to_string(target.join("nested/file.txt")).unwrap(),
+        "base\n"
+    );
+    assert_eq!(std::fs::read(home.join(native_path)).unwrap(), b"history\n");
+    let loss = match super::super::environment::classify_target_loss(&controller, &id, &executor)
+        .unwrap()
+    {
+        super::super::environment::TargetLossClassification::Lost(loss) => *loss,
+        other => panic!("expected confirmed loss, got {other:?}"),
+    };
+    let profile_dir = tempfile::tempdir().unwrap();
+    controller.config.profiles.insert(
+        "codex".into(),
+        HarnessProfile::new(mj_core::config::HarnessKind::Codex, profile_dir.path()),
+    );
+    let accepted = std::sync::atomic::AtomicBool::new(false);
+    struct StopAfterAdmission<'a> {
+        accepted: &'a std::sync::atomic::AtomicBool,
+        git: FixtureRemoteExecutor,
+    }
+    impl CommandExecutor for StopAfterAdmission<'_> {
+        fn execute(&self, command: &CommandSpec) -> Result<CommandOutput> {
+            if self.accepted.load(std::sync::atomic::Ordering::SeqCst) {
+                anyhow::bail!("stop after resume admission")
+            }
+            self.git.execute(command)
+        }
+        fn execute_without_deadline(&self, command: &CommandSpec) -> Result<CommandOutput> {
+            self.execute(command)
+        }
+        fn execute_with_stdin_without_deadline(
+            &self,
+            command: &CommandSpec,
+            _: &mut (dyn std::io::Read + Send),
+        ) -> Result<CommandOutput> {
+            self.execute(command)
+        }
+        fn cancellation_requested_without_deadline(&self) -> bool {
+            false
+        }
+        fn pause_deadline(&self) -> mj_core::targets::DeadlinePause {
+            mj_core::targets::DeadlinePause::none()
+        }
+    }
+    let resume_executor = StopAfterAdmission {
+        accepted: &accepted,
+        git: FixtureRemoteExecutor {
+            remote: remote.clone(),
+        },
+    };
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let result = runtime.block_on(crate::controller::test_support::worker_test_scope_async(
+        &id,
+        controller.resume_session_with_confirmed_loss(
+            &id,
+            "codex",
+            "podman",
+            SessionResumeOptions {
+                additional_mounts: None,
+                resource_allocation: None,
+                discard_queue: false,
+            },
+            None,
+            Some(loss),
+            &resume_executor,
+            || accepted.store(true, std::sync::atomic::Ordering::SeqCst),
+        ),
+    ));
+    assert!(
+        accepted.load(std::sync::atomic::Ordering::SeqCst),
+        "history-only Resume did not admit conversion: {:?}",
+        result.err().map(|error| format!("{error:#}"))
     );
 }
