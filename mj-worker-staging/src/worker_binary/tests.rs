@@ -927,7 +927,9 @@ fn warming_pins_the_sources_for_the_next_daemon_without_taking_its_snapshot() {
 }
 
 /// Collection must not run while another process is choosing or publishing a
-/// pin, and must not remove a pin that is linked elsewhere.
+/// pin, and must not remove a pin that is linked elsewhere (link counts are
+/// read only on Unix).
+#[cfg(unix)]
 #[test]
 fn pinned_worker_collection_waits_for_users_and_keeps_shared_pins() {
     let directory = tempfile::tempdir().unwrap();
