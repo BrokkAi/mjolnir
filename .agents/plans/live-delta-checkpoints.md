@@ -308,6 +308,10 @@ To see it working, in an isolated test instance named `live-ckpt`:
   Rationale: the end-to-end run showed the conversation continuing correctly, but nothing tells the user that the restore point predates any loss window (found while finishing the real-loss scenario).
   Date/Author: 2026-12-03, plan author.
 
+- Decision: the daemon's Tokio worker threads get a larger stack in debug builds only (`#[cfg(debug_assertions)]`), sized from the measured worst case with headroom. The container-to-local Move crash is a pre-existing, debug-only overflow of cumulative nested poll frames. Unoptimized debug polls of the Move, checkpoint export and relay decoding each take 200–700 KB. The base commit 0c89ac158 crashes the same way, and a release build completes the same Move. Boxing futures shrank their stored size, but not their poll frames. Supervising each relay sync as a task grew the frames, and moving all relay decoding to the blocking pool would tax every production relay response. Release builds keep the default stack.
+  Rationale: fix the debug crash without adding production cost (evidence from the Move-fix slice).
+  Date/Author: 2026-12-03, plan author.
+
 ## Outcomes & Retrospective
 
 Not started.
