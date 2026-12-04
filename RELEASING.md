@@ -21,6 +21,59 @@ There are no generated notices or copied package assets to update or commit.
 Cargo includes the shared project LICENSE and README directly in source
 packages. Runtime guides live in the controller crate that embeds them.
 
+## Preflight without publishing
+
+A preparation merge that must not publish carries `[release-preflight]` in its
+merge-commit subject. The daemon image workflow keeps the merge from moving
+`ghcr.io/brokkai/mjolnir/daemon:latest`, and the scheduled Nightly workflow
+leaves the commit for the release phase instead of tagging it. Pushes to a
+topic branch do not match the image, Nightly, or documentation publication
+triggers.
+
+After the preparation merge, dispatch the release workflow at the exact release
+commit with the proposed tag:
+
+```sh
+gh workflow run release.yml --ref master -f preflight_tag=vX.Y.Z
+```
+
+A `preflight_tag` run executes CI, every platform build and archive assembly,
+release notices, crate packaging, npm tarball generation and its Linux install
+smoke test, and both daemon-image architectures. It uploads those results as
+short-lived Actions artifacts and writes `release-preflight-vX.Y.Z` with the
+exact commit. It does not create a tag or GitHub Release, push a container tag,
+dispatch registry publishing, or send the Discord announcement. Re-run this
+mode after any change to release inputs; the tag-triggered release below remains
+the only publication trigger.
+
+Every platform archive contains `release-manifest.json`, which names the tag,
+workspace version, exact Git commit, target triple, payload paths, SHA-256
+digests and Unix modes. Preflight downloads every uploaded Actions artifact and
+checks those manifests. A publishing run uploads a private draft, re-downloads
+every draft asset and compares it byte-for-byte with the staged artifacts
+before it can publish the release.
+
+## Destinations and publishing identities
+
+A release publishes:
+
+- one GitHub Release with five platform archives, their SHA-256 sidecars and
+  `daemon-image.txt`, which also becomes the latest-release update feed;
+- all 34 publishable workspace crates on crates.io, in dependency order;
+- the `@brokkai/mjolnir` npm wrapper after its four platform packages;
+- the multi-architecture `ghcr.io/brokkai/mjolnir/daemon:<version>` image; and
+- an updated `BrokkAi/homebrew-tap` formula through that repository's own
+  scheduled workflow.
+
+GitHub assets and the package manifest use the release repository's
+`GITHUB_TOKEN`. Crates.io uses the `crates-io` environment with crates.io
+Trusted Publishing and OIDC. npm uses the `npm-publish` environment with npm
+Trusted Publishing, OIDC and provenance. The daemon image uses
+`GITHUB_TOKEN` with `packages: write`. Homebrew uses the tap repository's own
+`GITHUB_TOKEN`. The Discord announcement is optional and non-blocking. The
+documentation site deploys separately from master path-filtered changes and is
+not a release destination.
+
 ## Release the prepared commit
 
 Tag the prepared commit with its version and push the tag:

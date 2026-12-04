@@ -66,6 +66,10 @@ on:
         description: Whether to move the floating :latest tag, "true" or "false".
         type: string
         default: 'true'
+      publish:
+        description: Whether to push image bytes and tags, "true" or "false".
+        type: string
+        default: 'true'
       # A release backfill runs from master and builds an older tag's commit.
       commit:
         description: Commit to build; empty builds the triggering commit.
@@ -90,6 +94,12 @@ env:
 jobs:
   build:
     name: Build ${{ matrix.arch }}
+    # A phase-boundary preparation merge may carry this marker so a version
+    # commit does not move master's floating image before publication. Tags,
+    # schedules, direct dispatches, and reusable release calls are unaffected.
+    if: >-
+      github.event_name != 'push' || github.ref != 'refs/heads/master' ||
+      !contains(github.event.head_commit.message || '', '[release-preflight]')
     strategy:
       fail-fast: false
       matrix:
@@ -145,8 +155,32 @@ jobs:
 
       # Each runner is native for its own platform, so no QEMU emulation is
       # involved. Buildx passes TARGETARCH to the build automatically.
+      - name: Build without publishing
+        if: inputs.publish == 'false'
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: containers/Containerfile.daemon
+          platforms: ${{ matrix.platform }}
+          pull: true
+          provenance: false
+          no-cache: ${{ github.event_name == 'schedule' }}
+          cache-from: type=registry,ref=${{ steps.image.outputs.name }}:buildcache-${{ matrix.arch }}
+          labels: |
+            org.opencontainers.image.title=Mjolnir daemon
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.description=Mjolnir daemon and portable session worker
+            org.opencontainers.image.licenses=GPL-3.0-only
+            org.brokk.mjolnir.revision=${{ env.REVISION }}
+          build-args: |
+            MJ_BUILD_REVISION=${{ env.REVISION }}
+            MJ_WORKER_INPUTS_ID=${{ steps.worker.outputs.inputs }}
+            MJ_WORKER_BUILD_ID=${{ steps.worker.outputs.build }}
+          outputs: type=cacheonly
+
       - name: Build and push by digest
         id: build
+        if: inputs.publish != 'false'
         uses: docker/build-push-action@v7
         with:
           context: .
@@ -177,6 +211,7 @@ jobs:
           outputs: type=image,name=${{ steps.image.outputs.name }},push-by-digest=true,name-canonical=true,push=true
 
       - name: Export digest
+        if: inputs.publish != 'false'
         shell: bash
         env:
           DIGEST: ${{ steps.build.outputs.digest }}
@@ -186,6 +221,7 @@ jobs:
           touch "/tmp/digests/${DIGEST#sha256:}"
 
       - name: Upload digest
+        if: inputs.publish != 'false'
         uses: actions/upload-artifact@v7
         with:
           name: digest-${{ matrix.arch }}
@@ -196,6 +232,7 @@ jobs:
   merge:
     name: Publish manifest
     needs: build
+    if: inputs.publish != 'false'
     runs-on: ubuntu-latest
     outputs:
       digest: ${{ steps.publish.outputs.digest }}
