@@ -9001,6 +9001,24 @@ mod local_handback_retry_tests {
         serde_json::from_str(reply["result"]["message"].as_str().unwrap()).unwrap()
     }
 
+    async fn wait_for_daemon_queue(endpoint: &SubagentEndpoint, request_id: &str) {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if endpoint
+                    .snapshot()
+                    .0
+                    .iter()
+                    .any(|request| request.request_id == request_id)
+                {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("the request reaches the daemon queue");
+    }
+
     /// A retried request id returns the reply the caller already got, even
     /// after the turn ended; it never records a second handback or reports
     /// that no turn is running.
@@ -9050,17 +9068,7 @@ mod local_handback_retry_tests {
             let mut body = serde_json::to_vec(&handback_request("report-1", "done")).unwrap();
             body.push(b'\n');
             write.write_all(&body).await.unwrap();
-            for _ in 0..200 {
-                if endpoint
-                    .snapshot()
-                    .0
-                    .iter()
-                    .any(|request| request.request_id == "report-1")
-                {
-                    break;
-                }
-                tokio::task::yield_now().await;
-            }
+            wait_for_daemon_queue(&endpoint, "report-1").await;
             served.abort();
         }
         relay
@@ -9080,9 +9088,7 @@ mod local_handback_retry_tests {
         let mut body = serde_json::to_vec(&handback_request("report-1", "done")).unwrap();
         body.push(b'\n');
         write.write_all(&body).await.unwrap();
-        for _ in 0..50 {
-            tokio::task::yield_now().await;
-        }
+        wait_for_daemon_queue(&endpoint, "report-1").await;
         served.abort();
         let (queued, completions) = endpoint.snapshot();
         assert!(
