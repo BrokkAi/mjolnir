@@ -846,6 +846,9 @@ pub fn placement_no_longer_configured(
     if !recorded_placement_is_remote(locator) {
         return false;
     }
+    if config.machines.contains_key(machine) {
+        return false;
+    }
     // SSH locators retain the host, but not the connection's user or port.
     // A matching host may be a renamed machine, so do not infer its loss.
     let host = match locator {
@@ -1549,6 +1552,30 @@ mod tests {
             session.machine_id.as_ref(),
             &controller.config
         ));
+        if let mj_core::config::Machine::Ssh { ssh, .. } = controller
+            .config
+            .machines
+            .get_mut(session.machine_id.as_ref().unwrap())
+            .unwrap()
+        {
+            ssh.host = "new.example.test".into();
+        } else {
+            panic!("expected SSH machine");
+        }
+        assert!(!placement_no_longer_configured(
+            session.target.as_deref(),
+            &session.target_template_id,
+            session.machine_id.as_ref(),
+            &controller.config
+        ));
+        if let mj_core::config::Machine::Ssh { ssh, .. } = controller
+            .config
+            .machines
+            .get_mut(session.machine_id.as_ref().unwrap())
+            .unwrap()
+        {
+            ssh.host = "box.example.test".into();
+        }
         controller.config.targets.clear();
         assert!(!placement_no_longer_configured(
             session.target.as_deref(),

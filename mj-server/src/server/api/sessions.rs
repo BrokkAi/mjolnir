@@ -570,11 +570,15 @@ pub(super) async fn resume(
     let (action, response) = {
         let snapshot = state.snapshot_rx.borrow();
         let session = require_session_record(&snapshot, &session_id)?;
-        if !session.capabilities.resume {
-            return Err(ApiFailure::conflict(resume_refusal(session)));
-        }
-        // Failed sessions can repair their retained environment without an archive.
-        if !session.has_resume_source() {
+        // A live session or retained Move needs daemon-side loss classification.
+        // Other sessions with no recovery source can still be refused immediately.
+        if !session.lifecycle.is_dashboard_visible()
+            && !session
+                .move_recovery
+                .as_ref()
+                .is_some_and(|move_state| move_state.environment_retained)
+            && !session.has_resume_source()
+        {
             return Err(ApiFailure::conflict(no_checkpoint_refusal(session)));
         }
         let resolved = |named: Option<String>, recorded: &str, field: &str| match named {
@@ -662,6 +666,7 @@ async fn await_resume_started(state: &ServerState, session_id: &str) {
 }
 
 /// Why a session cannot be resumed, in words the caller can act on.
+#[cfg(test)]
 pub(super) fn resume_refusal(session: &ViewerSession) -> String {
     // The same Move facts that withdrew the Resume capability.
     if let Some(recovery) = session

@@ -1933,7 +1933,7 @@ mod admission_tests {
         );
         assert!(hint.contains("live checkpoint"), "{hint}");
         assert!(
-            hint.contains("mj resume recovery-move --target local"),
+            hint.contains("mj resume --session recovery-move --target local"),
             "{hint}"
         );
         let error = state

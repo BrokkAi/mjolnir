@@ -3591,7 +3591,7 @@ fn move_confirmation_defers_queue_and_interruption_to_the_controller() {
     assert!(
         error
             .message
-            .contains("mj resume session-1 --target podman")
+            .contains("mj resume --session session-1 --target <target>")
     );
     let mut locked_preparation = preparation.clone();
     locked_preparation.locked_queue = Some(ResumeQueueDisposition::Start);

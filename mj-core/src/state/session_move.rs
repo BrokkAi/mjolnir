@@ -366,11 +366,11 @@ impl MovePreparation {
         };
         let destination = match self.selection.target_template_id.as_deref() {
             Some(target) if target != self.source_target_template_id => format!(
-                "Run `mj resume {} --target {target}`.",
+                "Run `mj resume --session {} --target {target}`.",
                 self.selection.session_id
             ),
             _ => format!(
-                "Run `mj resume {} --target <target>` with a target other than {}.",
+                "Run `mj resume --session {} --target <target>` with a target other than {}.",
                 self.selection.session_id, self.source_target_template_id
             ),
         };

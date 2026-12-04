@@ -1400,6 +1400,7 @@ export interface MoveSelection {
 }
 
 export interface MovePreparation {
+  recovery_hint?: string | null;
   container_upgrade?: ContainerUpgradePreview;
   destination_checks?: DestinationChecks;
   route_preview?: RoutePreview;

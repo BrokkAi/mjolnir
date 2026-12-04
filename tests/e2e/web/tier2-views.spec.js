@@ -388,6 +388,7 @@ test('move from a gone source shows the Resume command without confirmation', as
   }));
   server.handle('POST', '/api/v1/moves/prepare', ({ entry }) => ({ json: {
     source_recovery: { created_at: '2026-12-04T12:00:00Z', live_checkpoint: true },
+    recovery_hint: 'Source host is gone. Run `mj resume --session s1 --target pod`.',
     selection: entry.body, source_profile_id: 'p1', source_target_template_id: 'localhost',
     cross_harness: false, active: false, queued_commands: [], fingerprint: '', operation_id: '',
   } }));
@@ -398,7 +399,7 @@ test('move from a gone source shows the Resume command without confirmation', as
     await page.getByRole('menuitem', { name: 'Move…' }).click();
     await page.getByLabel('Target').selectOption('pod');
     await page.getByRole('button', { name: 'Prepare move' }).click();
-    await expect(page.getByText(/mj resume s1 --target pod/)).toBeVisible();
+    await expect(page.getByText(/mj resume --session s1 --target pod/)).toBeVisible();
     await expect(page.getByRole('button', { name: 'Confirm move' })).toHaveCount(0);
     await guards.assertClean();
   } finally {

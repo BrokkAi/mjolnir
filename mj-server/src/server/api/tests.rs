@@ -7295,23 +7295,63 @@ async fn resume_response_waits_until_a_stale_stopped_snapshot_shows_the_operatio
 }
 
 #[tokio::test]
-async fn resuming_a_running_session_is_refused_with_the_reason() {
-    let (app, _actions, _snapshot_tx, _bundles) = api_app(Arc::new(FakeBackend::default()), |_| {});
-    let response = app
-        .oneshot(
-            bearer(Request::post("/api/v1/sessions/session-1/resume"))
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::CONFLICT);
-    let body = json_body(response).await;
-    let error = body["error"].as_str().unwrap().to_owned();
-    assert!(
-        error.contains("already running") && !error.contains("close"),
-        "unexpected refusal: {error}"
-    );
+async fn resume_defers_running_and_failed_sessions_to_daemon() {
+    for state in ["running", "disconnected", "error"] {
+        let (app, mut actions, snapshot_tx, _) =
+            api_app(backend_holding_the_session_workspace(), |snapshot| {
+                let session = &mut snapshot.sessions[0];
+                session.state = state.into();
+                session.capabilities.resume = false;
+                if state == "error" {
+                    session.lifecycle = ViewerLifecycleCategory::Failed;
+                    session.move_recovery = Some(Box::new(crate::server::ViewerMoveRecovery {
+                        failure_notice: None,
+                        oracle: None,
+                        oracle_choice: None,
+                        operation_id: "move-a".into(),
+                        source_profile_id: "destination".into(),
+                        source_target_template_id: "destination".into(),
+                        destination_profile_id: "fake".into(),
+                        destination_target_template_id: "localhost".into(),
+                        phase: "failed".into(),
+                        queue: "discard".into(),
+                        clear_resource_allocation: false,
+                        source_additional_mounts: Vec::new(),
+                        source_resource_allocation: None,
+                        destination_additional_mounts: Vec::new(),
+                        destination_resource_allocation: None,
+                        checkpoint_retained: true,
+                        environment_retained: true,
+                        destination_ready: false,
+                        queue_admission_started: false,
+                        queue_admission_finished: false,
+                    }));
+                }
+            });
+        let response = mj_core::runtime::spawn(
+            app.oneshot(
+                bearer(Request::post("/api/v1/sessions/session-1/resume"))
+                    .body(Body::empty())
+                    .unwrap(),
+            ),
+        );
+        let request = actions.recv().await.unwrap();
+        assert!(matches!(request.action, ControllerAction::Resume { .. }));
+        snapshot_tx.send_modify(|snapshot| {
+            snapshot.sessions[0].lifecycle = ViewerLifecycleCategory::Live;
+        });
+        request
+            .reply
+            .send(ActionOutcome::Accepted {
+                session_id: None,
+                notice: None,
+            })
+            .unwrap();
+        assert_eq!(
+            response.await.unwrap().unwrap().status(),
+            StatusCode::ACCEPTED
+        );
+    }
 }
 
 /// `close` is gone (2e3077d9). A resume refused because the session is

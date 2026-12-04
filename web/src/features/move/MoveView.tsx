@@ -634,8 +634,7 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
               <h2 className="text-sm font-semibold text-fg">Preparation</h2>
               {preparation.source_recovery ? (
                 <p className="rounded-lg border border-warn/40 bg-warn/10 p-3 text-sm text-warn">
-                  Source host is gone. Resume will restore from the {preparation.source_recovery.live_checkpoint ? 'live checkpoint' : 'checkpoint archive'} taken at{' '}
-                  {preparation.source_recovery.created_at}; later work is not included. Run `mj resume {preparation.selection.session_id} --target {preparation.selection.target_template_id || preparation.source_target_template_id}`.
+                  {preparation.recovery_hint}
                 </p>
               ) : <>
               <p className="text-sm text-fg">
