@@ -43,6 +43,8 @@ pub mod lock_wait;
 pub mod logging;
 pub mod mailbox;
 pub mod model_catalog;
+#[cfg(test)]
+pub(crate) mod model_check;
 pub mod move_workspace;
 pub mod native_agent;
 pub mod path_completion;
