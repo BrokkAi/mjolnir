@@ -373,6 +373,9 @@ fn run_relay_coordinator(
         )
         .await?;
         let mut wakes_open = true;
+        // Preserves a dispatch wake consumed during work capture so the
+        // coordinator's wake arm still runs and advances `checkpoint_watermark`.
+        let mut wake_pending = false;
         // A monotonic deadline keeps unrelated events and wall-clock changes from
         // restarting the wait. Only the persisted wall deadline crosses restarts.
         let mut capacity_timer: Option<(i64, tokio::time::Instant)> = None;
@@ -407,6 +410,7 @@ fn run_relay_coordinator(
                 let mut capturing = capture.as_ref().map(|observer| Capture {
                     observer,
                     wakes: &mut dispatch_wakes,
+                    wake_pending: &mut wake_pending,
                 });
                 if Box::pin(settle_antigravity_turn(
                     &relay,
@@ -554,7 +558,9 @@ fn run_relay_coordinator(
                         // chatter cannot starve the startup decision.
                         let queued = events.len();
                         let mut capturing = capture.as_ref().map(|observer| Capture {
-                            observer, wakes: &mut dispatch_wakes,
+                            observer,
+                            wakes: &mut dispatch_wakes,
+                            wake_pending: &mut wake_pending,
                         });
                         if record_queued_runtime_events(
                             &relay, &mut in_flight, &mut events, &mut session_configuration,
@@ -598,7 +604,14 @@ fn run_relay_coordinator(
                         message: cause,
                     }));
                 }
-                wake = dispatch_wakes.recv(), if wakes_open => {
+                wake = async {
+                    if wake_pending {
+                        Some(())
+                    } else {
+                        dispatch_wakes.recv().await
+                    }
+                }, if wake_pending || wakes_open => {
+                    wake_pending = false;
                     if wake.is_none() {
                         wakes_open = false;
                     } else {
@@ -613,6 +626,7 @@ fn run_relay_coordinator(
                         let mut capturing = capture.as_ref().map(|observer| Capture {
                             observer,
                             wakes: &mut dispatch_wakes,
+                            wake_pending: &mut wake_pending,
                         });
                         if record_queued_runtime_events(
                             &relay,
@@ -658,6 +672,7 @@ fn run_relay_coordinator(
                     let mut capturing = capture.as_ref().map(|observer| Capture {
                         observer,
                         wakes: &mut dispatch_wakes,
+                        wake_pending: &mut wake_pending,
                     });
                     if record_runtime_event_batch(
                         &relay,
@@ -718,7 +733,11 @@ fn run_relay_coordinator(
                         Some(observer) => {
                             relay.write(|relay| relay.flush_pending_text_chunk()).await?;
                             Some(capture_while_open(
-                                &mut Capture { observer, wakes: &mut dispatch_wakes },
+                                &mut Capture {
+                                    observer,
+                                    wakes: &mut dispatch_wakes,
+                                    wake_pending: &mut wake_pending,
+                                },
                                 &relay,
                                 &mut events,
                                 &mut deferred,
@@ -733,7 +752,9 @@ fn run_relay_coordinator(
                         ended
                     }).await?;
                     let mut capturing = capture.as_ref().map(|observer| Capture {
-                        observer, wakes: &mut dispatch_wakes,
+                        observer,
+                        wakes: &mut dispatch_wakes,
+                        wake_pending: &mut wake_pending,
                     });
                     if record_events_in_order(
                         &relay, &mut in_flight, deferred, &mut events, &mut session_configuration,
@@ -890,6 +911,7 @@ async fn recover_authentication(relay: &Arc<RelayCell>) -> Result<()> {
 pub(crate) struct Capture<'a> {
     pub(crate) observer: &'a crate::work_facts::WorkObserver,
     pub(crate) wakes: &'a mut mpsc::Receiver<()>,
+    pub(crate) wake_pending: &'a mut bool,
 }
 
 /// Observe a sub-agent's work for the prompt that is finishing, together with
@@ -906,8 +928,8 @@ pub(crate) struct Capture<'a> {
 /// children). A park waits for the report, which waits for the outcome. The
 /// outcome is then published with the facts unavailable and the reason. Events
 /// that arrive while it runs belong after the outcome, and are kept, in order,
-/// in `deferred`. Wakes consumed here need no replay: the caller dispatches
-/// pending commands once the outcome is recorded.
+/// in `deferred`. Any wake consumed here sets `capture.wake_pending` so the
+/// coordinator's wake arm still runs and advances `checkpoint_watermark`.
 async fn capture_while_open(
     capture: &mut Capture<'_>,
     relay: &Arc<RelayCell>,
@@ -936,6 +958,7 @@ async fn capture_while_open(
                 // The coordinator finds the closed channel itself afterwards.
                 None => wakes_open = false,
                 Some(()) => {
+                    *capture.wake_pending = true;
                     if relay.read(|state| state.undelivered_cancellation_or_close_pending()).await {
                         return mj_core::work_facts::WorkFacts::unavailable(COMMAND_ACCEPTED);
                     }
