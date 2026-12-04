@@ -99,7 +99,7 @@ type SessionUsageDialog struct {
 	hourPress    *usageHourPress
 	// expandedProviders are the provider rows showing their roles.
 	expandedProviders map[string]struct{}
-	// providerKeys is each Provider Pace row's provider; nil for the
+	// providerKeys is each Weekly Pace row's provider; nil for the
 	// section heading.
 	providerKeys []*string
 	// paceExpanded shows every provider row; collapsed, the section is one
@@ -1107,7 +1107,7 @@ func isWeeklyProjection(projection *core.ProfileQuotaProjection) bool {
 	return false
 }
 
-// providerRows is the Provider Pace section: its lines, the provider index
+// providerRows is the Weekly Pace section: its lines, the provider index
 // of each line (nil for a heading or a role), and the provider keys.
 func providerRows(dashboard *DashboardState, dialog *SessionUsageDialog, report *core.SessionUsageReport, width int) ([]chat.Line, []*int, []*string) {
 	config := dashboard.config.Get()
@@ -1211,18 +1211,18 @@ func providerRows(dashboard *DashboardState, dialog *SessionUsageDialog, report 
 		scale = "0%    100%  200%+"
 	}
 	lines := []chat.Line{chat.StyledLine(
-		fmt.Sprintf("%-26s%s   Pace      Tank    Est $   Forecast / Models", "▾ Provider Pace", scale),
+		fmt.Sprintf("%-26s%s   Pace      Tank    Est $   Forecast / Models", "▾ Weekly Pace", scale),
 		chat.Muted(),
 	)}
 	heading := 0
 	rowMap := []*int{&heading}
 	keys := []*string{nil}
-	type overPace struct {
-		pct     uint64
-		name    string
-		partial bool
+	type paceForecast struct {
+		name  string
+		note  string
+		style chat.Style
 	}
-	var over []overPace
+	var forecasts []paceForecast
 	for _, name := range slices.Sorted(maps.Keys(providers)) {
 		provider := providers[name]
 		index := len(keys)
@@ -1236,9 +1236,6 @@ func providerRows(dashboard *DashboardState, dialog *SessionUsageDialog, report 
 			}
 		}
 		pct, partial := pace(quota, duration)
-		if pct != nil && *pct > 100 {
-			over = append(over, overPace{*pct, name, partial})
-		}
 		priceOf := func(profile string) *uint32 {
 			for _, q := range provider.quota {
 				if q.Profile == profile {
@@ -1362,6 +1359,7 @@ func providerRows(dashboard *DashboardState, dialog *SessionUsageDialog, report 
 			}
 			noteStyle = chat.Style{}.Foreground(noteColor)
 		}
+		forecasts = append(forecasts, paceForecast{name, note, noteStyle})
 		lines = append(lines, chat.LineFrom(
 			chat.StyledSpan(fmt.Sprintf("%c %-23s ", arrow, truncateToCells(name, 23, TruncatePlain)), chat.Actionable()),
 			chat.StyledSpan(gauge, chat.Style{}.Foreground(color)),
@@ -1472,35 +1470,20 @@ func providerRows(dashboard *DashboardState, dialog *SessionUsageDialog, report 
 		}
 	}
 	if !dialog.paceExpanded {
-		slices.SortStableFunc(over, func(a, b overPace) int {
-			return cmp.Or(cmp.Compare(b.pct, a.pct), strings.Compare(a.name, b.name))
-		})
 		type styledText struct {
 			text  string
 			style chat.Style
 		}
-		parts := []styledText{{"▸ Provider Pace · ", chat.Actionable()}}
-		if len(over) == 0 {
-			parts = append(parts, styledText{"No providers over 100%", chat.Muted()})
+		parts := []styledText{{"▸ Weekly Pace · ", chat.Actionable()}}
+		if len(forecasts) == 0 {
+			parts = append(parts, styledText{"Forecast: none", chat.Muted()})
 		} else {
-			parts = append(parts, styledText{"Over 100%: ", chat.Muted()})
-			palette := chat.ThemePalette()
-			for i, entry := range over {
-				separator, approximate := "", ""
+			parts = append(parts, styledText{"Forecast: ", chat.Muted()})
+			for i, entry := range forecasts {
 				if i > 0 {
-					separator = ", "
+					parts = append(parts, styledText{", ", chat.Muted()})
 				}
-				if entry.partial {
-					approximate = "~"
-				}
-				color := palette.Warning
-				if entry.pct > 130 {
-					color = palette.Error
-				}
-				parts = append(parts, styledText{
-					fmt.Sprintf("%s%s %s%d%%", separator, entry.name, approximate, entry.pct),
-					chat.Style{}.Foreground(color),
-				})
+				parts = append(parts, styledText{entry.name + " " + entry.note, entry.style})
 			}
 		}
 		remaining := width
