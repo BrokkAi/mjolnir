@@ -798,6 +798,38 @@ fn acknowledgement_garbage_collects_without_a_checkpoint() {
 }
 
 #[test]
+fn failed_gc_persistence_keeps_command_idempotency_in_memory() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut relay = DurableRelay::open(temp.path(), SESSION, "1.0.0").unwrap();
+    let accepted = complete_prompt(&mut relay, "keep-idempotent");
+    // Enough newer terminal commands that this one is due for pruning.
+    for n in 0..crate::relay::journal::RETAINED_TERMINAL_COMMANDS {
+        complete_prompt(&mut relay, &format!("newer-command-{n}"));
+    }
+    let terminal = relay.latest_ordinal();
+    let digest = relay.latest_digest().to_owned();
+    relay.snapshot.acknowledged_through = terminal;
+    relay.snapshot.acknowledged_digest.clone_from(&digest);
+    relay.snapshot.recovery_floor_ordinal = terminal;
+    relay.snapshot.recovery_floor_digest = digest;
+    relay.acknowledgement_gc_pending = true;
+
+    relay.inject_commit_write_fault();
+    let error = relay.garbage_collect_relay_history().unwrap_err();
+    assert!(!format!("{error:#}").is_empty());
+    assert!(
+        relay
+            .snapshot
+            .handled_commands
+            .contains_key("keep-idempotent")
+    );
+    assert_eq!(
+        submit_relay(&mut relay, "keep-idempotent", prompt("keep-idempotent")),
+        accepted
+    );
+}
+
+#[test]
 fn retry_resumes_a_relay_local_command_after_snapshot_persistence_failure() {
     let temp = tempfile::tempdir().unwrap();
     let mut relay = DurableRelay::open(temp.path(), SESSION, "1.0.0").unwrap();
