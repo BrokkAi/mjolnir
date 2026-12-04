@@ -134,6 +134,9 @@ To see it working, in an isolated test instance named `live-ckpt`:
   Also, inside the container origin appeared unreachable, so captures used the cached-tracking-ref fallback with a stale notice. Each defect has its own fix slice.
   Evidence: `.mj/agents/f42ddba473e98913660ee868ed054fee/live-restore-run{4,5,7}/`.
 
+- Observation (end-to-end, real loss, af65e765e): passes completely. Container and both managed volumes are removed; `resume --target local` restores the commit and the uncommitted edit; a transcript system notice reports the dropped container size; the agent's next reply recalls the established phrase; no transient archive remains. Retained-volume same-target recovery also passes (after c95074b60). Notices reach the user as transcript system items (`resume.rs` around line 1825, then `observation.rs` around line 1043, then `mj transcript`), not `mj notices`, which lists only cleanup notices.
+  Evidence: `.mj/agents/cf75dc181f1eb57b36b358200d75a10a/real-loss-final/`, `.mj/agents/0b1dcc0f403cc4defd04c45bd88e0c70/live-restore-relay/`.
+
 ## Decision Log
 
 - Decision: one checkpoint mechanism. A checkpoint is a published generation of the daemon's session mirror. Suspend, Move, Resume and recovery after target loss all use it, and bundle export uses its Git part. No separate snapshot path exists.
@@ -300,6 +303,10 @@ To see it working, in an isolated test instance named `live-ckpt`:
   Spot support already exists upstream (`origin/master` 5d9d346d5 and follow-ups): `mj ec2 create --spot [--spot-max-price]` requests a one-time Spot instance that is terminated on interruption, and the host record keeps `spot` and the Spot request ID. The default keys off that recorded flag. A reclaimed Spot instance is terminated, which the AWS-terminated classification treats as gone.
   Rationale: user ruling ("on by default for spot instances, not for others, we can have a checkbox in settings (and a cli option) to enable it for non-spot ec2"). The S3 copy exists for instances AWS can reclaim. On-demand instances rarely vanish, and storage costs aren't free.
   Date/Author: 2026-12-03, user.
+
+- Decision: Milestone 4 adds a resume notice for mirror restores: "Restored from the live checkpoint taken at <published_at>; work after that time isn't included." Today's mirror restore emits only the destination-settings and omission notices, through the existing RecordNotice route into the transcript.
+  Rationale: the end-to-end run showed the conversation continuing correctly, but nothing tells the user that the restore point predates any loss window (found while finishing the real-loss scenario).
+  Date/Author: 2026-12-03, plan author.
 
 ## Outcomes & Retrospective
 
