@@ -150,7 +150,11 @@ func (r *memoryRecord) finishIncoming(memory *core.ProjectMemoryLaunchConfig) er
 		return err
 	}
 	store := core.NewProjectMemoryStore(memory.Root)
-	base, err := store.ApplyDelivery(&handout, &incoming, core.MemoryApplyModePreserveEdits)
+	applied, err := store.ApplyDelivery(&handout, &incoming, core.MemoryApplyModePreserveEdits)
+	if err != nil {
+		return err
+	}
+	base, err := verifiedMemoryBase(memory, &tree, applied)
 	if err != nil {
 		return err
 	}
@@ -218,13 +222,13 @@ func projectMemorySnapshot(memory *core.ProjectMemoryLaunchConfig, absorbed *str
 // the replica still holds the handout id named and no tool call is in
 // flight.
 func projectMemoryDeliver(memory *core.ProjectMemoryLaunchConfig, id string, tree core.ProjectMemorySnapshot, version core.TreeVersion, tools *core.ToolsInFlight) (core.ProjectMemoryDeliveryOutcome, error) {
-	return projectMemoryDeliverWithApply(memory, id, tree, version, tools, func(root string, handout, incoming *core.PreparedMemoryTree) (core.ProjectMemorySnapshot, error) {
+	return projectMemoryDeliverWithApply(memory, id, tree, version, tools, func(root string, handout, incoming *core.PreparedMemoryTree) (core.MemoryApplyResult, error) {
 		store := core.NewProjectMemoryStore(root)
 		return store.ApplyDelivery(handout, incoming, core.MemoryApplyModeDelivery)
 	})
 }
 
-func projectMemoryDeliverWithApply(memory *core.ProjectMemoryLaunchConfig, id string, tree core.ProjectMemorySnapshot, version core.TreeVersion, tools *core.ToolsInFlight, apply func(string, *core.PreparedMemoryTree, *core.PreparedMemoryTree) (core.ProjectMemorySnapshot, error)) (core.ProjectMemoryDeliveryOutcome, error) {
+func projectMemoryDeliverWithApply(memory *core.ProjectMemoryLaunchConfig, id string, tree core.ProjectMemorySnapshot, version core.TreeVersion, tools *core.ToolsInFlight, apply func(string, *core.PreparedMemoryTree, *core.PreparedMemoryTree) (core.MemoryApplyResult, error)) (core.ProjectMemoryDeliveryOutcome, error) {
 	prepared, err := core.PrepareMemoryTree(&tree)
 	if err != nil {
 		return "", err
@@ -273,7 +277,11 @@ func projectMemoryDeliverWithApply(memory *core.ProjectMemoryLaunchConfig, id st
 	if err := persistRecord(pending, memory); err != nil {
 		return "", err
 	}
-	base, err := apply(memory.Root, &preparedHandout, &prepared)
+	applied, err := apply(memory.Root, &preparedHandout, &prepared)
+	if err != nil {
+		return "", err
+	}
+	base, err := verifiedMemoryBase(memory, &tree, applied)
 	if err != nil {
 		return "", err
 	}
@@ -288,6 +296,32 @@ func projectMemoryDeliverWithApply(memory *core.ProjectMemoryLaunchConfig, id st
 		return "", err
 	}
 	return core.ProjectMemoryDeliveryOutcomeDelivered, nil
+}
+
+// verifiedMemoryBase is the applied base with every incoming path set to
+// what the replica's snapshot sees, except the agent edits the apply
+// preserved.
+func verifiedMemoryBase(memory *core.ProjectMemoryLaunchConfig, incoming *core.ProjectMemorySnapshot, applied core.MemoryApplyResult) (core.ProjectMemorySnapshot, error) {
+	replica, err := snapshotMemoryDocuments(memory.Root)
+	if err != nil {
+		return core.ProjectMemorySnapshot{}, err
+	}
+	for path := range incoming.Files {
+		// A deliberately preserved agent edit keeps the handout as its common
+		// three-way base. Every other incoming path uses the snapshot-visible
+		// value, so aliases, obstructions and other surprises cannot look like
+		// a deletion or claim that an incoming note was written when it
+		// wasn't.
+		if _, preserved := applied.PreservedEdits[path]; preserved {
+			continue
+		}
+		if content, ok := replica.Files[path]; ok {
+			applied.Base.Files[path] = content
+		} else {
+			delete(applied.Base.Files, path)
+		}
+	}
+	return applied.Base, nil
 }
 
 // ensureProjectMemoryReplica seeds an absent replica and baseline. The

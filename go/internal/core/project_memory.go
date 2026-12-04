@@ -1474,17 +1474,19 @@ func (s *ProjectMemoryStore) ReplaceTree(tree *ProjectMemorySnapshot) (bool, err
 }
 
 // ApplyDelivery applies only paths named in a handout or its delivered
-// tree, and returns the base the replica now agrees with.
-func (s *ProjectMemoryStore) ApplyDelivery(handout, incoming *PreparedMemoryTree, mode MemoryApplyMode) (ProjectMemorySnapshot, error) {
+// tree. The result is handout-based, before verification against the
+// replica.
+func (s *ProjectMemoryStore) ApplyDelivery(handout, incoming *PreparedMemoryTree, mode MemoryApplyMode) (MemoryApplyResult, error) {
 	root, err := ConfinedDirOpenRoot(s.root)
 	if err != nil {
-		return ProjectMemorySnapshot{}, err
+		return MemoryApplyResult{}, err
 	}
 	defer func() { closeConfinedDir(root) }()
 	base := ProjectMemorySnapshot{Files: maps.Clone(handout.tree.Files)}
 	if base.Files == nil {
 		base.Files = map[string]string{}
 	}
+	preservedEdits := map[string]struct{}{}
 
 	// Replica-only entries, including hidden files and symlinks, are not in
 	// either prepared tree and are never removed.
@@ -1495,7 +1497,7 @@ func (s *ProjectMemoryStore) ApplyDelivery(handout, incoming *PreparedMemoryTree
 		}
 		destination, current, err := deliveryDestination(root, relative)
 		if err != nil {
-			return ProjectMemorySnapshot{}, err
+			return MemoryApplyResult{}, err
 		}
 		if destination != deliveryDestinationFile {
 			// Missing or untracked entries are already absent from the
@@ -1513,7 +1515,7 @@ func (s *ProjectMemoryStore) ApplyDelivery(handout, incoming *PreparedMemoryTree
 		parent, name := documentLocation(relative)
 		directory, err := root.OpenDir(parent)
 		if err != nil {
-			return ProjectMemorySnapshot{}, err
+			return MemoryApplyResult{}, err
 		}
 		if directory == nil {
 			continue
@@ -1521,7 +1523,7 @@ func (s *ProjectMemoryStore) ApplyDelivery(handout, incoming *PreparedMemoryTree
 		err = directory.RemoveFile(name)
 		closeConfinedDir(directory)
 		if err != nil && !errors.Is(err, fs.ErrNotExist) {
-			return ProjectMemorySnapshot{}, fmt.Errorf("delete memory document %s: %w", relative, err)
+			return MemoryApplyResult{}, fmt.Errorf("delete memory document %s: %w", relative, err)
 		}
 		delete(base.Files, handout.paths[relative])
 	}
@@ -1552,7 +1554,7 @@ func (s *ProjectMemoryStore) ApplyDelivery(handout, incoming *PreparedMemoryTree
 		})
 		for _, relative := range blocking {
 			if err := removeEmptyTrackedDirectory(root, relative); err != nil {
-				return ProjectMemorySnapshot{}, err
+				return MemoryApplyResult{}, err
 			}
 		}
 	}
@@ -1561,17 +1563,12 @@ func (s *ProjectMemoryStore) ApplyDelivery(handout, incoming *PreparedMemoryTree
 		content := incoming.files[relative]
 		destination, value, err := deliveryDestination(root, relative)
 		if err != nil {
-			return ProjectMemorySnapshot{}, err
+			return MemoryApplyResult{}, err
 		}
 		var current *string
 		switch destination {
 		case deliveryDestinationObstructed:
 			slog.Warn("untracked entry blocks project-memory delivery", "path", relative)
-			// The base for an obstruction is what the replica's snapshot
-			// sees: absent. Base and replica agree, so canonical wins.
-			if path, ok := handout.paths[relative]; ok {
-				delete(base.Files, path)
-			}
 			continue
 		case deliveryDestinationFile:
 			current = &value
@@ -1582,19 +1579,13 @@ func (s *ProjectMemoryStore) ApplyDelivery(handout, incoming *PreparedMemoryTree
 			!IsMemoryDocument(*current) || (inHandout && *current == previous))
 		if shouldWrite {
 			if err := writeDocument(s.root, &root, relative, content); err != nil {
-				return ProjectMemorySnapshot{}, fmt.Errorf("write memory document %s: %w", relative, err)
+				return MemoryApplyResult{}, fmt.Errorf("write memory document %s: %w", relative, err)
 			}
 		} else if differs {
-			// An agent edit may be based on either handout or incoming. The
-			// handout is the common three-way base for merging both changes.
-			continue
+			preservedEdits[incoming.paths[relative]] = struct{}{}
 		}
-		if path, ok := handout.paths[relative]; ok {
-			delete(base.Files, path)
-		}
-		base.Files[incoming.paths[relative]] = content
 	}
-	return base, nil
+	return MemoryApplyResult{Base: base, PreservedEdits: preservedEdits}, nil
 }
 
 // removeEmptyTrackedDirectory removes the directory relative below root when
@@ -1947,6 +1938,13 @@ const (
 	MemoryApplyModeDelivery MemoryApplyMode = iota
 	MemoryApplyModePreserveEdits
 )
+
+// MemoryApplyResult is ApplyDelivery's handout-based result before
+// verification against the replica after apply.
+type MemoryApplyResult struct {
+	Base           ProjectMemorySnapshot
+	PreservedEdits map[string]struct{}
+}
 
 // PreparedMemoryTree is a tree whose paths have been validated before a
 // rendering decision: each document's content by its relative path.

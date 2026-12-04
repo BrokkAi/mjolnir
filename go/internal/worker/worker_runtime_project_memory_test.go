@@ -301,6 +301,52 @@ func TestDeliveryOverwritesBlankUntrackedFileWithoutRecordingADeletion(t *testin
 	}
 }
 
+// Hard-won: 7fbe96f3c: filesystem aliases let a base claim a note absent from the replica.
+func TestDeliveryVerifiesReplicaAfterAliasingWrites(t *testing.T) {
+	memory, canonical := memoryRecordSetup(t, memoryRecordTempDir(t))
+	handout := memoryRecordHandout(t, &memory, canonical)
+	state := memoryRecordMust(t, core.ReadCanonicalState(canonical))
+	incoming := memoryRecordClone(state.Tree)
+	incoming.Files["/Alias.md"] = "first"
+	incoming.Files["/alias.md"] = "second"
+	if got := memoryRecordMust(t, core.CommitCanonical(canonical, &state, "other", &incoming, nil)); got != core.SwapOutcomeSwapped {
+		t.Fatalf("commit outcome = %v", got)
+	}
+	outcome := memoryRecordMust(t, projectMemoryDeliverWithApply(&memory, handout.id, memoryRecordClone(incoming), incoming.Version(), &core.ToolsInFlight{},
+		func(root string, handout, tree *core.PreparedMemoryTree) (core.MemoryApplyResult, error) {
+			store := core.NewProjectMemoryStore(root)
+			result, err := store.ApplyDelivery(handout, tree, core.MemoryApplyModeDelivery)
+			if err != nil {
+				return core.MemoryApplyResult{}, err
+			}
+			// Simulate a filesystem where both writes address the same file.
+			if err := os.Remove(filepath.Join(root, "Alias.md")); err != nil {
+				return core.MemoryApplyResult{}, err
+			}
+			return result, nil
+		}))
+	if outcome != core.ProjectMemoryDeliveryOutcomeDelivered {
+		t.Fatalf("outcome = %v", outcome)
+	}
+	record := memoryRecordMust(t, loadMemoryRecord(&memory))
+	if _, ok := record.Base.Files["/Alias.md"]; ok {
+		t.Fatal("the base claims the aliased note")
+	}
+	if got := record.Base.Files["/alias.md"]; got != "second" {
+		t.Fatalf("alias.md = %q", got)
+	}
+	next := memoryRecordHandout(t, &memory, canonical)
+	if _, ok := next.tree.Files["/Alias.md"]; ok {
+		t.Fatal("the replica holds the aliased note")
+	}
+	if merged := memoryRecordCommit(t, canonical, &next.base, next.id, &next.tree); !maps.Equal(merged.Files, incoming.Files) {
+		t.Fatalf("merged = %v, want %v", merged.Files, incoming.Files)
+	}
+	if got := memoryRecordMust(t, core.ReadCanonicalState(canonical)).Tree; !maps.Equal(got.Files, incoming.Files) {
+		t.Fatalf("canonical = %v, want %v", got.Files, incoming.Files)
+	}
+}
+
 // Hard-won: 052101acf: a symlink at an incoming path stopped recovery or deleted canonical memory.
 func TestBlockedDeliveryKeepsCanonicalNoteAndStartupRecovers(t *testing.T) {
 	temp := memoryRecordTempDir(t)
@@ -660,16 +706,16 @@ func TestFailedDeliveryRecoveryPreservesLaterAgentEdits(t *testing.T) {
 	}
 	tools := &core.ToolsInFlight{}
 	_, failed := projectMemoryDeliverWithApply(&memory, handout.id, memoryRecordClone(incoming), incoming.Version(), tools,
-		func(root string, _, _ *core.PreparedMemoryTree) (core.ProjectMemorySnapshot, error) {
+		func(root string, _, _ *core.PreparedMemoryTree) (core.MemoryApplyResult, error) {
 			if err := os.WriteFile(filepath.Join(root, "note.md"), []byte("remote note"), 0o644); err != nil {
-				return core.ProjectMemorySnapshot{}, err
+				return core.MemoryApplyResult{}, err
 			}
 			for _, name := range []string{"remaining.md", "remove.md", "to-directory", "to-file/note.md"} {
 				if err := os.Remove(filepath.Join(root, name)); err != nil {
-					return core.ProjectMemorySnapshot{}, err
+					return core.MemoryApplyResult{}, err
 				}
 			}
-			return core.ProjectMemorySnapshot{}, errors.New("render failed after partial application")
+			return core.MemoryApplyResult{}, errors.New("render failed after partial application")
 		})
 	if failed == nil {
 		t.Fatal("the failing render reported success")
