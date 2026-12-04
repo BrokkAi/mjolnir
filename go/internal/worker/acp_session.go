@@ -528,7 +528,9 @@ func serveSession(ctx context.Context, connection *acp.Connection, spec *LaunchS
 			name := harness.DisplayName()
 			if spec.NativeSessionHistory == NativeSessionHistoryMayHaveHistory || hasGoal {
 				return nil, fmt.Errorf("%s has no native history for session %s; the existing "+
-					"conversation or goal cannot be resumed: %w", name, existing, reloadErr)
+					"conversation or goal cannot be resumed. The session, checkout, and "+
+					"Mjolnir transcript were kept; read the transcript, export any work, and "+
+					"start a fresh session instead of retrying Resume.: %w", name, existing, reloadErr)
 			}
 			if err := emit(core.RuntimeEventWarning{Message: fmt.Sprintf(
 				"%s has no native session %s and this session never used it; continuing in a new empty session",

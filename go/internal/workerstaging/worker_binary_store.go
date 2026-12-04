@@ -507,6 +507,7 @@ func installBinaryAt(executor core.CommandExecutor, locator *core.TargetsTargetL
 const linkSharedWorkerScript = `set -eu
 allow_collect=$1; shift
 source=$1; temporary=$2; destination=$3
+mkdir -p -- "${temporary%/*}" "${destination%/*}"
 trap 'rm -f -- "$temporary"' EXIT
 if [ "$5" = link ]; then
     if ! ln -- "$source" "$temporary" 2>/dev/null; then
@@ -569,6 +570,7 @@ fi
 // upload and publishes it into the store, then installs the pin.
 const containerStoreScript = `set -eu
 store=$1; digest=$2; temporary=$3; destination=$4; upload=$5; mode=$6
+mkdir -p -- "${temporary%/*}" "${destination%/*}"
 trap 'rm -f -- "$temporary"; rm -rf -- "$upload"' EXIT
 cached="$store/$digest/hel"
 if [ "$mode" = hit ]; then

@@ -1217,6 +1217,9 @@ func TestAUsedCodexThreadCodexCannotFindFailsInsteadOfStartingOver(t *testing.T)
 	if !strings.Contains(err.Error(), "no native history for session missing-thread") {
 		t.Fatalf("unexpected failure: %v", err)
 	}
+	if !strings.Contains(err.Error(), "start a fresh session instead of retrying Resume") {
+		t.Fatalf("the failure must tell the operator what to do next: %v", err)
+	}
 	var reported []core.RuntimeEvent
 	for {
 		event, ok := acpTestsTryRecv(events)

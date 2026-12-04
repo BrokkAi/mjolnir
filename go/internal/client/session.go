@@ -623,6 +623,18 @@ type SessionSnapshotBackend interface {
 	Snapshot(ctx context.Context, sessionID string) (core.MaterializedSession, error)
 }
 
+// FindSessionBackend is the optional SessionControlBackend method that
+// finds the session's actor, or nil while none is attached.
+//
+// A caller with work that a retained session can still take without an
+// actor uses this instead of Session, which treats absence as an error. A
+// backend without it gets Rust's default, which suits a backend whose
+// Session only fails when no actor exists; a real manager implements it to
+// distinguish the two.
+type FindSessionBackend interface {
+	FindSession(ctx context.Context, sessionID string) (*SessionHandle, error)
+}
+
 // SessionControl resolves live sessions for control surfaces.
 type SessionControl struct {
 	backend SessionControlBackend
@@ -667,6 +679,18 @@ func (c SessionControl) Snapshot(ctx context.Context, sessionID string) (core.Ma
 
 func (c SessionControl) Session(ctx context.Context, sessionID string) (SessionHandle, error) {
 	return c.backend.Session(ctx, sessionID)
+}
+
+// FindSession is the session's actor, or nil while none is attached.
+func (c SessionControl) FindSession(ctx context.Context, sessionID string) (*SessionHandle, error) {
+	if finder, ok := c.backend.(FindSessionBackend); ok {
+		return finder.FindSession(ctx, sessionID)
+	}
+	handle, err := c.backend.Session(ctx, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	return &handle, nil
 }
 
 // WaitForSession waits up to timeout for the session's actor to be
