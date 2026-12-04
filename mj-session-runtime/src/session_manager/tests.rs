@@ -6501,3 +6501,36 @@ async fn tick_reads_pipeline_without_lifecycle_guardian_consumption_and_retry_ac
     drop(connection);
     peer.await.unwrap();
 }
+
+#[tokio::test]
+#[cfg(unix)]
+async fn final_live_sync_waiter_fails_when_actor_drops() {
+    let (commands, receiver) = mpsc::channel(1);
+    let (_releases, releases) = mpsc::unbounded_channel();
+    let (_retirement, retired) = watch::channel(false);
+    let (view, _view_rx) = watch::channel(ManagedSessionView::default());
+    let (updates, _updates_rx) = coalesced_update_channel();
+    let mut actor = Box::pin(run_session_actor(
+        target("sh"),
+        receiver,
+        releases,
+        retired,
+        view,
+        updates,
+    ));
+    let (reply, mut response) = oneshot::channel();
+    commands
+        .send(ActorCommand::FinalLiveSync {
+            trigger: "test",
+            reply,
+        })
+        .await
+        .unwrap();
+    assert!(futures::poll!(actor.as_mut()).is_pending());
+    assert!(matches!(
+        response.try_recv(),
+        Err(oneshot::error::TryRecvError::Empty)
+    ));
+    drop(actor);
+    assert!(response.await.is_err());
+}

@@ -473,10 +473,10 @@ async fn run_session_actor_inner(
         );
         if let Some(connection) = connection.as_mut() {
             memory_pending |= std::mem::take(&mut connection.memory_sync_trigger);
-            if let Some(trigger) = connection.live_sync_trigger.take() {
-                if final_pending.is_empty() {
-                    live_pending = Some(trigger);
-                }
+            if let Some(trigger) = connection.live_sync_trigger.take()
+                && final_pending.is_empty()
+            {
+                live_pending = Some(trigger);
             }
         }
         schedule_memory_sync(
@@ -616,10 +616,8 @@ async fn run_session_actor_inner(
         };
         match event {
             Event::ConnectionActivity(ConnectionActivity::RelayChanged { guardian, refs }) => {
-                if refs {
-                    if final_pending.is_empty() {
-                        live_pending = Some("refs_changed");
-                    }
+                if refs && final_pending.is_empty() {
+                    live_pending = Some("refs_changed");
                 }
                 if guardian
                     || connection
