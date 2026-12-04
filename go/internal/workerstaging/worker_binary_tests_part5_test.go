@@ -5,6 +5,7 @@
 package workerstaging
 
 import (
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -1400,5 +1401,73 @@ func TestStageSecondaryProfileUsesLayeredCanonicalSkills(t *testing.T) {
 		if _, err := os.Stat(filepath.Join(staged, absent)); !os.IsNotExist(err) {
 			t.Fatalf("%s was staged: %v", absent, err)
 		}
+	}
+}
+
+func TestLayeredStagingPreservesExecutableScriptsAndLargeOverride(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("executable bits need Unix")
+	}
+	root := t.TempDir()
+	shared := filepath.Join(root, "shared")
+	home := filepath.Join(root, "canonical")
+	secondary := filepath.Join(root, "claude2")
+	staged := filepath.Join(root, "staged")
+	for _, path := range []string{
+		filepath.Join(shared, "common/run"),
+		filepath.Join(home, "skills/private/run"),
+		filepath.Join(shared, "viz/shared"),
+	} {
+		if err := os.MkdirAll(filepath.Dir(path), 0o777); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte("script"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(path, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	asset := filepath.Join(home, "skills/viz/demos/large.bin")
+	if err := os.MkdirAll(filepath.Dir(asset), 0o777); err != nil {
+		t.Fatal(err)
+	}
+	bytes := make([]byte, core.MaxSkillsFileBytes+200_000)
+	if _, err := rand.Read(bytes); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(asset, bytes, 0o666); err != nil {
+		t.Fatal(err)
+	}
+	profile := core.NewHarnessProfile(core.HarnessKindClaude, secondary)
+	sources := core.SkillSourcesLayered(shared, home)
+	if err := StageProfile(&profile, sources, staged); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{"skills/common/run", "skills/private/run"} {
+		info, err := os.Stat(filepath.Join(staged, path))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if info.Mode().Perm()&0o111 == 0 {
+			t.Fatalf("%s lost its executable bits: %v", path, info.Mode())
+		}
+	}
+	if info, err := os.Stat(filepath.Join(staged, "skills/viz/demos/large.bin")); err != nil || !info.Mode().IsRegular() {
+		t.Fatalf("the large override was not staged: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(staged, "skills/viz/shared")); !os.IsNotExist(err) {
+		t.Fatalf("the overridden shared entry was staged: %v", err)
+	}
+	expected, err := core.SessionSkillsFromSources(profile.Kind, sources, core.SkillsArchiveFormatGzip, core.SkillsScopeIsolated)
+	if err != nil {
+		t.Fatal(err)
+	}
+	installed, err := core.CollectSkills(profile.Kind, staged)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(installed.Entries(), expected.Entries()) {
+		t.Fatalf("staged %v, collected %v", installed.Entries(), expected.Entries())
 	}
 }

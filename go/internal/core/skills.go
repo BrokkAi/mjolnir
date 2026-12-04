@@ -496,11 +496,39 @@ func collect(kind HarnessKind, home string, links links, format SkillsArchiveFor
 	return archive, nil
 }
 
+// HarnessOverriddenSkillNames are the names in the harness layer that
+// replace complete shared entries: every top-level entry of harnessRoot that
+// is not harness-owned and resolves to something.
+func HarnessOverriddenSkillNames(kind HarnessKind, dir string, harnessRoot string) (map[string]struct{}, error) {
+	names := map[string]struct{}{}
+	if _, err := os.Stat(harnessRoot); err != nil {
+		return names, nil
+	}
+	children, err := os.ReadDir(harnessRoot)
+	if err != nil {
+		return nil, fmt.Errorf("list skills directory %s: %w", harnessRoot, err)
+	}
+	for _, child := range children {
+		name := child.Name()
+		if !utf8.ValidString(name) {
+			return nil, fmt.Errorf("skills file name %s is not valid UTF-8", filepath.Join(harnessRoot, name))
+		}
+		if slices.Contains(kind.HarnessOwnedSkillPaths(), dir+"/"+name) {
+			continue
+		}
+		if _, err := os.Stat(filepath.Join(harnessRoot, name)); err == nil {
+			names[name] = struct{}{}
+		}
+	}
+	return names, nil
+}
+
 // collectFilesFromSources collects every file of the synced trees that can
 // travel in format on its own, without the limits on the whole archive. Where
 // the harness's own home and the shared directory both hold a top-level
 // entry of a name, the harness entry replaces the shared one completely, so
-// files of two versions of a skill never mix.
+// files of two versions of a skill never mix; the shared entry is skipped
+// before the walk descends into it.
 func collectFilesFromSources(kind HarnessKind, sources SkillSources, links links, format SkillsArchiveFormat) (SkillsArchive, error) {
 	var entries []SkillsEntry
 	for _, dir := range kind.SyncedSkillDirs() {
@@ -509,64 +537,34 @@ func collectFilesFromSources(kind HarnessKind, sources SkillSources, links links
 			format:       format,
 			harnessOwned: kind.HarnessOwnedSkillPaths(),
 		}
-		var harnessEntries []SkillsEntry
+		var harnessRoot *string
+		overridden := map[string]struct{}{}
 		if sources.HarnessHome != nil {
 			root := filepath.Join(*sources.HarnessHome, dir)
-			if _, err := os.Stat(root); err == nil {
-				if err := collectTree(root, dir, &harnessEntries, walk, nil); err != nil {
-					return SkillsArchive{}, fmt.Errorf("collect skills from %s: %w", root, err)
-				}
+			harnessRoot = &root
+			var err error
+			if overridden, err = HarnessOverriddenSkillNames(kind, dir, root); err != nil {
+				return SkillsArchive{}, err
 			}
-		}
-		prefix := dir + "/"
-		name := func(path string) string {
-			rest, ok := strings.CutPrefix(path, prefix)
-			if !ok {
-				return ""
-			}
-			first, _, _ := strings.Cut(rest, "/")
-			return first
-		}
-		overridden := map[string]struct{}{}
-		for _, entry := range harnessEntries {
-			overridden[name(entry.Path)] = struct{}{}
 		}
 		if dir == "skills" && sources.SharedDir != nil {
 			root := *sources.SharedDir
 			if _, err := os.Stat(root); err == nil {
-				var shared []SkillsEntry
-				if err := collectTree(root, dir, &shared, walk, nil); err != nil {
+				if err := collectTree(root, dir, &entries, walk, nil, overridden); err != nil {
 					return SkillsArchive{}, fmt.Errorf("collect skills from %s: %w", root, err)
-				}
-				for _, entry := range shared {
-					if _, replaced := overridden[name(entry.Path)]; !replaced {
-						entries = append(entries, entry)
-					}
 				}
 			}
 		}
-		entries = append(entries, harnessEntries...)
+		if harnessRoot != nil {
+			if _, err := os.Stat(*harnessRoot); err == nil {
+				if err := collectTree(*harnessRoot, dir, &entries, walk, nil, nil); err != nil {
+					return SkillsArchive{}, fmt.Errorf("collect skills from %s: %w", *harnessRoot, err)
+				}
+			}
+		}
 	}
 	sortSkillsEntries(entries)
 	return SkillsArchive{entries: entries}, nil
-}
-
-// StageUserSkills stages the same files reconciliation uses.
-func StageUserSkills(kind HarnessKind, sources SkillSources, destination string) error {
-	archive, err := collectFilesFromSources(kind, sources, linksFollow, SkillsArchiveFormatGzip)
-	if err != nil {
-		return err
-	}
-	for _, entry := range archive.entries {
-		path := filepath.Join(destination, entry.Path)
-		if err := os.MkdirAll(filepath.Dir(path), 0o777); err != nil {
-			return err
-		}
-		if err := os.WriteFile(path, entry.Bytes, 0o666); err != nil {
-			return err
-		}
-	}
-	return nil
 }
 
 // SessionSkillsFromSources is SessionSkills over explicit sources.
@@ -606,7 +604,7 @@ type walk struct {
 // collectTree walks root. entered holds the resolved directories already
 // entered on this branch of the walk, which stops a followed link that points
 // back at an ancestor.
-func collectTree(root string, prefix string, entries *[]SkillsEntry, walk walk, entered []string) error {
+func collectTree(root string, prefix string, entries *[]SkillsEntry, walk walk, entered []string, skipTopLevel map[string]struct{}) error {
 	links := walk.links
 	entered = slices.Clone(entered)
 	if links == linksFollow {
@@ -626,6 +624,9 @@ func collectTree(root string, prefix string, entries *[]SkillsEntry, walk walk, 
 	for _, child := range children {
 		name := child.Name()
 		path := filepath.Join(root, name)
+		if _, skipped := skipTopLevel[name]; skipped {
+			continue
+		}
 		if !utf8.ValidString(name) {
 			return fmt.Errorf("skills file name %s is not valid UTF-8", path)
 		}
@@ -652,7 +653,7 @@ func collectTree(root string, prefix string, entries *[]SkillsEntry, walk walk, 
 			}
 		}
 		if metadata.IsDir() {
-			if err := collectTree(path, relative, entries, walk, entered); err != nil {
+			if err := collectTree(path, relative, entries, walk, entered, nil); err != nil {
 				return err
 			}
 			continue
@@ -667,6 +668,9 @@ func collectTree(root string, prefix string, entries *[]SkillsEntry, walk walk, 
 		if problem, ok := walk.format.sizeProblem(uint64(metadata.Size())); ok {
 			skipSkillFile(path, problem)
 			continue
+		}
+		if len(*entries) >= MaxSkillsFiles {
+			return fmt.Errorf("skills tree has more than %d files", MaxSkillsFiles)
 		}
 		data, err := os.ReadFile(path)
 		if err != nil {

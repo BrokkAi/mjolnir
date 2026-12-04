@@ -9,7 +9,9 @@ import (
 	"io/fs"
 	"os"
 	"slices"
+	"strings"
 	"sync"
+	"unicode/utf8"
 
 	"github.com/BrokkAi/mjolnir/go/internal/accounts"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -283,8 +285,8 @@ func StageProfile(profile *core.HarnessProfile, skillSources core.SkillSources, 
 			return err
 		}
 	}
-	if err := core.StageUserSkills(harness, skillSources, destination); err != nil {
-		return rustIOError(err)
+	if err := stageLayeredSkills(harness, skillSources, destination); err != nil {
+		return err
 	}
 	if err := StripStagedRefreshToken(harness, destination); err != nil {
 		return err
@@ -326,6 +328,70 @@ func StageProfile(profile *core.HarnessProfile, skillSources core.SkillSources, 
 		if _, err := os.Stat(catalog); err == nil {
 			if err := CopyProfileEntry(catalog, pathJoin(destination, museModelCatalog)); err != nil {
 				return err
+			}
+		}
+	}
+	return nil
+}
+
+// stageLayeredSkills copies both user skill layers while retaining file
+// permissions and large assets.
+func stageLayeredSkills(harness core.HarnessKind, sources core.SkillSources, destination string) error {
+	for _, dir := range harness.SyncedSkillDirs() {
+		var harnessDir *string
+		overridden := map[string]struct{}{}
+		if sources.HarnessHome != nil {
+			root := pathJoin(*sources.HarnessHome, dir)
+			harnessDir = &root
+			var err error
+			if overridden, err = core.HarnessOverriddenSkillNames(harness, dir, root); err != nil {
+				return err
+			}
+		}
+		prefix := dir + "/"
+		var owned []string
+		for _, path := range harness.HarnessOwnedSkillPaths() {
+			if name, ok := strings.CutPrefix(path, prefix); ok {
+				owned = append(owned, name)
+			}
+		}
+		type layer struct {
+			root   string
+			shared bool
+		}
+		var layers []layer
+		if dir == "skills" && sources.SharedDir != nil {
+			layers = append(layers, layer{*sources.SharedDir, true})
+		}
+		if harnessDir != nil {
+			layers = append(layers, layer{*harnessDir, false})
+		}
+		for _, layer := range layers {
+			if info, err := os.Stat(layer.root); err != nil || !info.IsDir() {
+				continue
+			}
+			excluded := make([]string, 0, len(owned))
+			for _, name := range owned {
+				excluded = append(excluded, pathJoin(layer.root, name))
+			}
+			children, err := os.ReadDir(layer.root)
+			if err != nil {
+				return fmt.Errorf("list skills directory %s: %w", layer.root, rustIOError(err))
+			}
+			for _, child := range children {
+				name := child.Name()
+				if !utf8.ValidString(name) {
+					return fmt.Errorf("skills file name %s is not valid UTF-8", pathJoin(layer.root, name))
+				}
+				if slices.Contains(owned, name) {
+					continue
+				}
+				if _, replaced := overridden[name]; layer.shared && replaced {
+					continue
+				}
+				if err := CopyProfileEntryExcept(pathJoin(layer.root, name), pathJoin(destination, dir, name), excluded); err != nil {
+					return err
+				}
 			}
 		}
 	}

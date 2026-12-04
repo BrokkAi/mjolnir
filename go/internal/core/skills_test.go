@@ -146,11 +146,10 @@ func TestCanonicalHomeSourcesCoverAllHarnesses(t *testing.T) {
 	}
 }
 
-func TestLayeredSkillsOverrideWholeEntriesAndMatchStaging(t *testing.T) {
+func TestLayeredSkillsOverrideWholeEntries(t *testing.T) {
 	temp := t.TempDir()
 	shared := filepath.Join(temp, "shared")
 	home := filepath.Join(temp, "canonical")
-	staged := filepath.Join(temp, "staged")
 	for _, file := range []struct {
 		root, path, bytes string
 	}{
@@ -164,14 +163,7 @@ func TestLayeredSkillsOverrideWholeEntriesAndMatchStaging(t *testing.T) {
 		writeSkill(t, file.root, file.path, []byte(file.bytes))
 	}
 	sources := SkillSourcesLayered(shared, home)
-	if err := StageUserSkills(HarnessKindClaude, sources, staged); err != nil {
-		t.Fatal(err)
-	}
 	expected := skillsMust(SessionSkillsFromSources(HarnessKindClaude, sources, SkillsArchiveFormatGzip, SkillsScopeIsolated))
-	actual := skillsMust(SessionSkills(HarnessKindClaude, staged, SkillsArchiveFormatGzip, SkillsScopeIsolated))
-	if !skillsEntriesEqual(expected.entries, actual.entries) {
-		t.Fatalf("staged %v, collected %v", actual.entries, expected.entries)
-	}
 	var paths []string
 	for _, entry := range expected.entries {
 		paths = append(paths, entry.Path)
@@ -805,6 +797,45 @@ func TestInstallLeavesHarnessOwnedSkillsInPlace(t *testing.T) {
 				t.Fatalf("%v %s = %q", kind, file.path, got)
 			}
 		}
+	}
+}
+
+func TestLayeredCollectionSkipsOverriddenTreeBeforeEnforcingCombinedLimit(t *testing.T) {
+	root := t.TempDir()
+	shared := filepath.Join(root, "shared")
+	home := filepath.Join(root, "home")
+	for i := range MaxSkillsFiles + 5 {
+		writeSkill(t, shared, fmt.Sprintf("overridden/%d", i), []byte("x"))
+	}
+	writeSkill(t, home, "skills/overridden/file", []byte("winner"))
+	sources := SkillSourcesLayered(shared, home)
+	collect := func() (SkillsArchive, error) {
+		return SessionSkillsFromSources(HarnessKindClaude, sources, SkillsArchiveFormatGzip, SkillsScopeIsolated)
+	}
+	if archive := skillsMust(collect()); len(archive.entries) != 1 {
+		t.Fatalf("%d entries", len(archive.entries))
+	}
+	for i := range MaxSkillsFiles {
+		writeSkill(t, shared, fmt.Sprintf("other/%d", i), []byte("x"))
+	}
+	if _, err := collect(); err == nil || !strings.Contains(err.Error(), "more than") {
+		t.Fatalf("the combined limit was not enforced: %v", err)
+	}
+}
+
+func TestOversizedOnlyHarnessSkillOverridesSharedEntry(t *testing.T) {
+	root := t.TempDir()
+	shared := filepath.Join(root, "shared")
+	home := filepath.Join(root, "home")
+	writeSkill(t, shared, "viz/shared", []byte("shared"))
+	bytes := make([]byte, MaxSkillsFileBytes+200_000)
+	if _, err := rand.Read(bytes); err != nil {
+		t.Fatal(err)
+	}
+	writeSkill(t, home, "skills/viz/large.bin", bytes)
+	archive := skillsMust(SessionSkillsFromSources(HarnessKindClaude, SkillSourcesLayered(shared, home), SkillsArchiveFormatGzip, SkillsScopeIsolated))
+	if len(archive.entries) != 0 {
+		t.Fatalf("%d entries", len(archive.entries))
 	}
 }
 
