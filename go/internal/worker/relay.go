@@ -1883,7 +1883,7 @@ func (r *DurableRelay) ActivityFacts() core.ActivityFacts {
 		PromptStartedAtMs:          promptStartedAtMs,
 		HarnessTurnStartedAtMs:     harnessTurnStartedAtMs,
 		TurnStartedAtMs:            r.snapshot.ActivityTurnStartedAtMs,
-		QueuedCommands:             core.QueuedWorkCount(len(r.snapshot.QueuedPrompts), r.snapshot.Steering),
+		QueuedCommands:             core.SteeringOperationQueuedWorkCount(r.snapshot.Steering, core.QueuedRelayPromptIDs(r.snapshot.QueuedPrompts)),
 		SteeringSettling:           r.snapshot.Steering != nil && r.snapshot.Steering.IsSettling(),
 		ToolsInFlight:              r.foregroundTools.Snapshot(),
 		BackgroundStartedAtMs:      backgroundStartedAtMs,

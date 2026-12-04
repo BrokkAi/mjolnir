@@ -21,6 +21,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"iter"
 	"maps"
 	"reflect"
 	"slices"
@@ -381,15 +382,35 @@ func (o SteeringOperation) UncertainHeldPrompt() (string, bool) {
 	return "", false
 }
 
-// QueuedWorkCount is the queue length without the prompt an uncertain steer
-// holds, which is not work that can run.
-func QueuedWorkCount(queuedCount int, steering *SteeringOperation) int {
-	if steering != nil {
-		if _, held := steering.UncertainHeldPrompt(); held && queuedCount > 0 {
-			return queuedCount - 1
+// SteeringOperationAllowsQueuedCommand: restart continuations recover an
+// interrupted turn even while steering holds the queue.
+func SteeringOperationAllowsQueuedCommand(steering *SteeringOperation, commandID *string) bool {
+	return steering == nil || !steering.HoldsQueue() ||
+		(commandID != nil && IsRestartContinuation(*commandID))
+}
+
+// SteeringOperationQueuedWorkCount counts the queued entries that can run:
+// while steering holds the queue, every ordinary entry is blocked, not only
+// the held prompt.
+func SteeringOperationQueuedWorkCount(steering *SteeringOperation, commandIDs iter.Seq[string]) int {
+	count := 0
+	for id := range commandIDs {
+		if SteeringOperationAllowsQueuedCommand(steering, &id) {
+			count++
 		}
 	}
-	return queuedCount
+	return count
+}
+
+// QueuedRelayPromptIDs lists the command IDs of a queue, in order.
+func QueuedRelayPromptIDs(queue []QueuedRelayPrompt) iter.Seq[string] {
+	return func(yield func(string) bool) {
+		for i := range queue {
+			if !yield(queue[i].CommandID) {
+				return
+			}
+		}
+	}
 }
 
 func (o SteeringOperation) HoldsQueue() bool {
@@ -1018,7 +1039,7 @@ func (s *RelayOperationalState) Facts() ActivityFacts {
 		PromptStartedAtMs:      promptStartedAtMs,
 		HarnessTurnStartedAtMs: harnessTurnStartedAtMs,
 		TurnStartedAtMs:        s.ActivityTurnStartedAtMs,
-		QueuedCommands:         QueuedWorkCount(len(s.QueuedPrompts), s.Steering),
+		QueuedCommands:         SteeringOperationQueuedWorkCount(s.Steering, QueuedRelayPromptIDs(s.QueuedPrompts)),
 		SteeringSettling:       s.Steering != nil && s.Steering.IsSettling(),
 		ToolsInFlight:          toolsInFlight,
 		BackgroundStartedAtMs:  backgroundStartedAtMs,

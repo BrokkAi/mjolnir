@@ -2937,6 +2937,14 @@ func (r *DurableRelay) pendingCloseBarrierID() (string, bool) {
 	return "", false
 }
 
+// recoveryCommandID is the command ID of the restart recovery entry, if any.
+func recoveryCommandID(recovery *core.QueuedRelayPrompt) *string {
+	if recovery == nil {
+		return nil
+	}
+	return &recovery.CommandID
+}
+
 // promoteNextQueuedCommand starts the head of the durable command queue once
 // the relay is idle. Entries run one at a time; restart recovery precedes
 // previously queued input. It returns the ordinal of the promotion it
@@ -2952,7 +2960,6 @@ func (r *DurableRelay) promoteNextQueuedCommand() (uint64, bool, error) {
 		queued := r.snapshot.QueuedPrompts[index]
 		recovery = &queued
 	}
-	holdsQueue := r.snapshot.Steering != nil && r.snapshot.Steering.HoldsQueue()
 	// Keep turn-starting entries and configuration queue entries in this
 	// durable FIFO during a live turn. Claude's adapter queues mid-cycle
 	// prompts internally and cancel may discard them; ACP rejects
@@ -2965,7 +2972,7 @@ func (r *DurableRelay) promoteNextQueuedCommand() (uint64, bool, error) {
 		r.turnCancellationPending() ||
 		// Uncertain steering still holds its input, but must not block
 		// recovery of the interrupted turn. We never redeliver that input.
-		(recovery == nil && holdsQueue) ||
+		!core.SteeringOperationAllowsQueuedCommand(r.snapshot.Steering, recoveryCommandID(recovery)) ||
 		r.configurationDispatchInProgress() ||
 		r.snapshot.CheckpointBarrier != nil ||
 		r.snapshot.Execution == core.RelayExecutionStateClosing ||
