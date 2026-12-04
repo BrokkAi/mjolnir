@@ -7532,8 +7532,9 @@ while True:
         .set(std::sync::Arc::new(|_| Ok(Vec::new())))
         .ok()
         .unwrap();
+    let actor_slot = updates.session_gate.project_memory_sync_slot(SESSION_ID);
     let (commands, command_rx) = tokio::sync::mpsc::channel(4);
-    let (_returns, return_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (returns, return_rx) = tokio::sync::mpsc::unbounded_channel();
     let (retirement, retired) = tokio::sync::watch::channel(false);
     let (view, _views) = tokio::sync::watch::channel(ManagedSessionView::default());
     let recovery = tokio::sync::watch::channel(None).1;
@@ -7580,6 +7581,60 @@ while True:
     let manifest: mj_checkpoint::mirror::Manifest =
         serde_json::from_str(&current.manifest_json).unwrap();
     assert_eq!(manifest.trigger, "after-periodic");
+
+    // Return a freshly attached connection after a final request was queued.
+    // Its ordinary attach trigger must not displace the final trigger.
+    let hold = actor_slot.checkpoint().await;
+    let (lease_reply, lease_response) = tokio::sync::oneshot::channel();
+    commands
+        .send(ActorCommand::Lease {
+            admission: crate::database::test_fixtures::relay_admission(SESSION_ID),
+            returns: returns.clone(),
+            idle_replacement: None,
+            reply: lease_reply,
+        })
+        .await
+        .unwrap();
+    let mut lease = lease_response.await.unwrap().unwrap();
+    let (reply, response) = tokio::sync::oneshot::channel();
+    commands
+        .send(ActorCommand::FinalLiveSync {
+            trigger: "survives-attach",
+            reply,
+        })
+        .await
+        .unwrap();
+    let (sync_reply, sync_response) = tokio::sync::oneshot::channel();
+    commands
+        .send(ActorCommand::Sync { reply: sync_reply })
+        .await
+        .unwrap();
+    assert!(sync_response.await.unwrap().is_err());
+    lease.replace_connection(
+        crate::session_manager::StandaloneSession::connect(&target)
+            .await
+            .unwrap(),
+    );
+    lease.release();
+    let (sync_reply, sync_response) = tokio::sync::oneshot::channel();
+    commands
+        .send(ActorCommand::Sync { reply: sync_reply })
+        .await
+        .unwrap();
+    sync_response.await.unwrap().unwrap();
+    drop(hold);
+    let receipt = tokio::time::timeout(Duration::from_secs(10), response)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    let record = crate::database::load_published_generation(SESSION_ID)
+        .unwrap()
+        .unwrap();
+    assert_eq!(record.generation, receipt.generation);
+    let manifest: mj_checkpoint::mirror::Manifest =
+        serde_json::from_str(&record.manifest_json).unwrap();
+    assert_eq!(manifest.trigger, "survives-attach");
     retirement.send(true).unwrap();
     actor.await.unwrap();
     daemon.abort();
