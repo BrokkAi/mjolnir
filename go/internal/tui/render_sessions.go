@@ -270,7 +270,7 @@ func drawnSessionRowsInRange(dashboard *DashboardState, layout *SessionsLayout, 
 				attention:       attention,
 			}
 			busy := dashboard.sessionIsWorking(session.ID)
-			workingDescendants := dashboard.verdict(session.ID).WorkingDescendants
+			workingDescendants := dashboard.WorkingSubagentCountFor(session.ID)
 			var spinner *string
 			if busy {
 				frame := chat.CompactFrame(config.Spinner, animationMs)

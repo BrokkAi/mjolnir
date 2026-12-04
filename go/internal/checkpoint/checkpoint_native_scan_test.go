@@ -12,6 +12,15 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
+// antigravityBrain is the directory per conversation beside the databases.
+const antigravityBrain = "antigravity-cli/brain"
+
+// antigravityScratch is the agent's own working directory inside a
+// conversation's `brain`.
+func antigravityScratch(sessionID string) string {
+	return core.Join(core.Join(antigravityBrain, sessionID), "scratch")
+}
+
 func TestAntigravityCaptureRequiresItsOwnConversationAndKeepsLegacyPayload(t *testing.T) {
 	home := t.TempDir()
 	id := "literal-id"

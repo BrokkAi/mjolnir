@@ -2319,6 +2319,13 @@ func TestSuspendSafeFixEntersPendingStateAndRefreshRequiresConfirmation(t *testi
 	if suspend := pending(); suspend.ResolvingBlockers || suspend.Preflight == nil {
 		t.Fatalf("%+v", suspend)
 	}
+	confirm, ok := dashboard.mode.(ModeConfirm)
+	if !ok {
+		t.Fatal("confirmation")
+	}
+	if buttons := confirmationButtons(confirm.confirmation); !reflect.DeepEqual(buttons, []string{"Cancel", "Suspend"}) {
+		t.Fatalf("%#v", buttons)
+	}
 }
 
 func TestSuspendHistoryOnlyRequiresSecondConfirmationAndBackReturnsToBlockers(t *testing.T) {

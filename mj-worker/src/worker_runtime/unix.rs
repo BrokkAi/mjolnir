@@ -564,6 +564,7 @@ fn build_acp_setup(setup: AcpPreparationSetup) -> Result<PreparedAcpSetup> {
         initial_model: config.initial_model,
         harness: config.harness,
         execution_policy: config.execution_policy,
+        discovery: false,
         approval_choices,
         acp_activity,
         step_clock,

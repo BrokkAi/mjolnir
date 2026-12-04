@@ -91,7 +91,7 @@ func confirmationButtons(confirmation Confirmation) []string {
 		if preflight.HasWarnings() {
 			return []string{"Cancel", "Continue anyway"}
 		}
-		return []string{"Cancel", "Suspend session"}
+		return []string{"Cancel", "Suspend"}
 	case ConfirmationInterruptWork:
 		if c.Restart {
 			return []string{"Cancel", "Restart now"}

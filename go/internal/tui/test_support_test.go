@@ -654,6 +654,7 @@ func setWorking(dashboard *DashboardState, sessionID string) {
 		parentVerdict.InterruptAll = true
 		parentVerdict.InterruptCount++
 		parentVerdict.WorkingChildren++
+		parentVerdict.WorkingDescendants++
 		parentVerdict.UnfinishedChildren++
 		dashboard.sessionVerdicts.Mut().Insert(parent, parentVerdict)
 	}

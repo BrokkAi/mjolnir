@@ -629,6 +629,7 @@ pub(super) async fn run_daemon_runtime(
             "daemon startup: recovery of moves, restarts and cleanups queued"
         );
         state.restore_startup_deliveries(&cancellation).await?;
+        super::notices::restore_pending_session_notices(std::sync::Arc::clone(&state)).await?;
         Ok::<_, anyhow::Error>((move_sessions, lifecycle_owned, move_owners.closes))
     }
     .await;

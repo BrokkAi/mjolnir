@@ -467,7 +467,8 @@ func (c *ChatState) NeedsAnimation() bool {
 // ClockChanged reports whether the transcript or task clocks differ from the
 // last drawn frame.
 func (c *ChatState) ClockChanged() bool {
-	return c.lastClockText == nil || *c.lastClockText != c.clockText(core.EpochSeconds())
+	return c.transcriptDayChanged() ||
+		c.lastClockText == nil || *c.lastClockText != c.clockText(core.EpochSeconds())
 }
 
 func (c *ChatState) clockText(now uint64) string {
