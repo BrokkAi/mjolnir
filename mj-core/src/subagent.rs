@@ -528,7 +528,7 @@ pub enum SubagentToolAction {
     },
     Spawn {
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        spawn_worktree: Option<crate::worktree_observation::SpawnWorktree>,
+        spawn_worktree: Option<Box<crate::worktree_observation::SpawnWorktree>>,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         no_github_credentials: bool,
         task_name: String,
@@ -635,7 +635,7 @@ enum SubagentToolActionWire {
     },
     Spawn {
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        spawn_worktree: Option<crate::worktree_observation::SpawnWorktree>,
+        spawn_worktree: Option<Box<crate::worktree_observation::SpawnWorktree>>,
         #[serde(default)]
         no_github_credentials: bool,
         task_name: String,
