@@ -55,11 +55,18 @@ const DaemonUnavailableGrace = 45 * time.Second
 // interleave across files. The tool sets are BTreeSets: sorted, without
 // repeats.
 type DaemonReturnNotice struct {
-	IncidentID         string   `json:"incident_id"`
-	ArmedAtMs          int64    `json:"armed_at_ms"`
-	BlockedTools       []string `json:"blocked_tools" serde:"default"`
-	NeedsSubagentQueue bool     `json:"needs_subagent_queue" serde:"default"`
-	NeedsHistoryQueue  bool     `json:"needs_history_queue" serde:"default"`
+	IncidentID string `json:"incident_id"`
+	ArmedAtMs  int64  `json:"armed_at_ms"`
+	// BlockedTools are daemon-only calls refused before they were queued or
+	// executed. They can be retried safely once the daemon collects
+	// requests again.
+	BlockedTools []string `json:"blocked_tools" serde:"default"`
+	// UnknownOutcomeTools are calls the daemon claimed before it stopped
+	// collecting. They stayed queued, so their outcome is unknown and a
+	// mutating call must not be blindly retried.
+	UnknownOutcomeTools []string `json:"unknown_outcome_tools" serde:"default"`
+	NeedsSubagentQueue  bool     `json:"needs_subagent_queue" serde:"default"`
+	NeedsHistoryQueue   bool     `json:"needs_history_queue" serde:"default"`
 }
 
 // MarshalJSON writes an empty tool set as [], as serde writes a BTreeSet.
@@ -67,6 +74,9 @@ func (n DaemonReturnNotice) MarshalJSON() ([]byte, error) {
 	type plain DaemonReturnNotice
 	if n.BlockedTools == nil {
 		n.BlockedTools = []string{}
+	}
+	if n.UnknownOutcomeTools == nil {
+		n.UnknownOutcomeTools = []string{}
 	}
 	return workerRuntimeMarshalJSON(plain(n))
 }
@@ -80,6 +90,7 @@ func (n *DaemonReturnNotice) UnmarshalJSON(data []byte) error {
 		return err
 	}
 	decoded.BlockedTools = sortedUniqueTools(decoded.BlockedTools)
+	decoded.UnknownOutcomeTools = sortedUniqueTools(decoded.UnknownOutcomeTools)
 	*n = DaemonReturnNotice(decoded)
 	return nil
 }
@@ -276,6 +287,20 @@ func (p *DaemonPresence) queueWaitSeen(connectionID uint64) {
 	}
 }
 
+// queuePollStarted marks a connection as the queue owner as soon as it
+// starts polling, before feed.Poll takes the queue lock.
+//
+// A poll that is already reading the queue proves the daemon is collecting
+// again, so a withdrawal decision serialized behind the queue lock must
+// observe this connection instead of declaring the link lost. The notice is
+// not flushed here: only a successful drain does that.
+func (p *DaemonPresence) queuePollStarted(connectionID uint64) {
+	p.mu.Lock()
+	p.inner.queueLink = linkActive(connectionID, p.clock.now())
+	p.mu.Unlock()
+	p.notify()
+}
+
 // queueDrained records a successful queue drain. This - never Attach or
 // WaitForChange - is what makes a connection the queue owner.
 func (p *DaemonPresence) queueDrained(connectionID uint64) *DaemonReturnNotice {
@@ -303,17 +328,27 @@ func (p *DaemonPresence) connectionClosed(connectionID uint64) {
 	changed := false
 	p.mu.Lock()
 	if link := p.inner.queueLink; link.active && link.connectionID == connectionID {
-		p.inner.queueLink = linkDisconnected(now)
+		p.inner.queueLink = linkDisconnected(p.sinceClose(now, link.lastContact))
 		changed = true
 	}
 	if link := p.inner.historyLink; link.active && link.connectionID == connectionID {
-		p.inner.historyLink = linkDisconnected(now)
+		p.inner.historyLink = linkDisconnected(p.sinceClose(now, link.lastContact))
 		changed = true
 	}
 	p.mu.Unlock()
 	if changed {
 		p.notify()
 	}
+}
+
+// sinceClose is the instant a closing link was last heard from. A
+// connection that was already silent for the whole grace keeps that silence
+// (it is unavailable at once); a fresh one starts its grace at the close.
+func (p *DaemonPresence) sinceClose(now, lastContact time.Time) time.Time {
+	if now.Sub(lastContact) >= p.grace {
+		return lastContact
+	}
+	return now
 }
 
 func (p *DaemonPresence) isQueueUnavailableNow() bool {
@@ -341,6 +376,19 @@ func (p *DaemonPresence) historyUnavailableSeconds() uint64 {
 	defer p.mu.Unlock()
 	return p.inner.historyLink.silentSeconds(p.clock.now())
 }
+
+// noticeToolKind is which retry guidance a tool needs in the daemon-return
+// wake.
+type noticeToolKind int
+
+const (
+	// noticeToolBlocked: refused before the daemon could execute it; safe
+	// to retry.
+	noticeToolBlocked noticeToolKind = iota
+	// noticeToolUnknownOutcome: claimed before the daemon stopped; its
+	// outcome is unknown.
+	noticeToolUnknownOutcome
+)
 
 // queueOrHistory names one of the two links.
 type queueOrHistory int
@@ -445,18 +493,28 @@ func (p *DaemonPresence) checkOrArm(toolName string, link queueOrHistory) (uint6
 // later.
 func (p *DaemonPresence) armBlockedTool(toolName string, needsSubagentQueue, needsHistoryQueue bool) {
 	p.mu.Lock()
-	p.armLockedWithNeeds(toolName, needsSubagentQueue, needsHistoryQueue)
+	p.armLockedWithNeeds(toolName, noticeToolBlocked, needsSubagentQueue, needsHistoryQueue)
+	p.mu.Unlock()
+	p.notify()
+}
+
+// armUnknownOutcomeTool records a call the daemon claimed before it stopped
+// collecting. Its outcome is unknown, so the return wake must tell the agent
+// to inspect state before retrying a mutation.
+func (p *DaemonPresence) armUnknownOutcomeTool(toolName string) {
+	p.mu.Lock()
+	p.armLockedWithNeeds(toolName, noticeToolUnknownOutcome, true, false)
 	p.mu.Unlock()
 	p.notify()
 }
 
 // armLocked arms the notice for link. The caller holds mu.
 func (p *DaemonPresence) armLocked(toolName string, link queueOrHistory) {
-	p.armLockedWithNeeds(toolName, link == presenceQueue, link == presenceHistory)
+	p.armLockedWithNeeds(toolName, noticeToolBlocked, link == presenceQueue, link == presenceHistory)
 }
 
 // armLockedWithNeeds arms the notice. The caller holds mu.
-func (p *DaemonPresence) armLockedWithNeeds(toolName string, needsSubagentQueue, needsHistoryQueue bool) {
+func (p *DaemonPresence) armLockedWithNeeds(toolName string, kind noticeToolKind, needsSubagentQueue, needsHistoryQueue bool) {
 	if p.inner.armedNotice == nil {
 		p.inner.armedNotice = &DaemonReturnNotice{
 			IncidentID: incidentID(),
@@ -464,7 +522,12 @@ func (p *DaemonPresence) armLockedWithNeeds(toolName string, needsSubagentQueue,
 		}
 	}
 	notice := p.inner.armedNotice
-	notice.BlockedTools = insertTool(notice.BlockedTools, toolName)
+	switch kind {
+	case noticeToolBlocked:
+		notice.BlockedTools = insertTool(notice.BlockedTools, toolName)
+	case noticeToolUnknownOutcome:
+		notice.UnknownOutcomeTools = insertTool(notice.UnknownOutcomeTools, toolName)
+	}
 	notice.NeedsSubagentQueue = notice.NeedsSubagentQueue || needsSubagentQueue
 	notice.NeedsHistoryQueue = notice.NeedsHistoryQueue || needsHistoryQueue
 	if err := p.persistNotice(notice); err != nil {

@@ -1176,15 +1176,20 @@ type unavailableReply interface{ isUnavailableReply() }
 // link was declared lost.
 type unavailableReplyCompleted struct{ result *core.SubagentToolResult }
 
+// unavailableReplyStillConnected: a daemon poll reconnected before the
+// queue lock was taken; keep waiting.
+type unavailableReplyStillConnected struct{}
+
 // unavailableReplyWithdrawn: no daemon could have executed the request; it
 // was removed from the queue.
-type unavailableReplyWithdrawn struct{}
+type unavailableReplyWithdrawn struct{ seconds uint64 }
 
 // unavailableReplyOutcomeUnknown: the daemon claimed the request before it
 // stopped; keep it queued.
-type unavailableReplyOutcomeUnknown struct{}
+type unavailableReplyOutcomeUnknown struct{ seconds uint64 }
 
 func (unavailableReplyCompleted) isUnavailableReply()      {}
+func (unavailableReplyStillConnected) isUnavailableReply() {}
 func (unavailableReplyWithdrawn) isUnavailableReply()      {}
 func (unavailableReplyOutcomeUnknown) isUnavailableReply() {}
 
@@ -1772,9 +1777,9 @@ func (e *SubagentEndpoint) requestKnown(requestID string) bool {
 // receipt without another acknowledgement.
 func (e *SubagentEndpoint) answerUnavailable(requestID, tool string, presence *DaemonPresence) (unavailableReply, error) {
 	e.state.mu.Lock()
+	defer e.state.mu.Unlock()
 	state := &e.state.state
 	if _, completed := state.completions[requestID]; completed {
-		defer e.state.mu.Unlock()
 		result, err := e.readResult(state, requestID)
 		if err != nil {
 			return nil, err
@@ -1784,6 +1789,15 @@ func (e *SubagentEndpoint) answerUnavailable(requestID, tool string, presence *D
 		}
 		return unavailableReplyCompleted{result: result}, nil
 	}
+	// The wait that woke this decision ran before this lock. A poll that
+	// started meanwhile owns the queue and has already proven the daemon is
+	// collecting, so wait again instead of withdrawing or guessing. Reading
+	// presence under the queue lock serializes this decision with the poll:
+	// a request visible to feed.Poll can never be withdrawn.
+	if !presence.isQueueUnavailableNow() {
+		return unavailableReplyStillConnected{}, nil
+	}
+	seconds := presence.queueUnavailableSeconds()
 	_, claimed := state.claimedRequests[requestID]
 	_, answered := state.answeredWithoutAck[requestID]
 	if claimed || answered {
@@ -1791,27 +1805,25 @@ func (e *SubagentEndpoint) answerUnavailable(requestID, tool string, presence *D
 			next := state.clone()
 			next.answeredWithoutAck[requestID] = struct{}{}
 			if err := e.persist(&next); err != nil {
-				e.state.mu.Unlock()
 				return nil, err
 			}
 			*state = next
 		}
-		e.state.mu.Unlock()
-		presence.armBlockedTool(tool, true, false)
-		return unavailableReplyOutcomeUnknown{}, nil
+		// Claimed before the daemon stopped: keep it queued, and wake the
+		// agent with outcome-unknown guidance rather than "retry now".
+		presence.armUnknownOutcomeTool(tool)
+		return unavailableReplyOutcomeUnknown{seconds: seconds}, nil
 	}
 	next := state.clone()
 	delete(next.requests, requestID)
 	removeUnconfirmedSend(&next, requestID)
 	delete(next.pendingLocalReviewRequests, requestID)
 	if err := e.persist(&next); err != nil {
-		e.state.mu.Unlock()
 		return nil, err
 	}
 	*state = next
-	e.state.mu.Unlock()
 	presence.armBlockedTool(tool, true, false)
-	return unavailableReplyWithdrawn{}, nil
+	return unavailableReplyWithdrawn{seconds: seconds}, nil
 }
 
 // Complete records the daemon's result for a request; it reports whether a
@@ -2196,25 +2208,23 @@ func subagentsServeOne(ctx context.Context, stream net.Conn, endpoint *SubagentE
 				result, acknowledgmentRequired = awaited, awaited != nil
 				break
 			}
-			// A reconnect that landed between the deadline and this check
-			// keeps the ordinary wait; only a link still unavailable may
-			// withdraw or answer unknown.
-			if !presence.isQueueUnavailableNow() {
-				continue
-			}
-			seconds := presence.queueUnavailableSeconds()
 			reply, err := endpoint.answerUnavailable(requestID, toolName, presence)
 			if err != nil {
 				return err
+			}
+			if _, stillConnected := reply.(unavailableReplyStillConnected); stillConnected {
+				// A poll reconnected before the queue lock was taken; keep
+				// the ordinary wait.
+				continue
 			}
 			switch reply := reply.(type) {
 			case unavailableReplyCompleted:
 				result, acknowledgmentRequired = reply.result, true
 			case unavailableReplyWithdrawn:
 				accepted = false
-				result = daemonUnavailableResult(requestID, toolName, seconds)
+				result = daemonUnavailableResult(requestID, toolName, reply.seconds)
 			case unavailableReplyOutcomeUnknown:
-				result = daemonUnavailableOutcomeUnknownResult(requestID, toolName, seconds)
+				result = daemonUnavailableOutcomeUnknownResult(requestID, toolName, reply.seconds)
 			}
 			break
 		}

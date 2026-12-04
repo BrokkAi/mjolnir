@@ -2749,3 +2749,45 @@ func TestWaitForChangeRejectsAPipelinedRequest(t *testing.T) {
 		t.Fatalf("a pipelined request is a protocol error: %v", result)
 	}
 }
+
+// The wake must never invite a blind retry of a call the daemon already
+// claimed. Retryable refusals and unknown outcomes stay in separate
+// sentences.
+func TestDaemonReturnWakeSeparatesRetryableAndUnknownOutcomeTools(t *testing.T) {
+	both := DaemonReturnNotice{
+		IncidentID:          "incident",
+		ArmedAtMs:           1,
+		BlockedTools:        []string{"spawn_worker"},
+		UnknownOutcomeTools: []string{"send_message"},
+		NeedsSubagentQueue:  true,
+		NeedsHistoryQueue:   false,
+	}
+	text := daemonReturnNoticeText(&both)
+	if !strings.Contains(text, "not queued or executed") || !strings.Contains(text, "can now be retried") {
+		t.Fatal(text)
+	}
+	if !strings.Contains(text, "claimed before collection stopped") || !strings.Contains(text, "outcome is unknown") ||
+		!strings.Contains(text, "check state") || !strings.Contains(text, "list_agents") {
+		t.Fatal(text)
+	}
+	if strings.Contains(text, "Retry any") {
+		t.Fatal(text)
+	}
+	spawn, send := strings.Index(text, "spawn_worker"), strings.Index(text, "send_message")
+	if spawn == -1 || send == -1 || spawn >= send {
+		t.Fatalf("the retryable refusal is named before the unknown outcome: %s", text)
+	}
+
+	unknownOnly := both
+	unknownOnly.BlockedTools = nil
+	text = daemonReturnNoticeText(&unknownOnly)
+	if !strings.Contains(text, "send_message") {
+		t.Fatal(text)
+	}
+	if strings.Contains(text, "can now be retried") {
+		t.Fatal(text)
+	}
+	if !strings.Contains(text, "before retrying a mutation") {
+		t.Fatal(text)
+	}
+}

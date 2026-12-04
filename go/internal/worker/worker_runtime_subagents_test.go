@@ -1992,6 +1992,42 @@ func TestDaemonPresenceKeepsWaitingBehindAConnectedBusyLane(t *testing.T) {
 	}
 }
 
+// The queue wait can wake just before a daemon poll takes the queue lock.
+// The serialized decision must then observe that live poll and keep waiting
+// instead of withdrawing a request the daemon is already reading.
+func TestDaemonPresenceKeepsWaitingWhenAPollReconnectsBeforeWithdrawal(t *testing.T) {
+	directory := t.TempDir()
+	clock := newPausedClock()
+	presence := openDaemonPresenceOn(directory, 45*time.Second, clock)
+	endpoint, err := SubagentEndpointOpen(directory)
+	subagentsMust(t, err)
+	endpoint.presence = presence
+	_, err = endpoint.enqueue(subagentsTestRequest("still-connected"))
+	subagentsMust(t, err)
+	clock.advance(45 * time.Second)
+	if !presence.isQueueUnavailableNow() {
+		t.Fatal("the queue is unavailable after the grace")
+	}
+
+	// The daemon's poll started between the wait waking and this decision.
+	poll := presence.connect()
+	presence.queuePollStarted(poll.ConnectionID())
+	reply, err := endpoint.answerUnavailable("still-connected", "list_agents", presence)
+	subagentsMust(t, err)
+	if _, ok := reply.(unavailableReplyStillConnected); !ok {
+		t.Fatalf("%#v", reply)
+	}
+	endpoint.state.mu.Lock()
+	defer endpoint.state.mu.Unlock()
+	state := &endpoint.state.state
+	_, queued := state.requests["still-connected"]
+	_, answered := state.answeredWithoutAck["still-connected"]
+	_, claimed := state.claimedRequests["still-connected"]
+	if !queued || answered || claimed {
+		t.Fatalf("queued %v answered %v claimed %v", queued, answered, claimed)
+	}
+}
+
 // A claimed request survives a worker restart, is never withdrawn, and its
 // outcome-unknown answer transfers the caller receipt so the reply retires
 // once the daemon acknowledges it.

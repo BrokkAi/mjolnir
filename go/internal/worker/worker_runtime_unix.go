@@ -3330,6 +3330,25 @@ func serveClientWithMemory(ctx context.Context, stream *net.UnixConn, relay *Rel
 	return serveClientWithSharedCredentials(ctx, stream, relay, dispatchWake, newSharedCredentials(credentials), runtime, fatal)
 }
 
+// daemonReturnNoticeText is the wake text for an armed incident.
+//
+// A call refused before execution is safe to retry; a call the daemon
+// already claimed has an unknown outcome and must be inspected first.
+// Keeping the two lists in separate sentences is what stops an agent from
+// blindly repeating a claimed spawn_worker or send_message.
+func daemonReturnNoticeText(notice *DaemonReturnNotice) string {
+	text := "Mjolnir is collecting this session's requests again."
+	if len(notice.BlockedTools) > 0 {
+		text += fmt.Sprintf(" These calls were not queued or executed while the daemon was away and can now be retried: %s.",
+			strings.Join(notice.BlockedTools, ", "))
+	}
+	if len(notice.UnknownOutcomeTools) > 0 {
+		text += fmt.Sprintf(" These calls were claimed before collection stopped and stayed queued, so their outcome is unknown; check state (for example with list_agents) before retrying a mutation: %s.",
+			strings.Join(notice.UnknownOutcomeTools, ", "))
+	}
+	return text
+}
+
 // deliverDaemonReturnNotice delivers the one coalesced wake owed to a
 // session whose requests were refused while the daemon was away, once every
 // queue it depends on resumed.
@@ -3340,8 +3359,7 @@ func deliverDaemonReturnNotice(presence *DaemonPresence, notice *DaemonReturnNot
 	if notice == nil {
 		return
 	}
-	tools := strings.Join(notice.BlockedTools, ", ")
-	text := fmt.Sprintf("Mjolnir is collecting this session's requests again, so these deferred tools can be used now: %s. Retry any call that was deferred while the daemon was unavailable.", tools)
+	text := daemonReturnNoticeText(notice)
 	guard := relay.Lock()
 	err := guard.DeliverAgentWake("mjolnir", "daemon-returned-"+notice.IncidentID, text)
 	guard.Unlock()
@@ -4014,6 +4032,13 @@ func serveClientWithSharedCredentials(ctx context.Context, stream *net.UnixConn,
 				} else {
 					switch request := request.(type) {
 					case core.RelayRequestPollSubagentQueue:
+						// Publish that this connection is draining before the
+						// poll takes the queue lock, so a withdrawal decision
+						// serialized behind that lock sees a live daemon and
+						// waits instead of withdrawing a visible request.
+						if presence != nil {
+							presence.queuePollStarted(connectionID)
+						}
 						page, err := feed.Poll(requestSubagents, request.Acknowledged)
 						if err != nil {
 							body = compactionError(core.RelayErrorCodeInternal, "poll sub-agent queue: "+err.Error())

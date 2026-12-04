@@ -356,3 +356,61 @@ func TestDaemonPresenceRestoresANoticeWhoseWakeFailed(t *testing.T) {
 		t.Fatalf("%s != %s", next.IncidentID, flushed.IncidentID)
 	}
 }
+
+func TestDaemonPresenceSeparatesBlockedFromUnknownOutcomeTools(t *testing.T) {
+	root := t.TempDir()
+	presence := testPresence(root, DaemonUnavailableGrace, newPausedClock())
+	presence.armBlockedTool("spawn_worker", true, false)
+	presence.armUnknownOutcomeTool("send_message")
+	notice := readDaemonReturnNotice(t, filepath.Join(root, DaemonReturnNoticeFile))
+	if !slices.Equal(notice.BlockedTools, []string{"spawn_worker"}) {
+		t.Fatalf("an unclaimed refusal is retryable: %v", notice.BlockedTools)
+	}
+	if !slices.Equal(notice.UnknownOutcomeTools, []string{"send_message"}) {
+		t.Fatalf("a claimed call is not safe to blind-retry: %v", notice.UnknownOutcomeTools)
+	}
+	if !notice.NeedsSubagentQueue {
+		t.Fatal("the queue is needed")
+	}
+	if notice.NeedsHistoryQueue {
+		t.Fatal("history is not needed")
+	}
+}
+
+// A half-open connection that closes only after its silence already
+// outlived the grace must stay unavailable at once; a fresh connection still
+// starts a full grace period when it closes.
+func TestDaemonPresenceKeepsAStaleConnectionsSilenceWhenItCloses(t *testing.T) {
+	root := t.TempDir()
+	clock := newPausedClock()
+	presence := testPresence(root, DaemonUnavailableGrace, clock)
+	stale := presence.connect()
+	presence.queueDrained(stale.ConnectionID())
+	presence.historyDrained(stale.ConnectionID())
+	clock.advance(DaemonUnavailableGrace)
+	if !presence.isQueueUnavailableNow() || !presence.isHistoryUnavailableNow() {
+		t.Fatal("both links are silent for the grace")
+	}
+
+	// EOF finally arrives after the whole grace: it must not restart the
+	// clock, or a dead SSH proxy would hide for another 45 s.
+	stale.Close()
+	if !presence.isQueueUnavailableNow() || !presence.isHistoryUnavailableNow() {
+		t.Fatal("a stale close keeps its silence")
+	}
+	if _, unavailable := presence.checkOrArmQueueUnavailable("spawn_worker"); !unavailable {
+		t.Fatal("the stale queue refuses at once")
+	}
+
+	fresh := presence.connect()
+	presence.queueDrained(fresh.ConnectionID())
+	fresh.Close()
+	clock.advance(DaemonUnavailableGrace - time.Second)
+	if presence.isQueueUnavailableNow() {
+		t.Fatal("a fresh close keeps the full grace")
+	}
+	clock.advance(time.Second)
+	if !presence.isQueueUnavailableNow() {
+		t.Fatal("the fresh close's grace ends")
+	}
+}
