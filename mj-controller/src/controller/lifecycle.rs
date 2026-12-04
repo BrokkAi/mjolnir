@@ -585,6 +585,8 @@ impl Controller {
         operation: &'static str,
         repositories: Option<Vec<mj_core::relay::SyncRepository>>,
         history_only: bool,
+        consent: &mj_core::suspend_consent::SuspendConsent,
+        move_keep: Option<&mj_core::session_keep::MoveKeep>,
         executor: &(impl CommandExecutor + Sync),
         manager: Option<&SessionManagerControl>,
         origin_delta: &mut Option<OriginDeltaSuspend>,
@@ -771,6 +773,16 @@ impl Controller {
             handoff || attempt.is_some(),
             "final suspend sync requires quiescence"
         );
+        if !handoff
+            && let Err(error) =
+                self.check_origin_delta_preflight(session_id, consent, move_keep, executor)
+        {
+            return Err(self
+                .rollback_final_capture(
+                    admission, session_id, executor, manager, attempt, previous, held_relay, error,
+                )
+                .await);
+        }
         let Some(manager) = manager else {
             let error = anyhow::anyhow!("final suspend sync requires a session manager");
             return Err(self
@@ -2284,7 +2296,7 @@ impl Controller {
                 && origin_delta
                     .as_ref()
                     .is_some_and(|attempt| !attempt.accepted());
-            let _capture_consent = match preflight_result {
+            let capture_consent = match preflight_result {
                 Ok(consent) => consent,
                 Err(error) => {
                     if let Some(attempt) =
@@ -2353,6 +2365,8 @@ impl Controller {
                             || checkpoint_export_policy == CheckpointExportPolicy::HistoryOnly)
                             .then(Vec::new),
                         checkpoint_export_policy == CheckpointExportPolicy::HistoryOnly,
+                        consent,
+                        capture_consent.move_keep.as_ref(),
                         executor,
                         manager,
                         &mut origin_delta,

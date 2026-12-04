@@ -5068,6 +5068,12 @@ fn move_keep_preflight_and_capture_share_source_selection() {
     assert!(!refusal.contains("evidence.txt"), "{refusal}");
 
     let shown = preflight.shown_consent();
+    std::fs::write(repo.join("arrived-after-consent.txt"), "late work").unwrap();
+    let late = controller
+        .check_origin_delta_preflight(name, &shown, Some(&keep), &ProcessExecutor)
+        .unwrap_err();
+    assert!(format!("{late:#}").contains("arrived-after-consent.txt"));
+    std::fs::remove_file(repo.join("arrived-after-consent.txt")).unwrap();
     let mut current_worker = shown.capture_consent();
     current_worker.move_keep = Some(keep.clone());
     // The older worker's nested CaptureConsent accepts unknown fields. Its
