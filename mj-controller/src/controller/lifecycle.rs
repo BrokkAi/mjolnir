@@ -2446,30 +2446,29 @@ impl Controller {
                 };
                 let mirror = current.with_context(recovery_message)?;
                 ensure!(mirror.generation >= generation, "{}", recovery_message());
-                {
-                    let record = &self.state.sessions[session_id];
-                    let validate = || -> Result<()> {
-                        ensure!(super::resume::mirror_missing_repositories(record, &self.config, &mirror)?.is_empty(), "mirror is missing repositories");
-                        let manifest: mj_checkpoint::mirror::Manifest = serde_json::from_str(&mirror.manifest_json)?;
-                        let directory = mj_core::config::DataLayout::current().session_mirror_build_dir(session_id, "");
-                        mj_checkpoint::mirror::validate_published_files(&directory, &manifest)?;
-                        let fields = super::resume::mirror_canonical::read_mirror_worker_fields(&directory, &manifest)?;
-                        let projection = crate::database::load_materialized_session(session_id)?
-                            .context("mirror session projection is missing")?;
-                        ensure!(projection.applied_event_ordinal >= fields.ordinal,
-                            "mirror projection does not cover worker fields");
-                        super::resume::validate_mirror_git_preflight(&directory, &manifest)?;
-                        Ok(())
-                    };
-                    validate().with_context(recovery_message)?;
-                }
+                verify_published_suspend_mirror(
+                    session_id,
+                    &self.state.sessions[session_id],
+                    &self.config,
+                    &mirror,
+                )
+                .with_context(recovery_message)?;
                 if mirror.generation > generation {
                     generation = mirror.generation;
                     crate::database::record_suspend_generation(session_id, generation)?;
                 }
-            } else if current.as_ref().is_none_or(|mirror| mirror.generation != generation) {
+            } else if let Some(error) = match current.as_ref() {
+                Some(mirror) if mirror.generation == generation => verify_published_suspend_mirror(
+                    session_id,
+                    &self.state.sessions[session_id],
+                    &self.config,
+                    mirror,
+                )
+                .err()
+                .map(|error| anyhow::anyhow!("suspend recovery copy failed verification: {error:#}")),
+                _ => Some(anyhow::anyhow!("suspend recovery copy changed before teardown")),
+            } {
                 let previous = self.state.sessions[session_id].clone();
-                let error = anyhow::anyhow!("suspend recovery copy changed before teardown");
                 let attempt = OriginDeltaSuspend::load(self, session_id, executor)?;
                 let worker_still_running = !attempt.request_recorded()
                     && !attempt.already_quiescent()
@@ -4153,6 +4152,30 @@ impl Controller {
             _ => Ok(()),
         }
     }
+}
+
+fn verify_published_suspend_mirror(
+    session_id: &str,
+    record: &mj_core::state::SessionRecord,
+    config: &mj_core::config::Config,
+    mirror: &crate::database::SessionMirrorRecord,
+) -> Result<()> {
+    ensure!(
+        super::resume::mirror_missing_repositories(record, config, mirror)?.is_empty(),
+        "mirror is missing repositories"
+    );
+    let manifest: mj_checkpoint::mirror::Manifest = serde_json::from_str(&mirror.manifest_json)?;
+    let directory = mj_core::config::DataLayout::current().session_mirror_build_dir(session_id, "");
+    mj_checkpoint::mirror::validate_published_files(&directory, &manifest)?;
+    let fields = super::resume::mirror_canonical::read_mirror_worker_fields(&directory, &manifest)?;
+    let projection = crate::database::load_materialized_session(session_id)?
+        .context("mirror session projection is missing")?;
+    ensure!(
+        projection.applied_event_ordinal >= fields.ordinal,
+        "mirror projection does not cover worker fields"
+    );
+    super::resume::validate_mirror_git_preflight(&directory, &manifest)?;
+    Ok(())
 }
 
 #[derive(Clone, Copy)]

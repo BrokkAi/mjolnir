@@ -4215,13 +4215,20 @@ async fn lifecycle_recovers_published_suspend_and_seals_newer_destroying_generat
     };
     let manifest = serde_json::to_string(&manifest).unwrap();
     let manager = crate::session_manager::spawn_session_manager().unwrap();
-    for (id, newer) in [
-        ("recover-suspend-final", false),
-        ("recover-suspend-newer", true),
+    for (id, newer, missing_file) in [
+        ("recover-suspend-final", false, false),
+        ("recover-suspend-newer", true, false),
+        ("recover-suspend-missing-file", false, true),
     ] {
         let mut session = checkpoint_test_session(id);
         session.state = SessionState::Closing;
         session.target = None;
+        let worker_root = tempfile::tempdir().unwrap();
+        if missing_file {
+            let worker_root = worker_root.path().join(id);
+            std::fs::create_dir_all(&worker_root).unwrap();
+            session.target = Some(Box::new(TargetLocator::LocalBare { worker_root }));
+        }
         session.project_directory = Some("/project".into());
         let mut controller = Controller {
             config: Config::default(),
@@ -4242,24 +4249,41 @@ async fn lifecycle_recovers_published_suspend_and_seals_newer_destroying_generat
             .unwrap();
         crate::database::publish_generation(id, 1, 0, "first", &manifest).unwrap();
         crate::database::record_suspend_generation(id, 1).unwrap();
+        if missing_file {
+            std::fs::remove_file(directory.join("fields.json")).unwrap();
+        }
         if newer {
             controller.state.sessions.get_mut(id).unwrap().state = SessionState::Destroying;
             crate::database::save_lifecycle_session(&controller.state.sessions[id]).unwrap();
             crate::database::publish_generation(id, 2, 1, "second", &manifest).unwrap();
         }
         let admission = crate::controller::test_support::session_admission(id);
-        controller
+        let recovery = controller
             .recover_interrupted_close_managed(
                 &admission,
                 id,
                 &ProcessExecutor,
                 &manager.control,
                 &mj_core::suspend_consent::SuspendConsent::default(),
-                None,
+                missing_file.then(|| {
+                    Box::pin(async { Err(anyhow::anyhow!("unverified mirror entered teardown")) })
+                        as _
+                }),
                 SuspendSettlement::Suspend,
             )
-            .await
-            .unwrap();
+            .await;
+        if missing_file {
+            let error = recovery.unwrap_err();
+            assert!(format!("{error:#}").contains("verification"), "{error:#}");
+            let mirror = crate::database::load_published_generation(id)
+                .unwrap()
+                .unwrap();
+            assert_eq!(mirror.generation, 1);
+            assert!(!mirror.is_sealed, "invalid mirror was sealed");
+            assert_ne!(controller.state.sessions[id].state, SessionState::Stopped);
+            continue;
+        }
+        recovery.unwrap();
         let mirror = crate::database::load_published_generation(id)
             .unwrap()
             .unwrap();
