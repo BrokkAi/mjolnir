@@ -2171,8 +2171,13 @@ func MergeCanonicalStores(oldRoot, newRoot string) ([]string, error) {
 			if err := writeCanonicalLocked(destination, &destinationState); err != nil {
 				return nil, false, err
 			}
+			// As for ordinary commits, the rename is the commit and the
+			// rendered view is derived. A render failure must not stop the
+			// redirect, or a retry would merge the source again over later
+			// destination edits.
 			if err := RenderMemoryTree(destination, &destinationState.Tree, true); err != nil {
-				return nil, false, err
+				slog.Warn("project memory render failed after the store merge",
+					"project", projectMemoryKey(destination), "error", err.Error())
 			}
 			parent, ok := memoryPathParent(source)
 			if !ok {
