@@ -5016,20 +5016,20 @@ async fn park_declines_active_startup_and_worker_replacement_without_cancelling_
     drop(turn_sync);
     let (park_started, parked) = tokio::sync::oneshot::channel();
     let (park_finish, release_park) = tokio::sync::oneshot::channel();
-    let park = state
-        .start_or_join_lifecycle(
-            child.into(),
-            LifecycleKind::Park,
-            move |_, _, _, _| async move {
-                park_started.send(()).unwrap();
-                release_park.await.unwrap();
-                Ok(DaemonLifecycleResult::Park(
-                    mj_controller::controller::ParkOutcome::Busy,
-                ))
-            },
-        )
-        .await
-        .unwrap();
+    let park = mj_core::runtime::spawn({
+        let state = state.clone();
+        async move {
+            state
+                .run_housekeeping_park(child.into(), move |_, _, _, _| async move {
+                    park_started.send(()).unwrap();
+                    release_park.await.unwrap();
+                    Ok(DaemonLifecycleResult::Park(
+                        mj_controller::controller::ParkOutcome::Busy,
+                    ))
+                })
+                .await
+        }
+    });
     parked.await.unwrap();
     assert!(slot.start_turn().is_none());
     assert!(
@@ -5039,7 +5039,34 @@ async fn park_declines_active_startup_and_worker_replacement_without_cancelling_
             .is_err()
     );
     park_finish.send(()).unwrap();
-    RuntimeState::wait_lifecycle_result(park).await.unwrap();
+    park.await.unwrap().unwrap();
+    // A startup-failure stop uses ordinary Park admission and retains the
+    // pre-existing preemption behavior.
+    let replacement = state
+        .session_gate()
+        .try_start(child, BackgroundWork::WorkerReplacement)
+        .unwrap();
+    let cancelled = replacement.cancellation();
+    let failure_stop = mj_core::runtime::spawn({
+        let state = state.clone();
+        async move {
+            state
+                .run_lifecycle(child.into(), LifecycleKind::Park, |_, _, _, _| async {
+                    Ok(DaemonLifecycleResult::Park(
+                        mj_controller::controller::ParkOutcome::Busy,
+                    ))
+                })
+                .await
+        }
+    });
+    tokio::time::timeout(
+        Duration::from_secs(5),
+        mj_controller::recovery_gate::wait_until_cancelled(&cancelled),
+    )
+    .await
+    .expect("ordinary Park admission must preempt the replacement");
+    drop(replacement);
+    failure_stop.await.unwrap().unwrap();
     recovery.close();
     upgrades.shutdown().await.unwrap();
 }

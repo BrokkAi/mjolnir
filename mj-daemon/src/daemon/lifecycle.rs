@@ -70,6 +70,8 @@ enum AdmissionMode {
     FreshRequest,
     /// Durable caller keys also identify a previously completed request.
     Replay,
+    /// A coordinator's finished-child park declines instead of preempting.
+    HousekeepingPark,
 }
 
 struct LifecycleAdmissionOptions {
@@ -292,7 +294,7 @@ impl RuntimeState {
                 let mut owner = self.owner();
                 owner.ensure_available()?;
                 if start.origin == LifecycleOrigin::Automatic {
-                    if kind == LifecycleKind::Park
+                    if mode == AdmissionMode::HousekeepingPark
                         && (owner.lifecycle_intents.contains_key(&session_id)
                             || owner
                                 .lifecycle
@@ -613,7 +615,7 @@ impl RuntimeState {
             } else {
                 // The registry lock and gate decision together serialize Park
                 // against both lifecycle operations and worker replacement.
-                let park_admission = if kind == LifecycleKind::Park {
+                let park_admission = if mode == AdmissionMode::HousekeepingPark {
                     let admission = self
                         .session_gate
                         .try_enter_foreground(&session_id, "park", origin)
@@ -1227,6 +1229,35 @@ impl RuntimeState {
         Fut: std::future::Future<Output = Result<DaemonLifecycleResult>> + Send + 'static,
     {
         let result = self.start_or_join_lifecycle(session_id, kind, work).await?;
+        let channel = result.clone();
+        let outcome = Self::wait_lifecycle_result(result).await;
+        self.remove_completed_lifecycle(&channel);
+        outcome
+    }
+
+    pub(super) async fn run_housekeeping_park<F, Fut>(
+        self: &Arc<Self>,
+        session_id: String,
+        work: F,
+    ) -> Result<DaemonLifecycleResult>
+    where
+        F: FnOnce(Arc<Self>, String, LifecycleControl, SessionAdmission) -> Fut + Send + 'static,
+        Fut: std::future::Future<Output = Result<DaemonLifecycleResult>> + Send + 'static,
+    {
+        let mut start = LifecycleStart::request(String::new(), None, None);
+        start.request_key = None;
+        start.origin = LifecycleOrigin::Automatic;
+        let result = self
+            .admit_lifecycle_mode(
+                session_id,
+                LifecycleKind::Park,
+                start,
+                None,
+                AdmissionMode::HousekeepingPark,
+                boxed_lifecycle_work(work),
+            )
+            .await?
+            .result;
         let channel = result.clone();
         let outcome = Self::wait_lifecycle_result(result).await;
         self.remove_completed_lifecycle(&channel);
