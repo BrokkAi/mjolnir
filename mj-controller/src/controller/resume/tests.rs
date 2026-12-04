@@ -6351,6 +6351,7 @@ fn direct_move_uses_source_snapshot_when_older_recovery_copy_fails() {
     let dir = tempfile::tempdir().unwrap();
     let archive =
         crate::controller::test_support::write_network_checkpoint_archive(dir.path(), id, 7);
+    let legacy_checkpoint = archive.clone();
     let verified = verify_archive_streaming(&archive.archive_path).unwrap();
     let mut session = checkpoint_test_session(id);
     session.state = SessionState::Stopped;
@@ -6408,6 +6409,35 @@ fn direct_move_uses_source_snapshot_when_older_recovery_copy_fails() {
     assert!(
         format!("{error:#}").contains("missing-profile"),
         "snapshot branch should reach destination profile lookup: {error:#}"
+    );
+    operation.source_snapshot = None;
+    operation.checkpoint = Some(legacy_checkpoint);
+    let error = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(crate::controller::test_support::worker_test_scope_async(
+            id,
+            controller.resume_session_with_origin(
+                id,
+                "missing-profile",
+                "missing-target",
+                SessionResumeOptions {
+                    additional_mounts: None,
+                    resource_allocation: None,
+                    discard_queue: false,
+                },
+                None,
+                Some(&mut operation),
+                None,
+                &RefusingExecutor("legacy local archive"),
+                || {},
+            ),
+        ))
+        .unwrap_err();
+    assert!(
+        format!("{error:#}").contains("missing-profile"),
+        "legacy archive should not contact its source: {error:#}"
     );
 }
 

@@ -3443,6 +3443,7 @@ impl Controller {
         // target, capture source placement & keep directory BEFORE the session
         // record is updated for the destination.
         let direct_move_source = if let Some(operation) = move_operation.as_deref()
+            && (operation.source_snapshot.is_some() || operation.checkpoint.is_none())
         {
             let source_record = operation.recovery_session.as_ref().unwrap_or(&previous);
             let source_locator = operation.source_target.as_ref()
