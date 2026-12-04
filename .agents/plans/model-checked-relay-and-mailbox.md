@@ -22,7 +22,12 @@ A developer sees it working by running `cargo test -p brokk-mj-core relay::dispa
 - [x] (2026-12-04 19:10Z) Plan review round 1: revised liveness checking (cycle check plus terminal-state properties), R1 harness receipt and rendered-input tracking, M1 receipt precedence and #1616 scoping, M2 sender-queue arbitration; added `mj-core/src/model_check.rs`.
 - [x] (2026-12-04 19:40Z) Plan review round 2: one shared successor function in `model_check.rs` for the cycle search and the new `is_terminal`; boundary applied to initial states; hold clearing made free; fingerprint collision finding overridden (Stateright uses the same fingerprints). Stream M found that senders can be told "delivery failed" for mail the worker accepted; recorded as a known defect.
 - [x] (2026-12-04 19:55Z) Plan review round 3: two P2 findings accepted and deferred to this commit (claims, not receipts, are blocked by a hold; finite normalized model state identity), per the AGENTS.md rule against further review loops; plan commits pushed to `master` as `b3a7efcdf`.
-- [ ] Milestone M1: daemon outbox delivery for one recipient extracted, wired, model-checked, mutants for `b0a5dd7c0`, `d0c45f144` and the clear-versus-queued-mail defect.
+- [x] (2026-12-04 21:00Z) Milestone M1 committed as `c2319f356` and merged into `master` as `ea6b9dcd4`. Results:
+  - `cargo test -p brokk-mj-core mailbox::delivery_machine`: 9 passed in 3.77 s. These cover the base properties, the mutants for `b0a5dd7c0`, `d0c45f144` and `2b74434f9` (the late receipt and the replayed clear), a livelock mutant, both known-defect tests, and receipt-before-restore.
+  - `brokk-mj-store mailbox`: 17 passed, plus 1 targeted restore test.
+  - `brokk-mj-daemon mailbox`: 14 passed; `subagent_input`: 3 passed.
+  - `cargo fmt --all --check` passed. Clippy stopped only on the three known `subagent.rs` errors, and passed with that lint suppressed.
+  - A deliberate inversion of the moving-recipient hold made `moving_recipient_holds_mail` fail as expected; it was then restored.
 - [ ] Milestone M1b: durable delivery attempts, fixing "delivery failed" for accepted mail, and the confirmed restore late-receipt loss (user approved the behaviour change, 2026-12-04).
 - [ ] Milestone M2: mailbox route ownership (peer fast path versus daemon claim), mutants for `2885ca996` and `5a652651b`.
 - [ ] Parent integration: review, merge each milestone into `master`, request review, push, check CI.
@@ -112,6 +117,10 @@ A developer sees it working by running `cargo test -p brokk-mj-core relay::dispa
   Rationale: the user accepted this recommendation on 2026-12-04. It follows the plan's "durable before visible" rule and gives the store, as the single owner of a row, the information each decision needs, instead of letting cleanup and the delivery service each infer the row's fate.
   Date/Author: 2026-12-04, user and parent agent.
 
+- Decision (Stream M, M1): the delivery service's `step` receives a `Refresh` event carrying the authoritative pending rows after an enqueue or a clear, instead of separate created and cleared events. `Pace` keeps the existing retry cadence. `recover` takes `(session, &[DeliveryRow])`, because the session is needed to form legacy quota-continuation command IDs. No sender-notification effect exists, because the service does not notify senders; the sender's read is modeled as a separate action. The model's state identity is the normalized state itself. It stores no timestamps and represents ordinals by rank: cut 1 and receipt 2, the only strict comparison. Attempts are represented by their first command ID plus a flag recording any later, different ID, since the decision and the property compare IDs only for equality. Budgets are Boolean.
+  Rationale: each choice matches what the existing service does, and each normalization keeps every comparison the code makes.
+  Date/Author: 2026-12-04, Stream M implementer, accepted by the parent.
+
 - Decision: the two implementers work in separate linked worktrees on detached HEADs, and the parent merges their commits into `master`.
   Rationale: the protocols touch disjoint files, and separate worktrees keep their builds from blocking each other or compiling each other's unfinished edits. Builds share the mbx cache, so a second worktree does not cost a full rebuild.
   Date/Author: 2026-12-04, parent agent.
@@ -119,7 +128,7 @@ A developer sees it working by running `cargo test -p brokk-mj-core relay::dispa
 
 ## Outcomes & Retrospective
 
-Nothing to report yet.
+M1 (2026-12-04): the daemon's mailbox row transitions (clear, restore re-offer, final startup cleanup, failure, receipt) are now decided by `mj_core::mailbox::delivery_machine::apply_row`, inside the store's write transactions. Delivery selection and send-time admission go through the same module. Stateright explores them under crashes, lost replies, retries, parking, suspension, Move, clear and restore. Writing the model exposed two real defects before any property check ran, and both are now executable counterexamples: a sender told "delivery failed" for mail the worker accepted, and a restore that loses mail when a late receipt lands after it. M1b fixes both. One cost: clear, restore and cleanup now visit each of a session's outbox rows from Rust, where before one filtered SQL `UPDATE` did it. The total work is the same, but the write lock is held longer on sessions with a large mail history.
 
 
 ## Context and Orientation
@@ -370,6 +379,15 @@ The extraction is a refactor with existing tests as its safety net. Every step c
 
 
 ## Artifacts and Notes
+
+M1 counterexamples (Stateright, shortest paths):
+
+    CleanupBlocksReceipt (b0a5dd7c0): Rebind, Offer, Accept, Move, CheckMovingAdmission, Unmove, LoseReply, Offer, Crash, Offer, Accept, Cleanup, Receipt
+    RefuseMoving (d0c45f144):         Rebind, Offer, Accept, Move, CheckMovingAdmission, Unmove, LoseReply, Offer, Crash, Offer, Accept, Clear, EnqueueNewer, ReplayClear, AcceptNewer, Receipt, Cleanup
+    ReceiptRevivesClear / ReplayClearsNewer (2b74434f9): the same path as RefuseMoving
+    Livelock mutant: cycle [RetryTick]
+    Known defect, sender told failed after acceptance: Cleanup, SenderRead   (worker already accepted; receipt pending)
+    Known defect, restore misses late receipt:          Restore, Receipt      (worker accepted ordinal 2 after cut 1)
 
 Spike counterexample (toy model, not mj code), showing the expected shape of a printed trace:
 
