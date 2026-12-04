@@ -400,7 +400,8 @@ func TestImageBytesReachTheSessionActorAndOversizedPromptsAreRefusedIntact(t *te
 	}
 	operational.AgentCapabilities = imageCapable()
 	fixture.ReplacementView.SendReplace(client.ManagedSessionView{
-		Connected: true,
+		Connected:            true,
+		ConnectionGeneration: 1,
 		Snapshot: &core.ManagedSessionSnapshot{
 			Window:              core.ProjectionWindowOf(&materialized),
 			Materialized:        materialized,
