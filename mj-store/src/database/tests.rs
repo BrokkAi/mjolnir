@@ -5575,6 +5575,29 @@ fn review_partials_commit_with_outcomes_and_are_not_repeated_after_reload() {
     );
 }
 
+#[test]
+fn turn_review_state_old_writer_preserves_review_chains() {
+    let directory = tempfile::tempdir().unwrap();
+    let database = directory.path().join("hel.sqlite3");
+    save_session_to(&database, &session("session-chain", "project-1")).unwrap();
+    let mut state = TurnReviewState::default();
+    state.record_findings_round(&["/workspace".into()], "review-1");
+    save_turn_review_state_in(&database, "session-chain", &state).unwrap();
+    let connection = open(&database).unwrap();
+    connection.execute(
+        "INSERT INTO turn_review_state(session_id, baselines, reviewed_through_ordinal, open_reviews, pending_forward, child_session_id, push_findings, pending_followup, forward_attempts, declined_findings)
+         VALUES (?1, '{}', 0, '[]', NULL, NULL, NULL, 0, 0, NULL)
+         ON CONFLICT(session_id) DO UPDATE SET baselines=excluded.baselines, reviewed_through_ordinal=excluded.reviewed_through_ordinal, open_reviews=excluded.open_reviews, pending_forward=excluded.pending_forward, child_session_id=excluded.child_session_id, push_findings=excluded.push_findings, pending_followup=0, forward_attempts=excluded.forward_attempts, declined_findings=excluded.declined_findings",
+        ["session-chain"],
+    ).unwrap();
+    assert_eq!(
+        turn_review_state_in(&database, "session-chain")
+            .unwrap()
+            .review_chains,
+        state.review_chains
+    );
+}
+
 // Revision 145 moves a session's open review and findings record into lists.
 // A store an older build left with a restored review group, a findings record
 // and an interrupted marker must keep all three, with the marker still
@@ -6957,6 +6980,8 @@ pub(super) fn subagent_pair(path: &Path) -> (SessionRecord, SessionRecord) {
 
 pub(super) fn test_subagent(parent_id: &str, child_id: &str) -> SubagentRecord {
     SubagentRecord {
+        task_type: None,
+        spawn_worktree: None,
         resume_with_parent: false,
         kind: mj_core::subagent::SubagentKind::Worker,
         reviewer_launch: None,
@@ -6992,6 +7017,10 @@ fn metadata_state_saves_preserve_complete_subagent_launch_intent() {
         .unwrap();
     let mut launch: mj_core::subagent::SubagentRecord = serde_json::from_str(&json).unwrap();
     launch.kind = mj_core::subagent::SubagentKind::Reviewer;
+    launch.task_type = Some("subtle".into());
+    launch.spawn_worktree = Some(mj_core::worktree_observation::SpawnWorktree::unavailable(
+        "fixture capture",
+    ));
     launch.initial_prompt = "private durable launch 🙂\n".repeat(10_000);
     launch.reviewer_launch = Some(mj_core::worker_launch::ReviewerLaunchConfig {
         role: mj_core::worker_launch::ReviewChildRole::Reviewer,

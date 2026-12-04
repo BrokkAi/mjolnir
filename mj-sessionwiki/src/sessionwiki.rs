@@ -2977,18 +2977,28 @@ pub use mj_core::state::ArchiveSpacePreview;
 ///
 /// Walks the filesystem, so callers on the async runtime must run it in a
 /// blocking task.
-pub fn archive_space_preview(older_than_days: Option<u32>) -> Result<ArchiveSpacePreview> {
-    let (_, state) =
+pub fn archive_space_preview(
+    older_than_days: Option<u32>,
+    eligible: impl FnOnce(
+        &mj_core::config::Config,
+        &mj_core::state::State,
+        DateTime<Utc>,
+        u32,
+    ) -> Result<Vec<String>>,
+) -> Result<ArchiveSpacePreview> {
+    let (config, state) =
         load_config_and_state().context("load the session records to size their storage")?;
-    archive_space_over_state(
+    archive_space_over_state_with(
         &mj_core::config::DataLayout::current().sessions_dir(),
         &state,
         Utc::now(),
         older_than_days,
+        |state, now, days| eligible(&config, state, now, days),
     )
 }
 
 /// Size archives using a State view so borrowed checkout owners remain visible.
+#[cfg(test)]
 fn archive_space_over_state(
     sessions_root: &Path,
     state: &mj_core::state::State,
@@ -4982,6 +4992,8 @@ mod tests {
 
     fn child(child_session_id: &str, parent_session_id: &str) -> mj_core::subagent::SubagentRecord {
         mj_core::subagent::SubagentRecord {
+            task_type: None,
+            spawn_worktree: None,
             resume_with_parent: false,
             kind: mj_core::subagent::SubagentKind::Worker,
             reviewer_launch: None,
@@ -5647,6 +5659,8 @@ mod tests {
         state.subagents.insert(
             mj_child_id.to_owned(),
             mj_core::subagent::SubagentRecord {
+                task_type: None,
+                spawn_worktree: None,
                 resume_with_parent: false,
                 kind: mj_core::subagent::SubagentKind::Worker,
                 reviewer_launch: None,

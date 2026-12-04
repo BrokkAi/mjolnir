@@ -976,6 +976,13 @@ type TargetTemplate interface {
 	// or instance boundary replaces approvals. Localhost has no setting for
 	// it: the harness always keeps its configured approvals there.
 	PermissionMode() (PermissionMode, bool)
+	// PermissionModeWith is PermissionMode with the approval policy of newly
+	// created containerized sessions (`guardian.container_permissions`)
+	// applied to the container runtimes.
+	PermissionModeWith(containerPermissions PermissionMode) (PermissionMode, bool)
+	// ExecutionPolicyWith is the execution policy PermissionModeWith
+	// selects; a target with no mode runs unconstrained.
+	ExecutionPolicyWith(containerPermissions PermissionMode) ExecutionPolicy
 	// IsYolo reports whether the harness runs without approvals on this
 	// target: the execution policy a new session records and its worker
 	// launch enforces. Containers and SSH bare targets with
@@ -1162,6 +1169,23 @@ func targetTemplatePermissionMode(t TargetTemplate) (PermissionMode, bool) {
 		return t.Permissions, true
 	}
 	return "", false
+}
+
+func targetTemplatePermissionModeWith(t TargetTemplate, containerPermissions PermissionMode) (PermissionMode, bool) {
+	switch t.(type) {
+	case TargetTemplateLocalPodman, TargetTemplateLocalDocker, TargetTemplateAppleContainer,
+		TargetTemplateSshPodman, TargetTemplateSshDocker, TargetTemplateSshAppleContainer,
+		TargetTemplateSshNitro:
+		return containerPermissions, true
+	}
+	return t.PermissionMode()
+}
+
+func targetTemplateExecutionPolicyWith(t TargetTemplate, containerPermissions PermissionMode) ExecutionPolicy {
+	if mode, ok := t.PermissionModeWith(containerPermissions); ok {
+		return mode.ExecutionPolicy()
+	}
+	return ExecutionPolicyUnconstrained
 }
 
 func targetTemplateIsYolo(t TargetTemplate) bool {
@@ -1597,6 +1621,12 @@ func (t TargetTemplateLocalBare) ExecutionPolicy() ExecutionPolicy {
 func (t TargetTemplateLocalBare) PermissionMode() (PermissionMode, bool) {
 	return targetTemplatePermissionMode(t)
 }
+func (t TargetTemplateLocalBare) PermissionModeWith(containerPermissions PermissionMode) (PermissionMode, bool) {
+	return targetTemplatePermissionModeWith(t, containerPermissions)
+}
+func (t TargetTemplateLocalBare) ExecutionPolicyWith(containerPermissions PermissionMode) ExecutionPolicy {
+	return targetTemplateExecutionPolicyWith(t, containerPermissions)
+}
 func (t TargetTemplateLocalBare) IsYolo() bool { return targetTemplateIsYolo(t) }
 func (t TargetTemplateLocalBare) withContainer(container ContainerTemplate) TargetTemplate {
 	return targetTemplateWithContainer(t, container)
@@ -1621,6 +1651,12 @@ func (t TargetTemplateLocalPodman) ExecutionPolicy() ExecutionPolicy {
 func (t TargetTemplateLocalPodman) PermissionMode() (PermissionMode, bool) {
 	return targetTemplatePermissionMode(t)
 }
+func (t TargetTemplateLocalPodman) PermissionModeWith(containerPermissions PermissionMode) (PermissionMode, bool) {
+	return targetTemplatePermissionModeWith(t, containerPermissions)
+}
+func (t TargetTemplateLocalPodman) ExecutionPolicyWith(containerPermissions PermissionMode) ExecutionPolicy {
+	return targetTemplateExecutionPolicyWith(t, containerPermissions)
+}
 func (t TargetTemplateLocalPodman) IsYolo() bool { return targetTemplateIsYolo(t) }
 func (t TargetTemplateLocalPodman) withContainer(container ContainerTemplate) TargetTemplate {
 	return targetTemplateWithContainer(t, container)
@@ -1644,6 +1680,12 @@ func (t TargetTemplateLocalDocker) ExecutionPolicy() ExecutionPolicy {
 }
 func (t TargetTemplateLocalDocker) PermissionMode() (PermissionMode, bool) {
 	return targetTemplatePermissionMode(t)
+}
+func (t TargetTemplateLocalDocker) PermissionModeWith(containerPermissions PermissionMode) (PermissionMode, bool) {
+	return targetTemplatePermissionModeWith(t, containerPermissions)
+}
+func (t TargetTemplateLocalDocker) ExecutionPolicyWith(containerPermissions PermissionMode) ExecutionPolicy {
+	return targetTemplateExecutionPolicyWith(t, containerPermissions)
 }
 func (t TargetTemplateLocalDocker) IsYolo() bool { return targetTemplateIsYolo(t) }
 func (t TargetTemplateLocalDocker) withContainer(container ContainerTemplate) TargetTemplate {
@@ -1671,6 +1713,12 @@ func (t TargetTemplateAppleContainer) ExecutionPolicy() ExecutionPolicy {
 func (t TargetTemplateAppleContainer) PermissionMode() (PermissionMode, bool) {
 	return targetTemplatePermissionMode(t)
 }
+func (t TargetTemplateAppleContainer) PermissionModeWith(containerPermissions PermissionMode) (PermissionMode, bool) {
+	return targetTemplatePermissionModeWith(t, containerPermissions)
+}
+func (t TargetTemplateAppleContainer) ExecutionPolicyWith(containerPermissions PermissionMode) ExecutionPolicy {
+	return targetTemplateExecutionPolicyWith(t, containerPermissions)
+}
 func (t TargetTemplateAppleContainer) IsYolo() bool { return targetTemplateIsYolo(t) }
 func (t TargetTemplateAppleContainer) withContainer(container ContainerTemplate) TargetTemplate {
 	return targetTemplateWithContainer(t, container)
@@ -1693,6 +1741,12 @@ func (t TargetTemplateAwsEc2) ExecutionPolicy() ExecutionPolicy {
 func (t TargetTemplateAwsEc2) PermissionMode() (PermissionMode, bool) {
 	return targetTemplatePermissionMode(t)
 }
+func (t TargetTemplateAwsEc2) PermissionModeWith(containerPermissions PermissionMode) (PermissionMode, bool) {
+	return targetTemplatePermissionModeWith(t, containerPermissions)
+}
+func (t TargetTemplateAwsEc2) ExecutionPolicyWith(containerPermissions PermissionMode) ExecutionPolicy {
+	return targetTemplateExecutionPolicyWith(t, containerPermissions)
+}
 func (t TargetTemplateAwsEc2) IsYolo() bool { return targetTemplateIsYolo(t) }
 func (t TargetTemplateAwsEc2) withContainer(container ContainerTemplate) TargetTemplate {
 	return targetTemplateWithContainer(t, container)
@@ -1712,6 +1766,12 @@ func (t TargetTemplateSshBare) ExecutionPolicy() ExecutionPolicy {
 }
 func (t TargetTemplateSshBare) PermissionMode() (PermissionMode, bool) {
 	return targetTemplatePermissionMode(t)
+}
+func (t TargetTemplateSshBare) PermissionModeWith(containerPermissions PermissionMode) (PermissionMode, bool) {
+	return targetTemplatePermissionModeWith(t, containerPermissions)
+}
+func (t TargetTemplateSshBare) ExecutionPolicyWith(containerPermissions PermissionMode) ExecutionPolicy {
+	return targetTemplateExecutionPolicyWith(t, containerPermissions)
 }
 func (t TargetTemplateSshBare) IsYolo() bool { return targetTemplateIsYolo(t) }
 func (t TargetTemplateSshBare) withContainer(container ContainerTemplate) TargetTemplate {
@@ -1737,6 +1797,12 @@ func (t TargetTemplateSshPodman) ExecutionPolicy() ExecutionPolicy {
 func (t TargetTemplateSshPodman) PermissionMode() (PermissionMode, bool) {
 	return targetTemplatePermissionMode(t)
 }
+func (t TargetTemplateSshPodman) PermissionModeWith(containerPermissions PermissionMode) (PermissionMode, bool) {
+	return targetTemplatePermissionModeWith(t, containerPermissions)
+}
+func (t TargetTemplateSshPodman) ExecutionPolicyWith(containerPermissions PermissionMode) ExecutionPolicy {
+	return targetTemplateExecutionPolicyWith(t, containerPermissions)
+}
 func (t TargetTemplateSshPodman) IsYolo() bool { return targetTemplateIsYolo(t) }
 func (t TargetTemplateSshPodman) withContainer(container ContainerTemplate) TargetTemplate {
 	return targetTemplateWithContainer(t, container)
@@ -1760,6 +1826,12 @@ func (t TargetTemplateSshDocker) ExecutionPolicy() ExecutionPolicy {
 }
 func (t TargetTemplateSshDocker) PermissionMode() (PermissionMode, bool) {
 	return targetTemplatePermissionMode(t)
+}
+func (t TargetTemplateSshDocker) PermissionModeWith(containerPermissions PermissionMode) (PermissionMode, bool) {
+	return targetTemplatePermissionModeWith(t, containerPermissions)
+}
+func (t TargetTemplateSshDocker) ExecutionPolicyWith(containerPermissions PermissionMode) ExecutionPolicy {
+	return targetTemplateExecutionPolicyWith(t, containerPermissions)
 }
 func (t TargetTemplateSshDocker) IsYolo() bool { return targetTemplateIsYolo(t) }
 func (t TargetTemplateSshDocker) withContainer(container ContainerTemplate) TargetTemplate {
@@ -1787,6 +1859,12 @@ func (t TargetTemplateSshAppleContainer) ExecutionPolicy() ExecutionPolicy {
 func (t TargetTemplateSshAppleContainer) PermissionMode() (PermissionMode, bool) {
 	return targetTemplatePermissionMode(t)
 }
+func (t TargetTemplateSshAppleContainer) PermissionModeWith(containerPermissions PermissionMode) (PermissionMode, bool) {
+	return targetTemplatePermissionModeWith(t, containerPermissions)
+}
+func (t TargetTemplateSshAppleContainer) ExecutionPolicyWith(containerPermissions PermissionMode) ExecutionPolicy {
+	return targetTemplateExecutionPolicyWith(t, containerPermissions)
+}
 func (t TargetTemplateSshAppleContainer) IsYolo() bool { return targetTemplateIsYolo(t) }
 func (t TargetTemplateSshAppleContainer) withContainer(container ContainerTemplate) TargetTemplate {
 	return targetTemplateWithContainer(t, container)
@@ -1810,6 +1888,12 @@ func (t TargetTemplateSshNitro) ExecutionPolicy() ExecutionPolicy {
 }
 func (t TargetTemplateSshNitro) PermissionMode() (PermissionMode, bool) {
 	return targetTemplatePermissionMode(t)
+}
+func (t TargetTemplateSshNitro) PermissionModeWith(containerPermissions PermissionMode) (PermissionMode, bool) {
+	return targetTemplatePermissionModeWith(t, containerPermissions)
+}
+func (t TargetTemplateSshNitro) ExecutionPolicyWith(containerPermissions PermissionMode) ExecutionPolicy {
+	return targetTemplateExecutionPolicyWith(t, containerPermissions)
 }
 func (t TargetTemplateSshNitro) IsYolo() bool { return targetTemplateIsYolo(t) }
 func (t TargetTemplateSshNitro) withContainer(container ContainerTemplate) TargetTemplate {

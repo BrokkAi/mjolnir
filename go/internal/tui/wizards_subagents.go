@@ -31,17 +31,18 @@ type SubagentDraft struct {
 	orchestratorsConfigured bool
 	// policy is the drafted intent. A harness without sub-agents of its own
 	// shows and submits Native as None; see selected.
-	policy              core.SubagentPolicy
-	chosenPolicy        *core.SubagentPolicy
-	hasRememberedPolicy bool
-	lastMjolnirPolicy   *core.SubagentPolicy
-	combo               chat.ComboBoxState[WizardControl]
-	discovery           *SubagentDiscovery
+	policy            core.SubagentPolicy
+	chosenPolicy      *core.SubagentPolicy
+	lastMjolnirPolicy *core.SubagentPolicy
+	combo             chat.ComboBoxState[WizardControl]
+	discovery         *SubagentDiscovery
 	// harness is the harness of the profile the choice is for, once known.
 	harness *core.HarnessKind
-	// profileID is the profile whose remembered policy initialized this
-	// draft.
-	profileID *string
+	// profileID and providerKey are the profile and provider whose remembered
+	// settings initialized this draft.
+	profileID    *string
+	providerKey  *string
+	oracleEdited bool
 }
 
 // DelegationMode is one entry of the delegation combo box.
@@ -83,6 +84,42 @@ var (
 
 func (d *SubagentDraft) oracleAvailable() bool {
 	return d.oracleConfigured || d.oracleChoice != nil
+}
+
+// autoPrimary is whether the draft is for the Auto Primary choice, whose
+// provider is not known until admission.
+func (d *SubagentDraft) autoPrimary() bool {
+	return d.profileID != nil && *d.profileID == ""
+}
+
+// oracleOptions is the Oracle combo box's entries; Auto Primary adds the
+// provider's own default.
+func (d *SubagentDraft) oracleOptions() []string {
+	if d.autoPrimary() {
+		return []string{"enabled", "disabled", "use the selected provider's default"}
+	}
+	return []string{"enabled", "disabled"}
+}
+
+// oracleIndex is the entry the Oracle combo box shows.
+func (d *SubagentDraft) oracleIndex() int {
+	switch {
+	case d.autoPrimary() && !d.oracleEdited:
+		return 2
+	case !d.oracle:
+		return 1
+	}
+	return 0
+}
+
+// createOracle is the Oracle choice a Create launch submits: nil leaves it to
+// admission, which resolves the selected provider's default.
+func (d *SubagentDraft) createOracle() *bool {
+	if !d.oracleAvailable() || !d.oracleEdited {
+		return nil
+	}
+	enabled := d.oracle
+	return &enabled
 }
 
 func (d *SubagentDraft) orchestratorsAvailable() bool {
@@ -127,9 +164,9 @@ func (d *SubagentDraft) selected() core.SubagentPolicy {
 }
 
 // createSelection is nil for an untouched Create default, which admission
-// resolves against current capabilities.
+// resolves against the current provider default.
 func (d *SubagentDraft) createSelection() *core.SubagentPolicy {
-	if d.chosenPolicy == nil && !d.hasRememberedPolicy {
+	if d.chosenPolicy == nil {
 		return nil
 	}
 	selected := d.selected()
@@ -274,11 +311,7 @@ func (d *SubagentDraft) selectPolicy(index int) bool {
 
 func (d *SubagentDraft) activate(id WizardControl) bool {
 	if id == WizardControlOracle && d.oracleAvailable() {
-		selected := 0
-		if !d.oracle {
-			selected = 1
-		}
-		d.combo.Open(id, selected)
+		d.combo.Open(id, d.oracleIndex())
 		return true
 	}
 	if id != WizardControlSubagents {
@@ -298,10 +331,14 @@ func (d *SubagentDraft) apply(interaction chat.Interaction[WizardControl]) (chan
 		case interaction.ID == WizardControlSubagents:
 			return d.selectPolicy(interaction.Index), true
 		case interaction.ID == WizardControlOracle && d.oracleAvailable():
-			next := interaction.Index == 0
-			changed := d.oracle != next
-			d.oracle = next
-			return changed, true
+			previous := d.oracleIndex()
+			if d.autoPrimary() && interaction.Index == 2 {
+				d.oracleEdited = false
+			} else {
+				d.oracle = interaction.Index == 0
+				d.oracleEdited = true
+			}
+			return previous != d.oracleIndex(), true
 		}
 	case chat.InteractionToggle[WizardControl]:
 		if interaction.ID == WizardControlOrchestrators && d.orchestratorsAvailable() {
@@ -331,15 +368,11 @@ func (d *SubagentDraft) declare(form *chat.Dialog[WizardControl]) {
 	)
 	form.SetRowEnabled(WizardControlSubagents, d.enabledPolicies())
 	if d.oracleAvailable() {
-		committed := 0
-		if !d.oracle {
-			committed = 1
-		}
 		form.DeclareWithEnabled(
 			WizardControlOracle,
 			chat.ControlKindComboBox{
-				Len:      2,
-				Selected: d.combo.Selection(WizardControlOracle, committed),
+				Len:      len(d.oracleOptions()),
+				Selected: d.combo.Selection(WizardControlOracle, d.oracleIndex()),
 				Expanded: d.combo.IsOpen(WizardControlOracle),
 			},
 			true,
@@ -350,9 +383,29 @@ func (d *SubagentDraft) declare(form *chat.Dialog[WizardControl]) {
 	}
 }
 
-func (d *SubagentDraft) refreshCreate(profile string, config *core.Config, remembered *core.SubagentPolicy, rememberedOracle bool) {
-	if d.profileID == nil || *d.profileID != profile {
-		d.oracle = rememberedOracle
+// refreshCreateFromState refreshes a Create draft from the choices state
+// remembers for the profile and its provider (nil when not yet known).
+func (d *SubagentDraft) refreshCreateFromState(profile string, provider core.QuotaProvider, config *core.Config, state *core.StateState) {
+	var key *string
+	if provider != nil {
+		if value, ok := provider.LaunchPreferenceKey(); ok {
+			key = &value
+		}
+	}
+	var remembered *core.SubagentPolicy
+	if policy, ok := state.RememberedSubagentPolicyFor(profile, key); ok {
+		remembered = &policy
+	}
+	oracle, ok := state.RememberedOracleChoiceFor(profile, key)
+	if !ok {
+		oracle = true
+	}
+	d.refreshCreate(profile, key, config, remembered, oracle)
+}
+
+func (d *SubagentDraft) refreshCreate(profile string, providerKey *string, config *core.Config, remembered *core.SubagentPolicy, rememberedOracle bool) {
+	if d.profileID == nil || *d.profileID != profile || (d.providerKey != nil && !wizardOptionalStringsEqual(d.providerKey, providerKey)) {
+		d.oracleEdited = false
 		id := profile
 		d.profileID = &id
 		d.chosenPolicy = nil
@@ -364,7 +417,10 @@ func (d *SubagentDraft) refreshCreate(profile string, config *core.Config, remem
 		}
 		d.combo = chat.ComboBoxState[WizardControl]{}
 	}
-	d.hasRememberedPolicy = remembered != nil
+	d.providerKey = providerKey
+	if !d.oracleEdited {
+		d.oracle = rememberedOracle
+	}
 	// Keep the user's intent separate from the available displayed policy.
 	desired := subagentDefaultMjolnir()
 	switch {
@@ -417,59 +473,44 @@ func (d *SubagentDraft) updateChoices(profile string, config *core.Config) {
 	d.discovery = &SubagentDiscovery{Result: &result}
 }
 
-// reviewSubagentDraft is the review step's delegation draft and profile,
-// when the open wizard offers the choice.
+// reviewSubagentDraft is the Move review step's delegation draft and
+// destination profile.
 func (d *DashboardState) reviewSubagentDraft() (draft *SubagentDraft, profile string, ok bool) {
-	switch mode := d.mode.(type) {
-	case ModeNew:
-		profile, ok := mode.selectedProfileID(d)
-		if !ok {
-			return nil, "", false
-		}
-		return mode.subagents, profile, true
-	case ModeResume:
-		if mode.step != WizardStepReview || !mode.subagentChoiceApplies(d) {
-			return nil, "", false
-		}
-		return mode.subagents, mode.destinationProfile(d), true
+	mode, resuming := d.mode.(ModeResume)
+	if !resuming || mode.step != WizardStepReview || !mode.subagentChoiceApplies(d) {
+		return nil, "", false
 	}
-	return nil, "", false
+	return mode.subagents, mode.destinationProfile(d), true
 }
 
 func (d *DashboardState) takeSubagentDiscovery() DashboardAction {
-	_, creating := d.mode.(ModeNew)
-	var remembered *core.SubagentPolicy
 	if wizard, ok := d.mode.(ModeNew); ok {
 		profile, ok := wizard.selectedProfileID(d)
 		if !ok {
 			return nil
 		}
-		if policy, found := d.state.Get().RememberedSubagentPolicyFor(profile); found {
-			remembered = &policy
+		var provider core.QuotaProvider
+		if wizard.resolvedProfile != nil {
+			provider = wizard.resolvedProfile.provider
+		} else {
+			provider = newWizardProviderForProfile(d, profile)
 		}
+		wizard.subagents.refreshCreateFromState(profile, provider, d.config.Get(), d.state.Get())
+		return nil
 	}
 	isSubagent := false
 	if wizard, ok := d.mode.(ModeResume); ok {
 		isSubagent = d.state.Get().Subagents.ContainsKey(wizard.sessionID)
 	}
 	config := d.config.Get()
-	oracleChoices := d.state.Get().LastOracleChoices
 	draft, profile, ok := d.reviewSubagentDraft()
 	if !ok {
 		return nil
 	}
-	rememberedOracle, found := oracleChoices[profile]
-	if !found {
-		rememberedOracle = true
-	}
-	if creating {
-		draft.refreshCreate(profile, config, remembered, rememberedOracle)
-	} else {
-		draft.updateChoices(profile, config)
-		// Depth-one orchestrators may delegate workers, but cannot add another level.
-		if isSubagent {
-			draft.orchestratorsConfigured = false
-		}
+	draft.updateChoices(profile, config)
+	// Depth-one orchestrators may delegate workers, but cannot add another level.
+	if isSubagent {
+		draft.orchestratorsConfigured = false
 	}
 	return nil
 }

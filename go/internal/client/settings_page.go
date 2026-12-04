@@ -94,7 +94,7 @@ func RootGroup(key string) string {
 func HiddenRootKey(key string) bool {
 	switch key {
 	case "version", "advanced", "sessions_side", "spinner", "theme", "keys",
-		"_subagent_options", "_reviewer_options", "_review_action_reason":
+		"__guardian_gpus", "_subagent_options", "_reviewer_options", "_review_action_reason":
 		return true
 	}
 	return false
@@ -197,7 +197,7 @@ func RowPage(path []string) []string {
 // HiddenKey: settings that exist in the stored shape but have no meaning on
 // this entry, so showing them would invite a value that does nothing.
 func HiddenKey(path []string, value any, key string) bool {
-	if key == "_subagent_options" || key == "_reviewer_options" {
+	if key == "__guardian_gpus" || key == "_subagent_options" || key == "_reviewer_options" {
 		return true
 	}
 	switch {

@@ -204,6 +204,54 @@ func (d *DashboardState) invalidateProfileLoginStatuses() {
 	}
 }
 
+// TakeGuardianStatsRequest takes the request for the Guardian page's
+// statistics: the open Settings dialog is on that page and has not asked
+// yet. The page then shows them loading.
+func (d *DashboardState) TakeGuardianStatsRequest() (uint64, bool) {
+	dialog := setupDialogMut(d.mode)
+	if dialog == nil || !slices.Equal(dialog.path, []string{"guardian"}) {
+		return 0, false
+	}
+	if _, idle := dialog.guardianStats.(GuardianStatsStateIdle); !idle {
+		return 0, false
+	}
+	dialog.guardianRequest = guardianStatsNextRequest.Add(1)
+	dialog.guardianStats = GuardianStatsStateLoading{}
+	return dialog.guardianRequest, true
+}
+
+// GuardianStatsFinished folds the answer of request generation into the
+// open Settings dialog when it is still waiting for that request.
+func (d *DashboardState) GuardianStatsFinished(generation uint64, response core.GuardianStatsResponse, err error) {
+	dialog := setupDialogMut(d.mode)
+	if dialog == nil || dialog.guardianRequest != generation {
+		return
+	}
+	if _, loading := dialog.guardianStats.(GuardianStatsStateLoading); !loading {
+		return
+	}
+	if err != nil {
+		dialog.guardianStats = GuardianStatsStateFailed{message: err.Error()}
+		return
+	}
+	dialog.availableGpus = response.AvailableGpus
+	client.SetGuardianGpus(&dialog.draft, dialog.availableGpus)
+	dialog.guardianStats = GuardianStatsStateLoaded{stats: response.Stats}
+	if slices.Equal(dialog.path, []string{"guardian"}) {
+		dialog.prepare()
+	}
+}
+
+// refreshSavedArchivePolicy re-reads the saved `archive_after_days` into the
+// open Settings dialog after a configuration reload that left the profiles
+// alone.
+func (d *DashboardState) refreshSavedArchivePolicy() {
+	if dialog := setupDialogMut(d.mode); dialog != nil {
+		_, saved := client.DraftOpen(d.config.Get())
+		dialog.savedArchiveAfterDays = archiveAfterDaysFromDraft(saved)
+	}
+}
+
 // TakeProfileLoginRefresh takes the request to read saved-profile sign-in
 // status off the loop.
 func (d *DashboardState) TakeProfileLoginRefresh() (uint64, bool) {

@@ -414,7 +414,7 @@ dashboard geometry at 59 columns: (None, None, false)
 │No conversation open.                                               │
 ╰────────────────────────────────────────────────────────────────────╯
 ╭ Targets ▾ ────────────────────────────────────────────────── ▁   ▄ ╮
-│  Host / fleet  Targets  CPU          RAM                           ▐
+│  Host / fleet  Targets     CPU          RAM                        ▐
 ╰────────────────────────────────────────────────────────────────────╯
 ╭ Profiles ▾ (not refreshed)────────────────────────────────── ▁   ▄ ╮
 │ANTHROPIC                                                           ▐
@@ -441,8 +441,8 @@ dashboard geometry at 70 columns: (Some([Rect { x: 0, y: 3, width: 70, height: 6
 │  │ No messages yet                   ││Press Tab for Sessions, then Enter on │
 ╰──────────────────────────────────────╯╰──────────────────────────────────────╯
 ╭ Targets ▾ ──────────────────────────────────────────────────────────── ▁   ▄ ╮
-│  Host / fleet  Targets  CPU          RAM                                     │
-│  local         podman   unavailable                                          │
+│  Host / fleet  Targets     CPU          RAM                                  │
+│  local         podman [Y]  unavailable                                       │
 ╰──────────────────────────────────────────────────────────────────────────────╯
 ╭ Profiles ▾ (not refreshed)──────────────────────────────────────────── ▁   ▄ ╮
 │ANTHROPIC                                                                     │

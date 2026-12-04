@@ -371,17 +371,24 @@ func obviouslyNoInteractiveLogin(profile *core.HarnessProfile) bool {
 
 // SetupDialog is the Settings dialog.
 type SetupDialog struct {
-	generation  uint64
-	original    string
-	draft       any
-	path        []string
-	descriptors []SettingControl
-	nextControl uint64
-	fields      setupFields
-	combo       chat.ComboBoxState[SetupControl]
-	pendingSave PendingSave
-	editor      *Editor
-	search      *SearchState
+	// guardianStats is the Guardian page's review statistics: not asked for
+	// until the page opens, then loading, then loaded or failed.
+	guardianStats GuardianStatsState
+	// guardianRequest is the request generation guardianStats waits on.
+	guardianRequest uint64
+	// availableGpus are the host GPUs the daemon reported with the stats.
+	availableGpus []core.GuardianGpuDevice
+	generation    uint64
+	original      string
+	draft         any
+	path          []string
+	descriptors   []SettingControl
+	nextControl   uint64
+	fields        setupFields
+	combo         chat.ComboBoxState[SetupControl]
+	pendingSave   PendingSave
+	editor        *Editor
+	search        *SearchState
 	// managedSetup is the highlighted harness of the managed chooser, when
 	// it is open.
 	managedSetup     *int
@@ -400,6 +407,9 @@ type SetupDialog struct {
 	// in targets the file on disk, so it is only offered while the draft
 	// still matches that shape.
 	savedProfileValues map[string]any
+	// savedArchiveAfterDays is the saved `archive_after_days`, which the
+	// Session History page's estimate compares the shown value against.
+	savedArchiveAfterDays *uint32
 	// loginStatuses are saved-profile statuses, used to keep Sign in off
 	// API-key profiles.
 	loginStatuses map[string]core.LoginStatus
@@ -418,7 +428,7 @@ type SetupDialog struct {
 	// retained across navigation. Each result is guarded by the settings it
 	// was requested for.
 	buildCachePreviews map[string]BuildCachePreviewState
-	// archiveSpacePreview is what the SessionWiki page's archive window
+	// archiveSpacePreview is what the Session History page's archive window
 	// would reclaim, keyed by the number of days it was measured for.
 	archiveSpacePreview *ArchiveSpacePreviewState
 	// mbxInstall is the machine-wide mbx install in flight, if settings
@@ -522,8 +532,32 @@ func (BuildCachePreviewResultFailed) isBuildCachePreviewResult()    {}
 // reply can tell whether the dialog that asked is still the one open.
 var setupNextGeneration atomic.Uint64
 
+// guardianStatsNextRequest numbers the Guardian stats requests from 1.
+var guardianStatsNextRequest atomic.Uint64
+
+// GuardianStatsState is where the Guardian page's statistics stand.
+type GuardianStatsState interface{ isGuardianStatsState() }
+
+// GuardianStatsStateIdle: not asked for yet.
+type GuardianStatsStateIdle struct{}
+
+// GuardianStatsStateLoading: asked for, not answered.
+type GuardianStatsStateLoading struct{}
+
+// GuardianStatsStateLoaded holds the daemon's answer.
+type GuardianStatsStateLoaded struct{ stats core.GuardianStats }
+
+// GuardianStatsStateFailed holds why the stats could not be read.
+type GuardianStatsStateFailed struct{ message string }
+
+func (GuardianStatsStateIdle) isGuardianStatsState()    {}
+func (GuardianStatsStateLoading) isGuardianStatsState() {}
+func (GuardianStatsStateLoaded) isGuardianStatsState()  {}
+func (GuardianStatsStateFailed) isGuardianStatsState()  {}
+
 func newSetupDialog(config *core.Config) *SetupDialog {
 	original, draft := client.DraftOpen(config)
+	savedArchiveAfterDays := archiveAfterDaysFromDraft(draft)
 	savedProfileValues := map[string]any{}
 	if profiles, ok := setupValueObject(setupValueGet(draft, "profiles")); ok {
 		for _, member := range profiles {
@@ -544,19 +578,21 @@ func newSetupDialog(config *core.Config) *SetupDialog {
 	}
 	preferred := preferredSize(draft)
 	dialog := &SetupDialog{
-		generation:         setupNextGeneration.Add(1),
-		original:           setupValueDisplay(original),
-		draft:              draft,
-		path:               []string{},
-		fields:             setupFields{},
-		pendingSave:        PendingSaveIdle{},
-		form:               chat.NewDialog[SetupControl](),
-		savedProfiles:      savedProfiles,
-		savedProfileValues: savedProfileValues,
-		loginStatuses:      loginStatuses,
-		buildCachePreviews: map[string]BuildCachePreviewState{},
-		preferredWidth:     preferred.width,
-		preferredHeight:    preferred.height,
+		guardianStats:         GuardianStatsStateIdle{},
+		generation:            setupNextGeneration.Add(1),
+		original:              setupValueDisplay(original),
+		draft:                 draft,
+		path:                  []string{},
+		fields:                setupFields{},
+		pendingSave:           PendingSaveIdle{},
+		form:                  chat.NewDialog[SetupControl](),
+		savedProfiles:         savedProfiles,
+		savedProfileValues:    savedProfileValues,
+		loginStatuses:         loginStatuses,
+		savedArchiveAfterDays: savedArchiveAfterDays,
+		buildCachePreviews:    map[string]BuildCachePreviewState{},
+		preferredWidth:        preferred.width,
+		preferredHeight:       preferred.height,
 	}
 	dialog.prepare()
 	return dialog

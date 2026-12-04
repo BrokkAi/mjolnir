@@ -65,7 +65,7 @@ still take precedence over the instance directories.
 Every current file starts with the required schema version:
 
 ```toml
-version = 24
+version = 25
 ```
 
 The top-level keys are listed below. The legacy `[mailbox] enabled` switch is
@@ -73,7 +73,7 @@ also accepted when reading and is saved under `[github.watch] enabled`.
 
 | Key | TOML type | Required | Default | Purpose |
 | --- | --- | --- | --- | --- |
-| `version` | integer | yes | none | Configuration schema version; use `24`. |
+| `version` | integer | yes | none | Configuration schema version; use `25`. |
 | `sidebar_size` | string enum | no | `"standard"` | Shared Sessions sidebar size: `minimized`, `standard`, or `maximized`. |
 | `sessions_side` | string enum | no | `"left"` | Place the Sessions sidebar on the `left` or `right`. |
 | `show_stopped_sessions` | boolean | no | ignored | Retired. It is accepted when reading configuration files but has no effect and is omitted on the next save. Suspended sessions are listed in the resume dialog. A stopped session whose failure needs you also stays in Sessions until dismissed, resumed, or destroyed. |
@@ -84,10 +84,11 @@ also accepted when reading and is saved under `[github.watch] enabled`.
 | `notify` | table | no | default `[notify]` values | How the terminal dashboard reports sessions that need you. |
 | `guardian` | table | no | default `[guardian]` values | Tool approval guardian settings. |
 | `images` | table | no | empty | Published project image repository and bundle assignments. |
+| `mcp` | table | no | empty | Stdio MCP servers every session receives. |
 | `review` | table | no | default `[review]` values | Reviewer settings for push review. |
 | `jev` | table | no | enabled | Hosted turn classification and the quota recovery that depends on it. |
 | `daemon` | table | no | runs on the host | Where the daemon runs: on this computer, in a container, or on an SSH host. |
-| `sessionwiki` | table | no | default `[sessionwiki]` values | Full-text session index and automatic archiving. |
+| `sessionwiki` | table | no | default `[sessionwiki]` values | Session History index and automatic archiving. |
 | `keys` | table | no | default `[keys]` values | The prefix key and every command's key bindings. |
 | `profiles` | table of named tables | no | empty | Named harness accounts and homes. |
 | `bundles` | table of named tables | no | empty | Named repository sets for managed targets. |
@@ -102,7 +103,7 @@ and `theme` under **Interface**. This is a presentation grouping: the prefix
 remains at `keys.prefix`, while the other three fields remain at the top level
 in `config.toml`.
 
-A missing or empty file is treated as the default configuration at version 24. Older
+A missing or empty file is treated as the default configuration at version 25. Older
 versions acquire defaults in memory and upgrade on the next ordinary save. Unknown
 fields in the current top-level, viewer, review, profile, bundle, and repository
 schemas are errors. If a file declares a version newer than this build
@@ -353,6 +354,8 @@ use_gpu = true
 | `enabled` | boolean | no | `true` | Globally enables or disables Mjolnir's permission guardian across all profiles. `false` sends pending requests to you immediately for daemon reviews and new sessions, overriding per-profile `mjolnir_guardian = true`. |
 | `local_classifier` | boolean | no | `true` | Runs the local zero-shot Wolf Defender Jev ONNX approve-only first stage before escalating to utility or ACP review. `false` skips Stage 1 immediately without loading the local model. |
 | `use_gpu` | boolean | no | `true` | Allows the local Wolf classifier to use a GPU execution provider when available (`false` keeps Stage-1 inference on CPU). Takes effect when the background server next starts. |
+| `gpu_device` | integer | no | default device | GPU device index for the local classifier. Takes effect on daemon restart. |
+| `container_permissions` | string | no | `yolo` | Approval policy for newly created containers: `yolo` or `guardian`. |
 
 ## Automatic review `[review]`
 
@@ -483,12 +486,12 @@ name.
 
 See [GitHub watch](/github-watch/) for event delivery.
 
-## Session index `[sessionwiki]`
+## Session history `[sessionwiki]`
 
 [SessionWiki](https://github.com/jbellis/sessionwiki) is a separate tool that
 indexes AI coding sessions from many tools into one full-text SQLite index. The
 daemon always writes Mjolnir's sessions into that index under the tool name
-`mjolnir`, and Resume searches it. This section only chooses whether old
+`mjolnir`, and Session History searches it. This section only chooses whether old
 sessions are archived, because archiving is the only part that deletes
 anything.
 
@@ -499,25 +502,25 @@ archive_after_days = 30
 
 | Field | TOML type | Required | Default | Validation and behavior |
 | --- | --- | --- | --- | --- |
-| `archive_after_days` | integer | no | unset (keep every session) | Suspended sessions older than this many days are removed from Mjolnir once SessionWiki has indexed them. `0` is rejected. |
+| `archive_after_days` | integer | no | unset (keep every session) | Suspended sessions older than this many days are removed from Mjolnir once the history index has indexed them. `0` is rejected. |
 
 An `enabled` key written by an earlier build is still read and then ignored;
 indexing is no longer optional.
 
-Because indexing is always on and Resume searches the index and nothing else,
+Because indexing is always on and Session History searches the index and nothing else,
 the first upgrade to this build builds the index before Resume can be searched.
 The search box says **Indexing…** until that first build finishes, which on a
 large corpus of other tools' sessions can take several minutes. The list and the
 tabs work throughout, and the box opens by itself when the build ends.
 
-The index is the user's own SessionWiki index, in SessionWiki's default
-location. There is no index path setting; set `SESSIONWIKI_DATA` if you move it.
+The history index uses SessionWiki's default location and format. There is no
+index path setting; set `SESSIONWIKI_DATA` if you move it.
 A daemon running against an overridden `MJ_DATA_DIR` indexes into
 `$MJ_DATA_DIR/sessionwiki` instead, so a test or lab daemon never writes your
 own index. Each Mjolnir instance indexes only its own sessions, and every
 instance shares the one tool name, so a single search covers them all.
 
-See [Search and restore archived sessions](/sessions/#search-and-restore-archived-sessions)
+See [Session history](/sessions/#session-history)
 for what archiving deletes and keeps, and for the rule that the `sessionwiki`
 command-line tool must match the version Mjolnir links.
 
@@ -634,7 +637,7 @@ started it. Suspending that session stops its sub-agents and removes them,
 without a recovery copy of their own; only the parent session is saved.
 Mjolnir warns when a sub-agent has not handed back yet, because the work it
 has not reported is lost. Each stopped sub-agent's conversation stays
-searchable through SessionWiki (`mj sessions --session <id>`). When the parent
+searchable through Session History (`mj sessions --session <id>`). When the parent
 resumes, its agent is told which sub-agents were stopped and whether each had
 handed back, so it can start them again if it still needs their work. See
 [Sessions](/sessions/#sub-agents-and-suspend).
@@ -707,6 +710,44 @@ routing go in `opencode.json` in its home, which sessions receive unchanged
 except for `permission`. For
 credential files, staging allowlists, skills, quotas, and harness limitations,
 see [Profiles and harnesses](/profiles/).
+
+## MCP servers `[mcp]`
+
+`[mcp.servers.<name>]` adds a stdio MCP server to every session Mjolnir
+starts, in addition to Mjolnir's own `mj-agents`, `mj-memory`, `mj-review`, and
+`mj-claude` servers. The name is how each harness namespaces the server's
+tools, so it may use only ASCII letters, digits, `-`, and `_`, and may not
+be one of those four reserved names.
+
+```toml
+[mcp.servers.context7]
+command = "npx"
+args = ["-y", "@upstash/context7-mcp"]
+
+[mcp.servers.linear]
+command = "npx"
+args = ["-y", "mcp-remote", "https://mcp.linear.app/mcp"]
+env = { LINEAR_API_KEY = { from_secret = "LINEAR_API_KEY" } }
+```
+
+`command` is required and is resolved on the session's target, not on the
+machine editing the configuration. `args` is optional. `env` takes the same
+literal, `{ from_env = "NAME" }`, and `{ from_secret = "NAME" }` forms as a
+profile environment (see [Secrets](#secrets-secretstoml)).
+
+The same server is delivered over ACP to Codex, DSH, OpenCode, Grok, Muse, and
+Antigravity, and written into the staged `.claude.json` or Kimi `mcp.json` for
+those two harnesses. Sub-agents and reviewer children receive it because their
+launches use the same list. A configured server is not Mjolnir-owned: Mjolnir
+adds no approval rule or Antigravity grant for it, so the harness's normal
+prompts apply.
+
+`mj mcp add`, `mj mcp list`, and `mj mcp remove` edit this section. New
+sessions receive a server automatically; a running session needs
+`mj restart <session>` and a stopped one needs `mj resume <session>`. A server
+must be installed on the session's target: a container or SSH session does not
+see a command that exists only on the host. HTTP and SSE transports are not
+configured here yet.
 
 ## Secrets `secrets.toml`
 
@@ -1301,7 +1342,7 @@ and runtime kinds from the examples above rather than mixing fields between
 variants.
 
 ```toml
-version = 24
+version = 25
 
 [phone]
 enabled = true

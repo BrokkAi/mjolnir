@@ -18,13 +18,15 @@
 //! its own executable. A descendant that started after that moment was started
 //! by the agent, even when it runs the very `node` the bridge runs on.
 
+pub use mj_core::worktree_observation::ObserverChildren;
+use mj_core::worktree_observation::read_worktree;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, Ordering};
 
 use mj_core::work_facts::{
-    COMMAND_CHARS, ChangedPath, HeadCommit, Observed, ProcessFacts, ProcessIdentity,
-    RunningProcess, SHOWN_PATHS, SHOWN_PROCESSES, WorkFacts, WorktreeFacts,
+    COMMAND_CHARS, Observed, ProcessFacts, ProcessIdentity, RunningProcess, SHOWN_PROCESSES,
+    WorkFacts, WorktreeFacts,
 };
 
 /// Everything the worker knows that the observation needs. Cloned into each
@@ -48,33 +50,6 @@ pub struct WorkObserver {
     /// reports the subprocess of another as the agent's work.
     pub children: ObserverChildren,
 }
-
-/// One recorded subprocess of the observer, removed from the registry when it
-/// is dropped (the read ended, or its request went away).
-struct RegisteredChild {
-    children: ObserverChildren,
-    pid: u32,
-}
-
-impl Drop for RegisteredChild {
-    fn drop(&mut self) {
-        // The registry's lock may be held by a scan, and dropping cannot wait.
-        let children = self.children.clone();
-        let pid = self.pid;
-        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
-            runtime.spawn(async move {
-                children.0.lock().await.remove(&pid);
-            });
-        }
-    }
-}
-
-/// The registry of the observer's own subprocesses. A scan holds it for the
-/// whole scan and a spawn holds it from before the spawn until the new
-/// process is recorded, so a scan sees every such process that exists, or none
-/// that is not yet recorded.
-#[derive(Clone, Debug, Default)]
-pub struct ObserverChildren(Arc<tokio::sync::Mutex<std::collections::BTreeSet<u32>>>);
 
 /// One process as the platform reader sees it. Cheap fields only; the text of
 /// the command line and the start identity are read for the survivors.
@@ -318,215 +293,6 @@ impl ProcessReader {
     }
 }
 
-/// What `git status` and `git log` say about `directory`. The two reads run
-/// together, so the tree costs the slower of them and not their sum. The log read
-/// asks for HEAD with its id (`%H`), and its subject is used only when that id is
-/// the one `status` reported: a commit made between the two reads would otherwise
-/// give the id of one commit the subject of another, and the subject is then
-/// unavailable, with that reason.
-async fn read_worktree(
-    children: &ObserverChildren,
-    git: &std::ffi::OsStr,
-    directory: &Path,
-) -> Observed<WorktreeFacts> {
-    let status = run_git(
-        children,
-        git,
-        directory,
-        &[
-            "status",
-            "--porcelain=v2",
-            "-z",
-            "--branch",
-            // Whatever `status.showUntrackedFiles` says, and with untracked
-            // directories expanded to their files: a configured `no` would
-            // report a tree with new files as clean.
-            "--untracked-files=all",
-        ],
-    );
-    let head = run_git(
-        children,
-        git,
-        directory,
-        &[
-            "log",
-            "-1",
-            "--format=%H%x00%s",
-            "--no-show-signature",
-            "HEAD",
-            "--",
-        ],
-    );
-    let (status, head) = tokio::join!(status, head);
-    let status = match status {
-        Ok(output) => output,
-        Err(reason) => return Observed::unavailable(reason),
-    };
-    let mut facts = parse_status(&String::from_utf8_lossy(&status), directory);
-    if let Some(commit) = &mut facts.head {
-        commit.subject = match head {
-            Ok(output) => {
-                let text = String::from_utf8_lossy(&output);
-                match text.split_once('\0') {
-                    // Exactly as Git reported it: redaction and cutting are for the
-                    // rendering, which cannot tell a long branch name from a secret.
-                    Some((sha, subject)) if sha == commit.sha => {
-                        Observed::Known(subject.trim_end_matches('\n').to_owned())
-                    }
-                    Some(_) => {
-                        Observed::unavailable("HEAD moved while the working tree was being read")
-                    }
-                    None => Observed::unavailable("git log gave no subject"),
-                }
-            }
-            Err(reason) => Observed::unavailable(reason),
-        };
-    }
-    Observed::Known(facts)
-}
-
-/// Run Git as a child the observation owns: in a process group of its own,
-/// killed and reaped when this future is dropped (the requester disconnected,
-/// or the worker is stopping), so a stalled Git never outlives its question and
-/// repeated requests cannot pile scans up. While the caller stays connected it
-/// waits with no deadline and no limit on the output, because neither has a
-/// source: a `git status` takes as long as the tree needs.
-async fn run_git(
-    children: &ObserverChildren,
-    git: &std::ffi::OsStr,
-    directory: &Path,
-    args: &[&str],
-) -> std::result::Result<Vec<u8>, String> {
-    let mut command = tokio::process::Command::new(git);
-    // `GIT_OPTIONAL_LOCKS=0` keeps this read from taking the index lock a
-    // concurrent `git commit` of the agent's would need.
-    command
-        .arg("-C")
-        .arg(directory)
-        .args(args)
-        .env("GIT_OPTIONAL_LOCKS", "0")
-        .env("GIT_TERMINAL_PROMPT", "0");
-    // Recorded as the child starts, under the registry's lock, which a scan
-    // holds for its whole duration: a scan sees a Git read that exists, or the
-    // read waits to be recorded. Removed when the read ends, however it ends,
-    // including when this future is dropped on a disconnect.
-    let gate = children.0.clone().lock_owned().await;
-    let mut registered = None;
-    let output = mj_core::subprocess::run_bounded_observed(
-        &mut command,
-        usize::MAX,
-        std::time::Duration::MAX,
-        {
-            let registered = &mut registered;
-            let children = children.clone();
-            move |pid| {
-                let mut gate = gate;
-                if let Some(pid) = pid {
-                    gate.insert(pid);
-                    *registered = Some(RegisteredChild { children, pid });
-                }
-            }
-        },
-    )
-    .await;
-    let output = match output {
-        Ok(output) => output,
-        Err(error) => return Err(format!("could not run git: {error:#}")),
-    };
-    if output.status.success() {
-        return Ok(output.stdout);
-    }
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    let detail = stderr.lines().next().unwrap_or("").trim();
-    Err(if detail.is_empty() {
-        format!("git failed with {}", output.status)
-    } else {
-        detail.to_owned()
-    })
-}
-
-/// Parse `git status --porcelain=v2 -z --branch`: header records beginning
-/// `# `, then NUL-separated change records. A rename record is followed by one
-/// more field, the original path.
-fn parse_status(text: &str, directory: &Path) -> WorktreeFacts {
-    let mut head_sha = None;
-    let mut branch = None;
-    let (mut changed, mut modified, mut untracked) = (0_u32, 0_u32, 0_u32);
-    let mut shown = Vec::new();
-    let mut fields = text.split('\0');
-    while let Some(field) = fields.next() {
-        if let Some(header) = field.strip_prefix("# ") {
-            match header.split_once(' ') {
-                Some(("branch.oid", oid)) if oid != "(initial)" => head_sha = Some(oid.to_owned()),
-                Some(("branch.head", name)) if name != "(detached)" => {
-                    branch = Some(name.to_owned());
-                }
-                _ => {}
-            }
-            continue;
-        }
-        let (status, path) = match field.split_at_checked(2) {
-            Some(("? ", path)) => ("?".to_owned(), path),
-            // `1 XY sub mH mI mW hH hI path`, `2 XY ... score path` and
-            // `u XY ... path` put the path after the eighth, ninth and tenth
-            // space-separated fields; paths may contain spaces.
-            Some(("1 ", rest)) => change_record(rest, 8),
-            Some(("2 ", rest)) => {
-                // The original path of a rename is its own field.
-                fields.next();
-                change_record(rest, 9)
-            }
-            Some(("u ", rest)) => change_record(rest, 10),
-            _ => continue,
-        };
-        changed = changed.saturating_add(1);
-        match status.as_str() {
-            "?" => untracked = untracked.saturating_add(1),
-            "M" => modified = modified.saturating_add(1),
-            _ => {}
-        }
-        if shown.len() < SHOWN_PATHS {
-            shown.push(ChangedPath {
-                status,
-                // Exactly as Git reported it; the rendering sanitizes and cuts.
-                path: path.to_owned(),
-            });
-        }
-    }
-    let shown_count = u32::try_from(shown.len()).unwrap_or(u32::MAX);
-    WorktreeFacts {
-        directory: directory.display().to_string(),
-        head: head_sha.map(|sha| HeadCommit {
-            sha,
-            subject: Observed::unavailable("the subject was not read"),
-        }),
-        branch,
-        changed,
-        modified,
-        untracked,
-        omitted: changed.saturating_sub(shown_count),
-        shown,
-    }
-}
-
-/// The status letter and path of a `1`, `2` or `u` record whose text after the
-/// record type is `rest`; `leading` fields precede the path.
-fn change_record(rest: &str, leading: usize) -> (String, &str) {
-    let mut parts = rest.splitn(leading, ' ');
-    let xy = parts.next().unwrap_or("..");
-    let path = parts.last().unwrap_or("");
-    let mut letters = xy.chars();
-    let (index, tree) = (letters.next().unwrap_or('.'), letters.next().unwrap_or('.'));
-    let letter = if index == 'U' || tree == 'U' {
-        'U'
-    } else if index != '.' {
-        index
-    } else {
-        tree
-    };
-    (letter.to_string(), path)
-}
-
 /// What a sub-agent's worker observes of its agent's work when a turn ends: the
 /// processes under the worker or carrying the session's marker, and the working
 /// tree. The two are read together. A scan never reports the observer's own Git
@@ -658,6 +424,7 @@ pub async fn watch_liveness(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use mj_core::work_facts::SHOWN_PATHS;
 
     const WORKER: u32 = 100;
 
@@ -831,10 +598,6 @@ mod tests {
         assert_eq!(facts.branch.as_deref(), Some("task"));
         let head = facts.head.unwrap();
         assert_eq!(head.sha.len(), 40);
-        assert_eq!(
-            head.subject,
-            Observed::Known("Fix parser, with unicode: naïve".into())
-        );
     }
 
     #[tokio::test]
@@ -1032,11 +795,13 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[tokio::test]
     async fn the_observers_own_git_is_not_reported_as_the_agents_work() {
-        use std::os::unix::fs::PermissionsExt;
         let temp = tempfile::tempdir().unwrap();
         let slow_git = temp.path().join("fake-git-for-the-observer-test");
-        std::fs::write(&slow_git, "#!/bin/sh\nsleep 1\nexit 1\n").unwrap();
-        std::fs::set_permissions(&slow_git, std::fs::Permissions::from_mode(0o755)).unwrap();
+        mj_core::test_hooks::install_script_only_fake(
+            temp.path(),
+            "fake-git-for-the-observer-test",
+            "sleep 1\nexit 1\n",
+        );
         let observer = WorkObserver {
             session_id: format!("observer-git-{}", std::process::id()),
             // This test process stands in for the worker, so a `git` the
@@ -1220,82 +985,6 @@ mod tests {
                 .await
                 .expect("the two reads did not run together");
         assert!(facts.processes.known().is_none() && facts.worktree.known().is_none());
-    }
-
-    /// A fake `git` for the tree read: `status` and `log` each announce that
-    /// they started and then wait for the other to have started, so the reads
-    /// can only finish if they run together.
-    #[cfg(unix)]
-    fn rendezvous_git(directory: &Path, status_sha: &str, log_sha: &str) -> PathBuf {
-        use std::os::unix::fs::PermissionsExt;
-        let git = directory.join("rendezvous-git");
-        std::fs::write(
-            &git,
-            format!(
-                r#"#!/bin/sh
-dir="$2"; command="$3"
-wait_for() {{
-  i=0
-  while [ ! -f "$dir/$1" ]; do
-    i=$((i+1)); [ "$i" -gt 1000 ] && exit 3
-    sleep 0.01
-  done
-}}
-case "$command" in
-  status) touch "$dir/status.started"; wait_for log.started
-          printf '# branch.oid {status_sha}\000# branch.head main\000' ;;
-  log) touch "$dir/log.started"; wait_for status.started
-       printf '{log_sha}\000The subject\n' ;;
-  *) exit 2 ;;
-esac
-"#
-            ),
-        )
-        .unwrap();
-        std::fs::set_permissions(&git, std::fs::Permissions::from_mode(0o755)).unwrap();
-        git
-    }
-
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn the_status_and_the_subject_reads_run_together_and_agree_on_the_commit() {
-        let temp = tempfile::tempdir().unwrap();
-        let sha = "1".repeat(40);
-        let git = rendezvous_git(temp.path(), &sha, &sha);
-        let Observed::Known(tree) =
-            read_worktree(&ObserverChildren::default(), git.as_os_str(), temp.path()).await
-        else {
-            panic!("the status and the log did not run together");
-        };
-        assert_eq!(
-            tree.head.unwrap().subject,
-            Observed::Known("The subject".into())
-        );
-    }
-
-    /// A commit made between the two reads would give the id of one commit the
-    /// subject of another: the subject is then unavailable, with that reason, and
-    /// the commit id from `status` stays.
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn a_subject_read_for_a_different_commit_is_unavailable() {
-        let temp = tempfile::tempdir().unwrap();
-        let git = rendezvous_git(temp.path(), &"1".repeat(40), &"2".repeat(40));
-        let Observed::Known(tree) =
-            read_worktree(&ObserverChildren::default(), git.as_os_str(), temp.path()).await
-        else {
-            panic!("the tree was unavailable");
-        };
-        let head = tree.head.unwrap();
-        assert_eq!(head.sha, "1".repeat(40));
-        assert!(
-            matches!(
-                &head.subject,
-                Observed::Unavailable { reason } if reason.contains("HEAD moved")
-            ),
-            "{:?}",
-            head.subject
-        );
     }
 
     // `ps etime` is whole seconds while the harness's readiness age is in

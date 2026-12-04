@@ -586,6 +586,23 @@ func TestGoldenRichTranscriptToolPresentation(t *testing.T) {
 	appendTranscriptGoldenState(&output, "raw keeps provider title", 100, 24,
 		BufferLines(goldenChatBuffer(chat, 100, 24)), nil)
 
+	chat.renderMode = client.TranscriptRenderModeRich
+	rows = BufferLines(goldenChatBuffer(chat, 100, 24))
+	clickRenderedText(t, chat, rows, "git add")
+	appendTranscriptGoldenState(&output, "expanded generic title keeps the command argument", 100, 24,
+		BufferLines(goldenChatBuffer(chat, 100, 24)), nil)
+
+	chat = newTranscriptChat()
+	shellCommand := "mj ec2 create --help\r\nprintf '%s\\n' '**done**'"
+	chat.applySessionUpdate(1, json.RawMessage(
+		`{"sessionUpdate":"tool_call","toolCallId":"shell-2","title":`+transcriptJSONString(shellCommand)+
+			`,"kind":"execute","status":"completed","rawInput":{"CommandLine":`+transcriptJSONString(shellCommand)+`}}`,
+	))
+	rows = BufferLines(goldenChatBuffer(chat, 80, 24))
+	clickRenderedText(t, chat, rows, "mj ec2")
+	appendTranscriptGoldenState(&output, "expanded multiline command title appears once", 80, 24,
+		BufferLines(goldenChatBuffer(chat, 80, 24)), nil)
+
 	chat = newTranscriptChat()
 	chat.applySessionUpdate(1, json.RawMessage(
 		`{"sessionUpdate":"tool_call","toolCallId":"message-1","title":"mcp.mj_agents.send_message","status":"pending"}`,
@@ -1157,7 +1174,10 @@ func TestGoldenRichTranscriptToolPresentation(t *testing.T) {
 		core.ChatEntryPlain(3, core.ChatRoleAgent, "I will address that item.").WithRecordedAt(&deliveryTime),
 	)
 	incoming.latestSeq = 3
-	narrowReceipt, _, _ := renderDisclosureEntry(&incoming.entries[1], 16, map[TranscriptDisclosureId]struct{}{})
+	narrowReceipt, _, narrowOk := renderDisclosureEntry(&incoming.entries[1], 16, map[TranscriptDisclosureId]struct{}{})
+	if !narrowOk {
+		t.Fatal("the narrow receipt is not a disclosure")
+	}
 	narrowText := lineText(narrowReceipt)
 	if got := strings.TrimSpace(narrowText[1]); got != "2026-10-09" {
 		t.Fatalf("narrow receipt %#v", narrowText)

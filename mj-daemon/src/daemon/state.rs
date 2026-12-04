@@ -1794,17 +1794,22 @@ impl RuntimeState {
                 encoded_draft: _,
                 move_operation_id: _,
                 inherited_draft,
-            } => self
-                .submit_startup_prompt(
-                    session_id,
-                    handle,
-                    text,
-                    prompt.as_deref(),
-                    inherited_draft.as_deref(),
-                    command_id,
-                )
-                .await
-                .map(Some),
+            } => {
+                let ordinal = self
+                    .submit_human_prompt(
+                        session_id,
+                        &handle.client(),
+                        command_id.to_owned(),
+                        prompt.clone().unwrap_or_else(|| {
+                            vec![ContentBlock::Text(TextContent::new(text.to_owned()))]
+                        }),
+                        Some(text.to_owned()),
+                    )
+                    .await?;
+                self.clear_startup_prompt_draft(session_id, inherited_draft.as_deref())
+                    .await;
+                Ok(Some(ordinal))
+            }
             StartupStep::Configure {
                 key,
                 value,
@@ -2066,6 +2071,40 @@ impl RuntimeState {
             .map(Some)
     }
 
+    pub(crate) async fn submit_human_prompt(
+        &self,
+        session_id: &str,
+        handle: &mj_client::session::SessionHandle,
+        command_id: String,
+        prompt: Vec<ContentBlock>,
+        history_text: Option<String>,
+    ) -> Result<u64> {
+        let session_id = session_id.to_owned();
+        if let Some(text) = history_text {
+            let history_id = session_id.clone();
+            let history_command = command_id.clone();
+            if let Err(error) = blocking(move || {
+                mj_controller::database::record_user_prompt(&history_id, &history_command, &text)
+            })
+            .await
+            {
+                tracing::warn!(%session_id, error = format!("{error:#}"), "prompt history could not be stored");
+            }
+        }
+        let prior_ordinal = handle
+            .view()
+            .snapshot
+            .as_ref()
+            .map_or(0, |snapshot| snapshot.materialized.applied_event_ordinal);
+        let ordinal = handle
+            .submit(command_id, RelayCommand::Prompt { prompt })
+            .await?;
+        if ordinal > prior_ordinal {
+            self.review_host().record_supervisor_checkin(&session_id);
+        }
+        Ok(ordinal)
+    }
+
     /// Submit one queued prompt and give it the history and draft handling a
     /// prompt submitted from a live composer gets.
     #[allow(clippy::too_many_arguments)] // History and draft identity are separate from wire content.
@@ -2109,6 +2148,12 @@ impl RuntimeState {
                 },
             )
             .await?;
+        self.clear_startup_prompt_draft(session_id, inherited_draft)
+            .await;
+        Ok(ordinal)
+    }
+
+    async fn clear_startup_prompt_draft(&self, session_id: &str, inherited_draft: Option<&str>) {
         if let Some(expected) = inherited_draft {
             let persisted_id = session_id.to_owned();
             let persisted_expected = expected.to_owned();
@@ -2128,7 +2173,6 @@ impl RuntimeState {
             }
             self.publish_revision();
         }
-        Ok(ordinal)
     }
 
     fn is_seeded_child_startup(

@@ -958,6 +958,8 @@ func (d *DashboardState) SetConfig(config core.Config) {
 	d.config.Set(config)
 	if profilesChanged {
 		d.invalidateProfileLoginStatuses()
+	} else {
+		d.refreshSavedArchivePolicy()
 	}
 	// A background refresh must not dismiss a newer interaction. Forms
 	// retain their drafts; command availability reads the current config.

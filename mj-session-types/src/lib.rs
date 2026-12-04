@@ -172,6 +172,7 @@ impl std::error::Error for LifecycleFailureReason {}
 
 #[derive(Debug, Clone)]
 pub struct RegisterSubagentRequest {
+    pub spawn_worktree: Option<mj_core::worktree_observation::SpawnWorktree>,
     pub no_github_credentials: bool,
     pub kind: mj_core::subagent::SubagentKind,
     pub orchestrator: bool,

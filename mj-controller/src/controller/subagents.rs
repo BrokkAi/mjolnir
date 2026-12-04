@@ -419,6 +419,12 @@ impl Controller {
             None => assignment,
         };
         let relation = SubagentRecord {
+            task_type: Some(request.category.clone()),
+            spawn_worktree: request.spawn_worktree.or_else(|| {
+                Some(mj_core::worktree_observation::SpawnWorktree::unavailable(
+                    "spawn-time capture was not supplied by the launching worker",
+                ))
+            }),
             resume_with_parent: false,
             kind: request.kind,
             reviewer_launch: request.reviewer_launch,
@@ -1244,6 +1250,8 @@ mod tests {
             crate::database::save_subagent_session(
                 &child,
                 &SubagentRecord {
+                    task_type: None,
+                    spawn_worktree: None,
                     resume_with_parent: false,
                     kind: mj_core::subagent::SubagentKind::Worker,
                     reviewer_launch: None,
@@ -1346,6 +1354,8 @@ mod tests {
             crate::database::register_subagent_with_startup(
                 &child,
                 &SubagentRecord {
+                    task_type: None,
+                    spawn_worktree: None,
                     resume_with_parent: false,
                     kind: SubagentKind::Worker,
                     reviewer_launch: None,
@@ -1455,6 +1465,7 @@ mod tests {
         };
         let relation = controller
             .register_subagent(RegisterSubagentRequest {
+                spawn_worktree: None,
                 no_github_credentials: false,
                 kind: mj_core::subagent::SubagentKind::Reviewer,
                 orchestrator: false,
@@ -1603,6 +1614,7 @@ mod tests {
                         task: &str,
                         kind: mj_core::subagent::SubagentKind,
                         orchestrator: bool| RegisterSubagentRequest {
+            spawn_worktree: None,
             no_github_credentials: false,
             kind,
             orchestrator,
@@ -1646,6 +1658,16 @@ mod tests {
             ))
             .expect("depth-1 orchestrator should register");
         assert!(sup.orchestrator);
+        assert_eq!(sup.task_type.as_deref(), Some("orchestrator"));
+        assert!(matches!(
+            sup.spawn_worktree.as_ref().unwrap().worktree,
+            mj_core::work_facts::Observed::Unavailable { .. }
+        ));
+        let stored = crate::database::load_subagent(&sup.child_session_id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(stored.task_type, sup.task_type);
+        assert_eq!(stored.spawn_worktree, sup.spawn_worktree);
         assert_eq!(
             controller.state.owns_environment(&sup.child_session_id),
             Some(false)

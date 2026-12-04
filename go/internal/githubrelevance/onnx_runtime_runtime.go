@@ -29,6 +29,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"unicode/utf8"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
@@ -220,6 +221,20 @@ func selectRuntime(useGPU bool) (selection, error) {
 		}
 	}
 	return selected, nil
+}
+
+// cudaDeviceName is the name a CUDA driver wrote into buffer: the text up to
+// its first NUL, trimmed; false when that is not valid UTF-8 or is empty.
+func cudaDeviceName(buffer []byte) (string, bool) {
+	end := slices.Index(buffer, 0)
+	if end < 0 {
+		end = len(buffer)
+	}
+	if !utf8.Valid(buffer[:end]) {
+		return "", false
+	}
+	name := strings.TrimSpace(string(buffer[:end]))
+	return name, name != ""
 }
 
 // prepareSelected chooses the native library once per process and returns

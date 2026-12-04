@@ -468,13 +468,34 @@ func TestCommittedProfilePreferencesTrackInsertOverwriteRenameRollbackAndDelete(
 
 	first := session("profile-choice-one", "project")
 	first.Subagents = dtPtr(none)
-	dtOK(t, SaveNewSession(&first, nil, true, false))
+	dtOK(t, SaveNewSession(&first, nil, dtPtr("codex"), false))
 	dtEqual(t, dtRememberedPolicy(committed().State, "codex"), &none)
 	second := session("profile-choice-two", "project")
 	second.Subagents = dtPtr(native)
-	dtOK(t, SaveNewSession(&second, nil, true, false))
+	dtOK(t, SaveNewSession(&second, nil, dtPtr("codex"), false))
 	dtEqual(t, dtRememberedPolicy(committed().State, "codex"), &native)
 	dtEqual(t, dtRememberedPolicy(committed().State, ""), &native)
+
+	// Another launch can resolve an inherited policy before the first explicit
+	// launch commits. Its session keeps that policy and the saved value wins.
+	inherited := session("profile-choice-inherited", "project")
+	inherited.Subagents = dtPtr(none)
+	inherited.Oracle = !second.Oracle
+	saved, err := SaveNewSessionWithPreferences(&inherited, nil, NewSessionPreferences{
+		RememberLaunchChoices: true,
+		RememberContainerSize: false,
+		SubagentPolicy:        SubagentPreferenceWriteIfAbsent,
+		ReplaceOracle:         false,
+		PreferenceKey:         dtPtr("codex"),
+	})
+	dtOK(t, err)
+	dtTrue(t, !saved.SubagentPolicy)
+	dtTrue(t, !saved.Oracle)
+	snapshot := committed().State
+	dtEqual(t, snapshot.Sessions.GetShared(inherited.ID).Subagents, inherited.Subagents)
+	dtEqual(t, snapshot.Sessions.GetShared(inherited.ID).Oracle, inherited.Oracle)
+	dtEqual(t, dtRememberedPolicy(snapshot, "codex"), &native)
+	dtEqual(t, snapshot.LastOracleChoices["codex"], second.Oracle)
 
 	dtMust(RenameProfileReferences("codex", "codex-renamed"))
 	dtEqual(t, dtRememberedPolicy(committed().State, "codex-renamed"), &native)
