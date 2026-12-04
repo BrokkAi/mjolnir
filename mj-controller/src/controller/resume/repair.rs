@@ -14,6 +14,28 @@ mod mirror_tests {
     };
     use mj_core::relay::{GitCapture, SyncType};
 
+    // Hard-won: retained-container recovery submitted a receipt path as a relay command ID.
+    #[test]
+    fn mirror_restore_retained_container_notice_id_is_valid_and_stable() {
+        let source = RestoreSourceId::Mirror {
+            build_dir: format!("/session-mirrors/{}/generation", "a".repeat(200)),
+            manifest_sha256: "b".repeat(64),
+        };
+        for prefix in ["resume-parent-recovery", "resume-checkout-recovery"] {
+            let id = recovery_notice_id(prefix, &source);
+            assert!(mj_core::continuation::valid_command_id(&id));
+            assert_eq!(id, recovery_notice_id(prefix, &source));
+            let mut changed = source.clone();
+            if let RestoreSourceId::Mirror {
+                manifest_sha256, ..
+            } = &mut changed
+            {
+                *manifest_sha256 = "c".repeat(64);
+            }
+            assert_ne!(id, recovery_notice_id(prefix, &changed));
+        }
+    }
+
     #[test]
     fn mirror_restore_checkout_retry_preserves_parent_state() {
         const CHILD: &str = "MJ_MIRROR_CHECKOUT_RETRY_CHILD";
@@ -310,6 +332,15 @@ mod mirror_tests {
         drop(second);
         assert!(!second_path.exists());
     }
+}
+
+// Receipt keys contain paths and punctuation and are not relay command IDs.
+// Hash the complete source identity so retries deduplicate the same notice.
+fn recovery_notice_id(prefix: &str, source: &RestoreSourceId) -> String {
+    format!(
+        "{prefix}-{}",
+        mj_core::hex::lower_hex(sha2::Sha256::digest(source.receipt_key().as_bytes()))
+    )
 }
 
 /// Installation is a completed action under the lifecycle owner, not another
@@ -1268,21 +1299,14 @@ impl Controller {
                 )
             };
             let notice_id = if let Some(source) = checkout_source.as_ref() {
-                format!(
-                    "{prefix}-{}",
-                    source
-                        .id()
-                        .context("recovery copy disappeared")?
-                        .receipt_key()
-                )
+                recovery_notice_id(prefix, &source.id().context("recovery copy disappeared")?)
             } else if let Some(RestoreSource::Mirror(_)) = parent_source.as_ref() {
-                format!(
-                    "{prefix}-{}",
-                    parent_source
+                recovery_notice_id(
+                    prefix,
+                    &parent_source
                         .as_ref()
                         .and_then(RestoreSource::id)
-                        .context("recovery copy disappeared")?
-                        .receipt_key()
+                        .context("recovery copy disappeared")?,
                 )
             } else if let Some(checkpoint) = checkpoint {
                 format!("{prefix}-{}", checkpoint.sha256)
