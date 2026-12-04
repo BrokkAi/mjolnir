@@ -21,6 +21,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -1492,6 +1493,25 @@ func acceleratedSendResult(send *preparedPeerSend, requestID string, mailboxDeli
 	}
 }
 
+// localHandbackResult is a handback answered by this worker without the
+// daemon.
+func localHandbackResult(requestID string, isError bool, message string) core.SubagentToolResult {
+	return core.SubagentToolResult{
+		RequestID:     requestID,
+		CompletedAtMs: core.EpochMillis(),
+		IsError:       isError,
+		Message:       message,
+	}
+}
+
+// localHandbackOutcome is what a local handback attempt did: handled is set
+// when the worker answered the call itself; otherwise the daemon owns the
+// request, and checked says whether the classifier gate already ran for it.
+type localHandbackOutcome struct {
+	handled *core.SubagentToolResult
+	checked bool
+}
+
 // daemonUnavailableOutcomeUnknownResult is the answer for a request the
 // daemon claimed before it vanished. Its side effect may already have
 // happened, so it must not be retried blindly.
@@ -1709,6 +1729,9 @@ type SubagentEndpoint struct {
 	// scope. Nil for roots written before peer.json existed, for a missing
 	// instance_id, or in tests that do not exercise colocated P2P.
 	localPeer *localPeer
+	// handbackTool is whether this child was given the handback tool, from
+	// its accepted launch. Only then does a finished turn owe a report.
+	handbackTool bool
 }
 
 // clone is Rust's derive(Clone): the copy shares the queue and its
@@ -1787,9 +1810,10 @@ func (e *SubagentEndpoint) checkHandback(ctx context.Context, request *core.Suba
 				return nil, err
 			}
 		}
-		request.OriginatingCommandID = nil
-		if origin, ok := owner.originatingCommandID(); ok {
-			request.OriginatingCommandID = &origin
+		if request.OriginatingCommandID == nil {
+			if origin, ok := owner.originatingCommandID(); ok {
+				request.OriginatingCommandID = &origin
+			}
 		}
 		client := owner.handbackVerdictClient
 		if client == nil {
@@ -1832,6 +1856,293 @@ func (e *SubagentEndpoint) cachedResult(requestID string) (*core.SubagentToolRes
 	e.state.mu.Lock()
 	defer e.state.mu.Unlock()
 	return e.readResult(&e.state.state, requestID)
+}
+
+// hasPendingLocalReviewRequests is whether this worker accepted a
+// RequestReview the daemon has not completed or withdrawn. While one is
+// outstanding, a review is open even before the daemon publishes
+// SetReviewOpen.
+func (e *SubagentEndpoint) hasPendingLocalReviewRequests() bool {
+	e.state.mu.Lock()
+	defer e.state.mu.Unlock()
+	return len(e.state.state.pendingLocalReviewRequests) != 0
+}
+
+// effectiveReviewOpen is whether this worker's relay or its own unfinished
+// review requests hold a review open. Only then may a local handback or
+// finish settle.
+func (e *SubagentEndpoint) effectiveReviewOpen() bool {
+	return e.relay == nil || e.relay.ReviewOpen() || e.hasPendingLocalReviewRequests()
+}
+
+// plainBorrowedWorker is a plain borrowed worker: it reports to a parent, is
+// not an orchestrator, reviewer or oracle, and was given the handback tool.
+func (e *SubagentEndpoint) plainBorrowedWorker() bool {
+	if !e.handbackTool {
+		return false
+	}
+	return e.isPlainWorkerWithParent()
+}
+
+// tryLocalHandback handles a handback for a plain borrowed worker without
+// the daemon.
+//
+// A nil handled result means the worker must take the daemon route, either
+// before running the classifier gate (checked false) or after it (checked
+// true, so the caller must not run it again).
+func (e *SubagentEndpoint) tryLocalHandback(ctx context.Context, request *core.SubagentToolRequest) (localHandbackOutcome, error) {
+	handback, ok := request.Action.(core.SubagentToolActionHandback)
+	if !ok {
+		return localHandbackOutcome{}, nil
+	}
+	// A retry of a request this worker already answered returns that same
+	// answer, even if the turn ended meanwhile. Re-running the check or
+	// recording it again would change the reply the caller already got.
+	cached, err := e.cachedResult(request.RequestID)
+	if err != nil {
+		return localHandbackOutcome{}, err
+	}
+	if cached != nil {
+		return localHandbackOutcome{handled: cached}, nil
+	}
+	// A request that already fell through to the daemon queue stays bound to
+	// it: a retry must not answer it locally.
+	e.state.mu.Lock()
+	_, queued := e.state.state.requests[request.RequestID]
+	e.state.mu.Unlock()
+	if queued {
+		return localHandbackOutcome{checked: true}, nil
+	}
+	message := handback.Message
+	if !e.plainBorrowedWorker() || e.effectiveReviewOpen() {
+		return localHandbackOutcome{}, nil
+	}
+	relay := e.relay
+	if relay == nil {
+		return localHandbackOutcome{}, nil
+	}
+	// Capture the turn before the classifier check. The check may take a
+	// while, and a turn that ends meanwhile must still receive this report
+	// rather than whichever turn is active afterwards.
+	originatingCommandID, running, err := func() (string, bool, error) {
+		owner := relay.Lock()
+		defer owner.Unlock()
+		if owner.usesClaudeHarnessTurns() {
+			if err := owner.openHarnessTurnIfAllowed(); err != nil {
+				return "", false, err
+			}
+		}
+		origin, ok := owner.originatingCommandID()
+		return origin, ok, nil
+	}()
+	if err != nil {
+		return localHandbackOutcome{}, err
+	}
+	if !running {
+		result := localHandbackResult(request.RequestID, true,
+			"no turn is running, so there is nothing to report on; hand back your report during the turn that did the work")
+		return localHandbackOutcome{handled: &result}, nil
+	}
+	origin := originatingCommandID
+	request.OriginatingCommandID = &origin
+	if err := core.ValidateHandbackMessage(core.SubagentKindWorker, message); err != nil {
+		result := localHandbackResult(request.RequestID, true, err.Error())
+		return localHandbackOutcome{handled: &result}, nil
+	}
+	bounce, err := e.checkHandback(ctx, request)
+	if err != nil {
+		return localHandbackOutcome{}, err
+	}
+	if bounce != nil {
+		return localHandbackOutcome{handled: bounce}, nil
+	}
+	// A review may have opened while the classifier ran. If so, the daemon
+	// owns the report and its review gate.
+	if e.effectiveReviewOpen() {
+		return localHandbackOutcome{checked: true}, nil
+	}
+	// The review-open decision and the journal submit happen under one relay
+	// lock, so a review cannot open between the check and the record. The
+	// queue lock is taken second, matching the global order.
+	queue := e.state
+	record, err := relay.recordLocalHandback(
+		"local-handback-"+request.RequestID,
+		core.SubagentHandback{
+			CommandID:    originatingCommandID,
+			Message:      message,
+			RecordedAtMs: core.EpochMillis(),
+		},
+		func() bool {
+			queue.mu.Lock()
+			defer queue.mu.Unlock()
+			return len(queue.state.pendingLocalReviewRequests) != 0
+		},
+	)
+	if err != nil {
+		slog.Warn("could not record a local handback; using the daemon route",
+			"request_id", request.RequestID, "error", err.Error())
+		return localHandbackOutcome{checked: true}, nil
+	}
+	var reply jsonvalue.Object
+	switch record {
+	case LocalHandbackRecorded:
+		reply = jsonvalue.Object{
+			{Key: "delivered", Value: true},
+			{Key: "message", Value: "Report delivered to the session that started you."},
+		}
+	case LocalHandbackAlreadyDelivered:
+		reply = jsonvalue.Object{
+			{Key: "delivered", Value: false},
+			{Key: "message", Value: "Nothing was sent: your report for this turn was already delivered. Stop now."},
+		}
+	default:
+		return localHandbackOutcome{checked: true}, nil
+	}
+	result := localHandbackResult(request.RequestID, false, subagentsJSONMessage(reply))
+	return localHandbackOutcome{handled: &result}, nil
+}
+
+// spawnLocalFinish delivers a completed turn's SubagentFinished straight to
+// a colocated parent, recording the receipt only once the parent accepted
+// it.
+//
+// The daemon remains the fallback: any refusal, unreachable parent or
+// non-plain worker leaves the report to reconciliation.
+func (e *SubagentEndpoint) spawnLocalFinish(reportable ReportableLocalFinish) {
+	if !e.isPlainWorkerWithParent() {
+		return
+	}
+	if e.hasPendingLocalReviewRequests() {
+		return
+	}
+	local := e.localPeer
+	if local == nil {
+		return
+	}
+	info := core.DeepClone(*local.info())
+	if info.ParentSessionID == nil {
+		return
+	}
+	parentID := *info.ParentSessionID
+	identity := core.SubagentFinishIdentity{
+		Kind:             core.SubagentFinishIdentityTurn,
+		StartPosition:    reportable.StartPosition,
+		CompletedOrdinal: reportable.CompletedOrdinal,
+		State:            "completed",
+	}
+	eventKey := core.SubagentReportKey(parentID, info.SessionID, &identity)
+	output := reportable.HandbackMessage
+	if output == nil {
+		output = reportable.LastAssistantMessage
+	}
+	reportSource := "last_message"
+	if reportable.HandbackMessage != nil {
+		reportSource = "handback"
+	}
+	taskName := info.SessionID
+	if info.TaskName != nil {
+		taskName = *info.TaskName
+	}
+	report := core.BuildCompletedWorkerReport(core.CompletedWorkerReportInput{
+		ChildSessionID: info.SessionID,
+		TaskName:       taskName,
+		ReportDir:      info.ReportDir,
+		Output:         output,
+		ReportSource:   reportSource,
+		Facts:          core.DeepClone(reportable.WorkFacts),
+	})
+	event := core.MailboxEvent{
+		Key:         eventKey,
+		Source:      "mjolnir",
+		Wake:        true,
+		CreatedAtMs: uint64(max(core.EpochMillis(), 0)),
+		Body:        core.MailboxEventBodySubagentFinished{Report: &report},
+	}
+	// Only unconfirmed predecessors are passed: FIFO delivery means a parent
+	// holding the newest one holds every earlier send too.
+	afterEventKeys := []string{}
+	e.state.mu.Lock()
+	if order := e.state.state.unconfirmedSendOrder[parentID]; len(order) != 0 {
+		afterEventKeys = append(afterEventKeys, order[len(order)-1][1])
+	}
+	e.state.mu.Unlock()
+	endpoint := e.clone()
+	core.Spawn(func() struct{} {
+		outcome := submitPeerMailboxToParent(context.Background(), local, &event, afterEventKeys)
+		if _, accepted := outcome.(peerSubmitAccepted); !accepted {
+			// A refusal or an unreachable parent means the daemon still owes
+			// this report.
+			return struct{}{}
+		}
+		endpoint.confirmParentPredecessors(parentID, afterEventKeys)
+		if endpoint.relay != nil {
+			if err := endpoint.relay.recordLocalFinish(
+				fmt.Sprintf("local-finish-%d", reportable.CompletedOrdinal),
+				core.LocalFinishReceipt{
+					CompletedOrdinal: reportable.CompletedOrdinal,
+					CommandID:        reportable.CommandID,
+					EventKey:         eventKey,
+					Identity:         identity,
+				},
+			); err != nil {
+				slog.Warn("delivered a local finished report but could not record its receipt",
+					"completed_ordinal", reportable.CompletedOrdinal, "error", err.Error())
+			}
+		}
+		return struct{}{}
+	})
+}
+
+// isPlainWorkerWithParent is whether this worker is a plain borrowed worker
+// regardless of the handback tool; it reports its last message when it has
+// none.
+func (e *SubagentEndpoint) isPlainWorkerWithParent() bool {
+	if e.localPeer == nil {
+		return false
+	}
+	info := e.localPeer.info()
+	return info.SubagentKind != nil && *info.SubagentKind == core.SubagentKindWorker &&
+		!info.Orchestrator &&
+		!info.Oracle &&
+		info.ParentSessionID != nil
+}
+
+// confirmParentPredecessors: the parent accepted this report, so every
+// predecessor key it named has arrived too. Drop them from the ordered list.
+func (e *SubagentEndpoint) confirmParentPredecessors(parentID string, afterEventKeys []string) {
+	if len(afterEventKeys) == 0 {
+		return
+	}
+	e.state.mu.Lock()
+	defer e.state.mu.Unlock()
+	state := &e.state.state
+	next := state.clone()
+	if order, ok := next.unconfirmedSendOrder[parentID]; ok {
+		// The newest confirmed key is the last one whose earlier sends the
+		// target proved it received. Drop the confirmed prefix only: entries
+		// appended after this report was submitted are newer and must stay
+		// ordered behind it.
+		newest := -1
+		for _, key := range afterEventKeys {
+			if position := slices.IndexFunc(order, func(send [2]string) bool { return send[1] == key }); position > newest {
+				newest = position
+			}
+		}
+		if newest >= 0 {
+			order = slices.Clone(order[newest+1:])
+			next.unconfirmedSendOrder[parentID] = order
+		}
+		if len(order) == 0 {
+			delete(next.unconfirmedSendOrder, parentID)
+		}
+	}
+	if !reflect.DeepEqual(next.unconfirmedSendOrder, state.unconfirmedSendOrder) {
+		if err := e.persist(&next); err != nil {
+			slog.Warn("could not prune confirmed peer sends", "parent_id", parentID, "error", err.Error())
+			return
+		}
+		*state = next
+	}
 }
 
 func (e *SubagentEndpoint) registerWaiter(requestID string) *liveWaiter {
@@ -2007,6 +2318,12 @@ func (e *SubagentEndpoint) enqueueMarkedAtOriginWith(request core.SubagentToolRe
 			} else {
 				request.OriginatingCommandID = nil
 			}
+		}
+		// A review request makes the worker's own review state hold a review
+		// open until the daemon completes or the request is withdrawn.
+		// Persisted with the request in the same queue write.
+		if _, review := request.Action.(core.SubagentToolActionRequestReview); review {
+			next.pendingLocalReviewRequests[requestID] = struct{}{}
 		}
 		next.requests[requestID] = request
 		changed = true
@@ -3065,7 +3382,7 @@ func (r *socketReply) UnmarshalJSON(data []byte) error {
 
 // subagentsServe binds the sub-agent socket in `root` and serves it until
 // the returned guard is released.
-func subagentsServe(runtime *core.Runtime, root string, relay *RelayCell, harness core.HarnessKind, subagentKind *core.SubagentKind, presence *DaemonPresence) (*SubagentEndpoint, *subagentSocketGuard, error) {
+func subagentsServe(runtime *core.Runtime, root string, relay *RelayCell, harness core.HarnessKind, subagentKind *core.SubagentKind, handbackTool bool, presence *DaemonPresence) (*SubagentEndpoint, *subagentSocketGuard, error) {
 	endpoint, err := SubagentEndpointOpen(root)
 	if err != nil {
 		return nil, nil, err
@@ -3075,6 +3392,7 @@ func subagentsServe(runtime *core.Runtime, root string, relay *RelayCell, harnes
 	// replacement worker explicitly reopens admission after it reconnects.
 	endpoint.relay = relay
 	endpoint.subagentKind = subagentKind
+	endpoint.handbackTool = handbackTool
 	path := filepath.Join(root, SubagentSocket)
 	_ = os.Remove(path)
 	listener, err := core.BindUnixListener(path)
@@ -3260,14 +3578,37 @@ func subagentsServeOne(ctx context.Context, stream net.Conn, endpoint *SubagentE
 		}
 	}
 	defer unlockGate()
-	// The optional classifier fails open after five seconds.
-	bounced, err := endpoint.checkHandback(ctx, &request)
-	if err != nil {
-		return err
-	}
-	if bounced != nil {
-		if _, err := endpoint.Complete(*bounced); err != nil {
+	// A plain borrowed worker answers its own handback: its parent is a
+	// colocated sibling, and the report is durable in this worker's relay.
+	handbackChecked := false
+	if _, handback := request.Action.(core.SubagentToolActionHandback); handback {
+		outcome, err := endpoint.tryLocalHandback(ctx, &request)
+		if err != nil {
 			return err
+		}
+		if outcome.handled != nil {
+			if _, err := endpoint.Complete(*outcome.handled); err != nil {
+				return err
+			}
+			unlockGate()
+			return subagentsWriteReply(ctx, stream, socketReply{
+				Accepted:               true,
+				AcknowledgmentRequired: true,
+				Result:                 outcome.handled,
+			})
+		}
+		handbackChecked = outcome.checked
+	}
+	// The optional classifier fails open after five seconds.
+	if !handbackChecked {
+		bounced, err := endpoint.checkHandback(ctx, &request)
+		if err != nil {
+			return err
+		}
+		if bounced != nil {
+			if _, err := endpoint.Complete(*bounced); err != nil {
+				return err
+			}
 		}
 	}
 	// Only a request this worker has not already seen can be refused before

@@ -264,7 +264,7 @@ func TestHarnessStartupReadyAndExpiryHaveOneOutcome(t *testing.T) {
 			coordinatorCtx, abort := context.WithCancel(context.Background())
 			defer abort()
 			coordinator := core.Spawn(func() error {
-				return runRelayCoordinator(coordinatorCtx, relay, events, wakes, commands, shells, &taskMonitors{}, nil, nil, &startup, nil)
+				return runRelayCoordinator(coordinatorCtx, relay, events, wakes, commands, shells, &taskMonitors{}, nil, nil, &startup, nil, nil)
 			})
 			nativeReady := func() bool {
 				guard := relay.Lock()

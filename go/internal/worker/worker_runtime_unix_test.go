@@ -2009,7 +2009,7 @@ func TestWaitForChangeSubscribesToLazilyStartedSubagents(t *testing.T) {
 	owner := &sharedSubagents{}
 	shutdown := &sharedSubagentsShutdownGuard{owner: owner}
 	defer shutdown.Release()
-	endpoint, err := owner.ensureServing(core.CurrentRuntime(), root, relay, core.HarnessKindAntigravity, nil, preparation)
+	endpoint, err := owner.ensureServing(core.CurrentRuntime(), root, relay, core.HarnessKindAntigravity, nil, false, preparation)
 	if err != nil {
 		t.Fatal(err)
 	}

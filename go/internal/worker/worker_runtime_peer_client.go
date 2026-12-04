@@ -101,6 +101,11 @@ type preparedPeerSend struct {
 	event    core.MailboxEvent
 }
 
+// info is this worker's immutable launch identity.
+func (l *localPeer) info() *core.WorkerPeerInfo {
+	return &l.peer
+}
+
 // resolveParent resolves the parent worker this session may message
 // directly.
 func (l *localPeer) resolveParent() (peerTarget, bool) {

@@ -338,6 +338,55 @@ func MarkSubagentTurnNoticed(childSessionID string, turn uint64) error {
 	return err
 }
 
+// RecordLocallyReportedFinish marks a finish as already reported to the
+// parent because the child's worker delivered it directly.
+//
+// This writes only the marker; the report itself reached the parent's worker
+// through the colocated mailbox. A stored marker for a later finish is never
+// moved back, so a late catch-up cannot un-report a newer turn.
+func RecordLocallyReportedFinish(childSessionID string, identity *core.SubagentFinishIdentity) (bool, error) {
+	identityCopy := core.DeepClone(*identity)
+	return submitDatabaseWrite("record locally reported finish", func(connection *Connection) (bool, error) {
+		return recordLocallyReportedFinishWith(connection, childSessionID, &identityCopy)
+	})
+}
+
+func recordLocallyReportedFinishWith(connection Queryer, childSessionID string, identity *core.SubagentFinishIdentity) (bool, error) {
+	var stored string
+	err := connection.QueryRow("SELECT record_json FROM subagent_sessions WHERE child_session_id = ?1", childSessionID).Scan(&stored)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	var relation core.SubagentRecord
+	if err := json.Unmarshal([]byte(stored), &relation); err != nil {
+		return false, err
+	}
+	if relation.ReportedFinish != nil && core.ValueEqual(*relation.ReportedFinish, *identity) {
+		return false, nil
+	}
+	if relation.ReportedFinish != nil {
+		if newOrdinal, ok := identity.CompletedOrdinalOf(); ok {
+			if old, ok := relation.ReportedFinish.CompletedOrdinalOf(); ok && old > newOrdinal {
+				return false, nil
+			}
+		}
+	}
+	reported := core.DeepClone(*identity)
+	relation.ReportedFinish = &reported
+	encoded, err := databaseMarshalJSON(&relation)
+	if err != nil {
+		return false, err
+	}
+	if _, err := connection.Exec("UPDATE subagent_sessions SET record_json = ?2 WHERE child_session_id = ?1",
+		childSessionID, string(encoded)); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
 // decodeSubagentRecord decodes a stored sub-agent record.
 func decodeSubagentRecord(text string) (core.SubagentRecord, error) {
 	var record core.SubagentRecord

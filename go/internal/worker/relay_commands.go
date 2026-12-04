@@ -279,6 +279,10 @@ func (r *DurableRelay) ApplyParkedMoveLaunch(parked *core.ParkedMoveLaunch) erro
 // journal records the launch it last adopted, so a crash between a reload's
 // commit and this call is settled by the next start (#1704).
 func (r *DurableRelay) AdoptLaunch(launch *core.WorkerLaunchConfig) error {
+	// Whether this child was given the handback tool decides whether a
+	// finished turn owes a report. It belongs to the accepted launch, so
+	// record it even when nothing else about the launch changed.
+	r.setHandbackTool(launch.HandbackTool)
 	previous := r.snapshot.AcceptedLaunch
 	var model, effort bool
 	switch {
@@ -2494,6 +2498,12 @@ func (r *DurableRelay) RecordCommandCompleted(commandID string, outcome core.Rel
 		return 0, errors.New("checkpoint barriers complete through record_checkpoint_ready")
 	}
 	prompt, finishesTurn := outcome.(core.RelayCommandOutcomePrompt)
+	// Reportability is decided with the completion's own facts, after the
+	// promotion below. Keep them before the outcome moves into the journal.
+	var finishFacts *core.WorkFacts
+	if finishesTurn {
+		finishFacts = core.DeepClone(prompt.WorkFacts)
+	}
 	classifierHandoff := finishesTurn &&
 		(prompt.StopReason == core.AwaitingInputStopReason || prompt.StopReason == core.InferredFinishedStopReason)
 	// Report confirmed changes in the conversation on every surface. The
@@ -2562,6 +2572,12 @@ func (r *DurableRelay) RecordCommandCompleted(commandID string, outcome core.Rel
 	}
 	if _, _, err := r.promoteNextQueuedCommand(); err != nil {
 		return 0, err
+	}
+	// Strictly after promotion: a turn promoted into the queue means this one
+	// is not reportable, because the daemon judges the newer one.
+	r.pendingLocalFinish = nil
+	if finishesTurn {
+		r.pendingLocalFinish = r.promptLocalFinish(commandID, prompt.StopReason, core.DeepClone(prompt.Diagnostic), finishFacts, ordinal)
 	}
 	return ordinal, nil
 }

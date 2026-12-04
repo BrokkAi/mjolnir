@@ -2127,3 +2127,46 @@ func TestMailboxDeliveryStateRecoversPreUpgradeOutboxAttribution(t *testing.T) {
 		dtEqual(t, peer.AcceptedOrdinal, dtPtr(uint64(7)))
 	}
 }
+
+// recordLocallyReportedFinishTo is RecordLocallyReportedFinish against the
+// store at path (Rust: cfg(test)).
+func recordLocallyReportedFinishTo(path string, childSessionID string, identity *core.SubagentFinishIdentity) (bool, error) {
+	connection, err := open(path)
+	if err != nil {
+		return false, err
+	}
+	defer connection.Close()
+	return recordLocallyReportedFinishWith(connection, childSessionID, identity)
+}
+
+// A locally delivered finish moves only the marker: the report already
+// reached the parent through the colocated mailbox, so no outbox row is
+// written, and a marker for a later turn is never moved backwards.
+func TestALocallyReportedFinishMovesOnlyTheReportedMarker(t *testing.T) {
+	path := dtDatabase(t, "local-finish.sqlite3")
+	parent, child := subagentPair(t, path)
+	identity := func(ordinal uint64) core.SubagentFinishIdentity {
+		start := uint64(0)
+		if ordinal > 0 {
+			start = ordinal - 1
+		}
+		return core.SubagentFinishIdentity{
+			Kind:             core.SubagentFinishIdentityTurn,
+			StartPosition:    start,
+			CompletedOrdinal: ordinal,
+			State:            "completed",
+		}
+	}
+	nine := identity(9)
+	dtTrue(t, dtMust(recordLocallyReportedFinishTo(path, child.ID, &nine)), "the first local finish is stored")
+	dtEqual(t, dtMust(loadSubagentWith(dtOpen(t, path), child.ID)).ReportedFinish, &nine)
+	dtTrue(t, !dtMust(recordLocallyReportedFinishTo(path, child.ID, &nine)), "the same finish is not stored twice")
+	seven := identity(7)
+	dtTrue(t, !dtMust(recordLocallyReportedFinishTo(path, child.ID, &seven)), "an older finish never moves the marker back")
+	eleven := identity(11)
+	dtTrue(t, dtMust(recordLocallyReportedFinishTo(path, child.ID, &eleven)), "a later finish moves the marker forward")
+	dtEqual(t, dtMust(loadSubagentWith(dtOpen(t, path), child.ID)).ReportedFinish, &eleven)
+	var outbox int64
+	dtOK(t, dtOpen(t, path).QueryRow("SELECT COUNT(*) FROM mailbox_outbox WHERE target_session_id=?1", parent.ID).Scan(&outbox))
+	dtEqual(t, outbox, int64(0), "a local finish writes no duplicate outbox row")
+}
