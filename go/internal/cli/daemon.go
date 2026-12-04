@@ -565,6 +565,7 @@ func connectOrStartPrepared(ctx context.Context, startup startLockHeld, launch *
 	// exits without ever publishing an endpoint. That explanation is the
 	// answer; the client's own failure to reach the absent endpoint is not.
 	case startupOutcomeExited:
+		launched.stopFailedService(ctx)
 		// An engine may still finish an interrupted exec. Keep its
 		// credentials.
 		reason = fmt.Sprintf("Mjolnir daemon %s exited before it was ready", label)
@@ -834,15 +835,25 @@ func (p *preparedDaemonLaunch) resolve(ctx context.Context, discover hostLoginDi
 	return nil
 }
 
-// hostDaemonLoginEnvironment reconstructs the account's login environment
-// when this client runs inside a session (found false otherwise). A session
-// is an overlay on that environment; rebuilding the base avoids keeping a
-// second list of target, profile, harness and shell overrides here. The
-// existing identity also covers older workers.
+// clientInSession detects both session markers and workers whose children
+// cleared them.
+func clientInSession() bool {
+	_, id := os.LookupEnv("MJ_SESSION_ID")
+	_, bashEnv := os.LookupEnv("MJ_SESSION_BASH_ENV")
+	return sessionIndicators(id, bashEnv, func() bool {
+		_, ok := core.FindWorkerAncestor(uint32(os.Getpid()))
+		return ok
+	})
+}
+
+func sessionIndicators(id, bashEnv bool, worker func() bool) bool {
+	return id || bashEnv || worker()
+}
+
+// hostDaemonLoginEnvironment restores the account environment beneath a
+// session's profile and shell overlay (found false outside a session).
 func hostDaemonLoginEnvironment() (environment map[string]string, found bool, err error) {
-	_, inSession := os.LookupEnv("MJ_SESSION_ID")
-	_, hasBashEnv := os.LookupEnv("MJ_SESSION_BASH_ENV")
-	if inSession || hasBashEnv {
+	if clientInSession() {
 		environment, err := harnessinstall.Discover()
 		if err != nil {
 			return nil, false, fmt.Errorf("restore account login environment for the daemon: %w", err)
@@ -938,7 +949,7 @@ func launchDaemon(ctx context.Context, logPath string, priorUnpublished *client.
 		}
 		slog.Info("launched the daemon in its container",
 			"container", launched.containerName, "port", launched.metadata.Address.Port())
-		return &launchedDaemon{pid: 0, logOffset: 0, container: launched}, nil
+		return &launchedDaemon{pid: 0, logOffset: 0, container: launched, serviceUnit: nil, racingOwner: false}, nil
 	}
 	if priorUnpublished != nil {
 		if err := clearContainerOwner(priorUnpublished); err != nil {
@@ -954,22 +965,41 @@ func launchDaemon(ctx context.Context, logPath string, priorUnpublished *client.
 	if info, err := os.Stat(logPath); err == nil {
 		logOffset = uint64(info.Size())
 	}
-	command, err := hostDaemonCommand(maps.Clone(login.environment), login.found)
+	var service, scope *daemonScope
+	if runtime.GOOS == "linux" {
+		if clientInSession() {
+			service = daemonScopeLauncher(login.environment, login.found, true)
+		}
+		scope = service
+		if scope == nil {
+			scope = daemonScopeLauncher(login.environment, login.found, false)
+		}
+	}
+	command, err := hostDaemonCommandWithScope(maps.Clone(login.environment), login.found, scope)
 	if err != nil {
 		return nil, err
 	}
-	// This switch makes the invoking development client authoritative. It
-	// has no meaning inside the persistent daemon or its child processes.
-	for _, name := range []string{
-		devRestartStaleDaemonEnv,
-		"MJ_UPGRADE_RESUME_FILE",
-		client.DaemonContainerEnv,
-		// A host daemon picks its own endpoint and token; only a container
-		// launcher chooses them.
-		"MJ_DAEMON_LISTEN",
-		"MJ_DAEMON_TOKEN",
-	} {
-		command.Env = removeCommandEnv(command.Env, name)
+	stripLauncherEnvironment(command)
+	if service != nil {
+		pid, unit, launched, err := launchWaiterService(command, login.environment, login.found, service.systemdRun, service.runtimeDir, logPath)
+		if err != nil {
+			return nil, err
+		}
+		if launched {
+			return &launchedDaemon{pid: pid, logOffset: logOffset, serviceUnit: &daemonServiceUnit{unit: unit, runtimeDir: service.runtimeDir}}, nil
+		}
+		// systemd may have accepted the unit before the reply was lost.
+		// The instance store lock chooses the sole daemon owner.
+		fallback, err := hostDaemonCommand(maps.Clone(login.environment), login.found)
+		if err != nil {
+			return nil, err
+		}
+		stripLauncherEnvironment(fallback)
+		pid, err = core.SpawnDetached(fallback, logPath)
+		if err != nil {
+			return nil, err
+		}
+		return &launchedDaemon{pid: pid, logOffset: logOffset, racingOwner: true}, nil
 	}
 	pid, err := core.SpawnDetached(command, logPath)
 	if err != nil {
@@ -978,7 +1008,48 @@ func launchDaemon(ctx context.Context, logPath string, priorUnpublished *client.
 	return &launchedDaemon{pid: pid, logOffset: logOffset}, nil
 }
 
+// daemonLauncherEnvironment belongs to the invoking client or a container
+// launcher, not the persistent host daemon, which chooses its own endpoint
+// and token.
+var daemonLauncherEnvironment = []string{
+	devRestartStaleDaemonEnv,
+	"MJ_UPGRADE_RESUME_FILE",
+	client.DaemonContainerEnv,
+	"MJ_DAEMON_LISTEN",
+	"MJ_DAEMON_TOKEN",
+}
+
+// daemonSessionEnvironment is the session markers and launch directives a
+// host daemon must not inherit, even from a restored login environment.
+var daemonSessionEnvironment = []string{
+	"MJ_SESSION_ID",
+	"MJ_SESSION_BASH_ENV",
+	core.SessionNitroMbxEnv,
+	core.SessionGitConfigIncludePath,
+	core.SessionManagedSubagentEnv,
+	core.SessionRawLaunchRecordEnv,
+	core.SessionMessageMCPEnv,
+	core.SessionProjectToolsRoots,
+}
+
+func stripLauncherEnvironment(command *exec.Cmd) {
+	for _, name := range daemonLauncherEnvironment {
+		command.Env = removeCommandEnv(command.Env, name)
+	}
+}
+
+// daemonScope is the systemd-run and runtime directory that start the
+// daemon in its own user scope.
+type daemonScope struct {
+	systemdRun string
+	runtimeDir string
+}
+
 func hostDaemonCommand(loginEnvironment map[string]string, found bool) (*exec.Cmd, error) {
+	return hostDaemonCommandWithScope(loginEnvironment, found, daemonScopeLauncher(loginEnvironment, found, false))
+}
+
+func hostDaemonCommandWithScope(loginEnvironment map[string]string, found bool, scope *daemonScope) (*exec.Cmd, error) {
 	executable, err := daemonLaunchExecutable()
 	if err != nil {
 		return nil, err
@@ -989,13 +1060,15 @@ func hostDaemonCommand(loginEnvironment map[string]string, found bool) (*exec.Cm
 	}
 	args := []string{"daemon-wait-exit", "--exit-dir", exitDir, "--"}
 
-	systemdRun, runtimeDir, scoped := daemonScopeLauncher(loginEnvironment, found)
 	command := exec.Command(executable)
 	if err := configureHostDaemonEnvironment(command, loginEnvironment, found); err != nil {
 		return nil, err
 	}
+	for _, name := range daemonSessionEnvironment {
+		command.Env = removeCommandEnv(command.Env, name)
+	}
 
-	if scoped {
+	if runtime.GOOS == "linux" && scope != nil {
 		// Keep the waiter outside the scope so it can record a scope-level
 		// kill. Resolve PATH before the launcher changes into the daemon
 		// data directory.
@@ -1003,13 +1076,13 @@ func hostDaemonCommand(loginEnvironment map[string]string, found bool) (*exec.Cm
 		if !ok {
 			instance = "default"
 		}
-		launcher, err := core.AbsolutePath(systemdRun)
+		launcher, err := core.AbsolutePath(scope.systemdRun)
 		if err != nil {
 			return nil, err
 		}
 		args = append(args, launcher, "--user", "--scope", "--quiet", "--collect",
 			"--description=Mjolnir daemon ("+instance+")", "--", "/proc/self/exe", "daemon-run")
-		command.Env = setCommandEnv(command.Env, "XDG_RUNTIME_DIR", runtimeDir)
+		command.Env = setCommandEnv(command.Env, "XDG_RUNTIME_DIR", scope.runtimeDir)
 	} else {
 		args = append(args, executable, "daemon-run")
 	}
@@ -1021,12 +1094,22 @@ func hostDaemonCommand(loginEnvironment map[string]string, found bool) (*exec.Cm
 }
 
 // daemonScopeLauncher (Linux only) is the systemd-run and runtime directory
-// that start the daemon in its own user scope, or false when the daemon
-// stays in this client's cgroup.
-func daemonScopeLauncher(loginEnvironment map[string]string, found bool) (systemdRun, runtimeDir string, ok bool) {
+// that start the daemon in its own user scope, or nil when the daemon stays
+// in this client's cgroup. forceScope skips the check that this client is
+// already under the user manager.
+func daemonScopeLauncher(loginEnvironment map[string]string, found bool, forceScope bool) *daemonScope {
 	if runtime.GOOS != "linux" {
-		return "", "", false
+		return nil
 	}
+	uid := syscall.Geteuid()
+	user, err := harnessinstall.AccountName()
+	if err != nil {
+		return nil
+	}
+	return daemonScopeLauncherAt(loginEnvironment, found, forceScope, uint32(uid), user, "/proc/self/cgroup", "/var/lib/systemd/linger")
+}
+
+func daemonScopeLauncherAt(loginEnvironment map[string]string, found bool, forceScope bool, uid uint32, user string, cgroupFile string, lingerDir string) *daemonScope {
 	// Check the environment systemd-run will receive, including when a
 	// session client restores the account's login environment.
 	variable := func(name string) (string, bool) {
@@ -1036,7 +1119,6 @@ func daemonScopeLauncher(loginEnvironment map[string]string, found bool) (system
 		}
 		return os.LookupEnv(name)
 	}
-	uid := syscall.Geteuid()
 	// A restored login environment can omit the runtime directory PAM
 	// assigns.
 	runtimeDir, present := variable("XDG_RUNTIME_DIR")
@@ -1044,20 +1126,22 @@ func daemonScopeLauncher(loginEnvironment map[string]string, found bool) (system
 		runtimeDir = fmt.Sprintf("/run/user/%d", uid)
 	}
 	if !pathExists(filepath.Join(runtimeDir, "systemd", "private")) {
-		return "", "", false
+		return nil
 	}
-	userService := fmt.Sprintf("user@%d.service", uid)
-	cgroups, err := os.ReadFile("/proc/self/cgroup")
-	if err != nil {
-		return "", "", false
-	}
-	for _, line := range rustLines(string(cgroups)) {
-		parts := strings.SplitN(line, ":", 3)
-		if len(parts) < 3 {
-			continue
+	if !forceScope {
+		userService := fmt.Sprintf("user@%d.service", uid)
+		cgroups, err := os.ReadFile(cgroupFile)
+		if err != nil {
+			return nil
 		}
-		if slices.Contains(strings.Split(parts[2], "/"), userService) {
-			return "", "", false
+		for _, line := range rustLines(string(cgroups)) {
+			parts := strings.SplitN(line, ":", 3)
+			if len(parts) < 3 {
+				continue
+			}
+			if slices.Contains(strings.Split(parts[2], "/"), userService) {
+				return nil
+			}
 		}
 	}
 	// #1584: cgroup v2 checks write access at the common ancestor, so
@@ -1065,27 +1149,130 @@ func daemonScopeLauncher(loginEnvironment map[string]string, found bool) (system
 	path, pathOK := variable("PATH")
 	systemdRun, foundRun := harnessinstall.FindExecutableOnPath("systemd-run", path, pathOK)
 	if !foundRun {
-		return "", "", false
+		return nil
 	}
 	// logind stops the user manager at logout without lingering. Keep the
 	// detached daemon and its bare workers in their original cgroup then.
-	user, err := harnessinstall.AccountName()
-	if err != nil {
-		return "", "", false
-	}
 	// logind C-escapes account names for linger filenames. Check names that
 	// appear verbatim there so an escaped filename cannot match another
 	// user.
 	for index := 0; index < len(user); index++ {
 		b := user[index]
 		if b < ' ' || b > '~' || b == '/' || b == '\\' || b == '\'' || b == '"' {
-			return "", "", false
+			return nil
 		}
 	}
-	if info, err := os.Stat(filepath.Join("/var/lib/systemd/linger", user)); err != nil || !info.Mode().IsRegular() {
-		return "", "", false
+	if info, err := os.Stat(filepath.Join(lingerDir, user)); err != nil || !info.Mode().IsRegular() {
+		return nil
 	}
-	return systemdRun, runtimeDir, true
+	return &daemonScope{systemdRun: systemdRun, runtimeDir: runtimeDir}
+}
+
+// launchWaiterService starts waiter as a transient user service. launched
+// is false when systemd-run refused, so the caller falls back to a detached
+// launch. A collected unit may have already exited; its PID is then zero.
+func launchWaiterService(waiter *exec.Cmd, loginEnvironment map[string]string, found bool, systemdRun string, runtimeDir string, logPath string) (pid uint32, unit string, launched bool, err error) {
+	environment := map[string]string{}
+	if found {
+		maps.Copy(environment, loginEnvironment)
+	} else {
+		for _, entry := range os.Environ() {
+			if name, value, ok := strings.Cut(entry, "="); ok {
+				environment[name] = value
+			}
+		}
+	}
+	// The waiter's explicit settings and removals (Rust's get_envs): its
+	// environment list, less the names it removed.
+	removed := slices.Concat(daemonSessionEnvironment, daemonLauncherEnvironment)
+	for _, entry := range waiter.Env {
+		if name, value, ok := strings.Cut(entry, "="); ok {
+			environment[name] = value
+		}
+	}
+	for _, name := range removed {
+		delete(environment, name)
+	}
+	slices.Sort(removed)
+	removed = slices.Compact(removed)
+	environment["XDG_RUNTIME_DIR"] = runtimeDir
+	environment["DBUS_SESSION_BUS_ADDRESS"] = "unix:path=" + runtimeDir + "/bus"
+	if _, ok := environment["MJ_INSTANCE"]; !ok {
+		removed = append(removed, "MJ_INSTANCE")
+	}
+	token, err := randomToken()
+	if err != nil {
+		return 0, "", false, err
+	}
+	unit = "mj-daemon-" + token
+	slog.Info("launching daemon waiter service", "unit", unit)
+	instance, ok := core.InstanceName()
+	if !ok {
+		instance = "default"
+	}
+	names := slices.Sorted(maps.Keys(environment))
+	commandEnvironment := make([]string, 0, len(names))
+	for _, name := range names {
+		commandEnvironment = append(commandEnvironment, name+"="+environment[name])
+	}
+	args := []string{"--user", "--collect", "--quiet",
+		"--unit=" + unit,
+		"--description=Mjolnir daemon waiter (" + instance + ")",
+		"-p", "KillMode=process", "-p", "Type=exec"}
+	// The service also receives the user manager's environment. Pass values
+	// only via our environment, never in world-readable process arguments.
+	for _, name := range names {
+		args = append(args, "--setenv="+name)
+	}
+	for _, name := range removed {
+		args = append(args, "-p", "UnsetEnvironment="+name)
+	}
+	if waiter.Dir == "" {
+		return 0, "", false, errors.New("daemon waiter has no working directory")
+	}
+	args = append(args, "--working-directory="+waiter.Dir)
+	absoluteLog, err := core.AbsolutePath(logPath)
+	if err != nil {
+		return 0, "", false, err
+	}
+	for _, name := range []string{"StandardOutput=append:", "StandardError=append:"} {
+		args = append(args, "-p", name+absoluteLog)
+	}
+	args = append(args, "--", fmt.Sprintf("/proc/%d/exe", os.Getpid()))
+	args = append(args, waiter.Args[1:]...)
+	command := exec.Command(systemdRun, args...)
+	command.Env = commandEnvironment
+	result, err := core.RunWithInput(command, []byte{})
+	if err != nil {
+		return 0, "", false, err
+	}
+	if !result.Status.Success() {
+		slog.Warn("could not launch daemon waiter service; trying detached launch", "stderr", core.LossyUTF8(result.Stderr))
+		return 0, "", false, nil
+	}
+	query := exec.Command("systemctl", "--user", "show", "--value", "--property=MainPID", unit)
+	query.Env = commandEnvironment
+	// As Rust's Command does, a PATH given to the child is also where its
+	// program is looked up.
+	if path, ok := environment["PATH"]; ok {
+		if resolved, found := harnessinstall.FindExecutableOnPath("systemctl", path, true); found {
+			query.Path, query.Err = resolved, nil
+		} else {
+			query.Err = &exec.Error{Name: "systemctl", Err: exec.ErrNotFound}
+		}
+	}
+	output, err := core.RunWithInput(query, []byte{})
+	if err != nil {
+		return 0, "", false, err
+	}
+	// A collected unit may have already exited; report PID zero via the
+	// normal startup failure path, including the daemon log.
+	if output.Status.Success() {
+		if parsed, err := strconv.ParseUint(strings.TrimSpace(core.LossyUTF8(output.Stdout)), 10, 32); err == nil {
+			pid = uint32(parsed)
+		}
+	}
+	return pid, unit, true, nil
 }
 
 // retireLegacyNode retires the `mj node` that releases 2.66.0 through
@@ -2102,9 +2289,20 @@ func closeIfCloser(value any) {
 // launchedDaemon is the daemon this client launched and where its log stood
 // at launch.
 type launchedDaemon struct {
-	pid       uint32
-	logOffset uint64
-	container *containerLaunch
+	pid         uint32
+	logOffset   uint64
+	container   *containerLaunch
+	serviceUnit *daemonServiceUnit
+	// racingOwner: a detached fallback raced a waiter service whose launch
+	// systemd may have accepted; the instance store lock picks the owner.
+	racingOwner bool
+}
+
+// daemonServiceUnit is the transient user service that runs a session
+// client's daemon waiter.
+type daemonServiceUnit struct {
+	unit       string
+	runtimeDir string
 }
 
 func (d *launchedDaemon) label() string {
@@ -2118,7 +2316,48 @@ func (d *launchedDaemon) isAlive(ctx context.Context) bool {
 	if d.container != nil {
 		return containerDaemonMayBeAlive(ctx, d.container.runtime, d.container.containerID)
 	}
-	return client.ProcessIsAlive(d.pid)
+	if client.ProcessIsAlive(d.pid) {
+		return true
+	}
+	if !d.racingOwner {
+		return false
+	}
+	guard, err := controller.ControllerStoreGuardTryAcquire()
+	if err != nil {
+		slog.Warn("could not check daemon store ownership", "error", err)
+		return false
+	}
+	if guard == nil {
+		return true
+	}
+	guard.Drop()
+	return false
+}
+
+func (d *launchedDaemon) stopFailedService(ctx context.Context) {
+	if runtime.GOOS != "linux" || d.serviceUnit == nil {
+		return
+	}
+	unit, runtimeDir := d.serviceUnit.unit, d.serviceUnit.runtimeDir
+	type stopped struct {
+		output core.ProcessOutput
+		err    error
+	}
+	result, joinErr := core.SpawnBlocking(func() stopped {
+		stop := exec.Command("systemctl", "--user", "stop", unit)
+		stop.Env = setCommandEnv(setCommandEnv(os.Environ(), "XDG_RUNTIME_DIR", runtimeDir),
+			"DBUS_SESSION_BUS_ADDRESS", "unix:path="+runtimeDir+"/bus")
+		output, err := core.RunWithInput(stop, []byte{})
+		return stopped{output, err}
+	}).Join(ctx)
+	switch {
+	case joinErr != nil:
+		slog.Warn("failed daemon waiter service stop task failed", "error", joinErr)
+	case result.err != nil:
+		slog.Warn("could not stop failed daemon waiter service", "error", result.err)
+	case !result.output.Status.Success():
+		slog.Warn("could not stop failed daemon waiter service", "stderr", core.LossyUTF8(result.output.Stderr))
+	}
 }
 
 // outputSinceLaunch includes process diagnostics and detached stderr, and

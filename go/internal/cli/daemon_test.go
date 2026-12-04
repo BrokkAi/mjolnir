@@ -889,6 +889,58 @@ func TestHostLaunchReusesPreparedLoginEnvironment(t *testing.T) {
 	}
 }
 
+func TestSessionIndicatorsAcceptEachMarkerAndWorkerAncestor(t *testing.T) {
+	markerSuffices := func() bool { panic("marker suffices") }
+	if !sessionIndicators(true, false, markerSuffices) || !sessionIndicators(false, true, markerSuffices) {
+		t.Fatal("each marker identifies a session")
+	}
+	if !sessionIndicators(false, false, func() bool { return true }) {
+		t.Fatal("a worker ancestor identifies a session")
+	}
+	if sessionIndicators(false, false, func() bool { return false }) {
+		t.Fatal("no marker and no worker is no session")
+	}
+}
+
+func TestFallbackWaitsForTheInstanceStoreOwnerAfterItsWaiterExits(t *testing.T) {
+	if rerunInIsolatedChild(t, "MJ_TEST_FALLBACK_STORE_OWNER") {
+		return
+	}
+	owner, err := controller.ControllerStoreGuardAcquire()
+	check(t, err)
+	launched := &launchedDaemon{pid: 0, logOffset: 0, container: nil, serviceUnit: nil, racingOwner: true}
+	if !launched.isAlive(context.Background()) {
+		t.Fatal("the store owner keeps a racing launch alive")
+	}
+	owner.Drop()
+	if launched.isAlive(context.Background()) {
+		t.Fatal("a racing launch without the store owner is gone")
+	}
+}
+
+func TestHostDaemonCommandRemovesSessionEnvironmentEvenFromLogin(t *testing.T) {
+	environment := map[string]string{}
+	for _, name := range []string{
+		"MJ_SESSION_ID",
+		"MJ_SESSION_BASH_ENV",
+		core.SessionNitroMbxEnv,
+		core.SessionGitConfigIncludePath,
+		core.SessionManagedSubagentEnv,
+		core.SessionRawLaunchRecordEnv,
+		core.SessionMessageMCPEnv,
+		core.SessionProjectToolsRoots,
+	} {
+		environment[name] = "session"
+	}
+	command, err := hostDaemonCommand(environment, true)
+	check(t, err)
+	for _, entry := range command.Env {
+		if strings.HasPrefix(entry, "MJ_SESSION_") {
+			t.Fatalf("session variable %q survived", entry)
+		}
+	}
+}
+
 // Hard-won: #1524: a session-launched daemon inherited staged profile homes.
 func TestHostDaemonEnvironmentRestoresLoginAndPreservesInstance(t *testing.T) {
 	const child = "MJ_TEST_DAEMON_ENVIRONMENT_CHILD"
@@ -919,7 +971,8 @@ func TestHostDaemonEnvironmentRestoresLoginAndPreservesInstance(t *testing.T) {
 				t.Fatalf("%s = %q (present %t), want %q", name, got, present, expected)
 			}
 		}
-		if mode == "session" {
+		_, underWorker := core.FindWorkerAncestor(uint32(os.Getpid()))
+		if mode == "session" || underWorker {
 			for _, name := range []string{"MJ_SESSION_ID", "MJ_SESSION_BASH_ENV", "MJ_PROFILE_CUSTOM", "BASH_ENV"} {
 				if _, present := seen[name]; present {
 					t.Fatalf("leaked %s", name)

@@ -6,9 +6,13 @@ package cli
 import (
 	"context"
 	"errors"
+	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -184,5 +188,106 @@ func TestTheAttachmentKeepAliveReportsAMissingDaemonWithoutStartingOne(t *testin
 	}
 	if pathExists(client.MetadataPath()) {
 		t.Fatal("the keep-alive must never start a daemon")
+	}
+}
+
+func TestScopeSelectionChecksManagerProgramLingerAndCgroup(t *testing.T) {
+	dir := t.TempDir()
+	runtimeDir := filepath.Join(dir, "runtime")
+	programs := filepath.Join(dir, "bin")
+	linger := filepath.Join(dir, "linger")
+	cgroup := filepath.Join(dir, "cgroup")
+	check(t, os.MkdirAll(filepath.Join(runtimeDir, "systemd"), 0o755))
+	check(t, os.MkdirAll(programs, 0o755))
+	check(t, os.MkdirAll(linger, 0o755))
+	check(t, os.WriteFile(cgroup, []byte("0::/user.slice/user@42.service/app.slice\n"), 0o644))
+	env := map[string]string{"PATH": programs, "XDG_RUNTIME_DIR": runtimeDir}
+	choose := func(force bool) bool {
+		return daemonScopeLauncherAt(env, true, force, 42, "tester", cgroup, linger) != nil
+	}
+	if choose(true) {
+		t.Fatal("missing manager socket")
+	}
+	check(t, os.WriteFile(filepath.Join(runtimeDir, "systemd/private"), nil, 0o644))
+	if choose(true) {
+		t.Fatal("missing systemd-run")
+	}
+	program := filepath.Join(programs, "systemd-run")
+	check(t, os.WriteFile(program, []byte("#!/bin/sh\n"), 0o644))
+	check(t, os.Chmod(program, 0o755))
+	if choose(true) {
+		t.Fatal("missing linger")
+	}
+	check(t, os.WriteFile(filepath.Join(linger, "tester"), nil, 0o644))
+	if choose(false) {
+		t.Fatal("already in user manager")
+	}
+	if !choose(true) {
+		t.Fatal("service must force its own scope")
+	}
+	check(t, os.WriteFile(cgroup, []byte("0::/user.slice/session-42.scope\n"), 0o644))
+	if !choose(false) {
+		t.Fatal("outside user manager")
+	}
+	check(t, os.Remove(cgroup))
+	if !choose(true) {
+		t.Fatal("forced scope does not depend on client cgroup")
+	}
+}
+
+func TestWaiterServiceKeepsValuesOutOfArgumentsAndUsesClientInode(t *testing.T) {
+	directory := t.TempDir()
+	capture := filepath.Join(directory, "args")
+	systemdRun := filepath.Join(directory, "systemd-run")
+	systemctl := filepath.Join(directory, "systemctl")
+	check(t, os.WriteFile(systemdRun, []byte("#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$MJ_TEST_CAPTURE\"\n"), 0o644))
+	check(t, os.WriteFile(systemctl, []byte("#!/bin/sh\nprintf '123\\n'\n"), 0o644))
+	for _, path := range []string{systemdRun, systemctl} {
+		check(t, os.Chmod(path, 0o755))
+	}
+	environment := map[string]string{
+		"PATH":            directory,
+		"MJ_TEST_CAPTURE": capture,
+		"MJ_TEST_SECRET":  "secret value",
+	}
+	waiter, err := hostDaemonCommandWithScope(maps.Clone(environment), true, &daemonScope{systemdRun: systemdRun, runtimeDir: directory})
+	check(t, err)
+	if !slices.Contains(waiter.Args[1:], "--scope") {
+		t.Fatalf("waiter args %q", waiter.Args)
+	}
+	log := filepath.Join(directory, "daemon.log")
+	pid, _, launched, err := launchWaiterService(waiter, environment, true, systemdRun, directory, log)
+	check(t, err)
+	if !launched || pid != 123 {
+		t.Fatalf("launched %v, PID %d", launched, pid)
+	}
+	captured, err := os.ReadFile(capture)
+	check(t, err)
+	args := strings.Split(string(captured), "\n")
+	for _, want := range []string{
+		"--setenv=MJ_TEST_SECRET",
+		"Type=exec",
+		fmt.Sprintf("/proc/%d/exe", os.Getpid()),
+		"--working-directory=" + waiter.Dir,
+		"StandardOutput=append:" + log,
+		"StandardError=append:" + log,
+		"--setenv=MJ_CONFIG_DIR",
+		"--setenv=MJ_DATA_DIR",
+	} {
+		if !slices.Contains(args, want) {
+			t.Fatalf("missing argument %q in %q", want, args)
+		}
+	}
+	if strings.Contains(string(captured), "secret value") {
+		t.Fatal("a value reached the arguments")
+	}
+	check(t, os.WriteFile(systemctl, []byte("#!/bin/sh\nprintf '0\\n'\n"), 0o755))
+	pid, _, launched, err = launchWaiterService(waiter, environment, true, systemdRun, directory, log)
+	check(t, err)
+	if !launched || pid != 0 {
+		t.Fatalf("an exited service reports MainPID zero: launched %v, PID %d", launched, pid)
+	}
+	if client.ProcessIsAlive(pid) {
+		t.Fatal("PID zero is not alive")
 	}
 }
