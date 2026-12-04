@@ -442,6 +442,9 @@ async fn run_session_actor_inner(
     let mut memory_cancel = None;
     let mut memory_pending = false;
     let mut live_pending = None;
+    let mut final_pending: Vec<oneshot::Sender<Result<FinalSyncReceipt>>> = Vec::new();
+    let mut final_active: Vec<oneshot::Sender<Result<FinalSyncReceipt>>> = Vec::new();
+    let mut live_result = None;
     let live_last_error = Arc::new(Mutex::new(None));
     enum Event {
         Returned(Option<Box<ReturnedConnection>>),
@@ -471,7 +474,9 @@ async fn run_session_actor_inner(
         if let Some(connection) = connection.as_mut() {
             memory_pending |= std::mem::take(&mut connection.memory_sync_trigger);
             if let Some(trigger) = connection.live_sync_trigger.take() {
-                live_pending = Some(trigger);
+                if final_pending.is_empty() {
+                    live_pending = Some(trigger);
+                }
             }
         }
         schedule_memory_sync(
@@ -484,6 +489,19 @@ async fn run_session_actor_inner(
         );
         let was_idle = memory_task.is_none();
         let repository_provider = updates.sync_repositories.get().cloned();
+        if connection
+            .as_ref()
+            .is_some_and(|c| c.protocol_version() < mj_core::relay::RELAY_LIVE_SYNC_PROTOCOL)
+            && !final_pending.is_empty()
+        {
+            for reply in final_pending.drain(..) {
+                let _ = reply.send(Err(anyhow::anyhow!(
+                    "worker does not support live sync (protocol too old)"
+                )));
+            }
+            live_pending = None;
+        }
+        let (result_tx, result_rx) = oneshot::channel();
         schedule_live_sync(
             (
                 &target,
@@ -495,22 +513,33 @@ async fn run_session_actor_inner(
             &mut live_pending,
             &live_last_error,
             move |target, guard, trigger, cancel| async move {
-                let id = target.session_id.clone();
-                let provider =
-                    repository_provider.context("live sync repository provider is unavailable")?;
-                let repositories =
-                    mj_core::runtime::spawn_blocking(move || provider(&id)).await??;
-                super::live_sync_run::run_live_sync(
-                    &target,
-                    &guard,
-                    trigger.into(),
-                    cancel,
-                    repositories,
-                )
-                .await
+                let result = async {
+                    let id = target.session_id.clone();
+                    let provider = repository_provider
+                        .context("live sync repository provider is unavailable")?;
+                    let repositories =
+                        mj_core::runtime::spawn_blocking(move || provider(&id)).await??;
+                    super::live_sync_run::run_live_sync(
+                        &target,
+                        &guard,
+                        trigger.into(),
+                        cancel,
+                        repositories,
+                    )
+                    .await
+                }
+                .await;
+                let logged = result
+                    .as_ref()
+                    .map(|_| ())
+                    .map_err(|e| anyhow::anyhow!(format!("{e:#}")));
+                let _ = result_tx.send(result);
+                logged
             },
         );
         if was_idle && memory_task.is_some() {
+            live_result = Some(result_rx);
+            final_active = std::mem::take(&mut final_pending);
             cancel_on_drop = memory_cancel.clone().map(|cancel| cancel.drop_guard());
         }
         let usable = connection.is_some() && !lifecycle.is_leased();
@@ -588,7 +617,9 @@ async fn run_session_actor_inner(
         match event {
             Event::ConnectionActivity(ConnectionActivity::RelayChanged { guardian, refs }) => {
                 if refs {
-                    live_pending = Some("refs_changed");
+                    if final_pending.is_empty() {
+                        live_pending = Some("refs_changed");
+                    }
                 }
                 if guardian
                     || connection
@@ -831,6 +862,18 @@ async fn run_session_actor_inner(
             }
             Event::Memory(completed) => {
                 memory_task = None;
+                if let Some(mut result) = live_result.take() {
+                    let result = result.try_recv().unwrap_or_else(|_| {
+                        Err(anyhow::anyhow!("live sync task ended without a result"))
+                    });
+                    for reply in final_active.drain(..) {
+                        let answer = result
+                            .as_ref()
+                            .map(Clone::clone)
+                            .map_err(|e| anyhow::anyhow!("final live sync failed: {e:#}"));
+                        let _ = reply.send(answer);
+                    }
+                }
                 memory_cancel = None;
                 cancel_on_drop = None;
                 if let Err(error) = completed {
@@ -1409,6 +1452,12 @@ async fn run_session_actor_inner(
                     continue;
                 }
                 match command {
+                    ActorCommand::FinalLiveSync { trigger, reply } => {
+                        if final_pending.is_empty() {
+                            live_pending = Some(trigger);
+                        }
+                        final_pending.push(reply);
+                    }
                     ActorCommand::Submit {
                         queued_at,
                         command_id,

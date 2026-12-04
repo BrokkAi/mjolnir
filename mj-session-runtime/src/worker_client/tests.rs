@@ -7245,6 +7245,7 @@ while True:
                         repositories,
                     )
                     .await
+                    .map(|_| ())
                 },
             );
             let _cancel_on_drop = cancel.unwrap().drop_guard();

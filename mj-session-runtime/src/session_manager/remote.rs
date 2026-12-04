@@ -154,6 +154,12 @@ async fn run_remote_session_actor_inner(
                     reply: remote_reply,
                 }
             }
+            ActorCommand::FinalLiveSync { reply, .. } => {
+                let _ = reply.send(Err(anyhow::anyhow!(
+                    "final live sync requires the controller daemon"
+                )));
+                continue;
+            }
             ActorCommand::Sync { reply } => RemoteSessionRequest::Sync {
                 session_id: session_id.clone(),
                 reply,

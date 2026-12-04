@@ -45,6 +45,10 @@ pub enum ActorCommand {
     Sync {
         reply: oneshot::Sender<Result<()>>,
     },
+    FinalLiveSync {
+        trigger: &'static str,
+        reply: oneshot::Sender<Result<FinalSyncReceipt>>,
+    },
     RespondElicitation {
         elicitation_id: String,
         response: ElicitationResponse,
@@ -179,6 +183,7 @@ impl ActorCommand {
         match self {
             Self::Submit { .. } => "submit",
             Self::Sync { .. } => "sync",
+            Self::FinalLiveSync { .. } => "final_live_sync",
             Self::RespondElicitation { .. } => "respond_elicitation",
             Self::StopBackgroundTask { .. } => "stop_background_task",
             Self::InstallPromptContext { .. } => "install_prompt_context",
@@ -198,6 +203,9 @@ impl ActorCommand {
                         "submit rejection receiver was already closed"
                     );
                 }
+            }
+            Self::FinalLiveSync { reply, .. } => {
+                let _ = reply.send(Err(anyhow::anyhow!(message.to_owned())));
             }
             Self::Sync { reply } => {
                 if reply

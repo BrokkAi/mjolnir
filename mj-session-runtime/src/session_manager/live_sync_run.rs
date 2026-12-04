@@ -87,7 +87,7 @@ pub async fn run_live_sync(
     trigger: String,
     cancel: CancellationToken,
     repositories: Vec<mj_core::relay::SyncRepository>,
-) -> Result<()> {
+) -> Result<FinalSyncReceipt> {
     run_live_sync_inner(target, _guard, trigger, cancel, repositories, None).await
 }
 
@@ -132,7 +132,7 @@ async fn run_live_sync_inner(
     repositories: Vec<mj_core::relay::SyncRepository>,
     #[cfg(test)] mut measurement: Option<&mut LiveSyncMeasurement>,
     #[cfg(not(test))] _measurement: Option<&mut ()>,
-) -> Result<()> {
+) -> Result<FinalSyncReceipt> {
     let session_id = target.session_id.clone();
     let record = mj_core::runtime::spawn_blocking({
         let session_id = session_id.clone();
@@ -305,25 +305,27 @@ async fn run_live_sync_inner(
         if let Some(metrics) = measurement.as_deref_mut() {
             metrics.publish = publish_started.elapsed();
         }
-        match outcome {
+        let receipt = match outcome {
             crate::database::PublishOutcome::Published {
-                replaced_build_dir, ..
+                generation, published_at_ms, replaced_build_dir, ..
             } => {
-                if let Some(old) = replaced_build_dir {
-                    tokio::fs::remove_dir_all(layout.session_mirror_build_dir(&session_id, &old))
-                        .await?;
+                if let Some(old) = replaced_build_dir
+                    && let Err(error) = tokio::fs::remove_dir_all(layout.session_mirror_build_dir(&session_id, &old)).await
+                {
+                    tracing::warn!(%session_id, %error, "live sync old generation cleanup failed");
                 }
                 for path in built.unreferenced {
-                    match tokio::fs::remove_file(path).await {
-                        Ok(()) => {}
-                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                        Err(e) => return Err(e.into()),
+                    if let Err(error) = tokio::fs::remove_file(&path).await
+                        && error.kind() != std::io::ErrorKind::NotFound
+                    {
+                        tracing::warn!(%session_id, %error, path = %path.display(), "live sync file cleanup failed");
                     }
                 }
+                FinalSyncReceipt { generation, worker_fields_ordinal, published_at_ms }
             }
-            crate::database::PublishOutcome::Stale => {}
-        }
-        Ok(())
+            crate::database::PublishOutcome::Stale => bail!("live sync publication was stale"),
+        };
+        Ok(receipt)
     }
     .await;
     if !cancel.is_cancelled() {
@@ -337,7 +339,12 @@ async fn run_live_sync_inner(
             Err(error) => Err(error.context("release live sync staging")),
         };
         return match (result, release) {
-            (Ok(()), release) => release,
+            (Ok(receipt), release) => {
+                if let Err(error) = release {
+                    tracing::warn!(%session_id, %error, "live sync staging cleanup failed");
+                }
+                Ok(receipt)
+            }
             (Err(error), Ok(())) => Err(error),
             (Err(error), Err(release)) => {
                 Err(error.context(format!("also failed to release staging: {release:#}")))
