@@ -9,80 +9,23 @@ impl DurableRelay {
         if self.snapshot.native_use_evidence.is_some() {
             return false;
         }
-        if self.snapshot.native_session_used {
-            self.snapshot.record_native_use(NativeSessionUse::Used);
-            return true;
-        }
-        // Shipped snapshots already proved this identity was opened after the
-        // retained floor and never used. Startup text is not contrary evidence.
-        if self
-            .snapshot
-            .native_session_opened_ordinal
-            .is_some_and(|opened| opened > self.snapshot.recovery_floor_ordinal)
-        {
-            let usage = if self
-                .snapshot
-                .dispatches
-                .values()
-                .any(RelayDispatchRecord::prompt_may_have_reached_agent)
-            {
-                self.snapshot.native_session_used = true;
-                NativeSessionUse::Unknown
-            } else {
-                NativeSessionUse::Unused
-            };
-            self.snapshot.record_native_use(usage);
-            return true;
-        }
-        let evidence = match self.read_native_history_evidence() {
-            Ok(evidence) => evidence,
-            Err(error) => {
-                // Old sealed history may be damaged even while the current
-                // native conversation is usable. Keep resume possible, but do
-                // not authorize an empty replacement from unproven evidence.
-                tracing::warn!(
-                    session_id = self.snapshot.session_id,
-                    "could not recover native session history evidence: {error:#}"
-                );
-                self.snapshot.native_session_used = true;
-                self.snapshot.record_native_use(NativeSessionUse::Unknown);
-                return true;
-            }
-        };
-        self.snapshot.native_session_opened_ordinal = evidence.opened.and_then(|(id, ordinal)| {
-            (Some(id.as_str()) == self.snapshot.native_session_id.as_deref()).then_some(ordinal)
-        });
-        self.snapshot.native_session_used = evidence.used
+        let mut evidence = NativeHistoryEvidence::default();
+        let read = if self.snapshot.native_session_used
             || self
                 .snapshot
                 .native_session_opened_ordinal
-                .is_none_or(|opened| opened <= self.snapshot.recovery_floor_ordinal);
-        self.snapshot
-            .record_native_use(if self.snapshot.native_session_used {
-                NativeSessionUse::Unknown
-            } else {
-                NativeSessionUse::Unused
-            });
-        if evidence.used {
-            self.snapshot.record_native_use(NativeSessionUse::Used);
-        }
-        true
-    }
-
-    fn read_native_history_evidence(&self) -> Result<NativeHistoryEvidence> {
-        let mut evidence = NativeHistoryEvidence::default();
-        self.visit_legacy_evidence(|event| evidence.observe(event, &self.snapshot.dispatches))?;
-        Ok(evidence)
+                .is_some_and(|opened| opened > self.snapshot.recovery_floor_ordinal)
+        {
+            Ok(evidence)
+        } else {
+            self.visit_legacy_evidence(|event| evidence.observe(event, &self.snapshot.dispatches))
+                .map(|()| evidence)
+        };
+        apply_recovered_native_history_evidence(&mut self.snapshot, read)
     }
 
     pub(super) fn recover_pending_elicitations(&mut self) -> bool {
-        let missing: BTreeSet<_> = self
-            .snapshot
-            .assessment_questions
-            .iter()
-            .filter(|id| !self.snapshot.pending_elicitations.contains_key(*id))
-            .cloned()
-            .collect();
+        let missing = missing_legacy_elicitations(&self.snapshot);
         if missing.is_empty() {
             return false;
         }
@@ -106,14 +49,7 @@ impl DurableRelay {
             tracing::warn!(session_id = %self.snapshot.session_id,
                 "could not read legacy pending question history; preserving unavailable IDs: {error:#}");
         }
-        for id in missing {
-            let body = recovered.remove(&id);
-            if body.is_none() {
-                tracing::warn!(session_id = %self.snapshot.session_id, question_id = %id,
-                    "legacy pending question body is unavailable; the worker remains usable");
-            }
-            self.snapshot.pending_elicitations.insert(id, body);
-        }
+        apply_recovered_pending_elicitations(&mut self.snapshot, missing, recovered);
         true
     }
 
@@ -142,8 +78,95 @@ impl DurableRelay {
     }
 }
 
+pub(super) fn missing_legacy_elicitations(snapshot: &RelaySnapshot) -> BTreeSet<String> {
+    snapshot
+        .assessment_questions
+        .iter()
+        .filter(|id| !snapshot.pending_elicitations.contains_key(*id))
+        .cloned()
+        .collect()
+}
+
+pub(super) fn apply_recovered_pending_elicitations(
+    snapshot: &mut RelaySnapshot,
+    missing: BTreeSet<String>,
+    mut recovered: BTreeMap<String, mj_core::elicitation::ElicitationRequest>,
+) {
+    for id in missing {
+        let body = recovered.remove(&id);
+        if body.is_none() {
+            tracing::warn!(session_id = %snapshot.session_id, question_id = %id,
+                "legacy pending question body is unavailable; the worker remains usable");
+        }
+        snapshot.pending_elicitations.insert(id, body);
+    }
+}
+
+pub(super) fn apply_recovered_native_history_evidence(
+    snapshot: &mut RelaySnapshot,
+    read: Result<NativeHistoryEvidence>,
+) -> bool {
+    if snapshot.native_use_evidence.is_some() {
+        return false;
+    }
+    if snapshot.native_session_used {
+        snapshot.record_native_use(NativeSessionUse::Used);
+        return true;
+    }
+    // Shipped snapshots already proved this identity was opened after the
+    // retained floor and never used. Startup text is not contrary evidence.
+    if snapshot
+        .native_session_opened_ordinal
+        .is_some_and(|opened| opened > snapshot.recovery_floor_ordinal)
+    {
+        let usage = if snapshot
+            .dispatches
+            .values()
+            .any(RelayDispatchRecord::prompt_may_have_reached_agent)
+        {
+            snapshot.native_session_used = true;
+            NativeSessionUse::Unknown
+        } else {
+            NativeSessionUse::Unused
+        };
+        snapshot.record_native_use(usage);
+        return true;
+    }
+    let evidence = match read {
+        Ok(evidence) => evidence,
+        Err(error) => {
+            // Old sealed history may be damaged even while the current
+            // native conversation is usable. Keep resume possible, but do
+            // not authorize an empty replacement from unproven evidence.
+            tracing::warn!(
+                session_id = snapshot.session_id,
+                "could not recover native session history evidence: {error:#}"
+            );
+            snapshot.native_session_used = true;
+            snapshot.record_native_use(NativeSessionUse::Unknown);
+            return true;
+        }
+    };
+    snapshot.native_session_opened_ordinal = evidence.opened.and_then(|(id, ordinal)| {
+        (Some(id.as_str()) == snapshot.native_session_id.as_deref()).then_some(ordinal)
+    });
+    snapshot.native_session_used = evidence.used
+        || snapshot
+            .native_session_opened_ordinal
+            .is_none_or(|opened| opened <= snapshot.recovery_floor_ordinal);
+    snapshot.record_native_use(if snapshot.native_session_used {
+        NativeSessionUse::Unknown
+    } else {
+        NativeSessionUse::Unused
+    });
+    if evidence.used {
+        snapshot.record_native_use(NativeSessionUse::Used);
+    }
+    true
+}
+
 #[derive(Default)]
-struct NativeHistoryEvidence {
+pub(super) struct NativeHistoryEvidence {
     opened: Option<(String, u64)>,
     used: bool,
     // Keep identities and kinds only; queued prompt bodies can be large.
@@ -151,7 +174,11 @@ struct NativeHistoryEvidence {
 }
 
 impl NativeHistoryEvidence {
-    fn observe(&mut self, event: RelayEvent, dispatches: &BTreeMap<String, RelayDispatchRecord>) {
+    pub(super) fn observe(
+        &mut self,
+        event: RelayEvent,
+        dispatches: &BTreeMap<String, RelayDispatchRecord>,
+    ) {
         match event.observation {
             RelayObservation::SessionOpened {
                 native_session_id,

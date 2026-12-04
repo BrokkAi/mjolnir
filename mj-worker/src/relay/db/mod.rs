@@ -149,14 +149,13 @@ impl RelayDb {
     ) -> Result<RelayOutboxPage> {
         use anyhow::{Context, ensure};
         let snap = &self.committed;
+        let retained = snap.retained_through();
         ensure!(
-            after_ordinal >= snap.recovery_floor_ordinal && after_ordinal <= snap.latest_ordinal,
+            after_ordinal >= retained && after_ordinal <= snap.latest_ordinal,
             "outbox cursor outside retained history"
         );
-        let actual = if after_ordinal == snap.recovery_floor_ordinal {
-            snap.recovery_floor_digest.clone()
-        } else if after_ordinal == snap.acknowledged_through {
-            snap.acknowledged_digest.clone()
+        let actual = if after_ordinal == retained {
+            snap.retained_digest().to_owned()
         } else if after_ordinal == snap.latest_ordinal {
             snap.latest_digest.clone()
         } else {

@@ -1151,3 +1151,130 @@ fn corrupt_partial_db_reimports_from_legacy_but_fence_refuses_corrupt_db() {
     std::fs::write(root.path().join("relay.db"), b"not a sqlite file").unwrap();
     assert!(RelayDb::open_or_migrate(root.path(), "test").is_err());
 }
+
+#[test]
+fn outbox_page_reads_from_acknowledged_frontier_when_recovery_floor_is_ahead() {
+    let root = tempfile::tempdir().unwrap();
+    let (mut db, mut state) = RelayDb::open_or_migrate(root.path(), "test").unwrap();
+    let mut e1 = mj_core::relay::RelayEvent {
+        format: mj_core::relay::RELAY_EVENT_FORMAT_V2,
+        ordinal: 1,
+        previous_digest: String::new(),
+        digest: String::new(),
+        recorded_at_ms: 10,
+        command_id: None,
+        observation: mj_core::relay::RelayObservation::Notice {
+            message: "one".into(),
+        },
+    };
+    e1.digest = mj_core::relay::relay_event_digest(&e1).unwrap();
+    let mut e2 = mj_core::relay::RelayEvent {
+        format: mj_core::relay::RELAY_EVENT_FORMAT_V2,
+        ordinal: 2,
+        previous_digest: String::new(),
+        digest: String::new(),
+        recorded_at_ms: 20,
+        command_id: None,
+        observation: mj_core::relay::RelayObservation::Notice {
+            message: "two".into(),
+        },
+    };
+    e2.digest = mj_core::relay::relay_event_digest(&e2).unwrap();
+    state.latest_ordinal = 2;
+    state.latest_digest = e2.digest.clone();
+    state.acknowledged_through = 0;
+    state.acknowledged_digest = mj_core::relay::RELAY_EVENT_GENESIS_DIGEST.into();
+    // Simulate checkpoint advancing recovery floor ahead of controller ACK.
+    state.recovery_floor_ordinal = 1;
+    state.recovery_floor_digest = e1.digest.clone();
+    db.commit_batch(&state, &[e1.clone(), e2.clone()], None)
+        .unwrap();
+    let page = db
+        .read_outbox_page(0, mj_core::relay::RELAY_EVENT_GENESIS_DIGEST, 1024 * 1024)
+        .unwrap();
+    assert_eq!(page.events.len(), 2);
+    assert_eq!(page.through_ordinal, 2);
+    assert_eq!(page.through_digest, e2.digest);
+}
+
+#[test]
+fn failed_replacement_import_preserves_existing_committed_database() {
+    let root = tempfile::tempdir().unwrap();
+    let (mut db, mut state) = RelayDb::open_or_migrate(root.path(), "test").unwrap();
+    state.store_id = Some("committed-store".into());
+    db.commit_batch(&state, &[], None).unwrap();
+    drop(db);
+    // Write a mismatched-session legacy snapshot alongside the committed DB.
+    let bad_legacy = RelaySnapshot::new("other-session".into());
+    std::fs::write(
+        root.path().join(mj_core::relay::RELAY_STATE_FILE),
+        serde_json::to_vec(&bad_legacy).unwrap(),
+    )
+    .unwrap();
+    assert!(RelayDb::open_or_migrate(root.path(), "test").is_err());
+    assert!(!root.path().join("relay.db.new").exists());
+    // Remove the invalid legacy file and verify the committed DB is untouched.
+    std::fs::remove_file(root.path().join(mj_core::relay::RELAY_STATE_FILE)).unwrap();
+    let (db, reopened) = RelayDb::open_or_migrate(root.path(), "test").unwrap();
+    assert_eq!(reopened.store_id.as_deref(), Some("committed-store"));
+    drop(db);
+}
+
+#[test]
+fn busy_database_is_not_unlinked_when_legacy_source_exists() {
+    let root = tempfile::tempdir().unwrap();
+    let legacy = RelaySnapshot::new("test".into());
+    let legacy_bytes = serde_json::to_vec(&legacy).unwrap();
+    std::fs::write(
+        root.path().join(mj_core::relay::RELAY_STATE_FILE),
+        &legacy_bytes,
+    )
+    .unwrap();
+    let (mut db, mut state) = RelayDb::open_or_migrate(root.path(), "test").unwrap();
+    state.store_id = Some("active-owner".into());
+    db.commit_batch(&state, &[], None).unwrap();
+    // Reintroduce a legacy file while `db` still holds the exclusive WAL lock.
+    std::fs::write(
+        root.path().join(mj_core::relay::RELAY_STATE_FILE),
+        &legacy_bytes,
+    )
+    .unwrap();
+    let err = match RelayDb::open_or_migrate(root.path(), "test") {
+        Ok(_) => panic!("second opener must fail with busy lock"),
+        Err(error) => error,
+    };
+    assert!(
+        err.chain()
+            .filter_map(|e| e.downcast_ref::<rusqlite::Error>())
+            .any(|e| matches!(
+                e.sqlite_error_code(),
+                Some(rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked)
+            )),
+        "expected SQLITE_BUSY/LOCKED, got: {err:#}"
+    );
+    drop(db);
+    // The original database was neither unlinked nor overwritten.
+    let (db, reopened) = RelayDb::open_or_migrate(root.path(), "test").unwrap();
+    assert_eq!(reopened.store_id.as_deref(), Some("active-owner"));
+    drop(db);
+}
+
+#[test]
+fn legacy_import_applies_shipped_snapshot_upgrades_before_fencing() {
+    let root = tempfile::tempdir().unwrap();
+    let mut legacy = RelaySnapshot::new("test".into());
+    legacy.format_version = 24;
+    legacy.continuation.quota_suppressed = true;
+    legacy.continuation.withdrawn_ordinal = None;
+    legacy.legacy_command_retention = false;
+    std::fs::write(
+        root.path().join(mj_core::relay::RELAY_STATE_FILE),
+        serde_json::to_vec(&legacy).unwrap(),
+    )
+    .unwrap();
+    let (db, imported) = RelayDb::open_or_migrate(root.path(), "test").unwrap();
+    assert_eq!(imported.format_version, mj_core::relay::RELAY_STATE_VERSION);
+    assert_eq!(imported.continuation.withdrawn_ordinal, Some(0));
+    assert!(imported.legacy_command_retention);
+    drop(db);
+}

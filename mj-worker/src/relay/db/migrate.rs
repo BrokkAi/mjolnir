@@ -1,174 +1,8 @@
 use super::super::*;
 use super::*;
 
-fn seed_snapshot(root: &Path, session_id: &str) -> Result<RelaySnapshot> {
-    Ok({
-        let mut snapshot = RelaySnapshot::new(session_id.to_owned());
-        if let Some(restored) = read_restored_relay_seed(root)? {
-            snapshot.assessment_context = None;
-            if let Some(value) = &restored.assessment_state {
-                let state = mj_core::assessment::Checkpoint::decode(value)?;
-                snapshot.assessment_context = state.context.map(Arc::new);
-                snapshot.assessment = state.assessment.map(std::sync::Arc::new);
-                snapshot.continuation = state.continuation;
-                snapshot.capacity_retry = state.capacity_retry;
-                snapshot.turn_completion = state.turn_completion;
-                if let Some(open) = state.open_request {
-                    snapshot.request = open.request;
-                    snapshot.person_input_through = open.person_input_through;
-                } else {
-                    seed_legacy_open_request(&mut snapshot);
-                }
-            }
-            snapshot.latest_ordinal = restored.event_frontier;
-            if let Some(stack) = restored.notification_stack {
-                snapshot.notification_stack = Arc::new(stack);
-                seed_missing_notification_time(&mut snapshot);
-            } else {
-                seed_legacy_notification_stack(&mut snapshot);
-            }
-            snapshot.latest_digest = restored.event_frontier_digest.clone();
-            snapshot.acknowledged_through = restored.event_frontier;
-            snapshot.acknowledged_digest = restored.event_frontier_digest.clone();
-            snapshot.recovery_floor_ordinal = restored.event_frontier;
-            snapshot.recovery_floor_digest = restored.event_frontier_digest;
-            // The accepted model and effort the worker pins on its first
-            // bridge start, exactly as it does after a restart.
-            snapshot.config.extend(restored.accepted_config);
-            // The cut has settled or recovered the old dispatch. Its
-            // command attachment is local to that dispatch, not the seed.
-            snapshot.pending_prompt_context =
-                restored
-                    .pending_prompt_context
-                    .map(|text| PendingPromptContext {
-                        text,
-                        attached_command_id: None,
-                    });
-            snapshot.restored_native_session_unused = restored.native_session_unused;
-            if let Some(evidence) = restored.native_use_evidence {
-                snapshot.native_session_used = evidence.usage == NativeSessionUse::Used;
-                snapshot.native_use_evidence = Some(evidence);
-            } else {
-                snapshot.record_native_use(if restored.native_session_unused {
-                    NativeSessionUse::Unused
-                } else {
-                    NativeSessionUse::Unknown
-                });
-            }
-            for queued in restored.queued_prompts {
-                anyhow::ensure!(
-                    mj_core::continuation::valid_command_id(&queued.command_id),
-                    "invalid restored queued command ID"
-                );
-                if queued.content.is_empty() {
-                    bail!("restored queued command {} is empty", queued.command_id);
-                }
-                if snapshot.handled_commands.contains_key(&queued.command_id) {
-                    bail!(
-                        "restored canonical session contains duplicate queued command {}",
-                        queued.command_id
-                    );
-                }
-                let command = match queued.kind {
-                    CanonicalQueuedCommandKind::Prompt => RelayCommand::Prompt {
-                        prompt: queued
-                            .content
-                            .into_iter()
-                            .map(serde_json::from_value)
-                            .collect::<serde_json::Result<Vec<ContentBlock>>>()
-                            .with_context(|| {
-                                format!(
-                                    "decode ACP content for restored queued command {}",
-                                    queued.command_id
-                                )
-                            })?,
-                    },
-                    CanonicalQueuedCommandKind::SetConfig { key, value } => {
-                        RelayCommand::SetConfig { key, value }
-                    }
-                };
-                snapshot.handled_commands.insert(
-                    queued.command_id.clone(),
-                    HandledRelayCommand {
-                        terminal_identity: None,
-                        accepted_ordinal: restored.event_frontier,
-                        terminal_ordinal: None,
-                        outcome: None,
-                        failure: None,
-                    },
-                );
-                snapshot.dispatches.insert(
-                    queued.command_id.clone(),
-                    RelayDispatchRecord {
-                        command,
-                        state: RelayDispatchState::Queued,
-                    },
-                );
-                snapshot.queued_prompts.push(QueuedRelayPrompt {
-                    command_id: queued.command_id,
-                    created_at_ms: queued.queued_at_ms,
-                });
-            }
-            snapshot.steering =
-                restored
-                    .uncertain_steering
-                    .map(|s| mj_core::relay::SteeringOperation {
-                        command_id: s.command_id,
-                        active_prompt_id: s.active_prompt_id,
-                        queued_prompt_id: s.queued_prompt_id,
-                        status: mj_core::relay::SteeringStatus::Unconfirmed,
-                        message: s.message,
-                    });
-            // The archived worker's mail, as the restore policy selected
-            // it. A claimed context may name a prompt the controller
-            // admits later under the same command ID; dispatch finds it
-            // there before that prompt starts.
-            if let Some(mailbox) = restored.mailbox {
-                snapshot.pending_mailbox_events = mailbox.pending_events;
-                snapshot.delivered_mailbox_event_keys = mailbox.delivered_event_keys;
-                snapshot.mailbox_prompt_contexts = mailbox.prompt_contexts;
-                snapshot.quota_interrupted_input = mailbox
-                    .quota_input
-                    .pending
-                    .into_iter()
-                    .map(serde_json::from_value)
-                    .collect::<serde_json::Result<_>>()?;
-                snapshot.frozen_prompt_contexts = mailbox.quota_input.frozen_prompt_contexts;
-                snapshot.steered_prompt_contexts = mailbox
-                    .quota_input
-                    .steered
-                    .into_iter()
-                    .map(|(id, blocks)| {
-                        Ok((
-                            id,
-                            blocks
-                                .into_iter()
-                                .map(serde_json::from_value)
-                                .collect::<serde_json::Result<_>>()?,
-                        ))
-                    })
-                    .collect::<serde_json::Result<_>>()?;
-                snapshot.quota_prompt_contexts = mailbox
-                    .quota_input
-                    .claimed
-                    .into_iter()
-                    .map(|(id, blocks)| {
-                        Ok((
-                            id,
-                            blocks
-                                .into_iter()
-                                .map(serde_json::from_value)
-                                .collect::<serde_json::Result<_>>()?,
-                        ))
-                    })
-                    .collect::<serde_json::Result<_>>()?;
-            }
-        }
-        snapshot
-    })
-}
-
 const RELAY_DB_DOWNGRADE_FENCE_VERSION: u32 = 1036;
+const RELAY_DB_STAGING_FILE: &str = "relay.db.new";
 const FENCE: &str = r#"{"format_version":1036,"session_id":"migrated-to-relay-db","execution":"idle","latest_ordinal":0,"latest_digest":"","acknowledged_through":0,"acknowledged_digest":"","recovery_floor_ordinal":0,"recovery_floor_digest":"","config_options":[],"available_commands":[],"config":{},"queued_prompts":[],"handled_commands":{},"dispatches":{}}"#;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -176,6 +10,33 @@ enum StateFile {
     Missing,
     Fence,
     Legacy,
+}
+
+fn is_sqlite_busy(error: &anyhow::Error) -> bool {
+    error
+        .chain()
+        .filter_map(|e| e.downcast_ref::<rusqlite::Error>())
+        .any(|e| {
+            matches!(
+                e.sqlite_error_code(),
+                Some(rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked)
+            )
+        })
+}
+
+fn remove_file_if_present(path: &Path) -> Result<()> {
+    match fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error.into()),
+    }
+}
+
+fn remove_staging_files(root: &Path) -> Result<()> {
+    for suffix in ["", "-wal", "-shm", "-journal"] {
+        remove_file_if_present(&root.join(format!("{RELAY_DB_STAGING_FILE}{suffix}")))?;
+    }
+    Ok(())
 }
 
 fn source_digest(root: &Path, seed: bool) -> Result<String> {
@@ -232,20 +93,7 @@ fn source_digest(root: &Path, seed: bool) -> Result<String> {
         .collect())
 }
 
-fn read_legacy(
-    root: &Path,
-    session_id: &str,
-    tx: &rusqlite::Transaction<'_>,
-) -> Result<RelaySnapshot> {
-    let mut snapshot: RelaySnapshot =
-        serde_json::from_slice(&fs::read(root.join(RELAY_STATE_FILE))?)?;
-    anyhow::ensure!(
-        snapshot.session_id == session_id,
-        "relay state belongs to session {}, not {session_id}",
-        snapshot.session_id
-    );
-    validate_relay_snapshot_frontiers(&snapshot)?;
-    let original_ordinal = snapshot.latest_ordinal;
+fn scan_journal_files(root: &Path) -> Result<Vec<(PathBuf, u64, u64)>> {
     let mut files: Vec<(PathBuf, u64, u64)> = Vec::new();
     let journal = root.join(RELAY_JOURNAL_DIR);
     if journal.exists() {
@@ -270,15 +118,19 @@ fn read_legacy(
             }
         }
     }
-    let mut ordinal = snapshot.retained_through();
-    let mut digest = snapshot.retained_digest().to_owned();
-    let last = files
-        .iter()
-        .map(|(_, _, end)| *end)
-        .max()
-        .unwrap_or(ordinal)
-        .max(ordinal);
-    while ordinal < last {
+    Ok(files)
+}
+
+fn walk_journal_range(
+    files: &[(PathBuf, u64, u64)],
+    start_ordinal: u64,
+    start_digest: &str,
+    target_last: u64,
+    mut on_event: impl FnMut(RelayEvent) -> Result<()>,
+) -> Result<(u64, String)> {
+    let mut ordinal = start_ordinal;
+    let mut digest = start_digest.to_owned();
+    while ordinal < target_last {
         let wanted = ordinal
             .checked_add(1)
             .context("relay event ordinal exhausted")?;
@@ -313,6 +165,52 @@ fn read_legacy(
             validate_relay_event(ordinal, &digest, &event)?;
             ordinal = event.ordinal;
             digest.clone_from(&event.digest);
+            on_event(event)?;
+            if ordinal >= target_last {
+                return Ok(ControlFlow::Break(()));
+            }
+            Ok(ControlFlow::Continue(()))
+        })?;
+        anyhow::ensure!(
+            ordinal == (*end).min(target_last),
+            "relay journal ended before its declared frontier"
+        );
+    }
+    Ok((ordinal, digest))
+}
+
+fn read_legacy(
+    root: &Path,
+    session_id: &str,
+    tx: &rusqlite::Transaction<'_>,
+) -> Result<RelaySnapshot> {
+    let mut snapshot: RelaySnapshot =
+        serde_json::from_slice(&fs::read(root.join(RELAY_STATE_FILE))?)?;
+    anyhow::ensure!(
+        snapshot.format_version <= RELAY_STATE_VERSION,
+        "relay state schema {} is newer than supported schema {RELAY_STATE_VERSION}",
+        snapshot.format_version
+    );
+    anyhow::ensure!(
+        snapshot.session_id == session_id,
+        "relay state belongs to session {}, not {session_id}",
+        snapshot.session_id
+    );
+    upgrade_legacy_snapshot(&mut snapshot);
+    snapshot.compact_terminal_commands()?;
+    validate_relay_snapshot_frontiers(&snapshot)?;
+    let original_ordinal = snapshot.latest_ordinal;
+    let files = scan_journal_files(root)?;
+    let retained_through = snapshot.retained_through();
+    let retained_digest = snapshot.retained_digest().to_owned();
+    let last = files
+        .iter()
+        .map(|(_, _, end)| *end)
+        .max()
+        .unwrap_or(retained_through)
+        .max(retained_through);
+    let (ordinal, _) =
+        walk_journal_range(&files, retained_through, &retained_digest, last, |event| {
             if event.ordinal == original_ordinal {
                 anyhow::ensure!(
                     event.digest == snapshot.latest_digest,
@@ -340,17 +238,79 @@ fn read_legacy(
                     serde_json::to_vec(&event)?
                 ],
             )?;
-            Ok(ControlFlow::Continue(()))
+            Ok(())
         })?;
-        anyhow::ensure!(
-            ordinal == *end,
-            "relay journal ended before its declared frontier"
-        );
-    }
     anyhow::ensure!(
         ordinal >= original_ordinal,
         "snapshot frontier ahead of journal"
     );
+    migrate_legacy_retry_assessment(&mut snapshot);
+    // Recover pre-v28 native-use evidence and legacy pending questions before
+    // cleanup removes the sealed journal segments they depend on.
+    let needs_native_scan = snapshot.native_session_id.is_some()
+        && snapshot.native_use_evidence.is_none()
+        && !snapshot.native_session_used
+        && !snapshot
+            .native_session_opened_ordinal
+            .is_some_and(|opened| opened > snapshot.recovery_floor_ordinal);
+    let missing_questions = native_history::missing_legacy_elicitations(&snapshot);
+    if needs_native_scan || !missing_questions.is_empty() {
+        let start_ordinal = snapshot
+            .acknowledged_through
+            .min(snapshot.recovery_floor_ordinal);
+        let start_digest = if start_ordinal == snapshot.acknowledged_through {
+            snapshot.acknowledged_digest.clone()
+        } else {
+            snapshot.recovery_floor_digest.clone()
+        };
+        let mut evidence = native_history::NativeHistoryEvidence::default();
+        let mut recovered_questions = BTreeMap::new();
+        let scan_result = walk_journal_range(
+            &files,
+            start_ordinal,
+            &start_digest,
+            snapshot.latest_ordinal,
+            |event| {
+                if !missing_questions.is_empty()
+                    && let RelayObservation::ElicitationRequested { request } = &event.observation
+                    && missing_questions.contains(&request.id)
+                {
+                    recovered_questions.insert(request.id.clone(), request.clone());
+                }
+                if needs_native_scan {
+                    evidence.observe(event, &snapshot.dispatches);
+                }
+                Ok(())
+            },
+        );
+        if needs_native_scan {
+            native_history::apply_recovered_native_history_evidence(
+                &mut snapshot,
+                scan_result
+                    .as_ref()
+                    .map(|_| evidence)
+                    .map_err(|e| anyhow!("{e:#}")),
+            );
+        }
+        if !missing_questions.is_empty() {
+            if let Err(error) = &scan_result {
+                tracing::warn!(
+                    session_id = %snapshot.session_id,
+                    "could not read legacy pending question history; preserving unavailable IDs: {error:#}"
+                );
+            }
+            native_history::apply_recovered_pending_elicitations(
+                &mut snapshot,
+                missing_questions,
+                recovered_questions,
+            );
+        }
+    } else if snapshot.native_session_id.is_some() && snapshot.native_use_evidence.is_none() {
+        native_history::apply_recovered_native_history_evidence(
+            &mut snapshot,
+            Ok(native_history::NativeHistoryEvidence::default()),
+        );
+    }
     validate_relay_snapshot_frontiers(&snapshot)?;
     Ok(snapshot)
 }
@@ -390,7 +350,7 @@ impl RelayDb {
         let mut existing = if db_path.exists() {
             match schema::open_connection(root) {
                 Ok(conn) => Some(conn),
-                Err(error) if may_reinitialize => {
+                Err(error) if may_reinitialize && !is_sqlite_busy(&error) => {
                     tracing::warn!(
                         session_id,
                         root = %root.display(),
@@ -432,15 +392,19 @@ impl RelayDb {
                     (state == "complete").then_some((state, digest))
                 }
                 Ok(None) => None,
-                Err(error) if may_reinitialize => {
-                    tracing::warn!(
-                        session_id,
-                        root = %root.display(),
-                        "discarding corrupt partial relay database while recovery source exists: {error:#}"
-                    );
-                    None
+                Err(error) => {
+                    let wrapped = anyhow::Error::new(error);
+                    if may_reinitialize && !is_sqlite_busy(&wrapped) {
+                        tracing::warn!(
+                            session_id,
+                            root = %root.display(),
+                            "discarding corrupt partial relay database while recovery source exists: {wrapped:#}"
+                        );
+                        None
+                    } else {
+                        return Err(wrapped);
+                    }
                 }
-                Err(error) => return Err(error.into()),
             }
         } else {
             None
@@ -461,6 +425,7 @@ impl RelayDb {
                 "relay state belongs to session {}, not {session_id}",
                 snapshot.session_id
             );
+            remove_staging_files(root)?;
             finish_cleanup(root, state, source)?;
             let db = RelayDb {
                 root: root.to_owned(),
@@ -476,52 +441,70 @@ impl RelayDb {
                 "relay database missing or incomplete with downgrade fence and no recovery source"
             );
         }
-        drop(existing.take());
-        for name in [
-            RELAY_DB_FILE,
-            RELAY_DB_WAL_FILE,
-            RELAY_DB_SHM_FILE,
-            RELAY_DB_JOURNAL_FILE,
-        ] {
-            let path = root.join(name);
-            match fs::remove_file(path) {
-                Ok(()) => {}
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                Err(e) => return Err(e.into()),
+        // Build and validate the replacement database in a staging file first so
+        // any invalid legacy state, seed error, or journal gap leaves an existing
+        // committed relay.db intact.
+        remove_staging_files(root)?;
+        let staging_path = root.join(RELAY_DB_STAGING_FILE);
+        let staged = (|| -> Result<RelaySnapshot> {
+            let mut staging = schema::open_connection_at(&staging_path)?;
+            let tx = staging.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            schema::create_schema(&tx)?;
+            let snapshot = match source {
+                Some(false) => read_legacy(root, session_id, &tx)?,
+                Some(true) => snapshot_from_restored_seed(root, session_id.to_owned())?,
+                None => RelaySnapshot::new(session_id.to_owned()),
+            };
+            tx.execute(
+                "INSERT INTO meta VALUES(1,1,'in_progress',?1,?2,?3,?4,?5,?6,?7,?8,?9)",
+                params![
+                    source_hash,
+                    snapshot.store_id,
+                    snapshot.session_id,
+                    snapshot.latest_ordinal,
+                    snapshot.latest_digest,
+                    snapshot.acknowledged_through,
+                    snapshot.acknowledged_digest,
+                    snapshot.recovery_floor_ordinal,
+                    snapshot.recovery_floor_digest
+                ],
+            )?;
+            diff::persist_snapshot_diff(&tx, None, &snapshot)?;
+            tx.execute("UPDATE meta SET migration_state='complete' WHERE id=1", [])?;
+            anyhow::ensure!(root.is_dir(), "worker root {} is missing", root.display());
+            tx.commit()?;
+            let (busy, _, _): (i64, i64, i64) =
+                staging.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| {
+                    Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+                })?;
+            anyhow::ensure!(busy == 0, "relay database checkpoint was blocked");
+            drop(staging);
+            for suffix in ["-wal", "-shm", "-journal"] {
+                remove_file_if_present(&root.join(format!("{RELAY_DB_STAGING_FILE}{suffix}")))?;
             }
-        }
-        let mut conn = schema::open_connection(root)?;
-        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        schema::create_schema(&tx)?;
-        let snapshot = match source {
-            Some(false) => read_legacy(root, session_id, &tx)?,
-            Some(true) => seed_snapshot(root, session_id)?,
-            None => RelaySnapshot::new(session_id.to_owned()),
+            fs::File::open(&staging_path)?.sync_all()?;
+            Ok(snapshot)
+        })();
+        let snapshot = match staged {
+            Ok(snapshot) => snapshot,
+            Err(error) => {
+                let _ = remove_staging_files(root);
+                return Err(error);
+            }
         };
-        tx.execute(
-            "INSERT INTO meta VALUES(1,1,'in_progress',?1,?2,?3,?4,?5,?6,?7,?8,?9)",
-            params![
-                source_hash,
-                snapshot.store_id,
-                snapshot.session_id,
-                snapshot.latest_ordinal,
-                snapshot.latest_digest,
-                snapshot.acknowledged_through,
-                snapshot.acknowledged_digest,
-                snapshot.recovery_floor_ordinal,
-                snapshot.recovery_floor_digest
-            ],
-        )?;
-        diff::persist_snapshot_diff(&tx, None, &snapshot)?;
-        tx.execute("UPDATE meta SET migration_state='complete' WHERE id=1", [])?;
-        anyhow::ensure!(root.is_dir(), "worker root {} is missing", root.display());
-        tx.commit()?;
-        let (busy, _, _): (i64, i64, i64) =
-            conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| {
-                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
-            })?;
-        anyhow::ensure!(busy == 0, "relay database checkpoint was blocked");
+        drop(existing.take());
+        for sidecar in [RELAY_DB_WAL_FILE, RELAY_DB_SHM_FILE, RELAY_DB_JOURNAL_FILE] {
+            remove_file_if_present(&root.join(sidecar))?;
+        }
+        fs::rename(&staging_path, &db_path).with_context(|| {
+            format!(
+                "replace {} with {}",
+                db_path.display(),
+                staging_path.display()
+            )
+        })?;
         mj_core::config::sync_directory(root)?;
+        let conn = schema::open_connection(root)?;
         finish_cleanup(root, state, source)?;
         let db = RelayDb {
             root: root.to_owned(),
@@ -533,6 +516,7 @@ impl RelayDb {
         Ok((db, snapshot))
     }
 }
+
 fn finish_cleanup(root: &Path, state: StateFile, source: Option<bool>) -> Result<()> {
     let seed = root.join(RESTORED_RELAY_SEED_FILE);
     if source == Some(false) && seed.exists() {

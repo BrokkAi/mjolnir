@@ -5,7 +5,11 @@ use std::path::Path;
 
 /// Establish exclusive WAL before issuing any other SQL statement.
 pub(super) fn open_connection(root: &Path) -> Result<Connection> {
-    let path = root.join(mj_core::relay::RELAY_DB_FILE);
+    open_connection_at(&root.join(mj_core::relay::RELAY_DB_FILE))
+}
+
+/// Establish exclusive WAL on an explicit database path (live or staged).
+pub(super) fn open_connection_at(path: &Path) -> Result<Connection> {
     let mut options = OpenOptions::new();
     options.write(true).create(true);
     #[cfg(unix)]
@@ -14,7 +18,7 @@ pub(super) fn open_connection(root: &Path) -> Result<Connection> {
         options.mode(0o600);
     }
     let file = options
-        .open(&path)
+        .open(path)
         .with_context(|| format!("open {}", path.display()))?;
     #[cfg(unix)]
     {
@@ -22,7 +26,7 @@ pub(super) fn open_connection(root: &Path) -> Result<Connection> {
         file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
     }
     drop(file);
-    let conn = Connection::open(&path)?;
+    let conn = Connection::open(path)?;
     conn.execute_batch("PRAGMA locking_mode = EXCLUSIVE;")?;
     let journal_mode: String = conn.query_row("PRAGMA journal_mode = WAL", [], |row| row.get(0))?;
     ensure!(

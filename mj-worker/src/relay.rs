@@ -1048,61 +1048,7 @@ impl DurableRelay {
                     snapshot.format_version
                 );
             }
-            // Upgrade an older snapshot in place. The stored frontier digests
-            // stay valid — each is recomputed with the formula matching the
-            // record's format. Seed newly owned state before advancing the
-            // schema marker; the next persist writes the current version.
-            if snapshot.format_version < 23 {
-                seed_legacy_open_request(&mut snapshot);
-            }
-            if snapshot.format_version < 24
-                && let Some(turn) = snapshot.harness_turn.as_mut()
-            {
-                turn.autonomous =
-                    snapshot.continuation.autonomous_turn_started == Some(turn.first_ordinal);
-            }
-            // An older worker recorded a withdrawn continuation only as the
-            // quota flag, so a retry stays blocked for a session already in
-            // that state at upgrade.
-            if snapshot.format_version < 25
-                && snapshot.continuation.quota_suppressed
-                && snapshot.continuation.withdrawn_ordinal.is_none()
-            {
-                snapshot.continuation.withdrawn_ordinal = Some(snapshot.latest_ordinal);
-            }
-            if snapshot.format_version < 27 {
-                seed_legacy_notification_stack(&mut snapshot);
-            }
-            if snapshot.format_version < 28 {
-                // Old Moves had no explicit pins. Keep their acceptance receipts
-                // until the daemon has reconciled its durable operation owner.
-                snapshot.legacy_command_retention = true;
-            }
-            if snapshot.format_version < 32 {
-                mj_core::relay::seed_legacy_delegated_parent_instructions(&mut snapshot);
-            }
-            if snapshot.format_version < 35 {
-                // These fields were not written before revision 35.
-                snapshot.review_open = false;
-                snapshot.recorded_handbacks.clear();
-                snapshot.locally_reported_finishes.clear();
-            }
-            seed_missing_notification_time(&mut snapshot);
-            upgraded_state = snapshot.format_version < RELAY_STATE_VERSION;
-            snapshot.format_version = RELAY_STATE_VERSION;
-            // Older snapshots can still identify a live turn, even though
-            // they did not retain its start through subsequent background work.
-            snapshot.activity_turn_started_at_ms = snapshot
-                .active_prompt
-                .as_ref()
-                .map(|prompt| prompt.started_at_ms)
-                .or_else(|| {
-                    snapshot
-                        .harness_turn
-                        .as_ref()
-                        .map(|turn| turn.started_at_ms)
-                })
-                .or(snapshot.activity_turn_started_at_ms);
+            upgraded_state = upgrade_legacy_snapshot(&mut snapshot);
             if snapshot.session_id != session_id {
                 bail!(
                     "relay state belongs to session {}, not {session_id}",
@@ -1111,168 +1057,7 @@ impl DurableRelay {
             }
             snapshot
         } else {
-            let mut snapshot = RelaySnapshot::new(session_id);
-            if let Some(restored) = read_restored_relay_seed(&root)? {
-                snapshot.assessment_context = None;
-                if let Some(value) = &restored.assessment_state {
-                    let state = mj_core::assessment::Checkpoint::decode(value)?;
-                    snapshot.assessment_context = state.context.map(Arc::new);
-                    snapshot.assessment = state.assessment.map(std::sync::Arc::new);
-                    snapshot.continuation = state.continuation;
-                    snapshot.capacity_retry = state.capacity_retry;
-                    snapshot.turn_completion = state.turn_completion;
-                    if let Some(open) = state.open_request {
-                        snapshot.request = open.request;
-                        snapshot.person_input_through = open.person_input_through;
-                    } else {
-                        seed_legacy_open_request(&mut snapshot);
-                    }
-                }
-                snapshot.latest_ordinal = restored.event_frontier;
-                if let Some(stack) = restored.notification_stack {
-                    snapshot.notification_stack = Arc::new(stack);
-                    seed_missing_notification_time(&mut snapshot);
-                } else {
-                    seed_legacy_notification_stack(&mut snapshot);
-                }
-                snapshot.latest_digest = restored.event_frontier_digest.clone();
-                snapshot.acknowledged_through = restored.event_frontier;
-                snapshot.acknowledged_digest = restored.event_frontier_digest.clone();
-                snapshot.recovery_floor_ordinal = restored.event_frontier;
-                snapshot.recovery_floor_digest = restored.event_frontier_digest;
-                // The accepted model and effort the worker pins on its first
-                // bridge start, exactly as it does after a restart.
-                snapshot.config.extend(restored.accepted_config);
-                // The cut has settled or recovered the old dispatch. Its
-                // command attachment is local to that dispatch, not the seed.
-                snapshot.pending_prompt_context =
-                    restored
-                        .pending_prompt_context
-                        .map(|text| PendingPromptContext {
-                            text,
-                            attached_command_id: None,
-                        });
-                snapshot.restored_native_session_unused = restored.native_session_unused;
-                if let Some(evidence) = restored.native_use_evidence {
-                    snapshot.native_session_used = evidence.usage == NativeSessionUse::Used;
-                    snapshot.native_use_evidence = Some(evidence);
-                } else {
-                    snapshot.record_native_use(if restored.native_session_unused {
-                        NativeSessionUse::Unused
-                    } else {
-                        NativeSessionUse::Unknown
-                    });
-                }
-                for queued in restored.queued_prompts {
-                    anyhow::ensure!(
-                        mj_core::continuation::valid_command_id(&queued.command_id),
-                        "invalid restored queued command ID"
-                    );
-                    if queued.content.is_empty() {
-                        bail!("restored queued command {} is empty", queued.command_id);
-                    }
-                    if snapshot.handled_commands.contains_key(&queued.command_id) {
-                        bail!(
-                            "restored canonical session contains duplicate queued command {}",
-                            queued.command_id
-                        );
-                    }
-                    let command = match queued.kind {
-                        CanonicalQueuedCommandKind::Prompt => RelayCommand::Prompt {
-                            prompt: queued
-                                .content
-                                .into_iter()
-                                .map(serde_json::from_value)
-                                .collect::<serde_json::Result<Vec<ContentBlock>>>()
-                                .with_context(|| {
-                                    format!(
-                                        "decode ACP content for restored queued command {}",
-                                        queued.command_id
-                                    )
-                                })?,
-                        },
-                        CanonicalQueuedCommandKind::SetConfig { key, value } => {
-                            RelayCommand::SetConfig { key, value }
-                        }
-                    };
-                    snapshot.handled_commands.insert(
-                        queued.command_id.clone(),
-                        HandledRelayCommand {
-                            terminal_identity: None,
-                            accepted_ordinal: restored.event_frontier,
-                            terminal_ordinal: None,
-                            outcome: None,
-                            failure: None,
-                        },
-                    );
-                    snapshot.dispatches.insert(
-                        queued.command_id.clone(),
-                        RelayDispatchRecord {
-                            command,
-                            state: RelayDispatchState::Queued,
-                        },
-                    );
-                    snapshot.queued_prompts.push(QueuedRelayPrompt {
-                        command_id: queued.command_id,
-                        created_at_ms: queued.queued_at_ms,
-                    });
-                }
-                snapshot.steering =
-                    restored
-                        .uncertain_steering
-                        .map(|s| mj_core::relay::SteeringOperation {
-                            command_id: s.command_id,
-                            active_prompt_id: s.active_prompt_id,
-                            queued_prompt_id: s.queued_prompt_id,
-                            status: mj_core::relay::SteeringStatus::Unconfirmed,
-                            message: s.message,
-                        });
-                // The archived worker's mail, as the restore policy selected
-                // it. A claimed context may name a prompt the controller
-                // admits later under the same command ID; dispatch finds it
-                // there before that prompt starts.
-                if let Some(mailbox) = restored.mailbox {
-                    snapshot.pending_mailbox_events = mailbox.pending_events;
-                    snapshot.delivered_mailbox_event_keys = mailbox.delivered_event_keys;
-                    snapshot.mailbox_prompt_contexts = mailbox.prompt_contexts;
-                    snapshot.quota_interrupted_input = mailbox
-                        .quota_input
-                        .pending
-                        .into_iter()
-                        .map(serde_json::from_value)
-                        .collect::<serde_json::Result<_>>()?;
-                    snapshot.frozen_prompt_contexts = mailbox.quota_input.frozen_prompt_contexts;
-                    snapshot.steered_prompt_contexts = mailbox
-                        .quota_input
-                        .steered
-                        .into_iter()
-                        .map(|(id, blocks)| {
-                            Ok((
-                                id,
-                                blocks
-                                    .into_iter()
-                                    .map(serde_json::from_value)
-                                    .collect::<serde_json::Result<_>>()?,
-                            ))
-                        })
-                        .collect::<serde_json::Result<_>>()?;
-                    snapshot.quota_prompt_contexts = mailbox
-                        .quota_input
-                        .claimed
-                        .into_iter()
-                        .map(|(id, blocks)| {
-                            Ok((
-                                id,
-                                blocks
-                                    .into_iter()
-                                    .map(serde_json::from_value)
-                                    .collect::<serde_json::Result<_>>()?,
-                            ))
-                        })
-                        .collect::<serde_json::Result<_>>()?;
-                }
-            }
-            snapshot
+            snapshot_from_restored_seed(&root, session_id)?
         };
 
         // Startup pins live until destroy. Upgrade from the lifetime prompt
@@ -1336,24 +1121,7 @@ impl DurableRelay {
         )?;
         // Shipped retry records were command-bound. Read them forward once;
         // all new transitions use the turn-owned assessment state machine.
-        let migrated_assessment =
-            snapshot.assessment.is_none() && snapshot.retry_assessment.is_some();
-        if migrated_assessment && let Some(old) = snapshot.retry_assessment.take() {
-            let completion = old.evidence.completion.clone().unwrap_or_else(|| {
-                mj_core::activity::verdict::CompletionEvidence::bounded(
-                    "legacy_completed_turn",
-                    None,
-                )
-            });
-            let mut a = mj_core::assessment::TurnAssessment::pending(
-                old.command_id,
-                old.ordinal,
-                epoch_millis(),
-                completion,
-            );
-            a.evidence = Some(old.evidence);
-            snapshot.assessment = Some(std::sync::Arc::new(a));
-        }
+        let migrated_assessment = migrate_legacy_retry_assessment(&mut snapshot);
         ensure_serialized_budget(
             &snapshot.operational_state(),
             RELAY_STATE_BYTE_BUDGET,
@@ -3528,6 +3296,251 @@ mod continuation_tests;
 mod handback_tests;
 #[cfg(test)]
 mod reporting_tests;
+
+/// Apply every shipped forward schema conversion to an older snapshot before
+/// journal replay or database import. Returns whether `format_version` advanced.
+pub(super) fn upgrade_legacy_snapshot(snapshot: &mut RelaySnapshot) -> bool {
+    if snapshot.format_version < 23 {
+        seed_legacy_open_request(snapshot);
+    }
+    if snapshot.format_version < 24
+        && let Some(turn) = snapshot.harness_turn.as_mut()
+    {
+        turn.autonomous = snapshot.continuation.autonomous_turn_started == Some(turn.first_ordinal);
+    }
+    // An older worker recorded a withdrawn continuation only as the quota
+    // flag, so a retry stays blocked for a session already in that state at
+    // upgrade.
+    if snapshot.format_version < 25
+        && snapshot.continuation.quota_suppressed
+        && snapshot.continuation.withdrawn_ordinal.is_none()
+    {
+        snapshot.continuation.withdrawn_ordinal = Some(snapshot.latest_ordinal);
+    }
+    if snapshot.format_version < 27 {
+        seed_legacy_notification_stack(snapshot);
+    }
+    if snapshot.format_version < 28 {
+        // Old Moves had no explicit pins. Keep their acceptance receipts until
+        // the daemon has reconciled its durable operation owner.
+        snapshot.legacy_command_retention = true;
+    }
+    if snapshot.format_version < 32 {
+        mj_core::relay::seed_legacy_delegated_parent_instructions(snapshot);
+    }
+    if snapshot.format_version < 35 {
+        // These fields were not written before revision 35.
+        snapshot.review_open = false;
+        snapshot.recorded_handbacks.clear();
+        snapshot.locally_reported_finishes.clear();
+    }
+    seed_missing_notification_time(snapshot);
+    let upgraded = snapshot.format_version < RELAY_STATE_VERSION;
+    snapshot.format_version = RELAY_STATE_VERSION;
+    // Older snapshots can still identify a live turn, even though they did not
+    // retain its start through subsequent background work.
+    snapshot.activity_turn_started_at_ms = snapshot
+        .active_prompt
+        .as_ref()
+        .map(|prompt| prompt.started_at_ms)
+        .or_else(|| {
+            snapshot
+                .harness_turn
+                .as_ref()
+                .map(|turn| turn.started_at_ms)
+        })
+        .or(snapshot.activity_turn_started_at_ms);
+    upgraded
+}
+
+/// Convert a shipped command-bound retry record into the turn-owned assessment
+/// state machine once at upgrade/import time.
+pub(super) fn migrate_legacy_retry_assessment(snapshot: &mut RelaySnapshot) -> bool {
+    let migrated = snapshot.assessment.is_none() && snapshot.retry_assessment.is_some();
+    if migrated && let Some(old) = snapshot.retry_assessment.take() {
+        let completion = old.evidence.completion.clone().unwrap_or_else(|| {
+            mj_core::activity::verdict::CompletionEvidence::bounded("legacy_completed_turn", None)
+        });
+        let mut a = mj_core::assessment::TurnAssessment::pending(
+            old.command_id,
+            old.ordinal,
+            epoch_millis(),
+            completion,
+        );
+        a.evidence = Some(old.evidence);
+        snapshot.assessment = Some(std::sync::Arc::new(a));
+    }
+    migrated
+}
+
+/// Build the initial snapshot for a fresh or checkpoint-restored worker root.
+pub(super) fn snapshot_from_restored_seed(
+    root: &Path,
+    session_id: String,
+) -> Result<RelaySnapshot> {
+    let mut snapshot = RelaySnapshot::new(session_id);
+    if let Some(restored) = read_restored_relay_seed(root)? {
+        snapshot.assessment_context = None;
+        if let Some(value) = &restored.assessment_state {
+            let state = mj_core::assessment::Checkpoint::decode(value)?;
+            snapshot.assessment_context = state.context.map(Arc::new);
+            snapshot.assessment = state.assessment.map(std::sync::Arc::new);
+            snapshot.continuation = state.continuation;
+            snapshot.capacity_retry = state.capacity_retry;
+            snapshot.turn_completion = state.turn_completion;
+            if let Some(open) = state.open_request {
+                snapshot.request = open.request;
+                snapshot.person_input_through = open.person_input_through;
+            } else {
+                seed_legacy_open_request(&mut snapshot);
+            }
+        }
+        snapshot.latest_ordinal = restored.event_frontier;
+        if let Some(stack) = restored.notification_stack {
+            snapshot.notification_stack = Arc::new(stack);
+            seed_missing_notification_time(&mut snapshot);
+        } else {
+            seed_legacy_notification_stack(&mut snapshot);
+        }
+        snapshot.latest_digest = restored.event_frontier_digest.clone();
+        snapshot.acknowledged_through = restored.event_frontier;
+        snapshot.acknowledged_digest = restored.event_frontier_digest.clone();
+        snapshot.recovery_floor_ordinal = restored.event_frontier;
+        snapshot.recovery_floor_digest = restored.event_frontier_digest;
+        // The accepted model and effort the worker pins on its first bridge
+        // start, exactly as it does after a restart.
+        snapshot.config.extend(restored.accepted_config);
+        // The cut has settled or recovered the old dispatch. Its command
+        // attachment is local to that dispatch, not the seed.
+        snapshot.pending_prompt_context =
+            restored
+                .pending_prompt_context
+                .map(|text| PendingPromptContext {
+                    text,
+                    attached_command_id: None,
+                });
+        snapshot.restored_native_session_unused = restored.native_session_unused;
+        if let Some(evidence) = restored.native_use_evidence {
+            snapshot.native_session_used = evidence.usage == NativeSessionUse::Used;
+            snapshot.native_use_evidence = Some(evidence);
+        } else {
+            snapshot.record_native_use(if restored.native_session_unused {
+                NativeSessionUse::Unused
+            } else {
+                NativeSessionUse::Unknown
+            });
+        }
+        for queued in restored.queued_prompts {
+            anyhow::ensure!(
+                mj_core::continuation::valid_command_id(&queued.command_id),
+                "invalid restored queued command ID"
+            );
+            if queued.content.is_empty() {
+                bail!("restored queued command {} is empty", queued.command_id);
+            }
+            if snapshot.handled_commands.contains_key(&queued.command_id) {
+                bail!(
+                    "restored canonical session contains duplicate queued command {}",
+                    queued.command_id
+                );
+            }
+            let command = match queued.kind {
+                CanonicalQueuedCommandKind::Prompt => RelayCommand::Prompt {
+                    prompt: queued
+                        .content
+                        .into_iter()
+                        .map(serde_json::from_value)
+                        .collect::<serde_json::Result<Vec<ContentBlock>>>()
+                        .with_context(|| {
+                            format!(
+                                "decode ACP content for restored queued command {}",
+                                queued.command_id
+                            )
+                        })?,
+                },
+                CanonicalQueuedCommandKind::SetConfig { key, value } => {
+                    RelayCommand::SetConfig { key, value }
+                }
+            };
+            snapshot.handled_commands.insert(
+                queued.command_id.clone(),
+                HandledRelayCommand {
+                    terminal_identity: None,
+                    accepted_ordinal: restored.event_frontier,
+                    terminal_ordinal: None,
+                    outcome: None,
+                    failure: None,
+                },
+            );
+            snapshot.dispatches.insert(
+                queued.command_id.clone(),
+                RelayDispatchRecord {
+                    command,
+                    state: RelayDispatchState::Queued,
+                },
+            );
+            snapshot.queued_prompts.push(QueuedRelayPrompt {
+                command_id: queued.command_id,
+                created_at_ms: queued.queued_at_ms,
+            });
+        }
+        snapshot.steering =
+            restored
+                .uncertain_steering
+                .map(|s| mj_core::relay::SteeringOperation {
+                    command_id: s.command_id,
+                    active_prompt_id: s.active_prompt_id,
+                    queued_prompt_id: s.queued_prompt_id,
+                    status: mj_core::relay::SteeringStatus::Unconfirmed,
+                    message: s.message,
+                });
+        // The archived worker's mail, as the restore policy selected it. A
+        // claimed context may name a prompt the controller admits later under
+        // the same command ID; dispatch finds it there before that prompt
+        // starts.
+        if let Some(mailbox) = restored.mailbox {
+            snapshot.pending_mailbox_events = mailbox.pending_events;
+            snapshot.delivered_mailbox_event_keys = mailbox.delivered_event_keys;
+            snapshot.mailbox_prompt_contexts = mailbox.prompt_contexts;
+            snapshot.quota_interrupted_input = mailbox
+                .quota_input
+                .pending
+                .into_iter()
+                .map(serde_json::from_value)
+                .collect::<serde_json::Result<_>>()?;
+            snapshot.frozen_prompt_contexts = mailbox.quota_input.frozen_prompt_contexts;
+            snapshot.steered_prompt_contexts = mailbox
+                .quota_input
+                .steered
+                .into_iter()
+                .map(|(id, blocks)| {
+                    Ok((
+                        id,
+                        blocks
+                            .into_iter()
+                            .map(serde_json::from_value)
+                            .collect::<serde_json::Result<_>>()?,
+                    ))
+                })
+                .collect::<serde_json::Result<_>>()?;
+            snapshot.quota_prompt_contexts = mailbox
+                .quota_input
+                .claimed
+                .into_iter()
+                .map(|(id, blocks)| {
+                    Ok((
+                        id,
+                        blocks
+                            .into_iter()
+                            .map(serde_json::from_value)
+                            .collect::<serde_json::Result<_>>()?,
+                    ))
+                })
+                .collect::<serde_json::Result<_>>()?;
+        }
+    }
+    Ok(snapshot)
+}
 
 /// Seed once at the legacy persisted-format boundary, never during publication.
 fn seed_legacy_open_request(snapshot: &mut RelaySnapshot) {
