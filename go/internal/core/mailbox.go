@@ -5,6 +5,8 @@
 package core
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -1173,4 +1175,33 @@ func MailboxDeliveryModeForCodexProvider(provider *CodexProvider) MailboxDeliver
 		return MailboxDeliveryModeTurnBoundary
 	}
 	return MailboxDeliveryModeToolBoundary
+}
+
+// MailboxCommandID is the relay command id that delivers the mailbox event
+// eventKey: "mailbox-" and the key's SHA-256 in lowercase hex.
+func MailboxCommandID(eventKey string) string {
+	digest := sha256.Sum256([]byte(eventKey))
+	return "mailbox-" + hex.EncodeToString(digest[:])
+}
+
+// ParentMessageEventKey is the mailbox event key of a parent's message to
+// its child.
+func ParentMessageEventKey(requestID string) string {
+	return "subagent-message-" + requestID
+}
+
+// SessionMessageEventKey is the mailbox event key of a session message.
+func SessionMessageEventKey(requestID string) string {
+	return "session-message-" + requestID
+}
+
+// MailboxDeliveryNote is what a sender should tell the model about a
+// mailbox delivery that may wait for the recipient's turn boundary. One
+// definition, shared by the daemon's message result and a colocated worker's
+// local accelerator reply.
+func MailboxDeliveryNote(delivery *MailboxDeliveryMode) (string, bool) {
+	if delivery != nil && *delivery == MailboxDeliveryModeTurnBoundary {
+		return "If the recipient is working, delivery is deferred until its current turn ends.", true
+	}
+	return "", false
 }

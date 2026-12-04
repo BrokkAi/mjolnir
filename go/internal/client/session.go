@@ -378,6 +378,23 @@ type GithubTokenBackend interface {
 	InstallGithubToken(ctx context.Context, token string) error
 }
 
+// SubagentClaimBackend is the optional SessionHandleBackend method that
+// claims queued sub-agent requests before executing them. Without it the
+// worker is treated as too old to claim, which executes as before.
+type SubagentClaimBackend interface {
+	ClaimSubagentRequests(ctx context.Context, requestIDs []string) (SubagentRequestClaim, error)
+}
+
+// SubagentRequestClaim is what a worker answered when the daemon claimed
+// queued sub-agent requests. Unsupported: the worker's protocol predates
+// claims; execute as before. Otherwise Claimed lists the IDs the worker
+// durably recorded as claimed; any request the daemon dispatched but is not
+// listed was withdrawn and must not be executed.
+type SubagentRequestClaim struct {
+	Unsupported bool
+	Claimed     []string
+}
+
 // SessionHandle is one live session as a control surface drives it.
 type SessionHandle struct {
 	backend SessionHandleBackend
@@ -570,6 +587,13 @@ func (h SessionHandle) InstallGithubToken(ctx context.Context, token string) err
 		return github.InstallGithubToken(ctx, token)
 	}
 	return errors.New("GitHub token refresh is unavailable")
+}
+
+func (h SessionHandle) ClaimSubagentRequests(ctx context.Context, requestIDs []string) (SubagentRequestClaim, error) {
+	if claims, ok := h.backend.(SubagentClaimBackend); ok {
+		return claims.ClaimSubagentRequests(ctx, requestIDs)
+	}
+	return SubagentRequestClaim{Unsupported: true}, nil
 }
 
 func (h SessionHandle) Reviewer(ctx context.Context, action ReviewerAction) (ReviewerOutcome, error) {

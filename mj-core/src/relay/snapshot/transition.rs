@@ -71,12 +71,6 @@ impl RelayObservation {
     }
 }
 
-/// Whether applying this observation moves durable relay state beyond the
-/// event frontier.
-pub fn observation_changes_state(observation: &RelayObservation) -> bool {
-    observation.stateful().is_some()
-}
-
 impl RelaySnapshot {
     /// Apply a classified stateful observation to this snapshot.
     ///

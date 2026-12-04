@@ -722,6 +722,18 @@ func subagentConnectionResponse(request *core.RelayRequestEnvelope) *core.RelayR
 		}}
 	case core.RelayRequestSubagentRequests:
 		payload = core.RelayResponsePayloadSubagentRequests{Requests: requests(), Results: results()}
+	case core.RelayRequestClaimSubagentRequests:
+		held := map[string]struct{}{}
+		for _, queued := range requests() {
+			held[queued.RequestID] = struct{}{}
+		}
+		claimed := []string{}
+		for _, id := range r.RequestIDs {
+			if _, ok := held[id]; ok {
+				claimed = append(claimed, id)
+			}
+		}
+		payload = core.RelayResponsePayloadSubagentRequestsClaimed{Claimed: claimed}
 	case core.RelayRequestCompleteSubagentRequest:
 		if queuePath == nil {
 			panic("fixture queue root")
@@ -987,6 +999,22 @@ func ServeLeasedRelay() {
 				Changes:  changes,
 				HasMore:  false,
 			}}
+		case core.RelayRequestClaimSubagentRequests:
+			// This fake holds at most the one request in
+			// subagent-request.json, like a worker that claims a request
+			// before executing it.
+			var held *string
+			if path := at("subagent-request.json"); standInExists(path) {
+				id := standInReadJSON[core.SubagentToolRequest](path).RequestID
+				held = &id
+			}
+			claimed := []string{}
+			for _, id := range r.RequestIDs {
+				if held != nil && *held == id {
+					claimed = append(claimed, id)
+				}
+			}
+			history = core.RelayResponsePayloadSubagentRequestsClaimed{Claimed: claimed}
 		case core.RelayRequestCompleteSubagentRequest:
 			if standInExists(at("slow-delegation-delivery")) {
 				time.Sleep(6 * time.Second)

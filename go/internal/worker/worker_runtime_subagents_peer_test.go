@@ -1,0 +1,775 @@
+// Port of the peer_accelerator tests of
+// mj-worker/src/worker_runtime/subagents.rs.
+
+//go:build unix
+
+package worker
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+)
+
+func peerSendRequest(requestID, target, text string) core.SubagentToolRequest {
+	return core.SubagentToolRequest{
+		RequestID:   requestID,
+		CreatedAtMs: 7,
+		Action:      core.SubagentToolActionSendMessage{ChildSessionID: target, Message: text},
+	}
+}
+
+// unavailablePresence: zero grace, the daemon was already down before the
+// send.
+func unavailablePresence(root string) *DaemonPresence {
+	return openDaemonPresenceWithGrace(root, 0)
+}
+
+func connectedPresence(root string) (*DaemonPresence, *ConnectionPresence) {
+	presence := openDaemonPresenceWithGrace(root, 45*time.Second)
+	connection := presence.connect()
+	presence.queueDrained(connection.ConnectionID())
+	return presence, connection
+}
+
+// deliverEventToTarget simulates the daemon's catch-up delivery of an
+// already-queued request, and consumes the attempt it produces on the test
+// target.
+func deliverEventToTarget(t *testing.T, endpoint *SubagentEndpoint, peer *testPeer, requestID, text string) {
+	t.Helper()
+	send, ok := endpoint.localPeer.prepareSendMessage(peerTestChildID, requestID, text, 7)
+	if !ok {
+		t.Fatal("the child resolves")
+	}
+	outcome := submitPeerMailboxTo(t.Context(), &send.target, &send.event, nil)
+	if _, accepted := outcome.(peerSubmitAccepted); !accepted {
+		t.Fatalf("daemon catch-up delivery must be accepted: %#v", outcome)
+	}
+	if attempt := peer.nextAttempt(t); attempt.eventKey != send.eventKey {
+		t.Fatal(attempt.eventKey)
+	}
+}
+
+func setPeerCheckpointBarrier(t *testing.T, peer *testPeer) {
+	t.Helper()
+	peer.withRelay(func(relay *DurableRelay) {
+		reason := "test barrier"
+		submitRelay(relay, "barrier-command-1", core.RelayCommandBeginCheckpoint{Reason: &reason})
+		if _, err := relay.ClaimPendingCommands(true); err != nil {
+			t.Fatal(err)
+		}
+		barrier := relay.OperationalState().CheckpointBarrier
+		if barrier == nil || *barrier != "barrier-command-1" {
+			t.Fatalf("%v", barrier)
+		}
+	})
+}
+
+// peerQueueState runs inspect on the endpoint's queue under its lock.
+func peerQueueState(endpoint *SubagentEndpoint, inspect func(state *queueState)) {
+	endpoint.state.mu.Lock()
+	defer endpoint.state.mu.Unlock()
+	inspect(&endpoint.state.state)
+}
+
+func peerHas(set map[string]struct{}, id string) bool {
+	_, ok := set[id]
+	return ok
+}
+
+// peerCall serves one socket call and returns its reply.
+func peerCall(t *testing.T, endpoint *SubagentEndpoint, request core.SubagentToolRequest) map[string]any {
+	t.Helper()
+	served, client := subagentsStartCall(t, endpoint, request)
+	reply := subagentsReadReply(t, client, nil)
+	subagentsJoin(t, served)
+	return reply
+}
+
+// Parent -> own borrowed child over the sibling's real control.sock with no
+// daemon collecting at all.
+func TestColocatedSendMessageAcceleratesToOwnChildWithNoDaemon(t *testing.T) {
+	pair := newWorkerPair(t, peerTestInstance)
+	peer := spawnTestPeer(t, pair.childRoot, peerTestChildID)
+	endpoint, err := SubagentEndpointOpen(pair.parentRoot)
+	subagentsMust(t, err)
+	endpoint.presence = unavailablePresence(pair.parentRoot)
+
+	reply := peerCall(t, endpoint, peerSendRequest("request-1", peerTestChildID, "keep going"))
+	if reply["accepted"] != true || reply["acknowledgment_required"] != false {
+		t.Fatalf("%v", reply)
+	}
+	payload := subagentsRefusalPayload(t, reply)
+	if payload["status"] != "accepted" || payload["via"] != "mailbox" ||
+		payload["event_key"] != "subagent-message-request-1" || payload["child_session_id"] != peerTestChildID {
+		t.Fatalf("%v", payload)
+	}
+	if _, ok := payload["turn_id"]; ok {
+		t.Fatalf("%v", payload)
+	}
+	peerQueueState(endpoint, func(state *queueState) {
+		if _, ok := state.requests["request-1"]; !ok {
+			t.Fatal("the durable request stays for the daemon's catch-up")
+		}
+		if !peerHas(state.answeredWithoutAck, "request-1") || len(state.completions) != 0 {
+			t.Fatalf("%+v", state)
+		}
+		if len(state.unconfirmedSendOrder) != 0 {
+			t.Fatal("the accepted send confirms itself")
+		}
+	})
+	attempt := peer.nextAttempt(t)
+	if attempt.eventKey != "subagent-message-request-1" || len(attempt.afterEventKeys) != 0 {
+		t.Fatalf("%+v", attempt)
+	}
+	if keys := peer.undelivered(); !reflect.DeepEqual(keys, []string{"subagent-message-request-1"}) {
+		t.Fatalf("the target is woken exactly once: %v", keys)
+	}
+}
+
+// Own borrowed child -> parent, with the session-message event shape the
+// daemon also uses.
+func TestColocatedSendMessageAcceleratesToTheParentWithNoDaemon(t *testing.T) {
+	pair := newWorkerPair(t, peerTestInstance)
+	peer := spawnTestPeer(t, pair.parentRoot, peerTestParentID)
+	endpoint, err := SubagentEndpointOpen(pair.childRoot)
+	subagentsMust(t, err)
+	endpoint.presence = unavailablePresence(pair.childRoot)
+
+	reply := peerCall(t, endpoint, peerSendRequest("request-2", peerTestParentID, "report ready"))
+	if reply["accepted"] != true {
+		t.Fatalf("%v", reply)
+	}
+	payload := subagentsRefusalPayload(t, reply)
+	if payload["status"] != "accepted" || payload["event_key"] != "session-message-request-2" ||
+		payload["session_id"] != peerTestParentID {
+		t.Fatalf("%v", payload)
+	}
+	if turn, ok := payload["turn_id"]; !ok || turn != nil {
+		t.Fatalf("%v", payload)
+	}
+	if _, ok := payload["child_session_id"]; ok {
+		t.Fatalf("%v", payload)
+	}
+	attempt := peer.nextAttempt(t)
+	want := core.MailboxEventBody(core.MailboxEventBodySessionMessage{
+		From: core.Sender{Type: core.SenderSession, ID: peerTestChildID, Title: "task-" + peerTestChildID},
+		Text: "report ready",
+	})
+	if !reflect.DeepEqual(attempt.event.Body, want) {
+		t.Fatalf("%#v", attempt.event.Body)
+	}
+}
+
+// A fast daemon completion owns the caller even when the accelerator
+// accepted first: no receipt is leaked, and the real result wins.
+func TestFastDaemonCompletionWinsOverTheAccelerator(t *testing.T) {
+	pair := newWorkerPair(t, peerTestInstance)
+	step, release := delayedPeerStep()
+	peer := spawnTestPeer(t, pair.childRoot, peerTestChildID, step)
+	endpoint, err := SubagentEndpointOpen(pair.parentRoot)
+	subagentsMust(t, err)
+
+	served, client := subagentsStartCall(t, endpoint, peerSendRequest("request-3", peerTestChildID, "keep going"))
+	peer.nextAttempt(t)
+	_, err = endpoint.Complete(subagentsTestDone("request-3"))
+	subagentsMust(t, err)
+	release()
+
+	reply := subagentsReadReply(t, client, nil)
+	subagentsJoin(t, served)
+	if reply["accepted"] != true || reply["acknowledgment_required"] != true ||
+		subagentsGet(reply, "result", "request_id") != "request-3" || subagentsGet(reply, "result", "message") != "done" {
+		t.Fatalf("%v", reply)
+	}
+	peerQueueState(endpoint, func(state *queueState) {
+		if len(state.answeredWithoutAck) != 0 {
+			t.Fatal("a real completion answers the caller; no synthetic receipt")
+		}
+		if len(state.unconfirmedSendOrder) != 0 {
+			t.Fatalf("%v", state.unconfirmedSendOrder)
+		}
+		if _, ok := state.completions["request-3"]; !ok {
+			t.Fatal("the completion is stored")
+		}
+	})
+}
+
+// A lost target ACK resubmits the exact same command_id; the target's
+// Layer-1 ledger returns Accepted without a second wake.
+func TestLostPeerAckResubmitsTheSameCommandWithoutDoubleDelivery(t *testing.T) {
+	pair := newWorkerPair(t, peerTestInstance)
+	peer := spawnTestPeer(t, pair.childRoot, peerTestChildID, peerStepAcceptThenDrop{})
+	endpoint, err := SubagentEndpointOpen(pair.parentRoot)
+	subagentsMust(t, err)
+	endpoint.presence = unavailablePresence(pair.parentRoot)
+
+	reply := peerCall(t, endpoint, peerSendRequest("request-4", peerTestChildID, "keep going"))
+	if payload := subagentsRefusalPayload(t, reply); payload["status"] != "accepted" {
+		t.Fatalf("%v", payload)
+	}
+	if reply["acknowledgment_required"] != false {
+		t.Fatalf("%v", reply)
+	}
+	first := peer.nextAttempt(t)
+	second := peer.nextAttempt(t)
+	if first.commandID != second.commandID {
+		t.Fatal("the resubmit must reuse the deterministic command_id")
+	}
+	if keys := peer.undelivered(); !reflect.DeepEqual(keys, []string{first.eventKey}) {
+		t.Fatalf("the accepted first attempt is not delivered twice: %v", keys)
+	}
+	peerQueueState(endpoint, func(state *queueState) {
+		if _, ok := state.requests["request-4"]; !ok || !peerHas(state.answeredWithoutAck, "request-4") {
+			t.Fatalf("%+v", state)
+		}
+	})
+}
+
+// When the resubmit cannot prove acceptance, the send is reported as an
+// unknown outcome and never withdrawn.
+func TestUnconfirmableLostPeerAckReportsUnknownWithoutWithdrawing(t *testing.T) {
+	pair := newWorkerPair(t, peerTestInstance)
+	peer := spawnTestPeer(t, pair.childRoot, peerTestChildID, peerStepAcceptThenDrop{}, peerStepDropConnection{})
+	endpoint, err := SubagentEndpointOpen(pair.parentRoot)
+	subagentsMust(t, err)
+	endpoint.presence = unavailablePresence(pair.parentRoot)
+
+	reply := peerCall(t, endpoint, peerSendRequest("request-5", peerTestChildID, "keep going"))
+	if reply["accepted"] != true || reply["acknowledgment_required"] != false {
+		t.Fatalf("%v", reply)
+	}
+	payload := subagentsRefusalPayload(t, reply)
+	if payload["status"] != "daemon_unavailable_outcome_unknown" || payload["claimed"] != true || payload["request_id"] != "request-5" {
+		t.Fatalf("%v", payload)
+	}
+	peerQueueState(endpoint, func(state *queueState) {
+		if _, ok := state.requests["request-5"]; !ok {
+			t.Fatal("an unconfirmable send is never withdrawn")
+		}
+		if !peerHas(state.answeredWithoutAck, "request-5") || len(state.claimedRequests) != 0 {
+			t.Fatalf("%+v", state)
+		}
+		if order := state.unconfirmedSendOrder[peerTestChildID]; len(order) != 1 {
+			t.Fatalf("the uncertain send keeps its ordering place: %v", order)
+		}
+	})
+	body, err := os.ReadFile(filepath.Join(pair.parentRoot, DaemonReturnNoticeFile))
+	subagentsMust(t, err)
+	var notice map[string]any
+	subagentsMust(t, json.Unmarshal(body, &notice))
+	if !reflect.DeepEqual(notice["unknown_outcome_tools"], []any{"send_message"}) {
+		t.Fatalf("%v", notice)
+	}
+
+	first := peer.nextAttempt(t)
+	second := peer.nextAttempt(t)
+	if first.commandID != second.commandID {
+		t.Fatal("the resubmit reuses the command id")
+	}
+	if keys := peer.undelivered(); !reflect.DeepEqual(keys, []string{first.eventKey}) {
+		t.Fatalf("%v", keys)
+	}
+}
+
+// A target that accepted the frame and then vanished cannot be resubmitted,
+// so the send stays queued as an unknown outcome.
+func TestLostPeerAckAfterTargetVanishedReportsUnknown(t *testing.T) {
+	pair := newWorkerPair(t, peerTestInstance)
+	peer := spawnTestPeerOnce(t, pair.childRoot, peerTestChildID, peerStepAcceptThenDrop{})
+	endpoint, err := SubagentEndpointOpen(pair.parentRoot)
+	subagentsMust(t, err)
+	endpoint.presence = unavailablePresence(pair.parentRoot)
+
+	reply := peerCall(t, endpoint, peerSendRequest("request-10", peerTestChildID, "keep going"))
+	if payload := subagentsRefusalPayload(t, reply); payload["status"] != "daemon_unavailable_outcome_unknown" {
+		t.Fatalf("%v", payload)
+	}
+	if reply["accepted"] != true {
+		t.Fatalf("%v", reply)
+	}
+	peerQueueState(endpoint, func(state *queueState) {
+		if _, ok := state.requests["request-10"]; !ok || !peerHas(state.answeredWithoutAck, "request-10") ||
+			peerHas(state.claimedRequests, "request-10") {
+			t.Fatalf("%+v", state)
+		}
+	})
+	attempt := peer.nextAttempt(t)
+	if keys := peer.undelivered(); !reflect.DeepEqual(keys, []string{attempt.eventKey}) {
+		t.Fatalf("the first attempt was accepted exactly once: %v", keys)
+	}
+	peer.noAttempt(t)
+}
+
+// An explicit refusal of the idempotent resubmit proves the target never
+// accepted the first attempt, so Milestone 2's withdrawal runs.
+func TestExplicitResubmitRefusalWithdrawsTheLostAckSend(t *testing.T) {
+	pair := newWorkerPair(t, peerTestInstance)
+	peer := spawnTestPeer(t, pair.childRoot, peerTestChildID, peerStepDropConnection{})
+	setPeerCheckpointBarrier(t, peer)
+	endpoint, err := SubagentEndpointOpen(pair.parentRoot)
+	subagentsMust(t, err)
+	endpoint.presence = unavailablePresence(pair.parentRoot)
+
+	reply := peerCall(t, endpoint, peerSendRequest("request-6", peerTestChildID, "keep going"))
+	if reply["accepted"] != false {
+		t.Fatalf("%v", reply)
+	}
+	if payload := subagentsRefusalPayload(t, reply); payload["status"] != "daemon_unavailable" {
+		t.Fatalf("%v", payload)
+	}
+	peerQueueState(endpoint, func(state *queueState) {
+		if len(state.requests) != 0 {
+			t.Fatal("the safe refusal withdraws")
+		}
+		if len(state.unconfirmedSendOrder) != 0 || len(state.answeredWithoutAck) != 0 {
+			t.Fatalf("%+v", state)
+		}
+	})
+	if first, second := peer.nextAttempt(t), peer.nextAttempt(t); first.commandID != second.commandID {
+		t.Fatal("the resubmit reuses the command id")
+	}
+}
+
+// Ordering across routes: a barriered message stays unconfirmed; a later
+// peer send is refused until its exact predecessor reaches the target, then
+// both are pruned from the unconfirmed order.
+func TestPeerOrderWaitsForPredecessorsAndPrunesThem(t *testing.T) {
+	pair := newWorkerPair(t, peerTestInstance)
+	peer := spawnTestPeer(t, pair.childRoot, peerTestChildID)
+	setPeerCheckpointBarrier(t, peer)
+	endpoint, err := SubagentEndpointOpen(pair.parentRoot)
+	subagentsMust(t, err)
+	presence, connection := connectedPresence(pair.parentRoot)
+	defer connection.Close()
+	endpoint.presence = presence
+
+	for _, message := range []struct{ id, text string }{{"message-1", "first"}, {"message-2", "second"}} {
+		served, client := subagentsStartCall(t, endpoint, peerSendRequest(message.id, peerTestChildID, message.text))
+		attempt := peer.nextAttempt(t)
+		if len(attempt.afterEventKeys) != 0 && attempt.afterEventKeys[0] != "subagent-message-message-1" {
+			t.Fatalf("%v", attempt.afterEventKeys)
+		}
+		// The daemon route completes it while the target is held.
+		_, err := endpoint.Complete(subagentsTestDone(message.id))
+		subagentsMust(t, err)
+		reply := subagentsReadReply(t, client, nil)
+		subagentsJoin(t, served)
+		if reply["acknowledgment_required"] != true {
+			t.Fatalf("%v", reply)
+		}
+	}
+	peerQueueState(endpoint, func(state *queueState) {
+		var keys []string
+		for _, send := range state.unconfirmedSendOrder[peerTestChildID] {
+			keys = append(keys, send[1])
+		}
+		if !slices.Equal(keys, []string{"subagent-message-message-1", "subagent-message-message-2"}) {
+			t.Fatalf("%v", keys)
+		}
+	})
+
+	peer.withRelay(func(relay *DurableRelay) {
+		if _, _, err := relay.CancelCheckpointBarrierOnDisconnect("barrier-command-1"); err != nil {
+			t.Fatal(err)
+		}
+		if barrier := relay.OperationalState().CheckpointBarrier; barrier != nil {
+			t.Fatalf("%v", *barrier)
+		}
+	})
+	deliverEventToTarget(t, endpoint, peer, "message-1", "first")
+
+	// Message 3 still cannot overtake message 2, which never reached the
+	// target, so the daemon keeps the ordering.
+	served, client := subagentsStartCall(t, endpoint, peerSendRequest("message-3", peerTestChildID, "third"))
+	third := peer.nextAttempt(t)
+	if !slices.Equal(third.afterEventKeys, []string{"subagent-message-message-1", "subagent-message-message-2"}) {
+		t.Fatalf("%v", third.afterEventKeys)
+	}
+	_, err = endpoint.Complete(subagentsTestDone("message-3"))
+	subagentsMust(t, err)
+	reply := subagentsReadReply(t, client, nil)
+	subagentsJoin(t, served)
+	if reply["acknowledgment_required"] != true {
+		t.Fatalf("%v", reply)
+	}
+
+	deliverEventToTarget(t, endpoint, peer, "message-2", "second")
+	deliverEventToTarget(t, endpoint, peer, "message-3", "third")
+
+	served, client = subagentsStartCall(t, endpoint, peerSendRequest("message-4", peerTestChildID, "fourth"))
+	fourth := peer.nextAttempt(t)
+	if !slices.Equal(fourth.afterEventKeys, []string{"subagent-message-message-1", "subagent-message-message-2", "subagent-message-message-3"}) {
+		t.Fatalf("%v", fourth.afterEventKeys)
+	}
+	reply = subagentsReadReply(t, client, nil)
+	subagentsJoin(t, served)
+	if reply["acknowledgment_required"] != false {
+		t.Fatalf("%v", reply)
+	}
+	if payload := subagentsRefusalPayload(t, reply); payload["status"] != "accepted" {
+		t.Fatalf("%v", payload)
+	}
+	peerQueueState(endpoint, func(state *queueState) {
+		if len(state.unconfirmedSendOrder) != 0 {
+			t.Fatalf("all proven predecessors and this send are pruned: %v", state.unconfirmedSendOrder)
+		}
+	})
+}
+
+// Past 16 unconfirmed sends the accelerator stops rather than dropping the
+// oldest ordering evidence; the daemon route continues.
+func TestMoreThanSixteenUnconfirmedSendsTakeTheDaemonRoute(t *testing.T) {
+	pair := newWorkerPair(t, peerTestInstance)
+	peer := spawnTestPeer(t, pair.childRoot, peerTestChildID)
+	endpoint, err := SubagentEndpointOpen(pair.parentRoot)
+	subagentsMust(t, err)
+	presence, connection := connectedPresence(pair.parentRoot)
+	defer connection.Close()
+	endpoint.presence = presence
+	peerQueueState(endpoint, func(state *queueState) {
+		var order [][2]string
+		for index := range 16 {
+			order = append(order, [2]string{fmt.Sprintf("seed-%d", index), fmt.Sprintf("subagent-message-seed-%d", index)})
+		}
+		state.unconfirmedSendOrder[peerTestChildID] = order
+	})
+
+	served, client := subagentsStartCall(t, endpoint, peerSendRequest("so-many", peerTestChildID, "late"))
+	peer.noAttempt(t)
+	_, err = endpoint.Complete(subagentsTestDone("so-many"))
+	subagentsMust(t, err)
+	reply := subagentsReadReply(t, client, nil)
+	subagentsJoin(t, served)
+	if reply["acknowledgment_required"] != true {
+		t.Fatalf("%v", reply)
+	}
+	peerQueueState(endpoint, func(state *queueState) {
+		order := state.unconfirmedSendOrder[peerTestChildID]
+		if len(order) != 17 {
+			t.Fatalf("no ordering entry is silently dropped: %d", len(order))
+		}
+		if order[0][0] != "seed-0" || order[16] != [2]string{"so-many", "subagent-message-so-many"} {
+			t.Fatalf("%v", order)
+		}
+	})
+}
+
+// A caller retrying an already-accelerated request gets the same synthetic
+// answer without a second submit or ordering entry.
+func TestRetriedAcceleratedSendReturnsTheSameAnswerWithoutResending(t *testing.T) {
+	pair := newWorkerPair(t, peerTestInstance)
+	peer := spawnTestPeer(t, pair.childRoot, peerTestChildID)
+	endpoint, err := SubagentEndpointOpen(pair.parentRoot)
+	subagentsMust(t, err)
+	request := peerSendRequest("request-7", peerTestChildID, "keep going")
+
+	first := peerCall(t, endpoint, request)
+	if payload := subagentsRefusalPayload(t, first); payload["status"] != "accepted" {
+		t.Fatalf("%v", payload)
+	}
+	if attempt := peer.nextAttempt(t); attempt.eventKey != "subagent-message-request-7" {
+		t.Fatal(attempt.eventKey)
+	}
+
+	retried := peerCall(t, endpoint, request)
+	if payload := subagentsRefusalPayload(t, retried); payload["status"] != "accepted" {
+		t.Fatalf("%v", retried)
+	}
+	if retried["acknowledgment_required"] != false {
+		t.Fatalf("%v", retried)
+	}
+	peer.noAttempt(t)
+	peerQueueState(endpoint, func(state *queueState) {
+		if len(state.requests) != 1 || len(state.unconfirmedSendOrder) != 0 || !peerHas(state.peerAcceptedRequests, "request-7") {
+			t.Fatalf("%+v", state)
+		}
+	})
+}
+
+// A retry of an outcome-unknown send must not claim acceptance unless a
+// target actually confirms the idempotent resubmit.
+func TestRetriedOutcomeUnknownSendClaimsAcceptanceOnlyWhenTargetConfirms(t *testing.T) {
+	// The target vanished after a post-write accept, so no retry can confirm
+	// it while it stays unreachable.
+	t.Run("vanished", func(t *testing.T) {
+		pair := newWorkerPair(t, peerTestInstance)
+		peer := spawnTestPeerOnce(t, pair.childRoot, peerTestChildID, peerStepAcceptThenDrop{})
+		endpoint, err := SubagentEndpointOpen(pair.parentRoot)
+		subagentsMust(t, err)
+		endpoint.presence = unavailablePresence(pair.parentRoot)
+		request := peerSendRequest("unknown-retry", peerTestChildID, "keep going")
+
+		first := peerCall(t, endpoint, request)
+		if payload := subagentsRefusalPayload(t, first); payload["status"] != "daemon_unavailable_outcome_unknown" {
+			t.Fatalf("%v", payload)
+		}
+		if attempt := peer.nextAttempt(t); !strings.HasSuffix(attempt.eventKey, "unknown-retry") {
+			t.Fatal(attempt.eventKey)
+		}
+		peerQueueState(endpoint, func(state *queueState) {
+			if len(state.peerAcceptedRequests) != 0 {
+				t.Fatal("no target accepted it")
+			}
+		})
+
+		retried := peerCall(t, endpoint, request)
+		if payload := subagentsRefusalPayload(t, retried); payload["status"] != "daemon_unavailable_outcome_unknown" {
+			t.Fatalf("a retry of an unknown outcome must not claim acceptance: %v", payload)
+		}
+		if retried["acknowledgment_required"] != false {
+			t.Fatalf("%v", retried)
+		}
+		peer.noAttempt(t)
+		peerQueueState(endpoint, func(state *queueState) {
+			if _, queued := state.requests["unknown-retry"]; len(state.peerAcceptedRequests) != 0 ||
+				!peerHas(state.answeredWithoutAck, "unknown-retry") || !queued {
+				t.Fatalf("%+v", state)
+			}
+		})
+	})
+
+	// The target recovers and its Layer-1 dedup confirms the same command
+	// ID, so the retry may report acceptance.
+	t.Run("recovered", func(t *testing.T) {
+		pair := newWorkerPair(t, peerTestInstance)
+		peer := spawnTestPeer(t, pair.childRoot, peerTestChildID,
+			peerStepAcceptThenDrop{}, peerStepDropConnection{}, peerStepRelay{})
+		endpoint, err := SubagentEndpointOpen(pair.parentRoot)
+		subagentsMust(t, err)
+		endpoint.presence = unavailablePresence(pair.parentRoot)
+		request := peerSendRequest("recovered-retry", peerTestChildID, "keep going")
+
+		first := peerCall(t, endpoint, request)
+		if payload := subagentsRefusalPayload(t, first); payload["status"] != "daemon_unavailable_outcome_unknown" {
+			t.Fatalf("%v", payload)
+		}
+		peerQueueState(endpoint, func(state *queueState) {
+			if peerHas(state.peerAcceptedRequests, "recovered-retry") {
+				t.Fatal("not yet confirmed")
+			}
+		})
+		if first, second := peer.nextAttempt(t), peer.nextAttempt(t); first.commandID != second.commandID {
+			t.Fatal("the resubmit reuses the command id")
+		}
+
+		retried := peerCall(t, endpoint, request)
+		if payload := subagentsRefusalPayload(t, retried); payload["status"] != "accepted" {
+			t.Fatalf("%v", payload)
+		}
+		if retried["acknowledgment_required"] != false {
+			t.Fatalf("%v", retried)
+		}
+		if attempt := peer.nextAttempt(t); attempt.eventKey != "subagent-message-recovered-retry" {
+			t.Fatal(attempt.eventKey)
+		}
+		peerQueueState(endpoint, func(state *queueState) {
+			if !peerHas(state.peerAcceptedRequests, "recovered-retry") || !peerHas(state.answeredWithoutAck, "recovered-retry") {
+				t.Fatalf("%+v", state)
+			}
+		})
+		if keys := peer.undelivered(); !reflect.DeepEqual(keys, []string{"subagent-message-recovered-retry"}) {
+			t.Fatalf("the idempotent retry confirms the accepted event exactly once: %v", keys)
+		}
+	})
+}
+
+// A daemon poll that reconnects while the resubmit is in flight makes the
+// unknown-outcome decision resume waiting instead of arming a stale outage
+// notice.
+func TestReconnectedDaemonPreventsAStaleUnknownOutcome(t *testing.T) {
+	pair := newWorkerPair(t, peerTestInstance)
+	endpoint, err := SubagentEndpointOpen(pair.parentRoot)
+	subagentsMust(t, err)
+	clock := newPausedClock()
+	presence := openDaemonPresenceOn(pair.parentRoot, 45*time.Second, clock)
+	endpoint.presence = presence
+	_, err = endpoint.enqueue(subagentsTestRequest("still-running"))
+	subagentsMust(t, err)
+	waiter := endpoint.registerWaiter("still-running")
+	defer waiter.finish()
+	clock.advance(45 * time.Second)
+	if !presence.isQueueUnavailableNow() {
+		t.Fatal("the queue is unavailable after the grace")
+	}
+	// The resubmit took long enough for the daemon to reconnect and start
+	// polling again.
+	connection := presence.connect()
+	defer connection.Close()
+	presence.queueDrained(connection.ConnectionID())
+	if presence.isQueueUnavailableNow() {
+		t.Fatal("the reconnected queue is available")
+	}
+
+	reply, err := endpoint.finishUnknownOutcome("still-running", "send_message", presence, waiter)
+	subagentsMust(t, err)
+	if reply != nil {
+		t.Fatalf("a fresh poll must resume the ordinary wait: %+v", reply)
+	}
+	peerQueueState(endpoint, func(state *queueState) {
+		if _, queued := state.requests["still-running"]; peerHas(state.answeredWithoutAck, "still-running") || !queued {
+			t.Fatalf("%+v", state)
+		}
+	})
+	if _, err := os.Stat(filepath.Join(pair.parentRoot, DaemonReturnNoticeFile)); err == nil {
+		t.Fatal("no stale outage notice may be armed")
+	}
+}
+
+// Cross-instance roots, short prefixes, reviewers, oracles, and
+// older-protocol siblings all fall through to the daemon. With the daemon
+// already unavailable they fail fast and cleanly.
+func TestNonColocatedTargetsFallThroughAndFailFast(t *testing.T) {
+	// A short prefix never resolves locally: the daemon must apply its
+	// global ambiguity check.
+	t.Run("short prefix", func(t *testing.T) {
+		pair := newWorkerPair(t, peerTestInstance)
+		endpoint, err := SubagentEndpointOpen(pair.parentRoot)
+		subagentsMust(t, err)
+		endpoint.presence = unavailablePresence(pair.parentRoot)
+		reply := peerCall(t, endpoint, peerSendRequest("short", peerTestChildID[:16], "keep going"))
+		if payload := subagentsRefusalPayload(t, reply); payload["status"] != "daemon_unavailable" {
+			t.Fatalf("%v", payload)
+		}
+		peerQueueState(endpoint, func(state *queueState) {
+			if len(state.requests) != 0 {
+				t.Fatalf("%v", state.requests)
+			}
+		})
+	})
+
+	// A sibling created by another Mjolnir instance shares the host but not
+	// this queue's ordering scope.
+	t.Run("cross instance", func(t *testing.T) {
+		pair := newWorkerPair(t, peerTestInstance)
+		parent := peerTestParentID
+		worker := core.SubagentKindWorker
+		writeWorkerIdentity(t, pair.childRoot, peerTestChildID, &parent, &worker, false, "another-instance")
+		endpoint, err := SubagentEndpointOpen(pair.parentRoot)
+		subagentsMust(t, err)
+		endpoint.presence = unavailablePresence(pair.parentRoot)
+		reply := peerCall(t, endpoint, peerSendRequest("cross", peerTestChildID, "keep going"))
+		if payload := subagentsRefusalPayload(t, reply); payload["status"] != "daemon_unavailable" {
+			t.Fatalf("%v", payload)
+		}
+		peerQueueState(endpoint, func(state *queueState) {
+			if len(state.requests) != 0 {
+				t.Fatalf("%v", state.requests)
+			}
+		})
+	})
+
+	// Reviewer children and this session's own oracle are never a peer
+	// mailbox target.
+	for _, sibling := range []struct {
+		id     string
+		kind   core.SubagentKind
+		oracle bool
+	}{
+		{peerTestReviewer, core.SubagentKindReviewer, false},
+		{"cccccccccccccccccccccccccccccccc", core.SubagentKindOracle, true},
+	} {
+		t.Run(string(sibling.kind), func(t *testing.T) {
+			pair := newWorkerPair(t, peerTestInstance)
+			parent := peerTestParentID
+			kind := sibling.kind
+			writeWorkerIdentity(t, filepath.Join(pair.temporary, sibling.id), sibling.id, &parent, &kind, sibling.oracle, peerTestInstance)
+			endpoint, err := SubagentEndpointOpen(pair.parentRoot)
+			subagentsMust(t, err)
+			endpoint.presence = unavailablePresence(pair.parentRoot)
+			reply := peerCall(t, endpoint, peerSendRequest("special", sibling.id, "keep going"))
+			if payload := subagentsRefusalPayload(t, reply); payload["status"] != "daemon_unavailable" {
+				t.Fatalf("%v", payload)
+			}
+		})
+	}
+
+	// A sibling on an older relay protocol refuses the hello before any
+	// submit frame, which is a safe fallback.
+	t.Run("older protocol", func(t *testing.T) {
+		pair := newWorkerPair(t, peerTestInstance)
+		peer := spawnTestPeer(t, pair.childRoot, peerTestChildID, peerStepIncompatibleProtocol{})
+		endpoint, err := SubagentEndpointOpen(pair.parentRoot)
+		subagentsMust(t, err)
+		endpoint.presence = unavailablePresence(pair.parentRoot)
+		reply := peerCall(t, endpoint, peerSendRequest("old", peerTestChildID, "keep going"))
+		if reply["accepted"] != false {
+			t.Fatalf("%v", reply)
+		}
+		if payload := subagentsRefusalPayload(t, reply); payload["status"] != "daemon_unavailable" {
+			t.Fatalf("%v", payload)
+		}
+		peer.noAttempt(t)
+	})
+}
+
+// Daemon catch-up: the claim and completion retire the accelerated caller's
+// receipt, and the target's Layer-1 dedup means no second turn starts.
+func TestDaemonCatchUpCompletesAnAcceleratedSendWithoutAReceiptLeak(t *testing.T) {
+	pair := newWorkerPair(t, peerTestInstance)
+	peer := spawnTestPeer(t, pair.childRoot, peerTestChildID)
+	endpoint, err := SubagentEndpointOpen(pair.parentRoot)
+	subagentsMust(t, err)
+
+	reply := peerCall(t, endpoint, peerSendRequest("request-8", peerTestChildID, "keep going"))
+	if payload := subagentsRefusalPayload(t, reply); payload["status"] != "accepted" {
+		t.Fatalf("%v", payload)
+	}
+	if attempt := peer.nextAttempt(t); attempt.eventKey != "subagent-message-request-8" {
+		t.Fatal(attempt.eventKey)
+	}
+
+	claimed, err := endpoint.claimRequests([]string{"request-8"})
+	subagentsMust(t, err)
+	if !slices.Equal(claimed, []string{"request-8"}) {
+		t.Fatalf("%v", claimed)
+	}
+	_, err = endpoint.Complete(subagentsTestDone("request-8"))
+	subagentsMust(t, err)
+	peerQueueState(endpoint, func(state *queueState) {
+		if !peerHas(state.callerAcknowledged, "request-8") {
+			t.Fatal("a completion of an answered-without-ack request supplies the receipt")
+		}
+		if peerHas(state.answeredWithoutAck, "request-8") || len(state.claimedRequests) != 0 || len(state.requests) != 0 {
+			t.Fatalf("%+v", state)
+		}
+	})
+	subagentsMust(t, endpoint.acknowledgeReplies([]string{"request-8"}, false))
+	if _, err := os.Stat(endpoint.resultPath("request-8")); err == nil {
+		t.Fatal("the receipt retires once the daemon acknowledges its page")
+	}
+
+	// The daemon's catch-up delivery submits the same deterministic command
+	// id; the target dedups it instead of waking twice.
+	deliverEventToTarget(t, endpoint, peer, "request-8", "keep going")
+	if keys := peer.undelivered(); !reflect.DeepEqual(keys, []string{"subagent-message-request-8"}) {
+		t.Fatalf("%v", keys)
+	}
+}
+
+// The synthetic reply's note and delivery mode mirror the daemon's
+// post-#1717 result for a turn-boundary mailbox delivery.
+func TestAcceleratedReplyMatchesTheDaemonDeliveryBoundaryShape(t *testing.T) {
+	pair := newWorkerPair(t, peerTestInstance)
+	peer := spawnTestPeer(t, pair.childRoot, peerTestChildID)
+	peer.withRelay(func(relay *DurableRelay) { relay.SetMailboxDeliveryMode(core.MailboxDeliveryModeTurnBoundary) })
+	endpoint, err := SubagentEndpointOpen(pair.parentRoot)
+	subagentsMust(t, err)
+
+	reply := peerCall(t, endpoint, peerSendRequest("request-9", peerTestChildID, "keep going"))
+	payload := subagentsRefusalPayload(t, reply)
+	if payload["status"] != "accepted" || payload["mailbox_delivery"] != "turn_boundary" {
+		t.Fatalf("%v", payload)
+	}
+	if payload["note"] != "If the recipient is working, delivery is deferred until its current turn ends." {
+		t.Fatalf("%v", payload)
+	}
+}

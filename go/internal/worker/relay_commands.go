@@ -1006,6 +1006,63 @@ func (r *DurableRelay) setReloadPhase(operationID, expectedStoreID string, phase
 	return r.persistSnapshot()
 }
 
+// submitPeerMailbox admits a mailbox event a colocated peer worker sends
+// directly. The protocol error is the refusal; err is a failure to apply it.
+func (r *DurableRelay) submitPeerMailbox(commandID string, event core.MailboxEvent, afterEventKeys []string) (core.RelayResponsePayload, *core.RelayProtocolError, error) {
+	leased := func(key string) bool {
+		return r.snapshot.MailboxHookLease != nil && slices.ContainsFunc(r.snapshot.MailboxHookLease.Events, func(existing core.MailboxEvent) bool {
+			return existing.Key == key
+		})
+	}
+	pending := func(key string) bool {
+		return slices.ContainsFunc(r.snapshot.PendingMailboxEvents, func(existing core.MailboxEvent) bool {
+			return existing.Key == key
+		})
+	}
+	// An idempotent retry (for example after a lost ACK) of an already
+	// accepted command or mailbox key must return Accepted even if the
+	// target subsequently entered a barrier, hold, or closing state.
+	_, handled := r.snapshot.HandledCommands[commandID]
+	_, delivered := r.snapshot.DeliveredMailboxEventKeys[event.Key]
+	alreadyAccepted := handled || pending(event.Key) || delivered || leased(event.Key)
+	if !alreadyAccepted {
+		_, closing := r.pendingCloseBarrierID()
+		if r.checkpointOnly ||
+			(r.snapshot.Execution != core.RelayExecutionStateIdle && r.snapshot.Execution != core.RelayExecutionStateRunning) ||
+			closing ||
+			r.snapshot.ClearContextInProgress() {
+			return nil, relayProtocolRefusal(core.RelayErrorCodeInvalidState,
+				"worker cannot receive peer mailbox events", false), nil
+		}
+		missingPredecessor := slices.ContainsFunc(afterEventKeys, func(key string) bool {
+			_, delivered := r.snapshot.DeliveredMailboxEventKeys[key]
+			_, handled := r.snapshot.HandledCommands[core.MailboxCommandID(key)]
+			return !pending(key) && !delivered && !leased(key) && !handled
+		})
+		if r.snapshot.CheckpointBarrier != nil || r.snapshot.InPlaceMoveHold != nil || missingPredecessor {
+			return nil, relayProtocolRefusal(core.RelayErrorCodeInvalidState,
+				"worker is held or an earlier mailbox event has not arrived", true), nil
+		}
+		if event.Body.MinimumRelayProtocol() > core.RelayProtocolVersion {
+			return nil, relayProtocolRefusal(core.RelayErrorCodeInvalidRequest,
+				"mailbox event requires a newer relay protocol", false), nil
+		}
+	}
+	payload, refusal, err := r.submitCommandInner(commandID, core.RelayCommandDeliverMailboxEvent{Event: event}, false)
+	if err != nil || refusal != nil {
+		return nil, refusal, err
+	}
+	accepted, ok := payload.(core.RelayResponsePayloadAccepted)
+	if !ok {
+		return nil, nil, fmt.Errorf("unexpected mailbox submit response: %#v", payload)
+	}
+	return core.RelayResponsePayloadPeerMailboxAccepted{
+		CommandID:       commandID,
+		Ordinal:         accepted.Ordinal,
+		MailboxDelivery: r.OperationalState().MailboxDelivery,
+	}, nil, nil
+}
+
 func (r *DurableRelay) submitCommandInner(commandID string, command core.RelayCommand, insertAtFront bool) (core.RelayResponsePayload, *core.RelayProtocolError, error) {
 	invalidRequest := func(message string) (core.RelayResponsePayload, *core.RelayProtocolError, error) {
 		return nil, relayProtocolRefusal(core.RelayErrorCodeInvalidRequest, message, false), nil
@@ -1603,7 +1660,8 @@ func (r *DurableRelay) finishRelayLocalCommand(commandID string) error {
 		outcome = core.RelayCommandOutcomeCheckpointReleased{}
 	case core.RelayCommandAdvanceRecoveryFloor:
 		outcome = core.RelayCommandOutcomeRecoveryFloorAdvanced{}
-	case core.RelayCommandRecordNotice, core.RelayCommandSetSubagentWait, core.RelayCommandSetQuotaRecovery,
+	case core.RelayCommandSetReviewOpen, core.RelayCommandRecordLocalHandback, core.RelayCommandRecordLocalFinish,
+		core.RelayCommandRecordNotice, core.RelayCommandSetSubagentWait, core.RelayCommandSetQuotaRecovery,
 		core.RelayCommandSeedAssessmentContext, core.RelayCommandDismissQuestion, core.RelayCommandClearNotifications,
 		core.RelayCommandNotificationsRead, core.RelayCommandInstallPromptContext, core.RelayCommandDeliverMailboxEvent,
 		core.RelayCommandResolveSteering:

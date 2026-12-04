@@ -4,12 +4,13 @@ use std::fs::{self, OpenOptions, TryLockError};
 use std::ops::ControlFlow;
 use std::path::Path;
 
+use super::db::legacy_journal::{sealed_relay_journal_metadata, visit_relay_journal_file};
 use super::{
-    JournalReadMode, RELAY_JOURNAL_DIR, RELAY_ROOT_DURABLE_ARTIFACTS, RELAY_STATE_FILE,
-    RELAY_STATE_VERSION, RelaySnapshot, apply_relay_event, validate_relay_event,
-    validate_relay_event_self, visit_relay_journal_file,
+    RELAY_ACTIVE_SEGMENT, RELAY_JOURNAL_DIR, RELAY_ROOT_DURABLE_ARTIFACTS, RELAY_STATE_FILE,
+    RELAY_STATE_VERSION, RelaySnapshot, validate_relay_event, validate_relay_event_self,
 };
 use anyhow::{Context, Result, bail};
+use mj_core::relay::legacy_apply::apply_relay_event;
 use serde_json::{Value, json};
 
 pub const INSPECT_ROOT_IN_USE_EXIT_CODE: i32 = 42;
@@ -107,17 +108,17 @@ fn inspect_inner(
             Ok(entries) => {
                 for entry in entries {
                     let path = entry.context("read journal entry")?.path();
-                    let is_active = path.file_name().is_some_and(|n| n == "active.jsonl");
+                    let is_active = path.file_name().is_some_and(|n| n == RELAY_ACTIVE_SEGMENT);
                     let is_sealed = path.extension().is_some_and(|e| e == "gz");
                     if is_sealed
                         && tail_only
-                        && super::journal::sealed_relay_journal_metadata(&path)?.file_last_ordinal
+                        && sealed_relay_journal_metadata(&path)?.file_last_ordinal
                             < snapshot.latest_ordinal
                     {
                         continue;
                     }
                     if is_active || is_sealed {
-                        visit_relay_journal_file(&path, JournalReadMode::Strict, |event, _| {
+                        visit_relay_journal_file(&path, |event, _| {
                             if !tail_only || event.ordinal >= snapshot.latest_ordinal {
                                 events.push(event);
                             }

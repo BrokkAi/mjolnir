@@ -10562,7 +10562,7 @@ fn guardian_parent_upgrade_seeds_pruned_deliveries_before_replaying_the_suffix()
     assert_eq!(drain_mailbox_for_test(&mut relay, "later-hook").1, 1);
     assert!(relay.latest_ordinal() > legacy.latest_ordinal);
     crate::relay::test_support::export_legacy_root(relay);
-    super::journal::persist_relay_snapshot(temp.path(), &legacy).unwrap();
+    super::test_support::persist_relay_snapshot(temp.path(), &legacy).unwrap();
 
     let mut restored = DurableRelay::open(temp.path(), SESSION, "new").unwrap();
     let contents = &restored.snapshot.delegated_parent_instructions;
@@ -10643,7 +10643,7 @@ fn guardian_parent_upgrade_reports_missing_legacy_evidence() {
         relay.snapshot.handback_checks.context = context;
         let legacy = relay.snapshot.clone();
         crate::relay::test_support::export_legacy_root(relay);
-        super::journal::persist_relay_snapshot(temp.path(), &legacy).unwrap();
+        super::test_support::persist_relay_snapshot(temp.path(), &legacy).unwrap();
 
         let restored = DurableRelay::open(temp.path(), SESSION, "new").unwrap();
         let (contents, omitted) = restored.turn_context().delegated_parent_instructions();
@@ -10711,7 +10711,7 @@ fn guardian_parent_upgrade_respects_a_retained_clear_receipt() {
     relay.snapshot.delegated_parent_instructions.clear();
     let legacy = relay.snapshot.clone();
     crate::relay::test_support::export_legacy_root(relay);
-    super::journal::persist_relay_snapshot(temp.path(), &legacy).unwrap();
+    super::test_support::persist_relay_snapshot(temp.path(), &legacy).unwrap();
 
     let restored = DurableRelay::open(temp.path(), SESSION, "new").unwrap();
     assert_eq!(expected.len(), 1);
@@ -12252,7 +12252,7 @@ fn interrupted_move_receipts_survive_ack_pruning_and_worker_restart() {
     // the journal, and its Move has not registered pins with this new protocol.
     relay.snapshot.acknowledged_through = relay.latest_ordinal();
     relay.snapshot.acknowledged_digest = relay.latest_digest().to_owned();
-    super::journal::persist_relay_snapshot(temp.path(), &relay.snapshot).unwrap();
+    super::test_support::persist_relay_snapshot(temp.path(), &relay.snapshot).unwrap();
     drop(relay);
     let path = temp.path().join(RELAY_STATE_FILE);
     let mut old: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
@@ -14264,7 +14264,7 @@ fn submit_peer_mailbox_snapshot_migration_and_local_records_replay() {
     let mut old = relay.snapshot.clone();
     old.format_version = mj_core::relay::RELAY_STATE_VERSION - 1;
     drop(relay);
-    super::journal::persist_relay_snapshot(root.path(), &old).unwrap();
+    super::test_support::persist_relay_snapshot(root.path(), &old).unwrap();
     let mut relay = DurableRelay::open(root.path(), SESSION, "new").unwrap();
     assert!(
         !relay.snapshot.review_open
@@ -14348,7 +14348,7 @@ fn submit_peer_mailbox_snapshot_migration_and_local_records_replay() {
     let mut future = replayed.snapshot.clone();
     future.format_version = RELAY_STATE_VERSION + 1;
     drop(replayed);
-    super::journal::persist_relay_snapshot(root.path(), &future).unwrap();
+    super::test_support::persist_relay_snapshot(root.path(), &future).unwrap();
     let error = DurableRelay::open(root.path(), SESSION, "older")
         .err()
         .unwrap();

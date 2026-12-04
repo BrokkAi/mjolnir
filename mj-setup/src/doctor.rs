@@ -3548,8 +3548,9 @@ fn normalized_worker_architecture(platform_arch: &str) -> String {
 
 /// The digests the daemon's immutable worker cache holds.
 ///
-/// The cache is never pruned, so this is what any daemon on this machine has
-/// pinned at some point, which is why it is reported rather than judged.
+/// Each daemon start removes the pins its snapshot does not use, but a start
+/// that found the cache busy keeps older ones, so this is reported rather than
+/// judged.
 fn pinned_worker_digests() -> Vec<String> {
     let root = mj_core::config::DataLayout::current().pinned_workers_dir();
     let Ok(entries) = std::fs::read_dir(root) else {

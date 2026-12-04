@@ -1,0 +1,403 @@
+// Port of mj-worker/src/worker_runtime/peer_client.rs.
+
+// Colocated worker-to-worker SubmitPeerMailbox client.
+//
+// A parent and its own borrowed children run under the same OS user, inside
+// the same host or container, with sibling worker roots under the worker
+// root's parent. That makes the sibling's control.sock reachable without the
+// daemon, which is what lets a send_message arrive immediately while the
+// daemon is down. This module owns the strict identity checks that make that
+// safe and the protocol framing; the caller owns the durable queue
+// bookkeeping.
+
+//go:build unix
+
+package worker
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"log/slog"
+	"net"
+	"os"
+	"path/filepath"
+	"time"
+
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+)
+
+const peerControlSocket = "control.sock"
+const peerOwnershipFile = "ownership.json"
+
+// peerSubmitReadTimeout is how long a sender waits for the target relay's
+// answer after writing the SubmitPeerMailbox frame.
+//
+// This is an operational bound, not a correctness bound: the target syncs
+// its relay journal to disk under the relay mutex before it can reply, and
+// that fsync can be slow under disk or host load. Expiry therefore routes
+// strictly to peerSubmitLostAck, which resubmits the exact same idempotent
+// command_id before ever withdrawing, so a wrong guess costs only latency,
+// never correctness or a duplicate delivery.
+const peerSubmitReadTimeout = 15 * time.Second
+
+// peerSubmitOutcome is the outcome of one SubmitPeerMailbox attempt.
+type peerSubmitOutcome interface{ isPeerSubmitOutcome() }
+
+// peerSubmitAccepted: the target relay accepted the event (possibly
+// returning the ordinal of an earlier identical submission).
+type peerSubmitAccepted struct {
+	mailboxDelivery *core.MailboxDeliveryMode
+}
+
+// peerSubmitExplicitFallback: nothing was accepted by the target. Either the
+// attempt never reached the target's relay (connect failure, incompatible
+// protocol, or a frame write failure), or the target explicitly refused it.
+//
+// targetRefused is true only for an explicit RelayProtocolError answer to
+// the SubmitPeerMailbox frame. That distinction matters after a lost ACK: an
+// explicit refusal proves the target never accepted the event (its
+// already-accepted bypass runs first), so it is safe to withdraw; an
+// unreachable target may have accepted the first attempt and must be
+// treated as an unknown outcome.
+type peerSubmitExplicitFallback struct {
+	targetRefused bool
+}
+
+// peerSubmitLostAck: the SubmitPeerMailbox frame was written, but no valid
+// reply arrived (read timeout, EOF, connection reset, or an unreadable
+// reply). The target may have accepted the event; only an idempotent
+// resubmit can decide.
+type peerSubmitLostAck struct{}
+
+func (peerSubmitAccepted) isPeerSubmitOutcome()         {}
+func (peerSubmitExplicitFallback) isPeerSubmitOutcome() {}
+func (peerSubmitLostAck) isPeerSubmitOutcome()          {}
+
+// localPeer is a worker's own immutable peer identity and instance scope.
+type localPeer struct {
+	root       string
+	peer       core.WorkerPeerInfo
+	instanceID string
+}
+
+// peerTarget is a sibling worker that this worker may reach directly.
+type peerTarget struct {
+	root string
+	peer core.WorkerPeerInfo
+	// ownChild is true for this worker's own borrowed child; false for this
+	// worker's parent.
+	ownChild bool
+}
+
+// preparedPeerSend is the durable event and deterministic identity of one
+// accelerated send.
+type preparedPeerSend struct {
+	target   peerTarget
+	eventKey string
+	event    core.MailboxEvent
+}
+
+// resolveParent resolves the parent worker this session may message
+// directly.
+func (l *localPeer) resolveParent() (peerTarget, bool) {
+	if l.peer.ParentSessionID == nil {
+		return peerTarget{}, false
+	}
+	return l.resolveTarget(*l.peer.ParentSessionID)
+}
+
+// resolveTarget resolves targetID to a colocated sibling this worker is
+// allowed to reach directly.
+//
+// Only an exact 32-character hexadecimal ID is considered; a short prefix
+// falls through to the daemon so it can apply its global ambiguity check.
+// The sibling must belong to the same Mjolnir instance, and the relationship
+// must be either this worker's own borrowed child or this worker's parent.
+// Reviewers, oracles, and unrelated sessions fall through to the daemon.
+func (l *localPeer) resolveTarget(targetID string) (peerTarget, bool) {
+	targetID, ok := canonicalColocatedID(targetID)
+	if !ok || targetID == l.peer.SessionID {
+		return peerTarget{}, false
+	}
+	// The exact-32-hex guard above is also the path-safety guard: such an ID
+	// cannot contain a separator or "..", so the sibling root cannot escape
+	// the worker root's parent.
+	siblingRoot := filepath.Join(filepath.Dir(l.root), targetID)
+	var peer core.WorkerPeerInfo
+	if !readOptionalJSON(filepath.Join(siblingRoot, core.WorkerPeerFile), &peer) || peer.SessionID != targetID {
+		return peerTarget{}, false
+	}
+	var ownership core.WorkerOwnership
+	if !readOptionalJSON(filepath.Join(siblingRoot, peerOwnershipFile), &ownership) || ownership.SessionID != targetID {
+		return peerTarget{}, false
+	}
+	if ownership.InstanceID == nil || *ownership.InstanceID != l.instanceID {
+		return peerTarget{}, false
+	}
+	ownChild := peer.ParentSessionID != nil && *peer.ParentSessionID == l.peer.SessionID &&
+		peer.SubagentKind != nil && *peer.SubagentKind == core.SubagentKindWorker &&
+		!peer.Oracle
+	ownParent := l.peer.ParentSessionID != nil && *l.peer.ParentSessionID == peer.SessionID
+	if !ownChild && !ownParent {
+		return peerTarget{}, false
+	}
+	return peerTarget{root: siblingRoot, peer: peer, ownChild: ownChild}, true
+}
+
+// prepareSendMessage builds the mailbox event a send_message to targetID
+// carries.
+//
+// The event bodies match what the daemon's own handler writes, so the
+// daemon's later catch-up deduplicates the same command_id on the target and
+// no second turn starts.
+func (l *localPeer) prepareSendMessage(targetID, requestID, text string, createdAtMs int64) (preparedPeerSend, bool) {
+	target, ok := l.resolveTarget(targetID)
+	if !ok {
+		return preparedPeerSend{}, false
+	}
+	created := uint64(max(createdAtMs, 0))
+	var eventKey, source string
+	var body core.MailboxEventBody
+	if target.ownChild {
+		eventKey = core.ParentMessageEventKey(requestID)
+		source = "parent"
+		body = core.MailboxEventBodyParentMessage{Text: text}
+	} else {
+		title := l.peer.SessionID
+		if l.peer.TaskName != nil {
+			title = *l.peer.TaskName
+		}
+		eventKey = core.SessionMessageEventKey(requestID)
+		source = "session_message"
+		body = core.MailboxEventBodySessionMessage{
+			From: core.Sender{Type: core.SenderSession, ID: l.peer.SessionID, Title: title},
+			Text: text,
+		}
+	}
+	return preparedPeerSend{
+		target:   target,
+		eventKey: eventKey,
+		event: core.MailboxEvent{
+			Key:         eventKey,
+			Source:      source,
+			Wake:        true,
+			CreatedAtMs: created,
+			Body:        body,
+		},
+	}, true
+}
+
+// loadLocalPeer loads {worker_root}/peer.json and
+// {worker_root}/ownership.json.
+//
+// Missing files, an unreadable file, or an older ownership.json without an
+// instance_id disable the local accelerator cleanly: every send then takes
+// the daemon path, exactly as before this feature existed.
+func loadLocalPeer(root string) *localPeer {
+	var peer core.WorkerPeerInfo
+	if !readOptionalJSON(filepath.Join(root, core.WorkerPeerFile), &peer) {
+		return nil
+	}
+	var ownership core.WorkerOwnership
+	if !readOptionalJSON(filepath.Join(root, peerOwnershipFile), &ownership) {
+		return nil
+	}
+	if ownership.InstanceID == nil {
+		return nil
+	}
+	if ownership.SessionID != peer.SessionID {
+		slog.Warn("ignoring mismatched worker peer identity; colocated P2P is disabled",
+			"path", root, "peer_session_id", peer.SessionID, "ownership_session_id", ownership.SessionID)
+		return nil
+	}
+	return &localPeer{root: root, peer: peer, instanceID: *ownership.InstanceID}
+}
+
+// submitPeerMailboxTo submits event to target over its control.sock.
+func submitPeerMailboxTo(ctx context.Context, target *peerTarget, event *core.MailboxEvent, afterEventKeys []string) peerSubmitOutcome {
+	socket := filepath.Join(target.root, peerControlSocket)
+	stream, err := connectPeer(ctx, socket)
+	if err != nil {
+		slog.Debug("colocated peer is not reachable", "error", err.Error(), "socket", socket)
+		return peerSubmitExplicitFallback{}
+	}
+	defer stream.Close()
+	// Rust drops the attempt at its await when its task is aborted.
+	stop := context.AfterFunc(ctx, func() { stream.Close() })
+	defer stop()
+	commandID := core.MailboxCommandID(event.Key)
+	reader := bufio.NewReader(stream)
+	hello := core.RelayRequestEnvelope{
+		RequestID:       commandID + "-hello",
+		ProtocolVersion: core.RelayProtocolVersion,
+		Request: core.RelayRequestHello{
+			ControllerVersion: core.PackageVersion,
+			Supported:         core.RelayVersionRange{Min: core.RelayColocatedP2PProtocol, Max: core.RelayProtocolVersion},
+		},
+	}
+	if writePeerFrame(stream, &hello) != nil {
+		return peerSubmitExplicitFallback{}
+	}
+	// A hello is a cheap in-memory answer, so the ordinary frame deadline
+	// covers it. Anything slower is treated as unreachable and safely falls
+	// back to the daemon route.
+	helloReply, err := readPeerReply(stream, reader, hello.RequestID, socketIODeadline)
+	if err != nil {
+		return peerSubmitExplicitFallback{}
+	}
+	ok, isOk := helloReply.Body.(core.RelayResponseBodyOk)
+	helloPayload, isHello := ok.Payload.(core.RelayResponsePayloadHello)
+	if !isOk || !isHello {
+		// An incompatible or failed hello happened before the submit frame:
+		// nothing was accepted, so the daemon route is safe.
+		return peerSubmitExplicitFallback{}
+	}
+	negotiated := helloPayload.Negotiated
+	if negotiated < core.RelayColocatedP2PProtocol || event.Body.MinimumRelayProtocol() > negotiated {
+		return peerSubmitExplicitFallback{}
+	}
+	submit := core.RelayRequestEnvelope{
+		RequestID:       commandID + "-submit",
+		ProtocolVersion: negotiated,
+		Request: core.RelayRequestSubmitPeerMailbox{
+			CommandID:      commandID,
+			Event:          *event,
+			AfterEventKeys: append([]string{}, afterEventKeys...),
+		},
+	}
+	// A write failure means the newline-terminated frame never reached the
+	// target's line reader, so the target cannot have accepted it.
+	if writePeerFrame(stream, &submit) != nil {
+		return peerSubmitExplicitFallback{}
+	}
+	reply, err := readPeerReply(stream, reader, submit.RequestID, peerSubmitReadTimeout)
+	if err != nil {
+		return peerSubmitLostAck{}
+	}
+	switch body := reply.Body.(type) {
+	case core.RelayResponseBodyOk:
+		if accepted, ok := body.Payload.(core.RelayResponsePayloadPeerMailboxAccepted); ok {
+			return peerSubmitAccepted{mailboxDelivery: accepted.MailboxDelivery}
+		}
+		// Anything else is a protocol anomaly after the frame was written:
+		// the target's decision is unknown, so it must be resubmitted rather
+		// than assumed refused.
+		return peerSubmitLostAck{}
+	case core.RelayResponseBodyError:
+		return peerSubmitExplicitFallback{targetRefused: true}
+	}
+	return peerSubmitLostAck{}
+}
+
+// submitPeerMailboxToParent submits an already-built event to this worker's
+// parent, when that parent is a colocated sibling. Milestone 4's local
+// SubagentFinished delivery uses this same framing.
+func submitPeerMailboxToParent(ctx context.Context, local *localPeer, event *core.MailboxEvent, afterEventKeys []string) peerSubmitOutcome {
+	target, ok := local.resolveParent()
+	if !ok {
+		return peerSubmitExplicitFallback{}
+	}
+	return submitPeerMailboxTo(ctx, &target, event, afterEventKeys)
+}
+
+// connectPeer connects to socket within socketIODeadline.
+func connectPeer(ctx context.Context, socket string) (*net.UnixConn, error) {
+	type connected struct {
+		stream *net.UnixConn
+		err    error
+	}
+	done := make(chan connected, 1)
+	go func() {
+		stream, err := core.ConnectUnixStream(socket)
+		done <- connected{stream, err}
+	}()
+	timer := time.NewTimer(socketIODeadline)
+	defer timer.Stop()
+	abandon := func() {
+		// The connect goroutine finishes on its own; a late stream is closed.
+		go func() {
+			if late := <-done; late.stream != nil {
+				late.stream.Close()
+			}
+		}()
+	}
+	select {
+	case result := <-done:
+		return result.stream, result.err
+	case <-timer.C:
+		abandon()
+		return nil, errors.New("colocated peer connect timed out")
+	case <-ctx.Done():
+		abandon()
+		return nil, ctx.Err()
+	}
+}
+
+func canonicalColocatedID(targetID string) (string, bool) {
+	if len(targetID) != 32 {
+		return "", false
+	}
+	for i := 0; i < len(targetID); i++ {
+		c := targetID[i]
+		if !('0' <= c && c <= '9' || 'a' <= c && c <= 'f' || 'A' <= c && c <= 'F') {
+			return "", false
+		}
+	}
+	return core.ASCIILowercase(targetID), true
+}
+
+// readOptionalJSON decodes the file at path into value; false when it is
+// missing, unreadable or does not parse.
+func readOptionalJSON(path string, value any) bool {
+	body, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return false
+	}
+	if err != nil {
+		slog.Warn("could not read colocated peer identity", "path", path, "error", err.Error())
+		return false
+	}
+	if err := json.Unmarshal(body, value); err != nil {
+		slog.Warn("could not parse colocated peer identity", "path", path, "error", err.Error())
+		return false
+	}
+	return true
+}
+
+func writePeerFrame(stream net.Conn, envelope *core.RelayRequestEnvelope) error {
+	body, err := json.Marshal(envelope)
+	if err != nil {
+		return err
+	}
+	if err := stream.SetWriteDeadline(time.Time{}); err != nil {
+		return err
+	}
+	_, err = stream.Write(append(body, '\n'))
+	return err
+}
+
+// readPeerReply reads the reply to requestID within timeout.
+func readPeerReply(stream net.Conn, reader *bufio.Reader, requestID string, timeout time.Duration) (core.RelayResponseEnvelope, error) {
+	if err := stream.SetReadDeadline(time.Now().Add(timeout)); err != nil {
+		return core.RelayResponseEnvelope{}, err
+	}
+	line, ok, err := readBoundedLine(reader, core.MaxFrameBytes)
+	if err != nil {
+		return core.RelayResponseEnvelope{}, err
+	}
+	if !ok {
+		return core.RelayResponseEnvelope{}, errors.New("colocated peer closed the connection before replying")
+	}
+	var envelope core.RelayResponseEnvelope
+	if err := json.Unmarshal([]byte(line), &envelope); err != nil {
+		return core.RelayResponseEnvelope{}, fmt.Errorf("parse colocated peer relay reply: %w", err)
+	}
+	if envelope.RequestID != requestID {
+		return core.RelayResponseEnvelope{}, errors.New("colocated peer relay reply identity mismatch")
+	}
+	return envelope, nil
+}

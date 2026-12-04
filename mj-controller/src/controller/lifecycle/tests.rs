@@ -101,6 +101,37 @@ fn deferred_cleanup_keeps_checkout_when_published_mirror_file_is_missing() {
 }
 
 #[test]
+fn deferred_cleanup_keeps_checkout_for_verified_partial_mirror() {
+    if !in_isolated_store("deferred_cleanup_keeps_checkout_for_verified_partial_mirror") {
+        return;
+    }
+    let _writer = crate::database::install_isolated_test_writer();
+    let session_id = "0123456789abcdef0123456789abcdef";
+    let mut controller = stopped_podman_cleanup_controller(session_id);
+    let bundle = controller.config.bundles.get_mut("project").unwrap();
+    let mut second = bundle.repositories[0].clone();
+    second.id = "second".into();
+    second.destination = "second".into();
+    bundle.repositories.push(second);
+    persist_controller_fixture(&mut controller);
+    let manifest = serde_json::json!({
+        "files": crate::controller::test_support::mirror_git_parts(session_id, &["project"]), "repositories_covered": ["project"], "primary_repository": "project",
+        "worker_fields_ordinal": 0, "trigger": "test", "git": {"type": "borrowed"},
+        "git_ordinal": null, "git_notices": []
+    });
+    crate::database::publish_generation(session_id, 1, 0, "partial", &manifest.to_string())
+        .unwrap();
+    let executor = RecordingTargets::default();
+    let error = crate::controller::test_support::worker_test_scope(session_id, || {
+        controller.cleanup_stopped_target_with(session_id, &executor, |_| Ok(()))
+    })
+    .unwrap_err();
+    assert!(format!("{error:#}").contains("missing repositories: second"));
+    assert!(controller.state.sessions[session_id].target.is_some());
+    assert!(executor.commands.lock().unwrap().is_empty());
+}
+
+#[test]
 fn deferred_cleanup_failure_is_visible_and_successful_retry_clears_it() {
     if !in_isolated_store("deferred_cleanup_failure_is_visible_and_successful_retry_clears_it") {
         return;
@@ -116,11 +147,13 @@ fn deferred_cleanup_failure_is_visible_and_successful_retry_clears_it() {
         .sessions
         .get_mut(session_id)
         .unwrap()
-        .checkpoint = Some(Box::new(write_checkpoint_gate_archive(
-        archive_dir.path(),
-        session_id,
-        7,
-    )));
+        .checkpoint = Some(Box::new(
+        crate::controller::test_support::write_network_checkpoint_archive(
+            archive_dir.path(),
+            session_id,
+            7,
+        ),
+    ));
     let persisted = RefCell::new(Vec::new());
     persist_controller_fixture(&mut controller);
     let failure = crate::controller::test_support::worker_test_scope(session_id, || {
@@ -189,11 +222,13 @@ fn deferred_cleanup_persistence_failure_restores_the_stopped_record() {
         .sessions
         .get_mut(session_id)
         .unwrap()
-        .checkpoint = Some(Box::new(write_checkpoint_gate_archive(
-        archive_dir.path(),
-        session_id,
-        7,
-    )));
+        .checkpoint = Some(Box::new(
+        crate::controller::test_support::write_network_checkpoint_archive(
+            archive_dir.path(),
+            session_id,
+            7,
+        ),
+    ));
     let previous = controller.state.sessions[session_id].clone();
     persist_controller_fixture(&mut controller);
     let failure = crate::controller::test_support::worker_test_scope(session_id, || {
@@ -363,7 +398,11 @@ fn podman_close_persists_stopped_before_deferred_storage_cleanup() {
 
     let directory = tempfile::tempdir().unwrap();
     let session_id = "0123456789abcdef0123456789abcdef";
-    let checkpoint = write_checkpoint_gate_archive(directory.path(), session_id, 7);
+    let checkpoint = crate::controller::test_support::write_network_checkpoint_archive(
+        directory.path(),
+        session_id,
+        7,
+    );
     let container_id = targets::resource_name(session_id).unwrap();
     let volume = format!("{container_id}-workspace");
     let mut session = checkpoint_test_session(session_id);
@@ -378,6 +417,10 @@ fn podman_close_persists_stopped_before_deferred_storage_cleanup() {
     }));
     session.checkpoint = Some(Box::new(checkpoint.clone()));
     let mut config = Config::default();
+    config.bundles.insert(
+        session.bundle_id.clone(),
+        crate::controller::test_support::local_bundle(std::path::Path::new("/project")),
+    );
     config.targets.insert(
         "podman".into(),
         TargetTemplate::LocalPodman {
@@ -561,7 +604,11 @@ fn force_stop_reuses_verified_archive_and_leaves_session_resumable() {
     let archive_directory = tempfile::tempdir().unwrap();
     let repository = committed_repository();
     let session_id = "0123456789abcdef0123456789abcdef";
-    let checkpoint = write_checkpoint_gate_archive(archive_directory.path(), session_id, 7);
+    let checkpoint = crate::controller::test_support::write_network_checkpoint_archive(
+        archive_directory.path(),
+        session_id,
+        7,
+    );
     let mut session = managed_worktree_session(repository.path(), session_id);
     let worktree = session.managed_worktree.clone().unwrap();
     session.state = SessionState::Running;
@@ -2515,6 +2562,14 @@ fn removing_a_cached_container_releases_its_workspaces_from_the_shared_cache() {
     let executor = RecordingTargets::default();
 
     persist_controller_fixture(&mut controller);
+    let manifest = serde_json::json!({
+        "files": crate::controller::test_support::mirror_git_parts(session_id, &["app", "lib"]), "repositories_covered": ["app", "lib"],
+        "primary_repository": "app", "worker_fields_ordinal": 0,
+        "trigger": "test", "git": {"type": "borrowed"}, "git_ordinal": null,
+        "git_notices": []
+    });
+    crate::database::publish_generation(session_id, 1, 0, "complete", &manifest.to_string())
+        .unwrap();
     crate::controller::test_support::worker_test_scope(session_id, || {
         controller.cleanup_stopped_target_with(session_id, &executor, |_| Ok(()))
     })
@@ -3788,7 +3843,8 @@ fn suspend_without_checkpoint_falls_back_to_verified_archive() {
     let mut session = checkpoint_test_session(id);
     session.state = SessionState::Running;
     session.project_directory = Some(directory.path().join("checkout"));
-    let mut archive = write_checkpoint_gate_archive(directory.path(), id, 7);
+    let mut archive =
+        crate::controller::test_support::write_network_checkpoint_archive(directory.path(), id, 7);
     archive.created_at = "2020-01-01T00:00:00Z".into();
     session.checkpoint = Some(Box::new(archive.clone()));
     let mut controller = Controller {
@@ -3835,6 +3891,60 @@ fn suspend_without_checkpoint_falls_back_to_verified_archive() {
         .verify_existing_checkpoint_for_without_checkpoint(id, false, &ProcessExecutor)
         .unwrap();
     assert_eq!(selected.unwrap().sha256, archive.sha256);
+}
+
+#[test]
+fn confirmed_suspend_keeps_verified_partial_archive() {
+    if !in_isolated_store("confirmed_suspend_keeps_verified_partial_archive") {
+        return;
+    }
+    let _writer = crate::database::install_isolated_test_writer();
+    let directory = tempfile::tempdir().unwrap();
+    let id = "partial-archive-suspend";
+    let mut session = checkpoint_test_session(id);
+    session.state = SessionState::Running;
+    session.target_template_id = "local".into();
+    session.target = Some(Box::new(TargetLocator::LocalBare {
+        worker_root: PathBuf::from(format!("/workers/{id}")),
+    }));
+    let archive =
+        crate::controller::test_support::write_network_checkpoint_archive(directory.path(), id, 7);
+    session.checkpoint = Some(Box::new(archive.clone()));
+    let mut config = Config::default();
+    config
+        .targets
+        .insert("local".into(), TargetTemplate::LocalBare);
+    let mut bundle = crate::controller::test_support::local_bundle(directory.path());
+    let mut second = bundle.repositories[0].clone();
+    second.id = "second".into();
+    second.destination = "second".into();
+    bundle.repositories.push(second);
+    config.bundles.insert(session.bundle_id.clone(), bundle);
+    let mut controller = Controller {
+        config,
+        state: State {
+            sessions: [(id.into(), session)].into_iter().collect(),
+            ..State::default()
+        },
+    };
+    persist_controller_fixture(&mut controller);
+    assert!(
+        controller
+            .verify_existing_checkpoint_for_without_checkpoint(id, false, &FailingExecutor)
+            .is_err()
+    );
+    crate::controller::test_support::worker_test_scope(id, || {
+        controller.suspend_without_checkpoint_with(id, true, &FailingExecutor, |_| Ok(()))
+    })
+    .unwrap();
+    assert_eq!(
+        controller.state.sessions[id]
+            .checkpoint
+            .as_ref()
+            .unwrap()
+            .sha256,
+        archive.sha256
+    );
 }
 
 #[cfg(unix)]
@@ -4203,7 +4313,7 @@ async fn lifecycle_recovers_published_suspend_and_seals_newer_destroying_generat
             page_hashes: vec![],
             patches: vec![],
         }],
-        repositories_covered: Vec::new(),
+        repositories_covered: vec!["project".into()],
         primary_repository: None,
         worker_fields_ordinal: 0,
         trigger: "suspend".into(),
@@ -4213,7 +4323,6 @@ async fn lifecycle_recovers_published_suspend_and_seals_newer_destroying_generat
         git_capture_times: None,
         git_notices: Vec::new(),
     };
-    let manifest = serde_json::to_string(&manifest).unwrap();
     let manager = crate::session_manager::spawn_session_manager().unwrap();
     for (id, newer, missing_file) in [
         ("recover-suspend-final", false, false),
@@ -4245,6 +4354,13 @@ async fn lifecycle_recovers_published_suspend_and_seals_newer_destroying_generat
         let directory = mj_core::config::DataLayout::current().session_mirror_build_dir(id, "");
         std::fs::create_dir_all(&directory).unwrap();
         std::fs::write(directory.join("fields.json"), &fields).unwrap();
+        let mut manifest = manifest.clone();
+        manifest.files.extend(
+            crate::controller::test_support::mirror_git_parts(id, &["project"])
+                .into_iter()
+                .filter(|file| file.path != "fields.json"),
+        );
+        let manifest = serde_json::to_string(&manifest).unwrap();
         crate::database::save_materialized_session(&mj_core::state::MaterializedSession::empty(id))
             .unwrap();
         crate::database::publish_generation(id, 1, 0, "first", &manifest).unwrap();
@@ -4256,6 +4372,18 @@ async fn lifecycle_recovers_published_suspend_and_seals_newer_destroying_generat
             controller.state.sessions.get_mut(id).unwrap().state = SessionState::Destroying;
             crate::database::save_lifecycle_session(&controller.state.sessions[id]).unwrap();
             crate::database::publish_generation(id, 2, 1, "second", &manifest).unwrap();
+        }
+        if !missing_file {
+            let mirror = crate::database::load_published_generation(id)
+                .unwrap()
+                .unwrap();
+            verify_published_suspend_mirror(
+                id,
+                &controller.state.sessions[id],
+                &controller.config,
+                &mirror,
+            )
+            .unwrap();
         }
         let admission = crate::controller::test_support::session_admission(id);
         let recovery = controller

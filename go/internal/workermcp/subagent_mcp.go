@@ -118,53 +118,14 @@ func daemonContactFromReply(reply any) *DaemonContact {
 	return &contact
 }
 
-// notPickedUp is one sentence naming a daemon that has not picked the
-// request up; false when it has.
-func (c DaemonContact) notPickedUp() (string, bool) {
-	if c.PickedUp {
-		return "", false
-	}
-	last := "Its daemon has not collected this session's requests since this session's worker started"
-	if c.LastCollectedSecondsAgo != nil {
-		last = fmt.Sprintf("Its daemon last collected this session's requests %d seconds ago", *c.LastCollectedSecondsAgo)
-	}
-	return fmt.Sprintf("Mjolnir has not picked up this request. %s, so the daemon is probably restarting, stalled, or unreachable.", last), true
-}
-
-// notPickedUpAdvice is what to do about a request the daemon has not picked
-// up. It stays saved and runs once a daemon reads the queue, which can be
-// long after this call.
-func notPickedUpAdvice(action core.SubagentToolAction) string {
-	if isSpawn(action) {
-		return "The request is saved and may still run, so do not repeat it. " + spawnLookupAdvice
-	}
-	switch action.(type) {
-	case core.SubagentToolActionHandback:
-		return handbackUnansweredAdvice
-	case core.SubagentToolActionFetch:
-		return "The fetch is safe to repeat; call fetch again later."
-	case core.SubagentToolActionListAgents, core.SubagentToolActionListTargets, core.SubagentToolActionListProfiles:
-		return "It changes nothing, so call it again later."
-	}
-	return "The request is saved and runs when the daemon picks it up, which can be much later, so do not repeat it. Call list_agents later to see whether it ran."
-}
-
 // pendingReply is the degraded answer when the worker has taken the request
 // but the daemon has not completed it in time. The request stays queued; the
 // model must check on it itself, because nothing is ever pushed into its
-// conversation. When the worker says the daemon has not even picked the
-// request up, the answer says so and is an error: nothing is working on it.
+// conversation.
+//
+// A daemon that has not collected the queue for the whole presence grace no
+// longer reaches this path: the worker answers daemon_unavailable itself.
 func pendingReply(requestID string, action core.SubagentToolAction, daemon *DaemonContact) (any, bool) {
-	if daemon != nil {
-		if reason, ok := daemon.notPickedUp(); ok {
-			return subagentObject(
-				"request_id", requestID,
-				"accepted", true,
-				"status", "not_picked_up",
-				"error", reason+" "+notPickedUpAdvice(action),
-			), true
-		}
-	}
 	status := "Mjolnir has not answered this request yet."
 	if daemon != nil {
 		status = "Mjolnir picked up this request but has not finished it."
@@ -733,13 +694,8 @@ func subagentMCPExecute(socket string, action core.SubagentToolAction, progress 
 	}
 	daemon := daemonContactFromReply(reply)
 	if closing, ok := request.Action.(core.SubagentToolActionCloseAgent); ok {
-		reason := "Mjolnir took this close but has not confirmed it, so this child is not known to be gone."
-		if daemon != nil {
-			if notPicked, ok := daemon.notPickedUp(); ok {
-				reason = notPicked + " The close is saved and runs when the daemon picks it up, so this child is not known to be gone."
-			}
-		}
-		return stillClosingReply(requestID, closing.ChildSessionID, reason), false, nil
+		return stillClosingReply(requestID, closing.ChildSessionID,
+			"Mjolnir took this close but has not confirmed it, so this child is not known to be gone."), false, nil
 	}
 	value, isError := pendingReply(requestID, request.Action, daemon)
 	return value, isError, nil

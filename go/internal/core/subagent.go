@@ -5,6 +5,7 @@
 package core
 
 import (
+	"crypto/sha256"
 	_ "embed"
 	"encoding/json"
 	"errors"
@@ -13,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/BrokkAi/acp-go/jsonvalue"
 )
@@ -769,6 +771,49 @@ func (SubagentToolActionLegacyAwaitChildren) isSubagentToolAction()  {}
 func (SubagentToolActionLegacyInterruptAgent) isSubagentToolAction() {}
 func (SubagentToolActionCloseAgent) isSubagentToolAction()           {}
 func (SubagentToolActionHandback) isSubagentToolAction()             {}
+
+// SubagentToolActionToolName is the MCP tool name a model called to produce
+// this action. Refusals name it so the model can connect the answer to its
+// call.
+func SubagentToolActionToolName(action SubagentToolAction) string {
+	switch action.(type) {
+	case SubagentToolActionFetch:
+		return "fetch"
+	case SubagentToolActionListProfiles:
+		return "list_profiles"
+	case SubagentToolActionRequestReview:
+		return "request_review"
+	case SubagentToolActionAskOracle:
+		return "ask_oracle"
+	case SubagentToolActionOverrideReview:
+		return "override_review"
+	case SubagentToolActionSetReviewBaseline:
+		return "set_baseline"
+	case SubagentToolActionSpawn:
+		return "spawn_worker"
+	case SubagentToolActionSpawnOrchestrator:
+		return "spawn_orchestrator"
+	case SubagentToolActionListAgents:
+		return "list_agents"
+	case SubagentToolActionListTargets:
+		return "list_targets"
+	case SubagentToolActionSendInput:
+		return "send_input"
+	case SubagentToolActionSendMessage:
+		return "send_message"
+	case SubagentToolActionLegacyWaitAgents:
+		return "wait"
+	case SubagentToolActionLegacyAwaitChildren:
+		return "await_children"
+	case SubagentToolActionLegacyInterruptAgent:
+		return "interrupt_agent"
+	case SubagentToolActionCloseAgent:
+		return "close"
+	case SubagentToolActionHandback:
+		return "handback"
+	}
+	panic(fmt.Sprintf("unknown sub-agent tool action %T", action))
+}
 
 func (SubagentToolActionFetch) MutatesChildState() bool                { return false }
 func (SubagentToolActionListProfiles) MutatesChildState() bool         { return false }
@@ -2496,4 +2541,86 @@ func HasHandedBack(
 		return subagentTurnFinished(lastTurn)
 	}
 	return false
+}
+
+// SubagentReportKey is the stable outbox identity for a child's finished
+// turn.
+func SubagentReportKey(parent, child string, identity *SubagentFinishIdentity) string {
+	encoded, err := SerdeJSON([]any{parent, child, identity})
+	if err != nil {
+		panic(fmt.Sprintf("finish identity serializes: %v", err))
+	}
+	digest := sha256.Sum256(encoded)
+	return "subagent-finished-" + LowerHex(digest[:])
+}
+
+// ValidateHandbackMessage refuses an empty report and one longer than kind
+// allows.
+func ValidateHandbackMessage(kind SubagentKind, message string) error {
+	if strings.TrimSpace(message) == "" {
+		return errors.New("a report cannot be empty; call handback with your full report")
+	}
+	maximum := kind.MaxHandbackChars()
+	characters := utf8.RuneCountInString(message)
+	if characters > maximum {
+		return fmt.Errorf("a report can be at most %d characters and this one has %d. Write the details "+
+			"to files in the report directory named in your first prompt, then call "+
+			"handback again with a short report that lists their paths", maximum, characters)
+	}
+	return nil
+}
+
+// LocalFinishReceipt records a finished turn a worker reported to its parent
+// itself.
+type LocalFinishReceipt struct {
+	CompletedOrdinal uint64                 `json:"completed_ordinal"`
+	CommandID        string                 `json:"command_id"`
+	EventKey         string                 `json:"event_key"`
+	Identity         SubagentFinishIdentity `json:"identity"`
+}
+
+func (r *LocalFinishReceipt) UnmarshalJSON(data []byte) error {
+	type plain LocalFinishReceipt
+	return SerdeDecodeStruct(data, (*plain)(r), false)
+}
+
+// CompletedWorkerReportInput is what BuildCompletedWorkerReport reports.
+type CompletedWorkerReportInput struct {
+	ChildSessionID string
+	TaskName       string
+	ReportDir      *string
+	Output         *string
+	ReportSource   string
+	Facts          WorkFacts
+}
+
+// BuildCompletedWorkerReport is the report of a worker child whose turn
+// completed.
+func BuildCompletedWorkerReport(input CompletedWorkerReportInput) SubagentFinishedReport {
+	var output *string
+	truncated := false
+	if input.Output != nil {
+		text, cut := BoundedReport(*input.Output)
+		output = &text
+		truncated = cut
+	}
+	var reportDir *string
+	if input.ReportDir != nil {
+		dir := *input.ReportDir
+		reportDir = &dir
+	}
+	source := input.ReportSource
+	facts := input.Facts
+	return SubagentFinishedReport{
+		Oracle:         false,
+		ChildSessionID: input.ChildSessionID,
+		TaskName:       input.TaskName,
+		State:          "completed",
+		Finished:       true,
+		Output:         output,
+		ReportDir:      reportDir,
+		ReportSource:   &source,
+		Truncated:      truncated,
+		Facts:          &facts,
+	}
 }

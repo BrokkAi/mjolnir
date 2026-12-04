@@ -1323,6 +1323,7 @@ func checkLocalReloadCandidateFiles(t *testing.T) {
 	launch := filepath.Join(dir, "launch.json")
 	manifest := filepath.Join(dir, "manifest.json")
 	writeFixture(t, launch, []byte("candidate"))
+	writeFixture(t, filepath.Join(dir, "peer.json"), []byte("peer"))
 	writeFixture(t, manifest, []byte("manifest"))
 	locator := core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalBare, WorkerRoot: root}
 	if err := InstallReloadCandidate(core.ProcessExecutor{}, &locator, "test-session", root, "candidate", manifest, StagedWorkerProfile{
@@ -1335,7 +1336,7 @@ func checkLocalReloadCandidateFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 	candidate := filepath.Join(root, "reload-candidates/candidate")
-	for _, name := range []string{"launch.json", "ownership.json", "manifest.json", "profile/config.toml"} {
+	for _, name := range []string{"launch.json", "ownership.json", "peer.json", "manifest.json", "profile/config.toml"} {
 		info, err := os.Stat(filepath.Join(candidate, name))
 		if err != nil || !info.Mode().IsRegular() {
 			t.Fatalf("%s: %v", name, err)

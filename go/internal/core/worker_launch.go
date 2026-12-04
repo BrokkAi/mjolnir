@@ -252,6 +252,32 @@ func (m *WorkerRunMode) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
+// WorkerPeerFile is the worker root's immutable peer metadata.
+const WorkerPeerFile = "peer.json"
+
+// DaemonReturnNoticeFile is a coalesced record of tool calls refused while
+// the daemon was not collecting this session's requests. It survives a
+// worker restart during an outage and is removed once the daemon-return
+// wake is delivered, or when the worker is parked.
+const DaemonReturnNoticeFile = "daemon-return-notice.json"
+
+// WorkerPeerInfo is what a colocated peer worker needs to know about this
+// session.
+type WorkerPeerInfo struct {
+	SessionID       string        `json:"session_id"`
+	ParentSessionID *string       `json:"parent_session_id,omitempty"`
+	SubagentKind    *SubagentKind `json:"subagent_kind,omitempty"`
+	Orchestrator    bool          `json:"orchestrator" serde:"default"`
+	Oracle          bool          `json:"oracle" serde:"default"`
+	TaskName        *string       `json:"task_name,omitempty"`
+	ReportDir       *string       `json:"report_dir,omitempty"`
+}
+
+func (i *WorkerPeerInfo) UnmarshalJSON(data []byte) error {
+	type plain WorkerPeerInfo
+	return SerdeDecodeStruct(data, (*plain)(i), false)
+}
+
 // WorkerLaunchConfig is serialized with deny_unknown_fields; see its
 // MarshalJSON and UnmarshalJSON for the defaults, aliases and omissions.
 type WorkerLaunchConfig struct {

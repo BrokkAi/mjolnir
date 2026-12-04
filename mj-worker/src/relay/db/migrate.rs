@@ -1,5 +1,7 @@
 use super::super::*;
+use super::legacy_journal::{sealed_relay_journal_metadata, visit_relay_journal_file};
 use super::*;
+use mj_core::relay::legacy_apply::apply_relay_event;
 
 const RELAY_DB_DOWNGRADE_FENCE_VERSION: u32 = 1036;
 const RELAY_DB_STAGING_FILE: &str = "relay.db.new";
@@ -167,7 +169,7 @@ fn scan_journal_files(root: &Path, needed_floor: u64) -> Result<Vec<(PathBuf, u6
             if path.file_name().is_some_and(|n| n == RELAY_ACTIVE_SEGMENT) {
                 let mut first = None;
                 let mut last = None;
-                visit_relay_journal_file(&path, JournalReadMode::Strict, |event, _| {
+                visit_relay_journal_file(&path, |event, _| {
                     first.get_or_insert(event.ordinal);
                     last = Some(event.ordinal);
                     Ok(ControlFlow::Continue(()))
@@ -178,7 +180,7 @@ fn scan_journal_files(root: &Path, needed_floor: u64) -> Result<Vec<(PathBuf, u6
                     files.push((path, first, last));
                 }
             } else if path.extension().is_some_and(|n| n == "gz") {
-                let span = journal::sealed_relay_journal_metadata(&path)?;
+                let span = sealed_relay_journal_metadata(&path)?;
                 if span.file_last_ordinal > needed_floor {
                     files.push((path, span.file_first_ordinal, span.file_last_ordinal));
                 }
@@ -213,7 +215,7 @@ fn walk_journal_range(
             .context("relay journal gap")?;
         let boundary = ordinal;
         let mut boundary_verified = *first == wanted;
-        visit_relay_journal_file(path, JournalReadMode::Strict, |event, _| {
+        visit_relay_journal_file(path, |event, _| {
             if event.ordinal < boundary {
                 return Ok(ControlFlow::Continue(()));
             }
@@ -345,7 +347,7 @@ fn read_legacy(
             let mut boundary_verified = *first == wanted || prev_valid.is_none();
             let mut expected = prev_valid.clone();
             let mut collected = Vec::new();
-            visit_relay_journal_file(path, JournalReadMode::Strict, |event, _| {
+            visit_relay_journal_file(path, |event, _| {
                 if event.ordinal < boundary {
                     return Ok(ControlFlow::Continue(()));
                 }
@@ -440,7 +442,7 @@ fn read_legacy(
             {
                 recovered_questions.insert(request.id.clone(), request.clone());
             }
-            if observation_changes_state(&event.observation)
+            if event.observation.stateful().is_some()
                 || matches!(event.observation, RelayObservation::SessionUpdate { .. })
             {
                 snapshot.idle_since_ms = None;

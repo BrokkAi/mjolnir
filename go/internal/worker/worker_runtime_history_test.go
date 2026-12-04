@@ -7,6 +7,9 @@ package worker
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -255,5 +258,108 @@ func TestProtocol92ControllersGetPlainReadsButFailProtocol94ReadsWithARetryHint(
 	answered := <-plain
 	if answered.err != nil || answered.result.IsError {
 		t.Fatalf("%+v %v", answered.result, answered.err)
+	}
+}
+
+// Once the daemon has been silent for the whole grace, mj-memory answers in
+// 0 ms with a typed refusal and records the return notice.
+func TestDaemonPresenceRefusesAnUnavailableHistoryQueryImmediately(t *testing.T) {
+	directory := t.TempDir()
+	clock := newPausedClock()
+	presence := openDaemonPresenceOn(directory, 45*time.Second, clock)
+	endpoint := defaultHistoryEndpoint()
+	endpoint.setPresence(presence)
+	clock.advance(45 * time.Second)
+
+	started := clock.now()
+	_, err := endpoint.Query(context.Background(), core.HistoryQuerySearchHistory{
+		Query:           "needle",
+		Limit:           20,
+		ContextMessages: 0,
+		MaxChars:        16_000,
+	})
+	if err == nil {
+		t.Fatal("an unavailable daemon refuses the query")
+	}
+	if elapsed := clock.now().Sub(started); elapsed != 0 {
+		t.Fatalf("elapsed %v", elapsed)
+	}
+	var unavailable *core.HistoryDaemonUnavailable
+	if !errors.As(err, &unavailable) {
+		t.Fatalf("a daemon outage is a typed history refusal: %v", err)
+	}
+	if unavailable.Tool != "search_history" {
+		t.Fatal(unavailable.Tool)
+	}
+	if unavailable.DaemonDisconnectedSeconds < 45 {
+		t.Fatal(unavailable.DaemonDisconnectedSeconds)
+	}
+	var value map[string]any
+	if err := json.Unmarshal(unavailable.Value(), &value); err != nil {
+		t.Fatal(err)
+	}
+	if value["status"] != "daemon_unavailable" || value["accepted"] != false || value["will_notify_on_return"] != true {
+		t.Fatalf("%v", value)
+	}
+	if requests := endpoint.Requests(); len(requests) != 0 {
+		t.Fatalf("%v", requests)
+	}
+	if len(endpoint.permits) != 0 {
+		t.Fatalf("%d permits are held", len(endpoint.permits))
+	}
+	if _, err := os.Stat(filepath.Join(directory, DaemonReturnNoticeFile)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A query inserted before the outage waits through a routine 30-second
+// restart and is dropped, without a side effect, once the grace passes.
+func TestDaemonPresenceDropsAPendingHistoryQueryAtTheGrace(t *testing.T) {
+	directory := t.TempDir()
+	clock := newPausedClock()
+	presence := openDaemonPresenceOn(directory, 45*time.Second, clock)
+	endpoint := defaultHistoryEndpoint()
+	endpoint.setPresence(presence)
+	pending := make(chan error, 1)
+	go func() {
+		_, err := endpoint.Query(context.Background(), core.HistoryQueryGetSessionBrief{SessionID: "session", MaxChars: 16_000})
+		pending <- err
+	}()
+	for len(endpoint.Requests()) == 0 {
+		time.Sleep(time.Millisecond)
+	}
+	clock.advance(30 * time.Second)
+	clock.settle()
+	select {
+	case err := <-pending:
+		t.Fatalf("a routine restart must not drop the query: %v", err)
+	default:
+	}
+	clock.advance(15 * time.Second)
+	clock.settle()
+	var err error
+	select {
+	case err = <-pending:
+	case <-time.After(ioTimeout):
+		t.Fatal("the outage did not end the query")
+	}
+	var unavailable *core.HistoryDaemonUnavailable
+	if !errors.As(err, &unavailable) {
+		t.Fatalf("the outage ends the query with a typed refusal: %v", err)
+	}
+	if unavailable.Tool != "get_session_brief" {
+		t.Fatal(unavailable.Tool)
+	}
+	if unavailable.DaemonDisconnectedSeconds < 45 {
+		t.Fatal(unavailable.DaemonDisconnectedSeconds)
+	}
+	if requests := endpoint.Requests(); len(requests) != 0 {
+		t.Fatalf("%v", requests)
+	}
+	if len(endpoint.permits) != 0 {
+		t.Fatalf("%d permits are held", len(endpoint.permits))
+	}
+	if _, err := os.Stat(filepath.Join(directory, DaemonReturnNoticeFile)); err != nil {
+		t.Fatal(err)
 	}
 }

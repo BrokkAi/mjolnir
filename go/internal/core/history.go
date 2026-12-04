@@ -109,6 +109,24 @@ func (HistoryQueryGetSessionBrief) isHistoryQuery() {}
 func (HistoryQuerySearchSession) isHistoryQuery()   {}
 func (HistoryQueryReadSession) isHistoryQuery()     {}
 
+// HistoryQueryToolName is the MCP tool name that produced query. Refusals
+// name it so the model can connect the answer to its call.
+func HistoryQueryToolName(query HistoryQuery) string {
+	switch query.(type) {
+	case HistoryQuerySearchHistory:
+		return "search_history"
+	case HistoryQuerySearchSessions:
+		return "search_sessions"
+	case HistoryQueryGetSessionBrief:
+		return "get_session_brief"
+	case HistoryQuerySearchSession:
+		return "search_session"
+	case HistoryQueryReadSession:
+		return "read_session"
+	}
+	panic(fmt.Sprintf("unknown history query %T", query))
+}
+
 func (q HistoryQuerySearchHistory) MarshalJSON() ([]byte, error) {
 	type plain HistoryQuerySearchHistory
 	return transcriptMarshalAdjacent("tool", "search_history", "arguments", plain(q))
@@ -405,4 +423,54 @@ func (r *HistoryResult) UnmarshalJSON(data []byte) error {
 func HistoryResultFailed(requestID string, err error) HistoryResult {
 	value, _ := transcriptMarshalMembers([]transcriptMember{{"error", err.Error()}})
 	return HistoryResult{RequestID: requestID, Value: value, IsError: true}
+}
+
+// DaemonUnavailableStatus is the structured status of a history query the
+// daemon is not collecting.
+const DaemonUnavailableStatus = "daemon_unavailable"
+
+// HistoryDaemonUnavailable is why a history query could not reach a daemon
+// that is collecting requests.
+//
+// mj-memory is served by the worker, so it can answer this before the
+// daemon returns instead of waiting out the whole query timeout. The worker
+// records a durable return notice, and the model is told it will be woken
+// once the daemon collects requests again.
+type HistoryDaemonUnavailable struct {
+	Tool                      string
+	DaemonDisconnectedSeconds uint64
+}
+
+func NewHistoryDaemonUnavailable(tool string, daemonDisconnectedSeconds uint64) *HistoryDaemonUnavailable {
+	return &HistoryDaemonUnavailable{Tool: tool, DaemonDisconnectedSeconds: daemonDisconnectedSeconds}
+}
+
+func (u *HistoryDaemonUnavailable) errorText() string {
+	return fmt.Sprintf("Mjolnir is not collecting this session's requests (for %ds), so %s was not queued or executed. Continue with local work or wait; Mjolnir will notify you via mailbox as soon as the daemon resumes collecting requests so you can retry.",
+		u.DaemonDisconnectedSeconds, u.Tool)
+}
+
+// Value is the JSON the model reads, matching the mj-agents refusal shape.
+func (u *HistoryDaemonUnavailable) Value() json.RawMessage {
+	value, err := transcriptMarshalMembers([]transcriptMember{
+		{"status", DaemonUnavailableStatus},
+		{"accepted", false},
+		{"tool", u.Tool},
+		{"daemon_disconnected_seconds", u.DaemonDisconnectedSeconds},
+		{"will_notify_on_return", true},
+		{"error", u.errorText()},
+	})
+	if err != nil {
+		panic(fmt.Sprintf("daemon-unavailable history value serializes: %v", err))
+	}
+	return value
+}
+
+func (u *HistoryDaemonUnavailable) Result(requestID string) HistoryResult {
+	return HistoryResult{RequestID: requestID, Value: u.Value(), IsError: true}
+}
+
+// Error is the value's error text.
+func (u *HistoryDaemonUnavailable) Error() string {
+	return u.errorText()
 }
