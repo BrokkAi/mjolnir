@@ -2400,6 +2400,7 @@ impl DurableRelay {
         update: &SessionUpdate,
     ) -> Result<bool> {
         const COALESCE_FLUSH_BYTES: usize = 16 * 1024;
+        const COALESCE_FLUSH_INTERVAL: std::time::Duration = std::time::Duration::from_millis(50);
         let chunk = match update {
             SessionUpdate::AgentMessageChunk(chunk) | SessionUpdate::AgentThoughtChunk(chunk)
                 if matches!(&chunk.content, ContentBlock::Text(_)) =>
@@ -2451,11 +2452,10 @@ impl DurableRelay {
                 first_buffered_at: std::time::Instant::now(),
             });
         }
-        if self
-            .pending_text_chunk
-            .as_ref()
-            .is_some_and(|p| p.buffered_bytes >= COALESCE_FLUSH_BYTES)
-        {
+        if self.pending_text_chunk.as_ref().is_some_and(|p| {
+            p.buffered_bytes >= COALESCE_FLUSH_BYTES
+                || p.first_buffered_at.elapsed() >= COALESCE_FLUSH_INTERVAL
+        }) {
             self.flush_pending_text_chunk()?;
         }
         Ok(true)

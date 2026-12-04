@@ -3071,6 +3071,15 @@ fn coalescing_flushes_on_size_and_nonmergeable_boundary() {
         )))
         .unwrap();
     assert_eq!(relay.latest_ordinal(), first + 1);
-    relay.flush_for_clean_shutdown().unwrap();
+    // An expired pending chunk flushes immediately even when another mergeable
+    // chunk arrives continuously without a quiet pause.
+    relay.pending_text_chunk.as_mut().unwrap().first_buffered_at -=
+        std::time::Duration::from_millis(60);
+    relay
+        .record_session_update(SessionUpdate::AgentThoughtChunk(ContentChunk::new(
+            ContentBlock::from(" continued"),
+        )))
+        .unwrap();
+    assert!(relay.pending_text_chunk.is_none());
     assert_eq!(relay.latest_ordinal(), first + 2);
 }

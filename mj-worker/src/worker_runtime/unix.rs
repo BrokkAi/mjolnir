@@ -5250,11 +5250,24 @@ pub(super) async fn serve_client_with_shared_credentials(
             // handler completes checkpoint and Close commands itself, and a
             // Close that sealed the relay cancels preparation so no bridge
             // starts. Once Started is visible here, the coordinator owns them.
-            let current_preparation = preparation.as_ref().map(|receiver| receiver.borrow().clone()).unwrap_or_default();
+            let mut current_preparation = preparation
+                .as_ref()
+                .map(|receiver| receiver.borrow().clone())
+                .unwrap_or_default();
             if preparation.is_some() && current_preparation.is_pending() && !empty_drain {
                 let mut state = relay.lock().expect("relay state lock poisoned");
-                state.dispatch_preparation_lifecycle()?;
-                if state.sealed_by_close() && let Some(cancel) = &preparation_cancel { cancel.cancel(); }
+                current_preparation = preparation
+                    .as_ref()
+                    .map(|receiver| receiver.borrow().clone())
+                    .unwrap_or_default();
+                if current_preparation.is_pending() {
+                    state.dispatch_preparation_lifecycle()?;
+                    if state.sealed_by_close()
+                        && let Some(cancel) = &preparation_cancel
+                    {
+                        cancel.cancel();
+                    }
+                }
             }
             if worker_root_was_removed(&response.body, &relay_root) {
                 // One report is enough; the daemon is already winding down.

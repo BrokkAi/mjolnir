@@ -525,6 +525,12 @@ fn run_relay_coordinator(
                         )?;
                     }
                 }
+                _ = tokio::time::sleep_until(text_wake_at), if text_deadline.is_some() => {
+                    relay
+                        .lock()
+                        .expect("relay state lock poisoned")
+                        .flush_pending_text_chunk()?;
+                }
                 event = events.recv() => {
                     let Some(event) = event else {
                         interrupt_in_flight(
@@ -562,9 +568,6 @@ fn run_relay_coordinator(
                         session_configuration.is_ready(),
                         &mut user_shells,
                     )?;
-                }
-                _ = tokio::time::sleep_until(text_wake_at), if text_deadline.is_some() => {
-                    relay.lock().expect("relay state lock poisoned").flush_pending_text_chunk()?;
                 }
                 _ = tokio::time::sleep_until(mailbox_lease_wake_at), if mailbox_lease_deadline.is_some() && !held => {
                     let deadline = mailbox_lease_deadline.expect("guarded mailbox lease timer");
