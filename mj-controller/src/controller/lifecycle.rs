@@ -686,6 +686,7 @@ impl Controller {
             }
         };
         mj_core::test_hooks::reach_test_hook("live_suspend_published_intent")?;
+        mj_core::test_hooks::reach_test_hook("live_suspend_cancel_after_publication")?;
         if let Some(before_close) = before_close
             && let Err(error) = before_close.await
         {

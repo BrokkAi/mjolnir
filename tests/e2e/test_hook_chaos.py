@@ -32,6 +32,7 @@ HOOKS = [
     "live_suspend_published_intent",
     "live_suspend_worker_stopped",
     "live_suspend_seal_committed",
+    "live_suspend_cancel_after_publication",
 ]
 
 
@@ -280,7 +281,7 @@ def run_hook(lab: Lab, hook: str) -> None:
 
     start_session(lab, title)
 
-    if hook in {"live_suspend_published_intent", "live_suspend_worker_stopped", "live_suspend_seal_committed"}:
+    if hook in {"live_suspend_published_intent", "live_suspend_worker_stopped", "live_suspend_seal_committed", "live_suspend_cancel_after_publication"}:
         session = wait_session(lab, title, {"running"})
         session_id = str(session["id"])
         raw = lab.project / "raw-sentinel"
@@ -301,7 +302,40 @@ def run_hook(lab: Lab, hook: str) -> None:
             row = db.execute(f"SELECT m.generation, s.generation FROM session_mirrors m JOIN {table} s USING(session_id) WHERE m.session_id=?", (session_id,)).fetchone()
         if row is None or row[0] != row[1]:
             raise ScenarioFailure(f"published intent does not name the mirror: {row!r}")
-        crash_and_restart_daemon(lab, hook, port, 1)
+        if hook == "live_suspend_cancel_after_publication":
+            status, result = lab.request("POST", "/api/v1/actions", {
+                "action": "cancel", "session_id": session_id,
+            })
+            if status not in (202, 409):
+                raise ScenarioFailure(f"cancel returned {status}: {result!r}")
+            (lab.hooks / f"{hook}.continue").write_text("release after cancel\n")
+            deadline = time.monotonic() + TIMEOUT
+            while time.monotonic() < deadline:
+                with sqlite3.connect(f"file:{lab.data / 'mj.sqlite3'}?mode=ro", uri=True) as db:
+                    state = db.execute("SELECT state FROM sessions WHERE session_id=?", (session_id,)).fetchone()[0]
+                if state in {"running", "stopped"}:
+                    break
+                time.sleep(0.05)
+            else:
+                raise ScenarioFailure("cancelled suspend did not settle")
+            if state == "running":
+                if raw.read_text() != "raw directory survives\n" or not checkout.is_dir():
+                    raise ScenarioFailure("cancel rollback removed the checkout or changed the raw project")
+                if (checkout / "restore-sentinel").read_text() != "last published contents\n":
+                    raise ScenarioFailure("cancel rollback changed the working tree")
+                lab.record_action("cancel-validated", state=state, generation=row[0])
+                lab.stop_daemon()
+                lab.daemon_pid = None
+                restart_after_daemon_crash(lab, port, 1)
+                status, result = lab.request("POST", "/api/v1/actions", {
+                    "action": "suspend", "session_id": session_id,
+                    "discard_untracked": "None", "abort_operations": "None",
+                    "without_checkpoint": False,
+                })
+                if status != 202:
+                    raise ScenarioFailure(f"retry suspend returned {status}: {result!r}")
+        else:
+            crash_and_restart_daemon(lab, hook, port, 1)
         wait_session(lab, title, {"suspended"})
         if raw.read_text() != "raw directory survives\n":
             raise ScenarioFailure("suspend changed the raw project")
