@@ -1094,6 +1094,7 @@ func hostDaemonCommandWithScope(loginEnvironment map[string]string, found bool, 
 		args = append(args, launcher, "--user", "--scope", "--quiet", "--collect",
 			"--description=Mjolnir daemon ("+instance+")", "--", "/proc/self/exe", "daemon-run")
 		command.Env = setCommandEnv(command.Env, "XDG_RUNTIME_DIR", scope.runtimeDir)
+		command.Env = setCommandEnv(command.Env, "DBUS_SESSION_BUS_ADDRESS", "unix:path="+scope.runtimeDir+"/bus")
 	} else {
 		args = append(args, executable, "daemon-run")
 	}
@@ -1223,45 +1224,35 @@ func serviceControlEnvironment(environment map[string]string) map[string]string 
 	return control
 }
 
-// userManagerProbeTimeout bounds only the live bus probe; daemon startup has
-// its own readiness wait (Rust's `Duration::from_secs(2)`).
-const userManagerProbeTimeout = 2 * time.Second
+// systemdStartTimeout: `systemd-run` waits for the transient unit's start
+// job, so a slow user manager can hold the client here. A launch that
+// exceeds this bound is ambiguous, not failed: systemd may still have
+// accepted the unit (Rust's SYSTEMD_START_TIMEOUT).
+const systemdStartTimeout = 10 * time.Second
+
+// systemdQueryTimeout: service queries and the manager probe answer quickly
+// or not at all. They must not wait forever on a hung user bus (Rust's
+// SYSTEMD_QUERY_TIMEOUT).
+const systemdQueryTimeout = 2 * time.Second
 
 // probeUserManager checks that the user manager answers on its bus.
 func probeUserManager(environment map[string]string) error {
-	command := userSystemctl(environment, "--user", "show-environment")
-	command.Stdin, command.Stdout, command.Stderr = nil, nil, nil
-	putInOwnProcessGroup(command)
-	if err := core.SpawnChild(command); err != nil {
+	return probeUserManagerWithTimeout(environment, systemdQueryTimeout)
+}
+
+func probeUserManagerWithTimeout(environment map[string]string, timeout time.Duration) error {
+	output, err := core.RunWithDeadline(userSystemctl(environment, "--user", "show-environment"), timeout, "systemd command")
+	switch {
+	case err != nil:
 		return fmt.Errorf("start user manager probe: %w", err)
-	}
-	group := core.NewProcessGroupGuard(command.Process.Pid)
-	defer group.Close()
-	exited := make(chan error, 1)
-	go func() { exited <- command.Wait() }()
-	timer := time.NewTimer(userManagerProbeTimeout)
-	defer timer.Stop()
-	select {
-	case err := <-exited:
-		var exit *exec.ExitError
-		switch {
-		case err == nil:
-			return nil
-		case errors.As(err, &exit):
-			return fmt.Errorf("user manager probe exited %s", client.ExitStatusDisplay(exit.ProcessState))
-		default:
-			return fmt.Errorf("wait for user manager probe: %w", err)
-		}
-	case <-timer.C:
-		group.Kill()
-		if err := <-exited; err != nil {
-			var exit *exec.ExitError
-			if !errors.As(err, &exit) {
-				return fmt.Errorf("reap timed out user manager probe: %w", err)
-			}
-		}
+	case output.Status == nil:
+		// Bound only the live bus probe; daemon startup has its own
+		// readiness wait.
 		return errors.New("user manager probe timed out")
+	case !output.Status.Success():
+		return fmt.Errorf("user manager probe exited %s", client.ExitStatusDisplay(output.Status))
 	}
+	return nil
 }
 
 // prepareDaemonLog creates the daemon log readable by its owner only before
@@ -1296,6 +1287,10 @@ func prepareDaemonLog(path string) error {
 // already exited, with PID zero. control is the environment that controls
 // the launched service.
 func launchWaiterService(waiter *exec.Cmd, loginEnvironment map[string]string, found bool, systemdRun string, runtimeDir string, logPath string) (pid *uint32, unit string, control map[string]string, launched bool, err error) {
+	return launchWaiterServiceWithTimeouts(waiter, loginEnvironment, found, systemdRun, runtimeDir, logPath, systemdStartTimeout, systemdQueryTimeout)
+}
+
+func launchWaiterServiceWithTimeouts(waiter *exec.Cmd, loginEnvironment map[string]string, found bool, systemdRun string, runtimeDir string, logPath string, startTimeout, queryTimeout time.Duration) (pid *uint32, unit string, control map[string]string, launched bool, err error) {
 	environment := serviceEnvironment(loginEnvironment, found, runtimeDir)
 	// The waiter's explicit settings and removals (Rust's get_envs). With a
 	// login environment the waiter sets all of it; otherwise it sets what
@@ -1314,6 +1309,11 @@ func launchWaiterService(waiter *exec.Cmd, loginEnvironment map[string]string, f
 	}
 	slices.Sort(removed)
 	removed = slices.Compact(removed)
+	removed = slices.DeleteFunc(removed, func(name string) bool {
+		return name == "XDG_RUNTIME_DIR" || name == "DBUS_SESSION_BUS_ADDRESS"
+	})
+	environment["XDG_RUNTIME_DIR"] = runtimeDir
+	environment["DBUS_SESSION_BUS_ADDRESS"] = "unix:path=" + runtimeDir + "/bus"
 	if _, ok := environment["MJ_INSTANCE"]; !ok {
 		removed = append(removed, "MJ_INSTANCE")
 	}
@@ -1364,12 +1364,15 @@ func launchWaiterService(waiter *exec.Cmd, loginEnvironment map[string]string, f
 	if err := prepareDaemonLog(absoluteLog); err != nil {
 		return nil, "", nil, false, err
 	}
-	result, err := core.RunWithInput(command, []byte{})
+	result, err := core.RunWithDeadline(command, startTimeout, "systemd command")
 	if err != nil {
 		return nil, "", nil, false, err
 	}
-	if !result.Status.Success() {
-		state, unreachable := queryServiceState(environment, unit)
+	if result.Status == nil {
+		slog.Warn("daemon waiter service start timed out", "timeout", startTimeout)
+	}
+	if result.Status == nil || !result.Status.Success() {
+		state, unreachable := queryServiceStateWithTimeout(environment, unit, queryTimeout)
 		if unreachable != nil {
 			// A bus outage can hide a live accepted unit. The instance lock
 			// selects one owner, and the daemon reports unsafe worker
@@ -1381,16 +1384,18 @@ func launchWaiterService(waiter *exec.Cmd, loginEnvironment map[string]string, f
 			slog.Warn("daemon waiter service was not accepted; trying detached launch", "stderr", core.LossyUTF8(result.Stderr))
 			return nil, "", nil, false, nil
 		}
-		// A failed or ambiguous acknowledgement cannot prove that systemd
-		// did not accept the launch. Keep waiting without racing an adopted
-		// waiter.
+		// A failed, timed-out, or ambiguous acknowledgement cannot prove
+		// that systemd did not accept the launch. Keep waiting without
+		// racing an adopted waiter.
 		slog.Warn("daemon waiter service start was ambiguous; waiting for the instance owner", "stderr", core.LossyUTF8(result.Stderr))
 		return nil, unit, serviceControlEnvironment(environment), true, nil
 	}
-	output, err := core.RunWithInput(userSystemctl(environment, "--user", "show", "--value", "--property=MainPID", unit), []byte{})
+	output, err := core.RunWithDeadline(userSystemctl(environment, "--user", "show", "--value", "--property=MainPID", unit), queryTimeout, "systemd command")
 	switch {
 	case err != nil:
 		slog.Warn("could not query daemon waiter MainPID", "error", err)
+	case output.Status == nil:
+		slog.Warn("could not query daemon waiter MainPID: timed out")
 	case !output.Status.Success():
 		slog.Warn("could not query daemon waiter MainPID", "stderr", core.LossyUTF8(output.Stderr))
 	default:
@@ -1429,13 +1434,23 @@ func userSystemctl(environment map[string]string, args ...string) *exec.Cmd {
 // when it is missing, inactive or failed with no job; nil when unknown. The
 // error is why the user manager cannot be reached.
 func queryServiceState(environment map[string]string, unit string) (*bool, error) {
+	return queryServiceStateWithTimeout(environment, unit, systemdQueryTimeout)
+}
+
+func queryServiceStateWithTimeout(environment map[string]string, unit string, timeout time.Duration) (*bool, error) {
 	yes, no := true, false
 	queryEnvironment := maps.Clone(environment)
 	// systemctl's connection errors are parsed below; keep them stable.
 	queryEnvironment["LC_ALL"] = "C"
-	output, err := core.RunWithInput(userSystemctl(queryEnvironment, "--user", "show", "--property=LoadState,ActiveState,Job", unit), []byte{})
+	output, err := core.RunWithDeadline(userSystemctl(queryEnvironment, "--user", "show", "--property=LoadState,ActiveState,Job", unit), timeout, "systemd command")
 	if err != nil {
 		slog.Warn("could not query daemon waiter service state", "error", err)
+		return nil, nil
+	}
+	if output.Status == nil {
+		// A stalled query proves neither acceptance nor absence. Report
+		// unknown so callers keep the launch's ambiguity decision.
+		slog.Warn("could not query daemon waiter service state: timed out")
 		return nil, nil
 	}
 	if !output.Status.Success() {

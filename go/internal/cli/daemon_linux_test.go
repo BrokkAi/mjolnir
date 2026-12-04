@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -250,16 +251,31 @@ func TestWaiterServiceKeepsValuesOutOfArgumentsAndUsesClientInode(t *testing.T) 
 		"MJ_TEST_CAPTURE": capture,
 		"MJ_TEST_SECRET":  "secret value",
 	}
+	environment["XDG_RUNTIME_DIR"] = "login-runtime-conflict"
+	environment["DBUS_SESSION_BUS_ADDRESS"] = "login-bus-conflict"
 	waiter, err := hostDaemonCommandWithScope(maps.Clone(environment), true, &daemonScope{systemdRun: systemdRun, runtimeDir: directory})
 	check(t, err)
 	if !slices.Contains(waiter.Args[1:], "--scope") {
 		t.Fatalf("waiter args %q", waiter.Args)
 	}
+	selectedBus := "unix:path=" + directory + "/bus"
+	for _, entry := range []string{"XDG_RUNTIME_DIR=" + directory, "DBUS_SESSION_BUS_ADDRESS=" + selectedBus} {
+		if !slices.Contains(waiter.Env, entry) {
+			t.Fatalf("waiter environment lacks %q", entry)
+		}
+	}
+	// The waiter can carry stale values; systemd must still receive the
+	// runtime and bus selected for this launch.
+	waiter.Env = setCommandEnv(waiter.Env, "XDG_RUNTIME_DIR", "waiter-runtime-conflict")
+	waiter.Env = setCommandEnv(waiter.Env, "DBUS_SESSION_BUS_ADDRESS", "waiter-bus-conflict")
 	log := filepath.Join(directory, "daemon.log")
 	pid, _, controlEnvironment, launched, err := launchWaiterService(waiter, environment, true, systemdRun, directory, log)
 	check(t, err)
 	if !launched || pid == nil || *pid != 123 {
 		t.Fatalf("launched %v, PID %v", launched, pid)
+	}
+	if controlEnvironment["XDG_RUNTIME_DIR"] != directory || controlEnvironment["DBUS_SESSION_BUS_ADDRESS"] != selectedBus {
+		t.Fatalf("control environment %v", controlEnvironment)
 	}
 	if _, ok := controlEnvironment["MJ_TEST_SECRET"]; ok {
 		t.Fatal("the control environment kept a login secret")
@@ -385,6 +401,87 @@ func TestManagerProbeDetectsDisconnectionAndBoundsWait(t *testing.T) {
 	check(t, probeUserManager(env))
 	if got := scopeWithLiveManager(login, true, scope); got == nil || *got != *scope {
 		t.Fatalf("a live manager keeps the scope: %v", got)
+	}
+}
+
+// A stalled systemd client must not hold launch past its deadline, and its
+// process group must not survive it. Both pipes carry more than a pipe
+// buffer so a serialized drain would deadlock.
+func TestBoundedCommandDrainsPipesAndKillsAStalledClient(t *testing.T) {
+	dir := t.TempDir()
+	script := filepath.Join(dir, "stall")
+	pidFile := filepath.Join(dir, "pid")
+	check(t, os.WriteFile(script, []byte(fmt.Sprintf("#!/bin/sh\n"+
+		"printf '%%s' \"$$\" > \"%s\"\n"+
+		"head -c 131072 /dev/zero\n"+
+		"head -c 131072 /dev/zero >&2\n"+
+		"exec /bin/sleep 30\n", pidFile)), 0o755))
+	check(t, os.Chmod(script, 0o755))
+	started := time.Now()
+	output, err := core.RunWithDeadline(exec.Command(script), 2*time.Second, "systemd command")
+	check(t, err)
+	if time.Since(started) >= 5*time.Second {
+		t.Fatal("the deadline bounds the wait")
+	}
+	if output.Status != nil {
+		t.Fatal("the stalled client was not killed")
+	}
+	if len(output.Stdout) != 131072 || len(output.Stderr) != 131072 {
+		t.Fatalf("stdout %d, stderr %d bytes", len(output.Stdout), len(output.Stderr))
+	}
+	text, err := os.ReadFile(pidFile)
+	check(t, err)
+	pid, err := strconv.ParseUint(strings.TrimSpace(string(text)), 10, 32)
+	check(t, err)
+	if client.ProcessIsAlive(uint32(pid)) {
+		t.Fatal("stalled systemd client survived")
+	}
+}
+
+// A timed-out systemd acknowledgement is ambiguous: unless systemd proves
+// the unit is absent, launch waits for the instance owner instead of
+// starting a second detached waiter.
+func TestTimedOutSystemdQueriesKeepTheStartAmbiguous(t *testing.T) {
+	dir := t.TempDir()
+	run := filepath.Join(dir, "systemd-run")
+	ctl := filepath.Join(dir, "systemctl")
+	check(t, os.WriteFile(run, []byte("#!/bin/sh\nexec /bin/sleep 30\n"), 0o755))
+	check(t, os.WriteFile(ctl, []byte("#!/bin/sh\nprintf 'LoadState=loaded\\nActiveState=active\\nJob=\\n'\n"), 0o755))
+	for _, path := range []string{run, ctl} {
+		check(t, os.Chmod(path, 0o755))
+	}
+	environment := map[string]string{"PATH": dir}
+	waiter, err := hostDaemonCommandWithScope(maps.Clone(environment), true, &daemonScope{systemdRun: run, runtimeDir: dir})
+	check(t, err)
+	timeout := 300 * time.Millisecond
+	started := time.Now()
+	pid, _, _, launched, err := launchWaiterServiceWithTimeouts(waiter, environment, true, run, dir, filepath.Join(dir, "log"), timeout, timeout)
+	check(t, err)
+	if !launched {
+		t.Fatal("a timed-out start must stay ambiguous")
+	}
+	if pid != nil {
+		t.Fatalf("PID %d", *pid)
+	}
+	if time.Since(started) >= 5*time.Second {
+		t.Fatal("the start wait is bounded")
+	}
+
+	// A successful start whose MainPID query stalls has an unknown PID,
+	// not a dead unit.
+	check(t, os.WriteFile(run, []byte("#!/bin/sh\nexit 0\n"), 0o755))
+	check(t, os.WriteFile(ctl, []byte("#!/bin/sh\nexec /bin/sleep 30\n"), 0o755))
+	started = time.Now()
+	pid, _, _, launched, err = launchWaiterServiceWithTimeouts(waiter, environment, true, run, dir, filepath.Join(dir, "log"), timeout, timeout)
+	check(t, err)
+	if !launched {
+		t.Fatal("an accepted start must still be followed")
+	}
+	if pid != nil {
+		t.Fatalf("PID %d", *pid)
+	}
+	if time.Since(started) >= 5*time.Second {
+		t.Fatal("the MainPID wait is bounded")
 	}
 }
 
