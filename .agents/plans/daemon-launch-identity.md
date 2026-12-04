@@ -23,7 +23,7 @@ To see it working, run the reliability lab and the `daemon_stop` and `daemon_sta
 
 - [x] (2026-12-05 00:30Z) Plan written after five review rounds on the earlier designs; the user chose this design (option 3, "per-launch identity").
 - [x] (2026-12-04 23:45Z) Milestone 1: classify the outcome of starting the systemd waiter service as Accepted, Rejected or Unknown; systemd fixtures and prompt-failure regression pass.
-- [ ] Milestone 2: per-launch waiter lock replaces the instance-wide waiter lock; launch ID sidecar; stop waits for the stopped daemon's own waiter.
+- [x] (2026-12-04 23:47Z) Milestone 2: per-launch waiter locks, PID-matched launch sidecar and scoped stop wait; stop, startup and unchanged exit-75 regressions pass.
 - [ ] Milestone 3: exit records carry the launch ID, and the previous-daemon report attributes records by launch.
 - [ ] Validation, review, landing.
 
@@ -43,6 +43,15 @@ To see it working, run the reliability lab and the `daemon_stop` and `daemon_sta
 - Decision: the daemon's own check at the store lock is the single fence against late launches. Waiters do not check admission themselves.
   Rationale: the store lock already serializes daemons. A check placed there is ordered after any stop by construction, whereas a waiter-side check leaves a window between checking and spawning.
   Date/Author: 2026-12-05, parent agent.
+
+
+- Decision: the launcher pre-creates each admission and waiter file. Waiters open their own file without creating it; missing means the launch was cleaned up. Under the startup lock, cleanup removes admission files without locking them, but removes a waiter file only while holding its lock; a live waiter remains discoverable.
+  Rationale: unlinking a live waiter lock permits another inode for the same launch, and locking an admission file can make an expired launch appear live.
+  Date/Author: 2026-12-04, parent agent.
+
+- Decision: the sidecar contains both daemon PID and launch ID. Stop waits only when the PID matches daemon.json; it leaves a mismatched predecessor sidecar for the next startup.
+  Rationale: an older daemon can follow a crashed newer daemon without replacing its sidecar.
+  Date/Author: 2026-12-04, parent agent.
 
 
 ## Outcomes & Retrospective

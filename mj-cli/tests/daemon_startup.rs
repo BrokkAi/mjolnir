@@ -671,18 +671,18 @@ fn assert_stop_waits_for_waiter(storage: &common::DaemonStorage, daemon_pid: u32
 
 #[cfg(unix)]
 #[test]
-fn daemon_startup_waits_for_previous_exit_record() {
-    assert_daemon_startup_waits_for_previous_exit_record(false);
+fn daemon_startup_does_not_wait_for_previous_exit_waiter() {
+    assert_daemon_startup_does_not_wait_for_previous_exit_waiter(false);
 }
 
 #[cfg(unix)]
 #[test]
-fn daemon_startup_host_fallback_waits_for_previous_exit_record() {
-    assert_daemon_startup_waits_for_previous_exit_record(true);
+fn daemon_startup_host_fallback_does_not_wait_for_previous_exit_waiter() {
+    assert_daemon_startup_does_not_wait_for_previous_exit_waiter(true);
 }
 
 #[cfg(unix)]
-fn assert_daemon_startup_waits_for_previous_exit_record(fallback: bool) {
+fn assert_daemon_startup_does_not_wait_for_previous_exit_waiter(fallback: bool) {
     use std::process::Stdio;
     use std::time::{Duration, Instant};
 
@@ -736,37 +736,42 @@ fn assert_daemon_startup_waits_for_previous_exit_record(fallback: bool) {
         .spawn()
         .unwrap();
     let deadline = Instant::now() + Duration::from_secs(20);
-    loop {
-        let output = fs::read_to_string(&log_path).unwrap();
-        if output.contains("waiting for the daemon exit waiter") {
-            break;
+    let status = loop {
+        if let Some(status) = successor.try_wait().unwrap() {
+            break status;
         }
         assert!(
-            successor.try_wait().unwrap().is_none(),
-            "successor exited before waiting: {output}"
-        );
-        assert!(
             Instant::now() < deadline,
-            "successor never reported waiting: {output}"
+            "successor waited for old waiter: {}",
+            fs::read_to_string(&log_path).unwrap()
         );
         std::thread::yield_now();
-    }
-    assert!(successor.try_wait().unwrap().is_none());
-    drop(resume);
+    };
     assert!(
-        successor.wait().unwrap().success(),
+        status.success(),
         "{}",
         fs::read_to_string(&log_path).unwrap()
+    );
+    assert!(
+        mj_client::daemon::process_is_alive(waiter),
+        "old waiter should remain paused"
     );
     let metadata: mj_client::daemon::DaemonMetadata =
         serde_json::from_slice(&fs::read(storage.path().join("data/daemon.json")).unwrap())
             .unwrap();
-    let log = fs::read_to_string(daemon_diagnostic_log(
-        &storage.path().join("data"),
-        metadata.pid,
-    ))
-    .unwrap();
-    assert!(log.contains("terminated by signal SIGKILL (9)"), "{log}");
+    assert_ne!(metadata.pid, previous.pid);
+    drop(resume);
+    wait_for_daemon_exit_test(
+        || !mj_client::daemon::process_is_alive(waiter),
+        "old waiter did not finish",
+    );
+    assert!(
+        storage
+            .path()
+            .join("data/daemon-exits")
+            .join(format!("{}.json", previous.pid))
+            .exists()
+    );
 }
 
 #[cfg(unix)]
@@ -802,6 +807,132 @@ fn daemon_startup_without_launch_id_keeps_manual_launch_compatible() {
 
 #[cfg(unix)]
 #[test]
+fn daemon_startup_keeps_another_live_waiter_without_blocking() {
+    use std::os::unix::process::CommandExt;
+    use std::process::Stdio;
+
+    struct TestWaiter(Option<std::process::Child>);
+    impl Drop for TestWaiter {
+        fn drop(&mut self) {
+            if let Some(mut child) = self.0.take() {
+                // SAFETY: the test created this process group for the fixture.
+                unsafe { libc::kill(-(child.id() as libc::pid_t), libc::SIGKILL) };
+                let _ = child.wait();
+            }
+        }
+    }
+    let storage = upgrade_storage();
+    let data = storage.path().join("data");
+    let layout = mj_core::config::DataLayout::at(&data);
+    fs::create_dir_all(layout.daemon_launches_dir()).unwrap();
+    let id = "b".repeat(64);
+    let waiter_path = layout.daemon_launch_waiter_lock(&id);
+    fs::File::create(&waiter_path).unwrap();
+    let marker = storage.path().join("old-waiter-child");
+    let mut command = upgrade_command(&storage);
+    command
+        .args(["daemon-wait-exit", "--exit-dir"])
+        .arg(data.join("daemon-exits"))
+        .args([
+            "--launch-id",
+            &id,
+            "--",
+            "/bin/sh",
+            "-c",
+            "printf '%s' \"$$\" > \"$1\"; exec /bin/sleep 120",
+            "old-waiter",
+        ])
+        .arg(&marker)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .process_group(0);
+    let mut old = TestWaiter(Some(command.spawn().unwrap()));
+    wait_for_daemon_exit_test(
+        || {
+            fs::read_to_string(&marker)
+                .ok()
+                .and_then(|text| text.parse::<i32>().ok())
+                .is_some()
+        },
+        "old waiter did not start its child",
+    );
+    let old_child: i32 = fs::read_to_string(&marker).unwrap().parse().unwrap();
+    let daemon = start_host_daemon(&storage);
+    assert!(waiter_path.exists(), "cleanup removed a live waiter's lock");
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&waiter_path)
+        .unwrap();
+    assert!(matches!(
+        file.try_lock(),
+        Err(std::fs::TryLockError::WouldBlock)
+    ));
+    assert_stop_waits_for_waiter(&storage, daemon.pid, daemon_waiter_pid(daemon.pid));
+    // SAFETY: the marker names the child started by this fixture's waiter.
+    assert_eq!(unsafe { libc::kill(old_child, libc::SIGTERM) }, 0);
+    assert!(old.0.take().unwrap().wait().unwrap().success());
+}
+
+#[cfg(unix)]
+#[test]
+fn daemon_stop_ignores_a_predecessors_sidecar_for_a_manual_daemon() {
+    use std::process::Stdio;
+
+    let storage = upgrade_storage();
+    let data = storage.path().join("data");
+    let layout = mj_core::config::DataLayout::at(&data);
+    fs::create_dir_all(layout.daemon_launches_dir()).unwrap();
+    let id = "c".repeat(64);
+    let file = fs::OpenOptions::new()
+        .create_new(true)
+        .read(true)
+        .write(true)
+        .open(layout.daemon_launch_waiter_lock(&id))
+        .unwrap();
+    file.try_lock().unwrap();
+    let _predecessor = mj_core::file_lock::FileLock::new(file);
+    let mut daemon = upgrade_command(&storage)
+        .arg("daemon-run")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    wait_for_daemon_exit_test(
+        || layout.daemon_json().exists(),
+        "manual daemon did not publish metadata",
+    );
+    let metadata: mj_client::daemon::DaemonMetadata =
+        serde_json::from_slice(&fs::read(layout.daemon_json()).unwrap()).unwrap();
+    let (status, output) = run_client_with_deadline(
+        upgrade_command(&storage).args(["daemon", "endpoint", "--json"]),
+        &storage.path().join("manual-endpoint.log"),
+    );
+    assert!(status.success(), "{output}");
+    let old = mj_core::daemon_exit::DaemonLaunch {
+        pid: metadata.pid + 1,
+        launch_id: id,
+    };
+    mj_core::config::atomic_write(
+        &layout.daemon_launch_sidecar(),
+        &serde_json::to_vec(&old).unwrap(),
+    )
+    .unwrap();
+    let (status, output) = run_client_with_deadline(
+        upgrade_command(&storage).args(["daemon", "stop"]),
+        &storage.path().join("manual-stop.log"),
+    );
+    assert!(status.success(), "{output}");
+    assert!(
+        !output.contains("waiting for the daemon exit waiter"),
+        "{output}"
+    );
+    assert!(layout.daemon_launch_sidecar().exists());
+    assert!(daemon.wait().unwrap().success());
+}
+
+#[cfg(unix)]
+#[test]
 fn daemon_startup_rejects_launch_after_client_is_killed() {
     use std::process::Stdio;
     use std::time::{Duration, Instant};
@@ -829,6 +960,7 @@ fn daemon_startup_rejects_launch_after_client_is_killed() {
             .unwrap();
         admission.try_lock().unwrap();
         let _admission = mj_core::file_lock::FileLock::new(admission);
+        fs::File::create(layout.daemon_launch_waiter_lock(&id)).unwrap();
         fs::write(root.join("launch-held"), b"ready").unwrap();
         loop {
             std::thread::park();
@@ -938,7 +1070,7 @@ fn daemon_stop_rejects_duplicate_and_stale_waiters() {
     let (status, output) = run_waiter("duplicate-waiter.log");
     assert!(status.success(), "{output}");
     assert!(
-        output.contains("another daemon exit waiter owns the instance"),
+        output.contains("another waiter owns this daemon launch"),
         "{output}"
     );
     assert!(!marker.exists());
@@ -967,6 +1099,26 @@ fn daemon_stop_rejects_duplicate_and_stale_waiters() {
         &storage.path().join("stop-after-stale.log"),
     );
     assert!(status.success(), "{output}");
+
+    let successor = start_host_daemon(&storage);
+    let old_waiter = mj_core::config::DataLayout::at(&data).daemon_launch_waiter_lock(&token);
+    assert!(
+        !old_waiter.exists(),
+        "completed waiter's lock was not cleaned"
+    );
+    let (status, output) = run_waiter("cleaned-waiter.log");
+    assert!(status.success(), "{output}");
+    assert!(
+        output.contains("daemon launch waiter was cleaned up"),
+        "{output}"
+    );
+    assert!(!marker.exists());
+    let (status, output) = run_client_with_deadline(
+        upgrade_command(&storage).args(["daemon", "stop"]),
+        &storage.path().join("stop-successor.log"),
+    );
+    assert!(status.success(), "{output}");
+    assert!(!mj_client::daemon::process_is_alive(successor.pid));
 }
 
 #[cfg(unix)]
@@ -2216,8 +2368,13 @@ image = "ubuntu:24.04"
     assert!(
         fs::read_dir(data.join("daemon-launches"))
             .unwrap()
-            .next()
-            .is_none()
+            .all(|entry| {
+                entry
+                    .unwrap()
+                    .file_name()
+                    .to_string_lossy()
+                    .ends_with(".waiter.lock")
+            })
     );
     assert!(
         stderr.contains(&data.join("logs").display().to_string()) && stderr.contains("mj-daemon-"),

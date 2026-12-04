@@ -20,6 +20,17 @@ impl std::fmt::Display for SupersededDaemonLaunch {
 
 impl std::error::Error for SupersededDaemonLaunch {}
 
+/// The current daemon's launch identity, separate from legacy daemon.json.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DaemonLaunch {
+    pub pid: u32,
+    pub launch_id: String,
+}
+
+pub fn valid_launch_id(id: &str) -> bool {
+    id.len() == 64 && id.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DaemonExitRecord {
     #[serde(default = "default_daemon_exit_schema")]

@@ -30,38 +30,50 @@ pub(crate) struct DaemonWaitExitArgs {
 const WAITER_SIGNALS: [libc::c_int; 3] = [libc::SIGINT, libc::SIGTERM, libc::SIGHUP];
 
 pub(crate) fn run(args: DaemonWaitExitArgs) -> Result<()> {
-    let data_dir = args
-        .exit_dir
-        .parent()
-        .context("daemon exit directory has no parent")?;
-    mj_core::config::create_owner_only_directory(data_dir)?;
-    let path = mj_core::config::DataLayout::at(data_dir).daemon_waiter_lock();
-    let mut options = std::fs::OpenOptions::new();
-    options.create(true).read(true).write(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    let file = options
-        .open(&path)
-        .context("open daemon exit waiter lock")?;
-    let lock = match file.try_lock() {
-        Ok(()) => mj_core::file_lock::FileLock::new(file),
-        Err(std::fs::TryLockError::WouldBlock) => {
-            eprintln!(
-                "another daemon exit waiter owns the instance; not starting a duplicate daemon"
-            );
-            return Ok(());
-        }
-        Err(std::fs::TryLockError::Error(error)) => {
-            return Err(error).context("lock daemon exit waiter");
-        }
+    // Legacy direct waiters have no ID and retain their prior behavior.
+    let _lock = if let Some(id) = args.launch_id.as_deref() {
+        anyhow::ensure!(
+            mj_core::daemon_exit::valid_launch_id(id),
+            "invalid daemon launch ID"
+        );
+        let data_dir = args
+            .exit_dir
+            .parent()
+            .context("daemon exit directory has no parent")?;
+        let path = mj_core::config::DataLayout::at(data_dir).daemon_launch_waiter_lock(id);
+        let file = match std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&path)
+        {
+            Ok(file) => file,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                eprintln!("daemon launch waiter was cleaned up; not starting its daemon");
+                return Ok(());
+            }
+            Err(error) => return Err(error).context("open daemon launch waiter lock"),
+        };
+        let lock = match file.try_lock() {
+            Ok(()) => mj_core::file_lock::FileLock::new(file),
+            Err(std::fs::TryLockError::WouldBlock) => {
+                eprintln!(
+                    "another waiter owns this daemon launch; not starting a duplicate daemon"
+                );
+                return Ok(());
+            }
+            Err(std::fs::TryLockError::Error(error)) => {
+                return Err(error).context("lock daemon launch waiter");
+            }
+        };
+        lock.file()
+            .set_len(0)
+            .context("clear daemon exit waiter pid")?;
+        writeln!(&mut lock.file(), "{}", std::process::id())
+            .context("write daemon exit waiter pid")?;
+        Some(lock)
+    } else {
+        None
     };
-    lock.file()
-        .set_len(0)
-        .context("clear daemon exit waiter pid")?;
-    writeln!(&mut lock.file(), "{}", std::process::id()).context("write daemon exit waiter pid")?;
 
     let (program, child_args) = args
         .command

@@ -334,7 +334,7 @@ pub async fn run_daemon_process(launch_id: Option<&str>) -> Result<()> {
     let opening = Instant::now();
     let guard = ControllerStoreGuard::acquire()?;
     if let Some(id) = launch_id {
-        if id.len() != 64 || !id.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        if !mj_core::daemon_exit::valid_launch_id(id) {
             return Err(mj_core::daemon_exit::SupersededDaemonLaunch.into());
         }
         let path = mj_core::config::DataLayout::current().daemon_launch_lock(id);
@@ -364,6 +364,15 @@ pub async fn run_daemon_process(launch_id: Option<&str>) -> Result<()> {
             }
         }
     }
+    if let Some(id) = launch_id {
+        let sidecar = mj_core::config::DataLayout::current().daemon_launch_sidecar();
+        let launch = mj_core::daemon_exit::DaemonLaunch {
+            pid: std::process::id(),
+            launch_id: id.to_owned(),
+        };
+        mj_core::config::atomic_write(&sidecar, &serde_json::to_vec(&launch)?)
+            .context("write daemon launch identity")?;
+    }
     super::previous_daemon::report_unclean_previous_daemon();
     let database_writer = guard.start_database_writer()?;
     log_startup_phase("open the store", opening);
@@ -391,6 +400,18 @@ pub async fn run_daemon_process(launch_id: Option<&str>) -> Result<()> {
         );
     }
     record_daemon_cleanup(&mut outcome, "shut down database writer", writer_shutdown);
+    if outcome.is_ok() && launch_id.is_some() {
+        let sidecar = mj_core::config::DataLayout::current().daemon_launch_sidecar();
+        match std::fs::remove_file(&sidecar) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => record_daemon_cleanup(
+                &mut outcome,
+                "remove daemon launch identity",
+                Err(error.into()),
+            ),
+        }
+    }
     outcome
 }
 
