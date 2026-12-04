@@ -549,37 +549,63 @@ func formatTokens(tokens uint64) string {
 type sessionTable struct {
 	session  int
 	profile  *int
+	est      int
 	tokens   *int
 	coverage *int
 }
 
 const (
-	sessionTableEst = 9
-	sessionTableGap = 2
+	sessionTableMinEst     = 9
+	sessionTableMinSession = 16
+	sessionTableGap        = 2
 )
 
-func sessionTableForWidth(width int) sessionTable {
+// sessionTableFor lays the table out for width, with the Est $ and Tokens
+// columns as wide as the sessions' widest values (byte lengths, as Rust's
+// String::len).
+func sessionTableFor(width int, sessions []core.SessionUsageEstimate) sessionTable {
+	est := sessionTableMinEst
+	maxTokens := 11
+	for index := range sessions {
+		session := &sessions[index]
+		est = max(est, len(dollars(session.CostUsdTicks, session.IsPartial())))
+		maxTokens = max(maxTokens, len(sessionTokens(session)))
+		for _, model := range session.Models {
+			est = max(est, len(dollars(model.CostUsdTicks, model.UnreportedTurns > 0)))
+			if counter, ok := model.Totals["total_tokens"]; ok {
+				maxTokens = max(maxTokens, len(formatTokens(counter.Tokens)))
+			}
+		}
+	}
+	fixedWidth := func(profile, tokens, coverage *int) int {
+		extra, sum := 0, 0
+		for _, width := range []*int{profile, tokens, coverage} {
+			if width != nil {
+				extra++
+				sum += *width
+			}
+		}
+		return est + sum + sessionTableGap*(extra+1)
+	}
+	fits := func(profile, tokens, coverage *int) bool {
+		return max(width-fixedWidth(profile, tokens, coverage), 0) >= sessionTableMinSession
+	}
 	column := func(width int) *int { return &width }
 	var profile, tokens, coverage *int
 	switch {
-	case width >= 84:
-		profile, tokens, coverage = column(12), column(12), column(18)
-	case width >= 60:
-		profile, tokens = column(10), column(11)
+	case width >= 84 && fits(column(12), column(max(maxTokens, 12)), column(18)):
+		profile, tokens, coverage = column(12), column(max(maxTokens, 12)), column(18)
+	case width >= 72 && fits(column(9), column(maxTokens), column(14)):
+		// Standard 80-column terminals keep every column including
+		// Coverage.
+		profile, tokens, coverage = column(9), column(maxTokens), column(14)
+	case width >= 58 && fits(column(9), column(maxTokens), nil):
+		profile, tokens = column(9), column(maxTokens)
 	}
-	extra, sum := 0, 0
-	for _, width := range []*int{profile, tokens, coverage} {
-		if width != nil {
-			extra++
-			sum += *width
-		}
-	}
-	fixed := sessionTableEst + sum + sessionTableGap*(extra+1)
 	return sessionTable{
-		// At the 84-column breakpoint this is already 25, so the 24-cell
-		// minimum needs no clamping.
-		session:  max(width-fixed, 0),
+		session:  max(width-fixedWidth(profile, tokens, coverage), 0),
 		profile:  profile,
+		est:      est,
 		tokens:   tokens,
 		coverage: coverage,
 	}
@@ -618,7 +644,7 @@ func tableLine(table *sessionTable, row tableRow) chat.Line {
 	if table.profile != nil {
 		spans = append(spans, gap(), chat.StyledSpan(tableCell(row.profile, *table.profile, false, TruncatePlain), row.restStyle))
 	}
-	spans = append(spans, gap(), chat.StyledSpan(tableCell(row.est, sessionTableEst, true, TruncatePlain), row.restStyle))
+	spans = append(spans, gap(), chat.StyledSpan(tableCell(row.est, table.est, true, TruncatePlain), row.restStyle))
 	if table.tokens != nil {
 		spans = append(spans, gap(), chat.StyledSpan(tableCell(row.tokens, *table.tokens, true, TruncatePlain), row.restStyle))
 	}
@@ -646,7 +672,7 @@ func tableHeader(table *sessionTable) chat.Line {
 // unreported turns, `—` when no model reported tokens at all.
 func sessionTokens(session *core.SessionUsageEstimate) string {
 	total := uint64(0)
-	reported, partial := false, false
+	reported, partial := false, session.IsPartial()
 	for _, model := range session.Models {
 		counter, ok := model.Totals["total_tokens"]
 		if !ok {
@@ -1484,7 +1510,7 @@ func sessionUsageReportRender(frame *chat.Frame, area uv.Rectangle, dashboard *D
 			)
 			break
 		}
-		table := sessionTableForWidth(inner.Dx())
+		table := sessionTableFor(inner.Dx(), report.Sessions)
 		// The column header is pinned above the list; only the session and
 		// model rows scroll under it. A one-row area keeps the row and drops
 		// the header.
@@ -1515,11 +1541,6 @@ func sessionUsageReportRender(frame *chat.Frame, area uv.Rectangle, dashboard *D
 			if multiple && index > 0 {
 				pushRow(chat.Line{}, nil)
 			}
-			title := session.Title
-			if session.Suspended {
-				title += " [suspended]"
-			}
-			title = tableCell(title, table.session, false, TruncatePlain)
 			coverage := fmt.Sprintf("%d sub · %d/%d",
 				session.SubagentCount,
 				session.Coverage.FullTurnReports,
@@ -1527,6 +1548,17 @@ func sessionUsageReportRender(frame *chat.Frame, area uv.Rectangle, dashboard *D
 			if session.Coverage.UnfinishedTurns > 0 {
 				coverage += fmt.Sprintf(" +%d", session.Coverage.UnfinishedTurns)
 			}
+			title := session.Title
+			if table.profile == nil {
+				title += fmt.Sprintf(" [%s]", session.Profile)
+			}
+			if session.Suspended {
+				title += " [suspended]"
+			}
+			if table.coverage == nil {
+				title += " · " + coverage
+			}
+			title = tableCell(title, table.session, false, TruncatePlain)
 			// The title carries the suspended marker; when truncation cut it
 			// off, the coverage column keeps it visible.
 			if session.Suspended && table.coverage != nil &&
@@ -1559,12 +1591,19 @@ func sessionUsageReportRender(frame *chat.Frame, area uv.Rectangle, dashboard *D
 				if model.UnreportedTurns > 0 {
 					unreported = fmt.Sprintf("%d unreported", model.UnreportedTurns)
 				}
+				name = branch + name
+				if table.tokens == nil && tokens != "—" {
+					name += fmt.Sprintf(" · %s tok", tokens)
+				}
+				if table.coverage == nil && unreported != "" {
+					name += " · " + unreported
+				}
 				key := UsageRow{kind: usageRowModel, sessionID: session.SessionID}
 				if model.Model != nil {
 					key.model, key.hasModel = *model.Model, true
 				}
 				pushRow(tableLine(&table, tableRow{
-					name:      branch + name,
+					name:      name,
 					nameStyle: chat.Muted(),
 					restStyle: chat.Style{},
 					profile:   "",
