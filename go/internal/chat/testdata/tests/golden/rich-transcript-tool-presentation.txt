@@ -267,11 +267,11 @@ Tab pane · Ctrl-V paste · Enter send · Ctrl-R history │ ctrl+b then q detac
 ╰─────────────────────────────────────────────────────────────────────── Enter  send   /  commands ╯
 Tab pane · Ctrl-V paste · Enter send · Ctrl-R history │ ctrl+b then q detach · : / ? palette
 
-=== expanded command title appears once (80x24) ===
+=== expanded multiline command title appears once (80x24) ===
 ╭ Conversation ────────────────────────────────────────────────────────────────╮
 │ ✓ Tool · done                                                               ▐│
 │ │ mj ec2 create --help                                                      ▐│
-│                                                                             ▐│
+│ │ printf '%s\n' '**done**'                                                  ▐│
 │                                                                             ▐│
 │                                                                             ▐│
 │                                                                             ▐│

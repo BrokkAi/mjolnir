@@ -837,8 +837,9 @@ func entryLogicalLines(entry *core.ChatEntry, mode client.TranscriptRenderMode, 
 		entry.Role == core.ChatRoleTool &&
 		(entry.ToolInput != nil || entry.ToolError != nil) {
 		title := transcript.ToolDisplayTitle(entry.Text)
-		// A shell command argument identical to the displayed title is not
-		// repeated as an input argument.
+		// A shell command the title already shows, once the terminal sanitizer
+		// has treated both alike (CRLF and LF compare equal), is not repeated
+		// as an input argument.
 		var repeatedFields jsonvalue.Object
 		repeatedKey := ""
 		if entry.ToolInput != nil {
@@ -846,7 +847,7 @@ func entryLogicalLines(entry *core.ChatEntry, mode client.TranscriptRenderMode, 
 				if fields, ok := parsed.(jsonvalue.Object); ok {
 					for _, key := range []string{"command", "CommandLine"} {
 						if value, found := fields.Get(key); found {
-							if command, isText := value.(string); isText && command == title {
+							if command, isText := value.(string); isText && core.SanitizeTerminalText(command) == title {
 								repeatedFields, repeatedKey = fields, key
 								break
 							}

@@ -593,14 +593,14 @@ func TestGoldenRichTranscriptToolPresentation(t *testing.T) {
 		BufferLines(goldenChatBuffer(chat, 100, 24)), nil)
 
 	chat = newTranscriptChat()
-	shellCommand := "mj ec2 create --help"
+	shellCommand := "mj ec2 create --help\r\nprintf '%s\\n' '**done**'"
 	chat.applySessionUpdate(1, json.RawMessage(
 		`{"sessionUpdate":"tool_call","toolCallId":"shell-2","title":`+transcriptJSONString(shellCommand)+
 			`,"kind":"execute","status":"completed","rawInput":{"CommandLine":`+transcriptJSONString(shellCommand)+`}}`,
 	))
 	rows = BufferLines(goldenChatBuffer(chat, 80, 24))
 	clickRenderedText(t, chat, rows, "mj ec2")
-	appendTranscriptGoldenState(&output, "expanded command title appears once", 80, 24,
+	appendTranscriptGoldenState(&output, "expanded multiline command title appears once", 80, 24,
 		BufferLines(goldenChatBuffer(chat, 80, 24)), nil)
 
 	chat = newTranscriptChat()
