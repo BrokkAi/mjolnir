@@ -45,6 +45,7 @@ import (
 	acp "github.com/BrokkAi/acp-go"
 	"github.com/BrokkAi/acp-go/jsonvalue"
 	acpschema "github.com/BrokkAi/acp-go/schema"
+	acpunstable "github.com/BrokkAi/acp-go/schema/unstable"
 	"github.com/BurntSushi/toml"
 
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
@@ -11501,7 +11502,7 @@ func TestLiveCkptSeedRunningPromptRestart(t *testing.T) {
 	if !ok {
 		t.Fatal("missing tool")
 	}
-	if got := tool.Call.TypedStatus(); got != acp.ToolCallStatusPending {
+	if got := tool.Call.TypedStatus(); got != acpunstable.ToolCallStatusPending {
 		t.Fatalf("tool status = %v", got)
 	}
 	// A user prompt has an active turn, so restart alone does not settle it.
