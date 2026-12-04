@@ -842,7 +842,25 @@ pub fn placement_no_longer_configured(
     if !recorded_placement_is_remote(locator) {
         return false;
     }
-    !config.machines.contains_key(machine)
+    // SSH locators retain the host, but not the connection's user or port.
+    // A matching host may be a renamed machine, so do not infer its loss.
+    let host = match locator {
+        Some(
+            mj_core::state::TargetLocator::SshHostBare { host, .. }
+            | mj_core::state::TargetLocator::SshBare { host, .. }
+            | mj_core::state::TargetLocator::SshPodman { host, .. }
+            | mj_core::state::TargetLocator::SshDocker { host, .. }
+            | mj_core::state::TargetLocator::SshAppleContainer { host, .. }
+            | mj_core::state::TargetLocator::SshNitro { host, .. },
+        ) => Some(host),
+        _ => None,
+    };
+    match host {
+        Some(host) => !config.machines.values().any(|candidate| {
+            matches!(candidate, mj_core::config::Machine::Ssh { ssh, .. } if &ssh.host == host)
+        }),
+        None => !config.machines.contains_key(machine),
+    }
 }
 
 pub fn target_availability(
@@ -1343,6 +1361,19 @@ fn ec2_instance_gone(
         .context("query EC2 instance state")?;
     let stderr = String::from_utf8_lossy(&output.stderr);
     if output.status != 0 && stderr.contains("An error occurred (InvalidInstanceID.NotFound) when calling the DescribeInstances operation") {
+        let account = instance.account.as_deref().filter(|account| !account.is_empty())
+            .context("EC2 host record has no account; instance absence is unconfirmed")?;
+        let mut args = vec!["--no-cli-pager".into(), "--region".into(), instance.region.clone()];
+        if let Some(profile) = &instance.aws_profile {
+            args.extend(["--profile".into(), profile.clone()]);
+        }
+        args.extend(["sts".into(), "get-caller-identity".into(), "--output".into(), "json".into()]);
+        let identity = executor.execute(&targets::CommandSpec::new("aws", args)
+            .purpose("verify EC2 account for Resume"))?;
+        ensure!(identity.status == 0, "AWS caller identity query failed");
+        let identity: serde_json::Value = serde_json::from_slice(&identity.stdout)
+            .context("decode AWS caller identity")?;
+        ensure!(identity["Account"].as_str() == Some(account), "AWS caller account does not match EC2 host record");
         return Ok(true);
     }
     ensure!(
@@ -1539,6 +1570,21 @@ mod tests {
             ResumeEnvironment::Unknown(_)
         ));
         executor.operations.lock().unwrap().clear();
+        let machine = controller
+            .config
+            .machines
+            .remove(&session.machine_id.clone().unwrap())
+            .unwrap();
+        controller
+            .config
+            .machines
+            .insert(mj_core::config::MachineId::new("renamed").unwrap(), machine);
+        assert!(!placement_no_longer_configured(
+            session.target.as_deref(),
+            &session.target_template_id,
+            session.machine_id.as_ref(),
+            &controller.config,
+        ));
         controller.config.machines.clear();
         controller.config.targets.clear();
         let ec2 = mj_core::state::TargetLocator::AwsEc2 {
@@ -1570,8 +1616,19 @@ mod tests {
         impl CommandExecutor for AwsFake {
             fn execute(&self, command: &CommandSpec) -> Result<CommandOutput> {
                 if command.program == "aws" {
+                    if command.args.iter().any(|arg| arg == "get-caller-identity") {
+                        return Ok(CommandOutput {
+                            status: 0,
+                            stdout: if self.response == Some("wrong-account") {
+                                br#"{"Account":"999"}"#.to_vec()
+                            } else {
+                                br#"{"Account":"123"}"#.to_vec()
+                            },
+                            stderr: vec![],
+                        });
+                    }
                     let state = self.response.context("injected AWS failure")?;
-                    if state == "aged-out" {
+                    if matches!(state, "aged-out" | "wrong-account") {
                         return Ok(CommandOutput { status: 254, stdout: vec![], stderr: b"An error occurred (InvalidInstanceID.NotFound) when calling the DescribeInstances operation: not found".to_vec() });
                     }
                     return Ok(CommandOutput { status: 0, stdout: format!(r#"{{"Reservations":[{{"Instances":[{{"InstanceId":"i-test","State":{{"Name":"{state}"}}}}]}}]}}"#).into_bytes(), stderr: vec![] });
@@ -1622,6 +1679,7 @@ mod tests {
             Some(mj_core::ec2_records::Ec2InstanceRef {
                 instance_id: "i-test".into(),
                 region: "us-east-1".into(),
+                account: Some("123".into()),
                 aws_profile: None,
             })
         };
@@ -1639,7 +1697,12 @@ mod tests {
             }
             assert!(matches!(result, ResumeEnvironment::Absent));
         }
-        for state in [None, Some("running"), Some("stopped")] {
+        for state in [
+            None,
+            Some("running"),
+            Some("stopped"),
+            Some("wrong-account"),
+        ] {
             assert!(matches!(
                 classify_resume_environment_with_ec2_lookup(
                     &controller,

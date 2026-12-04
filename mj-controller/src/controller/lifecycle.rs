@@ -3336,6 +3336,26 @@ impl Controller {
         )
     }
 
+    pub fn force_destroy_session_with_loss(
+        &mut self,
+        session_id: &str,
+        executor: &(impl CommandExecutor + Sync),
+        branch: BranchDisposition,
+        loss: Option<&super::environment::ConfirmedTargetLoss>,
+    ) -> Result<DestroyOutcome> {
+        if loss.is_none() {
+            return self.force_destroy_session(session_id, executor, branch);
+        }
+        self.destroy_session_with_cleanup(
+            session_id,
+            executor,
+            branch,
+            crate::database::delete_session,
+            DestroyCleanup::BestEffort,
+            loss,
+        )
+    }
+
     fn destroy_retired_harness_session(
         &self,
         session_id: &str,
@@ -3539,6 +3559,7 @@ impl Controller {
             branch,
             delete,
             DestroyCleanup::BestEffort,
+            None,
         )
     }
 
@@ -3560,6 +3581,7 @@ impl Controller {
             BranchDisposition::Keep,
             crate::database::delete_session,
             DestroyCleanup::Required,
+            None,
         )
     }
 
@@ -3570,9 +3592,10 @@ impl Controller {
         branch: BranchDisposition,
         delete: impl Fn(&str) -> Result<()>,
         cleanup: DestroyCleanup,
+        loss: Option<&super::environment::ConfirmedTargetLoss>,
     ) -> Result<DestroyOutcome> {
         let result =
-            self.force_destroy_session_steps(session_id, executor, branch, delete, cleanup);
+            self.force_destroy_session_steps(session_id, executor, branch, delete, cleanup, loss);
         if result.is_err() {
             self.settle_failed_destroy(session_id);
         }
@@ -3617,6 +3640,7 @@ impl Controller {
         branch: BranchDisposition,
         delete: impl Fn(&str) -> Result<()>,
         cleanup: DestroyCleanup,
+        loss: Option<&super::environment::ConfirmedTargetLoss>,
     ) -> Result<DestroyOutcome> {
         crate::worker_lifecycle::run_blocking(
             session_id,
@@ -3633,7 +3657,12 @@ impl Controller {
                     .with_context(|| format!("unknown session {session_id}"))?
                     .clone();
                 // Reachable workers may still hold the last refreshed source grant.
+                let placement_gone =
+                    loss.is_some_and(|loss| loss.still_matches(&session, &self.config));
                 let retired = (|| -> Result<()> {
+                    if placement_gone {
+                        return Ok(());
+                    }
                     let pending = crate::database::pending_retired_logins(session_id)?;
                     if pending.is_empty() {
                         return Ok(());
@@ -3678,12 +3707,24 @@ impl Controller {
                     {
                         super::environment::stop_borrower(session_id, &self.config, executor)
                     } else {
-                        super::environment::destroy_session_environments(
-                            &session,
-                            &self.config,
-                            executor,
-                            branch,
-                        )
+                        if loss.is_some() {
+                            super::environment::retire_inactive_environments(
+                                &session,
+                                &self.config,
+                                executor,
+                                branch,
+                                CheckoutDisposition::Remove,
+                                loss,
+                            )
+                            .map(|_| ())
+                        } else {
+                            super::environment::destroy_session_environments(
+                                &session,
+                                &self.config,
+                                executor,
+                                branch,
+                            )
+                        }
                     },
                     &session,
                     "session environment",

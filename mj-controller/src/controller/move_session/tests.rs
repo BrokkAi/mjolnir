@@ -4142,6 +4142,7 @@ mod direct_peer_route {
             .map(|(_, id, region, profile)| Ec2InstanceRef {
                 instance_id: (*id).into(),
                 region: (*region).into(),
+                account: None,
                 aws_profile: profile.map(ToOwned::to_owned),
             })
     }

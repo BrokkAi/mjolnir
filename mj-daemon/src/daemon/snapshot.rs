@@ -193,7 +193,7 @@ impl RuntimeState {
             None
         };
         let mut failure_reported = false;
-        let (changed, committed_at, loss) = loop {
+        let (changed, committed_at) = loop {
             // This timestamp is the optimistic revision of this exact write.
             let updated_at = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Nanos, true);
             let result = blocking({
@@ -202,20 +202,20 @@ impl RuntimeState {
                 let observed_updated_at = observed_updated_at.clone();
                 let updated_at = updated_at.clone();
                 move || {
-                    let (loss, _guard) = if check_removed {
+                    let _guard = if check_removed {
                         let (config, guard) = Config::load_locked()?;
                         let session =
                             mj_controller::database::read_durable_session_record(&session_id)?;
-                        let Some(loss) = session.as_ref().and_then(|session| {
+                        let Some(_loss) = session.as_ref().and_then(|session| {
                             mj_controller::controller::environment::removed_placement_loss(
                                 session, &config,
                             )
                         }) else {
-                            return Ok((None, None));
+                            return Ok(None);
                         };
-                        (Some(loss), Some(guard))
+                        Some(guard)
                     } else {
-                        (None, None)
+                        None
                     };
                     let changed = mj_controller::database::mark_session_target_missing_if_current(
                         &session_id,
@@ -223,12 +223,12 @@ impl RuntimeState {
                         &updated_at,
                         &observed_updated_at,
                     )?;
-                    Ok((changed, loss))
+                    Ok(changed)
                 }
             })
             .await;
             match result {
-                Ok((changed, loss)) => break (changed, updated_at, loss),
+                Ok(changed) => break (changed, updated_at),
                 Err(error) => {
                     if check_removed {
                         tracing::warn!(%session_id, %error, "removed-host observation deferred until configuration refresh");
@@ -263,12 +263,10 @@ impl RuntimeState {
                 })
         };
         if let Some(state) = changed.filter(|_| still_current) {
-            // A lost session has no checkpoint and no target, so its record
-            // offers nothing but Destroy. Report it once and discard it
-            // instead of leaving a tombstone behind.
-            if state == SessionState::Lost {
-                self.discard_lost_session_with_loss(session_id.to_owned(), loss)
-                    .await;
+            // Only physical missing-target evidence permits automatic discard.
+            // A removed configuration entry leaves the worker's fate unknown.
+            if state == SessionState::Lost && !check_removed {
+                self.discard_lost_session(session_id.to_owned()).await;
             } else {
                 self.push_notice(session_id, detail);
             }

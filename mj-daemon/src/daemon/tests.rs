@@ -2156,6 +2156,14 @@ async fn removed_host_observation_preserves_checkpoint_as_error() {
         SessionState::Running
     );
     inflight.clear();
+    std::fs::write(
+        &config_path,
+        "version = 1\n[machines.renamed]\nkind = \"ssh\"\nhost = \"removed.example.test\"\n",
+    )
+    .unwrap();
+    state.reload_controller().await.unwrap();
+    super::process::enqueue_removed_hosts(&state, &mut tasks, &mut inflight);
+    assert!(tasks.is_empty());
     std::fs::write(&config_path, "").unwrap();
     state.reload_controller().await.unwrap();
     let admission = state
@@ -2199,6 +2207,23 @@ async fn removed_host_observation_preserves_checkpoint_as_error() {
     while let Some(result) = tasks.join_next().await {
         result.unwrap();
     }
+    assert_eq!(
+        mj_controller::database::read_durable_session_record(&disposable.id)
+            .unwrap()
+            .unwrap()
+            .state,
+        SessionState::Lost
+    );
+    state.discard_lost_session(disposable.id.clone()).await;
+    assert!(
+        mj_controller::database::read_durable_session_record(&disposable.id)
+            .unwrap()
+            .is_some()
+    );
+    state
+        .force_destroy_session(disposable.id.clone(), BranchDisposition::Keep)
+        .await
+        .unwrap();
     assert!(
         mj_controller::database::read_durable_session_record(&disposable.id)
             .unwrap()

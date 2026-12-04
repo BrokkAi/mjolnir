@@ -461,15 +461,34 @@ impl RuntimeState {
     /// discard work. A teardown that fails leaves the row where it is, with
     /// its cause, and says so.
     pub(crate) async fn discard_lost_session(self: &Arc<Self>, session_id: String) {
-        self.discard_lost_session_with_loss(session_id, None).await;
-    }
-
-    pub(super) async fn discard_lost_session_with_loss(
-        self: &Arc<Self>,
-        session_id: String,
-        loss: Option<mj_controller::controller::environment::ConfirmedTargetLoss>,
-    ) {
         let short = mj_core::state::short_id(&session_id).to_owned();
+        let removed = blocking({
+            let session_id = session_id.clone();
+            move || {
+                let controller = Controller::load()?;
+                Ok(controller
+                    .state
+                    .sessions
+                    .get(&session_id)
+                    .is_some_and(|session| {
+                        mj_controller::controller::environment::placement_no_longer_configured(
+                            session.target.as_deref(),
+                            &session.target_template_id,
+                            session.machine_id.as_ref(),
+                            &controller.config,
+                        )
+                    }))
+            }
+        })
+        .await;
+        match removed {
+            Ok(false) => {}
+            Ok(true) => return,
+            Err(error) => {
+                tracing::warn!(%session_id, %error, "could not check removed host before lost-session cleanup");
+                return;
+            }
+        }
         match self.loss_affected_worker_is_attached(&session_id).await {
             Ok(true) => return,
             Err(error) => {
@@ -490,7 +509,7 @@ impl RuntimeState {
                         &controller.config,
                     )
                 {
-                    return Ok(None);
+                    anyhow::bail!("host removed from configuration; keeping lost session");
                 }
                 let checkout = match controller.state.checkout(&session_id)? {
                     mj_core::state::Checkout::ManagedWorktree { worktree, .. }
@@ -535,7 +554,7 @@ impl RuntimeState {
                 LifecycleKind::DestroyStopped,
                 BranchDisposition::Keep,
                 CheckoutDisposition::KeepWhenDirty,
-                loss,
+                None,
             )
             .await
         {
@@ -780,6 +799,22 @@ impl RuntimeState {
             move |state, session_id, control, _session_admission| async move {
                 let _live_sync = state.session_manager.hold_live_sync(&session_id).await?;
                 let mut controller = Controller::load()?;
+                if kind == LifecycleKind::DestroyStopped {
+                    let session = controller
+                        .state
+                        .sessions
+                        .get(&session_id)
+                        .context("session disappeared before lost cleanup")?;
+                    ensure!(
+                        !mj_controller::controller::environment::placement_no_longer_configured(
+                            session.target.as_deref(),
+                            &session.target_template_id,
+                            session.machine_id.as_ref(),
+                            &controller.config,
+                        ),
+                        "host removed from configuration; keeping lost session"
+                    );
+                }
                 if let Some(loss) = loss.as_ref() {
                     ensure!(
                         !state.loss_affected_worker_is_attached(&session_id).await?,
@@ -952,8 +987,8 @@ impl RuntimeState {
             branch,
             kind,
             requested_session_id,
-            index,
-            request,
+            (index, request),
+            None,
         )
         .await
     }
@@ -980,6 +1015,17 @@ impl RuntimeState {
         kind: LifecycleKind,
         requested_session_id: Option<&str>,
     ) -> Result<()> {
+        self.stop_subagents_with_loss(children, kind, requested_session_id, None)
+            .await
+    }
+
+    async fn stop_subagents_with_loss(
+        self: &Arc<Self>,
+        children: Vec<String>,
+        kind: LifecycleKind,
+        requested_session_id: Option<&str>,
+        loss: Option<mj_controller::controller::environment::ConfirmedTargetLoss>,
+    ) -> Result<()> {
         use futures::stream::StreamExt as _;
 
         // Bound fan-out to the host's logical parallelism: a tree with 1,700+
@@ -992,6 +1038,7 @@ impl RuntimeState {
             .map(|child_id| {
                 let requested =
                     requested_session_id.map_or_else(|| child_id.clone(), str::to_owned);
+                let loss = loss.clone();
                 async move {
                     // A sub-agent borrows its parent's worker and never owns a
                     // managed worktree, so it has no branch of its own to keep.
@@ -1000,6 +1047,7 @@ impl RuntimeState {
                         BranchDisposition::Keep,
                         kind,
                         requested,
+                        loss,
                     )
                     .await
                     .with_context(|| format!("stop sub-agent {child_id}"))
@@ -1025,6 +1073,7 @@ impl RuntimeState {
         branch: BranchDisposition,
         kind: LifecycleKind,
         requested_session_id: String,
+        loss: Option<mj_controller::controller::environment::ConfirmedTargetLoss>,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<()>> + Send + '_>> {
         Box::pin(async move {
             let started = self
@@ -1033,9 +1082,9 @@ impl RuntimeState {
                     branch,
                     kind,
                     requested_session_id,
-                    false,
                     // This child continues its parent's accepted teardown.
-                    DestroyRequest::Accepted,
+                    (false, DestroyRequest::Accepted),
+                    loss,
                 )
                 .await?;
             Self::wait_lifecycle_result(started.result).await?;
@@ -1049,9 +1098,10 @@ impl RuntimeState {
         branch: BranchDisposition,
         kind: LifecycleKind,
         requested_session_id: String,
-        index: bool,
-        request: DestroyRequest,
+        operation: (bool, DestroyRequest),
+        inherited_loss: Option<mj_controller::controller::environment::ConfirmedTargetLoss>,
     ) -> Result<StartedLifecycle> {
+        let (index, request) = operation;
         let key = serde_json::to_string(&(
             kind.label(),
             matches!(branch, BranchDisposition::Delete),
@@ -1076,6 +1126,24 @@ impl RuntimeState {
                 Some(acceptance),
                 move |state, session_id, control, _session_admission| async move {
                     let _accepted_work = accepted_work;
+                    let loss = if inherited_loss.is_some() {
+                        inherited_loss
+                    } else if kind == LifecycleKind::ForceDestroy && requested_session_id == session_id {
+                        let candidate = blocking({
+                            let session_id = session_id.clone();
+                            move || {
+                                let controller = Controller::load()?;
+                                Ok(controller.state.sessions.get(&session_id).and_then(|session| {
+                                    mj_controller::controller::environment::removed_placement_loss(session, &controller.config)
+                                }))
+                            }
+                        }).await?;
+                        if candidate.is_some() && state.loss_affected_worker_is_attached(&session_id).await? {
+                            None
+                        } else {
+                            candidate
+                        }
+                    } else { None };
                     let retired = blocking({
                         let session_id = session_id.clone();
                         move || {
@@ -1127,7 +1195,7 @@ impl RuntimeState {
                             state.index_before_destroy(&session_id).await;
                         }
                         state
-                            .stop_subagents(children, kind, Some(&requested_session_id))
+                            .stop_subagents_with_loss(children, kind, Some(&requested_session_id), loss.clone())
                             .await?;
                         if !retired {
                             let exists = blocking({
@@ -1158,7 +1226,7 @@ impl RuntimeState {
                             let outcome = if kind == LifecycleKind::StopSubagent {
                                 controller.stop_subagent(&session_id, &executor)?
                             } else {
-                                controller.force_destroy_session(&session_id, &executor, branch)?
+                                controller.force_destroy_session_with_loss(&session_id, &executor, branch, loss.as_ref())?
                             };
                             for warning in outcome.warnings {
                                 if requested_session_id != session_id {
