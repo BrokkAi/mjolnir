@@ -14,7 +14,7 @@ Child benchmark tasks need their starting checkout, not their parent's previous 
 - [x] Validate Git fixtures (2), MCP serialization (41), controller registration (1), metadata preservation (1) and schema upgrades (78).
 - [x] Final fixture reruns pass (2 Git, 20 worker observations).
 - [x] Validate reviewed path handling and timeout cleanup (2), and daemon API propagation (1).
-- [ ] Obtain final review and push.
+- [x] Complete final review, merge upstream without conflicts, and prepare publication on master.
 
 ## Context and Orientation
 
@@ -54,7 +54,7 @@ Capture in the parent's MCP process because it has direct access to the child's 
 
 ## Outcomes & Retrospective
 
-Implementation complete. Shared collection supplies spawn and turn-end SHA/branch/dirty facts without reading subjects; resolved category supplies task type. Validation has passed the Git, MCP, controller, preservation and migration checks; all targeted checks pass (144 tests across Git, worker, MCP, controller, store and API); final review and push remain.
+Implementation complete. Shared collection supplies spawn and turn-end SHA/branch/dirty facts without reading subjects; resolved category supplies task type. Validation has passed the Git, MCP, controller, preservation and migration checks; all targeted checks pass (144 tests across Git, worker, MCP, controller, store and API); final review is clean and publication follows this receipt.
 
 Revision note: user additionally requested task type. Store the existing resolved accounting category in the immutable record, without a second classifier.
 
@@ -71,3 +71,5 @@ User scope correction: remove commit subjects from both turn-end and spawn obser
 Subject-removal validation: 2 real-Git/path/timeout cases, 1 mailbox golden, and 18 remaining worker observation cases pass. Exact historical HEAD serialization is preserved for journal digest verification. Daemon test-fixture compilation and review are the remaining checks before publication.
 
 Rolling-upgrade review: keep a fixed unavailable wire marker for older parent workers that require the historical subject field on child-finish mail. The shared constructor owns this compatibility representation. Extend the real-Git capture regression through the former strict HEAD decoder; no Git subject collection or subject rendering returns.
+
+Final receipt 2026-12-04T17:22:25.471671+00:00: subject-removal checks passed (2 real-Git/compatibility/timeout tests, 1 report golden, 18 worker observation tests), affected daemon fixtures compile, and review of the subject-removal delta is clean. Historical journal content and older-parent completion admission remain compatible. Upstream history merged without conflicts; its Rust changes concern parking/replacement ownership, not the changed observation or serialization paths. Publication to master and platform CI follow this documentation commit. #1748 is resolved by eliminating subject collection; #1749 remains a separate shared-collector submodule follow-up.
