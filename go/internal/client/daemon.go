@@ -3079,6 +3079,14 @@ func (c *DaemonClient) CancelLifecycle(ctx context.Context, sessionID string) er
 	return api.CancelLifecycle(ctx, sessionID)
 }
 
+func (c *DaemonClient) CancelMove(ctx context.Context, sessionID string, operationID *string) error {
+	api, err := c.HTTP(ctx)
+	if err != nil {
+		return err
+	}
+	return api.CancelMove(ctx, sessionID, operationID)
+}
+
 func (c *DaemonClient) Stop(ctx context.Context) error {
 	reply, err := c.Request(ctx, DaemonActionStop{})
 	return daemonExpectDone(reply, err, "unexpected stop reply")

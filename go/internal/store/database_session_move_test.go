@@ -99,6 +99,63 @@ func moveTestSet(value any, member any, keys ...string) any {
 	return object
 }
 
+// Cancellation and close intent name exactly one operation, so a stale
+// caller can never mutate a newer row for the same session.
+func TestMoveCancellationAndCloseIntentAreScopedToOneOperation(t *testing.T) {
+	const child = "MJ_TEST_SCOPED_MOVE_CANCEL"
+	if _, ok := os.LookupEnv(child); !ok {
+		root := t.TempDir()
+		targets.NewIsolatedTest(targets.TestName(
+			"mj_store::database::session_move::tests",
+			"TestMoveCancellationAndCloseIntentAreScopedToOneOperation",
+		)).
+			Env(child, "1").
+			Env("MJ_INSTANCE", "scoped-move-cancel").
+			IsolatedStore(root).
+			Run()
+		return
+	}
+	writer := InstallIsolatedTestWriter()
+	defer writer.Shutdown()
+	record := session("scoped-move", "project")
+	dtOK(t, SaveSession(&record))
+	first := moveTestOperation(&record)
+	first.OperationID = "move-first"
+	first.Phase = core.MovePhaseCapturing
+	first.InPlace = true
+	dtOK(t, SaveMoveOperation(&first))
+	dtTrue(t, !dtMust(MoveHasCloseRequest(record.ID, "move-first")))
+
+	connection := dtOpenReader(t, DatabasePath())
+	dtMust(connection.Exec(`UPDATE session_moves SET close_requested_operation_id='move-first'
+                 WHERE session_id=?1`, record.ID))
+	dtTrue(t, dtMust(MoveHasCloseRequest(record.ID, "move-first")))
+	dtTrue(t, !dtMust(MoveHasCloseRequest(record.ID, "move-second")))
+
+	// A newer row replaces the old one; a stale cancellation must not flip
+	// the new row's flag.
+	second := moveTestOperation(&record)
+	second.OperationID = "move-second"
+	second.Phase = core.MovePhaseCapturing
+	second.InPlace = true
+	dtOK(t, SaveMoveOperation(&second))
+	dtOK(t, RequestMoveCancellationForOperation(record.ID, "move-first"))
+	saved := dtMust(LoadMoveOperation(record.ID))
+	if saved == nil {
+		t.Fatal("called unwrap on a None value")
+	}
+	dtEqual(t, saved.OperationID, "move-second")
+	dtTrue(t, !saved.CancellationRequested)
+	dtTrue(t, !dtMust(MoveHasCloseRequest(record.ID, "move-second")))
+
+	dtOK(t, RequestMoveCancellationForOperation(record.ID, "move-second"))
+	saved = dtMust(LoadMoveOperation(record.ID))
+	if saved == nil {
+		t.Fatal("called unwrap on a None value")
+	}
+	dtTrue(t, saved.CancellationRequested)
+}
+
 func TestSchemaPreservesLegacyMoveOrchestratorChoices(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "legacy-move.sqlite")
 	source := session("source", "project")

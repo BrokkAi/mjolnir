@@ -97,6 +97,18 @@ func (v *RestartSessionRequest) UnmarshalJSON(data []byte) error {
 	return daemonDecodeStruct(data, (*plain)(v), false)
 }
 
+// CancelMoveRequest names the exact Move a move-scoped cancel may stop. The
+// daemon refuses a stale operation id instead of cancelling whatever owns
+// the session now.
+type CancelMoveRequest struct {
+	OperationID *string `json:"operation_id,omitempty"`
+}
+
+func (v *CancelMoveRequest) UnmarshalJSON(data []byte) error {
+	type plain CancelMoveRequest
+	return daemonDecodeStruct(data, (*plain)(v), false)
+}
+
 type MoveSourcesRequest struct {
 	CleanupOperationID *string `json:"cleanup_operation_id"`
 }
@@ -429,6 +441,20 @@ func (c *HttpDaemonClient) CancelLifecycle(ctx context.Context, sessionID string
 	path, err := sessionPath(sessionID, "/lifecycle/cancel")
 	if err != nil {
 		return err
+	}
+	return c.PostEmptyNoContent(ctx, path)
+}
+
+// CancelMove cancels only a Move. A dedicated endpoint makes an older
+// daemon fail visibly with 404 instead of ignoring the scope and cancelling
+// whatever unrelated lifecycle happens to be running.
+func (c *HttpDaemonClient) CancelMove(ctx context.Context, sessionID string, operationID *string) error {
+	path, err := sessionPath(sessionID, "/move/cancel")
+	if err != nil {
+		return err
+	}
+	if operationID != nil {
+		return c.PostJSONNoContent(ctx, path, &CancelMoveRequest{OperationID: operationID})
 	}
 	return c.PostEmptyNoContent(ctx, path)
 }

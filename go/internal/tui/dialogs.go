@@ -1973,7 +1973,7 @@ func (d *DashboardState) activateConfirmationButton(confirmation Confirmation, i
 		case 4:
 			if c.Operation.AwaitsWorkerReload() && !c.Operation.QueueAdmissionStarted {
 				d.CancelModal()
-				return DashboardActionCancelMove{SessionID: c.Operation.Selection.SessionID}
+				return DashboardActionCancelMove{SessionID: c.Operation.Selection.SessionID, OperationID: c.Operation.OperationID}
 			}
 		}
 	}

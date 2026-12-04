@@ -1418,7 +1418,7 @@ func moveSession(ctx context.Context, args moveArgs) error {
 			return fmt.Errorf("connect to move daemon: %w", err)
 		}
 		defer daemon.Close()
-		if err := daemon.CancelLifecycle(ctx, args.session); err != nil {
+		if err := daemon.CancelMove(ctx, args.session, nil); err != nil {
 			return err
 		}
 		if args.json {

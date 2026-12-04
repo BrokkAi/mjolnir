@@ -554,7 +554,8 @@ type DashboardActionResumeMove struct {
 // DashboardActionCancelMove cancels a dormant in-place Move whose lifecycle
 // is no longer running.
 type DashboardActionCancelMove struct {
-	SessionID string
+	SessionID   string
+	OperationID string
 }
 
 type DashboardActionPreflightResumeRepositories struct {
