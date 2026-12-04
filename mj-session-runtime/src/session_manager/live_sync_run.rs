@@ -377,6 +377,7 @@ async fn run_live_sync_inner(
             crate::database::PublishOutcome::Published {
                 generation, published_at_ms, replaced_build_dir, ..
             } => {
+                mj_core::test_hooks::reach_test_hook("live_sync_published_before_cleanup")?;
                 if let Some(old) = replaced_build_dir
                     && let Err(error) = tokio::fs::remove_dir_all(layout.session_mirror_build_dir(&session_id, &old)).await
                 {

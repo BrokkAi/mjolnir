@@ -5,9 +5,12 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import hashlib
+import json
 import os
 import pathlib
 import signal
+import sqlite3
 import sys
 import threading
 import time
@@ -22,6 +25,7 @@ HOOKS = [
     "config_replacement_before_reference_migration",
     "lifecycle_reservation_before_result_publication",
     "relay_projection_before_revision_publication",
+    "live_sync_published_before_cleanup",
 ]
 
 
@@ -245,6 +249,32 @@ def run_hook(lab: Lab, hook: str) -> None:
         return
 
     start_session(lab, title)
+
+    if hook == "live_sync_published_before_cleanup":
+        crash_and_restart_daemon(lab, hook, port, 1)
+        session = wait_session(lab, title, {"running"})
+        session_id = str(session["id"])
+        with sqlite3.connect(f"file:{lab.data / 'mj.sqlite3'}?mode=ro", uri=True) as db:
+            row = db.execute("SELECT build_dir, manifest_json FROM session_mirrors WHERE session_id=?", (session_id,)).fetchone()
+        if row is None:
+            raise ScenarioFailure("published generation disappeared after restart")
+        build, manifest_json = row
+        directory = lab.data / "session-mirrors" / session_id
+        manifest = json.loads(manifest_json)
+        if json.loads((directory / build / "manifest.json").read_text()) != manifest:
+            raise ScenarioFailure("published manifest differs from durable build")
+        for entry in manifest["files"]:
+            data = (directory / entry["storage"]).read_bytes()[:entry["len"]]
+            if len(data) != entry["len"]:
+                raise ScenarioFailure(f"truncated published file: {entry['path']}")
+            if entry["sha256"] and hashlib.sha256(data).hexdigest() != entry["sha256"]:
+                raise ScenarioFailure(f"published hash mismatch: {entry['path']}")
+            if entry["chunk_hashes"]:
+                chunks = [hashlib.sha256(data[i:i + 1048576]).hexdigest() for i in range(0, len(data), 1048576)]
+                if chunks != entry["chunk_hashes"]:
+                    raise ScenarioFailure(f"published chunk mismatch: {entry['path']}")
+        lab.record_action("restart-validated", hook=hook, build=build)
+        return
 
     if hook == "journal_append_before_snapshot_publication":
         pid = wait_hook(lab, hook)
