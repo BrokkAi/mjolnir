@@ -116,6 +116,13 @@ type GithubSubscribeResult struct {
 // participant. It never demotes a subscription the session already holds as
 // the item's creator.
 func SubscribeSession(ctx context.Context, host GithubWatchHost, sessionID, target string) (GithubSubscribeResult, error) {
+	return SubscribeSessionAt(ctx, host, sessionID, target, nil)
+}
+
+// SubscribeSessionAt is SubscribeSession for a request the daemon took at
+// requestedAtMs (nil, or not positive, for now): a replay after a daemon
+// handoff keeps the original subscription cutoff.
+func SubscribeSessionAt(ctx context.Context, host GithubWatchHost, sessionID, target string, requestedAtMs *int64) (GithubSubscribeResult, error) {
 	snapshot := host.GithubWatchSnapshot()
 	if !snapshot.Enabled {
 		return GithubSubscribeResult{}, errors.New("GitHub Watch is disabled in Mjolnir configuration.")
@@ -178,9 +185,18 @@ func SubscribeSession(ctx context.Context, host GithubWatchHost, sessionID, targ
 	if !clear.ok {
 		return GithubSubscribeResult{}, errors.New("session not found")
 	}
-	// Captured before hydration, so comments or state changes arriving while
-	// the GitHub API call is in flight stay eligible on the next poll.
-	requestedAt := time.Now().UTC().Format("2006-01-02T15:04:05Z")
+	// Captured before hydration (preferring the durable request timestamp so
+	// a replay after a daemon handoff keeps the original cutoff), so
+	// comments or state changes arriving while the GitHub API call is in
+	// flight stay eligible on the next poll.
+	requestedAtTime := time.Now().UTC()
+	if requestedAtMs != nil && *requestedAtMs > 0 {
+		// Whole seconds, as the cutoff is written.
+		if at := time.UnixMilli(*requestedAtMs - *requestedAtMs%1000).UTC(); at.Year() <= core.ChronoMaxYear {
+			requestedAtTime = at
+		}
+	}
+	requestedAt := formatSecondsZ(requestedAtTime)
 	control := newPollControl(host.GithubEventsEnabled)
 	// The requesting session's own credential authorizes the item: never the
 	// repository's. A session without GitHub credentials, or whose
@@ -235,6 +251,13 @@ func SubscribeSession(ctx context.Context, host GithubWatchHost, sessionID, targ
 		return GithubSubscribeResult{}, errors.New("session was cleared or closed before the subscription could be saved")
 	}
 	return result, nil
+}
+
+// formatSecondsZ is chrono's `to_rfc3339_opts(SecondsFormat::Secs, true)` of
+// a UTC time.
+func formatSecondsZ(t time.Time) string {
+	t = t.UTC()
+	return core.FormatChronoYear(t.Year()) + t.Format("-01-02T15:04:05Z")
 }
 
 // isSubscriptionOwner is whether session can hold GitHub subscriptions: it
@@ -439,6 +462,7 @@ func pollCycle(ctx context.Context, host GithubWatchHost, snapshot GithubWatchSn
 		if err != nil {
 			return err
 		}
+		authenticated := token != nil
 		api, err := newGithubAPIWithControl(config.APIBase, token, control)
 		if err != nil {
 			return err
@@ -454,17 +478,39 @@ func pollCycle(ctx context.Context, host GithubWatchHost, snapshot GithubWatchSn
 				return err
 			}
 			for _, watch := range watches {
-				if _, err := hydrateItem(ctx, api, owner, repo, watch.Number); err != nil {
-					if isGithubEventsDisabled(err) {
+				_, hydrateErr := hydrateItem(ctx, api, owner, repo, watch.Number)
+				// A repository credential the public repository rejects
+				// must not silence its notifications: read it anonymously.
+				if authenticated && hydrateErr != nil && isAccessDenied(hydrateErr) {
+					publicAPI, err := newGithubAPIWithControl(config.APIBase, nil, control)
+					if err != nil {
 						return err
 					}
-					if !isGone(err) {
-						slog.Warn("GitHub watch refresh failed", "error", err.Error(), "number", watch.Number)
+					_, retryErr := hydrateItem(ctx, publicAPI, owner, repo, watch.Number)
+					if retryErr == nil {
+						api = publicAPI
+						authenticated = false
+					}
+					hydrateErr = retryErr
+				}
+				if hydrateErr != nil {
+					if isGithubEventsDisabled(hydrateErr) {
+						return hydrateErr
+					}
+					if !isGone(hydrateErr) {
+						slog.Warn("GitHub watch refresh failed", "error", hydrateErr.Error(), "number", watch.Number)
 					}
 				}
 			}
 		}
-		return pollRepositoryTimelines(ctx, owner, repo, api, activeWorkersByOwner)
+		var publicFallback *githubAPI
+		if authenticated {
+			publicFallback, err = newGithubAPIWithControl(config.APIBase, nil, control)
+			if err != nil {
+				return err
+			}
+		}
+		return pollRepositoryTimelinesWithFallback(ctx, owner, repo, api, publicFallback, activeWorkersByOwner)
 	})
 	for _, err := range timelines {
 		if err != nil {
@@ -967,18 +1013,23 @@ func acquireRepository(ctx context.Context, owner, repo, from string, until *str
 // pollRepositoryTimelines reads the timelines of the repository's watched
 // items. activeWorkersByOwner is each subscriber's live workers; it is only
 // read.
-func pollRepositoryTimelines(ctx context.Context, owner, repo string, api *githubAPI, activeWorkersByOwner map[string][]string) error {
+// pollRepositoryTimelinesWithFallback polls each watched item's timeline
+// with api. When the repository's credential is refused, the same call is
+// retried anonymously through publicFallback (nil when api already is
+// anonymous); once that succeeds the rest of the poll stays anonymous.
+func pollRepositoryTimelinesWithFallback(ctx context.Context, owner, repo string, api *githubAPI, publicFallback *githubAPI, activeWorkersByOwner map[string][]string) error {
 	watches, err := blockingDB(func() ([]store.GithubItemWatch, error) {
 		return store.LoadGithubWatches(owner, repo)
 	})
 	if err != nil {
 		return err
 	}
+	activeAPI, fallback := api, publicFallback
 	for _, watch := range watches {
 		if ctx.Err() != nil {
 			break
 		}
-		if err := api.control.checkEnabled(); err != nil {
+		if err := activeAPI.control.checkEnabled(); err != nil {
 			return err
 		}
 		if watch.RecordedUpdatedAt == nil {
@@ -988,7 +1039,16 @@ func pollRepositoryTimelines(ctx context.Context, owner, repo string, api *githu
 			continue
 		}
 		number := watch.Number
-		if err := pollItemTimeline(ctx, watch, api, activeWorkersByOwner); err != nil {
+		polled := pollItemTimeline(ctx, watch, activeAPI, activeWorkersByOwner)
+		if polled != nil && isAccessDenied(polled) && fallback != nil {
+			retry := pollItemTimeline(ctx, watch, fallback, activeWorkersByOwner)
+			if retry == nil {
+				activeAPI = fallback
+				fallback = nil
+			}
+			polled = retry
+		}
+		if err := polled; err != nil {
 			if isGithubEventsDisabled(err) {
 				return err
 			}

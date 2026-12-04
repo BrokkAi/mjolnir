@@ -25,7 +25,10 @@ func liveSyncSHA(data string) string {
 func TestLiveSyncTrimsPartialZstdFrame(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "log.zstd")
-	encoder := checkpointMust(zstd.NewWriter(nil))(t)
+	// libzstd's encode_all, which Rust builds the frames with, writes no
+	// content checksum; with klauspost's default checksum the cut would take
+	// only checksum bytes and never reach a block.
+	encoder := checkpointMust(zstd.NewWriter(nil, zstd.WithEncoderCRC(false)))(t)
 	defer encoder.Close()
 	first := encoder.EncodeAll([]byte("first\n"), nil)
 	second := encoder.EncodeAll([]byte("second\n"), nil)
