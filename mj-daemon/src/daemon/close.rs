@@ -1178,14 +1178,19 @@ impl RuntimeState {
             )
             .await;
         if let Err(error) = &result
-            && error.downcast_ref::<mj_controller::controller::lifecycle::LifecycleFailureReason>()
-                != Some(
-                    &mj_controller::controller::lifecycle::LifecycleFailureReason::SuspendPending,
-                )
             && let Some(accepted) = accepted_record
         {
+            let pending = error
+                .downcast_ref::<mj_controller::controller::lifecycle::LifecycleFailureReason>()
+                == Some(
+                    &mj_controller::controller::lifecycle::LifecycleFailureReason::SuspendPending,
+                );
             let id = session_id.clone();
             let restored = blocking(move || {
+                // A published generation remains recovery-owned if worker restart failed.
+                if pending && mj_controller::database::load_suspend_generation(&id)?.is_some() {
+                    return Ok(());
+                }
                 let Some(mut durable) = mj_controller::database::read_durable_session_record(&id)?
                 else {
                     return Ok(());
