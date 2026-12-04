@@ -1099,18 +1099,8 @@ pub fn accept_resumed_session(
     container_size: Option<(&str, HostContainerSize)>,
     requests: &SessionResumeOptions,
 ) -> Result<()> {
-    accept_resumed_session_with_move(session, container_size, requests, None)
-}
-
-pub fn accept_resumed_session_with_move(
-    session: &SessionRecord,
-    container_size: Option<(&str, HostContainerSize)>,
-    requests: &SessionResumeOptions,
-    selection: Option<&mj_core::state::MoveSelection>,
-) -> Result<()> {
     let session = session.clone();
     let requests = requests.clone();
-    let selection = selection.cloned();
     let container_size = container_size.map(|(host, size)| (host.to_owned(), size));
     submit_database_write("accept resumed session", move |_| {
         save_resumed_session_in_environment_to(
@@ -1122,7 +1112,6 @@ pub fn accept_resumed_session_with_move(
             None,
             Some(&requests),
             None,
-            selection.as_ref(),
         )
     })
 }
@@ -1132,7 +1121,7 @@ pub(super) fn save_resumed_session_to(
     session: &SessionRecord,
     container_size: Option<(&str, HostContainerSize)>,
 ) -> Result<()> {
-    save_resumed_session_in_environment_to(path, session, container_size, None, None, None, None)
+    save_resumed_session_in_environment_to(path, session, container_size, None, None, None)
 }
 
 pub fn restore_resumed_session(session: &SessionRecord, environment_id: &str) -> Result<()> {
@@ -1144,7 +1133,6 @@ pub fn restore_resumed_session(session: &SessionRecord, environment_id: &str) ->
             &session,
             None,
             Some(&environment_id),
-            None,
             None,
             None,
         )
@@ -1170,7 +1158,6 @@ pub fn settle_superseded_move_source(
             environment_id.as_deref(),
             None,
             Some((&operation_id, suspended)),
-            None,
         )
     })
 }
@@ -1182,7 +1169,6 @@ fn save_resumed_session_in_environment_to(
     environment_id: Option<&str>,
     requests: Option<&SessionResumeOptions>,
     close_move: Option<(&str, bool)>,
-    selection: Option<&mj_core::state::MoveSelection>,
 ) -> Result<()> {
     validate_session_record(session)?;
     let mut connection = open(path)?;
@@ -1220,29 +1206,6 @@ fn save_resumed_session_in_environment_to(
             requests.resource_allocation.as_ref().map(Some),
             requests.additional_mounts.as_deref(),
         )?;
-    }
-    if let Some(selection) = selection {
-        if selection.clear_resource_allocation {
-            super::state_io::update_container_requests(&tx, &session.id, Some(None), None)?;
-        }
-        if let Some(policy) = &selection.subagents {
-            tx.execute(
-                "UPDATE sessions SET subagents=?2 WHERE session_id=?1",
-                params![session.id, serde_json::to_string(policy)?],
-            )?;
-        }
-        if let Some(oracle) = selection.oracle {
-            tx.execute(
-                "UPDATE sessions SET oracle=?2 WHERE session_id=?1",
-                params![session.id, oracle],
-            )?;
-        }
-        if let Some(choice) = &selection.oracle_choice {
-            tx.execute(
-                "UPDATE sessions SET oracle_choice=?2 WHERE session_id=?1",
-                params![session.id, serde_json::to_string(choice)?],
-            )?;
-        }
     }
     tx.execute(
         "UPDATE sessions SET native_session_id = ?2, container_workspace = ?3,

@@ -6607,13 +6607,10 @@ fn move_recovery_review_shows_checkpoint_time() {
     let mut dashboard = dashboard_with_session(running_session());
     let request_id = open_move_review(&mut dashboard);
     let mut preparation = move_preparation();
-    preparation.mark_source_recovery(
-        mj_core::state::MoveRecoveryNotice {
-            created_at: "2026-12-04T12:00:00Z".into(),
-            live_checkpoint: true,
-        },
-        "mirror:1",
-    );
+    preparation.source_recovery = Some(mj_core::state::MoveRecoveryNotice {
+        created_at: "2026-12-04T12:00:00Z".into(),
+        live_checkpoint: true,
+    });
     assert!(dashboard.apply_move_preparation(request_id, preparation));
     let lines = captured_drawn(&mut dashboard, 140, 40).join("\n");
     assert!(lines.contains("2026-12-04T12:00:00Z"), "{lines}");

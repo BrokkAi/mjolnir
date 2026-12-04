@@ -1624,6 +1624,12 @@ async fn move_session(args: MoveArgs) -> Result<()> {
             return Err(with_clear_resources_hint(error, sized_by_flags)).context("prepare move");
         }
     };
+    if let Some(hint) = preparation.recovery_hint() {
+        if args.json {
+            print_move_json(&move_error_outcome(&preparation, hint.clone()))?;
+        }
+        anyhow::bail!("{hint}");
+    }
     if args.dry_run {
         if args.json {
             println!("{}", serde_json::to_string_pretty(&preparation)?);
@@ -1700,19 +1706,6 @@ async fn move_session(args: MoveArgs) -> Result<()> {
         (None, None, _, false) => Some(prompt_queue_choice(pending).await?),
     };
 
-    if !args.json
-        && let Some(recovery) = &preparation.source_recovery
-    {
-        let kind = if recovery.live_checkpoint {
-            "live checkpoint"
-        } else {
-            "checkpoint archive"
-        };
-        eprintln!(
-            "Source host is gone. Restore from the {kind} taken at {}; later work is not included.",
-            recovery.created_at
-        );
-    }
     print_move_conversion(&preparation);
     if !args.json {
         print_move_destination_size(&preparation);

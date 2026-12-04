@@ -106,7 +106,6 @@ impl RuntimeState {
     async fn reserve_container_capacity_for_move(
         self: &Arc<Self>,
         request: &MoveSessionRequest,
-        source_lost: bool,
     ) -> Result<Option<capacity::ContainerCapacityLease>> {
         let selection = &request.preparation.selection;
         let (target_id, allocation, source, in_place) = {
@@ -125,14 +124,13 @@ impl RuntimeState {
             let previous = owner
                 .committed()
                 .and_then(|committed| committed.moves.get(&source.id));
-            let in_place = !source_lost
-                && mj_controller::controller::move_session::move_in_place_for_record(
-                    source,
-                    selection,
-                    &controller.config.targets,
-                    previous,
-                )
-                .map_err(|error| anyhow::Error::new(Refusal::precondition(error.to_string())))?;
+            let in_place = mj_controller::controller::move_session::move_in_place_for_record(
+                source,
+                selection,
+                &controller.config.targets,
+                previous,
+            )
+            .map_err(|error| anyhow::Error::new(Refusal::precondition(error.to_string())))?;
             let allocation = if selection.clear_resource_allocation {
                 None
             } else {
@@ -221,7 +219,49 @@ impl RuntimeState {
         } else {
             None
         };
-        let snapshot = if source_active && loss.is_none() {
+        if let Some(loss) = loss {
+            return blocking(move || {
+                let controller = Controller::load()?;
+                let source = controller
+                    .state
+                    .sessions
+                    .get(&selection.session_id)
+                    .context("Move session is missing")?;
+                ensure!(
+                    loss.still_matches(source, &controller.config),
+                    "source placement changed; prepare Move again"
+                );
+                let notice = mj_controller::controller::resume::move_recovery_source(
+                    &controller,
+                    &selection.session_id,
+                )?
+                .notice;
+                Ok(MovePreparation {
+                    container_upgrade: None,
+                    destination_checks: Default::default(),
+                    route_preview: None,
+                    suspend_preflight: None,
+                    skip_keep_sizes: Vec::new(),
+                    source_unavailable: true,
+                    source_recovery: Some(notice),
+                    in_place: false,
+                    stops_subagents: false,
+                    conversion: None,
+                    source_profile_id: source.last_profile.clone(),
+                    source_target_template_id: source.target_template_id.clone(),
+                    selection,
+                    sized_by_destination_default: false,
+                    cross_harness: false,
+                    active: false,
+                    queued_commands: Vec::new(),
+                    locked_queue: None,
+                    fingerprint: String::new(),
+                    operation_id: String::new(),
+                })
+            })
+            .await;
+        }
+        let snapshot = if source_active {
             mj_controller::controller::move_session::refresh_move_source(
                 &self.session_manager,
                 &selection.session_id,
@@ -235,50 +275,16 @@ impl RuntimeState {
             .get()
             .expect("catalog installed before serving")
             .clone();
-        let preparation_loss = loss.clone();
         let mut preparation = blocking(move || {
             let controller = Controller::load()?;
-            mj_core::runtime::block_on(async {
-                if let Some(loss) = preparation_loss.as_ref() {
-                    controller
-                        .prepare_recovery_move_session(&catalog, selection, &ProcessExecutor, loss)
-                        .await
-                } else {
-                    controller
-                        .prepare_move_session_controlled(&catalog, selection, &ProcessExecutor)
-                        .await
-                }
-            })
+            mj_core::runtime::block_on(controller.prepare_move_session_controlled(
+                &catalog,
+                selection,
+                &ProcessExecutor,
+            ))
         })
         .await??;
-        if loss.is_none() && preparation.container_upgrade.is_some() {
-            return Ok(preparation);
-        }
-        if loss.is_some() {
-            let id = preparation.selection.session_id.clone();
-            let slot = self.session_gate().project_memory_sync_slot(&id);
-            let guard = slot.checkpoint().await;
-            let (mirror, queue) = blocking(move || {
-                let controller = Controller::load()?;
-                let mirror =
-                    mj_controller::controller::resume::move_recovery_source(&controller, &id)?;
-                let queue = mj_controller::controller::resume::move_recovery_queue(
-                    &controller,
-                    &id,
-                    &guard,
-                )?;
-                Ok((mirror, queue))
-            })
-            .await?;
-            let digest = mj_controller::controller::resume::move_recovery_queue_digest(&queue)?;
-            preparation
-                .fingerprint
-                .push_str(&format!(":queue:{digest}"));
-            preparation.queued_commands = queue;
-            mj_controller::controller::move_session::replace_queued_images_with_placeholders(
-                &mut preparation.queued_commands,
-            );
-            preparation.mark_source_recovery(mirror.notice, &mirror.identity);
+        if preparation.container_upgrade.is_some() {
             return Ok(preparation);
         }
         preparation.source_unavailable = source_active
@@ -460,62 +466,49 @@ impl RuntimeState {
                 move |state, session_id, control, session_admission| async move {
                     let result = async {
                         let source_id = session_id.clone();
-                        let source = blocking(move || mj_controller::database::read_durable_session_record(&source_id)).await?.context("Move session is missing")?;
-                        let loss = if quota_move.is_none() && matches!(source.state, SessionState::Running | SessionState::Disconnected | SessionState::Error) && mj_controller::controller::environment::recorded_placement_is_remote(source.target.as_deref()) {
-                            state.inspect_disconnected_target(&source, Some(&control)).await?
-                        } else { None };
+                        let source = blocking(move || {
+                            mj_controller::database::read_durable_session_record(&source_id)
+                        })
+                        .await?
+                        .context("Move session is missing")?;
+                        let loss = if quota_move.is_none()
+                            && matches!(
+                                source.state,
+                                SessionState::Running
+                                    | SessionState::Disconnected
+                                    | SessionState::Error
+                            )
+                            && mj_controller::controller::environment::recorded_placement_is_remote(
+                                source.target.as_deref(),
+                            ) {
+                            state
+                                .inspect_disconnected_target(&source, Some(&control))
+                                .await?
+                        } else {
+                            None
+                        };
+                        if loss.is_some() {
+                            let selection = request.preparation.selection.clone();
+                            let hint = state
+                                .prepare_move_session(selection)
+                                .await?
+                                .recovery_hint()
+                                .context("source placement changed; prepare Move again")?;
+                            anyhow::bail!("{hint}");
+                        }
                         let _capacity_lease =
-                            state.reserve_container_capacity_for_move(&request, loss.is_some()).await?;
+                            state.reserve_container_capacity_for_move(&request).await?;
                         let catalog = state
                             .profile_catalog
                             .get()
                             .expect("catalog installed before serving")
                             .clone();
-                        let move_session_id = session_id.clone();
-                        let recovery_move = loss.is_some();
-                        let recovery_control = control.clone();
                         let outcome = state
                             .clone()
                             .run_move_controller_work(
                                 session_id.clone(),
                                 control,
                                 |mut controller, executor, manager| async move {
-                                    if let Some(mut loss) = loss {
-                                        return mj_controller::worker_lifecycle::run_admitted(&session_admission, &move_session_id.clone(), async {
-                                            let prepared = &request.preparation;
-                                            let mut checked = controller.prepare_recovery_move_session(&catalog, prepared.selection.clone(), &executor, &loss).await?;
-                                            checked.sized_by_destination_default = prepared.sized_by_destination_default;
-                                            let mirror = mj_controller::controller::resume::move_recovery_source(&controller, &move_session_id)?;
-                                            let (gate, _) = session_admission.gate_and_session();
-                                            let slot = gate.project_memory_sync_slot(&move_session_id);
-                                            let guard = slot.checkpoint().await;
-                                            let queue = mj_controller::controller::resume::move_recovery_queue(&controller, &move_session_id, &guard)?;
-                                            let queue_digest = mj_controller::controller::resume::move_recovery_queue_digest(&queue)?;
-                                            drop(guard);
-                                            checked.fingerprint.push_str(&format!(":queue:{queue_digest}"));
-                                            checked.queued_commands = queue;
-                                            loss.pin_recovery_source(mirror.identity.clone());
-                                            checked.mark_source_recovery(mirror.notice, &mirror.identity);
-                                            ensure!(checked.fingerprint == prepared.fingerprint, "session, pending work, or destination configuration changed; prepare and confirm Move again");
-                                            ensure!(checked.queued_commands.is_empty() || request.queue.is_some() || checked.locked_queue.is_some(), "pending work requires an explicit queue choice: discard or start");
-                                            if let Some(locked) = checked.locked_queue {
-                                                ensure!(request.queue.is_none() || request.queue == Some(locked), "queued work may already have run; retry with the original queue choice on the same destination");
-                                            }
-                                            let queue = request.queue.or(checked.locked_queue);
-                                            let changed = mj_controller::controller::environment::commit_confirmed_target_loss(&source, &loss)?;
-                                            ensure!(changed == SessionState::Error, "The target is gone and this session has no recovery copy");
-                                            controller = Controller::load()?;
-                                            let profile = prepared.selection.profile_id.as_deref().context("Move profile is unresolved")?;
-                                            let target = prepared.selection.target_template_id.as_deref().context("Move target is unresolved")?;
-                                            controller.resume_recovery_move(&move_session_id, profile, target, SessionResumeOptions {
-                                                additional_mounts: prepared.selection.additional_mounts.clone(),
-                                                resource_allocation: prepared.selection.resource_allocation.clone(),
-                                                discard_queue: queue != Some(mj_core::state::ResumeQueueDisposition::Start),
-                                            }, loss, &prepared.selection, &queue_digest, &executor, move || { accepted.send_replace(Some(Ok(()))); }).await?;
-                                            Ok(MoveOutcome { operation_id: prepared.operation_id.clone(), session_id: move_session_id.clone(), profile_id: profile.to_owned(), target_template_id: target.to_owned(), outcome: "completed".into(), error: None, recovery: None })
-                                        }).await;
-                                    }
-                                    ensure!(request.preparation.source_recovery.is_none(), "session, pending work, or destination configuration changed; prepare and confirm Move again");
                                     controller
                                         .move_session_managed_controlled_with_admission(
                                             &session_admission,
@@ -532,9 +525,6 @@ impl RuntimeState {
                                 },
                             )
                             .await?;
-                        if recovery_move {
-                            state.resume_owned_children(&session_id, &recovery_control).await?;
-                        }
                         Ok(outcome)
                     }
                     .await;
@@ -1789,13 +1779,13 @@ mod admission_tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn recovery_move_preserves_source_until_queue_choice_and_preflight() {
+    async fn gone_source_move_gives_resume_hint_without_transition() {
         const CHILD: &str = "MJ_RECOVERY_MOVE_ADMISSION_TEST";
         if std::env::var_os(CHILD).is_none() {
             let root = tempfile::tempdir().unwrap();
             IsolatedTest::new(test_name(
                 module_path!(),
-                "recovery_move_preserves_source_until_queue_choice_and_preflight",
+                "gone_source_move_gives_resume_hint_without_transition",
             ))
             .env(CHILD, "1")
             .isolated_store(root.path())
@@ -1803,10 +1793,7 @@ mod admission_tests {
             return;
         }
         use mj_core::config::{Config, HarnessKind, HarnessProfile, TargetTemplate};
-        use mj_core::state::{
-            MaterializedQueuedPrompt, ResumeQueueDisposition, SessionResourceAllocation,
-            TargetLocator,
-        };
+        use mj_core::state::{MaterializedQueuedPrompt, SessionResourceAllocation, TargetLocator};
         let _writer = mj_controller::database::install_isolated_test_writer();
         let root = mj_core::config::DataLayout::current().root().to_path_buf();
         let repository = mj_controller::controller::test_support::committed_repository();
@@ -1930,86 +1917,30 @@ mod admission_tests {
             additional_mounts: None,
             resource_allocation: None,
         };
-        let mut profile_only = selection.clone();
-        profile_only.oracle = None;
-        profile_only.subagents = None;
-        profile_only.clear_resource_allocation = false;
-        assert!(
-            mj_controller::controller::move_session::move_in_place_for_record(
-                &session,
-                &profile_only,
-                &config.targets,
-                None
-            )
-            .unwrap()
-        );
-        let profile_prepared = state.prepare_move_session(profile_only).await.unwrap();
-        let profile_request = MoveSessionRequest {
-            preparation: profile_prepared,
-            queue: Some(ResumeQueueDisposition::Start),
-            acknowledge_interruption: false,
-        };
-        state
-            .reserve_container_capacity_for_move(&profile_request, true)
-            .await
-            .unwrap();
         let prepared = state.prepare_move_session(selection.clone()).await.unwrap();
-        assert!(prepared.source_recovery.is_some());
-        assert!(!prepared.queued_commands.is_empty());
-        let request = MoveSessionRequest {
-            preparation: prepared,
-            queue: None,
-            acknowledge_interruption: false,
-        };
-        let error = state.move_session(request.clone()).await.unwrap_err();
+        let hint = prepared.recovery_hint().unwrap();
+        assert!(hint.contains("live checkpoint"), "{hint}");
         assert!(
-            format!("{error:#}").contains("explicit queue choice"),
-            "{error:#}"
+            hint.contains("mj resume recovery-move --target local"),
+            "{hint}"
         );
-        assert_eq!(
-            mj_controller::database::read_durable_session_record(&session.id)
-                .unwrap()
-                .unwrap()
-                .state,
-            SessionState::Running
-        );
-        let request = MoveSessionRequest {
-            queue: Some(ResumeQueueDisposition::Start),
-            ..request
-        };
-        state
-            .reserve_container_capacity_for_move(&request, true)
-            .await
-            .unwrap();
-        let error = state.move_session(request).await.unwrap_err();
-        assert!(
-            !format!("{error:#}").contains("environment decision changed"),
-            "{error:#}"
-        );
-        let retained = mj_controller::database::read_durable_session_record(&session.id)
-            .unwrap()
-            .unwrap();
-        assert_eq!(
-            retained.state,
-            SessionState::Error,
-            "Resume preflight must run after the loss transition: {error:#}"
-        );
-        assert_eq!(retained.oracle, session.oracle);
-        assert_eq!(retained.subagents, session.subagents);
-        assert_eq!(retained.resource_allocation, session.resource_allocation);
-        let retry = state.prepare_move_session(selection.clone()).await.unwrap();
-        assert!(retry.source_recovery.is_some());
         let error = state
             .move_session(MoveSessionRequest {
-                preparation: retry,
-                queue: Some(ResumeQueueDisposition::Start),
+                preparation: prepared,
+                queue: None,
                 acknowledge_interruption: false,
             })
             .await
             .unwrap_err();
+        assert!(format!("{error:#}").contains(&hint));
+        let retained = mj_controller::database::read_durable_session_record(&session.id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(retained.state, SessionState::Running);
         assert!(
-            !format!("{error:#}").contains("only active sessions can move"),
-            "{error:#}"
+            mj_controller::database::load_move_operation(&session.id)
+                .unwrap()
+                .is_none()
         );
         let archive_dir = root.join("archive");
         std::fs::create_dir_all(&archive_dir).unwrap();

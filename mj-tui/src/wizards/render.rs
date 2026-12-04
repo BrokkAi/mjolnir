@@ -935,7 +935,7 @@ pub(crate) fn render_review_wizard(
             Style::default().fg(theme::palette().warning),
         ));
     }
-    if moving && active_interruption {
+    if moving && active_interruption && preparation_error.is_none() {
         lines.push(Line::raw(""));
         lines.push(Line::styled(
             if in_place_move {
@@ -974,7 +974,7 @@ pub(crate) fn render_review_wizard(
         } else if let Some(error) = preparation_error {
             lines.push(Line::raw(""));
             lines.push(Line::styled(
-                format!("Move preparation failed: {error}"),
+                error.to_owned(),
                 Style::default().fg(theme::palette().error),
             ));
             lines.push(Line::raw(""));

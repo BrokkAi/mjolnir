@@ -1154,17 +1154,9 @@ pub struct ConfirmedTargetLoss {
     ec2: Option<mj_core::ec2_records::Ec2InstanceRef>,
     machine: Option<mj_core::config::Machine>,
     template: Option<mj_core::config::TargetTemplate>,
-    recovery_source: Option<String>,
 }
 
 impl ConfirmedTargetLoss {
-    pub fn pin_recovery_source(&mut self, identity: String) {
-        self.recovery_source = Some(identity);
-    }
-    pub(super) fn recovery_source(&self) -> Option<&str> {
-        self.recovery_source.as_deref()
-    }
-
     pub fn still_matches(&self, session: &SessionRecord, config: &Config) -> bool {
         if session.target.as_deref() != Some(&self.target)
             || session.machine_id != self.machine_id
@@ -1244,7 +1236,6 @@ pub fn removed_placement_loss(
         ec2: None,
         machine: None,
         template: config.targets.get(&session.target_template_id).cloned(),
-        recovery_source: None,
     })
 }
 
@@ -1269,7 +1260,6 @@ pub fn classify_target_loss(
         machine_id: session.machine_id.clone(),
         target_template_id: session.target_template_id.clone(),
         ec2: None,
-        recovery_source: None,
         machine: session
             .machine_id
             .as_ref()
@@ -1753,13 +1743,10 @@ mod tests {
             ordinary
         );
         let mut recovery = ordinary;
-        recovery.mark_source_recovery(
-            mj_core::state::MoveRecoveryNotice {
-                created_at: "2026-12-04T12:00:00Z".into(),
-                live_checkpoint: true,
-            },
-            "mirror:1",
-        );
+        recovery.source_recovery = Some(mj_core::state::MoveRecoveryNotice {
+            created_at: "2026-12-04T12:00:00Z".into(),
+            live_checkpoint: true,
+        });
         let recovery_wire = serde_json::to_value(&recovery).unwrap();
         assert!(serde_json::from_value::<OlderMovePreparation>(recovery_wire.clone()).is_err());
         assert_eq!(
@@ -1888,7 +1875,6 @@ mod tests {
                             ec2: None,
                             machine: None,
                             template: None,
-                            recovery_source: None,
                         };
                         retire_owned_environment_with_loss(
                             environment,

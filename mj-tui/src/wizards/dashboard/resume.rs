@@ -370,6 +370,12 @@ impl DashboardState {
         {
             return false;
         }
+        if let Some(hint) = preparation.recovery_hint() {
+            wizard.preparing = false;
+            wizard.preparation = None;
+            wizard.preparation_error = Some(hint);
+            return true;
+        }
         if let Some(preview) = preparation.container_upgrade {
             self.show_container_upgrade_preview(*preview, true);
             return true;

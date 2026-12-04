@@ -16,22 +16,22 @@ action: MoveSession { subagents: None, oracle: None, oracle_choice: None, consen
 │                           │ Target: podman (local Podman)                                                    │                           │
 │                           │ Compute: 4 CPU / 8.0G                                                            │                           │
 │                           │                                                                                  │                           │
-│                           │ Source host is gone. Restore from the live checkpoint taken at                   │                           │
-│                           │ 2026-12-04T12:00:00Z; later work is not included.                                │                           │
+│                           │ Source host is gone. Resume will restore from the live checkpoint taken at       │                           │
+│                           │ 2026-12-04T12:00:00Z; later work is not included. Run `mj resume session-1       │                           │
+│                           │ --target podman`.                                                                │                           │
+│                           │                                                                                  │                           │
+│                           │ Press Retry to check the destination again.                                      │                           │
 │                           │                                                                                  │                           │
 │                           │ Attached directories: 0                                                          │                           │
 │                           │                                                                                  │                           │
 │                           │                                                                                  │                           │
 │                           │ Sub-agents Native ▾                                                              │                           │
-│                           │                                                                                  │                           │
-│                           │                                                                                  │                           │
-│                           │                                                                                  │                           │
 │                           │                                                                                  │  ─────────────────────────╯
 │                           │                                                                                  │  ─────────────────────────╮
 │                           │                                                                                  │                           │
 │                           │                                                                                  │                           │
 │                           │                                                                                  │  ─────────────────────────╯
-│                           │   Cancel     Back     Add directory…     Move                                    │  ────────────────── ▁   ▄ ╮
+│                           │   Cancel     Back     Add directory…     Retry                                   │  ────────────────── ▁   ▄ ╮
 │                           ╰──────────────────────────────────────────────────────────────────────────────────╯                           │
 │                                                                                                                 ─────────────────────────╯
 │                                                                                                                 ────────────────── ▁   ▄ ╮

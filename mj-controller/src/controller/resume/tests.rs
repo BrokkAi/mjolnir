@@ -135,7 +135,6 @@ fn multi_repo_live_mirror_restore_selects_newest_complete_source() {
         .insert(session.id.clone(), session.clone());
     let mirror_plan = move_recovery_source(&recovery_controller, &session.id).unwrap();
     assert!(mirror_plan.notice.live_checkpoint);
-    assert!(mirror_plan.identity.contains(":generation:1"));
     session.checkpoint.as_mut().unwrap().created_at = "9999-01-01T00:00:00Z".into();
     assert!(matches!(
         select_restore_source(&session, &config).unwrap(),
@@ -148,8 +147,6 @@ fn multi_repo_live_mirror_restore_selects_newest_complete_source() {
     let legacy_plan = move_recovery_source(&recovery_controller, &session.id).unwrap();
     assert!(!legacy_plan.notice.live_checkpoint);
     assert_eq!(legacy_plan.notice.created_at, "9999-01-01T00:00:00Z");
-    assert!(legacy_plan.identity.contains(&"a".repeat(64)));
-    assert_ne!(legacy_plan.identity, mirror_plan.identity);
     session.checkpoint.as_mut().unwrap().created_at = "2000-01-01T00:00:00Z".into();
     manifest.repositories_covered = vec!["project".into()];
     crate::database::publish_generation(

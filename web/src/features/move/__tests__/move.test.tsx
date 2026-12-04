@@ -152,6 +152,16 @@ describe('move session', () => {
     expect((screen.getByLabelText('Memory (GiB)') as HTMLInputElement).value).toBe('4.5');
   });
 
+  it('shows the recovery command without confirming a Move', async () => {
+    mockFetch({
+      '/api/v1/moves/prepare': () => jsonResponse({ ...preparation([]), source_recovery: { created_at: '2026-12-04T12:00:00Z', live_checkpoint: true } }),
+    });
+    render(<MoveView workspaceId="w1" sessionId="s1" />);
+    fireEvent.click(screen.getByRole('button', { name: 'Prepare move' }));
+    expect(await screen.findByText(/live checkpoint taken at 2026-12-04T12:00:00Z/)).toHaveTextContent('mj resume s1 --target t2');
+    expect(screen.queryByRole('button', { name: 'Confirm move' })).not.toBeInTheDocument();
+  });
+
   it('prepares a move, renders destination checks and previews, and dispatches the confirmed move', async () => {
     const prepareBodies: MoveSelection[] = [];
     const actionBodies: Record<string, unknown>[] = [];
@@ -159,7 +169,7 @@ describe('move session', () => {
       '/api/v1/moves/prepare': (_url, init) => {
         const selection = JSON.parse(String(init?.body)) as MoveSelection;
         prepareBodies.push(selection);
-        return jsonResponse({ ...preparation(selection.skip_keep_paths ?? []), source_recovery: { created_at: "2026-12-04T12:00:00Z", live_checkpoint: prepareBodies.length === 1 } });
+        return jsonResponse(preparation(selection.skip_keep_paths ?? []));
       },
       '/api/v1/actions': (_url, init) => {
         actionBodies.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
@@ -186,7 +196,6 @@ describe('move session', () => {
       resource_allocation: { kind: 'container', cpus: 2, memory_bytes: 8 * GIB },
     });
 
-    expect(screen.getByText(/live checkpoint taken at 2026-12-04T12:00:00Z/)).toBeInTheDocument();
     expect(screen.getByText('Direct push to the destination')).toBeInTheDocument();
     expect(screen.getByText(/different harness or model service/)).toBeInTheDocument();
     expect(screen.getByText(/Live sub-agents are stopped/)).toBeInTheDocument();
@@ -198,7 +207,6 @@ describe('move session', () => {
     fireEvent.click(skip);
     await waitFor(() => expect(prepareBodies).toHaveLength(2));
     expect(prepareBodies[1].skip_keep_paths).toEqual(['cache/big.bin']);
-    expect(await screen.findByText(/checkpoint archive taken at 2026-12-04T12:00:00Z/)).toBeInTheDocument();
     await waitFor(() =>
       expect(screen.getByRole('checkbox', { name: /cache\/big\.bin/ })).toBeChecked(),
     );

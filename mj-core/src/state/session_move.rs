@@ -356,16 +356,23 @@ pub struct MoveRecoveryNotice {
 }
 
 impl MovePreparation {
-    /// Bind confirmation to the exact recovery copy selected by Resume.
-    pub fn mark_source_recovery(&mut self, notice: MoveRecoveryNotice, identity: &str) {
-        use sha2::Digest;
-        let identity_hash = crate::hex::lower_hex(sha2::Sha256::digest(identity.as_bytes()));
-        self.fingerprint = format!("{}:source-recovery:{}", self.fingerprint, identity_hash);
-        self.source_recovery = Some(notice);
-        self.source_unavailable = true;
-        self.container_upgrade = None;
-        self.active = false;
-        self.in_place = false;
+    /// Explain how to recover a session whose source host is gone.
+    pub fn recovery_hint(&self) -> Option<String> {
+        let recovery = self.source_recovery.as_ref()?;
+        let kind = if recovery.live_checkpoint {
+            "live checkpoint"
+        } else {
+            "checkpoint archive"
+        };
+        let target = self
+            .selection
+            .target_template_id
+            .as_deref()
+            .unwrap_or(&self.source_target_template_id);
+        Some(format!(
+            "Source host is gone. Resume will restore from the {kind} taken at {}; later work is not included. Run `mj resume {} --target {target}`.",
+            recovery.created_at, self.selection.session_id
+        ))
     }
 }
 

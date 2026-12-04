@@ -338,7 +338,6 @@ test('move prepares against a destination and confirms with the preparation', as
     json: {
       destination_checks: 'checked',
       route_preview: 'same_host',
-      source_recovery: { created_at: '2026-12-04T12:00:00Z', live_checkpoint: true },
       selection: entry.body,
       source_profile_id: 'p1',
       source_target_template_id: 'localhost',
@@ -362,7 +361,6 @@ test('move prepares against a destination and confirms with the preparation', as
     await page.getByLabel('Target').selectOption('pod');
     await page.getByRole('button', { name: 'Prepare move' }).click();
     await expect(page.getByText('Checked before the move')).toBeVisible();
-    await expect(page.getByText(/live checkpoint taken at 2026-12-04T12:00:00Z/)).toBeVisible();
     await expect(page.getByText('Same host — no network transfer')).toBeVisible();
     const prepare = lastRequest('POST', '/api/v1/moves/prepare').body;
     expect(prepare).toMatchObject({
@@ -377,6 +375,31 @@ test('move prepares against a destination and confirms with the preparation', as
     const move = postedActions(server).find(body => body.action === 'move');
     expect(move.request.preparation.fingerprint).toBe('fp-1');
     expect(move.request.acknowledge_interruption).toBe(false);
+    await guards.assertClean();
+  } finally {
+    await context.close();
+  }
+});
+
+test('move from a gone source shows the Resume command without confirmation', async ({ browser }) => {
+  server.setSnapshot(snapshot({
+    meta: { targets: [target('localhost'), target('pod', { kind: 'container' })] },
+    sessions: [liveSession('s1', { title: 'Movable session', compatible_resume_targets: ['localhost', 'pod'] })],
+  }));
+  server.handle('POST', '/api/v1/moves/prepare', ({ entry }) => ({ json: {
+    source_recovery: { created_at: '2026-12-04T12:00:00Z', live_checkpoint: true },
+    selection: entry.body, source_profile_id: 'p1', source_target_template_id: 'localhost',
+    cross_harness: false, active: false, queued_commands: [], fingerprint: '', operation_id: '',
+  } }));
+  const { context, page, guards } = await guardedPage(browser, { viewport: PHONE, allowSignedOut401: true });
+  try {
+    await openDashboard(page);
+    await page.getByTestId('session-card-s1').getByRole('button', { name: 'Actions for Movable session', exact: true }).click();
+    await page.getByRole('menuitem', { name: 'Move…' }).click();
+    await page.getByLabel('Target').selectOption('pod');
+    await page.getByRole('button', { name: 'Prepare move' }).click();
+    await expect(page.getByText(/mj resume s1 --target pod/)).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Confirm move' })).toHaveCount(0);
     await guards.assertClean();
   } finally {
     await context.close();
