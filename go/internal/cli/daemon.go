@@ -37,6 +37,7 @@ import (
 	"sync/atomic"
 	"syscall"
 	"time"
+	"unicode/utf8"
 
 	"github.com/charmbracelet/x/term"
 
@@ -986,7 +987,16 @@ func launchDaemon(ctx context.Context, logPath string, priorUnpublished *client.
 			return nil, err
 		}
 		if launched {
-			return &launchedDaemon{pid: pid, logOffset: logOffset, serviceUnit: &daemonServiceUnit{unit: unit, runtimeDir: service.runtimeDir}}, nil
+			var known uint32
+			if pid != nil {
+				known = *pid
+			}
+			return &launchedDaemon{
+				pid:               known,
+				logOffset:         logOffset,
+				serviceUnit:       &daemonServiceUnit{unit: unit, runtimeDir: service.runtimeDir},
+				servicePIDUnknown: pid == nil,
+			}, nil
 		}
 		// systemd may have accepted the unit before the reply was lost.
 		// The instance store lock chooses the sole daemon owner.
@@ -995,11 +1005,11 @@ func launchDaemon(ctx context.Context, logPath string, priorUnpublished *client.
 			return nil, err
 		}
 		stripLauncherEnvironment(fallback)
-		pid, err = core.SpawnDetached(fallback, logPath)
+		fallbackPID, err := core.SpawnDetached(fallback, logPath)
 		if err != nil {
 			return nil, err
 		}
-		return &launchedDaemon{pid: pid, logOffset: logOffset, racingOwner: true}, nil
+		return &launchedDaemon{pid: fallbackPID, logOffset: logOffset, racingOwner: true}, nil
 	}
 	pid, err := core.SpawnDetached(command, logPath)
 	if err != nil {
@@ -1169,9 +1179,10 @@ func daemonScopeLauncherAt(loginEnvironment map[string]string, found bool, force
 }
 
 // launchWaiterService starts waiter as a transient user service. launched
-// is false when systemd-run refused, so the caller falls back to a detached
-// launch. A collected unit may have already exited; its PID is then zero.
-func launchWaiterService(waiter *exec.Cmd, loginEnvironment map[string]string, found bool, systemdRun string, runtimeDir string, logPath string) (pid uint32, unit string, launched bool, err error) {
+// is false only when systemd confirms it holds no such unit, so the caller
+// falls back to a detached launch. pid is nil when the service's main PID
+// is unknown; a collected unit may have already exited, with PID zero.
+func launchWaiterService(waiter *exec.Cmd, loginEnvironment map[string]string, found bool, systemdRun string, runtimeDir string, logPath string) (pid *uint32, unit string, launched bool, err error) {
 	environment := map[string]string{}
 	if found {
 		maps.Copy(environment, loginEnvironment)
@@ -1202,7 +1213,7 @@ func launchWaiterService(waiter *exec.Cmd, loginEnvironment map[string]string, f
 	}
 	token, err := randomToken()
 	if err != nil {
-		return 0, "", false, err
+		return nil, "", false, err
 	}
 	unit = "mj-daemon-" + token
 	slog.Info("launching daemon waiter service", "unit", unit)
@@ -1228,51 +1239,135 @@ func launchWaiterService(waiter *exec.Cmd, loginEnvironment map[string]string, f
 		args = append(args, "-p", "UnsetEnvironment="+name)
 	}
 	if waiter.Dir == "" {
-		return 0, "", false, errors.New("daemon waiter has no working directory")
+		return nil, "", false, errors.New("daemon waiter has no working directory")
 	}
 	args = append(args, "--working-directory="+waiter.Dir)
 	absoluteLog, err := core.AbsolutePath(logPath)
 	if err != nil {
-		return 0, "", false, err
+		return nil, "", false, err
 	}
 	for _, name := range []string{"StandardOutput=append:", "StandardError=append:"} {
 		args = append(args, "-p", name+absoluteLog)
 	}
 	args = append(args, "--", fmt.Sprintf("/proc/%d/exe", os.Getpid()))
-	args = append(args, waiter.Args[1:]...)
+	for _, argument := range waiter.Args[1:] {
+		args = append(args, escapeSystemdArgument(argument))
+	}
 	command := exec.Command(systemdRun, args...)
 	command.Env = commandEnvironment
 	result, err := core.RunWithInput(command, []byte{})
 	if err != nil {
-		return 0, "", false, err
+		return nil, "", false, err
 	}
 	if !result.Status.Success() {
-		slog.Warn("could not launch daemon waiter service; trying detached launch", "stderr", core.LossyUTF8(result.Stderr))
-		return 0, "", false, nil
-	}
-	query := exec.Command("systemctl", "--user", "show", "--value", "--property=MainPID", unit)
-	query.Env = commandEnvironment
-	// As Rust's Command does, a PATH given to the child is also where its
-	// program is looked up.
-	if path, ok := environment["PATH"]; ok {
-		if resolved, found := harnessinstall.FindExecutableOnPath("systemctl", path, true); found {
-			query.Path, query.Err = resolved, nil
-		} else {
-			query.Err = &exec.Error{Name: "systemctl", Err: exec.ErrNotFound}
+		if state := queryServiceState(environment, unit); state != nil && !*state {
+			slog.Warn("daemon waiter service was not accepted; trying detached launch", "stderr", core.LossyUTF8(result.Stderr))
+			return nil, "", false, nil
 		}
+		// A failed or ambiguous acknowledgement cannot prove that systemd
+		// did not accept the launch. Keep waiting without racing an adopted
+		// waiter.
+		slog.Warn("daemon waiter service start was ambiguous; waiting for the instance owner", "stderr", core.LossyUTF8(result.Stderr))
+		return nil, unit, true, nil
 	}
-	output, err := core.RunWithInput(query, []byte{})
-	if err != nil {
-		return 0, "", false, err
-	}
-	// A collected unit may have already exited; report PID zero via the
-	// normal startup failure path, including the daemon log.
-	if output.Status.Success() {
-		if parsed, err := strconv.ParseUint(strings.TrimSpace(core.LossyUTF8(output.Stdout)), 10, 32); err == nil {
-			pid = uint32(parsed)
+	output, err := core.RunWithInput(userSystemctl(environment, "--user", "show", "--value", "--property=MainPID", unit), []byte{})
+	switch {
+	case err != nil:
+		slog.Warn("could not query daemon waiter MainPID", "error", err)
+	case !output.Status.Success():
+		slog.Warn("could not query daemon waiter MainPID", "stderr", core.LossyUTF8(output.Stderr))
+	default:
+		value := strings.TrimSpace(core.LossyUTF8(output.Stdout))
+		if parsed, err := strconv.ParseUint(value, 10, 32); err != nil {
+			slog.Warn("invalid daemon waiter MainPID", "error", err, "value", value)
+		} else {
+			known := uint32(parsed)
+			pid = &known
 		}
 	}
 	return pid, unit, true, nil
+}
+
+// userSystemctl is `systemctl args` with exactly environment. As Rust's
+// Command does, a PATH given to the child is also where its program is
+// looked up.
+func userSystemctl(environment map[string]string, args ...string) *exec.Cmd {
+	command := exec.Command("systemctl", args...)
+	names := slices.Sorted(maps.Keys(environment))
+	command.Env = make([]string, 0, len(names))
+	for _, name := range names {
+		command.Env = append(command.Env, name+"="+environment[name])
+	}
+	if path, ok := environment["PATH"]; ok {
+		if resolved, found := harnessinstall.FindExecutableOnPath("systemctl", path, true); found {
+			command.Path, command.Err = resolved, nil
+		} else {
+			command.Err = &exec.Error{Name: "systemctl", Err: exec.ErrNotFound}
+		}
+	}
+	return command
+}
+
+// queryServiceState is whether systemd holds unit active or pending: false
+// when it is missing, inactive or failed with no job; nil when unknown.
+func queryServiceState(environment map[string]string, unit string) *bool {
+	yes, no := true, false
+	output, err := core.RunWithInput(userSystemctl(environment, "--user", "show", "--property=LoadState,ActiveState,Job", unit), []byte{})
+	if err != nil {
+		slog.Warn("could not query daemon waiter service state", "error", err)
+		return nil
+	}
+	if !output.Status.Success() {
+		slog.Warn("could not query daemon waiter service state", "stderr", core.LossyUTF8(output.Stderr))
+		return nil
+	}
+	if !utf8.Valid(output.Stdout) {
+		return nil
+	}
+	var load, active, job *string
+	for _, line := range rustLines(string(output.Stdout)) {
+		name, value, ok := strings.Cut(line, "=")
+		if !ok {
+			continue
+		}
+		switch name {
+		case "LoadState":
+			load = &value
+		case "ActiveState":
+			active = &value
+		case "Job":
+			job = &value
+		}
+	}
+	if load == nil || active == nil || job == nil {
+		return nil
+	}
+	if *job != "" && *job != "0" && *job != "0 /" {
+		return &yes
+	}
+	switch {
+	case *load == "not-found":
+		return &no
+	case *load == "loaded" && (*active == "inactive" || *active == "failed"):
+		return &no
+	case *load == "loaded" && (*active == "activating" || *active == "active" || *active == "reloading"):
+		return &yes
+	}
+	return nil
+}
+
+// escapeSystemdArgument doubles `$` and `%` so systemd passes a literal
+// argument through instead of expanding it.
+func escapeSystemdArgument(argument string) string {
+	var escaped strings.Builder
+	escaped.Grow(len(argument))
+	for index := 0; index < len(argument); index++ {
+		escaped.WriteByte(argument[index])
+		if argument[index] == '$' || argument[index] == '%' {
+			escaped.WriteByte(argument[index])
+		}
+	}
+	return escaped.String()
 }
 
 // retireLegacyNode retires the `mj node` that releases 2.66.0 through
@@ -2296,6 +2391,9 @@ type launchedDaemon struct {
 	// racingOwner: a detached fallback raced a waiter service whose launch
 	// systemd may have accepted; the instance store lock picks the owner.
 	racingOwner bool
+	// servicePIDUnknown: systemd may run the waiter service, but its main
+	// PID is unknown, so readiness keeps waiting.
+	servicePIDUnknown bool
 }
 
 // daemonServiceUnit is the transient user service that runs a session
@@ -2309,12 +2407,21 @@ func (d *launchedDaemon) label() string {
 	if d.container != nil {
 		return "container " + d.container.containerName
 	}
+	if d.servicePIDUnknown {
+		if d.serviceUnit != nil {
+			return fmt.Sprintf("(waiter unit %s, PID unknown)", d.serviceUnit.unit)
+		}
+		return "(waiter PID unknown)"
+	}
 	return fmt.Sprintf("(waiter PID %d)", d.pid)
 }
 
 func (d *launchedDaemon) isAlive(ctx context.Context) bool {
 	if d.container != nil {
 		return containerDaemonMayBeAlive(ctx, d.container.runtime, d.container.containerID)
+	}
+	if d.servicePIDUnknown {
+		return true
 	}
 	if client.ProcessIsAlive(d.pid) {
 		return true

@@ -258,8 +258,8 @@ func TestWaiterServiceKeepsValuesOutOfArgumentsAndUsesClientInode(t *testing.T) 
 	log := filepath.Join(directory, "daemon.log")
 	pid, _, launched, err := launchWaiterService(waiter, environment, true, systemdRun, directory, log)
 	check(t, err)
-	if !launched || pid != 123 {
-		t.Fatalf("launched %v, PID %d", launched, pid)
+	if !launched || pid == nil || *pid != 123 {
+		t.Fatalf("launched %v, PID %v", launched, pid)
 	}
 	captured, err := os.ReadFile(capture)
 	check(t, err)
@@ -284,10 +284,126 @@ func TestWaiterServiceKeepsValuesOutOfArgumentsAndUsesClientInode(t *testing.T) 
 	check(t, os.WriteFile(systemctl, []byte("#!/bin/sh\nprintf '0\\n'\n"), 0o755))
 	pid, _, launched, err = launchWaiterService(waiter, environment, true, systemdRun, directory, log)
 	check(t, err)
-	if !launched || pid != 0 {
-		t.Fatalf("an exited service reports MainPID zero: launched %v, PID %d", launched, pid)
+	if !launched || pid == nil || *pid != 0 {
+		t.Fatalf("an exited service reports MainPID zero: launched %v, PID %v", launched, pid)
 	}
-	if client.ProcessIsAlive(pid) {
+	if client.ProcessIsAlive(*pid) {
 		t.Fatal("PID zero is not alive")
+	}
+}
+
+// Hard-won: #1718: an ambiguous service start raced an adopted fallback.
+func TestAmbiguousSystemdStartOnlyFallsBackForInactiveOrMissingUnit(t *testing.T) {
+	dir := t.TempDir()
+	run := filepath.Join(dir, "systemd-run")
+	ctl := filepath.Join(dir, "systemctl")
+	state := filepath.Join(dir, "state")
+	check(t, os.WriteFile(run, []byte("#!/bin/sh\nexit 1\n"), 0o755))
+	check(t, os.WriteFile(ctl, []byte("#!/bin/sh\n/bin/cat \"$MJ_TEST_UNIT_STATE\"\n"), 0o755))
+	for _, path := range []string{run, ctl} {
+		check(t, os.Chmod(path, 0o755))
+	}
+	env := map[string]string{"PATH": dir, "MJ_TEST_UNIT_STATE": state}
+	waiter, err := hostDaemonCommandWithScope(maps.Clone(env), true, &daemonScope{systemdRun: run, runtimeDir: dir})
+	check(t, err)
+	for _, entry := range []struct {
+		reply    string
+		accepted bool
+	}{
+		{"LoadState=loaded\nActiveState=active\nJob=\n", true},
+		{"LoadState=loaded\nActiveState=activating\nJob=\n", true},
+		{"LoadState=loaded\nActiveState=reloading\nJob=\n", true},
+		{"LoadState=loaded\nActiveState=inactive\nJob=7 /job/7\n", true},
+		{"LoadState=loaded\nActiveState=inactive\nJob=\n", false},
+		{"LoadState=loaded\nActiveState=failed\nJob=\n", false},
+		{"LoadState=not-found\nActiveState=inactive\nJob=\n", false},
+		{"unparseable\n", true},
+	} {
+		check(t, os.WriteFile(state, []byte(entry.reply), 0o644))
+		pid, _, launched, err := launchWaiterService(waiter, env, true, run, dir, filepath.Join(dir, "log"))
+		check(t, err)
+		if launched != entry.accepted {
+			t.Fatalf("%q: launched %v", entry.reply, launched)
+		}
+		if launched && pid != nil {
+			t.Fatalf("%q: PID %d", entry.reply, *pid)
+		}
+	}
+	check(t, os.WriteFile(ctl, []byte("#!/bin/sh\nexit 1\n"), 0o755))
+	_, _, launched, err := launchWaiterService(waiter, env, true, run, dir, filepath.Join(dir, "log"))
+	check(t, err)
+	if !launched {
+		t.Fatal("failed query must stay accepted")
+	}
+	check(t, os.Remove(ctl))
+	_, _, launched, err = launchWaiterService(waiter, env, true, run, dir, filepath.Join(dir, "log"))
+	check(t, err)
+	if !launched {
+		t.Fatal("query spawn failure must stay accepted")
+	}
+}
+
+// Hard-won: #1718: failed or malformed MainPID queries were mistaken for exit.
+func TestUnknownSystemdMainPIDKeepsWaitingWithoutStoppingTheUnit(t *testing.T) {
+	dir := t.TempDir()
+	run := filepath.Join(dir, "systemd-run")
+	ctl := filepath.Join(dir, "systemctl")
+	check(t, os.WriteFile(run, []byte("#!/bin/sh\nexit 0\n"), 0o755))
+	check(t, os.Chmod(run, 0o755))
+	env := map[string]string{"PATH": dir}
+	waiter, err := hostDaemonCommandWithScope(maps.Clone(env), true, &daemonScope{systemdRun: run, runtimeDir: dir})
+	check(t, err)
+	for _, script := range []*string{
+		pointer("#!/bin/sh\nprintf 'invalid\\n'\n"),
+		pointer("#!/bin/sh\nexit 1\n"),
+		nil,
+	} {
+		if script != nil {
+			check(t, os.WriteFile(ctl, []byte(*script), 0o755))
+			check(t, os.Chmod(ctl, 0o755))
+		} else {
+			check(t, os.Remove(ctl))
+		}
+		pid, unit, launched, err := launchWaiterService(waiter, env, true, run, dir, filepath.Join(dir, "log"))
+		check(t, err)
+		if !launched || pid != nil {
+			t.Fatalf("launched %v, PID %v", launched, pid)
+		}
+		launchedDaemon := &launchedDaemon{
+			pid:               0,
+			logOffset:         0,
+			container:         nil,
+			serviceUnit:       &daemonServiceUnit{unit: unit, runtimeDir: dir},
+			racingOwner:       false,
+			servicePIDUnknown: true,
+		}
+		if !launchedDaemon.isAlive(context.Background()) {
+			t.Fatal("an unknown service PID keeps waiting")
+		}
+	}
+}
+
+// Hard-won: #1718: systemd expanded literal path components in waiter arguments.
+func TestWaiterServiceEscapesLiteralDataDirectoryArguments(t *testing.T) {
+	dir := t.TempDir()
+	run := filepath.Join(dir, "systemd-run")
+	ctl := filepath.Join(dir, "systemctl")
+	capture := filepath.Join(dir, "args")
+	check(t, os.WriteFile(run, []byte("#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$MJ_TEST_CAPTURE\"\n"), 0o755))
+	check(t, os.WriteFile(ctl, []byte("#!/bin/sh\nprintf '123\\n'\n"), 0o755))
+	for _, path := range []string{run, ctl} {
+		check(t, os.Chmod(path, 0o755))
+	}
+	data := filepath.Join(dir, "${HOME}", "%h")
+	env := map[string]string{"PATH": dir, "MJ_TEST_CAPTURE": capture, "MJ_DATA_DIR": data}
+	waiter := exec.Command("/bin/true", "daemon-wait-exit", "--exit-dir", filepath.Join(data, "daemon-exits"))
+	waiter.Dir = dir
+	_, _, _, err := launchWaiterService(waiter, env, true, run, dir, filepath.Join(dir, "log"))
+	check(t, err)
+	captured, err := os.ReadFile(capture)
+	check(t, err)
+	want := strings.ReplaceAll(strings.ReplaceAll(filepath.Join(data, "daemon-exits"), "$", "$$"), "%", "%%")
+	if !slices.Contains(strings.Split(string(captured), "\n"), want) {
+		t.Fatalf("missing escaped argument %q in %q", want, captured)
 	}
 }
