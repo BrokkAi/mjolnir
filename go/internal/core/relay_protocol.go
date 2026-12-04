@@ -3811,11 +3811,6 @@ var relayResponsePayloadVariants = map[string]func(json.RawMessage) (RelayRespon
 	"checkpoint_mailbox":              relayVariant[RelayResponsePayloadCheckpointMailbox, RelayResponsePayload](false),
 	"checkpoint_mailbox_page": func(body json.RawMessage) (RelayResponsePayload, error) {
 		// serde requires `page`; `next_offset` is an Option.
-		// A null body decodes as the zero value, as every payload variant
-		// does here (see relayVariant).
-		if len(body) == 0 || string(body) == "null" {
-			return RelayResponsePayloadCheckpointMailboxPage{}, nil
-		}
 		if err := relayRequireKeys(body, reflect.TypeFor[RelayResponsePayloadCheckpointMailboxPage](), "page"); err != nil {
 			return nil, err
 		}
@@ -3823,11 +3818,6 @@ var relayResponsePayloadVariants = map[string]func(json.RawMessage) (RelayRespon
 	},
 	"checkpoint_quota_input": func(body json.RawMessage) (RelayResponsePayload, error) {
 		// serde requires `page`; `next_offset` is an Option.
-		// A null body decodes as the zero value, as every payload variant
-		// does here (see relayVariant).
-		if len(body) == 0 || string(body) == "null" {
-			return RelayResponsePayloadCheckpointQuotaInput{}, nil
-		}
 		if err := relayRequireKeys(body, reflect.TypeFor[RelayResponsePayloadCheckpointQuotaInput](), "page"); err != nil {
 			return nil, err
 		}
