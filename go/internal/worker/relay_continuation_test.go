@@ -245,6 +245,16 @@ func TestChildQuotaMoveFrontAdmissionHandlesHeldInputAndHandback(t *testing.T) {
 		}
 		if handedBack {
 			continuationRecordHandback(relay)
+			legacyRetry := core.GeneratedPromptQuotaRetry.CommandID("move")
+			if _, refusal, err := relay.submitFrontCommand("move", store, legacyRetry, prompt("Continue")); err != nil || refusal == nil {
+				t.Fatalf("a handed-back legacy retry must be refused: %v, %#v", err, refusal)
+			}
+			assessment := relay.snapshot.Assessment
+			relay.snapshot.Assessment = nil
+			if _, refusal, err := relay.submitFrontCommand("move", store, legacyRetry, prompt("Continue")); err != nil || refusal == nil {
+				t.Fatalf("a handed-back legacy retry without an assessment must be refused: %v, %#v", err, refusal)
+			}
+			relay.snapshot.Assessment = assessment
 		}
 		stale := core.GeneratedPromptQuotaRetry.CommandID(ordinal + 1)
 		if _, refusal, err := relay.submitFrontCommand("move", store, stale, prompt("Continue")); err != nil || refusal == nil {

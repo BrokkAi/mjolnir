@@ -1344,16 +1344,23 @@ func (r *DurableRelay) submitCommandInner(commandID string, command core.RelayCo
 		}
 	}
 	if _, prompt := command.(core.RelayCommandPrompt); r.snapshot.ManagedSubagent && prompt {
-		if ordinal, retry := core.GeneratedPromptQuotaRetry.RetryOrdinal(commandID); retry {
-			continuation := &r.snapshot.Continuation
-			assessment := r.snapshot.Assessment
-			if assessment == nil || assessment.CompletedOrdinal != ordinal ||
-				r.turnHandedBack(assessment.TurnID) ||
-				continuation.UserCommandID == nil ||
-				!r.quotaRecoveryAdmissibleWithQueue(*continuation.UserCommandID, assessment.TurnID,
-					insertAtFront && r.snapshot.InPlaceMoveHold != nil) {
-				return invalidRequest("the child quota continuation no longer matches its completed turn")
-			}
+		producer := core.GeneratedPromptQuotaRetry
+		ordinal, ordinalRetry := producer.RetryOrdinal(commandID)
+		activeMoveRetry := insertAtFront && r.snapshot.InPlaceMoveHold != nil &&
+			producer.CommandID(r.snapshot.InPlaceMoveHold.OperationID) == commandID
+		continuation := &r.snapshot.Continuation
+		assessment := r.snapshot.Assessment
+		ordinalInvalid := ordinalRetry &&
+			!(assessment != nil && assessment.CompletedOrdinal == ordinal &&
+				!r.turnHandedBack(assessment.TurnID) &&
+				continuation.UserCommandID != nil &&
+				r.quotaRecoveryAdmissibleWithQueue(*continuation.UserCommandID, assessment.TurnID,
+					insertAtFront && r.snapshot.InPlaceMoveHold != nil))
+		moveHandedBack := activeMoveRetry &&
+			((assessment != nil && r.turnHandedBack(assessment.TurnID)) ||
+				(continuation.CompletedCommandID != nil && r.turnHandedBack(*continuation.CompletedCommandID)))
+		if ordinalInvalid || moveHandedBack {
+			return invalidRequest("the child quota continuation no longer matches its completed turn")
 		}
 	}
 	if schedule, ok := command.(core.RelayCommandSetQuotaRecovery); ok {
