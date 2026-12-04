@@ -81,7 +81,7 @@ func bolt(rng *Rng, from, to [2]float32, depth uint32, roughness float32) [][2]f
 		}
 		next = append(next, to)
 		points = next
-		amplitude *= 0.5
+		amplitude = float32(amplitude * 0.5)
 	}
 	return points
 }
