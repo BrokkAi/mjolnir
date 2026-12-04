@@ -78,13 +78,396 @@ pub(super) enum SourceTargetDisposition {
 /// previous state with its relay unsealed.
 pub type BeforeClose = std::pin::Pin<Box<dyn std::future::Future<Output = Result<()>> + Send>>;
 
+enum FinalCheckpointOutcome {
+    Captured(FinalCheckpoint),
+    LegacySealed(bool),
+}
+
 struct FinalCheckpoint {
     generation: i64,
     sync_exclusion: mj_core::recovery_gate::ProjectMemorySyncGuard,
 }
 
 impl Controller {
-    // The caller has quiesced the harness and persisted the pending intent.
+    #[allow(clippy::too_many_arguments)]
+    async fn prepare_checkpoint_stop(
+        &mut self,
+        admission: &crate::recovery_gate::SessionAdmission,
+        session_id: &str,
+        executor: &(impl CommandExecutor + Sync),
+        manager: Option<&SessionManagerControl>,
+        origin_delta: &mut Option<OriginDeltaSuspend>,
+        previous: &SessionRecord,
+        held_relay: &mut Option<ControllerRelayLease>,
+        has_before_close: bool,
+        harness_failure: Option<&mj_core::relay::WorkerHarnessStartupFailure>,
+        owning_suspend: bool,
+        mirror_suspend: bool,
+        legacy_mirror_recovery: bool,
+        relay_sealed: &mut bool,
+    ) -> Result<Option<bool>> {
+        let user_cancelled =
+            || executor.cancellation_requested() && !executor.shutdown_interrupted();
+        let cleanup = executor.shutdown_only();
+        let record = self.state.sessions.get_mut(session_id).unwrap();
+        // Persist the close intent before beginning its checkpoint. A process
+        // exit anywhere below must leave enough state for the next controller
+        // to retry the close, even when no checkpoint has been installed yet.
+        apply_close_checkpoint_started(record, now());
+        if mirror_suspend && !legacy_mirror_recovery {
+            persist_session_record_transition_or_restore(
+                &mut self.state,
+                session_id,
+                previous,
+                "persist closing state before final suspend sync",
+                &|record| {
+                    if record.state == SessionState::Closing {
+                        crate::database::begin_mirror_suspend(record)
+                    } else {
+                        crate::database::save_lifecycle_session(record)
+                    }
+                },
+            )?;
+        } else {
+            self.persist_session_transition_or_restore(
+                session_id,
+                previous,
+                "persist closing state before checkpointing the session",
+            )?;
+        }
+
+        let restart_reason = |attempt: &OriginDeltaSuspend| -> Result<Option<String>> {
+            if !user_cancelled() {
+                attempt.restart_reason(executor)
+            } else if owning_suspend {
+                Self::record_suspend_cancellation(attempt, &cleanup).map(Some)
+            } else {
+                attempt.restart_reason(&cleanup)
+            }
+        };
+        let mut restart = None;
+        if let Some(attempt) = origin_delta.as_mut() {
+            if mj_core::test_hooks::test_hooks_enabled() {
+                mj_core::runtime::off_async_worker(|| {
+                    mj_core::test_hooks::reach_test_hook("origin_delta_after_preflight")
+                })?;
+            }
+            if attempt.request_recorded() {
+                // The original worker owns the accepted stop. Wait for its
+                // identity directly, including recording cancellation.
+                attempt.wait_for_stop(executor).await?;
+            } else {
+                restart = restart_reason(attempt)?;
+                if !owning_suspend && let Some(reason) = restart.take() {
+                    drop(held_relay.take());
+                    return Err(self
+                        .restart_after_refused_origin_delta(
+                            admission,
+                            session_id,
+                            executor,
+                            manager,
+                            attempt,
+                            previous,
+                            anyhow::anyhow!(reason),
+                        )
+                        .await);
+                }
+            }
+            if !attempt.request_recorded() && restart.is_none() {
+                if has_before_close {
+                    executor.begin_resumable_work()?;
+                    let children = executor.stop_borrowed_workers_before_quiesce().await;
+                    executor.end_resumable_work("start managed clone quiescence")?;
+                    if let Err(error) = children {
+                        if attempt.already_quiescent() {
+                            return Err(self
+                                .restart_after_refused_origin_delta(
+                                    admission, session_id, executor, manager, attempt, previous,
+                                    error,
+                                )
+                                .await);
+                        }
+                        let record = self.state.sessions.get_mut(session_id).unwrap();
+                        apply_close_checkpoint_failure(
+                            record,
+                            previous,
+                            &error,
+                            now(),
+                            harness_failure,
+                        );
+                        return Err(self.persist_failed_checkpoint_state_or_restore(
+                            session_id, previous, error,
+                        ));
+                    }
+                }
+                let live_stop = async {
+                    if attempt.already_quiescent()
+                        || attempt.live_worker_mode(executor)? != Some(WorkerRunMode::Harness)
+                    {
+                        return Ok(());
+                    }
+                    if mj_core::test_hooks::test_hooks_enabled() {
+                        mj_core::runtime::off_async_worker(|| {
+                            mj_core::test_hooks::reach_test_hook("origin_delta_before_live_stop")
+                        })?;
+                    }
+                    let stopped = async {
+                        let mut needs_upgrade = !attempt.worker_capable(executor)?;
+                        if mirror_suspend && !needs_upgrade && let Some(manager) = manager {
+                            if held_relay.is_none() {
+                                let handle = manager.wait_for_session(session_id, Duration::from_secs(5)).await?;
+                                let lease = handle.lease_connection(admission).await?;
+                                *held_relay = Some(ControllerRelayLease::Managed { handle, lease: Some(lease) });
+                            }
+                            needs_upgrade = held_relay.as_mut().unwrap().connection_mut().protocol_version()
+                                < mj_core::relay::RELAY_LIVE_SYNC_PROTOCOL;
+                        }
+                        if needs_upgrade {
+                            // Compatibility upgrades only operate on live harness workers.
+                            if let Some(relay) = held_relay.take() {
+                                relay.release();
+                            }
+                            let manager = manager.context(
+                                "older worker cannot be upgraded for origin-delta suspend without a session manager",
+                            )?;
+                            if let Some(pending) = crate::database::load_worker_restart(session_id)?
+                                && self.state.sessions[session_id].target.as_deref() == Some(&pending.target)
+                            {
+                                // Reattach a live replacement without starting a harness
+                                // if it has exited since the liveness observation.
+                                let mut relay = attempt.start_worker(
+                                    self, admission, session_id, executor, Some(manager),
+                                    WorkerRunMode::Harness, true,
+                                ).await?;
+                                needs_upgrade = !attempt.worker_capable(executor)?
+                                    || (mirror_suspend && relay.connection_mut().protocol_version()
+                                        < mj_core::relay::RELAY_LIVE_SYNC_PROTOCOL);
+                                relay.release();
+                            }
+                            if needs_upgrade {
+                                self.upgrade_session_worker_for_suspend(admission, session_id, executor, manager)
+                                    .await?;
+                                ensure!(
+                                    attempt.worker_capable(executor)?,
+                                    "upgraded worker did not advertise origin-delta suspend capability"
+                                );
+                            }
+                        }
+                        // Move already holds the source lease. Keep it through stop.
+                        if held_relay.is_none() && let Some(manager) = manager {
+                            let handle = manager.wait_for_session(session_id, Duration::from_secs(5)).await?;
+                            let lease = handle.lease_connection(admission).await?;
+                            *held_relay = Some(ControllerRelayLease::Managed {
+                                handle,
+                                lease: Some(lease),
+                            });
+                        }
+                        if mirror_suspend && let Some(relay) = held_relay.as_mut() {
+                            ensure!(relay.connection_mut().protocol_version() >= mj_core::relay::RELAY_LIVE_SYNC_PROTOCOL,
+                                "upgraded worker does not support final live sync");
+                        }
+                        if let Some(relay) = held_relay.as_mut()
+                            && relay.sync_snapshot().await?.operational.execution == RelayExecutionState::Running
+                        {
+                            relay.submit(new_command_id("suspend-interrupt")?, RelayCommand::CancelTurn).await?;
+                        }
+                        attempt.request_stop(executor)?;
+                        attempt.wait_for_stop(executor).await
+                    }.await;
+                    match stopped {
+                        Ok(()) => {},
+                        Err(error) if executor.shutdown_interrupted()
+                            || (owning_suspend && user_cancelled()) => return Err(error),
+                        Err(error) => match attempt.live_worker_mode(executor) {
+                            Ok(None | Some(WorkerRunMode::CheckpointOnly)) => {},
+                            Ok(Some(WorkerRunMode::Harness)) => {
+                                if error.downcast_ref::<LifecycleFailureReason>() == Some(&LifecycleFailureReason::SuspendPending) {
+                                    return Err(error);
+                                }
+                                if let Err(cleanup) = attempt.clear_after_restart(executor) {
+                                    tracing::warn!(session_id, %cleanup, "could not clear an unstarted suspend");
+                                }
+                                let record = self.state.sessions.get_mut(session_id).unwrap();
+                                apply_close_checkpoint_failure(record, previous, &error, now(), harness_failure);
+                                return Err(self.persist_failed_checkpoint_state_or_restore(session_id, previous, error));
+                            }
+                            Err(probe_error) => return Err(error.context(format!(
+                                "could not establish worker liveness after failed suspend stop: {probe_error:#}"
+                            ))),
+                        },
+                    };
+                    Ok(())
+                }.await;
+                if let Err(error) = live_stop {
+                    if !owning_suspend || !user_cancelled() {
+                        return Err(error);
+                    }
+                    restart = restart_reason(attempt)?;
+                    // A failed observation may leave the original worker
+                    // draining. Its next owner must reload REQUEST and wait.
+                    if error.downcast_ref::<LifecycleFailureReason>()
+                        == Some(&LifecycleFailureReason::SuspendPending)
+                    {
+                        return Err(error);
+                    }
+                }
+            }
+            // An owning cancelled Suspend records its restart instead of
+            // reading it; anything else reads restart and receipt together.
+            let receipt = if restart.is_none() && owning_suspend && user_cancelled() {
+                restart = restart_reason(attempt)?;
+                attempt.restart_and_receipt(&cleanup, false)?.1
+            } else {
+                let want_restart = restart.is_none();
+                let (read, receipt) = if user_cancelled() {
+                    attempt.restart_and_receipt(&cleanup, want_restart)?
+                } else {
+                    attempt.restart_and_receipt(executor, want_restart)?
+                };
+                if want_restart {
+                    restart = read;
+                }
+                receipt
+            };
+            let refusal = receipt
+                .and_then(|receipt| receipt.error)
+                .map(|reason| anyhow::Error::from(mj_core::refusal::Refusal::precondition(reason)));
+            // An owning Suspend always records its verified archive before
+            // submitting Close. An older archive is possible, so when one is
+            // present only the relay can decide whether rollback is safe.
+            let rollback = if !owning_suspend || previous.checkpoint.is_none() {
+                restart.take().map(anyhow::Error::msg).or(refusal)
+            } else {
+                refusal
+            };
+            if let Some(error) = rollback {
+                drop(held_relay.take());
+                return Err(self
+                    .restart_after_refused_origin_delta(
+                        admission, session_id, executor, manager, attempt, previous, error,
+                    )
+                    .await);
+            }
+
+            let observe_original =
+                if restart.is_some() && !attempt.request_recorded() && !attempt.already_quiescent()
+                {
+                    let mode = if user_cancelled() {
+                        attempt.live_worker_mode(&cleanup)
+                    } else {
+                        attempt.live_worker_mode(executor)
+                    };
+                    mode? == Some(WorkerRunMode::Harness)
+                } else {
+                    false
+                };
+            if !observe_original || held_relay.is_none() {
+                drop(held_relay.take());
+                let run_mode = if observe_original {
+                    WorkerRunMode::Harness
+                } else {
+                    WorkerRunMode::CheckpointOnly
+                };
+                let capture_manager = if attempt.already_quiescent() && !mirror_suspend {
+                    None
+                } else {
+                    manager
+                };
+                // `start_worker` brackets its own admission yields, on either
+                // executor; bracketing it here would readmit twice.
+                let relay = if user_cancelled() {
+                    attempt
+                        .start_worker(
+                            self,
+                            admission,
+                            session_id,
+                            &cleanup,
+                            capture_manager,
+                            run_mode,
+                            observe_original,
+                        )
+                        .await
+                } else {
+                    attempt
+                        .start_worker(
+                            self,
+                            admission,
+                            session_id,
+                            executor,
+                            capture_manager,
+                            run_mode,
+                            observe_original,
+                        )
+                        .await
+                };
+                *held_relay = Some(match relay {
+                    Ok(relay) => relay,
+                    Err(error) if executor.shutdown_interrupted() => return Err(error),
+                    Err(error) if error.is::<UnsealedSuspendRefusal>() => {
+                        return Err(self
+                            .restart_after_refused_origin_delta(
+                                admission, session_id, executor, manager, attempt, previous, error,
+                            )
+                            .await);
+                    }
+                    Err(error) => {
+                        if owning_suspend {
+                            if user_cancelled() {
+                                restart_reason(attempt)?;
+                            }
+                            return Err(error);
+                        }
+                        return Err(error.context(LifecycleFailureReason::SuspendPending));
+                    }
+                });
+            }
+        }
+
+        if owning_suspend
+            && let Some(attempt) = origin_delta.as_ref()
+            && let Some(relay) = held_relay.as_mut()
+        {
+            let snapshot = relay.sync_snapshot().await;
+            if restart.is_none() && user_cancelled() {
+                restart = restart_reason(attempt)?;
+            }
+            let execution = snapshot?.operational.execution;
+            if matches!(
+                execution,
+                RelayExecutionState::Closing | RelayExecutionState::Closed
+            ) {
+                *relay_sealed = true;
+                if execution == RelayExecutionState::Closing {
+                    wait_for_relay_closed(relay.connection_mut()).await?;
+                }
+                drop(held_relay.take());
+                return self
+                    .finish_observed_sealed_suspend(
+                        session_id,
+                        previous.checkpoint.as_deref(),
+                        executor,
+                    )
+                    .map(Some);
+            }
+            if let Some(reason) = restart {
+                drop(held_relay.take());
+                return Err(self
+                    .restart_after_refused_origin_delta(
+                        admission,
+                        session_id,
+                        executor,
+                        manager,
+                        attempt,
+                        previous,
+                        anyhow::anyhow!(reason),
+                    )
+                    .await);
+            }
+        }
+
+        Ok(None)
+    }
+
     #[allow(clippy::too_many_arguments)]
     async fn take_final_checkpoint(
         &mut self,
@@ -92,12 +475,41 @@ impl Controller {
         session_id: &str,
         executor: &(impl CommandExecutor + Sync),
         manager: Option<&SessionManagerControl>,
-        attempt: &OriginDeltaSuspend,
+        origin_delta: &mut Option<OriginDeltaSuspend>,
         previous: &SessionRecord,
         held_relay: &mut Option<ControllerRelayLease>,
         before_close: Option<BeforeClose>,
+        harness_failure: Option<&mj_core::relay::WorkerHarnessStartupFailure>,
+        owning_suspend: bool,
+        legacy_mirror_recovery: bool,
         relay_sealed: &mut bool,
-    ) -> Result<FinalCheckpoint> {
+    ) -> Result<FinalCheckpointOutcome> {
+        if let Some(result) = self
+            .prepare_checkpoint_stop(
+                admission,
+                session_id,
+                executor,
+                manager,
+                origin_delta,
+                previous,
+                held_relay,
+                before_close.is_some(),
+                harness_failure,
+                owning_suspend,
+                true,
+                legacy_mirror_recovery,
+                relay_sealed,
+            )
+            .await?
+        {
+            return Ok(FinalCheckpointOutcome::LegacySealed(result));
+        }
+        if legacy_mirror_recovery {
+            crate::database::begin_mirror_suspend(&self.state.sessions[session_id])?;
+        }
+        let attempt = origin_delta
+            .as_ref()
+            .context("final suspend sync requires quiescence")?;
         let Some(manager) = manager else {
             let error = anyhow::anyhow!("final suspend sync requires a session manager");
             return Err(self
@@ -196,10 +608,10 @@ impl Controller {
             self.record_interrupted_close(session_id, &error)?;
             return Err(error.context(LifecycleFailureReason::SuspendPending));
         }
-        Ok(FinalCheckpoint {
+        Ok(FinalCheckpointOutcome::Captured(FinalCheckpoint {
             generation: receipt.generation,
             sync_exclusion,
-        })
+        }))
     }
 
     /// Whether an interrupted suspend of this session is an accepted
@@ -1410,305 +1822,25 @@ impl Controller {
         }
         let mut relay_sealed = false;
         let close = async {
-        let record = self.state.sessions.get_mut(session_id).unwrap();
-        // Persist the close intent before beginning its checkpoint. A process
-        // exit anywhere below must leave enough state for the next controller
-        // to retry the close, even when no checkpoint has been installed yet.
-        apply_close_checkpoint_started(record, now());
-        if mirror_suspend && !legacy_mirror_recovery {
-            persist_session_record_transition_or_restore(
-                &mut self.state, session_id, &previous,
-                "persist closing state before final suspend sync",
-                &|record| if record.state == SessionState::Closing {
-                    crate::database::begin_mirror_suspend(record)
-                } else {
-                    crate::database::save_lifecycle_session(record)
-                },
-            )?;
-        } else {
-            self.persist_session_transition_or_restore(
-                session_id, &previous, "persist closing state before checkpointing the session",
-            )?;
-        }
-
-        let restart_reason = |attempt: &OriginDeltaSuspend| -> Result<Option<String>> {
-            if !user_cancelled() {
-                attempt.restart_reason(executor)
-            } else if owning_suspend {
-                Self::record_suspend_cancellation(attempt, &cleanup).map(Some)
-            } else {
-                attempt.restart_reason(&cleanup)
-            }
-        };
-        let mut restart = None;
-        if let Some(attempt) = origin_delta.as_mut() {
-            if mj_core::test_hooks::test_hooks_enabled() {
-                mj_core::runtime::off_async_worker(|| {
-                    mj_core::test_hooks::reach_test_hook("origin_delta_after_preflight")
-                })?;
-            }
-            if attempt.request_recorded() {
-                // The original worker owns the accepted stop. Wait for its
-                // identity directly, including recording cancellation.
-                attempt.wait_for_stop(executor).await?;
-            } else {
-                restart = restart_reason(attempt)?;
-                if !owning_suspend && let Some(reason) = restart.take() {
-                    drop(held_relay.take());
-                    return Err(self.restart_after_refused_origin_delta(
-                        admission, session_id, executor, manager, attempt, &previous, anyhow::anyhow!(reason),
-                    ).await);
-                }
-            }
-            if !attempt.request_recorded() && restart.is_none() {
-                if before_close.is_some() {
-                    executor.begin_resumable_work()?;
-                    let children = executor.stop_borrowed_workers_before_quiesce().await;
-                    executor.end_resumable_work("start managed clone quiescence")?;
-                    if let Err(error) = children {
-                        if attempt.already_quiescent() {
-                            return Err(self.restart_after_refused_origin_delta(
-                                admission, session_id, executor, manager, attempt, &previous, error,
-                            ).await);
-                        }
-                        let record = self.state.sessions.get_mut(session_id).unwrap();
-                        apply_close_checkpoint_failure(record, &previous, &error, now(), harness_failure);
-                        return Err(self.persist_failed_checkpoint_state_or_restore(session_id, &previous, error));
-                    }
-                }
-                let live_stop = async {
-                    if attempt.already_quiescent()
-                        || attempt.live_worker_mode(executor)? != Some(WorkerRunMode::Harness)
-                    {
-                        return Ok(());
-                    }
-                    if mj_core::test_hooks::test_hooks_enabled() {
-                        mj_core::runtime::off_async_worker(|| {
-                            mj_core::test_hooks::reach_test_hook("origin_delta_before_live_stop")
-                        })?;
-                    }
-                    let stopped = async {
-                        let mut needs_upgrade = !attempt.worker_capable(executor)?;
-                        if mirror_suspend && !needs_upgrade && let Some(manager) = manager {
-                            if held_relay.is_none() {
-                                let handle = manager.wait_for_session(session_id, Duration::from_secs(5)).await?;
-                                let lease = handle.lease_connection(admission).await?;
-                                held_relay = Some(ControllerRelayLease::Managed { handle, lease: Some(lease) });
-                            }
-                            needs_upgrade = held_relay.as_mut().unwrap().connection_mut().protocol_version()
-                                < mj_core::relay::RELAY_LIVE_SYNC_PROTOCOL;
-                        }
-                        if needs_upgrade {
-                            // Compatibility upgrades only operate on live harness workers.
-                            if let Some(relay) = held_relay.take() {
-                                relay.release();
-                            }
-                            let manager = manager.context(
-                                "older worker cannot be upgraded for origin-delta suspend without a session manager",
-                            )?;
-                            if let Some(pending) = crate::database::load_worker_restart(session_id)?
-                                && self.state.sessions[session_id].target.as_deref() == Some(&pending.target)
-                            {
-                                // Reattach a live replacement without starting a harness
-                                // if it has exited since the liveness observation.
-                                let mut relay = attempt.start_worker(
-                                    self, admission, session_id, executor, Some(manager),
-                                    WorkerRunMode::Harness, true,
-                                ).await?;
-                                needs_upgrade = !attempt.worker_capable(executor)?
-                                    || (mirror_suspend && relay.connection_mut().protocol_version()
-                                        < mj_core::relay::RELAY_LIVE_SYNC_PROTOCOL);
-                                relay.release();
-                            }
-                            if needs_upgrade {
-                                self.upgrade_session_worker_for_suspend(admission, session_id, executor, manager)
-                                    .await?;
-                                ensure!(
-                                    attempt.worker_capable(executor)?,
-                                    "upgraded worker did not advertise origin-delta suspend capability"
-                                );
-                            }
-                        }
-                        // Move already holds the source lease. Keep it through stop.
-                        if held_relay.is_none() && let Some(manager) = manager {
-                            let handle = manager.wait_for_session(session_id, Duration::from_secs(5)).await?;
-                            let lease = handle.lease_connection(admission).await?;
-                            held_relay = Some(ControllerRelayLease::Managed {
-                                handle,
-                                lease: Some(lease),
-                            });
-                        }
-                        if mirror_suspend && let Some(relay) = held_relay.as_mut() {
-                            ensure!(relay.connection_mut().protocol_version() >= mj_core::relay::RELAY_LIVE_SYNC_PROTOCOL,
-                                "upgraded worker does not support final live sync");
-                        }
-                        if let Some(relay) = held_relay.as_mut()
-                            && relay.sync_snapshot().await?.operational.execution == RelayExecutionState::Running
-                        {
-                            relay.submit(new_command_id("suspend-interrupt")?, RelayCommand::CancelTurn).await?;
-                        }
-                        attempt.request_stop(executor)?;
-                        attempt.wait_for_stop(executor).await
-                    }.await;
-                    match stopped {
-                        Ok(()) => {},
-                        Err(error) if executor.shutdown_interrupted()
-                            || (owning_suspend && user_cancelled()) => return Err(error),
-                        Err(error) => match attempt.live_worker_mode(executor) {
-                            Ok(None | Some(WorkerRunMode::CheckpointOnly)) => {},
-                            Ok(Some(WorkerRunMode::Harness)) => {
-                                if error.downcast_ref::<LifecycleFailureReason>() == Some(&LifecycleFailureReason::SuspendPending) {
-                                    return Err(error);
-                                }
-                                if let Err(cleanup) = attempt.clear_after_restart(executor) {
-                                    tracing::warn!(session_id, %cleanup, "could not clear an unstarted suspend");
-                                }
-                                let record = self.state.sessions.get_mut(session_id).unwrap();
-                                apply_close_checkpoint_failure(record, &previous, &error, now(), harness_failure);
-                                return Err(self.persist_failed_checkpoint_state_or_restore(session_id, &previous, error));
-                            }
-                            Err(probe_error) => return Err(error.context(format!(
-                                "could not establish worker liveness after failed suspend stop: {probe_error:#}"
-                            ))),
-                        },
-                    };
-                    Ok(())
-                }.await;
-                if let Err(error) = live_stop {
-                    if !owning_suspend || !user_cancelled() {
-                        return Err(error);
-                    }
-                    restart = restart_reason(attempt)?;
-                    // A failed observation may leave the original worker
-                    // draining. Its next owner must reload REQUEST and wait.
-                    if error.downcast_ref::<LifecycleFailureReason>() == Some(&LifecycleFailureReason::SuspendPending) {
-                        return Err(error);
-                    }
-                }
-            }
-            // An owning cancelled Suspend records its restart instead of
-            // reading it; anything else reads restart and receipt together.
-            let receipt = if restart.is_none() && owning_suspend && user_cancelled() {
-                restart = restart_reason(attempt)?;
-                attempt.restart_and_receipt(&cleanup, false)?.1
-            } else {
-                let want_restart = restart.is_none();
-                let (read, receipt) = if user_cancelled() {
-                    attempt.restart_and_receipt(&cleanup, want_restart)?
-                } else {
-                    attempt.restart_and_receipt(executor, want_restart)?
-                };
-                if want_restart {
-                    restart = read;
-                }
-                receipt
-            };
-            let refusal = receipt.and_then(|receipt| receipt.error)
-                .map(|reason| anyhow::Error::from(mj_core::refusal::Refusal::precondition(reason)));
-            // An owning Suspend always records its verified archive before
-            // submitting Close. An older archive is possible, so when one is
-            // present only the relay can decide whether rollback is safe.
-            let rollback = if !owning_suspend || previous.checkpoint.is_none() {
-                restart.take().map(anyhow::Error::msg).or(refusal)
-            } else {
-                refusal
-            };
-            if let Some(error) = rollback {
-                drop(held_relay.take());
-                return Err(self.restart_after_refused_origin_delta(
-                    admission, session_id, executor, manager, attempt, &previous, error,
-                ).await);
-            }
-
-            let observe_original = if restart.is_some()
-                && !attempt.request_recorded() && !attempt.already_quiescent()
-            {
-                let mode = if user_cancelled() {
-                    attempt.live_worker_mode(&cleanup)
-                } else {
-                    attempt.live_worker_mode(executor)
-                };
-                mode? == Some(WorkerRunMode::Harness)
-            } else {
-                false
-            };
-            if !observe_original || held_relay.is_none() {
-                drop(held_relay.take());
-                let run_mode = if observe_original {
-                    WorkerRunMode::Harness
-                } else {
-                    WorkerRunMode::CheckpointOnly
-                };
-                let capture_manager = if attempt.already_quiescent() && !mirror_suspend { None } else { manager };
-                // `start_worker` brackets its own admission yields, on either
-                // executor; bracketing it here would readmit twice.
-                let relay = if user_cancelled() {
-                    attempt.start_worker(self, admission, session_id, &cleanup,
-                        capture_manager, run_mode, observe_original).await
-                } else {
-                    attempt.start_worker(self, admission, session_id, executor,
-                        capture_manager, run_mode, observe_original).await
-                };
-                held_relay = Some(match relay {
-                    Ok(relay) => relay,
-                    Err(error) if executor.shutdown_interrupted() => return Err(error),
-                    Err(error) if error.is::<UnsealedSuspendRefusal>() => {
-                        return Err(self.restart_after_refused_origin_delta(
-                            admission, session_id, executor, manager, attempt, &previous, error,
-                        ).await);
-                    }
-                    Err(error) => {
-                        if owning_suspend {
-                            if user_cancelled() {
-                                restart_reason(attempt)?;
-                            }
-                            return Err(error);
-                        }
-                        return Err(error.context(LifecycleFailureReason::SuspendPending));
-                    }
-                });
-            }
-        }
-
-        if owning_suspend
-            && let Some(attempt) = origin_delta.as_ref()
-            && let Some(relay) = held_relay.as_mut()
-        {
-            let snapshot = relay.sync_snapshot().await;
-            if restart.is_none() && user_cancelled() {
-                restart = restart_reason(attempt)?;
-            }
-            let execution = snapshot?.operational.execution;
-            if matches!(execution, RelayExecutionState::Closing | RelayExecutionState::Closed) {
-                relay_sealed = true;
-                if execution == RelayExecutionState::Closing {
-                    wait_for_relay_closed(relay.connection_mut()).await?;
-                }
-                drop(held_relay.take());
-                return self.finish_observed_sealed_suspend(
-                    session_id, previous.checkpoint.as_deref(), executor,
-                );
-            }
-            if let Some(reason) = restart {
-                drop(held_relay.take());
-                return Err(self.restart_after_refused_origin_delta(
-                    admission, session_id, executor, manager, attempt, &previous, anyhow::anyhow!(reason),
-                ).await);
-            }
-        }
-
         if mirror_suspend {
-            if legacy_mirror_recovery {
-                crate::database::begin_mirror_suspend(&self.state.sessions[session_id])?;
-            }
-            let attempt = origin_delta.as_ref().context("final suspend sync requires quiescence")?;
-            let checkpoint = self.take_final_checkpoint(
-                admission, session_id, executor, manager, attempt, &previous,
-                &mut held_relay, before_close, &mut relay_sealed,
-            ).await?;
+            let checkpoint = match self.take_final_checkpoint(
+                admission, session_id, executor, manager, &mut origin_delta, &previous,
+                &mut held_relay, before_close, harness_failure, owning_suspend,
+                legacy_mirror_recovery, &mut relay_sealed,
+            ).await? {
+                FinalCheckpointOutcome::Captured(checkpoint) => checkpoint,
+                FinalCheckpointOutcome::LegacySealed(result) => return Ok(result),
+            };
             return self.destroy_after_verified_generation(
                 session_id, checkpoint.generation, executor, settlement, &checkpoint.sync_exclusion,
             ).context(LifecycleFailureReason::Cleanup);
+        }
+        if let Some(result) = self.prepare_checkpoint_stop(
+            admission, session_id, executor, manager, &mut origin_delta, &previous,
+            &mut held_relay, before_close.is_some(), harness_failure, owning_suspend,
+            false, legacy_mirror_recovery, &mut relay_sealed,
+        ).await? {
+            return Ok(result);
         }
 
         let yield_capture = origin_delta.is_some() || move_intent.is_some();
