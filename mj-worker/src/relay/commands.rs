@@ -3765,6 +3765,20 @@ impl DurableRelay {
                 contexts: Vec::new(),
             });
         }
+        if self.snapshot.checkpoint_ready_through.is_some()
+            || self.close_pending()
+            || matches!(
+                self.snapshot.execution,
+                RelayExecutionState::Closing | RelayExecutionState::Closed
+            )
+        {
+            return Ok(RelayResponsePayload::MailboxDrained {
+                lease_id: None,
+                text: None,
+                count: 0,
+                contexts: Vec::new(),
+            });
+        }
         self.expire_mailbox_hook_lease_at(epoch_millis())?;
         if self.active_hook_lease.is_some() || self.snapshot.mailbox_hook_lease.is_some() {
             return Ok(RelayResponsePayload::MailboxDrained {
@@ -3855,7 +3869,6 @@ impl DurableRelay {
                 steering,
             },
         )?;
-        self.active_hook_lease = None;
         Ok(RelayResponsePayload::MailboxAcknowledged { acknowledged: true })
     }
 

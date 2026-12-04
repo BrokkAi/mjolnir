@@ -875,6 +875,9 @@ impl DurableRelay {
             // frontier, which `relay_event_digest` already validated.
             None => apply_relay_event(&mut self.snapshot, &event)?,
         }
+        if hook_ack {
+            self.active_hook_lease = None;
+        }
         // The running turn's report span and last message follow the applied
         // event, so a completion transition can decide reportability in this
         // same lock.

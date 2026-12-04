@@ -14998,3 +14998,150 @@ fn checkpoint_hold_mailbox_read_keeps_live_lease_once_in_fifo_order() {
     };
     assert_eq!(mailbox.pending_events, [first, second]);
 }
+
+#[test]
+fn mailbox_drain_stays_empty_while_checkpoint_cut_is_ready_or_closing() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut relay = DurableRelay::open(temp.path(), SESSION, "test").unwrap();
+    let event = mailbox_fixture_event("checkpoint-cut-drain", false);
+    submit_relay(
+        &mut relay,
+        "checkpoint-cut-mail",
+        RelayCommand::DeliverMailboxEvent {
+            event: event.clone(),
+        },
+    );
+    let cut = ready_checkpoint(&mut relay, "drain-cut");
+
+    let (_, count, lease_id) = request_mailbox_drain_for_test(&mut relay, "drain-during-cut");
+    assert_eq!(count, 0);
+    assert!(lease_id.is_none());
+    assert!(relay.active_hook_lease.is_none());
+
+    let mailbox_read = relay.handle(relay_request(
+        "mailbox-read-after-drain",
+        RelayRequest::ReadCheckpointMailbox {
+            barrier_command_id: "drain-cut".into(),
+            cut: cut.clone(),
+        },
+    ));
+    let RelayResponseBody::Ok {
+        payload: RelayResponsePayload::CheckpointMailbox { mailbox },
+    } = mailbox_read.body
+    else {
+        panic!("checkpoint mailbox read failed: {:?}", mailbox_read.body);
+    };
+    assert_eq!(mailbox.pending_events, std::slice::from_ref(&event));
+
+    submit_relay(
+        &mut relay,
+        "close-at-cut",
+        RelayCommand::Close {
+            barrier_command_id: "drain-cut".into(),
+            expected: cut,
+        },
+    );
+    let (_, closing_count, closing_lease) =
+        request_mailbox_drain_for_test(&mut relay, "drain-during-close");
+    assert_eq!(closing_count, 0);
+    assert!(closing_lease.is_none());
+    assert!(relay.active_hook_lease.is_none());
+
+    // Releasing a barrier restores normal hook draining without losing events.
+    let temp_release = tempfile::tempdir().unwrap();
+    let mut release_relay = DurableRelay::open(temp_release.path(), SESSION, "test").unwrap();
+    submit_relay(
+        &mut release_relay,
+        "release-cut-mail",
+        RelayCommand::DeliverMailboxEvent {
+            event: event.clone(),
+        },
+    );
+    let _ = ready_checkpoint(&mut release_relay, "release-cut");
+    assert_eq!(
+        request_mailbox_drain_for_test(&mut release_relay, "drain-before-release").1,
+        0
+    );
+    submit_relay(
+        &mut release_relay,
+        "release-cut-cmd",
+        RelayCommand::ReleaseCheckpoint {
+            barrier_command_id: "release-cut".into(),
+        },
+    );
+    let (_, after_count, after_lease) =
+        request_mailbox_drain_for_test(&mut release_relay, "drain-after-release");
+    assert_eq!(after_count, 1);
+    assert!(after_lease.is_some());
+}
+
+#[test]
+fn ack_mailbox_releases_active_lease_only_after_journal_commit() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut relay = DurableRelay::open(temp.path(), SESSION, "test").unwrap();
+    let first = mailbox_fixture_event("ack-commit-first", false);
+    submit_relay(
+        &mut relay,
+        "ack-commit-mail-1",
+        RelayCommand::DeliverMailboxEvent {
+            event: first.clone(),
+        },
+    );
+    let (_, count, lease_id) = request_mailbox_drain_for_test(&mut relay, "ack-commit-drain-1");
+    assert_eq!(count, 1);
+    let lease_id = lease_id.expect("lease created");
+
+    // Pre-commit journal write failure preserves the lease so retry works.
+    relay.journal_append_fault = Some(crate::relay::journal::JournalAppendFault::PartialWrite {
+        fail_rollback: false,
+    });
+    let pre_commit_fail = relay.handle(relay_request(
+        "ack-pre-commit-fail",
+        RelayRequest::AckMailbox {
+            lease_id: lease_id.clone(),
+        },
+    ));
+    assert!(matches!(
+        pre_commit_fail.body,
+        RelayResponseBody::Error { .. }
+    ));
+    assert!(relay.active_hook_lease.is_some());
+    assert_eq!(
+        relay.snapshot.pending_mailbox_events,
+        std::slice::from_ref(&first)
+    );
+
+    // Post-commit snapshot failure already published delivery, so the lease must clear.
+    let state_path = temp.path().join(RELAY_STATE_FILE);
+    fs::remove_file(&state_path).unwrap();
+    fs::create_dir(&state_path).unwrap();
+    let post_commit_fail = relay.handle(relay_request(
+        "ack-post-commit-fail",
+        RelayRequest::AckMailbox { lease_id },
+    ));
+    assert!(matches!(
+        post_commit_fail.body,
+        RelayResponseBody::Error { .. }
+    ));
+    assert!(relay.snapshot.pending_mailbox_events.is_empty());
+    assert!(
+        relay
+            .snapshot
+            .delivered_mailbox_event_keys
+            .contains_key(&first.key)
+    );
+    assert!(relay.active_hook_lease.is_none());
+
+    // Restoring writability lets subsequent mail drain immediately without waiting for lease timeout.
+    fs::remove_dir(&state_path).unwrap();
+    let second = mailbox_fixture_event("ack-commit-second", false);
+    submit_relay(
+        &mut relay,
+        "ack-commit-mail-2",
+        RelayCommand::DeliverMailboxEvent { event: second },
+    );
+    let (_, next_count, next_lease) =
+        request_mailbox_drain_for_test(&mut relay, "ack-commit-drain-2");
+    assert_eq!(next_count, 1);
+    assert!(next_lease.is_some());
+}
