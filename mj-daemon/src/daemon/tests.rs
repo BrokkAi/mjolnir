@@ -19402,6 +19402,14 @@ async fn archive_missing_repository_preserves_recovery_archive() {
             .unwrap()
             .contains("Restore the repository")
     );
+    std::fs::create_dir_all(source.join(".mj/worktrees").join(id)).unwrap();
+    let empty_checkout = state.archive_stopped_session(id.into()).await.unwrap_err();
+    assert_eq!(
+        mj_core::refusal::Refusal::of(&empty_checkout).and_then(|refusal| refusal.code()),
+        Some(mj_controller::controller::ARCHIVE_RECOVERY_REFUSAL)
+    );
+    assert_eq!(std::fs::read(&archive).unwrap(), b"recovery data");
+    std::fs::remove_dir_all(&source).unwrap();
     std::fs::create_dir(&source).unwrap();
     assert!(state.archive_stopped_session(id.into()).await.is_err());
     assert_eq!(std::fs::read(&archive).unwrap(), b"recovery data");
@@ -19424,6 +19432,93 @@ async fn archive_missing_repository_preserves_recovery_archive() {
             .last_error
             .is_none()
     );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn archive_preview_excludes_unchanged_cleanup_blocker() {
+    use crate::server::api::RepositoriesOperations;
+    use mj_client::http::repositories::ArchiveSpacePreviewRequest;
+    const NAME: &str = "archive_preview_excludes_unchanged_cleanup_blocker";
+    if !in_isolated_parked_test(NAME) {
+        return;
+    }
+    let _writer = mj_controller::database::install_isolated_test_writer();
+    let workspace = mj_controller::database::create_workspace("Archive preview").unwrap();
+    let id = "11111111111111111111111111111111";
+    let mut session = runtime_test_session(id, &workspace.id, SessionState::Stopped);
+    session.project_directory = Some(std::env::temp_dir());
+    session.target = Some(Box::new(mj_core::state::TargetLocator::LocalBare {
+        worker_root: std::env::temp_dir().join(id),
+    }));
+    session.last_error = Some(format!(
+        "deferred target cleanup failed: session {id} retained a non-Podman target after stopping"
+    ));
+    mj_controller::database::save_session(&session).unwrap();
+    let mut conversation = mj_core::state::MaterializedSession::empty(id);
+    conversation.applied_event_ordinal = 1;
+    conversation.applied_event_digest = format!("{:064x}", 1);
+    conversation.last_activity_at_ms = Some(1_700_000_000_001);
+    conversation
+        .transcript
+        .push(Arc::new(mj_core::transcript::TranscriptItem {
+            stable_id: "prompt".into(),
+            position: 1,
+            latest_content_event_ordinal: None,
+            created_at_ms: 1_700_000_000_001,
+            last_changed_at_ms: 1_700_000_000_001,
+            body: mj_core::transcript::TranscriptBody::User {
+                content: vec![serde_json::json!({"type":"text", "text":"archive preview"})],
+            },
+        }));
+    mj_controller::database::save_materialized_session(&conversation).unwrap();
+    let state = test_runtime_state_loading_the_store();
+    state.wiki().sync_now(true).await.unwrap();
+    let request = || ArchiveSpacePreviewRequest {
+        older_than_days: Some(1),
+    };
+    let blocked = state
+        .clone()
+        .archive_space_preview(request())
+        .await
+        .unwrap();
+    assert_eq!(blocked.reclaimable_sessions, 0);
+    session.last_error = None;
+    mj_controller::database::save_lifecycle_session(&session).unwrap();
+    let ready = state
+        .clone()
+        .archive_space_preview(request())
+        .await
+        .unwrap();
+    assert_eq!(ready.reclaimable_sessions, 1);
+    let selection = RuntimeState::archive_selection(
+        &Controller::load().unwrap(),
+        chrono::Utc::now(),
+        1,
+        &BTreeMap::new(),
+    )
+    .unwrap();
+    assert_eq!(selection.ready, vec![id]);
+    session = Controller::load().unwrap().state.sessions[id].clone();
+    state
+        .blocked_archives
+        .lock()
+        .unwrap()
+        .insert(id.into(), session.clone());
+    let cached = state
+        .clone()
+        .archive_space_preview(request())
+        .await
+        .unwrap();
+    assert_eq!(cached.reclaimable_sessions, 0);
+    session.title = "changed session".into();
+    mj_controller::database::save_lifecycle_session(&session).unwrap();
+    let changed = state
+        .clone()
+        .archive_space_preview(request())
+        .await
+        .unwrap();
+    assert_eq!(changed.reclaimable_sessions, 1);
 }
 
 #[cfg(unix)]

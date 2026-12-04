@@ -1,6 +1,26 @@
 use super::*;
 
 impl RuntimeState {
+    /// One selection for both archive execution and its reclaimable preview.
+    pub(super) fn archive_selection(
+        controller: &Controller,
+        now: chrono::DateTime<chrono::Utc>,
+        days: u32,
+        blocked: &BTreeMap<String, SessionRecord>,
+    ) -> Result<mj_controller::sessionwiki::ArchiveSelection> {
+        let mut selection = mj_controller::sessionwiki::select_sessions_to_archive_from_state(
+            &controller.state,
+            now,
+            days,
+        )?;
+        selection.ready.retain(|id| {
+            !controller.deferred_cleanup_failure_unchanged(id)
+                && !blocked
+                    .get(id)
+                    .is_some_and(|previous| controller.state.sessions.get(id) == Some(previous))
+        });
+        Ok(selection)
+    }
     /// Reserve the host resources a resume would create before its potentially
     /// long preflight begins. The lease lives until the daemon has published
     /// the resumed session as `Provisioning` or the lifecycle ends.
@@ -686,17 +706,14 @@ impl RuntimeState {
             self.reload_controller().await?;
             self.publish_revision();
         }
+        let blocked = self
+            .blocked_archives
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
         let selection = blocking(move || {
             let controller = Controller::load()?;
-            let mut selection = mj_controller::sessionwiki::select_sessions_to_archive_from_state(
-                &controller.state,
-                chrono::Utc::now(),
-                older_than_days,
-            )?;
-            selection
-                .ready
-                .retain(|id| !controller.deferred_cleanup_failure_unchanged(id));
-            Ok(selection)
+            Self::archive_selection(&controller, chrono::Utc::now(), older_than_days, &blocked)
         })
         .await
         .context("select the stopped sessions old enough to archive")?;
@@ -714,22 +731,6 @@ impl RuntimeState {
         }
         let mut archived = 0;
         for session_id in selection.ready {
-            let current = self
-                .owner()
-                .controller()
-                .state
-                .sessions
-                .get(&session_id)
-                .cloned();
-            let unchanged = self
-                .blocked_archives
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .get(&session_id)
-                .is_some_and(|previous| Some(previous) == current.as_ref());
-            if unchanged {
-                continue;
-            }
             self.blocked_archives
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)

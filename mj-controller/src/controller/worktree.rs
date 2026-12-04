@@ -55,7 +55,7 @@ impl Controller {
         let checkout = self.state.checkout(session_id)?;
         let message = if let Some(worktree) = checkout.managed_worktree()
             && worktree.kind == ManagedCheckoutKind::Worktree
-            && !path_exists_on_managed_target(executor, &worktree.target, &worktree.worktree_root)?
+            && !archive_has_session_checkout(executor, worktree)?
             && (!path_exists_on_managed_target(
                 executor,
                 &worktree.target,
@@ -65,7 +65,7 @@ impl Controller {
                 || !managed_worktree_branch_exists(executor, worktree)?)
         {
             Some(format!(
-                "Archive kept this session and its recovery data because its managed worktree is absent and source repository {} does not contain branch {}. Restore the repository and branch; automatic archive retries after daemon restart. Once its work is preserved elsewhere, you can explicitly destroy the session.",
+                "Archive kept this session and its recovery data because its managed worktree is unavailable and source repository {} does not contain branch {}. Restore the repository and branch; automatic archive retries after daemon restart. Once its work is preserved elsewhere, you can explicitly destroy the session.",
                 worktree.source_repository.display(),
                 worktree.branch
             ))
@@ -588,6 +588,81 @@ impl Controller {
             executor,
             BranchDisposition::Delete,
         )
+    }
+}
+
+/// A directory alone is not a checkout: it may have been recreated empty, or
+/// Git may walk upward into an unrelated repository. Verify both its root and
+/// its checked-out branch before treating it as recovery data.
+fn archive_has_session_checkout(
+    executor: &impl CommandExecutor,
+    worktree: &ManagedWorktree,
+) -> Result<bool> {
+    if !path_exists_on_managed_target(executor, &worktree.target, &worktree.worktree_root)? {
+        return Ok(false);
+    }
+    let args = [
+        "-C".to_owned(),
+        worktree.worktree_root.to_string_lossy().into_owned(),
+        "rev-parse".into(),
+        "--show-toplevel".into(),
+    ];
+    let command = match &worktree.target {
+        ManagedWorktreeTarget::Local => {
+            let mut command = CommandSpec::new("git", args);
+            command.env.insert("LC_ALL".into(), "C".into());
+            command
+        }
+        ManagedWorktreeTarget::Ssh { .. } => managed_target_command(
+            SshTrafficClass::Control,
+            &worktree.target,
+            "env",
+            ["LC_ALL=C".to_owned(), "git".into()]
+                .into_iter()
+                .chain(args),
+        ),
+    }
+    .purpose("verify archive checkout root");
+    let output = executor.execute(&command)?;
+    if output.status != 0 {
+        if output.status == 128
+            && String::from_utf8_lossy(&output.stderr).starts_with("fatal: not a git repository")
+        {
+            return Ok(false);
+        }
+        bail!(
+            "verify archive checkout root failed with status {}: {}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr).trim()
+        );
+    }
+    let root = PathBuf::from(String::from_utf8(output.stdout)?.trim_end_matches(['\r', '\n']));
+    let matches_root = match &worktree.target {
+        ManagedWorktreeTarget::Local => {
+            std::fs::canonicalize(root)? == std::fs::canonicalize(&worktree.worktree_root)?
+        }
+        ManagedWorktreeTarget::Ssh { .. } => root == worktree.worktree_root,
+    };
+    if !matches_root {
+        return Ok(false);
+    }
+    let branch = executor.execute(&managed_git_command(
+        SshTrafficClass::Control,
+        &worktree.target,
+        &worktree.worktree_root,
+        ["symbolic-ref", "--quiet", "HEAD"],
+        "verify archive checkout branch",
+    ))?;
+    match branch.status {
+        0 => {
+            Ok(String::from_utf8(branch.stdout)?.trim()
+                == format!("refs/heads/{}", worktree.branch))
+        }
+        1 => Ok(false),
+        status => bail!(
+            "verify archive checkout branch failed with status {status}: {}",
+            String::from_utf8_lossy(&branch.stderr).trim()
+        ),
     }
 }
 
