@@ -19775,6 +19775,48 @@ async fn archive_missing_repository_preserves_recovery_archive() {
     let error = saved.state.sessions[id].last_error.as_deref().unwrap();
     assert!(error.contains(&format!("mj/{id}")));
     assert!(error.contains("explicitly destroy"));
+    // A borrower has no indexed conversation and must retain its own recovery
+    // data until the shared checkout or branch is available.
+    let child_id = "22222222222222222222222222222222";
+    session.state = SessionState::Running;
+    mj_controller::database::save_lifecycle_session(&session).unwrap();
+    let mut child = runtime_test_session(child_id, &workspace.id, SessionState::Running);
+    let child_archive = root.path().join("child-checkpoint.hel.zip");
+    std::fs::write(&child_archive, b"child recovery").unwrap();
+    child.checkpoint = Some(Box::new(mj_core::state::CheckpointMetadata {
+        archive_path: child_archive.clone(),
+        sha256: "b".repeat(64),
+        created_at: "2026-01-01T00:00:00Z".into(),
+        event_frontier: 0,
+    }));
+    mj_controller::database::register_subagent_with_startup(
+        &child,
+        &runtime_test_subagent(child_id, id),
+        vec![],
+        None,
+        None,
+        false,
+    )
+    .unwrap();
+    session.state = SessionState::Stopped;
+    child.state = SessionState::Stopped;
+    mj_controller::database::save_lifecycle_session(&session).unwrap();
+    mj_controller::database::save_lifecycle_session(&child).unwrap();
+    assert!(
+        state
+            .archive_stopped_session(child_id.into())
+            .await
+            .is_err()
+    );
+    assert_eq!(std::fs::read(&child_archive).unwrap(), b"child recovery");
+    let saved = Controller::load().unwrap();
+    assert!(saved.state.sessions.contains_key(child_id));
+    assert!(
+        saved.state.sessions[child_id]
+            .last_error
+            .as_deref()
+            .is_some_and(mj_controller::controller::is_archive_recovery_refusal)
+    );
     mj_controller::controller::test_support::test_git(&source, &["branch", &format!("mj/{id}")]);
     let mut controller = Controller::load().unwrap();
     controller
