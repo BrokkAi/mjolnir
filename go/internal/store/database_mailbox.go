@@ -52,8 +52,12 @@ func mailboxDeliveryStateWith(conn Queryer, sessionID, eventKey string) (Mailbox
 	var accepted bool
 	var ordinal *uint64
 	var failure *string
-	if err := conn.QueryRow(`SELECT accepted_at IS NOT NULL, accepted_ordinal, failure FROM mailbox_outbox
-             WHERE event_key=?1 AND target_session_id=?2`, eventKey, sessionID).Scan(&accepted, &ordinal, &failure); err != nil {
+	if err := conn.QueryRow(`SELECT o.accepted_at IS NOT NULL, o.accepted_ordinal,
+                    COALESCE(o.failure, s.discarded_reason)
+             FROM mailbox_outbox AS o
+             LEFT JOIN mailbox_delivery_state AS s
+               ON s.session_id=o.target_session_id AND s.event_key=o.event_key
+             WHERE o.event_key=?1 AND o.target_session_id=?2`, eventKey, sessionID).Scan(&accepted, &ordinal, &failure); err != nil {
 		return nil, fmt.Errorf("read mailbox delivery %s for session %s: %w", eventKey, sessionID, err)
 	}
 	switch {

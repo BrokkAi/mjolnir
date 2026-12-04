@@ -3071,6 +3071,7 @@ func mailboxPath(path core.ProjectedMailboxPath) string {
 // state, as the projection and the outbox tell it.
 type ProjectedMailboxDelivery struct {
 	EventKey         string
+	CreatedAtMs      *uint64
 	SenderSessionID  *string
 	FromParent       bool
 	DeliveryPath     *core.ProjectedMailboxPath
@@ -3328,6 +3329,8 @@ func LoadProjectedMailboxDeliveries(connection Queryer, sessionID string) ([]Pro
 			senderSessionID = &id
 		}
 		if existing, ok := deliveries[row.eventKey]; ok {
+			createdAtMs := event.CreatedAtMs
+			existing.CreatedAtMs = &createdAtMs
 			if existing.SenderSessionID == nil {
 				existing.SenderSessionID = senderSessionID
 			}
@@ -3345,8 +3348,10 @@ func LoadProjectedMailboxDeliveries(connection Queryer, sessionID string) ([]Pro
 		case row.accepted:
 			status = core.ProjectedMailboxStatusUnknown
 		}
+		createdAtMs := event.CreatedAtMs
 		deliveries[row.eventKey] = ProjectedMailboxDelivery{
 			EventKey:         row.eventKey,
+			CreatedAtMs:      &createdAtMs,
 			SenderSessionID:  senderSessionID,
 			FromParent:       event.IsParentMessage(),
 			DeliveryPath:     nil,

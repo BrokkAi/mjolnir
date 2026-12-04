@@ -362,6 +362,16 @@ func TestClearMailboxCommitsWithProjectionAndReplayPreservesNewerEvents(t *testi
 	}
 	mailboxTestEnqueue(t, connection, "cleared", "before")
 	mailboxTestEnqueue(t, connection, "cleared", "during")
+	mailboxTestEnqueue(t, connection, "cleared", "accepted-before-clear")
+	if err := markMailboxEventAcceptedWith(connection, "accepted-before-clear", "delivery", 1); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := connection.Exec("INSERT INTO mailbox_delivery_state(session_id,event_key,accepted_ordinal,updated_at_ms) VALUES ('cleared','accepted-before-clear',1,1)"); err != nil {
+		t.Fatal(err)
+	}
+	if state := mailboxTestState(t, connection, "cleared", "accepted-before-clear"); state != (MailboxDeliveryStateAccepted{Value: 1}) {
+		t.Fatalf("accepted-before-clear: %#v", state)
+	}
 	mailboxTestEnqueue(t, connection, "other", "other-message")
 	if err := mailboxCompleteClear(path, true); err == nil {
 		t.Fatal("the injected failure must roll the clear back")
@@ -371,6 +381,16 @@ func TestClearMailboxCommitsWithProjectionAndReplayPreservesNewerEvents(t *testi
 	}
 	if err := mailboxCompleteClear(path, false); err != nil {
 		t.Fatal(err)
+	}
+	if state := mailboxTestState(t, connection, "cleared", "accepted-before-clear"); state != (MailboxDeliveryStateDiscarded{}) {
+		t.Fatalf("accepted-before-clear after clear: %#v", state)
+	}
+	var acceptedFailure *string
+	if err := connection.QueryRow("SELECT failure FROM mailbox_outbox WHERE event_key='accepted-before-clear'").Scan(&acceptedFailure); err != nil {
+		t.Fatal(err)
+	}
+	if acceptedFailure != nil {
+		t.Fatalf("failure %q", *acceptedFailure)
 	}
 	for _, key := range []string{"before", "during"} {
 		if state := mailboxTestState(t, connection, "cleared", key); state != (MailboxDeliveryStateDiscarded{}) {
