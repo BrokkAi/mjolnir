@@ -27,7 +27,7 @@ import (
 // minimumCompatibleVersion is the expected compatibility floor shared by
 // migration regressions. Compatible migrations advance the revision without
 // changing this contract.
-const minimumCompatibleVersion int64 = 164
+const minimumCompatibleVersion int64 = 165
 
 // forgetVerifiedSchema forgets that this process verified a database's
 // schema. Only tests need it: they simulate a store written by an older
@@ -648,9 +648,9 @@ func TestMemoryKeySidecarUpgrades163AndRaisesCompatibilityFloor(t *testing.T) {
 	schemaTestExec(t, connection, "PRAGMA foreign_keys=ON")
 	schemaTestMust(t, migrateSchema(connection, nil))
 	state := schemaTestState(t, connection)
-	schemaTestExpectState(t, state, 164, 164)
+	schemaTestExpectState(t, state, schemaVersion, minimumCompatibleVersion)
 	schemaTestMustFail(t, state.ensureSupportedBy(163), "a revision-163 build")
-	schemaTestMust(t, state.ensureSupportedBy(164))
+	schemaTestMust(t, state.ensureSupportedBy(schemaVersion))
 	schemaTestMust(t, pinSessionMemoryKeyWith(connection, "kept", "pinned"))
 	expectKey := func(want *string) {
 		t.Helper()
@@ -666,6 +666,34 @@ func TestMemoryKeySidecarUpgrades163AndRaisesCompatibilityFloor(t *testing.T) {
 	expectKey(&pinned)
 	schemaTestExec(t, connection, "DELETE FROM sessions WHERE session_id='kept'")
 	expectKey(nil)
+}
+
+func TestReportTriggerRemovalAt165RaisesTheCompatibilityFloor(t *testing.T) {
+	directory := t.TempDir()
+	path := filepath.Join(directory, "upgrade.sqlite3")
+	schemaTestSaveSession(t, path, session("kept", "project"))
+	stampSchemaVersion(t, path, 164)
+	connection := schemaTestOpen(t, path)
+	schemaTestExec(t, connection, "PRAGMA foreign_keys=ON")
+	reportTriggers := func() int64 {
+		t.Helper()
+		var count int64
+		schemaTestRow(t, connection, `SELECT count(*) FROM sqlite_schema
+                      WHERE type='trigger' AND name IN
+                            ('environment_report_registered','environment_report_updated')`, nil, &count)
+		return count
+	}
+	if got := reportTriggers(); got != 2 {
+		t.Fatalf("a 164 store mirrors report directories with triggers: %d", got)
+	}
+	schemaTestMust(t, migrateSchema(connection, nil))
+	if got := reportTriggers(); got != 0 {
+		t.Fatalf("the report-dir writer owns the environment ledger: %d triggers", got)
+	}
+	state := schemaTestState(t, connection)
+	schemaTestExpectState(t, state, schemaVersion, minimumCompatibleVersion)
+	schemaTestMustFail(t, state.ensureSupportedBy(schemaVersion-1), "a previous-revision build")
+	schemaTestMust(t, state.ensureSupportedBy(schemaVersion))
 }
 
 func TestHostBareMigrationPreservesLeasesAndRejectsInvalidRows(t *testing.T) {
@@ -708,7 +736,7 @@ func TestHostBareMigrationPreservesLeasesAndRejectsInvalidRows(t *testing.T) {
             INSERT INTO environment_workers(lease_id,environment_id,worker_session_id,kind,workspace,target_template_id) VALUES ('lease','environment','old','local-bare',X'2F746D702F6F6C64','target');
             UPDATE environments SET target_lease_id='lease' WHERE environment_id='environment';`)
 	schemaTestMust(t, migrateSchema(connection, nil))
-	if floor := schemaTestFloor(schemaTestState(t, connection)); floor != 164 {
+	if floor := schemaTestFloor(schemaTestState(t, connection)); floor != minimumCompatibleVersion {
 		t.Fatalf("floor %d", floor)
 	}
 	if enabled := foreignKeys(); enabled != 1 {
@@ -2496,6 +2524,29 @@ func stampSchemaVersion(t testing.TB, path string, version int64) {
 		return
 	}
 	connection := schemaTestOpen(t, path)
+	// A pre-165 store mirrors report directories with these triggers.
+	if version < 165 {
+		handbacks, err := tableHasColumn(connection, "subagent_handbacks", "report_dir")
+		schemaTestMust(t, err)
+		reports, err := tableHasColumn(connection, "environment_reports", "report_dir")
+		schemaTestMust(t, err)
+		if handbacks && reports {
+			schemaTestExec(t, connection, `CREATE TRIGGER IF NOT EXISTS environment_report_registered
+                     AFTER INSERT ON subagent_handbacks
+                     WHEN NEW.report_dir IS NOT NULL BEGIN
+                         INSERT OR IGNORE INTO environment_reports
+                             SELECT environment_id,NEW.child_session_id,NEW.report_dir
+                               FROM environment_bindings WHERE session_id=NEW.child_session_id;
+                     END;
+                     CREATE TRIGGER IF NOT EXISTS environment_report_updated
+                     AFTER UPDATE OF report_dir ON subagent_handbacks
+                     WHEN NEW.report_dir IS NOT NULL BEGIN
+                         INSERT OR IGNORE INTO environment_reports
+                             SELECT environment_id,NEW.child_session_id,NEW.report_dir
+                               FROM environment_bindings WHERE session_id=NEW.child_session_id;
+                     END;`)
+		}
+	}
 	if version < 164 {
 		schemaTestExec(t, connection, "DROP TABLE IF EXISTS session_memory_keys;")
 	}

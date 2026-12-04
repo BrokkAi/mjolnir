@@ -4807,6 +4807,36 @@ func migrateSchema(connection *Connection, sessionsRoot *string) error {
 			return err
 		}
 	}
+	// Revision 165 is breaking: the report triggers that mirrored a child's
+	// recorded report directory into its environment are removed. An older
+	// writer would record the child's directory but, with no trigger, stop
+	// recording the environment's obligation to capture and remove it, so its
+	// writes would silently lose data the next writer reads.
+	if version < 165 {
+		if err := func() error {
+			transaction, err := connection.BeginWith(TransactionImmediate)
+			if err != nil {
+				return err
+			}
+			defer transaction.Rollback()
+			if _, err := transaction.Exec(`DROP TRIGGER IF EXISTS environment_report_registered;
+             DROP TRIGGER IF EXISTS environment_report_updated;
+             INSERT OR IGNORE INTO environment_reports
+                 SELECT b.environment_id,h.child_session_id,h.report_dir
+                   FROM subagent_handbacks h
+                   JOIN environment_bindings b ON b.session_id=h.child_session_id
+                  WHERE h.report_dir IS NOT NULL;
+             UPDATE schema_compatibility SET minimum_compatible_version = 165 WHERE singleton = 1;
+             INSERT INTO schema_migrations(version, applied_at)
+                 VALUES (165, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
+             PRAGMA user_version=165;`); err != nil {
+				return err
+			}
+			return transaction.Commit()
+		}(); err != nil {
+			return err
+		}
+	}
 
 	/// Trigger body that removes a gone session's rows. `gone` is `OLD` or `NEW`.
 	///
