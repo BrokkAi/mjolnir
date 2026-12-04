@@ -18,6 +18,119 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/transcript"
 )
 
+// UnansweredWakeReport is the earlier report and message identities for an
+// unanswered mailbox wake.
+type UnansweredWakeReport struct {
+	Turn        *core.MaterializedTurnOutcome
+	MessageKeys []string
+}
+
+// LoadUnansweredWakeReport resolves an unanswered wake from existing turn
+// and transcript records. Missing turn spans or message projections are
+// unknown, not empty history.
+func LoadUnansweredWakeReport(sessionID string, wake *core.MaterializedTurnOutcome) (*UnansweredWakeReport, error) {
+	return loadUnansweredWakeReportFrom(DatabasePath(), sessionID, wake)
+}
+
+// unansweredOutcome reports a turn that completed with the unanswered-prompt
+// stop reason.
+func unansweredOutcome(turn *core.MaterializedTurnOutcome) bool {
+	completed, ok := turn.Outcome.(core.TurnOutcomeKindCompleted)
+	return ok && completed.StopReason == core.PromptUnansweredStopReason
+}
+
+func loadUnansweredWakeReportFrom(path, sessionID string, wake *core.MaterializedTurnOutcome) (*UnansweredWakeReport, error) {
+	if !core.CarriesMailboxWake(wake.CommandID) || !unansweredOutcome(wake) {
+		return nil, nil
+	}
+	if wake.AcceptedOrdinal == nil {
+		return nil, nil
+	}
+	accepted := *wake.AcceptedOrdinal
+	reader, err := openReader(path)
+	if err != nil {
+		return nil, err
+	}
+	defer reader.Close()
+	tx, err := reader.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	bodies, err := valuesQueryMap(tx,
+		"SELECT body_json FROM materialized_transcript_items WHERE session_id=?1 AND position=?2 AND item_kind='message' ORDER BY stable_id",
+		[]any{sessionID, int64(accepted)}, func(rows *sql.Rows) (string, error) {
+			var body string
+			err := rows.Scan(&body)
+			return body, err
+		})
+	if err != nil {
+		return nil, err
+	}
+	keys := []string{}
+	for _, text := range bodies {
+		body, err := core.DecodeTranscriptBody([]byte(text))
+		if err != nil {
+			return nil, err
+		}
+		if message, ok := body.(core.TranscriptBodyMessage); ok && message.Event != nil {
+			keys = append(keys, message.Event.Key)
+		}
+	}
+	turnBodies, err := valuesQueryMap(tx,
+		"SELECT body FROM session_turn_usage WHERE session_id=?1 AND completed_ordinal<?2 ORDER BY completed_ordinal DESC",
+		[]any{sessionID, int64(wake.CompletedOrdinal)}, func(rows *sql.Rows) (string, error) {
+			var body string
+			err := rows.Scan(&body)
+			return body, err
+		})
+	if err != nil {
+		return nil, err
+	}
+	exists := func(query string, args ...any) (bool, error) {
+		var present bool
+		err := tx.QueryRow(query, args...).Scan(&present)
+		return present, err
+	}
+	for _, body := range turnBodies {
+		turn, err := deserializeTurnOutcome(body)
+		if err != nil {
+			return nil, err
+		}
+		if core.CarriesMailboxWake(turn.CommandID) {
+			if turn.TurnStartPosition == nil {
+				break
+			}
+			hasOutput, err := exists(
+				"SELECT EXISTS(SELECT 1 FROM materialized_transcript_items WHERE session_id=?1 AND position>=?2 AND position<=?3 AND item_kind IN ('agent','thought','tool'))",
+				sessionID, int64(*turn.TurnStartPosition), int64(turn.CompletedOrdinal))
+			if err != nil {
+				return nil, err
+			}
+			if !hasOutput {
+				if unansweredOutcome(&turn) {
+					continue
+				}
+				break
+			}
+		}
+		if turn.TurnStartPosition == nil {
+			break
+		}
+		spanPresent, err := exists(
+			"SELECT EXISTS(SELECT 1 FROM materialized_transcript_items WHERE session_id=?1 AND position>=?2 AND position<=?3)",
+			sessionID, int64(*turn.TurnStartPosition), int64(turn.CompletedOrdinal))
+		if err != nil {
+			return nil, err
+		}
+		if !spanPresent {
+			break
+		}
+		return &UnansweredWakeReport{Turn: &turn, MessageKeys: keys}, nil
+	}
+	return &UnansweredWakeReport{Turn: nil, MessageKeys: keys}, nil
+}
+
 // LoadMaterializedSession loads a session's whole projection, transcript and
 // all.
 //
