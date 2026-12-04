@@ -3173,6 +3173,9 @@ impl Controller {
                 repository.metadata.review_refs_metadata_only || repository.metadata.plain_directory
             });
         let origin_delta = manifest_uses_origin_delta(archive_manifest);
+        if loss.is_some() && is_attached_checkout && plan == ResumePlan::RawToWorkspace && !origin_delta {
+            bail!("The selected recovery copy contains no captured Git, and the original raw checkout was lost with its host; its checkout cannot be restored from this copy.");
+        }
         if origin_delta && plan != ResumePlan::InPlace {
             let originless = archive_manifest.repositories.iter().any(|repository| {
                 repository

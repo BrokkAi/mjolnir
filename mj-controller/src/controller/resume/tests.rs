@@ -1110,6 +1110,62 @@ async fn a_local_checkout_resuming_into_a_container_preflights_its_conversion() 
             };
             assert_eq!(preview.untracked_files, 1);
             assert!(preview.capture_description.is_none());
+
+            // A different checkout with the same path on this daemon is not
+            // a recovery source when the recorded remote host is gone.
+            let record = controller.state.sessions.get_mut(&session_id).unwrap();
+            record.state = SessionState::Error;
+            record.target_template_id = "lost-host".into();
+            record.machine_id = Some(mj_core::config::MachineId::new("lost-host").unwrap());
+            record.target = Some(Box::new(TargetLocator::SshBare {
+                host: "gone.example.test".into(),
+                workspace: format!("/lost/{session_id}").into(),
+                worker_id: None,
+            }));
+            record.published_mirror_at_ms = Some(1);
+            crate::database::save_state(&controller.state).unwrap();
+            crate::database::save_materialized_session(
+                &mj_core::state::MaterializedSession::empty(&session_id),
+            )
+            .unwrap();
+            let profile_dir = tempfile::tempdir().unwrap();
+            controller.config.profiles.insert(
+                "codex".into(),
+                HarnessProfile::new(mj_core::config::HarnessKind::Codex, profile_dir.path()),
+            );
+            let loss = match super::super::environment::classify_target_loss(
+                &controller,
+                &session_id,
+                &RefusingExecutor("unexpected source probe"),
+            )
+            .unwrap()
+            {
+                super::super::environment::TargetLossClassification::Lost(loss) => *loss,
+                other => panic!("expected lost host: {other:?}"),
+            };
+            let error = crate::controller::test_support::worker_test_scope_async(
+                &session_id,
+                controller.resume_session_with_confirmed_loss(
+                    &session_id,
+                    "codex",
+                    "podman",
+                    SessionResumeOptions {
+                        additional_mounts: None,
+                        resource_allocation: None,
+                        discard_queue: false,
+                    },
+                    None,
+                    Some(loss),
+                    &RefusingExecutor("unexpected source probe"),
+                    || {},
+                ),
+            )
+            .await
+            .unwrap_err();
+            assert!(
+                format!("{error:#}").contains("no captured Git"),
+                "{error:#}"
+            );
         }
     }
 }
