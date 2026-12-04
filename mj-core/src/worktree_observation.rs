@@ -391,10 +391,19 @@ mod tests {
                 .join("\n")
                 .contains("Old subject")
         );
+        // The deployed older parent's HEAD decoder requires this field. A
+        // fixed unavailable marker keeps completion delivery compatible.
+        #[derive(serde::Deserialize)]
+        struct LegacyHeadCommit {
+            sha: String,
+            subject: Observed<String>,
+        }
+        let old_parent: LegacyHeadCommit =
+            serde_json::from_value(serde_json::to_value(tree.head.as_ref().unwrap()).unwrap())
+                .unwrap();
+        assert_eq!(old_parent.sha, sha);
         assert!(
-            serde_json::to_value(tree).unwrap()["head"]
-                .get("subject")
-                .is_none()
+            matches!(old_parent.subject, Observed::Unavailable { reason } if reason.contains("not collected"))
         );
 
         // A real oversized subject used to overflow the spawn socket frame.

@@ -105,8 +105,9 @@ pub struct WorktreeFacts {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HeadCommit {
     pub sha: String,
-    // Old relay events hash this exact field. Preserve it on replay only;
-    // newly collected facts never contain or render commit subjects.
+    // Old relay events hash this exact field, and older parent workers require
+    // it on completion reports. Preserve old values on replay; new observations
+    // carry only an unavailable marker, never collected subject text.
     #[serde(default, rename = "subject", skip_serializing_if = "Option::is_none")]
     legacy_subject: Option<Observed<String>>,
 }
@@ -115,7 +116,7 @@ impl HeadCommit {
     pub fn new(sha: impl Into<String>) -> Self {
         Self {
             sha: sha.into(),
-            legacy_subject: None,
+            legacy_subject: Some(Observed::unavailable("commit subjects are not collected")),
         }
     }
 }
