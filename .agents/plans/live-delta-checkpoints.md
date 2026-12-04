@@ -297,6 +297,7 @@ To see it working, in an isolated test instance named `live-ckpt`:
   Date/Author: 2026-12-03, plan author.
 
 - Decision: keep-directory sync to S3 is on by default only for EC2 spot instances. Non-spot EC2 targets default to off, and the user can enable it with a checkbox in settings (the EC2 target's settings) and an equivalent CLI option on `mj ec2`. The same `keep_bucket` override still selects a custom bucket or "off". Other target kinds don't support it.
+  Spot support already exists upstream (`origin/master` 5d9d346d5 and follow-ups): `mj ec2 create --spot [--spot-max-price]` requests a one-time Spot instance that is terminated on interruption, and the host record keeps `spot` and the Spot request ID. The default keys off that recorded flag. A reclaimed Spot instance is terminated, which the AWS-terminated classification treats as gone.
   Rationale: user ruling ("on by default for spot instances, not for others, we can have a checkbox in settings (and a cli option) to enable it for non-spot ec2"). The S3 copy exists for instances AWS can reclaim. On-demand instances rarely vanish, and storage costs aren't free.
   Date/Author: 2026-12-03, user.
 
@@ -475,3 +476,5 @@ Revision note (2026-12-03, Milestone 2): recorded Milestone 2's landing and vali
 Revision note (2026-12-03, no marker): mirror restores settle all in-flight state so existing archive validation passes unchanged, avoiding an archive schema bump (raised by the transient-archive slice).
 
 Revision note (2026-12-03, mail re-offer): re-offer is restricted to rows accepted after S, because the worker's delivered-key retention is capped at 512 (raised by the integration slice).
+
+Revision note (2026-12-03, spot): recorded that Spot instance support exists upstream; local master must merge origin/master before pushing.
