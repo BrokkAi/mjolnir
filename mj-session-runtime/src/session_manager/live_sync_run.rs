@@ -162,6 +162,7 @@ pub(crate) async fn run_live_sync_measured(
     Ok(measurement)
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn run_live_sync_inner(
     target: &RelaySessionTarget,
     _guard: &mj_core::recovery_gate::ProjectMemorySyncGuard,
