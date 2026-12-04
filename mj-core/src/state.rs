@@ -1841,6 +1841,15 @@ pub struct SessionRecord {
     pub last_checkpoint_error: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub checkpoint: Option<Box<CheckpointMetadata>>,
+    /// Committed mirror publication, loaded from the store and never persisted in session JSON.
+    #[serde(skip)]
+    pub has_published_mirror: bool,
+}
+
+impl SessionRecord {
+    pub fn has_recovery_copy(&self) -> bool {
+        self.checkpoint.is_some() || self.has_published_mirror
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

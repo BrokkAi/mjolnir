@@ -205,7 +205,14 @@ async fn retain_sqlite_files(
     }
     Ok((base, patches))
 }
+#[cfg(test)]
+tokio::task_local! {
+    static SYNCED_DIRS: std::cell::RefCell<Vec<PathBuf>>;
+}
+
 async fn sync_dir(path: PathBuf) -> Result<()> {
+    #[cfg(test)]
+    let _ = SYNCED_DIRS.try_with(|dirs| dirs.borrow_mut().push(path.clone()));
     mj_core::runtime::spawn_blocking(move || mj_core::config::sync_directory(&path)).await??;
     Ok(())
 }
@@ -754,6 +761,15 @@ pub(crate) async fn materialize_generation(
     sync_dir(live.clone()).await?;
     sync_dir(build.path().to_owned()).await?;
     sync_dir(session_dir.to_owned()).await?;
+    // Persist the session and mirror-root entries before publishing the row.
+    sync_dir(mirror_root.to_owned()).await?;
+    sync_dir(
+        mirror_root
+            .parent()
+            .context("mirror root has no parent")?
+            .to_owned(),
+    )
+    .await?;
     let references = |manifest: &Manifest| -> HashSet<PathBuf> {
         manifest
             .files
@@ -855,6 +871,24 @@ mod tests {
         .await
         .unwrap()
     }
+    #[tokio::test]
+    async fn live_sync_first_generation_syncs_ancestor_entries() {
+        let data = tempfile::tempdir().unwrap();
+        let root = data.path().join("session-mirrors");
+        let session = root.join("session");
+        SYNCED_DIRS
+            .scope(std::cell::RefCell::new(Vec::new()), async {
+                let _generation = whole(&session, b"data", None).await;
+                SYNCED_DIRS.with(|dirs| {
+                    let dirs = dirs.borrow();
+                    assert!(dirs.contains(&session));
+                    assert!(dirs.contains(&root));
+                    assert!(dirs.contains(&data.path().to_owned()));
+                });
+            })
+            .await;
+    }
+
     #[tokio::test]
     async fn live_sync_inheritance_never_crosses_newer_checkpoint() {
         let dir = mirror_dir();

@@ -1253,6 +1253,7 @@ impl Controller {
             oracle_notice = Some(mj_core::state::ORACLE_UNAVAILABLE_NOTICE.to_owned());
         }
         let record = SessionRecord {
+            has_published_mirror: false,
             oracle_choice: oracle_choice.map(Box::new),
             oracle: oracle_enabled,
             notifications_ignored,

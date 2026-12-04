@@ -138,6 +138,7 @@ mod tests;
 #[doc(hidden)]
 pub fn test_session(id: &str, bundle: &str) -> SessionRecord {
     SessionRecord {
+        has_published_mirror: false,
         oracle_choice: None,
         oracle: true,
         notifications_ignored: false,

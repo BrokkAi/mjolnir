@@ -1433,7 +1433,7 @@ fn refuse_adoption_with(
     );
     let previous_error = super::events::previous_session_error(&tx, &current.id)?;
     current.target = None;
-    current.state = if super::session_mirrors::has_checkpoint_with(&tx, &current.id)? {
+    current.state = if current.has_recovery_copy() {
         SessionState::Error
     } else {
         SessionState::Lost

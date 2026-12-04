@@ -923,6 +923,7 @@ pub(super) fn update_lifecycle_fields(tx: &Transaction<'_>, session: &SessionRec
         draft_input: _,
         // Written by `replace_checkpoint`.
         checkpoint: _,
+        has_published_mirror: _,
     } = session;
     let changed = tx.execute(
         // The detach ordinal only ever moves forward, so a transition that
@@ -1975,7 +1976,7 @@ const SESSION_QUERY: &str =
                 s.launch_branch, s.publication_json, s.checkout_json, s.project_json,
                 s.review_json, s.no_project_memory, s.no_mailbox, s.oracle, s.oracle_choice,
                 s.no_github_credentials, s.notifications_ignored, s.dismissed_failure_json, s.failure_generation,
-                s.staged_aws_profile
+                s.staged_aws_profile, EXISTS(SELECT 1 FROM session_mirrors m WHERE m.session_id=s.session_id) AS has_published_mirror
          FROM sessions s JOIN session_contexts c USING(session_id)";
 
 fn decode_session(
@@ -2118,6 +2119,7 @@ fn decode_session(
             })?,
         last_checkpoint_error: row.get(15)?,
         checkpoint: None,
+        has_published_mirror: row.get("has_published_mirror")?,
     }))
 }
 
