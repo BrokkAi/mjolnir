@@ -1263,6 +1263,22 @@ pub fn save_lifecycle_session(session: &SessionRecord) -> Result<()> {
     })
 }
 
+/// Publish a source rollback and release its final generation atomically.
+pub fn save_checkpoint_rollback(session: &SessionRecord) -> Result<()> {
+    let session = session.clone();
+    submit_database_write("save checkpoint rollback", move |connection| {
+        validate_session_record(&session)?;
+        let tx = connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        update_lifecycle_fields(&tx, &session)?;
+        tx.execute(
+            "DELETE FROM session_suspend_generations WHERE session_id=?1",
+            [&session.id],
+        )?;
+        tx.commit()?;
+        Ok(())
+    })
+}
+
 /// Claim the worker and install its optional cut as Disconnected
 /// in one writer transaction. Ordinary attachment later owns all post-cut replay.
 pub async fn enqueue_adopted_session<G: Send + 'static>(
@@ -1719,6 +1735,12 @@ fn save_closed_session_with(session: &SessionRecord, suspended: bool) -> Result<
                     "suspend generation is no longer published"
                 );
             }
+            if suspended {
+                tx.execute(
+                    "DELETE FROM session_suspend_generations WHERE session_id=?1",
+                    [&session.id],
+                )?;
+            }
         }
         update_lifecycle_fields(&tx, &session)?;
         if let Some(operation) = ready_move {
@@ -1757,6 +1779,10 @@ pub fn save_suspended_session(session: &SessionRecord) -> Result<()> {
     submit_database_write("settle suspend", move |connection| {
         let tx = connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         update_lifecycle_fields(&tx, &session)?;
+        tx.execute(
+            "DELETE FROM session_suspend_generations WHERE session_id=?1",
+            [&session.id],
+        )?;
         let purged = purge_borrowed_descendants_in_tx(&tx, &session.id, None)?;
         tx.commit()?;
         tool_details::unlink_deleted_sessions(&database_path(), &purged);

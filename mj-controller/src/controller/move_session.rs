@@ -5358,7 +5358,7 @@ impl Controller {
             }
         }
         operation.queue_admission_finished = true;
-        crate::database::save_move_operation(operation)?;
+        crate::database::finish_move_queue_admission(operation)?;
         restore_move_queue_hold(operation);
         let queue_sentence = if operation.queue == ResumeQueueDisposition::Discard {
             "Queued work was discarded; ready and idle."

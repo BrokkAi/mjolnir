@@ -262,4 +262,32 @@ mod tests {
             PublishOutcome::Published { generation: 2, .. }
         ));
     }
+
+    #[test]
+    fn lifecycle_generation_survives_provisioning_and_running_writes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("store.sqlite");
+        let mut session = super::super::tests::session("mirror", "project");
+        super::super::save_new_session_to(&path, &session, None, false, false).unwrap();
+        let connection = open(&path).unwrap();
+        connection.execute("INSERT INTO session_suspend_generations(session_id, generation) VALUES ('mirror', 1)", []).unwrap();
+        drop(connection);
+        for state in [
+            SessionState::Provisioning,
+            SessionState::Error,
+            SessionState::Running,
+        ] {
+            session.state = state;
+            super::super::sessions::save_lifecycle_session_to(&path, &session).unwrap();
+            let connection = open(&path).unwrap();
+            let generation: i64 = connection
+                .query_row(
+                    "SELECT generation FROM session_suspend_generations WHERE session_id='mirror'",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(generation, 1);
+        }
+    }
 }

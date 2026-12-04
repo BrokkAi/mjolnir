@@ -88,6 +88,25 @@ pub fn save_move_operation(operation: &MoveOperation) -> Result<()> {
     })
 }
 
+/// Complete queue admission and release the source generation atomically.
+pub fn finish_move_queue_admission(operation: &MoveOperation) -> Result<()> {
+    ensure!(
+        operation.queue_admission_finished,
+        "Move queue admission is not finished"
+    );
+    let operation = operation.clone();
+    submit_database_write("finish Move queue admission", move |connection| {
+        let tx = connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        save_move_operation_with(&tx, &operation)?;
+        tx.execute(
+            "DELETE FROM session_suspend_generations WHERE session_id=?1",
+            [&operation.selection.session_id],
+        )?;
+        tx.commit()?;
+        Ok(())
+    })
+}
+
 /// Record the person's requests atomically with acceptance of the Move intent.
 pub fn accept_move_operation(operation: &MoveOperation) -> Result<()> {
     let operation = operation.clone();

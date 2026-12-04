@@ -4109,7 +4109,7 @@ fn lifecycle_refuses_to_destroy_from_replaced_suspend_generation() {
     persist_controller_fixture(&mut controller);
     crate::database::publish_generation(id, 1, 0, "one", "{}", false).unwrap();
     crate::database::record_suspend_generation(id, 1, false).unwrap();
-    crate::database::publish_generation(id, 2, 1, "two", "{}", false).unwrap();
+    crate::database::publish_generation(id, 2, 1, "two", "{}", true).unwrap();
     crate::controller::test_support::worker_test_scope(id, || {
         let owner = crate::worker_lifecycle::require(id).unwrap();
         let _guard = hold_live_sync_on_blocking_thread(&owner).unwrap();
@@ -4168,6 +4168,11 @@ async fn lifecycle_recovers_recorded_rollback_after_publication() {
         .unwrap_err();
     assert!(format!("{error:#}").contains("cancelled"));
     assert_eq!(controller.state.sessions[id].state, SessionState::Parked);
+    assert!(
+        crate::database::load_suspend_generation(id)
+            .unwrap()
+            .is_none()
+    );
     assert!(checkout.exists());
     assert!(!worker_root.join(mj_core::worker_suspend::RESTART).exists());
     manager.shutdown.shutdown().await.unwrap();
@@ -4195,7 +4200,7 @@ async fn lifecycle_keeps_destroying_when_newer_generation_is_unusable() {
     crate::database::record_suspend_generation(id, 1, false).unwrap();
     controller.state.sessions.get_mut(id).unwrap().state = SessionState::Destroying;
     crate::database::save_lifecycle_session(&controller.state.sessions[id]).unwrap();
-    crate::database::publish_generation(id, 2, 1, "two", "{}", false).unwrap();
+    crate::database::publish_generation(id, 2, 1, "two", "{}", true).unwrap();
     let manager = crate::session_manager::spawn_session_manager().unwrap();
     let admission = crate::controller::test_support::session_admission(id);
     let error = controller
@@ -4471,7 +4476,7 @@ async fn lifecycle_recovers_published_suspend_and_seals_newer_destroying_generat
         if newer {
             controller.state.sessions.get_mut(id).unwrap().state = SessionState::Destroying;
             crate::database::save_lifecycle_session(&controller.state.sessions[id]).unwrap();
-            crate::database::publish_generation(id, 2, 1, "second", &manifest, false).unwrap();
+            crate::database::publish_generation(id, 2, 1, "second", &manifest, true).unwrap();
         }
         if !missing_file {
             let mirror = crate::database::load_published_generation(id)

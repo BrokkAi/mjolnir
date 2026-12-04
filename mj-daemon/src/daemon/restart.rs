@@ -340,7 +340,7 @@ impl RuntimeState {
                 .get(session_id)
                 .is_some_and(|record| record.state == SessionState::Running)
         {
-            self.release_restart_intent(session_id, &intent.operation_id)
+            self.release_restart_intent_with(session_id, &intent.operation_id, true)
                 .await?;
             tracing::info!(%session_id, "completed recovered Restart intent for an already running session");
             return Ok(DaemonLifecycleResult::Done);
@@ -536,7 +536,7 @@ impl RuntimeState {
         {
             Ok(Ok(_)) => {
                 tracing::info!(%session_id, "Restart restored the worker in the retained target");
-                self.release_restart_intent(session_id, &intent.operation_id)
+                self.release_restart_intent_with(session_id, &intent.operation_id, true)
                     .await?;
                 Ok(DaemonLifecycleResult::Done)
             }
@@ -556,6 +556,16 @@ impl RuntimeState {
         session_id: &str,
         intent_id: &str,
     ) -> Result<()> {
+        self.release_restart_intent_with(session_id, intent_id, false)
+            .await
+    }
+
+    async fn release_restart_intent_with(
+        &self,
+        session_id: &str,
+        intent_id: &str,
+        completed: bool,
+    ) -> Result<()> {
         if let Some(plan) = mj_controller::database::load_session_restarts()?
             .into_iter()
             .find(|intent| intent.session_id == session_id && intent.operation_id == intent_id)
@@ -567,7 +577,16 @@ impl RuntimeState {
             tracing::warn!(%session_id, error = format!("{error:#}"), "could not remove the container upgrade's temporary image reference");
             self.push_notice(session_id, format!("Container upgrade cleanup could not remove its temporary image reference: {error:#}"));
         }
-        finish_restart_intent(session_id, intent_id).await?;
+        if completed {
+            let session_id = session_id.to_owned();
+            let intent_id = intent_id.to_owned();
+            blocking(move || {
+                mj_controller::database::complete_session_restart(&session_id, &intent_id)
+            })
+            .await?;
+        } else {
+            finish_restart_intent(session_id, intent_id).await?;
+        }
         let mut owner = self.owner();
         if let Some(active) = owner.lifecycle.get_mut(session_id)
             && active.restart_intent.as_deref() == Some(intent_id)

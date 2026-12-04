@@ -2440,7 +2440,13 @@ impl Controller {
         record.state = SessionState::Parked;
         record.last_checkpoint_error = Some(format!("{error:#}"));
         record.updated_at = now();
-        self.persist_session_transition_or_restore(session_id, &previous, "restore parked session")
+        persist_session_record_transition_or_restore(
+            &mut self.state,
+            session_id,
+            &previous,
+            "restore parked session",
+            &crate::database::save_checkpoint_rollback,
+        )
     }
 
     /// Remove the stop's records from the target. The session's state is
@@ -2541,10 +2547,12 @@ impl Controller {
             record.state = state_after_unsealed_close(previous);
             record.last_checkpoint_error = Some(format!("{error:#}"));
             record.updated_at = now();
-            self.persist_session_transition_or_restore(
+            persist_session_record_transition_or_restore(
+                &mut self.state,
                 session_id,
                 &closing,
                 "restore retained session",
+                &crate::database::save_checkpoint_rollback,
             )?;
             let cleared = if cancelled {
                 Self::clear_suspend_records(attempt, executor, &cleanup)
@@ -2612,7 +2620,7 @@ impl Controller {
             .context("session disappeared while restarting Move source")?;
         record.state = state_after_unsealed_close(previous);
         record.updated_at = now();
-        self.persist_session_state(session_id)?;
+        crate::database::save_checkpoint_rollback(&self.state.sessions[session_id])?;
         relay.release();
         if let Err(cleanup) = attempt.clear_after_restart(executor) {
             tracing::warn!(
