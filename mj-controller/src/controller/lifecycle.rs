@@ -106,14 +106,8 @@ fn checkpoint_worker_upgrade_error(error: anyhow::Error, checkpointing: bool) ->
     }
 }
 
-#[derive(Debug)]
-struct VerifiedGeneration {
-    session_id: String,
-    generation: i64,
-}
-
 struct FinalCheckpoint {
-    generation: VerifiedGeneration,
+    generation: i64,
     sync_exclusion: mj_core::recovery_gate::ProjectMemorySyncGuard,
 }
 
@@ -674,8 +668,8 @@ impl Controller {
                 .await
                 .context(LifecycleFailureReason::Checkpoint));
         }
-        let generation = match self.verify_suspend_generation(session_id, receipt.generation) {
-            Ok(generation) => generation,
+        match self.verify_suspend_generation(session_id, receipt.generation) {
+            Ok(()) => (),
             Err(error) => {
                 return Err(self
                     .restart_after_refused_origin_delta(
@@ -720,7 +714,7 @@ impl Controller {
             return Err(error.context(LifecycleFailureReason::SuspendPending));
         }
         Ok(FinalCheckpointOutcome::Captured(FinalCheckpoint {
-            generation,
+            generation: receipt.generation,
             sync_exclusion,
         }))
     }
@@ -2731,7 +2725,7 @@ impl Controller {
                 }
             }
             let current = crate::database::load_published_generation(session_id)?;
-            if state == SessionState::Destroying {
+            let early_error = if state == SessionState::Destroying {
                 let recovery_message = || {
                     let archive = self.state.sessions[session_id].checkpoint.as_deref()
                         .filter(|archive| verify_installed_checkpoint_gate(session_id, archive).is_ok());
@@ -2754,48 +2748,60 @@ impl Controller {
                     generation = mirror.generation;
                     crate::database::record_suspend_generation(session_id, generation, history_only)?;
                 }
-            } else if let Some(error) = match current.as_ref() {
-                Some(mirror) if mirror.generation == generation => verify_published_suspend_mirror(
-                    session_id,
-                    &self.state.sessions[session_id],
-                    &self.config,
-                    mirror,
-                    history_only,
+                None
+            } else {
+                match current.as_ref() {
+                    Some(mirror) if mirror.generation == generation => verify_published_suspend_mirror(
+                        session_id, &self.state.sessions[session_id], &self.config, mirror, history_only,
+                    )
+                    .err()
+                    .map(|error| anyhow::anyhow!("suspend recovery copy failed verification: {error:#}")),
+                    _ => Some(anyhow::anyhow!("suspend recovery copy changed before teardown")),
+                }
+            };
+            let result = if let Some(error) = early_error {
+                Err(error)
+            } else {
+                if let Some(before_close) = before_close {
+                    before_close.await?;
+                }
+                self.destroy_after_verified_generation(
+                    session_id, generation, executor, settlement, &sync_exclusion,
                 )
-                .err()
-                .map(|error| anyhow::anyhow!("suspend recovery copy failed verification: {error:#}")),
-                _ => Some(anyhow::anyhow!("suspend recovery copy changed before teardown")),
-            } {
-                let previous = self.state.sessions[session_id].clone();
-                let attempt = OriginDeltaSuspend::load(self, session_id, executor)?;
-                let worker_still_running = !attempt.request_recorded()
-                    && !attempt.already_quiescent()
-                    && attempt.live_worker_mode(executor)? == Some(WorkerRunMode::Harness);
-                if !worker_still_running {
-                    return Err(self.restart_after_refused_origin_delta(
+            };
+            return match result {
+                Err(error) if state == SessionState::Closing && self.state.sessions[session_id].state == SessionState::Closing => {
+                    let previous = self.state.sessions[session_id].clone();
+                    let attempt = OriginDeltaSuspend::load(self, session_id, executor)?;
+                    let worker_still_running = !attempt.request_recorded()
+                        && !attempt.already_quiescent()
+                        && attempt.live_worker_mode(executor)? == Some(WorkerRunMode::Harness);
+                    if worker_still_running {
+                        if history_only {
+                            attempt.start_worker(
+                                self, admission, session_id, executor, Some(manager),
+                                WorkerRunMode::Harness, true, false,
+                            ).await?.release();
+                        }
+                        if attempt.accepted() {
+                            attempt.clear_after_restart(executor)
+                                .context("clear unstarted suspend acceptance")?;
+                        }
+                        let record = self.state.sessions.get_mut(session_id).unwrap();
+                        apply_close_checkpoint_failure(record, &previous, &error, now(), None);
+                        return Err(self.persist_failed_checkpoint_state_or_restore(session_id, &previous, error));
+                    }
+                    let error = self.restart_after_refused_origin_delta(
                         admission, session_id, executor, Some(manager), &attempt, &previous, error,
-                    ).await);
+                    ).await;
+                    Err(error.context(if self.state.sessions[session_id].state == SessionState::Closing {
+                        LifecycleFailureReason::SuspendPending
+                    } else {
+                        LifecycleFailureReason::Cleanup
+                    }))
                 }
-                if history_only {
-                    attempt.start_worker(
-                        self, admission, session_id, executor, Some(manager),
-                        WorkerRunMode::Harness, true, false,
-                    ).await?.release();
-                }
-                if attempt.accepted() {
-                    attempt.clear_after_restart(executor)
-                        .context("clear unstarted suspend acceptance")?;
-                }
-                let record = self.state.sessions.get_mut(session_id).unwrap();
-                apply_close_checkpoint_failure(record, &previous, &error, now(), None);
-                return Err(self.persist_failed_checkpoint_state_or_restore(session_id, &previous, error));
-            }
-            if let Some(before_close) = before_close {
-                before_close.await?;
-            }
-            return self.destroy_after_verified_generation(
-                session_id, VerifiedGeneration { session_id: session_id.to_owned(), generation }, executor, settlement, &sync_exclusion,
-            ).context(LifecycleFailureReason::Cleanup);
+                result => result.context(LifecycleFailureReason::Cleanup),
+            };
         }
         if state == SessionState::Destroying {
             let verified = verified.context("destroying session has no verified checkpoint")?;
@@ -3489,11 +3495,7 @@ impl Controller {
         })
     }
 
-    fn verify_suspend_generation(
-        &self,
-        session_id: &str,
-        generation: i64,
-    ) -> Result<VerifiedGeneration> {
+    fn verify_suspend_generation(&self, session_id: &str, generation: i64) -> Result<()> {
         let session = self
             .state
             .sessions
@@ -3513,16 +3515,13 @@ impl Controller {
             )?;
         verify_published_suspend_mirror(session_id, session, &self.config, &mirror, history_only)
             .context("suspend mirror failed verification before teardown")?;
-        Ok(VerifiedGeneration {
-            session_id: session_id.to_owned(),
-            generation,
-        })
+        Ok(())
     }
 
     fn destroy_after_verified_generation(
         &mut self,
         session_id: &str,
-        generation: VerifiedGeneration,
+        generation: i64,
         executor: &(impl CommandExecutor + Sync),
         settlement: SuspendSettlement,
         _sync_exclusion: &mj_core::recovery_gate::ProjectMemorySyncGuard,
@@ -3580,11 +3579,8 @@ impl Controller {
                         session.checkpoint.as_deref() == Some(checkpoint),
                         "refusing to destroy session {session_id}: verified checkpoint gate is stale"
                     ),
-                    VerifiedSuspendSource::Mirror(ref generation) => {
-                        ensure!(
-                            generation.session_id == session_id,
-                            "verified generation belongs to another session"
-                        );
+                    VerifiedSuspendSource::Mirror(generation) => {
+                        self.verify_suspend_generation(session_id, generation)?;
                     }
                 }
                 if session.state == SessionState::Closing {
@@ -3630,7 +3626,7 @@ impl Controller {
                         }
                         VerifiedSuspendSource::Mirror(ref generation) => {
                             tracing::debug!(
-                                generation = generation.generation,
+                                generation = *generation,
                                 "tearing down verified suspend generation"
                             );
                             super::worktree::CloneRetirementPrerequisite::None
@@ -4567,7 +4563,7 @@ fn verify_published_suspend_mirror(
 
 enum VerifiedSuspendSource<'a> {
     Archive(&'a CheckpointMetadata),
-    Mirror(VerifiedGeneration),
+    Mirror(i64),
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

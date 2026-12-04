@@ -4361,14 +4361,36 @@ async fn lifecycle_recovers_published_suspend_and_seals_newer_destroying_generat
         git_notices: Vec::new(),
     };
     let manager = crate::session_manager::spawn_session_manager().unwrap();
-    for (id, newer, missing_file, direct, history_only) in [
-        ("recover-suspend-final", false, false, false, false),
-        ("recover-suspend-newer", true, false, false, false),
-        ("recover-suspend-missing-file", false, true, false, false),
+    for (id, newer, missing_file, direct, history_only, late_delete) in [
+        ("recover-suspend-final", false, false, false, false, false),
+        ("recover-suspend-newer", true, false, false, false, false),
+        (
+            "recover-suspend-missing-file",
+            false,
+            true,
+            false,
+            false,
+            false,
+        ),
         // Hard-won: 7a98e860d: uninterrupted suspend tore down an unverifiable mirror.
-        ("direct-suspend-missing-file", false, true, true, false),
-        ("raw-suspend-teardown", false, false, true, false),
-        ("recover-history-only", false, false, false, true),
+        (
+            "direct-suspend-missing-file",
+            false,
+            true,
+            true,
+            false,
+            false,
+        ),
+        (
+            "direct-suspend-late-delete",
+            false,
+            false,
+            true,
+            false,
+            true,
+        ),
+        ("raw-suspend-teardown", false, false, true, false, false),
+        ("recover-history-only", false, false, false, true, false),
     ] {
         let mut session = checkpoint_test_session(id);
         session.state = SessionState::Closing;
@@ -4449,10 +4471,13 @@ async fn lifecycle_recovers_published_suspend_and_seals_newer_destroying_generat
         let recovery = if direct {
             crate::worker_lifecycle::run_admitted(&admission, id, async {
                 let guard = manager.control.hold_live_sync(id).await?;
-                let generation = controller.verify_suspend_generation(id, 1)?;
+                controller.verify_suspend_generation(id, 1)?;
+                if late_delete {
+                    std::fs::remove_file(directory.join("fields.json"))?;
+                }
                 controller.destroy_after_verified_generation(
                     id,
-                    generation,
+                    1,
                     &ProcessExecutor,
                     SuspendSettlement::Suspend,
                     &guard,
@@ -4476,7 +4501,7 @@ async fn lifecycle_recovers_published_suspend_and_seals_newer_destroying_generat
                 )
                 .await
         };
-        if missing_file {
+        if missing_file || late_delete {
             let error = recovery.unwrap_err();
             assert!(format!("{error:#}").contains("verification"), "{error:#}");
             let mirror = crate::database::load_published_generation(id)
@@ -4485,6 +4510,10 @@ async fn lifecycle_recovers_published_suspend_and_seals_newer_destroying_generat
             assert_eq!(mirror.generation, 1);
             assert!(!mirror.is_sealed, "invalid mirror was sealed");
             assert_ne!(controller.state.sessions[id].state, SessionState::Stopped);
+            if late_delete {
+                assert_eq!(controller.state.sessions[id].state, SessionState::Closing);
+            }
+            assert!(raw_checkout.path().join("user-file").exists());
             continue;
         }
         recovery.unwrap();
