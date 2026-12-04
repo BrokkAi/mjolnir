@@ -108,6 +108,16 @@ func TestRetryMetadataAndFailureClassification(t *testing.T) {
 			t.Fatalf("%s: retry after = %v", c.body, d.RetryAfterSeconds)
 		}
 	}
+	// Not in the Rust test: Rust's str::parse::<f64> reads a signed nan, a
+	// number that is not finite, so it is neither a delay nor a reset time
+	// (review of batch 35).
+	for _, text := range []string{"-nan", "+NaN"} {
+		signed := TurnDiagnosticFromProvider(diagnosticParse(t, `{"message":"throttled"}`))
+		signed.enrichRetryAfter(diagnosticParse(t, `{"retryAfter": "`+text+`"}`))
+		if signed.RetryAfterSeconds != nil || signed.ResetAt != nil {
+			t.Fatalf("%s: retry after %v, reset at %v", text, signed.RetryAfterSeconds, signed.ResetAt)
+		}
+	}
 	d := TurnDiagnosticFromSessionFailure(diagnosticRecord(t, "unknown", nil,
 		`{"message":"too many requests","headers":{"retry-after":"Wed, 21 Oct 2026 07:28:00 GMT"}}`))
 	if d.ResetAt == nil || *d.ResetAt != "Wed, 21 Oct 2026 07:28:00 GMT" {

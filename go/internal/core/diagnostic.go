@@ -225,6 +225,14 @@ func parseRustF64(text string) (float64, bool) {
 	if strings.ContainsAny(text, "xX_pP") {
 		return 0, false
 	}
+	// Rust takes a sign before nan; strconv.ParseFloat does not.
+	unsigned := text
+	if unsigned != "" && (unsigned[0] == '+' || unsigned[0] == '-') {
+		unsigned = unsigned[1:]
+	}
+	if strings.EqualFold(unsigned, "nan") {
+		return math.NaN(), true
+	}
 	value, err := strconv.ParseFloat(text, 64)
 	if err != nil {
 		var numError *strconv.NumError

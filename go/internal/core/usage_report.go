@@ -137,8 +137,8 @@ func (q *SessionUsageQuery) SelectedIntervals(nowMs int64) [][2]int64 {
 		if start > nowMs {
 			break
 		}
-		end := min(nowMs, saturatingAddInt64(start, HourMs-1))
-		if last := len(intervals) - 1; last >= 0 && start <= saturatingAddInt64(intervals[last][1], 1) {
+		end := min(nowMs, SaturatingAddInt64(start, HourMs-1))
+		if last := len(intervals) - 1; last >= 0 && start <= SaturatingAddInt64(intervals[last][1], 1) {
 			intervals[last][1] = max(intervals[last][1], end)
 		} else {
 			intervals = append(intervals, [2]int64{start, end})
@@ -159,8 +159,8 @@ func SaturatingSubInt64(a, b int64) int64 {
 	return difference
 }
 
-// saturatingAddInt64 is Rust's i64::saturating_add.
-func saturatingAddInt64(a, b int64) int64 {
+// SaturatingAddInt64 is Rust's i64::saturating_add.
+func SaturatingAddInt64(a, b int64) int64 {
 	sum := a + b
 	if (b > 0 && sum < a) || (b < 0 && sum > a) {
 		if b > 0 {

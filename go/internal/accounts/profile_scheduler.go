@@ -112,7 +112,7 @@ func lastGoodSchedulable(report *client.ProfileQuota, nowSeconds int64) bool {
 	if report.RefreshedAtEpochSeconds <= math.MaxInt64 {
 		refreshedAt = int64(report.RefreshedAtEpochSeconds)
 	}
-	age := telemetrySaturatingSub(nowSeconds, refreshedAt)
+	age := core.SaturatingSubInt64(nowSeconds, refreshedAt)
 	for index := range report.Windows {
 		window := &report.Windows[index]
 		hasReading := window.RemainingPercent != nil || (window.Used != nil && window.Limit != nil)
@@ -698,10 +698,10 @@ func evaluateApplyingWindows(windows []client.QuotaWindow, model string, nowSeco
 			// first use, not at fixed multiples). Keep the cycle start at the
 			// observed reset so recent placements stay accounted for, and
 			// keep tLeftHours > 0 so the runway gate stays active.
-			nextReset := museSaturatingAddInt64(reset, duration)
+			nextReset := core.SaturatingAddInt64(reset, duration)
 			tLeftSeconds := duration
 			if nowSeconds < nextReset {
-				tLeftSeconds = quotaSaturatingSubInt64(nextReset, nowSeconds)
+				tLeftSeconds = core.SaturatingSubInt64(nextReset, nowSeconds)
 			}
 			evals = append(evals, windowEval{
 				kind:         kind,
