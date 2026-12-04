@@ -18,6 +18,140 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
+// setupSubagentModel is `draft["subagents"][task][0]["model"]`: null when
+// any step is missing, as serde_json's Index is.
+func setupSubagentModel(draft any, task string) any {
+	rows, _ := setupValueArray(setupValuePath(draft, "subagents", task))
+	if len(rows) == 0 {
+		return nil
+	}
+	return setupValueGet(rows[0], "model")
+}
+
+func TestGeminiSubagentChoiceWarnsAndPrimaryChoiceSucceeds(t *testing.T) {
+	for _, task := range []string{"straightforward", "primary"} {
+		dashboard := dashboardWithSession(stoppedSession())
+		choice := func(value string) core.SessionConfigChoice {
+			return core.SessionConfigChoice{Value: value, Name: value}
+		}
+		fast := "fast"
+		profiles := map[string]core.ProfileCapabilities{}
+		for id, profile := range dashboard.config.Get().EnabledProfiles() {
+			profiles[profile.CapabilitiesKey(id)] = core.ProfileCapabilities{
+				Choices: core.CapabilityState[core.ProfileConfig]{
+					Kind: core.CapabilityStateReady,
+					Value: core.ProfileConfig{
+						Model:      &fast,
+						Models:     []core.SessionConfigChoice{choice("fast"), choice("gemini-4-neon")},
+						Efforts:    []core.SessionConfigChoice{},
+						ObservedAt: 1,
+					},
+				},
+				Efforts: map[string]core.CapabilityState[[]core.SessionConfigChoice]{},
+			}
+		}
+		dashboard.SetProfileCapabilities(core.ProfileCapabilitiesSnapshot{Profiles: profiles})
+		row := core.SubagentChoice{Model: "fast", Effort: nil}
+		if task == "primary" {
+			dashboard.config.Mut().Subagents.Primary = []core.SubagentChoice{row}
+		} else {
+			dashboard.config.Mut().Subagents.Straightforward = []core.SubagentChoice{row}
+		}
+		dashboard.beginSettingsSection("subagents", nil)
+		setupChoose(t, dashboard, task)
+		path := []string{"subagents", task, "0", "model"}
+		setupDialog(t, dashboard).focusPath(path)
+		dashboard.HandleKey(key(tea.KeyEnter))
+		setupSelectChoice(t, dashboard, "gemini-4-neon")
+		dialog := setupDialog(t, dashboard)
+		if task == "primary" {
+			if model := setupSubagentModel(dialog.draft, task); !setupValueEqual(model, "gemini-4-neon") {
+				t.Fatalf("primary model %s", setupValueDisplay(model))
+			}
+			if dialog.warningModal != nil {
+				t.Fatalf("warning %q", *dialog.warningModal)
+			}
+			continue
+		}
+		warning := client.GeminiSubagentTosWarning
+		if dialog.warningModal == nil || *dialog.warningModal != warning {
+			t.Fatalf("warning %v", dialog.warningModal)
+		}
+		if dialog.notice != nil {
+			t.Fatalf("notice %q", *dialog.notice)
+		}
+		if model := setupSubagentModel(dialog.draft, task); !setupValueEqual(model, "fast") {
+			t.Fatalf("%s model %s", task, setupValueDisplay(model))
+		}
+		lines := drawn(dashboard, 140, 40)
+		trimmed := make([]string, len(lines))
+		for index, line := range lines {
+			trimmed[index] = strings.TrimSpace(line)
+		}
+		rendered := strings.Join(trimmed, " ")
+		if !strings.Contains(rendered, "Using Gemini models as subagents") || !strings.Contains(rendered, "against Google's Terms of Service") {
+			t.Fatal(rendered)
+		}
+		dashboard.HandleKey(key('x'))
+		if setupDialog(t, dashboard).warningModal == nil {
+			t.Fatal("a key other than Enter, Esc or Space dismissed the warning")
+		}
+		dashboard.HandleKey(key(tea.KeyEnter))
+		if warning := setupDialog(t, dashboard).warningModal; warning != nil {
+			t.Fatalf("warning %q", *warning)
+		}
+		// A second warning is also dismissed by Esc, without closing Settings.
+		dashboard.HandleKey(key(tea.KeyEnter))
+		setupSelectChoice(t, dashboard, "gemini-4-neon")
+		dashboard.HandleKey(key(tea.KeyEscape))
+		if warning := setupDialog(t, dashboard).warningModal; warning != nil {
+			t.Fatalf("warning %q", *warning)
+		}
+	}
+}
+
+func TestTypedGeminiSubagentModelRevertsFieldAndWarns(t *testing.T) {
+	dashboard := dashboardWithSession(stoppedSession())
+	dashboard.config.Mut().Subagents.Subtle = []core.SubagentChoice{{Model: "fast", Effort: nil}}
+	dashboard.beginSettingsSection("subagents", nil)
+	setupChoose(t, dashboard, "subtle")
+	path := []string{"subagents", "subtle", "0", "model"}
+	dialog := setupDialog(t, dashboard)
+	dialog.focusPath(path)
+	index := slices.IndexFunc(dialog.descriptors, func(control SettingControl) bool { return slices.Equal(control.path, path) })
+	if index < 0 {
+		t.Fatal("no model control")
+	}
+	if _, field := dialog.descriptors[index].kind.(SettingKindField); !field {
+		t.Fatalf("kind %#v", dialog.descriptors[index].kind)
+	}
+	dashboard.HandleKey(key(tea.KeyEnd))
+	for range 4 {
+		dashboard.HandleKey(key(tea.KeyBackspace))
+	}
+	for _, ch := range "gemini-4-neon" {
+		dashboard.HandleKey(key(ch))
+	}
+	dashboard.HandleKey(key(tea.KeyEnter))
+	dialog = setupDialog(t, dashboard)
+	if dialog.warningModal == nil || *dialog.warningModal != client.GeminiSubagentTosWarning {
+		t.Fatalf("warning %v", dialog.warningModal)
+	}
+	field, ok := dialog.fields.get(path)
+	if !ok {
+		t.Fatal("no model field")
+	}
+	if value := field.input.text().Value(); value != "fast" {
+		t.Fatalf("field %q", value)
+	}
+	if field.err != nil {
+		t.Fatalf("field error %q", *field.err)
+	}
+	if model := setupSubagentModel(dialog.draft, "subtle"); !setupValueEqual(model, "fast") {
+		t.Fatalf("subtle model %s", setupValueDisplay(model))
+	}
+}
+
 // Workers read the Jev switch when they start, so a running session keeps
 // classifying until it is resumed or restarted. The page and the save notice
 // say so instead of "Off: nothing is sent". Launch re-verification finding

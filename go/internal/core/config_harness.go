@@ -695,6 +695,10 @@ func (k HarnessKind) ConfigureHomeEnvironment(home string, environment map[strin
 		}
 	}
 	environment[k.HomeEnv()] = Text(configRoot)
+	if k == HarnessKindDsh {
+		environment["DSH_ACP_DSH_HOME"] = Text(Join(home, DshHomeDirectory))
+		environment["DSH_ACP_SYSTEM_PROMPT"] = ""
+	}
 	if k == HarnessKindAntigravity {
 		// The managed pin owns updates, including during login/discovery.
 		environment["AGY_CLI_DISABLE_AUTO_UPDATE"] = "true"
@@ -1044,8 +1048,8 @@ func (k HarnessKind) AgentInstructionsFile() string {
 	if k == HarnessKindClaude {
 		return "CLAUDE.md"
 	}
-	// dsh-acp reads AGENTS.md from its data directory and workspace roots
-	// (DshACPScript).
+	// dsh-acp reads AGENTS.md from its data directory and workspace
+	// roots.
 	return "AGENTS.md"
 }
 
@@ -1125,7 +1129,7 @@ func (k HarnessKind) InstallAdvice() string {
 	case HarnessKindClaude:
 		return "Install it with `npm install -g @anthropic-ai/claude-code`"
 	case HarnessKindDsh:
-		return "Install it with `npm install -g @brokkai/dsh-acp` (Node.js 24.9 or newer); the package includes the pinned DSH runtime. A release archive needs @deepseek-ai/dsh 0.2.2-rc.5 installed separately: https://github.com/BrokkAi/dsh-acp/releases"
+		return "Mjolnir installs the managed @brokkai/dsh-acp package and its pinned DSH runtime"
 	}
 	return fmt.Sprintf("Install the %s CLI", k.DisplayName())
 }

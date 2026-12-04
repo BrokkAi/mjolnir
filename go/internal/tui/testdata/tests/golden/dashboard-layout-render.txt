@@ -435,10 +435,10 @@ dashboard geometry at 70 columns: (Some([Rect { x: 0, y: 3, width: 70, height: 6
 ╰──────────────────────────────────────╯│                                      │
 ╭ Sessions ───────────────────── ▁   ▄ ╮│                                      │
 │ Create   Open   Filter: _____________││                                      │
-│                                      │╰──────────────────────────────────────╯
-│                                  ◇ ⋯ │╭ No conversation open ────────────────╮
-│                                      ││No conversation open.                 │
-│                                      ││Press Tab for Sessions, then Enter on │
+│hel ──────────────────────────────────│╰──────────────────────────────────────╯
+│› · ACP pretty name               ◇ ⋯ │╭ No conversation open ────────────────╮
+│  Idle  podman  codex-1               ││No conversation open.                 │
+│  │ No messages yet                   ││Press Tab for Sessions, then Enter on │
 ╰──────────────────────────────────────╯╰──────────────────────────────────────╯
 ╭ Targets ▾ ──────────────────────────────────────────────────────────── ▁   ▄ ╮
 │  Host / fleet  Targets  CPU          RAM                                     │

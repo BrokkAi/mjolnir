@@ -12,6 +12,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -135,6 +136,54 @@ func memoryRecordBareConfig(root string) core.ProjectMemoryLaunchConfig {
 		BaselineRoot:    filepath.Join(root, "baseline"),
 		RepositoryRoots: map[string]string{},
 		HistorySocket:   nil,
+	}
+}
+
+func TestRetiredSeedSweepsCoalesceWhileAWalkerIsActive(t *testing.T) {
+	temp := t.TempDir()
+	root := filepath.Join(temp, retiredSeedsDir)
+	if err := os.MkdirAll(filepath.Join(root, "startup"), 0o777); err != nil {
+		t.Fatal(err)
+	}
+	owner := &retiredSeedSweeper{}
+	started := make(chan int64)
+	release := make(chan struct{})
+	var runs, active atomic.Int64
+	callback := func(path string) {
+		// Rust asserts on the sweeping thread; a failure there is reported
+		// here and the sweep goes on.
+		if previous := active.Add(1) - 1; previous != 0 {
+			t.Errorf("%d sweeps ran at once", previous+1)
+		}
+		run := runs.Add(1) - 1
+		sweepRetiredMemorySeeds(path)
+		started <- run
+		if run == 0 {
+			<-release
+		}
+		if previous := active.Add(-1) + 1; previous != 1 {
+			t.Errorf("%d sweeps were active when one finished", previous)
+		}
+	}
+	owner.requestWith(root, callback)
+	if run := <-started; run != 0 {
+		t.Fatalf("first run %d", run)
+	}
+	if err := os.MkdirAll(filepath.Join(root, "reload"), 0o777); err != nil {
+		t.Fatal(err)
+	}
+	for range 8 {
+		owner.requestWith(root, callback)
+	}
+	release <- struct{}{}
+	if run := <-started; run != 1 {
+		t.Fatalf("second run %d", run)
+	}
+	if _, err := os.Stat(filepath.Join(root, "reload")); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("the reload seed was not swept: %v", err)
+	}
+	if got := runs.Load(); got != 2 {
+		t.Fatalf("%d sweeps", got)
 	}
 }
 

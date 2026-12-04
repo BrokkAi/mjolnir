@@ -163,13 +163,13 @@ func readTable(sessionID string) (ProcessTable, error) {
 			continue
 		}
 		startMs := int64(0)
-		if ticks := workFactsSaturatingMul(stat.startTicks, 1000) / hz; ticks <= math.MaxInt64 {
+		if ticks := core.SaturatingMulUint64(stat.startTicks, 1000) / hz; ticks <= math.MaxInt64 {
 			startMs = int64(ticks)
 		}
 		rows = append(rows, ProcRow{
 			Pid:    uint32(pid),
 			Ppid:   stat.ppid,
-			AgeMs:  max(workFactsSaturatingSub(uptime, startMs), 0),
+			AgeMs:  max(core.SaturatingSubInt64(uptime, startMs), 0),
 			Zombie: stat.zombie,
 			Marker: sessionMarker(uint32(pid), wanted),
 		})
@@ -189,13 +189,6 @@ func readTable(sessionID string) (ProcessTable, error) {
 		// hundredths of a second.
 		ResolutionMs: max(1000/perTick, 10),
 	}, nil
-}
-
-func workFactsSaturatingMul(a, b uint64) uint64 {
-	if a != 0 && b > math.MaxUint64/a {
-		return math.MaxUint64
-	}
-	return a * b
 }
 
 func describe(pid uint32, bootID string) Described {

@@ -952,12 +952,17 @@ fn quota_move_candidates_filter_model_health_and_keep_usage_priced_last() {
     )
     .unwrap();
     let ids: Vec<&str> = ordered.iter().map(|c| c.profile_id.as_str()).collect();
-    // Unified tier ladder (legacy top-level active-5h tier retired):
-    // both included subscriptions ("healthy", "windowed") lead Tier 0 above
-    // "unknown" (Tier 2), "paid" (Tier 4), and "api" (Tier 5).
+    // Unified tier ladder (legacy top-level active-5h tier retired): both
+    // included subscriptions ("healthy", "windowed") lead the unknown-quota
+    // candidate, then the usage-priced pools. "paid" (an exhausted
+    // subscription falling back to credits) and "api" share that tier, so the
+    // weighted draw decides their order.
     assert_eq!(ids.len(), 5);
     assert!(ids[..2].contains(&"healthy") && ids[..2].contains(&"windowed"));
-    assert_eq!(&ids[2..], ["unknown", "paid", "api"]);
+    assert_eq!(ids[2], "unknown");
+    let mut usage_priced = [ids[3], ids[4]];
+    usage_priced.sort_unstable();
+    assert_eq!(usage_priced, ["api", "paid"]);
 }
 
 fn quota_move_request() -> mj_core::state::MoveSessionRequest {
@@ -1240,6 +1245,7 @@ async fn automatic_move_settles_before_any_wait_and_releases_failed_placement() 
                             })
                             .into(),
                             error: Some(format!("{:#}", private_quota_move_error())),
+                            public_error: None,
                             recovery: Some("The source remains running.".into()),
                         })
                     })
@@ -3043,6 +3049,7 @@ async fn failed_move_publishes_notice_on_disconnect_and_releases_refused_wait() 
                     operation_id: "op-move-1".into(),
                     outcome: "failed".into(),
                     error: Some("internal path leaked".into()),
+                    public_error: None,
                     recovery: Some("Retry the Move to restore the checkpoint.".into()),
                     profile_id: "test".into(),
                     target_template_id: "localhost".into(),

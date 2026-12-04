@@ -9,7 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -178,7 +177,7 @@ func RunSuspendPreflight(spec *core.WorkerSuspendPreflightSpec, git checkpoint.G
 				return core.WorkerSuspendPreflightResult{}, err
 			}
 			result.KeepDirEntries = append(result.KeepDirEntries, entries...)
-			result.KeepDirBytes = checkpointSaturatingAdd(result.KeepDirBytes, size)
+			result.KeepDirBytes = core.SaturatingAddUint64(result.KeepDirBytes, size)
 		}
 
 		if spec.DryRun && gitDeltaUnavailable == nil {
@@ -192,7 +191,7 @@ func RunSuspendPreflight(spec *core.WorkerSuspendPreflightSpec, git checkpoint.G
 				reason := "Git size estimate unavailable: " + acpErrorChain(err)[0]
 				gitDeltaUnavailable = &reason
 			} else if gitDeltaTotal != nil && estimate.TotalBytes != nil {
-				total := checkpointSaturatingAdd(*gitDeltaTotal, *estimate.TotalBytes)
+				total := core.SaturatingAddUint64(*gitDeltaTotal, *estimate.TotalBytes)
 				gitDeltaTotal = &total
 			} else {
 				gitDeltaTotal = nil
@@ -239,14 +238,6 @@ func RunSuspendPreflight(spec *core.WorkerSuspendPreflightSpec, git checkpoint.G
 		}
 	}
 	return result, nil
-}
-
-// checkpointSaturatingAdd is u64::saturating_add.
-func checkpointSaturatingAdd(a, b uint64) uint64 {
-	if a > math.MaxUint64-b {
-		return math.MaxUint64
-	}
-	return a + b
 }
 
 func CaptureFromSpecReader(reader io.Reader) (checkpoint.CapturedCheckpoint, error) {

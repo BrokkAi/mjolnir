@@ -95,7 +95,7 @@ func MessageReset(message string, observedMs int64) *StatedReset {
 	now := quotaFixed(observed.In(time.Local))
 	// ASCII lowercasing keeps every byte offset, so the index reads the
 	// original message.
-	index := strings.Index(quotaASCIILower(message), "reset")
+	index := strings.Index(core.ASCIILowercase(message), "reset")
 	if index < 0 {
 		return nil
 	}
@@ -160,7 +160,7 @@ func durationSeconds(value string) (int64, bool) {
 			return 0, false
 		}
 		var unitSeconds int64
-		switch quotaASCIILower(unit) {
+		switch core.ASCIILowercase(unit) {
 		case "s", "sec", "secs", "second", "seconds":
 			unitSeconds = 1
 		case "m", "min", "mins", "minute", "minutes":

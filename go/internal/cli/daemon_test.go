@@ -921,7 +921,7 @@ func TestFallbackWaitsForTheInstanceStoreOwnerAfterItsWaiterExits(t *testing.T) 
 // hostDaemonCommand is Rust's test-only host_daemon_command: the host
 // daemon command with the scope this client would choose.
 func hostDaemonCommand(loginEnvironment map[string]string, found bool) (*exec.Cmd, error) {
-	return hostDaemonCommandWithScope(loginEnvironment, found, daemonScopeLauncher(loginEnvironment, found, false))
+	return hostDaemonCommandWithScope(loginEnvironment, found, daemonScopeLauncher(loginEnvironment, found), systemdOomSupport{})
 }
 
 func TestHostDaemonCommandRemovesSessionEnvironmentEvenFromLogin(t *testing.T) {

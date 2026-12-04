@@ -307,7 +307,7 @@ func freezeNodeEntrypoints(ctx context.Context, setup string, launch *PreparedHa
 	}
 	probe := exec.Command("node", "-p", "process.execPath")
 	probe.Env = workerRuntimeEnvironmentList(launch.environment)
-	probe.Dir = launch.Spec.Cwd
+	probe.Dir = "/"
 	output, err := core.Capture(ctx, probe)
 	if err != nil {
 		return fmt.Errorf("resolve bridge Node executable: %w", err)

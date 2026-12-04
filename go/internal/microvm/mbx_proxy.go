@@ -586,7 +586,7 @@ func (p *microvmMbxProxy) recordPublish(size uint64) {
 	threshold := p.budget / 20
 	p.trimMu.Lock()
 	progress := &p.trimProgress
-	progress.published = microvmSaturatingAdd(progress.published, size)
+	progress.published = core.SaturatingAddUint64(progress.published, size)
 	if progress.running || progress.published <= threshold {
 		p.trimMu.Unlock()
 		return
@@ -612,13 +612,6 @@ func (p *microvmMbxProxy) recordPublish(size uint64) {
 			p.trimMu.Unlock()
 		}
 	}()
-}
-
-func microvmSaturatingAdd(a, b uint64) uint64 {
-	if sum := a + b; sum >= a {
-		return sum
-	}
-	return ^uint64(0)
 }
 
 // microvmMbxStaged is a staging file in the cache (or a temporary)

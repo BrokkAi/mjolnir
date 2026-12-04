@@ -59,7 +59,7 @@ const CONVERSATION_ROLES: &[Role] = &[Role::User, Role::Assistant];
 
 /// The low token slot identifies the `Session` projection format. Raising it
 /// makes rows indexed by older parse rules stale exactly once.
-const SESSION_PARSE_FORMAT_VERSION: i64 = 2;
+const SESSION_PARSE_FORMAT_VERSION: i64 = 3;
 const CHANGE_TOKEN_SLOT_BITS: u32 = 10;
 
 fn session_change_token(token: i64) -> i64 {
@@ -335,7 +335,26 @@ impl MjolnirAdapter {
                     index.terminals.standalone(record);
                     continue;
                 }
-                _ => continue,
+                // The transcript body is the reader's own text for these
+                // events; reuse the flatteners every other surface uses.
+                CanonicalTranscriptBody::Plan { .. }
+                | CanonicalTranscriptBody::PlanProposal { .. }
+                | CanonicalTranscriptBody::Thought { .. }
+                | CanonicalTranscriptBody::System { .. } => {
+                    let materialized =
+                        mj_transcript::projection::materialized_transcript_item_from_canonical(
+                            item,
+                        );
+                    (
+                        if matches!(&item.body, CanonicalTranscriptBody::System { .. }) {
+                            // Failure and recovery notices are not dialogue.
+                            Role::Tool
+                        } else {
+                            Role::Assistant
+                        },
+                        mj_transcript::transcript::transcript_item_text(&materialized),
+                    )
+                }
             };
             index.plain(item.position, item.created_at_ms, text);
         }
@@ -512,7 +531,17 @@ fn projected_transcript(projection: &mj_core::state::MaterializedSession) -> Ind
                 index.terminals.standalone(record);
                 continue;
             }
-            _ => continue,
+            TranscriptBody::Plan { .. }
+            | TranscriptBody::PlanProposal { .. }
+            | TranscriptBody::Thought { .. } => (
+                Role::Assistant,
+                mj_transcript::transcript::transcript_item_text(item),
+            ),
+            TranscriptBody::System { .. } => (
+                // Failure and recovery notices are not dialogue.
+                Role::Tool,
+                mj_transcript::transcript::transcript_item_text(item),
+            ),
         };
         index.plain(item.position, item.created_at_ms, text);
     }
@@ -3638,11 +3667,11 @@ mod tests {
                     notification_stack: None,
                     native_use_evidence: None,
                     pending_prompt_context: None,
-                    event_frontier: 4,
+                    event_frontier: 7,
                     event_frontier_digest: "a".repeat(64),
                     session: CanonicalSessionState {
                         execution: CanonicalExecutionState::Idle,
-                        last_activity_at_ms: Some(1_700_000_000_004),
+                        last_activity_at_ms: Some(1_700_000_000_007),
                         session_title: Some("snapshot title".into()),
                         configuration: Default::default(),
                     },
@@ -3687,6 +3716,29 @@ mod tests {
                                     "content": {"type": "text", "text": "done"}
                                 })],
                                 streaming: false,
+                            },
+                        ),
+                        item(
+                            5,
+                            CanonicalTranscriptBody::Plan {
+                                plan: serde_json::json!({"entries": [{
+                                    "content": "zephyr plan step",
+                                    "priority": "high",
+                                    "status": "in_progress"
+                                }]}),
+                            },
+                        ),
+                        item(
+                            6,
+                            CanonicalTranscriptBody::PlanProposal {
+                                proposal_id: "proposal-1".into(),
+                                plan: "Approve zephyr plan".into(),
+                            },
+                        ),
+                        item(
+                            7,
+                            CanonicalTranscriptBody::System {
+                                text: "zephyr history unavailable".into(),
                             },
                         ),
                     ],
@@ -3977,14 +4029,26 @@ mod tests {
         assert!(!session.subagent);
         assert_eq!(
             session.messages.iter().map(|m| m.role).collect::<Vec<_>>(),
-            vec![Role::User, Role::Tool, Role::Assistant]
+            vec![
+                Role::User,
+                Role::Assistant,
+                Role::Tool,
+                Role::Assistant,
+                Role::Assistant,
+                Role::Assistant,
+                Role::Tool
+            ]
         );
         assert_eq!(session.messages[0].text, "index this session");
+        assert_eq!(session.messages[1].text, "pondering");
         assert_eq!(
-            session.messages[1].text,
+            session.messages[2].text,
             "→ edit(Edit config.toml) ⇒ ok · 0 lines"
         );
-        assert_eq!(session.messages[2].text, "done");
+        assert_eq!(session.messages[3].text, "done");
+        assert_eq!(session.messages[4].text, "[running] zephyr plan step");
+        assert_eq!(session.messages[5].text, "Approve zephyr plan");
+        assert_eq!(session.messages[6].text, "zephyr history unavailable");
     }
 
     #[test]
@@ -4210,6 +4274,80 @@ mod tests {
                 assert_eq!(after.messages[0].text, before.messages[0].text);
             }
         }
+    }
+
+    #[test]
+    fn projected_transcript_indexes_plan_thoughts_and_system_notices() {
+        use mj_core::state::{MaterializedSession, TranscriptItem};
+
+        let mut projection = MaterializedSession::empty("transcript-events");
+        for (position, body) in [
+            (
+                1,
+                TranscriptBody::User {
+                    content: vec![json!({"type":"text","text":"plan the work"})],
+                },
+            ),
+            (
+                2,
+                TranscriptBody::Thought {
+                    chunks: vec![json!({
+                        "content": {"type": "text", "text": "consider zephyr"}
+                    })],
+                    streaming: false,
+                },
+            ),
+            (
+                3,
+                TranscriptBody::Plan {
+                    plan: json!({"entries": [{
+                        "content": "zephyr plan step",
+                        "priority": "high",
+                        "status": "in_progress"
+                    }]}),
+                },
+            ),
+            (
+                4,
+                TranscriptBody::PlanProposal {
+                    proposal_id: "proposal-1".into(),
+                    plan: "Approve zephyr plan".into(),
+                },
+            ),
+            (
+                5,
+                TranscriptBody::System {
+                    text: "zephyr history unavailable".into(),
+                },
+            ),
+        ] {
+            projection.transcript.push(Arc::new(TranscriptItem {
+                stable_id: format!("item-{position}"),
+                position,
+                latest_content_event_ordinal: None,
+                created_at_ms: i64::try_from(position).unwrap() * 1000,
+                last_changed_at_ms: i64::try_from(position).unwrap() * 1000,
+                body,
+            }));
+        }
+
+        let transcript = projected_transcript(&projection);
+
+        let messages: Vec<_> = transcript
+            .messages
+            .iter()
+            .map(|message| (message.role, message.text.as_str()))
+            .collect();
+        assert_eq!(
+            messages,
+            [
+                (Role::User, "plan the work"),
+                (Role::Assistant, "consider zephyr"),
+                (Role::Assistant, "[running] zephyr plan step"),
+                (Role::Assistant, "Approve zephyr plan"),
+                (Role::Tool, "zephyr history unavailable"),
+            ]
+        );
     }
 
     #[test]
@@ -4443,6 +4581,36 @@ mod tests {
     }
 
     #[test]
+    fn history_search_finds_plan_thought_and_system_events() {
+        let _held = tags::testing::lock();
+        let (_index_dir, mut connection) = tags::testing::isolated_index();
+        let directory = tempfile::tempdir().unwrap();
+        let session_id = "0123456789abcdef0123456789abcdef";
+        write_archive(directory.path(), session_id, 1);
+        sync_adapter(
+            &mut connection,
+            &Arc::new(adapter(directory.path(), session_id)),
+        );
+
+        let finds = |query: &str, include_tool_matches: bool| {
+            query_rows_for_test(query, 10, include_tool_matches)
+                .expect("query the index")
+                .iter()
+                .any(|row| row.id == session_id)
+        };
+        // Plans, plan proposals, and thoughts are assistant content.
+        for query in ["pondering", "zephyr plan step", "Approve zephyr"] {
+            assert!(
+                finds(query, false),
+                "conversational search misses {query:?}"
+            );
+        }
+        // System notices are not dialogue, and the default search still finds them.
+        assert!(!finds("history unavailable", false));
+        assert!(finds("history unavailable", true));
+    }
+
+    #[test]
     fn a_raw_local_session_keeps_its_directory_when_indexed() {
         let _held = tags::testing::lock();
         let (_index_dir, mut connection) = tags::testing::isolated_index();
@@ -4479,11 +4647,18 @@ mod tests {
         write_archive(directory.path(), session_id, 1);
         let mut record = bundle_record(session_id);
         record.updated_at = "2099-01-01T00:00:00Z".into();
+        // The token a build with parse format 2 wrote for the same timestamp.
+        // Pinning it here makes a revert of SESSION_PARSE_FORMAT_VERSION stop
+        // the reparse this test expects.
+        const PREVIOUS_PARSE_FORMAT_VERSION: i64 = 2;
         let previous_token = parse_time(&record.updated_at)
             .unwrap()
             .timestamp()
-            .saturating_mul(1024)
-            .saturating_add(i64::from(mj_transcript::summary::SUMMARY_VERSION));
+            .saturating_mul(1_i64 << (CHANGE_TOKEN_SLOT_BITS * 2))
+            .saturating_add(
+                i64::from(mj_transcript::summary::SUMMARY_VERSION) << CHANGE_TOKEN_SLOT_BITS,
+            )
+            .saturating_add(PREVIOUS_PARSE_FORMAT_VERSION);
         let state = state_with_record(session_id, record);
         let source = Arc::new(adapter_for_state(
             directory.path(),

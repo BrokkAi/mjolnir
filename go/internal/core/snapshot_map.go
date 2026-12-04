@@ -3,10 +3,14 @@
 // Immutable snapshots with copy-on-write updates to individual records.
 //
 // Go has no reference counts to tell a shared value from a unique one, so
-// every edit copies what it changes (the map of record pointers, and the one
-// record being edited) and leaves every previously published value intact.
-// Copies of V are shallow: a record whose fields are slices or maps must not
-// be mutated through those in place after it has been published.
+// every edit copies what it changes and leaves every previously published
+// value intact. SnapshotMap keeps its records in a persistent B+tree
+// (immutable.SortedMap), as Rust keeps them in imbl's OrdMap: copying a map
+// copies one pointer, and an insert or removal copies only the O(log n)
+// nodes on the path to its key, sharing the rest with earlier snapshots.
+// Editing a record also copies that one record. Copies of V are shallow: a
+// record whose fields are slices or maps must not be mutated through those
+// in place after it has been published.
 
 package core
 
@@ -14,9 +18,9 @@ import (
 	"cmp"
 	"encoding/json"
 	"iter"
-	"maps"
-	"slices"
 	"strings"
+
+	"github.com/benbjohnson/immutable"
 )
 
 // SharedSnapshot is an immutable publication whose copies and unchanged
@@ -82,8 +86,32 @@ func (s *SharedSnapshot[T]) UnmarshalJSON(data []byte) error {
 // It serializes as a JSON object (serde transparent). The zero value is an
 // empty map.
 type SnapshotMap[K cmp.Ordered, V any] struct {
-	// Never mutated in place once another copy of the map may hold it.
-	entries map[K]*V
+	// nil is the only empty map, so empty maps stay reflect.DeepEqual. A
+	// tree is never edited in place: each edit replaces it with a new tree
+	// that shares every untouched node, so other copies of the map keep
+	// seeing their own snapshot. reflect.DeepEqual sees the tree's shape,
+	// which depends on edit history once a map outgrows one 32-record leaf;
+	// compare maps with Equal.
+	tree *immutable.SortedMap[K, *V]
+}
+
+// settled holds tree, or nil when it is empty.
+func settled[K cmp.Ordered, V any](tree *immutable.SortedMap[K, *V]) *immutable.SortedMap[K, *V] {
+	if tree == nil || tree.Len() == 0 {
+		return nil
+	}
+	return tree
+}
+
+// snapshotKeyOrder orders keys as cmp.Compare does. The library's default
+// comparer dispatches on the key's dynamic type, and through reflection for
+// named types such as identifiers.
+type snapshotKeyOrder[K cmp.Ordered] struct{}
+
+func (snapshotKeyOrder[K]) Compare(a, b K) int { return cmp.Compare(a, b) }
+
+func newSnapshotTreeBuilder[K cmp.Ordered, V any]() *immutable.SortedMapBuilder[K, *V] {
+	return immutable.NewSortedMapBuilder[K, *V](snapshotKeyOrder[K]{})
 }
 
 func NewSnapshotMap[K cmp.Ordered, V any]() SnapshotMap[K, V] {
@@ -98,25 +126,57 @@ func CollectSnapshotMap[K cmp.Ordered, V any](pairs iter.Seq2[K, V]) SnapshotMap
 	return m
 }
 
-// own gives this copy a private map of record pointers to edit.
-func (m *SnapshotMap[K, V]) own() {
-	m.entries = maps.Clone(m.entries)
-	if m.entries == nil {
-		m.entries = map[K]*V{}
+func (m SnapshotMap[K, V]) lookup(key K) (*V, bool) {
+	if m.tree == nil {
+		return nil, false
 	}
+	return m.tree.Get(key)
 }
 
-func (m SnapshotMap[K, V]) sortedKeys() []K {
-	return slices.Sorted(maps.Keys(m.entries))
+func (m *SnapshotMap[K, V]) store(key K, value *V) {
+	if m.tree == nil {
+		m.tree = immutable.NewSortedMap[K, *V](snapshotKeyOrder[K]{})
+	}
+	m.tree = m.tree.Set(key, value)
 }
 
-func (m SnapshotMap[K, V]) Len() int { return len(m.entries) }
+// snapshotCursor walks a tree in key order, holding the current entry.
+type snapshotCursor[K cmp.Ordered, V any] struct {
+	entries *immutable.SortedMapIterator[K, *V]
+	key     K
+	value   *V
+	ok      bool
+}
 
-func (m SnapshotMap[K, V]) IsEmpty() bool { return len(m.entries) == 0 }
+func (m SnapshotMap[K, V]) cursor() *snapshotCursor[K, V] {
+	c := &snapshotCursor[K, V]{}
+	if m.tree != nil {
+		c.entries = m.tree.Iterator()
+	}
+	c.advance()
+	return c
+}
+
+func (c *snapshotCursor[K, V]) advance() {
+	if c.entries == nil {
+		c.ok = false
+		return
+	}
+	c.key, c.value, c.ok = c.entries.Next()
+}
+
+func (m SnapshotMap[K, V]) Len() int {
+	if m.tree == nil {
+		return 0
+	}
+	return m.tree.Len()
+}
+
+func (m SnapshotMap[K, V]) IsEmpty() bool { return m.Len() == 0 }
 
 // Get is a copy of the record at key.
 func (m SnapshotMap[K, V]) Get(key K) (V, bool) {
-	if value, ok := m.entries[key]; ok {
+	if value, ok := m.lookup(key); ok {
 		return *value, true
 	}
 	var zero V
@@ -126,23 +186,23 @@ func (m SnapshotMap[K, V]) Get(key K) (V, bool) {
 // GetShared retains one immutable record without copying its contents.
 // Callers must not mutate it.
 func (m SnapshotMap[K, V]) GetShared(key K) *V {
-	return m.entries[key]
+	value, _ := m.lookup(key)
+	return value
 }
 
 // GetMut copies the record at key into this map and returns it for editing.
 func (m *SnapshotMap[K, V]) GetMut(key K) *V {
-	value, ok := m.entries[key]
+	value, ok := m.lookup(key)
 	if !ok {
 		return nil
 	}
 	clone := *value
-	m.own()
-	m.entries[key] = &clone
+	m.store(key, &clone)
 	return &clone
 }
 
 func (m SnapshotMap[K, V]) ContainsKey(key K) bool {
-	_, ok := m.entries[key]
+	_, ok := m.lookup(key)
 	return ok
 }
 
@@ -159,9 +219,8 @@ func (m *SnapshotMap[K, V]) Insert(key K, value V) (V, bool) {
 // InsertShared replaces a record without copying the previous value for the
 // caller.
 func (m *SnapshotMap[K, V]) InsertShared(key K, value V) (*V, bool) {
-	previous, ok := m.entries[key]
-	m.own()
-	m.entries[key] = &value
+	previous, ok := m.lookup(key)
+	m.store(key, &value)
 	return previous, ok
 }
 
@@ -177,25 +236,24 @@ func (m *SnapshotMap[K, V]) Remove(key K) (V, bool) {
 // RemoveShared removes a record while retaining its shared contents for
 // existing readers.
 func (m *SnapshotMap[K, V]) RemoveShared(key K) *V {
-	previous, ok := m.entries[key]
+	previous, ok := m.lookup(key)
 	if !ok {
 		return nil
 	}
-	m.own()
-	delete(m.entries, key)
+	m.tree = settled(m.tree.Delete(key))
 	return previous
 }
 
 func (m *SnapshotMap[K, V]) Clear() {
-	m.entries = nil
+	m.tree = nil
 }
 
 // All yields every key and its shared record in key order. Callers must not
 // mutate the records.
 func (m SnapshotMap[K, V]) All() iter.Seq2[K, *V] {
 	return func(yield func(K, *V) bool) {
-		for _, key := range m.sortedKeys() {
-			if !yield(key, m.entries[key]) {
+		for c := m.cursor(); c.ok; c.advance() {
+			if !yield(c.key, c.value) {
 				return
 			}
 		}
@@ -203,14 +261,20 @@ func (m SnapshotMap[K, V]) All() iter.Seq2[K, *V] {
 }
 
 func (m SnapshotMap[K, V]) Keys() iter.Seq[K] {
-	return slices.Values(m.sortedKeys())
+	return func(yield func(K) bool) {
+		for key := range m.All() {
+			if !yield(key) {
+				return
+			}
+		}
+	}
 }
 
 // Values yields the shared records in key order. Callers must not mutate them.
 func (m SnapshotMap[K, V]) Values() iter.Seq[*V] {
 	return func(yield func(*V) bool) {
-		for _, key := range m.sortedKeys() {
-			if !yield(m.entries[key]) {
+		for _, value := range m.All() {
+			if !yield(value) {
 				return
 			}
 		}
@@ -219,33 +283,47 @@ func (m SnapshotMap[K, V]) Values() iter.Seq[*V] {
 
 // Changes yields what is needed to turn this snapshot into next: each key
 // whose record was added or changed with its new record, and each removed
-// key with nil. Shared records are skipped without calling eq.
+// key with nil, in key order. Shared records are skipped without calling eq,
+// and an unchanged map is not walked at all.
+//
+// Rust's imbl diff also skips shared subtrees of maps that differ;
+// immutable.SortedMap does not expose its nodes, so this walks both maps
+// once in order.
 func (m SnapshotMap[K, V]) Changes(next SnapshotMap[K, V], eq func(a, b *V) bool) iter.Seq2[K, *V] {
 	return func(yield func(K, *V) bool) {
-		keys := maps.Keys(m.entries)
-		union := slices.Collect(keys)
-		for key := range next.entries {
-			if _, ok := m.entries[key]; !ok {
-				union = append(union, key)
-			}
+		if m.tree == next.tree {
+			return
 		}
-		slices.Sort(union)
-		for _, key := range union {
-			old, inOld := m.entries[key]
-			value, inNext := next.entries[key]
+		old, current := m.cursor(), next.cursor()
+		for old.ok || current.ok {
+			order := 0
 			switch {
-			case !inNext:
-				if !yield(key, nil) {
+			case !current.ok:
+				order = -1
+			case !old.ok:
+				order = 1
+			default:
+				order = cmp.Compare(old.key, current.key)
+			}
+			switch {
+			case order < 0:
+				if !yield(old.key, nil) {
 					return
 				}
-			case !inOld:
-				if !yield(key, value) {
+				old.advance()
+			case order > 0:
+				if !yield(current.key, current.value) {
 					return
 				}
-			case old != value && !eq(old, value):
-				if !yield(key, value) {
-					return
+				current.advance()
+			default:
+				if old.value != current.value && !eq(old.value, current.value) {
+					if !yield(current.key, current.value) {
+						return
+					}
 				}
+				old.advance()
+				current.advance()
 			}
 		}
 	}
@@ -254,8 +332,8 @@ func (m SnapshotMap[K, V]) Changes(next SnapshotMap[K, V], eq func(a, b *V) bool
 // IntoValues yields copies of the records in key order.
 func (m SnapshotMap[K, V]) IntoValues() iter.Seq[V] {
 	return func(yield func(V) bool) {
-		for _, key := range m.sortedKeys() {
-			if !yield(*m.entries[key]) {
+		for _, value := range m.All() {
+			if !yield(*value) {
 				return
 			}
 		}
@@ -264,10 +342,11 @@ func (m SnapshotMap[K, V]) IntoValues() iter.Seq[V] {
 
 // FirstValueMut is the first record, copied for editing; nil when empty.
 func (m *SnapshotMap[K, V]) FirstValueMut() *V {
-	if len(m.entries) == 0 {
+	first := m.cursor()
+	if !first.ok {
 		return nil
 	}
-	return m.GetMut(slices.Min(slices.Collect(maps.Keys(m.entries))))
+	return m.GetMut(first.key)
 }
 
 func (m *SnapshotMap[K, V]) Entry(key K) SnapshotEntry[K, V] {
@@ -276,58 +355,62 @@ func (m *SnapshotMap[K, V]) Entry(key K) SnapshotEntry[K, V] {
 
 func (m *SnapshotMap[K, V]) Retain(keep func(K, *V) bool) {
 	var removed []K
-	for _, key := range m.sortedKeys() {
-		if !keep(key, m.entries[key]) {
+	for key, value := range m.All() {
+		if !keep(key, value) {
 			removed = append(removed, key)
 		}
 	}
-	if len(removed) == 0 {
-		return
-	}
-	m.own()
 	for _, key := range removed {
-		delete(m.entries, key)
+		m.tree = m.tree.Delete(key)
 	}
+	m.tree = settled(m.tree)
 }
 
 // CopyEntry makes key hold source's entry when keep is true and removes it
 // otherwise. An entry that already shares source's value is left alone, so
-// the map stays shared with earlier versions of this map.
+// the tree path stays shared with earlier versions of this map.
 func (m *SnapshotMap[K, V]) CopyEntry(source SnapshotMap[K, V], key K, keep bool) {
-	value, ok := source.entries[key]
+	value, ok := source.lookup(key)
 	if !ok || !keep {
 		m.RemoveShared(key)
 		return
 	}
-	if m.entries[key] != value {
-		m.own()
-		m.entries[key] = value
+	if held, ok := m.lookup(key); !ok || held != value {
+		m.store(key, value)
 	}
 }
 
 // Filtered selects a smaller view while sharing the retained records'
 // contents.
 func (m SnapshotMap[K, V]) Filtered(keep func(K, *V) bool) SnapshotMap[K, V] {
-	filtered := SnapshotMap[K, V]{entries: map[K]*V{}}
-	for key, value := range m.entries {
+	filtered := newSnapshotTreeBuilder[K, V]()
+	for key, value := range m.All() {
 		if keep(key, value) {
-			filtered.entries[key] = value
+			filtered.Set(key, value)
 		}
 	}
-	return filtered
+	return SnapshotMap[K, V]{tree: settled(filtered.Map())}
 }
 
 // Extend inserts every pair.
 func (m *SnapshotMap[K, V]) Extend(pairs iter.Seq2[K, V]) {
-	m.own()
+	if m.IsEmpty() {
+		// Nothing else holds a fresh tree, so it may be built in place.
+		fresh := newSnapshotTreeBuilder[K, V]()
+		for key, value := range pairs {
+			fresh.Set(key, &value)
+		}
+		m.tree = settled(fresh.Map())
+		return
+	}
 	for key, value := range pairs {
-		m.entries[key] = &value
+		m.store(key, &value)
 	}
 }
 
 // Index is the shared record at key; it panics when the key is absent.
 func (m SnapshotMap[K, V]) Index(key K) *V {
-	value, ok := m.entries[key]
+	value, ok := m.lookup(key)
 	if !ok {
 		panic("snapshot map key is absent")
 	}
@@ -345,16 +428,35 @@ func (m *SnapshotMap[K, V]) IndexMut(key K) *V {
 }
 
 // Equal compares two maps record by record (Rust's derived PartialEq).
+// Shared records, and copies of the same map, compare equal without eq.
 func (m SnapshotMap[K, V]) Equal(other SnapshotMap[K, V], eq func(a, b *V) bool) bool {
-	return maps.EqualFunc(m.entries, other.entries, func(a, b *V) bool { return a == b || eq(a, b) })
+	if m.Len() != other.Len() {
+		return false
+	}
+	if m.tree == other.tree {
+		return true
+	}
+	a, b := m.cursor(), other.cursor()
+	for ; a.ok; a.advance() {
+		if cmp.Compare(a.key, b.key) != 0 || (a.value != b.value && !eq(a.value, b.value)) {
+			return false
+		}
+		b.advance()
+	}
+	return true
 }
 
-// MarshalJSON writes the map as a JSON object.
+// MarshalJSON writes the map as a JSON object, with members ordered as
+// encoding/json orders a Go map's.
 func (m SnapshotMap[K, V]) MarshalJSON() ([]byte, error) {
-	if m.entries == nil {
+	if m.IsEmpty() {
 		return []byte("{}"), nil
 	}
-	return relayMarshalJSON(m.entries)
+	entries := make(map[K]*V, m.Len())
+	for key, value := range m.All() {
+		entries[key] = value
+	}
+	return relayMarshalJSON(entries)
 }
 
 // UnmarshalJSON reads a JSON object.
@@ -363,16 +465,27 @@ func (m *SnapshotMap[K, V]) UnmarshalJSON(data []byte) error {
 	if err := json.Unmarshal(data, &entries); err != nil {
 		return err
 	}
-	m.entries = entries
+	tree := newSnapshotTreeBuilder[K, V]()
+	for key, value := range entries {
+		tree.Set(key, value)
+	}
+	m.tree = settled(tree.Map())
 	return nil
 }
 
-// SnapshotMapKeysWithPrefix yields the keys that begin with prefix, in order
-// (Rust's keys_with_prefix on a String-keyed map).
+// SnapshotMapKeysWithPrefix yields the keys that begin with prefix, in order,
+// without visiting the others (Rust's keys_with_prefix on a String-keyed
+// map).
 func SnapshotMapKeysWithPrefix[V any](m SnapshotMap[string, V], prefix string) iter.Seq[string] {
 	return func(yield func(string) bool) {
-		for _, key := range m.sortedKeys() {
-			if strings.HasPrefix(key, prefix) && !yield(key) {
+		if m.tree == nil {
+			return
+		}
+		entries := m.tree.Iterator()
+		entries.Seek(prefix)
+		for !entries.Done() {
+			key, _, _ := entries.Next()
+			if !strings.HasPrefix(key, prefix) || !yield(key) {
 				return
 			}
 		}

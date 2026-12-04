@@ -18,6 +18,34 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
+// GeminiSubagentTosWarning refuses Gemini models as sub-agents. Temporary
+// Google TOS guard; keep this easy to revert.
+const GeminiSubagentTosWarning = "Using Gemini models as subagents outside Antigravity is against Google's Terms of Service"
+
+// IsDisallowedGeminiSubagentEdit reports whether an edit sets a Google model
+// on a sub-agent task's model.
+func IsDisallowedGeminiSubagentEdit(path []string, value any) bool {
+	if len(path) != 4 || path[0] != "subagents" || path[3] != "model" {
+		return false
+	}
+	switch path[1] {
+	case "straightforward", "subtle", "oracle":
+	default:
+		return false
+	}
+	model, ok := value.(string)
+	if !ok {
+		return false
+	}
+	trimmed := strings.TrimSpace(model)
+	unqualified := trimmed
+	if _, rest, found := strings.Cut(trimmed, "/"); found {
+		unqualified = rest
+	}
+	_, google := core.ModelProvider(unqualified).(core.QuotaProviderGoogle)
+	return google
+}
+
 func clearReviewLegacy(draft *any) {
 	settingsPointerMut(draft, "/review", func(review *any) {
 		object, ok := (*review).(jsonvalue.Object)
@@ -164,6 +192,9 @@ func ApplyValue(draft *any, path []string, input SettingInput) (*string, error) 
 		} else if err := core.JevConfigValidateFastinoKey(text); err != nil {
 			return nil, settingsError(err.Error())
 		}
+	}
+	if IsDisallowedGeminiSubagentEdit(path, value) {
+		return nil, settingsError(GeminiSubagentTosWarning)
 	}
 	if isPrefix {
 		var keys core.KeysConfig

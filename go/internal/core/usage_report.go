@@ -171,6 +171,21 @@ func SaturatingAddInt64(a, b int64) int64 {
 	return sum
 }
 
+// SaturatingMulInt64 is Rust's i64::saturating_mul.
+func SaturatingMulInt64(a, b int64) int64 {
+	if a == 0 || b == 0 {
+		return 0
+	}
+	product := a * b
+	if product/b != a || (a == -1 && b == math.MinInt64) || (b == -1 && a == math.MinInt64) {
+		if (a < 0) != (b < 0) {
+			return math.MinInt64
+		}
+		return math.MaxInt64
+	}
+	return product
+}
+
 // SaturatingAddUint64 is Rust's u64::saturating_add.
 func SaturatingAddUint64(a, b uint64) uint64 {
 	if a > math.MaxUint64-b {

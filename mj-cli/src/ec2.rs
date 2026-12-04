@@ -160,8 +160,8 @@ struct ListArgs {
 
 #[derive(Debug, Args)]
 struct DestroyArgs {
-    /// Forget an uncertain local operation and its keys, or one whose instance EC2
-    /// did not list, without verifying or deleting AWS resources.
+    /// Forget an uncertain local operation and its keys, or one whose acknowledged
+    /// instance EC2 did not list (checked by ID first), without deleting AWS resources.
     #[arg(long)]
     forget_uncertain: bool,
     /// Managed target name, EC2 instance ID, or interrupted create operation ID.
@@ -200,6 +200,12 @@ struct Record {
     // EC2 did not list the acknowledged instance ID on a destroy attempt.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     instance_missing: bool,
+    // This build acknowledged the launch that saved `instance_id`, so an empty
+    // inventory can be its post-launch consistency window. Older records and
+    // discovered hosts default to false: an older record's launch predates
+    // this check, and a discovered host has no local record to retain.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    launch_acknowledged: bool,
     #[serde(default)]
     state: RecordState,
     #[serde(default)]
@@ -545,6 +551,7 @@ fn new_record(
         spot_request_id: None,
         instance_terminated: false,
         instance_missing: false,
+        launch_acknowledged: false,
         state: RecordState::Preparing,
         attempts: attempts.to_vec(),
     })
@@ -1370,6 +1377,9 @@ fn create_attempt(
         .context("AWS launch response has no instance ID")?
         .to_owned();
     record.instance_id = Some(id.clone());
+    // The launch is acknowledged by this build: until termination is confirmed,
+    // an empty inventory can be its post-launch consistency window.
+    record.launch_acknowledged = true;
     if args.spot {
         record.spot_request_id = launched["Instances"][0]["SpotInstanceRequestId"]
             .as_str()
@@ -1922,11 +1932,20 @@ fn destroy_located(args: DestroyArgs, root: &Path, location: HostLocation) -> Re
             record.launch_uncertain || record.instance_missing,
             "--forget-uncertain applies only to an uncertain launch or an instance EC2 did not list"
         );
+        if record.instance_missing && !record.launch_uncertain {
+            ensure_instance_not_running(record, &args.aws)?;
+            println!(
+                "Forgot local operation {} and its keys; EC2 does not list instance {} as running, and AWS resources and configuration were not deleted.",
+                record.operation,
+                record.instance_id.as_deref().unwrap_or("-")
+            );
+        } else {
+            println!(
+                "Forgot local operation {} and its keys; AWS resources and configuration were not checked or deleted.",
+                record.operation
+            );
+        }
         fs::remove_dir_all(record.directory(root)?)?;
-        println!(
-            "Forgot local operation {} and its keys; AWS resources and configuration were not checked or deleted.",
-            record.operation
-        );
         return Ok(());
     }
     if let Some(record) = &saved
@@ -1985,12 +2004,66 @@ fn destroy_located(args: DestroyArgs, root: &Path, location: HostLocation) -> Re
                 .map(str::to_owned),
             instance_terminated: false,
             instance_missing: false,
+            launch_acknowledged: false,
             state: RecordState::Active,
             attempts: Vec::new(),
         }
     };
     cleanup_record(&cloud, &record, root)?;
     println!("Destroyed {}.", record.target);
+    Ok(())
+}
+
+// Refuse to forget an acknowledged instance EC2 still lists. Inventory can
+// catch up between a failed destroy and an immediate --forget-uncertain, and
+// forgetting would delete the only local record and key of a running VM.
+fn ensure_instance_not_running(record: &Record, args: &AwsArgs) -> Result<()> {
+    let Some(id) = record.instance_id.as_deref() else {
+        return Ok(());
+    };
+    if let Some(region) = &args.region {
+        ensure!(
+            region == &record.region,
+            "AWS region/profile differs from the saved host; use the recorded region/profile"
+        );
+    }
+    if args.aws_profile.is_some() {
+        ensure!(
+            args.aws_profile == record.aws_profile,
+            "AWS region/profile differs from the saved host; use the recorded region/profile"
+        );
+    }
+    let cloud = Cloud::new(AwsArgs {
+        region: Some(record.region.clone()),
+        aws_profile: record.aws_profile.clone(),
+    });
+    let identity = cloud.call("sts", &["get-caller-identity"], json!({}))?;
+    let account = identity["Account"]
+        .as_str()
+        .context("AWS identity has no account ID")?;
+    ensure!(
+        account == record.account,
+        "AWS account {account} differs from the host's account {}; select its original credentials",
+        record.account
+    );
+    let response = cloud.ec2(
+        "describe-instances",
+        json!({"Filters":[{"Name":"instance-id","Values":[id]}]}),
+    )?;
+    for reservation in response["Reservations"]
+        .as_array()
+        .context("AWS returned no Reservations")?
+    {
+        for instance in reservation["Instances"]
+            .as_array()
+            .context("AWS returned no Instances")?
+        {
+            ensure!(
+                instance["State"]["Name"] == "terminated",
+                "EC2 still lists instance {id}; run destroy without --forget-uncertain"
+            );
+        }
+    }
     Ok(())
 }
 
@@ -2142,8 +2215,13 @@ fn cleanup_record(cloud: &Cloud, record: &Record, root: &Path) -> Result<()> {
         }
         if listed.is_empty() {
             // EC2's instance inventory is eventually consistent, so a launch
-            // that RunInstances acknowledged can be absent for a short time.
-            if !record.instance_terminated {
+            // this build acknowledged can be absent for a short time. Older
+            // records and discovered hosts never had that window: their launch
+            // predates this check, so an empty result means EC2 has forgotten
+            // a terminated VM and cleanup may finish.
+            if (record.launch_acknowledged || record.instance_missing)
+                && !record.instance_terminated
+            {
                 if !record.instance_missing {
                     progress.instance_missing = true;
                     progress.save(root)?;
@@ -3336,6 +3414,113 @@ else:
         )
         .unwrap();
         assert!(records(&root).unwrap().is_empty());
+    }
+
+    #[test]
+    fn forget_uncertain_rechecks_a_missing_instance_ec2_lists_again() {
+        if fixture_child(
+            "ec2::tests::forget_uncertain_rechecks_a_missing_instance_ec2_lists_again",
+            None,
+        ) {
+            return;
+        }
+        let fixture = PathBuf::from(std::env::var_os("MJ_EC2_FIXTURE_CHILD").unwrap());
+        let bin = fixture.join("bin");
+        let root = mj_core::ec2_records::ec2_records_dir();
+        create(create_args(), &root).unwrap();
+        fs::write(bin.join("hide-instances"), "").unwrap();
+        destroy(
+            DestroyArgs {
+                forget_uncertain: false,
+                host: "builder".into(),
+                aws: AwsArgs::default(),
+            },
+            &root,
+        )
+        .unwrap_err();
+        assert!(records(&root).unwrap()[0].instance_missing);
+
+        // EC2 catches up after the failed destroy. Forget must not trust the
+        // now-stale missing flag and drop a running VM's only local record.
+        fs::remove_file(bin.join("hide-instances")).unwrap();
+        let error = destroy(
+            DestroyArgs {
+                forget_uncertain: true,
+                host: "builder".into(),
+                aws: AwsArgs::default(),
+            },
+            &root,
+        )
+        .unwrap_err();
+        assert!(
+            format!("{error:#}").contains("still lists instance"),
+            "{error:#}"
+        );
+        assert!(!records(&root).unwrap().is_empty());
+        assert!(bin.join("group.json").exists() && bin.join("key.json").exists());
+        let instance: Value =
+            serde_json::from_slice(&fs::read(bin.join("instance.json")).unwrap()).unwrap();
+        assert_eq!(instance["State"]["Name"], "running");
+
+        // A normal destroy still terminates the instance and cleans up.
+        destroy(
+            DestroyArgs {
+                forget_uncertain: false,
+                host: "builder".into(),
+                aws: AwsArgs::default(),
+            },
+            &root,
+        )
+        .unwrap();
+        assert!(records(&root).unwrap().is_empty());
+        let instance: Value =
+            serde_json::from_slice(&fs::read(bin.join("instance.json")).unwrap()).unwrap();
+        assert_eq!(instance["State"]["Name"], "terminated");
+    }
+
+    #[test]
+    fn records_written_before_absent_instance_retention_finish_cleanup() {
+        if fixture_child(
+            "ec2::tests::records_written_before_absent_instance_retention_finish_cleanup",
+            None,
+        ) {
+            return;
+        }
+        let fixture = PathBuf::from(std::env::var_os("MJ_EC2_FIXTURE_CHILD").unwrap());
+        let bin = fixture.join("bin");
+        let root = mj_core::ec2_records::ec2_records_dir();
+        create(create_args(), &root).unwrap();
+        // Records from before the retention check have no launch window to
+        // protect. The instance was terminated, and EC2 has forgotten it.
+        let record = records(&root).unwrap().pop().unwrap();
+        let path = record.directory(&root).unwrap().join("resources.json");
+        let mut stored: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        stored
+            .as_object_mut()
+            .unwrap()
+            .remove("launch_acknowledged");
+        fs::write(&path, serde_json::to_vec_pretty(&stored).unwrap()).unwrap();
+        let mut instance: Value =
+            serde_json::from_slice(&fs::read(bin.join("instance.json")).unwrap()).unwrap();
+        instance["State"]["Name"] = json!("terminated");
+        fs::write(
+            bin.join("instance.json"),
+            serde_json::to_vec(&instance).unwrap(),
+        )
+        .unwrap();
+        fs::write(bin.join("hide-instances"), "").unwrap();
+
+        destroy(
+            DestroyArgs {
+                forget_uncertain: false,
+                host: "builder".into(),
+                aws: AwsArgs::default(),
+            },
+            &root,
+        )
+        .unwrap();
+        assert!(records(&root).unwrap().is_empty());
+        assert!(!bin.join("group.json").exists() && !bin.join("key.json").exists());
     }
 
     #[test]

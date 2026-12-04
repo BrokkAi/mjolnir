@@ -11,6 +11,8 @@ import (
 	"unsafe"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
 // proc_info call numbers and flavors, from <sys/proc_info.h>.
@@ -54,8 +56,8 @@ func processTableLookup(pid uint32) (processEntry, bool, error) {
 	size := int(unsafe.Sizeof(info))
 	written, err := darwinProcInfo(darwinProcInfoCallPidInfo, uintptr(pid), darwinProcPidTBSDInfo, 0, unsafe.Pointer(&info), uintptr(size))
 	if err == nil && written == size {
-		start := saturatingMul(info.StartTvsec, 1_000_000)
-		start = saturatingAdd(start, info.StartTvusec)
+		start := core.SaturatingMulUint64(info.StartTvsec, 1_000_000)
+		start = core.SaturatingAddUint64(start, info.StartTvusec)
 		return processEntry{
 			pid:    pid,
 			ppid:   info.Ppid,
@@ -110,18 +112,4 @@ func processTableList() ([]processEntry, error) {
 		}
 		capacity *= 2
 	}
-}
-
-func saturatingMul(a, b uint64) uint64 {
-	if a != 0 && b > ^uint64(0)/a {
-		return ^uint64(0)
-	}
-	return a * b
-}
-
-func saturatingAdd(a, b uint64) uint64 {
-	if a > ^uint64(0)-b {
-		return ^uint64(0)
-	}
-	return a + b
 }
