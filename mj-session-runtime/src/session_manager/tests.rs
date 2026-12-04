@@ -5,6 +5,8 @@ use crate::targets::{CommandPlan, TargetRecoveryPlan};
 use crate::test_isolation::{IsolatedTest, test_name};
 use mj_core::hex::lower_hex;
 
+// Only the Unix lifecycle tests deliver mail through a real worker receipt.
+#[cfg(unix)]
 fn record_mailbox_receipt(key: &str, command: &str, ordinal: u64) -> anyhow::Result<()> {
     anyhow::ensure!(crate::database::begin_mailbox_attempt(
         key,
