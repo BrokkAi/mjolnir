@@ -1038,6 +1038,7 @@ impl OriginDeltaSuspend {
         manager: Option<&'a SessionManagerControl>,
         run_mode: WorkerRunMode,
         reattach_only: bool,
+        replace_existing: bool,
     ) -> std::pin::Pin<
         Box<impl Future<Output = Result<super::super::checkpoint::ControllerRelayLease>> + 'a>,
     > {
@@ -1072,49 +1073,50 @@ impl OriginDeltaSuspend {
             // Quiescence proved the original worker exited. If a worker has since
             // booted in the requested mode, observe it through the existing launch
             // owner, including when the daemon exited before recording readiness.
-            let connection = if self.live_worker_mode(executor)? == Some(run_mode) {
-                let pending = crate::database::load_worker_restart(session_id)?;
-                executor.begin_resumable_work()?;
-                let result = controller
-                    .observe_started_worker(session_id, executor, restart)
-                    .await;
-                executor.end_resumable_work("reattach to the retained suspend worker")?;
-                let connection = result?;
-                if let Some(pending) = pending {
-                    crate::database::finish_worker_restart(session_id, &pending.operation_id)?;
-                }
-                connection
-            } else {
-                ensure!(
-                    !reattach_only,
-                    "the retained suspend worker exited before reattachment"
-                );
-                const LABEL: &str = "start managed clone suspend worker";
-                // A draining handoff refuses the swap. Step aside instead of
-                // failing the accepted suspend: either the handoff closes the
-                // gate, which interrupts this lifecycle for shutdown and the
-                // next daemon resumes it from its durable intent, or the drain
-                // lapses and the swap is admitted.
-                restart.swap_admission = Some(loop {
-                    match crate::upgrade::activity_unless_draining(LABEL) {
-                        Ok(work) => break work,
-                        Err(_) if crate::upgrade::is_draining() => {
-                            executor.begin_resumable_work()?;
-                            executor.end_resumable_work(LABEL)?;
-                        }
-                        Err(error) => return Err(error),
+            let connection =
+                if !replace_existing && self.live_worker_mode(executor)? == Some(run_mode) {
+                    let pending = crate::database::load_worker_restart(session_id)?;
+                    executor.begin_resumable_work()?;
+                    let result = controller
+                        .observe_started_worker(session_id, executor, restart)
+                        .await;
+                    executor.end_resumable_work("reattach to the retained suspend worker")?;
+                    let connection = result?;
+                    if let Some(pending) = pending {
+                        crate::database::finish_worker_restart(session_id, &pending.operation_id)?;
                     }
-                });
-                let result = controller
-                    .restart_worker_with_installed_binary(session_id, executor, restart)
-                    .await;
-                // The restart releases admission only once the launch succeeds.
-                // Release it here too (idempotent) so a failed launch never
-                // waits for a draining handoff that is waiting for this hold.
-                executor.begin_resumable_work()?;
-                executor.end_resumable_work("record managed clone suspend worker readiness")?;
-                result?
-            };
+                    connection
+                } else {
+                    ensure!(
+                        !reattach_only,
+                        "the retained suspend worker exited before reattachment"
+                    );
+                    const LABEL: &str = "start managed clone suspend worker";
+                    // A draining handoff refuses the swap. Step aside instead of
+                    // failing the accepted suspend: either the handoff closes the
+                    // gate, which interrupts this lifecycle for shutdown and the
+                    // next daemon resumes it from its durable intent, or the drain
+                    // lapses and the swap is admitted.
+                    restart.swap_admission = Some(loop {
+                        match crate::upgrade::activity_unless_draining(LABEL) {
+                            Ok(work) => break work,
+                            Err(_) if crate::upgrade::is_draining() => {
+                                executor.begin_resumable_work()?;
+                                executor.end_resumable_work(LABEL)?;
+                            }
+                            Err(error) => return Err(error),
+                        }
+                    });
+                    let result = controller
+                        .restart_worker_with_installed_binary(session_id, executor, restart)
+                        .await;
+                    // The restart releases admission only once the launch succeeds.
+                    // Release it here too (idempotent) so a failed launch never
+                    // waits for a draining handoff that is waiting for this hold.
+                    executor.begin_resumable_work()?;
+                    executor.end_resumable_work("record managed clone suspend worker readiness")?;
+                    result?
+                };
             adopt_restarted_checkpoint_relay(admission, session_id, manager, connection).await
         })
     }

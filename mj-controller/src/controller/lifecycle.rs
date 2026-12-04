@@ -83,6 +83,29 @@ enum FinalCheckpointOutcome {
     LegacySealed(bool),
 }
 
+#[derive(Debug)]
+struct CheckpointWorkerUpgradeFailure;
+
+impl std::fmt::Display for CheckpointWorkerUpgradeFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("checkpoint worker upgrade failed")
+    }
+}
+
+impl std::error::Error for CheckpointWorkerUpgradeFailure {}
+
+fn checkpoint_worker_upgrade_error(error: anyhow::Error, checkpointing: bool) -> anyhow::Error {
+    if checkpointing {
+        error.context(CheckpointWorkerUpgradeFailure).context(
+            mj_core::refusal::Refusal::precondition(
+                "Cannot save a checkpoint because the worker could not be upgraded for live sync. Retry suspend with --without-checkpoint.",
+            ),
+        )
+    } else {
+        error
+    }
+}
+
 struct FinalCheckpoint {
     generation: i64,
     sync_exclusion: mj_core::recovery_gate::ProjectMemorySyncGuard,
@@ -223,6 +246,7 @@ impl Controller {
                                 < mj_core::relay::RELAY_LIVE_SYNC_PROTOCOL;
                         }
                         if needs_upgrade {
+                            let upgrade = async {
                             // Compatibility upgrades only operate on live harness workers.
                             if let Some(relay) = held_relay.take() {
                                 relay.release();
@@ -237,7 +261,7 @@ impl Controller {
                                 // if it has exited since the liveness observation.
                                 let mut relay = attempt.start_worker(
                                     self, admission, session_id, executor, Some(manager),
-                                    WorkerRunMode::Harness, true,
+                                    WorkerRunMode::Harness, true, false,
                                 ).await?;
                                 needs_upgrade = !attempt.worker_capable(executor)?
                                     || (mirror_suspend && relay.connection_mut().protocol_version()
@@ -252,6 +276,9 @@ impl Controller {
                                     "upgraded worker did not advertise origin-delta suspend capability"
                                 );
                             }
+                            Ok::<(), anyhow::Error>(())
+                            }.await;
+                            upgrade.map_err(|error| checkpoint_worker_upgrade_error(error, mirror_suspend))?;
                         }
                         // Move already holds the source lease. Keep it through stop.
                         if held_relay.is_none() && let Some(manager) = manager {
@@ -262,9 +289,12 @@ impl Controller {
                                 lease: Some(lease),
                             });
                         }
-                        if mirror_suspend && let Some(relay) = held_relay.as_mut() {
-                            ensure!(relay.connection_mut().protocol_version() >= mj_core::relay::RELAY_LIVE_SYNC_PROTOCOL,
-                                "upgraded worker does not support final live sync");
+                        if mirror_suspend && let Some(relay) = held_relay.as_mut()
+                            && relay.connection_mut().protocol_version() < mj_core::relay::RELAY_LIVE_SYNC_PROTOCOL
+                        {
+                            return Err(checkpoint_worker_upgrade_error(
+                                anyhow::anyhow!("upgraded worker does not support final live sync"), true,
+                            ));
                         }
                         if let Some(relay) = held_relay.as_mut()
                             && relay.sync_snapshot().await?.operational.execution == RelayExecutionState::Running
@@ -279,6 +309,11 @@ impl Controller {
                         Err(error) if executor.shutdown_interrupted()
                             || (owning_suspend && user_cancelled()) => return Err(error),
                         Err(error) => match attempt.live_worker_mode(executor) {
+                            Ok(None | Some(WorkerRunMode::CheckpointOnly)) if error.is::<CheckpointWorkerUpgradeFailure>() => {
+                                return Err(self.restart_after_refused_origin_delta(
+                                    admission, session_id, executor, manager, attempt, previous, error,
+                                ).await);
+                            }
                             Ok(None | Some(WorkerRunMode::CheckpointOnly)) => {},
                             Ok(Some(WorkerRunMode::Harness)) => {
                                 if error.downcast_ref::<LifecycleFailureReason>() == Some(&LifecycleFailureReason::SuspendPending) {
@@ -385,6 +420,7 @@ impl Controller {
                             capture_manager,
                             run_mode,
                             observe_original,
+                            false,
                         )
                         .await
                 } else {
@@ -397,6 +433,7 @@ impl Controller {
                             capture_manager,
                             run_mode,
                             observe_original,
+                            false,
                         )
                         .await
                 };
@@ -541,6 +578,66 @@ impl Controller {
                 .await
                 .context(LifecycleFailureReason::Checkpoint));
         }
+        // Recovery may reattach an older checkpoint-only worker. Replace it
+        // with the current build before asking the actor for its final sync.
+        if held_relay.as_mut().is_some_and(|relay| {
+            relay.connection_mut().protocol_version() < mj_core::relay::RELAY_LIVE_SYNC_PROTOCOL
+        }) {
+            if let Some(relay) = held_relay.take() {
+                relay.release();
+            }
+            let replacement = attempt
+                .start_worker(
+                    self,
+                    admission,
+                    session_id,
+                    executor,
+                    Some(manager),
+                    WorkerRunMode::CheckpointOnly,
+                    false,
+                    true,
+                )
+                .await;
+            let mut relay = match replacement {
+                Ok(relay) => relay,
+                Err(error) => {
+                    let error = checkpoint_worker_upgrade_error(error, true);
+                    return Err(self
+                        .restart_after_refused_origin_delta(
+                            admission,
+                            session_id,
+                            executor,
+                            Some(manager),
+                            attempt,
+                            previous,
+                            error,
+                        )
+                        .await
+                        .context(LifecycleFailureReason::Checkpoint));
+                }
+            };
+            if relay.connection_mut().protocol_version() < mj_core::relay::RELAY_LIVE_SYNC_PROTOCOL
+            {
+                relay.release();
+                let error = checkpoint_worker_upgrade_error(
+                    anyhow::anyhow!("upgraded worker does not support final live sync"),
+                    true,
+                );
+                return Err(self
+                    .restart_after_refused_origin_delta(
+                        admission,
+                        session_id,
+                        executor,
+                        Some(manager),
+                        attempt,
+                        previous,
+                        error,
+                    )
+                    .await
+                    .context(LifecycleFailureReason::Checkpoint));
+            }
+            *held_relay = Some(relay);
+        }
         // The actor needs its relay connection to project through the final frontier.
         if let Some(relay) = held_relay.take() {
             relay.release();
@@ -640,7 +737,8 @@ impl Controller {
             mj_core::state::Checkout::ManagedWorktree { worktree, .. } => {
                 worktree.uses_origin_delta_suspend()
             }
-            mj_core::state::Checkout::ManagedWorkspace => {
+            mj_core::state::Checkout::ManagedWorkspace
+            | mj_core::state::Checkout::Attached { .. } => {
                 self.state.owns_environment(session_id) == Some(true)
             }
             _ => false,
@@ -2404,6 +2502,7 @@ impl Controller {
                         manager,
                         WorkerRunMode::Harness,
                         false,
+                        false,
                     )
                     .await?
                     .release();
@@ -2416,6 +2515,7 @@ impl Controller {
                         executor,
                         manager,
                         WorkerRunMode::Harness,
+                        false,
                         false,
                     )
                     .await?
@@ -2485,6 +2585,7 @@ impl Controller {
                 executor,
                 None,
                 WorkerRunMode::Harness,
+                false,
                 false,
             )
             .await?;

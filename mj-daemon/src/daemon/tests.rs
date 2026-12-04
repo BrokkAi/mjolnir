@@ -10479,8 +10479,8 @@ fn in_isolated_live_parent_test(name: &str) -> bool {
         name,
         "legacy_archive_restore_preserves_a_clones_unpushed_work"
             | "legacy_archive_restore_preserves_a_published_clones_durable_review_refs"
-            | "a_suspend_whose_checkpoint_fails_leaves_the_sub_agents_running"
-            | "a_suspend_stops_the_sub_agents_once_the_parents_checkpoint_is_verified"
+            | "a_failed_final_sync_reports_the_stopped_borrowed_sub_agent"
+            | "a_failed_suspend_tells_a_live_parent_at_once_which_sub_agents_were_stopped"
             | "accepted_suspend_failure_is_published_without_an_observer"
             | "repeated_error_close_preserves_error_and_resume_repairs"
     ) {
@@ -11193,16 +11193,9 @@ async fn repeated_error_close_preserves_error_and_resume_repairs() {
             .unwrap()
             .is_resolved()
     );
-    tokio::time::timeout(
-        Duration::from_secs(20),
-        state.suspend_session(LATCH_RELAY_SESSION.into()),
-    )
-    .await
-    .expect("close after Resume timed out")
-    .unwrap();
     assert_eq!(
         mj_controller::database::load_session_state(LATCH_RELAY_SESSION).unwrap(),
-        Some(SessionState::Stopped)
+        Some(SessionState::Running)
     );
     channels.shutdown.shutdown().await.unwrap();
 }
@@ -11446,17 +11439,12 @@ async fn legacy_archive_restore_preserves_a_published_clones_durable_review_refs
     clone.channels.shutdown.shutdown().await.unwrap();
 }
 
-/// A suspend whose checkpoint fails leaves the parent's sub-agents running,
-/// and so has nothing to tell the parent or the person (R15-3). The children
-/// stop only once the parent's checkpoint is verified.
+/// Borrowed children are stopped before capture and reported if capture fails.
 #[cfg(unix)]
-// Hard-won: d705260d: sub-agents were removed before the parent checkpoint had succeeded.
 #[tokio::test]
-async fn a_suspend_whose_checkpoint_fails_leaves_the_sub_agents_running() {
+async fn a_failed_final_sync_reports_the_stopped_borrowed_sub_agent() {
     use mj_controller::controller::checkpoint::stand_in::LATCH_RELAY_SESSION;
-    if !in_isolated_live_parent_test(
-        "a_suspend_whose_checkpoint_fails_leaves_the_sub_agents_running",
-    ) {
+    if !in_isolated_live_parent_test("a_failed_final_sync_reports_the_stopped_borrowed_sub_agent") {
         return;
     }
     let _writer = mj_controller::database::install_isolated_test_writer();
@@ -11484,134 +11472,48 @@ async fn a_suspend_whose_checkpoint_fails_leaves_the_sub_agents_running() {
     )
     .await
     .unwrap();
-    assert!(failure.is_err());
+    let error = failure.unwrap_err();
+    assert!(format!("{error:#}").contains("prepare_sync"), "{error:#}");
 
     let stored = mj_controller::database::load_state().unwrap();
     assert!(stored.sessions.contains_key(closed_id));
     assert!(data.join("tool-details/closed-borrower.mjtd").exists());
     let record = &stored.sessions[LATCH_RELAY_SESSION];
     assert_eq!(record.state, SessionState::Running, "{record:?}");
+    assert!(!stored.sessions.contains_key(WORKING_CHILD));
+    assert!(!stored.subagents.contains_key(WORKING_CHILD));
     assert!(
-        record
-            .last_checkpoint_error
-            .as_deref()
-            .is_some_and(|error| error.contains("No space left on device")),
-        "the checkpoint's export is what failed: {record:?}"
+        parent.transcript().contains("Review the docs"),
+        "{}",
+        parent.transcript()
     );
-    assert_eq!(stored.sessions[WORKING_CHILD].state, SessionState::Running);
-    assert!(stored.subagents.contains_key(WORKING_CHILD));
-    assert!(
-        parent
-            ._directory
-            .path()
-            .join("checkout/.mj/agents")
-            .join(WORKING_CHILD)
-            .join("evidence.log")
-            .is_file(),
-        "a failed parent checkpoint must leave child reports untouched"
-    );
-    assert!(
-        mj_controller::database::load_stopped_subagents(LATCH_RELAY_SESSION)
-            .unwrap()
-            .is_empty()
-    );
-    assert!(!parent.relay_state().contains("<mj-stopped-subagents>"));
-    assert!(!parent.transcript().contains("Suspend stopped"));
     parent.channels.shutdown.shutdown().await.unwrap();
 }
 
-/// A suspend still stops the parent's sub-agents and lists them, once the
-/// parent's checkpoint is verified, and then seals the parent's relay.
 #[cfg(unix)]
 #[tokio::test]
-async fn a_suspend_stops_the_sub_agents_once_the_parents_checkpoint_is_verified() {
+async fn old_checkpoint_worker_upgrade_refusal_offers_without_checkpoint() {
     use mj_controller::controller::checkpoint::stand_in::LATCH_RELAY_SESSION;
-    use mj_core::subagent::StoppedSubagent;
     if !in_isolated_live_parent_test(
-        "a_suspend_stops_the_sub_agents_once_the_parents_checkpoint_is_verified",
+        "old_checkpoint_worker_upgrade_refusal_offers_without_checkpoint",
     ) {
         return;
     }
     let _writer = mj_controller::database::install_isolated_test_writer();
-    let parent = live_parent_with_a_working_sub_agent(ParentRecoveryCopy::Installed).await;
-
-    let report_root = parent._directory.path().join("checkout/.mj/agents");
-    let stopped_id = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
-    let unrelated_id = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
-    let parent_record =
-        mj_controller::database::load_state().unwrap().sessions[LATCH_RELAY_SESSION].clone();
-    let stopped = runtime_test_session(
-        stopped_id,
-        &parent_record.workspace_id,
-        SessionState::Stopped,
-    );
-    mj_controller::database::save_subagent_session(
-        &stopped,
-        &runtime_test_subagent(stopped_id, LATCH_RELAY_SESSION),
-    )
-    .unwrap();
-    mj_controller::database::record_subagent_report_dir(
-        stopped_id,
-        &report_root.join(stopped_id).to_string_lossy(),
-    )
-    .unwrap();
-    for id in [stopped_id, unrelated_id] {
-        std::fs::create_dir_all(report_root.join(id)).unwrap();
-        std::fs::write(
-            report_root.join(id).join("report.log"),
-            "shared project evidence",
-        )
-        .unwrap();
-    }
-    // Reload so the pre-close relation snapshot includes an already-stopped child.
-    parent.state.reload_controller().await.unwrap();
-
-    tokio::time::timeout(
+    let parent = live_parent_with_a_working_sub_agent(ParentRecoveryCopy::Missing).await;
+    let error = tokio::time::timeout(
         Duration::from_secs(60),
         parent.state.suspend_session(LATCH_RELAY_SESSION.to_owned()),
     )
     .await
     .unwrap()
-    .unwrap();
-
-    let stored = mj_controller::database::load_state().unwrap();
-    assert_eq!(
-        stored.sessions[LATCH_RELAY_SESSION].state,
-        SessionState::Stopped
-    );
-    assert!(!stored.sessions.contains_key(stopped_id));
-    assert!(
-        !stored.sessions.contains_key(WORKING_CHILD)
-            && !stored.subagents.contains_key(WORKING_CHILD),
-        "the sub-agent is removed, not suspended"
-    );
-    assert_eq!(
-        mj_controller::database::load_stopped_subagents(LATCH_RELAY_SESSION).unwrap(),
-        [StoppedSubagent {
-            child_session_id: WORKING_CHILD.into(),
-            title: "Review the docs".into(),
-            task: Some("do the task".into()),
-            handed_back: false,
-        }]
-    );
-    assert!(!report_root.join(WORKING_CHILD).exists());
-    assert!(
-        !report_root.join(stopped_id).exists(),
-        "the extra pass covers stopped children"
-    );
-    assert!(
-        report_root.join(unrelated_id).join("report.log").is_file(),
-        "another session's reports keep the shared project root alive"
-    );
-
-    // The parent went through a checkpointed close: its relay was sealed.
-    assert!(relay_sealed(&parent.relay_root), "{}", parent.relay_state());
+    .unwrap_err();
+    let refusal = mj_core::refusal::Refusal::of(&error).expect("old checkpoint worker refusal");
+    assert!(refusal.message().contains("--without-checkpoint"));
     parent.channels.shutdown.shutdown().await.unwrap();
 }
 
-/// Discarding the changes since a recovery copy stops the parent's
-/// sub-agents the same way a suspend does. It is offered after a failed
-/// suspend, which now leaves them running.
+/// Discarding the changes since a recovery copy stops the parent's sub-agents.
 #[cfg(unix)]
 #[tokio::test]
 async fn discarding_changes_since_a_checkpoint_stops_the_sub_agents() {
@@ -12030,9 +11932,9 @@ async fn a_failed_suspend_tells_a_live_parent_at_once_which_sub_agents_were_stop
         "{relay_state}"
     );
     assert!(
-        parent
-            .transcript()
-            .contains("Suspend stopped 1 working sub-agent: \\\"Fix the parser\\\"."),
+        parent.transcript().contains(
+            "Suspend stopped 2 working sub-agents: \\\"Fix the parser\\\", \\\"Review the docs\\\"."
+        ),
         "{}",
         parent.transcript()
     );

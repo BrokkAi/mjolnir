@@ -6115,6 +6115,10 @@ async fn older_worker_suspend_fails_clearly_when_lease_cannot_be_acquired_withou
         ))
         .env(CHILD, "1")
         .env("MJ_INSTANCE", "older-worker-busy-lease")
+        .env(
+            mj_core::test_hooks::latch_relay::LATCH_RELAY_MAX_PROTOCOL,
+            (mj_core::relay::RELAY_LIVE_SYNC_PROTOCOL - 1).to_string(),
+        )
         .env("MJ_WORKER_BINARY", &worker_bin)
         .isolated_store(directory.path())
         .run();
@@ -6231,6 +6235,9 @@ async fn older_worker_suspend_fails_clearly_when_lease_cannot_be_acquired_withou
         format!("{error:#}").contains("worker is not idle"),
         "expected clear busy-worker refusal, got: {error:#}"
     );
+    let refusal =
+        mj_core::refusal::Refusal::of(&error).expect("checkpoint refusal must reach clients");
+    assert!(refusal.message().contains("--without-checkpoint"));
     assert_eq!(
         controller.state.sessions[LATCH_RELAY_SESSION].state,
         SessionState::Running
@@ -7685,7 +7692,7 @@ fn suspend_wait_is_worker_owned_returns_true_without_io_for_unreachable_ssh_and_
             },
         },
     );
-    let controller = Controller {
+    let mut controller = Controller {
         config,
         state: State {
             environment_owners: [
@@ -7707,6 +7714,13 @@ fn suspend_wait_is_worker_owned_returns_true_without_io_for_unreachable_ssh_and_
     // Must decide from daemon state alone without touching unreachable SSH/Podman targets.
     assert!(controller.suspend_wait_is_worker_owned(ssh_id));
     assert!(controller.suspend_wait_is_worker_owned(podman_id));
+    controller
+        .state
+        .sessions
+        .get_mut(ssh_id)
+        .unwrap()
+        .managed_worktree = None;
+    assert!(controller.suspend_wait_is_worker_owned(ssh_id));
 }
 
 #[cfg(unix)]
