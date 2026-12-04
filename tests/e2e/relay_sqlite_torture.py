@@ -64,7 +64,7 @@ while (request := incoming.get()) is not None:
         hold = 'SATURATE' in prompt or 'BULK' in prompt
         bulk = 'BULK' in prompt
         n = 0
-        while n < 30 or (hold and not os.path.exists(os.path.join(base, 'release'))):
+        while n < 30 or ((hold or os.path.exists(os.path.join(base, 'hold-turn'))) and not os.path.exists(os.path.join(base, 'release'))):
             update({'sessionUpdate':'agent_message_chunk',
                     'content':{'type':'text', 'text':'burst-%d ' % n}})
             if n == 0:
@@ -292,7 +292,7 @@ def inspect_integrity(root, base):
 
     An immutable SQLite open ignores the WAL. Copy both files as inspect-root
     does, so checking integrity cannot mutate or checkpoint the original root.
-    Returns the command IDs durably recorded in queued_prompts.
+    Returns `(queued_ids, active_id, persisted_ack)` from `relay.db`.
     """
     assert not (root / 'relay.db-shm').exists(), 'exclusive WAL created a shared-memory file'
     with tempfile.TemporaryDirectory(dir=base, prefix='integrity-') as temporary:
@@ -308,7 +308,13 @@ def inspect_integrity(root, base):
                 "SELECT payload_json FROM state_parts WHERE part='prompt_contexts'"
             ).fetchone()
             assert row is not None, 'missing prompt_contexts state part'
-            return [item['command_id'] for item in json.loads(row[0]).get('queued_prompts', [])]
+            payload = json.loads(row[0])
+            queued_ids = [item['command_id'] for item in payload.get('queued_prompts', [])]
+            active = payload.get('active_prompt')
+            active_id = active['command_id'] if isinstance(active, dict) else None
+            meta = conn.execute('SELECT acknowledged_through FROM meta WHERE id=1').fetchone()
+            assert meta is not None, 'missing meta row'
+            return queued_ids, active_id, int(meta[0])
 
 
 
@@ -389,13 +395,13 @@ def mail(relay, index):
 
 
 def inspect(worker, floor):
-    queued_ids = inspect_integrity(worker.root, worker.base)
+    queued_ids, active_id, persisted_ack = inspect_integrity(worker.root, worker.base)
     result = subprocess.run([str(worker.binary), 'worker', 'inspect-root', '--root',
                              str(worker.root), '--mode', 'summary'], env=worker.env,
                             capture_output=True, text=True, timeout=30, check=True)
     summary = json.loads(result.stdout)
     assert summary['present'] and summary['latest_ordinal'] >= floor, summary
-    return summary, queued_ids
+    return summary, queued_ids, active_id, persisted_ack
 
 
 def clean_turn_and_checkpoint(relay, name):
@@ -429,6 +435,8 @@ def sigkill_storm(worker, args):
     previous_ack = 0
     verified_steers = set()
     all_prompts = {}
+    all_queued_at_crash = set()
+    active_at_crash = set()
     final_queued = []
     for generation in range(args.kills):
         # Each generation runs independent clients until the selected kill point.
@@ -543,12 +551,13 @@ def sigkill_storm(worker, args):
             else:
                 time.sleep(rng.uniform(0.1, 0.4))
             if generation == args.kills - 1:
-                # Ensure at least one prompt is durably queued at the final kill
-                # so restart must recover and deliver queued work even for --kills 1.
+                # Hold the active bridge turn open so queued prompts cannot drain
+                # while remember_children() runs and before SIGKILL arrives.
+                (worker.base / 'hold-turn').touch()
                 deadline = time.monotonic() + 10
-                while not state(relay).get('queued_prompts'):
+                while len(state(relay).get('queued_prompts', [])) < 2:
                     assert not errors, errors
-                    assert time.monotonic() < deadline, 'final generation had no queued prompt before kill'
+                    assert time.monotonic() < deadline, 'final generation had fewer than 2 queued prompts before kill'
                     time.sleep(0.01)
             worker.remember_children()
             assert worker.process.poll() is None, f'worker exited before SIGKILL: {worker.process.returncode}'
@@ -557,6 +566,7 @@ def sigkill_storm(worker, args):
             assert rc == -signal.SIGKILL, f'expected SIGKILL exit, got {rc}'
         finally:
             stopping.set()
+            (worker.base / 'hold-turn').unlink(missing_ok=True)
             for thread in threads:
                 thread.join(timeout=15)
                 assert not thread.is_alive(), 'traffic thread did not exit'
@@ -565,8 +575,15 @@ def sigkill_storm(worker, args):
             all_prompts[ident] = command['prompt'][0]['text']
         retained.extend(commands)
         retained = retained[-16:]
-        summary, queued_at_crash = inspect(worker, floor)
+        summary, queued_at_crash, active_id, persisted_ack = inspect(worker, floor)
         floor = summary['latest_ordinal']
+        if active_id and active_id.startswith('prompt-'):
+            active_at_crash.add(active_id)
+        for queued_id in queued_at_crash:
+            if queued_id.startswith('prompt-'):
+                all_queued_at_crash.add(queued_id)
+        if floor > previous_ack:
+            assert persisted_ack >= previous_ack, (generation, persisted_ack, previous_ack)
         receipts = summary['handled_commands']
         new_steers = {}
         for ident, receipt in receipts.items():
@@ -581,6 +598,11 @@ def sigkill_storm(worker, args):
         relay = worker.start()
         ready(relay)
         post_restart = state(relay)
+        # Verify the saved acknowledgement frontier survived restart BEFORE
+        # cursor.poll(relay) reissues any acknowledge request.
+        assert post_restart['acknowledged_through'] == persisted_ack, (
+            generation, post_restart['acknowledged_through'], persisted_ack
+        )
         live_ids = {item['command_id'] for item in post_restart.get('queued_prompts', [])}
         if post_restart.get('active_prompt'):
             live_ids.add(post_restart['active_prompt']['command_id'])
@@ -621,7 +643,7 @@ def sigkill_storm(worker, args):
         if generation:
             assert cursor.acknowledged > previous_ack, (generation, previous_ack)
         previous_ack = cursor.acknowledged
-        print(f'sigkill-storm: generation {generation + 1}, committed={floor}, acknowledged={previous_ack}, retried={len(retained)}', flush=True)
+        print(f'sigkill-storm: generation {generation + 1}, committed={floor}, persisted_ack={persisted_ack}, acknowledged={previous_ack}, retried={len(retained)}', flush=True)
     assert verified_steers, 'no successfully delivered steer survived a restart'
     wait_idle(relay)
     prompt_texts = read_bridge_texts(worker.base / 'bridge-prompts.jsonl')
@@ -631,17 +653,21 @@ def sigkill_storm(worker, args):
         steer_hits = steer_texts.count(text)
         assert prompt_hits + steer_hits <= 1, (ident, prompt_hits, steer_hits)
     assert final_queued, 'expected at least one queued prompt at the final crash'
-    for queued_id in final_queued:
+    verified_queued = set()
+    for queued_id in sorted(all_queued_at_crash):
         _, gen, index = queued_id.split('-')
         text = f'burst {gen} {index}'
         prompt_hits = prompt_texts.count(text)
         steer_hits = steer_texts.count(text)
-        assert prompt_hits + steer_hits == 1, (
-            f'queued prompt {queued_id} lost or duplicated after final restart: '
-            f'prompt_hits={prompt_hits}, steer_hits={steer_hits}'
-        )
+        if queued_id in final_queued or queued_id not in active_at_crash:
+            assert prompt_hits + steer_hits == 1, (
+                f'queued prompt {queued_id} lost or duplicated after restart: '
+                f'prompt_hits={prompt_hits}, steer_hits={steer_hits}'
+            )
+            verified_queued.add(queued_id)
     print(f'sigkill-storm: verified {len(verified_steers)} successful steers, '
-          f'{len(final_queued)} recovered queued prompts, and {args.kills} SIGKILL exit codes', flush=True)
+          f'{len(verified_queued)} recovered queued prompts ({len(final_queued)} final), '
+          f'and {args.kills} SIGKILL exit codes', flush=True)
     clean_turn_and_checkpoint(relay, 'final')
     cursor.poll(relay)
     assert worker.stop() == 0, 'clean SIGTERM shutdown failed'
