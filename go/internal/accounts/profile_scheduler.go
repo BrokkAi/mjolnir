@@ -906,7 +906,7 @@ func (p *subscriptionPricing) pricedCapacity(estimateUsd, priorUsd, priorScale f
 	if p.pEff != nil && p.tp200 != nil {
 		coldWeekly := (float64(*p.tp200 * (*p.pEff / 200.0))) / (float64(priorScale * weeksPerMonth))
 		if estimateUsd > 0 && priorUsd > 0 {
-			coldWeekly *= priorUsd / estimateUsd
+			coldWeekly = float64(coldWeekly * (priorUsd / estimateUsd))
 		}
 		return &coldWeekly
 	}
