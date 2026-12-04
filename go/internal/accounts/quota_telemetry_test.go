@@ -273,7 +273,7 @@ func TestDrawAndReserveSerializesConcurrentDrawsReleasesOnDropAndDedupsRefresh(t
 	// 1. Uncommitted reservation is released immediately on Drop.
 	{
 		candidates := []*ScheduledCandidate{makeCandidate("p1", 80)}
-		reservation, err := DrawAndReserve(telemetryStore, &candidates, PlacementChild, subtle, nil, nil, ranking, now)
+		reservation, err := DrawAndReserve(telemetryStore, &candidates, PlacementChild, subtle, nil, ranking, now)
 		if err != nil || reservation == nil {
 			t.Fatalf("reservation: %v %v", reservation, err)
 		}
@@ -301,7 +301,7 @@ func TestDrawAndReserveSerializesConcurrentDrawsReleasesOnDropAndDedupsRefresh(t
 			candidates := []*ScheduledCandidate{makeCandidate("p1", 3), makeCandidate("p2", 80)}
 			barrier.Done()
 			barrier.Wait()
-			reservation, err := DrawAndReserve(telemetryStore, &candidates, PlacementChild, subtle, nil, nil, PowerRankingSnapshotBaseline(), now)
+			reservation, err := DrawAndReserve(telemetryStore, &candidates, PlacementChild, subtle, nil, PowerRankingSnapshotBaseline(), now)
 			if err != nil || reservation == nil {
 				t.Errorf("reservation: %v %v", reservation, err)
 				return
@@ -338,7 +338,7 @@ func TestDrawAndReserveSerializesConcurrentDrawsReleasesOnDropAndDedupsRefresh(t
 	// source, and rows with an older session creation timestamp.
 	moved := NewQuotaTelemetryStore()
 	candidates := []*ScheduledCandidate{makeCandidate("profile-b", 80)}
-	reservation, err := DrawAndReserve(moved, &candidates, PlacementChild, schedulerText("primary"), nil, nil, ranking, now)
+	reservation, err := DrawAndReserve(moved, &candidates, PlacementChild, schedulerText("primary"), nil, ranking, now)
 	if err != nil || reservation == nil {
 		t.Fatalf("reservation: %v %v", reservation, err)
 	}

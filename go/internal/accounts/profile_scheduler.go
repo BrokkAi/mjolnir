@@ -332,7 +332,6 @@ type SchedulingContext struct {
 	Placement     Placement
 	Category      *string
 	RankingAnchor *string
-	Prefer        []string
 	Telemetry     *QuotaTelemetrySnapshot
 	PowerRanking  *PowerRankingSnapshot
 	NowSeconds    int64
@@ -342,7 +341,7 @@ type SchedulingContext struct {
 // value-weighted draw across candidates. Filters out exhausted and
 // disallowed paid-credit candidates, deduplicates to one
 // entry per quota pool `(profile_id, binding_window_scope)`, and orders the
-// surviving pools by tier, `[quota] prefer`, Efraimidis–Spirakis weighted
+// surviving pools by tier, Efraimidis–Spirakis weighted
 // sample, `ranking_anchor`, and `profile_id`.
 func DrawScheduledCandidates[T ScheduledCandidateRef](candidates *[]T, ctx *SchedulingContext) error {
 	units := make([]float64, 0, len(*candidates))
@@ -386,7 +385,6 @@ func OrderScheduledCandidatesByDraw[T ScheduledCandidateRef](candidates *[]T, un
 	slices.SortStableFunc(keyed, func(left, right keyedPool) int {
 		return cmp.Or(
 			cmp.Compare(left.pool.tier, right.pool.tier),
-			cmp.Compare(left.pool.preferPos, right.pool.preferPos),
 			schedulerTotalCmp(right.key, left.key),
 			telemetryCompareBool(right.pool.isAnchor, left.pool.isAnchor),
 			strings.Compare(left.pool.item.AsScheduledCandidate().ProfileID, right.pool.item.AsScheduledCandidate().ProfileID),
@@ -400,8 +398,8 @@ func OrderScheduledCandidatesByDraw[T ScheduledCandidateRef](candidates *[]T, un
 }
 
 // RankScheduledCandidates is the deterministic ranking (no random draw):
-// orders surviving pools by tier, `[quota] prefer`, descending weight,
-// `ranking_anchor`, and `profile_id`.
+// orders surviving pools by tier, descending weight, `ranking_anchor`, and
+// `profile_id`.
 func RankScheduledCandidates[T ScheduledCandidateRef](candidates *[]T, ctx *SchedulingContext) {
 	scored := prepareScoredPools(*candidates, ctx)
 	slices.SortStableFunc(scored, compareScoredPools[T])
@@ -412,12 +410,11 @@ func RankScheduledCandidates[T ScheduledCandidateRef](candidates *[]T, ctx *Sche
 	*candidates = ordered
 }
 
-// compareScoredPools orders pools by tier, `[quota] prefer`, descending
-// weight, `ranking_anchor`, and `profile_id`.
+// compareScoredPools orders pools by tier, descending weight,
+// `ranking_anchor`, and `profile_id`.
 func compareScoredPools[T ScheduledCandidateRef](left, right scoredPool[T]) int {
 	return cmp.Or(
 		cmp.Compare(left.tier, right.tier),
-		cmp.Compare(left.preferPos, right.preferPos),
 		schedulerTotalCmp(right.weight, left.weight),
 		telemetryCompareBool(right.isAnchor, left.isAnchor),
 		strings.Compare(left.item.AsScheduledCandidate().ProfileID, right.item.AsScheduledCandidate().ProfileID),
@@ -474,11 +471,10 @@ func schedulerMin(left, right float64) float64 {
 }
 
 type scoredPool[T ScheduledCandidateRef] struct {
-	item      T
-	tier      uint8
-	weight    float64
-	preferPos int
-	isAnchor  bool
+	item     T
+	tier     uint8
+	weight   float64
+	isAnchor bool
 }
 
 type windowEval struct {
@@ -861,10 +857,6 @@ func prepareScoredPools[T ScheduledCandidateRef](rawCandidates []T, ctx *Schedul
 	for _, pool := range poolItems {
 		item, lookup := pool.item, pool.lookup
 		candidate := item.AsScheduledCandidate()
-		preferPos := slices.Index(ctx.Prefer, candidate.ProfileID)
-		if preferPos < 0 {
-			preferPos = math.MaxInt
-		}
 		isAnchor := ctx.RankingAnchor != nil && *ctx.RankingAnchor == candidate.ProfileID
 		subscriptionRate := func() float64 {
 			if rate, ok := usable(tasksPer200(lookup, false)); ok {
@@ -933,11 +925,10 @@ func prepareScoredPools[T ScheduledCandidateRef](rawCandidates []T, ctx *Schedul
 		}
 
 		scored = append(scored, scoredPool[T]{
-			item:      item,
-			tier:      tier,
-			weight:    weight,
-			preferPos: preferPos,
-			isAnchor:  isAnchor,
+			item:     item,
+			tier:     tier,
+			weight:   weight,
+			isAnchor: isAnchor,
 		})
 	}
 

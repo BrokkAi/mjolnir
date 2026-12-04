@@ -770,6 +770,7 @@ var retiredKeys = [][]string{
 	{"subagents", "use_same_on_all_targets"},
 	{"subagents", "yolo"},
 	{"quota", "runtime"},
+	{"quota", "prefer"},
 	{"profiles", "*", "muse_auto_review"},
 	{"profiles", "*", "subagents"},
 }
@@ -1079,12 +1080,11 @@ type QuotaConfig struct {
 	// Runtime is the retired runtime selector, accepted from older clients and
 	// files but ignored.
 	Runtime struct{} `json:"-" toml:"-"`
-	// Prefer lists the profiles chosen in the dashboard to win load balancing
-	// when their quota allows, most preferred first. `[quota] prefer = [...]`.
-	Prefer []string `json:"prefer,omitempty" toml:"prefer,omitempty"`
+	// Prefer is the retired preference order, accepted and ignored.
+	Prefer struct{} `json:"-" toml:"-"`
 }
 
-func (q QuotaConfig) isDefault() bool { return len(q.Prefer) == 0 }
+func (q QuotaConfig) isDefault() bool { return q == QuotaConfig{} }
 
 // legacyContinuationConfig is the legacy automatic-continuation switch, read
 // but never written. The feature was removed (#1532); an existing
@@ -1325,7 +1325,7 @@ var settingInputs = map[reflect.Type]reflect.Type{
 // (discard_legacy_setting), which therefore count as read.
 var consumedSettings = map[reflect.Type][]string{
 	reflect.TypeFor[storedConfig](): {"startup"},
-	reflect.TypeFor[QuotaConfig]():  {"runtime"},
+	reflect.TypeFor[QuotaConfig]():  {"runtime", "prefer"},
 }
 
 // walkUnreadSettings reports, as key paths, every key of value (a decoded

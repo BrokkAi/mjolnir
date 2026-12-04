@@ -281,7 +281,6 @@ func TestColdStartPreservesRelativeWeightsAndCentersReservationsOnCategoryDefaul
 	ctx := SchedulingContext{
 		Placement:    PlacementChild,
 		Category:     schedulerText("subtle"),
-		Prefer:       []string{},
 		Telemetry:    &telemetry,
 		PowerRanking: ranking,
 		NowSeconds:   now,
@@ -388,7 +387,6 @@ func TestLearnedCellCostUnifiesCapacityAndReservationsAndIsolatesCrossCategorySc
 		return prepareScoredPools(schedulerCloneCandidates(candidates), &SchedulingContext{
 			Placement:    PlacementChild,
 			Category:     schedulerText("subtle"),
-			Prefer:       []string{},
 			Telemetry:    &telemetry,
 			PowerRanking: powerRanking,
 			NowSeconds:   now,
