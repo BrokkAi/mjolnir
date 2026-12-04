@@ -4324,10 +4324,11 @@ async fn lifecycle_recovers_published_suspend_and_seals_newer_destroying_generat
         git_notices: Vec::new(),
     };
     let manager = crate::session_manager::spawn_session_manager().unwrap();
-    for (id, newer, missing_file) in [
-        ("recover-suspend-final", false, false),
-        ("recover-suspend-newer", true, false),
-        ("recover-suspend-missing-file", false, true),
+    for (id, newer, missing_file, direct) in [
+        ("recover-suspend-final", false, false, false),
+        ("recover-suspend-newer", true, false, false),
+        ("recover-suspend-missing-file", false, true, false),
+        ("raw-suspend-teardown", false, false, true),
     ] {
         let mut session = checkpoint_test_session(id);
         session.state = SessionState::Closing;
@@ -4338,7 +4339,9 @@ async fn lifecycle_recovers_published_suspend_and_seals_newer_destroying_generat
             std::fs::create_dir_all(&worker_root).unwrap();
             session.target = Some(Box::new(TargetLocator::LocalBare { worker_root }));
         }
-        session.project_directory = Some("/project".into());
+        let raw_checkout = tempfile::tempdir().unwrap();
+        std::fs::write(raw_checkout.path().join("user-file"), b"keep me").unwrap();
+        session.project_directory = Some(raw_checkout.path().to_owned());
         let mut controller = Controller {
             config: Config::default(),
             state: State {
@@ -4386,20 +4389,35 @@ async fn lifecycle_recovers_published_suspend_and_seals_newer_destroying_generat
             .unwrap();
         }
         let admission = crate::controller::test_support::session_admission(id);
-        let recovery = controller
-            .recover_interrupted_close_managed(
-                &admission,
-                id,
-                &ProcessExecutor,
-                &manager.control,
-                &mj_core::suspend_consent::SuspendConsent::default(),
-                missing_file.then(|| {
-                    Box::pin(async { Err(anyhow::anyhow!("unverified mirror entered teardown")) })
-                        as _
-                }),
-                SuspendSettlement::Suspend,
-            )
-            .await;
+        let recovery = if direct {
+            crate::worker_lifecycle::run_admitted(&admission, id, async {
+                let guard = manager.control.hold_live_sync(id).await?;
+                controller.destroy_after_verified_generation(
+                    id,
+                    1,
+                    &ProcessExecutor,
+                    SuspendSettlement::Suspend,
+                    &guard,
+                )
+            })
+            .await
+        } else {
+            controller
+                .recover_interrupted_close_managed(
+                    &admission,
+                    id,
+                    &ProcessExecutor,
+                    &manager.control,
+                    &mj_core::suspend_consent::SuspendConsent::default(),
+                    missing_file.then(|| {
+                        Box::pin(async {
+                            Err(anyhow::anyhow!("unverified mirror entered teardown"))
+                        }) as _
+                    }),
+                    SuspendSettlement::Suspend,
+                )
+                .await
+        };
         if missing_file {
             let error = recovery.unwrap_err();
             assert!(format!("{error:#}").contains("verification"), "{error:#}");
@@ -4412,6 +4430,10 @@ async fn lifecycle_recovers_published_suspend_and_seals_newer_destroying_generat
             continue;
         }
         recovery.unwrap();
+        assert_eq!(
+            std::fs::read(raw_checkout.path().join("user-file")).unwrap(),
+            b"keep me"
+        );
         let mirror = crate::database::load_published_generation(id)
             .unwrap()
             .unwrap();

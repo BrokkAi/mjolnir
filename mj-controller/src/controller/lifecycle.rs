@@ -1714,7 +1714,9 @@ impl Controller {
             && matches!(
                 checkpoint_export_policy,
                 CheckpointExportPolicy::OriginDelta | CheckpointExportPolicy::OriginDeltaCutoff
-            );
+            )
+            || (owning_suspend
+                && checkpoint_export_policy == CheckpointExportPolicy::OriginDeltaRaw);
         let result = crate::worker_lifecycle::run_admitted(admission, session_id, async {
             crate::worker_lifecycle::require(session_id)?.verify_cached_target(&self.state)?;
         let previous = self
@@ -1727,7 +1729,7 @@ impl Controller {
         // older daemon that already sealed an archive relay.
         let legacy_mirror_recovery = mirror_suspend && previous.state == SessionState::Closing
             && crate::database::load_suspend_generation(session_id)?.is_none();
-        let is_origin_delta = previous.state == SessionState::Parked
+        let is_origin_delta = mirror_suspend || previous.state == SessionState::Parked
             || matches!(
                 checkpoint_export_policy,
                 CheckpointExportPolicy::OriginDelta | CheckpointExportPolicy::OriginDeltaCutoff
