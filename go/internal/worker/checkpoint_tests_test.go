@@ -416,8 +416,45 @@ func TestAcceptedMailCrossesACheckpointIntoTheRestoredRelayExactlyOnce(t *testin
 	if got, want := checkpointTestsJSON(t, held.Data.Mailbox.PendingEvents), checkpointTestsJSON(t, pending); got != want {
 		t.Fatalf("held pending = %s, want %s", got, want)
 	}
-	// Releasing the barrier lets the outbox's retry in; the cut is now past,
-	// so neither the mailbox nor its cached serialization may be served.
+	// Another observation can also move the journal while the barrier stays
+	// active. The ready cut is now stale, so both cut-bound reads must refuse
+	// it; otherwise a Close could seal a cut the relay has already passed.
+	asked, err := source.RecordObservation(core.RelayObservationElicitationRequested{Request: core.ElicitationRequest{
+		ID:             "question-after-cut",
+		Message:        "May I continue?",
+		Title:          nil,
+		Description:    nil,
+		Fields:         []core.ElicitationField{},
+		ToolPermission: nil,
+	}})
+	checkpointTestsMust(t, err)
+	if asked <= cut.Ordinal {
+		t.Fatalf("asked at %d, cut %d", asked, cut.Ordinal)
+	}
+	stale := source.OperationalState()
+	if stale.CheckpointBarrier == nil || *stale.CheckpointBarrier != "suspend-barrier" {
+		t.Fatalf("barrier = %v", stale.CheckpointBarrier)
+	}
+	if stale.CheckpointReady == nil || !reflect.DeepEqual(*stale.CheckpointReady, cut) {
+		t.Fatalf("checkpoint ready = %#v, want %#v", stale.CheckpointReady, cut)
+	}
+	staleRead := readAtCut(source)
+	var staleFailure core.RelayProtocolError
+	if string(staleRead["result"]) != `"error"` || json.Unmarshal(staleRead["error"], &staleFailure) != nil {
+		t.Fatalf("the relay reported mail for a cut it has moved past: %s", staleRead)
+	}
+	if staleFailure.Code != core.RelayErrorCodeInvalidState {
+		t.Fatalf("code = %s", staleFailure.Code)
+	}
+	stalePage, isError := readPageAtCut(source).(core.RelayResponseBodyError)
+	if !isError {
+		t.Fatal("the relay paged mail for a cut it has moved past")
+	}
+	if stalePage.Error.Code != core.RelayErrorCodeInvalidState {
+		t.Fatalf("code = %s", stalePage.Error.Code)
+	}
+	// Releasing the barrier lets the outbox's retry in. The cut is still
+	// past, so neither read serves it; the barrier check now refuses first.
 	submitRelease(source, "release-late-mail", "suspend-barrier")
 	submitRelay(source, "deliver-late", deliver(checkpointTestsParentMail("late", false)))
 	refused := readAtCut(source)
