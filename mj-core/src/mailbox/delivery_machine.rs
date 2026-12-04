@@ -61,6 +61,8 @@ pub enum RowDecision {
         attempt_id: String,
         command_id: String,
     },
+    /// The daemon could not confirm delivery when the row settled. Projection
+    /// observations cannot change it; a matching receipt, clear, or restore can.
     Uncertain {
         reason: String,
     },
@@ -111,6 +113,17 @@ pub struct RequestSlot {
 pub struct PeerEvidence {
     pub mailbox: bool,
     pub may_have_delivered: bool,
+}
+
+/// A catch-up may bypass recipient admission only when delivery was possible.
+pub fn peer_bypasses_admission(evidence: PeerEvidence, state: crate::state::SessionState) -> bool {
+    evidence.mailbox
+        && evidence.may_have_delivered
+        && !matches!(
+            state,
+            crate::state::SessionState::Destroying
+                | crate::state::SessionState::DestroyedWithDataLoss
+        )
 }
 
 impl From<bool> for PeerEvidence {
@@ -2663,6 +2676,110 @@ mod route_model {
         let checker = Routes(Mutant::Rebind).checker().spawn_bfs().join();
         let path: Vec<_> = checker
             .assert_any_discovery("peer_request_id_binds_once")
+            .into();
+        println!(
+            "{:?}",
+            path.into_iter()
+                .filter_map(|(_, action)| action)
+                .collect::<Vec<_>>()
+        );
+    }
+}
+
+#[cfg(test)]
+mod refused_admission_model {
+    use super::*;
+    use stateright::{Checker, Model, Property};
+
+    #[derive(Clone, Debug, Hash, PartialEq, Eq)]
+    struct State {
+        refused: bool,
+        stopped: bool,
+        caught_up: bool,
+        queued: bool,
+    }
+    #[derive(Clone, Debug, PartialEq)]
+    enum Action {
+        Refuse,
+        Stop,
+        CatchUp,
+    }
+    struct AdmissionModel {
+        bypass_refusal: bool,
+    }
+    impl Model for AdmissionModel {
+        type State = State;
+        type Action = Action;
+        fn init_states(&self) -> Vec<State> {
+            vec![State {
+                refused: false,
+                stopped: false,
+                caught_up: false,
+                queued: false,
+            }]
+        }
+        fn actions(&self, s: &State, a: &mut Vec<Action>) {
+            if !s.refused {
+                a.push(Action::Refuse);
+            }
+            if s.refused && !s.stopped {
+                a.push(Action::Stop);
+            }
+            if s.stopped && !s.caught_up {
+                a.push(Action::CatchUp);
+            }
+        }
+        fn next_state(&self, s: &State, action: Action) -> Option<State> {
+            let mut n = s.clone();
+            match action {
+                Action::Refuse => n.refused = true,
+                Action::Stop => n.stopped = true,
+                Action::CatchUp => {
+                    n.caught_up = true;
+                    let evidence = PeerEvidence {
+                        mailbox: true,
+                        may_have_delivered: false,
+                    };
+                    let bypass =
+                        peer_bypasses_admission(evidence, crate::state::SessionState::Stopped)
+                            || self.bypass_refusal;
+                    n.queued = bypass
+                        || admit(crate::state::SessionState::Stopped, false, true, false)
+                            == Admission::Allowed;
+                }
+            }
+            Some(n)
+        }
+        fn properties(&self) -> Vec<Property<Self>> {
+            vec![
+                Property::always(
+                    "refused_then_stopped_is_not_reported_queued",
+                    |_, s: &State| !s.caught_up || !s.queued,
+                ),
+                Property::sometimes("refusal_reaches_stopped_admission", |_, s: &State| {
+                    s.caught_up
+                }),
+            ]
+        }
+    }
+    #[test]
+    fn refused_admission_properties() {
+        let model = AdmissionModel {
+            bypass_refusal: false,
+        };
+        crate::model_check::assert_acyclic(&model);
+        model.checker().spawn_bfs().join().assert_properties();
+    }
+    #[test]
+    fn refusal_bypasses_admission_mutant_is_caught() {
+        let checker = AdmissionModel {
+            bypass_refusal: true,
+        }
+        .checker()
+        .spawn_bfs()
+        .join();
+        let path: Vec<_> = checker
+            .assert_any_discovery("refused_then_stopped_is_not_reported_queued")
             .into();
         println!(
             "{:?}",

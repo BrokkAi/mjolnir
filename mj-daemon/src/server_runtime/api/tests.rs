@@ -5141,13 +5141,42 @@ async fn peer_accepted_lost_ack_is_uncertain_across_startup_cleanup() {
         )
         .await
         .unwrap();
-    let uncertain = subagent_message_result(after, "peer-after").await.unwrap();
+    let uncertain = subagent_message_result(after.clone(), "peer-after")
+        .await
+        .unwrap();
     assert_eq!(uncertain["status"], "uncertain");
     assert!(
         uncertain["note"]
             .as_str()
             .unwrap()
             .contains("fixture startup failed")
+    );
+    // A later projected acceptance cannot revise the already settled answer.
+    let projection = mj_controller::database::load_materialized_session("child-1")
+        .unwrap()
+        .unwrap();
+    let ordinal = projection.applied_event_ordinal + 1;
+    mj_controller::database::apply_projection_event(
+        "child-1",
+        ordinal,
+        &projection.applied_event_digest,
+        &format!("{ordinal:064x}"),
+        &mj_core::storage::MaterializedSessionMutation {
+            mailbox_deliveries: vec![
+                mj_core::storage::MaterializedMailboxDeliveryEvent::Accepted {
+                    event_key: mj_core::mailbox::parent_message_event_key("peer-after"),
+                    sender_session_id: None,
+                    from_parent: true,
+                    ordinal,
+                },
+            ],
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        subagent_message_result(after, "peer-after").await.unwrap()["status"],
+        "uncertain"
     );
     manager.shutdown.shutdown().await.unwrap();
 }
@@ -6789,6 +6818,40 @@ async fn send_message_refuses_a_stopped_child_without_queueing() {
             .as_str()
             .unwrap()
             .contains("queued message was not delivered")
+    );
+    let refused = mj_core::mailbox::delivery_machine::PeerEvidence {
+        mailbox: true,
+        may_have_delivered: false,
+    };
+    assert!(
+        backend
+            .deliver_to_own_child(
+                "child-1".into(),
+                "refused".into(),
+                "refused-child".into(),
+                1,
+                refused
+            )
+            .await
+            .is_err()
+    );
+    let mut parent = mj_controller::database::load_session_record("parent-1")
+        .unwrap()
+        .unwrap();
+    parent.state = SessionState::Stopped;
+    mj_controller::database::save_session(&parent).unwrap();
+    assert!(
+        backend
+            .deliver_session_message(
+                "child-1".into(),
+                "parent-1".into(),
+                "refused".into(),
+                "refused-parent".into(),
+                1,
+                refused
+            )
+            .await
+            .is_err()
     );
     assert!(
         mj_controller::database::pending_mailbox_events(10)

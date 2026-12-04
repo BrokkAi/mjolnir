@@ -162,7 +162,7 @@ impl ApiBackend {
             use mj_core::mailbox::delivery_machine::{admit, Admission};
             match admit(target.state, own_child, managed_child, moving) {
                 Admission::Allowed => {},
-                Admission::Stopped | Admission::Unavailable if peer_accepted.mailbox && target.state != SessionState::Destroying => {},
+                Admission::Stopped | Admission::Unavailable if mj_core::mailbox::delivery_machine::peer_bypasses_admission(peer_accepted, target.state) => {},
                 Admission::Destroyed => anyhow::bail!(mj_core::refusal::Refusal::precondition(
                     "target session was destroyed and cannot receive messages"
                 )),
@@ -206,7 +206,12 @@ impl ApiBackend {
                 .await;
         }
 
-        if managed_child && !peer_accepted.mailbox {
+        if managed_child
+            && !mj_core::mailbox::delivery_machine::peer_bypasses_admission(
+                peer_accepted,
+                target_state,
+            )
+        {
             ensure!(
                 !self.exports.close_is_requested(&target_session_id),
                 "child session is closing; queued message was not delivered"
@@ -706,16 +711,7 @@ impl ApiBackend {
             .exports
             .session_record(child)
             .context("child session no longer exists")?;
-        if mj_core::mailbox::delivery_machine::message_route(
-            false,
-            peer_accepted.mailbox,
-            false,
-            None,
-        ) == mj_core::mailbox::delivery_machine::MessageRoute::Mailbox
-            && !matches!(
-                record.state,
-                SessionState::Destroying | SessionState::DestroyedWithDataLoss
-            )
+        if mj_core::mailbox::delivery_machine::peer_bypasses_admission(peer_accepted, record.state)
         {
             let event_key = mj_core::mailbox::parent_message_event_key(&request.request_id);
             self.enqueue_parent_message(
