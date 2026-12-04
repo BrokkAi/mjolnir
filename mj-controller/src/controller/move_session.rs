@@ -1116,7 +1116,7 @@ impl Drop for MovePhaseTimer<'_> {
 /// Confirmation is an inspector, not transport for attachment bytes: every
 /// surface that shows a move preparation sees a placeholder for each queued
 /// image. Replay always reads the verified archive after destination readiness.
-fn replace_queued_images_with_placeholders(
+pub fn replace_queued_images_with_placeholders(
     queued_commands: &mut [mj_core::state::MaterializedQueuedPrompt],
 ) {
     for block in queued_commands
@@ -1854,14 +1854,42 @@ impl Controller {
     pub async fn prepare_move_session_controlled(
         &self,
         catalog: &std::sync::Arc<crate::profile_catalog::ProfileCatalog>,
+        selection: MoveSelection,
+        executor: &(impl CommandExecutor + Sync),
+    ) -> Result<MovePreparation> {
+        self.prepare_move_session_with_loss(catalog, selection, executor, None)
+            .await
+    }
+
+    pub async fn prepare_recovery_move_session(
+        &self,
+        catalog: &std::sync::Arc<crate::profile_catalog::ProfileCatalog>,
+        selection: MoveSelection,
+        executor: &(impl CommandExecutor + Sync),
+        loss: &super::environment::ConfirmedTargetLoss,
+    ) -> Result<MovePreparation> {
+        self.prepare_move_session_with_loss(catalog, selection, executor, Some(loss))
+            .await
+    }
+
+    async fn prepare_move_session_with_loss(
+        &self,
+        catalog: &std::sync::Arc<crate::profile_catalog::ProfileCatalog>,
         mut selection: MoveSelection,
         executor: &(impl CommandExecutor + Sync),
+        loss: Option<&super::environment::ConfirmedTargetLoss>,
     ) -> Result<MovePreparation> {
         let source = self
             .state
             .sessions
             .get(&selection.session_id)
             .context("unknown session")?;
+        if let Some(loss) = loss {
+            ensure!(
+                loss.still_matches(source, &self.config),
+                "source placement changed; prepare Move again"
+            );
+        }
         let is_subagent = self.state.subagents.contains_key(&source.id);
         let subagent_record = if is_subagent {
             crate::database::load_subagent(&source.id)?
@@ -1938,7 +1966,8 @@ impl Controller {
                 source.state,
                 SessionState::Running | SessionState::Disconnected
             ) || (is_subagent && source.state == SessionState::Parked)
-                || retry,
+                || retry
+                || (source.state == SessionState::Error && loss.is_some()),
             "only active sessions can move; run `mj resume` (or POST /api/v1/sessions/{}/resume) for a stopped or lost session",
             source.id
         );

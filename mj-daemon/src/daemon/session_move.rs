@@ -235,25 +235,49 @@ impl RuntimeState {
             .get()
             .expect("catalog installed before serving")
             .clone();
+        let preparation_loss = loss.clone();
         let mut preparation = blocking(move || {
             let controller = Controller::load()?;
-            mj_core::runtime::block_on(controller.prepare_move_session_controlled(
-                &catalog,
-                selection,
-                &ProcessExecutor,
-            ))?
+            mj_core::runtime::block_on(async {
+                if let Some(loss) = preparation_loss.as_ref() {
+                    controller
+                        .prepare_recovery_move_session(&catalog, selection, &ProcessExecutor, loss)
+                        .await
+                } else {
+                    controller
+                        .prepare_move_session_controlled(&catalog, selection, &ProcessExecutor)
+                        .await
+                }
+            })
         })
-        .await?;
+        .await??;
         if loss.is_none() && preparation.container_upgrade.is_some() {
             return Ok(preparation);
         }
         if loss.is_some() {
             let id = preparation.selection.session_id.clone();
-            let mirror = blocking(move || {
+            let slot = self.session_gate().project_memory_sync_slot(&id);
+            let guard = slot.checkpoint().await;
+            let (mirror, queue) = blocking(move || {
                 let controller = Controller::load()?;
-                mj_controller::controller::resume::move_recovery_source(&controller, &id)
+                let mirror =
+                    mj_controller::controller::resume::move_recovery_source(&controller, &id)?;
+                let queue = mj_controller::controller::resume::move_recovery_queue(
+                    &controller,
+                    &id,
+                    &guard,
+                )?;
+                Ok((mirror, queue))
             })
             .await?;
+            let digest = mj_controller::controller::resume::move_recovery_queue_digest(&queue)?;
+            preparation
+                .fingerprint
+                .push_str(&format!(":queue:{digest}"));
+            preparation.queued_commands = queue;
+            mj_controller::controller::move_session::replace_queued_images_with_placeholders(
+                &mut preparation.queued_commands,
+            );
             preparation.mark_source_recovery(mirror.notice, &mirror.identity);
             return Ok(preparation);
         }
@@ -459,9 +483,17 @@ impl RuntimeState {
                                     if let Some(mut loss) = loss {
                                         return mj_controller::worker_lifecycle::run_admitted(&session_admission, &move_session_id.clone(), async {
                                             let prepared = &request.preparation;
-                                            let mut checked = controller.prepare_move_session_controlled(&catalog, prepared.selection.clone(), &executor).await?;
+                                            let mut checked = controller.prepare_recovery_move_session(&catalog, prepared.selection.clone(), &executor, &loss).await?;
                                             checked.sized_by_destination_default = prepared.sized_by_destination_default;
                                             let mirror = mj_controller::controller::resume::move_recovery_source(&controller, &move_session_id)?;
+                                            let (gate, _) = session_admission.gate_and_session();
+                                            let slot = gate.project_memory_sync_slot(&move_session_id);
+                                            let guard = slot.checkpoint().await;
+                                            let queue = mj_controller::controller::resume::move_recovery_queue(&controller, &move_session_id, &guard)?;
+                                            let queue_digest = mj_controller::controller::resume::move_recovery_queue_digest(&queue)?;
+                                            drop(guard);
+                                            checked.fingerprint.push_str(&format!(":queue:{queue_digest}"));
+                                            checked.queued_commands = queue;
                                             loss.pin_recovery_source(mirror.identity.clone());
                                             checked.mark_source_recovery(mirror.notice, &mirror.identity);
                                             ensure!(checked.fingerprint == prepared.fingerprint, "session, pending work, or destination configuration changed; prepare and confirm Move again");
@@ -479,7 +511,7 @@ impl RuntimeState {
                                                 additional_mounts: prepared.selection.additional_mounts.clone(),
                                                 resource_allocation: prepared.selection.resource_allocation.clone(),
                                                 discard_queue: queue != Some(mj_core::state::ResumeQueueDisposition::Start),
-                                            }, loss, &prepared.selection, &executor, move || { accepted.send_replace(Some(Ok(()))); }).await?;
+                                            }, loss, &prepared.selection, &queue_digest, &executor, move || { accepted.send_replace(Some(Ok(()))); }).await?;
                                             Ok(MoveOutcome { operation_id: prepared.operation_id.clone(), session_id: move_session_id.clone(), profile_id: profile.to_owned(), target_template_id: target.to_owned(), outcome: "completed".into(), error: None, recovery: None })
                                         }).await;
                                     }
@@ -1811,8 +1843,35 @@ mod admission_tests {
             memory_bytes: 4 * 1024 * 1024 * 1024,
         });
         mj_controller::database::save_session(&session).unwrap();
+        let fields = mj_core::relay::SyncWorkerFields {
+            ordinal: 0,
+            assessment_state: None,
+            notification_stack: None,
+            mailbox: mj_core::relay::CheckpointMailboxRead {
+                mailbox: Default::default(),
+                wake_prompts: Default::default(),
+            },
+            native_use_evidence: None,
+            pending_prompt_context: None,
+        };
+        let bytes = serde_json::to_vec(&fields).unwrap();
+        let dir = mj_core::config::DataLayout::current().session_mirror_build_dir(&session.id, "");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("fields.json"), &bytes).unwrap();
         let manifest = mj_checkpoint::mirror::Manifest {
-            files: Vec::new(),
+            files: vec![mj_checkpoint::mirror::ManifestFile {
+                path: "fields.json".into(),
+                sync_type: mj_core::relay::SyncType::WholeFile,
+                inode: None,
+                storage: "fields.json".into(),
+                len: bytes.len() as u64,
+                sha256: None,
+                chunk_hashes: vec![],
+                tail_sha256: None,
+                page_size: None,
+                page_hashes: vec![],
+                patches: vec![],
+            }],
             repositories_covered: vec!["project".into()],
             primary_repository: None,
             worker_fields_ordinal: 0,
@@ -1894,7 +1953,7 @@ mod admission_tests {
             .reserve_container_capacity_for_move(&profile_request, true)
             .await
             .unwrap();
-        let prepared = state.prepare_move_session(selection).await.unwrap();
+        let prepared = state.prepare_move_session(selection.clone()).await.unwrap();
         assert!(prepared.source_recovery.is_some());
         assert!(!prepared.queued_commands.is_empty());
         let request = MoveSessionRequest {
@@ -1938,6 +1997,39 @@ mod admission_tests {
         assert_eq!(retained.oracle, session.oracle);
         assert_eq!(retained.subagents, session.subagents);
         assert_eq!(retained.resource_allocation, session.resource_allocation);
+        let retry = state.prepare_move_session(selection.clone()).await.unwrap();
+        assert!(retry.source_recovery.is_some());
+        let error = state
+            .move_session(MoveSessionRequest {
+                preparation: retry,
+                queue: Some(ResumeQueueDisposition::Start),
+                acknowledge_interruption: false,
+            })
+            .await
+            .unwrap_err();
+        assert!(
+            !format!("{error:#}").contains("only active sessions can move"),
+            "{error:#}"
+        );
+        let archive_dir = root.join("archive");
+        std::fs::create_dir_all(&archive_dir).unwrap();
+        let mut archive = mj_controller::controller::test_support::write_checkpoint_gate_archive(
+            &archive_dir,
+            &session.id,
+            0,
+        );
+        archive.created_at = "9999-01-01T00:00:00Z".into();
+        let mut source = mj_controller::database::read_durable_session_record(&session.id)
+            .unwrap()
+            .unwrap();
+        source.checkpoint = Some(Box::new(archive));
+        mj_controller::database::save_session(&source).unwrap();
+        let prepared = state.prepare_move_session(selection).await.unwrap();
+        assert!(!prepared.source_recovery.as_ref().unwrap().live_checkpoint);
+        assert!(
+            prepared.queued_commands.is_empty(),
+            "legacy archive queue must replace current queued work"
+        );
     }
 
     /// A command that records its process id and waits for `release`.

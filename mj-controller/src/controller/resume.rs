@@ -315,6 +315,67 @@ pub fn move_recovery_source(
     Ok(MoveRecoverySource { notice, identity })
 }
 
+/// Read the queue Resume will restore while holding the session sync slot.
+pub fn move_recovery_queue(
+    controller: &Controller,
+    session_id: &str,
+    _guard: &mj_core::recovery_gate::ProjectMemorySyncGuard,
+) -> Result<Vec<mj_core::state::MaterializedQueuedPrompt>> {
+    let session = controller
+        .state
+        .sessions
+        .get(session_id)
+        .context("Move session is missing")?;
+    let canonical_queue = match select_restore_source(session, &controller.config)? {
+        RestoreSource::LegacyArchive(archive) => verify_resume_checkpoint(session_id, &archive)?
+            .canonical_session
+            .queued_prompts
+            .clone(),
+        RestoreSource::Mirror(mirror) => {
+            let manifest: mj_checkpoint::mirror::Manifest =
+                serde_json::from_str(&mirror.manifest_json)?;
+            let dir =
+                mj_core::config::DataLayout::current().session_mirror_build_dir(session_id, "");
+            let file = manifest
+                .files
+                .iter()
+                .find(|file| file.path == "fields.json")
+                .context("mirror worker fields are missing")?;
+            let fields: mj_core::relay::SyncWorkerFields =
+                serde_json::from_reader(mj_checkpoint::mirror::open_published_file(&dir, file)?)?;
+            ensure!(
+                fields.ordinal == manifest.worker_fields_ordinal,
+                "mirror worker fields ordinal differs from manifest"
+            );
+            let projection = crate::database::load_materialized_session(session_id)?
+                .context("mirror session projection is missing")?;
+            let mut canonical =
+                mj_transcript::projection::canonical_session_from_materialized_owned(projection)?;
+            mirror_canonical::restore_queue(
+                &mut canonical.queued_prompts,
+                &fields.mailbox.wake_prompts,
+            );
+            canonical.queued_prompts
+        }
+        RestoreSource::None => bail!("The source is gone and has no recovery copy"),
+    };
+    let mut queue =
+        mj_transcript::projection::materialized_queued_prompts_from_canonical(&canonical_queue);
+    for (entry, canonical) in queue.iter_mut().zip(&canonical_queue) {
+        entry.content.clone_from(&canonical.content);
+    }
+    Ok(queue)
+}
+
+pub fn move_recovery_queue_digest(
+    queue: &[mj_core::state::MaterializedQueuedPrompt],
+) -> Result<String> {
+    use sha2::Digest;
+    Ok(mj_core::hex::lower_hex(sha2::Sha256::digest(
+        serde_json::to_vec(queue)?,
+    )))
+}
+
 fn validate_mirror_git_preflight(
     session_dir: &std::path::Path,
     manifest: &mj_checkpoint::mirror::Manifest,
@@ -2368,6 +2429,7 @@ impl Controller {
         options: SessionResumeOptions,
         loss: super::environment::ConfirmedTargetLoss,
         selection: &mj_core::state::MoveSelection,
+        expected_queue: &str,
         executor: &(impl CommandExecutor + Sync),
         on_accepted: impl FnOnce() + Send,
     ) -> Result<MaterializedSession> {
@@ -2379,7 +2441,7 @@ impl Controller {
             None,
             None,
             Some(loss),
-            Some(selection),
+            Some((selection, expected_queue)),
             executor,
             on_accepted,
         )
@@ -2465,7 +2527,7 @@ impl Controller {
         repository_preflight: Option<ResumeRepositorySourceReceipt>,
         mut move_operation: Option<&mut mj_core::state::MoveOperation>,
         loss: Option<super::environment::ConfirmedTargetLoss>,
-        recovery_selection: Option<&mj_core::state::MoveSelection>,
+        recovery_selection: Option<(&mj_core::state::MoveSelection, &str)>,
         executor: &(impl CommandExecutor + Sync),
         on_accepted: impl FnOnce() + Send,
     ) -> Result<MaterializedSession> {
@@ -2498,6 +2560,10 @@ impl Controller {
             source_record.checkpoint = Some(Box::new(checkpoint.clone()));
         }
         let selected_source = select_restore_source(&source_record, &self.config)?;
+        if let Some((_, expected)) = recovery_selection {
+            let queue = move_recovery_queue(self, session_id, &sync_exclusion)?;
+            ensure!(move_recovery_queue_digest(&queue)? == expected, "session, pending work, or destination configuration changed; prepare and confirm Move again");
+        }
         if let Some(expected) = loss.as_ref().and_then(|loss| loss.recovery_source()) {
             ensure!(recovery_source_identity(&selected_source).as_deref() == Some(expected), "The recovery copy changed; prepare and confirm Move again");
         }
@@ -2840,7 +2906,7 @@ impl Controller {
             SessionResumeOptions { additional_mounts: additional_mounts.clone(), resource_allocation: resource_allocation.clone(), discard_queue }
         } else { SessionResumeOptions { additional_mounts: None, resource_allocation: None, discard_queue } };
         let (resource_allocation, additional_mounts, destination_notice) = destination_settings(
-            &target_template, if recovery_selection.is_some_and(|s| s.clear_resource_allocation) { None } else { previous.resource_allocation.clone() }, previous.additional_mounts.clone(),
+            &target_template, if recovery_selection.is_some_and(|(s, _)| s.clear_resource_allocation) { None } else { previous.resource_allocation.clone() }, previous.additional_mounts.clone(),
             resource_allocation, additional_mounts,
         );
         ensure!(
@@ -3090,7 +3156,7 @@ impl Controller {
                 }
             }
         }
-        if let Some(selection) = recovery_selection {
+        if let Some((selection, _)) = recovery_selection {
             if let Some(policy) = &selection.subagents { record.subagents = Some(policy.clone()); }
             if let Some(oracle) = selection.oracle { record.oracle = oracle; }
             if let Some(choice) = &selection.oracle_choice { record.oracle_choice = Some(Box::new(choice.clone())); }
@@ -3110,7 +3176,7 @@ impl Controller {
             &self.state.sessions[session_id],
             selected_container_size.as_ref().map(|(host, size)| (host.as_str(), *size)),
             &requests,
-            recovery_selection,
+            recovery_selection.map(|(selection, _)| selection),
         )?;
         on_accepted();
         if let Some((host, size)) = selected_container_size.as_ref() {
