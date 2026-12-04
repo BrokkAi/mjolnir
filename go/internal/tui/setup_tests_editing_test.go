@@ -468,7 +468,7 @@ func TestInlineValidationClearsWithItsFieldWithoutReplacingBackgroundNotices(t *
 		if strings.Contains(rendered, "Enter a whole number of days") {
 			t.Fatalf("corrected pending text must remove its validation error: %s", rendered)
 		}
-		if !strings.Contains(rendered, "would reclaim") {
+		if !strings.Contains(rendered, "nothing to reclaim") {
 			t.Fatalf("the estimate must follow the pending 8: %s", rendered)
 		}
 		dashboard.HandleKey(key(tea.KeyEnter))

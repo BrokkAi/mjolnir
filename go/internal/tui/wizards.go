@@ -748,7 +748,7 @@ func (w *ResumeWizard) hasQueuedWork(dashboard *DashboardState) bool {
 // ResumeSource is what the resume wizard will start.
 //
 // The controls are the same either way — a profile, a target, attachments —
-// but a record is resumed from its checkpoint while an archived SessionWiki
+// but a record is resumed from its checkpoint while an archived history index
 // session has no record and no checkpoint and is restored into a brand-new
 // session carrying a summary of its transcript.
 type ResumeSource int
@@ -762,7 +762,7 @@ const (
 type ResumeWizard struct {
 	subagents *SubagentDraft
 	// sessionID is the Mjolnir session being resumed or moved, or, for an
-	// archive, the SessionWiki id being restored. source says which.
+	// archive, the history index id being restored. source says which.
 	sessionID string
 	source    ResumeSource
 	// title is shown in the wizard's title for an archive, which has no

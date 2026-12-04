@@ -27,6 +27,20 @@ func incompleteSubagentNotice(task string, index int) string {
 	return fmt.Sprintf("Choose a model for %s entry %d, or remove it.", client.Label(task), index+1)
 }
 
+// archiveAfterDaysFromDraft is the `archive_after_days` a draft holds: the
+// number a text value parses to, or the number a number value fits in a u32.
+func archiveAfterDaysFromDraft(draft any) *uint32 {
+	value := setupValuePath(draft, "sessionwiki", "archive_after_days")
+	if text, isText := setupValueString(value); isText {
+		return setupParseDays(text)
+	}
+	if number, isNumber := setupValueU64(value); isNumber && number <= uint64(^uint32(0)) {
+		days := uint32(number)
+		return &days
+	}
+	return nil
+}
+
 // current is the value of the open page.
 func (d *SetupDialog) current() any {
 	value, ok := setupLookup(d.draft, d.path)
@@ -67,6 +81,7 @@ func (d *SetupDialog) refreshSavedProfiles(config *core.Config) {
 		d.savedProfiles[id] = struct{}{}
 	}
 	_, saved := client.DraftOpen(config)
+	d.savedArchiveAfterDays = archiveAfterDaysFromDraft(saved)
 	d.savedProfileValues = map[string]any{}
 	if profiles, ok := setupValueObject(setupValueGet(saved, "profiles")); ok {
 		for _, member := range profiles {
@@ -131,6 +146,9 @@ func (d *SetupDialog) focusPath(path []string) {
 }
 
 func (d *SetupDialog) openPage(path []string) {
+	if slices.Equal(path, []string{"guardian"}) && !slices.Equal(d.path, path) {
+		d.guardianStats = GuardianStatsStateIdle{}
+	}
 	d.reviewEditor = nil
 	d.path = slices.Clone(path)
 	d.combo = chat.ComboBoxState[SetupControl]{}

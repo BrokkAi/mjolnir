@@ -90,7 +90,9 @@ func colocatedPendingKey(relay *RelayCell, key string) bool {
 
 func colocatedWaitUntil(t *testing.T, what string, condition func() bool) {
 	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
+	// A hang detector, not a latency assertion: a loaded macOS CI runner
+	// runs this whole package's tests in one process.
+	deadline := time.Now().Add(15 * time.Second)
 	for !condition() {
 		if !time.Now().Before(deadline) {
 			t.Fatalf("timed out waiting for %s", what)

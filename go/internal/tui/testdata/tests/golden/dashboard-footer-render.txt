@@ -57,8 +57,8 @@ Transient dashboard message
 │hel ────────────────────────────────────────────────────────────││Press Tab for Sessions, then Enter on the one to open.                                                                              │
 │› · ACP pretty name                                         ◇ ⋯ │╰────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
 │  Idle  podman  codex-1                                         │╭ Targets ▾ ────────────────────────────────────────────────────────────────────────────────────────────────────────────────── ▁   ▄ ╮
-│  │ No messages yet                                             ││  Host / fleet  Targets  CPU          RAM                                                                                           │
-│  │                                                             ││  local         podman   unavailable                                                                                                │
+│  │ No messages yet                                             ││  Host / fleet  Targets     CPU          RAM                                                                                        │
+│  │                                                             ││  local         podman [Y]  unavailable                                                                                             │
 │                                                                │╰────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
 │                                                                │╭ Profiles ▾ (not refreshed)────────────────────────────────────────────────────────────────────────────────────────────── ▁   ▄   □ ╮
 │                                                                ││ANTHROPIC                                                                                                                           ▐
@@ -82,8 +82,8 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 │hel ────────────────────────────────────────────────────────────││Press Tab for Sessions, then Enter on the one to open.                                                                              │
 │› · ACP pretty name                                         ◇ ⋯ │╰────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
 │  Idle  podman  codex-1                                         │╭ Targets ▾ ────────────────────────────────────────────────────────────────────────────────────────────────────────────────── ▁   ▄ ╮
-│  │ No messages yet                                             ││  Host / fleet  Targets  CPU          RAM                                                                                           │
-│  │                                                             ││› local         podman   unavailable                                                                                                │
+│  │ No messages yet                                             ││  Host / fleet  Targets     CPU          RAM                                                                                        │
+│  │                                                             ││› local         podman [Y]  unavailable                                                                                             │
 │                                                                │╰────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
 │                                                                │╭ Profiles ▾ (not refreshed)────────────────────────────────────────────────────────────────────────────────────────────── ▁   ▄   □ ╮
 │                                                                ││ANTHROPIC                                                                                                                           ▐
@@ -107,8 +107,8 @@ Enter actions · . menu · Tab pane │ ctrl+b then g sessions · b panes · q d
 │hel ────────────────────────────────────────────────────────────││Press Tab for Sessions, then Enter on the one to open.                                                                              │
 │› · ACP pretty name                                         ◇ ⋯ │╰────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
 │  Idle  podman  codex-1                                         │╭ Targets ▾ ────────────────────────────────────────────────────────────────────────────────────────────────────────────────── ▁   ▄ ╮
-│  │ No messages yet                                             ││  Host / fleet  Targets  CPU          RAM                                                                                           │
-│  │                                                             ││  local         podman   unavailable                                                                                                │
+│  │ No messages yet                                             ││  Host / fleet  Targets     CPU          RAM                                                                                        │
+│  │                                                             ││  local         podman [Y]  unavailable                                                                                             │
 │                                                                │╰────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
 │                                                                │╭ Profiles ▾ (not refreshed)────────────────────────────────────────────────────────────────────────────────────────────── ▁   ▄   □ ╮
 │                                                                ││>+ refreshing…                                                                                                                      ▐
@@ -132,8 +132,8 @@ Enter expand/collapse · e rename profile · . menu · Tab pane │ ctrl+b then 
 │hel ────────────────────────────────────────────────────────────││Press Tab for Sessions, then Enter on the one to open.                                                                              │
 │› · ACP pretty name                                         ◇ ⋯ │╰────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
 │  Idle  podman  codex-1                                         │╭ Targets ▾ ────────────────────────────────────────────────────────────────────────────────────────────────────────────────── ▁   ▄ ╮
-│  │ No messages yet                                             ││  Host / fleet  Targets  CPU          RAM                                                                                           │
-│  │                                                             ││  local         podman   unavailable                                                                                                │
+│  │ No messages yet                                             ││  Host / fleet  Targets     CPU          RAM                                                                                        │
+│  │                                                             ││  local         podman [Y]  unavailable                                                                                             │
 │                                                                │╰────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
 │                                                                │╭ Profiles ▾ (not refreshed)────────────────────────────────────────────────────────────────────────────────────────────── ▁   ▄   □ ╮
 │                                                                ││ANTHROPIC                                                                                                                           ▐
@@ -2025,7 +2025,7 @@ Need at least 60 columns.
 │No conversation open.                                     │
 ╰──────────────────────────────────────────────────────────╯
 ╭ Targets ▾ ──────────────────────────────────────── ▁   ▄ ╮
-│  Host / fleet  Targets  CPU          RAM                 ▐
+│  Host / fleet  Targets     CPU          RAM              ▐
 ╰──────────────────────────────────────────────────────────╯
 ╭ Profiles ▾ (not refreshed)──────────────────────── ▁   ▄ ╮
 │ANTHROPIC                                                 ▐
@@ -2056,7 +2056,7 @@ Enter open │ ctrl+b then : / ? palette
 │No conversation open.                                      │
 ╰───────────────────────────────────────────────────────────╯
 ╭ Targets ▾ ───────────────────────────────────────── ▁   ▄ ╮
-│  Host / fleet  Targets  CPU          RAM                  ▐
+│  Host / fleet  Targets     CPU          RAM               ▐
 ╰───────────────────────────────────────────────────────────╯
 ╭ Profiles ▾ (not refreshed)───────────────────────── ▁   ▄ ╮
 │ANTHROPIC                                                  ▐
@@ -2087,7 +2087,7 @@ Enter open │ ctrl+b then : / ? palette
 │No conversation open.                                       │
 ╰────────────────────────────────────────────────────────────╯
 ╭ Targets ▾ ────────────────────────────────────────── ▁   ▄ ╮
-│  Host / fleet  Targets  CPU          RAM                   ▐
+│  Host / fleet  Targets     CPU          RAM                ▐
 ╰────────────────────────────────────────────────────────────╯
 ╭ Profiles ▾ (not refreshed)────────────────────────── ▁   ▄ ╮
 │ANTHROPIC                                                   ▐
@@ -2118,7 +2118,7 @@ Enter open │ ctrl+b then : / ? palette
 │No conversation open.                                        │
 ╰─────────────────────────────────────────────────────────────╯
 ╭ Targets ▾ ─────────────────────────────────────────── ▁   ▄ ╮
-│  Host / fleet  Targets  CPU          RAM                    ▐
+│  Host / fleet  Targets     CPU          RAM                 ▐
 ╰─────────────────────────────────────────────────────────────╯
 ╭ Profiles ▾ (not refreshed)─────────────────────────── ▁   ▄ ╮
 │ANTHROPIC                                                    ▐
@@ -2149,7 +2149,7 @@ Enter open │ ctrl+b then : / ? palette
 │No conversation open.                                         │
 ╰──────────────────────────────────────────────────────────────╯
 ╭ Targets ▾ ──────────────────────────────────────────── ▁   ▄ ╮
-│  Host / fleet  Targets  CPU          RAM                     ▐
+│  Host / fleet  Targets     CPU          RAM                  ▐
 ╰──────────────────────────────────────────────────────────────╯
 ╭ Profiles ▾ (not refreshed)──────────────────────────── ▁   ▄ ╮
 │ANTHROPIC                                                     ▐
@@ -2180,7 +2180,7 @@ Enter open │ ctrl+b then : / ? palette
 │No conversation open.                                          │
 ╰───────────────────────────────────────────────────────────────╯
 ╭ Targets ▾ ───────────────────────────────────────────── ▁   ▄ ╮
-│  Host / fleet  Targets  CPU          RAM                      ▐
+│  Host / fleet  Targets     CPU          RAM                   ▐
 ╰───────────────────────────────────────────────────────────────╯
 ╭ Profiles ▾ (not refreshed)───────────────────────────── ▁   ▄ ╮
 │ANTHROPIC                                                      ▐
@@ -2211,7 +2211,7 @@ Enter open │ ctrl+b then : / ? palette
 │No conversation open.                                           │
 ╰────────────────────────────────────────────────────────────────╯
 ╭ Targets ▾ ────────────────────────────────────────────── ▁   ▄ ╮
-│  Host / fleet  Targets  CPU          RAM                       ▐
+│  Host / fleet  Targets     CPU          RAM                    ▐
 ╰────────────────────────────────────────────────────────────────╯
 ╭ Profiles ▾ (not refreshed)────────────────────────────── ▁   ▄ ╮
 │ANTHROPIC                                                       ▐
@@ -2242,7 +2242,7 @@ Enter open │ ctrl+b then : / ? palette
 │No conversation open.                                            │
 ╰─────────────────────────────────────────────────────────────────╯
 ╭ Targets ▾ ─────────────────────────────────────────────── ▁   ▄ ╮
-│  Host / fleet  Targets  CPU          RAM                        ▐
+│  Host / fleet  Targets     CPU          RAM                     ▐
 ╰─────────────────────────────────────────────────────────────────╯
 ╭ Profiles ▾ (not refreshed)─────────────────────────────── ▁   ▄ ╮
 │ANTHROPIC                                                        ▐
@@ -2273,7 +2273,7 @@ Enter open │ ctrl+b then : / ? palette
 │No conversation open.                                             │
 ╰──────────────────────────────────────────────────────────────────╯
 ╭ Targets ▾ ──────────────────────────────────────────────── ▁   ▄ ╮
-│  Host / fleet  Targets  CPU          RAM                         ▐
+│  Host / fleet  Targets     CPU          RAM                      ▐
 ╰──────────────────────────────────────────────────────────────────╯
 ╭ Profiles ▾ (not refreshed)──────────────────────────────── ▁   ▄ ╮
 │ANTHROPIC                                                         ▐
@@ -2304,7 +2304,7 @@ Enter open · / search (filter a/b/w/i/d) │ ctrl+b then : / ? palette
 │No conversation open.                                              │
 ╰───────────────────────────────────────────────────────────────────╯
 ╭ Targets ▾ ───────────────────────────────────────────────── ▁   ▄ ╮
-│  Host / fleet  Targets  CPU          RAM                          ▐
+│  Host / fleet  Targets     CPU          RAM                       ▐
 ╰───────────────────────────────────────────────────────────────────╯
 ╭ Profiles ▾ (not refreshed)───────────────────────────────── ▁   ▄ ╮
 │ANTHROPIC                                                          ▐
@@ -2335,7 +2335,7 @@ Enter open · / search (filter a/b/w/i/d) │ ctrl+b then : / ? palette
 │No conversation open.                                               │
 ╰────────────────────────────────────────────────────────────────────╯
 ╭ Targets ▾ ────────────────────────────────────────────────── ▁   ▄ ╮
-│  Host / fleet  Targets  CPU          RAM                           ▐
+│  Host / fleet  Targets     CPU          RAM                        ▐
 ╰────────────────────────────────────────────────────────────────────╯
 ╭ Profiles ▾ (not refreshed)────────────────────────────────── ▁   ▄ ╮
 │ANTHROPIC                                                           ▐
@@ -2366,7 +2366,7 @@ Enter open · / search (filter a/b/w/i/d) │ ctrl+b then : / ? palette
 │No conversation open.                                                │
 ╰─────────────────────────────────────────────────────────────────────╯
 ╭ Targets ▾ ─────────────────────────────────────────────────── ▁   ▄ ╮
-│  Host / fleet  Targets  CPU          RAM                            ▐
+│  Host / fleet  Targets     CPU          RAM                         ▐
 ╰─────────────────────────────────────────────────────────────────────╯
 ╭ Profiles ▾ (not refreshed)─────────────────────────────────── ▁   ▄ ╮
 │ANTHROPIC                                                            ▐
@@ -2397,7 +2397,7 @@ Enter open · / search (filter a/b/w/i/d) │ ctrl+b then : / ? palette
 │No conversation open.                                                 │
 ╰──────────────────────────────────────────────────────────────────────╯
 ╭ Targets ▾ ──────────────────────────────────────────────────── ▁   ▄ ╮
-│  Host / fleet  Targets  CPU          RAM                             ▐
+│  Host / fleet  Targets     CPU          RAM                          ▐
 ╰──────────────────────────────────────────────────────────────────────╯
 ╭ Profiles ▾ (not refreshed)──────────────────────────────────── ▁   ▄ ╮
 │ANTHROPIC                                                             ▐
@@ -2428,7 +2428,7 @@ Enter open · / search (filter a/b/w/i/d) │ ctrl+b then : / ? palette
 │No conversation open.                                                  │
 ╰───────────────────────────────────────────────────────────────────────╯
 ╭ Targets ▾ ───────────────────────────────────────────────────── ▁   ▄ ╮
-│  Host / fleet  Targets  CPU          RAM                              ▐
+│  Host / fleet  Targets     CPU          RAM                           ▐
 ╰───────────────────────────────────────────────────────────────────────╯
 ╭ Profiles ▾ (not refreshed)───────────────────────────────────── ▁   ▄ ╮
 │ANTHROPIC                                                              ▐
@@ -2459,7 +2459,7 @@ Enter open · / search (filter a/b/w/i/d) │ ctrl+b then : / ? palette
 │No conversation open.                                                   │
 ╰────────────────────────────────────────────────────────────────────────╯
 ╭ Targets ▾ ────────────────────────────────────────────────────── ▁   ▄ ╮
-│  Host / fleet  Targets  CPU          RAM                               ▐
+│  Host / fleet  Targets     CPU          RAM                            ▐
 ╰────────────────────────────────────────────────────────────────────────╯
 ╭ Profiles ▾ (not refreshed)────────────────────────────────────── ▁   ▄ ╮
 │ANTHROPIC                                                               ▐
@@ -2490,7 +2490,7 @@ Enter open · / search (filter a/b/w/i/d) │ ctrl+b then : / ? palette
 │No conversation open.                                                    │
 ╰─────────────────────────────────────────────────────────────────────────╯
 ╭ Targets ▾ ─────────────────────────────────────────────────────── ▁   ▄ ╮
-│  Host / fleet  Targets  CPU          RAM                                ▐
+│  Host / fleet  Targets     CPU          RAM                             ▐
 ╰─────────────────────────────────────────────────────────────────────────╯
 ╭ Profiles ▾ (not refreshed)─────────────────────────────────────── ▁   ▄ ╮
 │ANTHROPIC                                                                ▐
@@ -2521,7 +2521,7 @@ Enter open · / search (filter a/b/w/i/d) │ ctrl+b then : / ? palette
 │No conversation open.                                                     │
 ╰──────────────────────────────────────────────────────────────────────────╯
 ╭ Targets ▾ ──────────────────────────────────────────────────────── ▁   ▄ ╮
-│  Host / fleet  Targets  CPU          RAM                                 ▐
+│  Host / fleet  Targets     CPU          RAM                              ▐
 ╰──────────────────────────────────────────────────────────────────────────╯
 ╭ Profiles ▾ (not refreshed)──────────────────────────────────────── ▁   ▄ ╮
 │ANTHROPIC                                                                 ▐
@@ -2552,7 +2552,7 @@ Enter open · / search (filter a/b/w/i/d) │ ctrl+b then : / ? palette
 │No conversation open.                                                      │
 ╰───────────────────────────────────────────────────────────────────────────╯
 ╭ Targets ▾ ───────────────────────────────────────────────────────── ▁   ▄ ╮
-│  Host / fleet  Targets  CPU          RAM                                  ▐
+│  Host / fleet  Targets     CPU          RAM                               ▐
 ╰───────────────────────────────────────────────────────────────────────────╯
 ╭ Profiles ▾ (not refreshed)───────────────────────────────────────── ▁   ▄ ╮
 │ANTHROPIC                                                                  ▐
@@ -2583,7 +2583,7 @@ Enter open · / search (filter a/b/w/i/d) │ ctrl+b then : / ? palette
 │No conversation open.                                                       │
 ╰────────────────────────────────────────────────────────────────────────────╯
 ╭ Targets ▾ ────────────────────────────────────────────────────────── ▁   ▄ ╮
-│  Host / fleet  Targets  CPU          RAM                                   ▐
+│  Host / fleet  Targets     CPU          RAM                                ▐
 ╰────────────────────────────────────────────────────────────────────────────╯
 ╭ Profiles ▾ (not refreshed)────────────────────────────────────────── ▁   ▄ ╮
 │ANTHROPIC                                                                   ▐
@@ -2614,7 +2614,7 @@ Enter open · / search (filter a/b/w/i/d) │ ctrl+b then : / ? palette
 │No conversation open.                                                        │
 ╰─────────────────────────────────────────────────────────────────────────────╯
 ╭ Targets ▾ ─────────────────────────────────────────────────────────── ▁   ▄ ╮
-│  Host / fleet  Targets  CPU          RAM                                    ▐
+│  Host / fleet  Targets     CPU          RAM                                 ▐
 ╰─────────────────────────────────────────────────────────────────────────────╯
 ╭ Profiles ▾ (not refreshed)─────────────────────────────────────────── ▁   ▄ ╮
 │ANTHROPIC                                                                    ▐
@@ -2640,8 +2640,8 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane │ ctrl+b then : / ? pale
 │  │ No messages yet                   ││Press Tab for Sessions, then Enter on │
 ╰──────────────────────────────────────╯╰──────────────────────────────────────╯
 ╭ Targets ▾ ──────────────────────────────────────────────────────────── ▁   ▄ ╮
-│  Host / fleet  Targets  CPU          RAM                                     │
-│  local         podman   unavailable                                          │
+│  Host / fleet  Targets     CPU          RAM                                  │
+│  local         podman [Y]  unavailable                                       │
 ╰──────────────────────────────────────────────────────────────────────────────╯
 ╭ Profiles ▾ (not refreshed)──────────────────────────────────────────── ▁   ▄ ╮
 │ANTHROPIC                                                                     │

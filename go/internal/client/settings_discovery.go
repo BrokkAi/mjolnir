@@ -165,3 +165,16 @@ func FillReviewerOptions(draft *any, capabilities *core.ProfileCapabilitiesSnaps
 	settingsSet(draft, options, "_reviewer_options")
 	return nil
 }
+
+// SetGuardianGpus attaches host GPU discovery to a draft without persisting
+// it.
+func SetGuardianGpus(draft *any, gpus []core.GuardianGpuDevice) {
+	if gpus == nil {
+		gpus = []core.GuardianGpuDevice{}
+	}
+	value, err := settingsToValue(gpus)
+	if err != nil {
+		panic(fmt.Sprintf("GPUs serialize: %v", err))
+	}
+	settingsSet(draft, value, "__guardian_gpus")
+}

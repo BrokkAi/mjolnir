@@ -1690,17 +1690,22 @@ func sessionDestinationTarget(session *core.SessionRecord, operation *SessionOpe
 
 // sessionPermissionBadge is the permission badge of the target the session
 // runs on, or is moving to.
+//
+// A container session that recorded configured approvals (the setting for
+// new containerized sessions was guardian when it was created) keeps the
+// guardian badge whatever the setting says now.
 func sessionPermissionBadge(session *core.SessionRecord, operation *SessionOperationDisplay, config *core.Config) *chat.Span {
 	target, ok := config.Targets[sessionDestinationTarget(session, operation)]
+	if operation == nil || operation.resumeDestination == nil {
+		if ok && target.Container() != nil && session.TargetRuntime != nil &&
+			session.TargetRuntime.ExecutionPolicy == core.ExecutionPolicyConfiguredApprovals {
+			mode := core.PermissionModeGuardian
+			return permissionBadge(&mode)
+		}
+	}
 	if !ok {
 		return nil
 	}
-	return targetPermissionBadge(target)
-}
-
-// targetPermissionBadge is the badge for a configured target's permission
-// mode.
-func targetPermissionBadge(target core.TargetTemplate) *chat.Span {
 	if mode, ok := target.PermissionMode(); ok {
 		return permissionBadge(&mode)
 	}
@@ -1758,8 +1763,10 @@ func capacityTargetLabels(targetIDs []string, dashboard *DashboardState) chat.Li
 		}
 		spans = append(spans, chat.RawSpan(targetID))
 		if target, ok := config.Targets[targetID]; ok {
-			if badge := targetPermissionBadge(target); badge != nil {
-				spans = append(spans, chat.RawSpan(" "), *badge)
+			if mode, ok := target.PermissionModeWith(config.Guardian.ContainerPermissions); ok {
+				if badge := permissionBadge(&mode); badge != nil {
+					spans = append(spans, chat.RawSpan(" "), *badge)
+				}
 			}
 		}
 	}

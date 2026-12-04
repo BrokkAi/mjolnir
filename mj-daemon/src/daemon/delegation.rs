@@ -2049,6 +2049,7 @@ mod tests {
         state: Arc<RuntimeState>,
         backend: Arc<ApiBackend>,
         parks: Arc<ToggleParent>,
+        _upgrades: crate::worker_upgrade::WorkerUpgradeCoordinator,
     }
 
     struct ToggleParent {
@@ -2115,7 +2116,11 @@ mod tests {
             mj_controller::database::save_subagent_session(&child, &relation).unwrap();
             let manager =
                 crate::daemon::tests::TestRemoteManager::for_sessions(&["child", "parent"]).await;
-            let state = crate::daemon::tests::test_runtime_state_with_manager(&manager);
+            // The live daemon keeps this coordinator for its lifetime. Dropping
+            // it closes the shared gate and correctly defers every park.
+            let (state, upgrades) =
+                crate::daemon::tests::test_runtime_state_with_live_upgrade(&manager);
+            assert!(!state.session_gate().is_closed());
             let parks = Arc::new(ToggleParent {
                 running: true.into(),
                 parks: AtomicUsize::new(0),
@@ -2133,6 +2138,7 @@ mod tests {
                 state,
                 backend,
                 parks,
+                _upgrades: upgrades,
             }
         }
 
@@ -3000,6 +3006,8 @@ mod tests {
         d2_session.id = "depth2-worker".into();
         d2_session.state = mj_core::state::SessionState::Running;
         let d2_record = mj_core::subagent::SubagentRecord {
+            task_type: None,
+            spawn_worktree: None,
             resume_with_parent: false,
             kind: mj_core::subagent::SubagentKind::Worker,
             reviewer_launch: None,

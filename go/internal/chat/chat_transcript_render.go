@@ -837,13 +837,57 @@ func entryLogicalLines(entry *core.ChatEntry, mode client.TranscriptRenderMode, 
 		entry.Role == core.ChatRoleTool &&
 		(entry.ToolInput != nil || entry.ToolError != nil) {
 		title := transcript.ToolDisplayTitle(entry.Text)
+		// A shell command the title already shows, once the terminal sanitizer
+		// has treated both alike (CRLF and LF compare equal), is not repeated
+		// as an input argument.
+		var repeatedFields jsonvalue.Object
+		repeatedKey := ""
+		if entry.ToolInput != nil {
+			if parsed, err := jsonvalue.Parse(entry.ToolInput); err == nil {
+				if fields, ok := parsed.(jsonvalue.Object); ok {
+					for _, key := range []string{"command", "CommandLine"} {
+						if value, found := fields.Get(key); found {
+							if command, isText := value.(string); isText && core.SanitizeTerminalText(command) == title {
+								repeatedFields, repeatedKey = fields, key
+								break
+							}
+						}
+					}
+				}
+			}
+		}
 		if entry.LeadingOmitted {
 			title = "[… earlier content omitted …]\n" + title
 		}
-		lines := markdownLines(title, visual.bodyStyle, visual.headerStyle, width)
-		if entry.ToolInput != nil {
-			input := "Input arguments\n" + transcript.ToolInputText(entry.ToolInput)
-			lines = append(lines, rawLines(input, visual.bodyStyle)...)
+		// With one copy of the command, preserve its literal shell syntax.
+		var lines []logicalLine
+		if repeatedKey != "" {
+			lines = rawLines(title, visual.bodyStyle)
+		} else {
+			lines = markdownLines(title, visual.bodyStyle, visual.headerStyle, width)
+		}
+		var input *string
+		switch {
+		case repeatedKey != "" && len(repeatedFields) == 1:
+		case repeatedKey != "":
+			remaining := make(jsonvalue.Object, 0, len(repeatedFields)-1)
+			for _, member := range repeatedFields {
+				if member.Key != repeatedKey {
+					remaining = append(remaining, member)
+				}
+			}
+			encoded, err := jsonvalue.Marshal(remaining)
+			if err != nil {
+				panic(fmt.Sprintf("JSON values are serializable: %v", err))
+			}
+			text := transcript.ToolInputText(encoded)
+			input = &text
+		case entry.ToolInput != nil:
+			text := transcript.ToolInputText(entry.ToolInput)
+			input = &text
+		}
+		if input != nil {
+			lines = append(lines, rawLines("Input arguments\n"+*input, visual.bodyStyle)...)
 		}
 		if details := strings.Join(toolDetails(entry), "\n"); details != "" {
 			lines = append(lines, markdownLines(details, visual.bodyStyle, visual.headerStyle, width)...)

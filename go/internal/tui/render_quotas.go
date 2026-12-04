@@ -1114,13 +1114,15 @@ func (d *PoolDetail) fiveHourSpans(five *FiveHourDetail, accent chat.Color) []ch
 	return []chat.Span{chat.StyledSpan(quotasPaddedCell(text, d.fiveWidth()), chat.Style{}.Foreground(color))}
 }
 
-// memberLines is a member's detail rows: its reading, the wrapped 5H and
-// BANK columns, its Fable sub-row, and its notes.
+// dashboardQuotaPreferred reports whether the dashboard holds the login
+// preferred.
 func dashboardQuotaPreferred(dashboard *DashboardState, id string) bool {
 	_, preferred := dashboard.QuotaPreferred[id]
 	return preferred
 }
 
+// memberLines is a member's detail rows: its reading, the wrapped 5H and
+// BANK columns, its Fable sub-row, and its notes.
 func (d *PoolDetail) memberLines(member *PoolMember, readings *MemberReadings, selected, refreshing, preferred bool, accent chat.Color) []chat.Line {
 	palette := chat.ThemePalette()
 	usable := member.Remaining > 0 && !member.AwaitingReading

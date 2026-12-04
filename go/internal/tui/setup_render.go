@@ -5,6 +5,7 @@ package tui
 import (
 	"fmt"
 	"math"
+	"math/bits"
 	"slices"
 	"strings"
 
@@ -327,9 +328,12 @@ func renderControls(frame *chat.Frame, bounds uv.Rectangle, body uv.Rectangle, d
 	}
 	tailLines := make([]chat.Line, 0, len(tail))
 	for _, line := range tail {
-		tailLines = append(tailLines, chat.RawLine(line))
+		tailLines = append(tailLines, chat.StyledLine(line, chat.Muted()))
 	}
 	tailLines = chat.WrapLines(tailLines, body.Dx())
+	if slices.Equal(dialog.path, []string{"guardian"}) {
+		tailLines = append(tailLines, guardianStatsLines(dialog.guardianStats, body.Dx())...)
+	}
 	focused, hasFocused := form.Focused()
 	var focusedBlock *chat.RowRange
 	for _, block := range blocks {
@@ -431,9 +435,91 @@ func renderControls(frame *chat.Frame, bounds uv.Rectangle, body uv.Rectangle, d
 		}
 	}
 	for i, note := range tailLines {
-		frame.RenderWidget(note.WithStyle(chat.Muted()), viewport.Row(at+i, 1))
+		frame.RenderWidget(note, viewport.Row(at+i, 1))
 	}
 	return expanded, pathPopup
+}
+
+// guardianPercent is `(part * 100 + total / 2) / total` over u128, 0 for no
+// total.
+func guardianPercent(part, total uint64) uint64 {
+	if total == 0 {
+		return 0
+	}
+	return guardianMulDivRound(part, 100, total)
+}
+
+// guardianMulDivRound is `(value * scale + total / 2) / total` over u128.
+func guardianMulDivRound(value, scale, total uint64) uint64 {
+	high, low := bits.Mul64(value, scale)
+	low, carry := bits.Add64(low, total/2, 0)
+	quotient, _ := bits.Div64(high+carry, low, total)
+	return quotient
+}
+
+// guardianStatsLines is the Guardian page's statistics block: the totals,
+// then each provider's share of local (Wolf) and Stage 2 reviews as a bar.
+func guardianStatsLines(state GuardianStatsState, width int) []chat.Line {
+	lines := []chat.Line{
+		chat.RawLine(""),
+		chat.StyledLine("Local classifier stats", chat.Muted().Add(chat.ModifierBold)),
+	}
+	var stats core.GuardianStats
+	switch state := state.(type) {
+	case GuardianStatsStateIdle, GuardianStatsStateLoading:
+		return append(lines, chat.RawLine("Loading Guardian stats…"))
+	case GuardianStatsStateFailed:
+		return append(lines, chat.WrapLines([]chat.Line{chat.RawLine("Guardian stats: " + state.message)}, width)...)
+	case GuardianStatsStateLoaded:
+		if state.stats.TotalReviews == 0 {
+			return append(lines, chat.RawLine("No Guardian reviews recorded yet."))
+		}
+		stats = state.stats
+	}
+	latency := func(scored uint64, p50 *uint64, average *float64) string {
+		if scored == 0 || p50 == nil || average == nil {
+			return "—"
+		}
+		return fmt.Sprintf("p50 %d ms · avg %.0f ms", *p50, *average)
+	}
+	local := guardianPercent(stats.LocalReviews, stats.TotalReviews)
+	summary := fmt.Sprintf("%d reviews · Local %d%% · Stage 2 %d%% · %s",
+		stats.TotalReviews, local, 100-local,
+		latency(stats.LocalScored, stats.P50LocalLatencyMs, stats.AvgLocalLatencyMs))
+	lines = append(lines, chat.WrapLines([]chat.Line{chat.RawLine(summary)}, width)...)
+	localGlyph, stage2Glyph := "█", "▓"
+	if chat.ASCII() {
+		localGlyph, stage2Glyph = "#", ":"
+	}
+	palette := chat.ThemePalette()
+	localStyle := chat.Style{}.Foreground(palette.Success)
+	stage2Style := chat.Style{}.Foreground(palette.Warning)
+	lines = append(lines, chat.LineFrom(
+		chat.StyledSpan(localGlyph, localStyle),
+		chat.RawSpan(" Local (Wolf)  "),
+		chat.StyledSpan(stage2Glyph, stage2Style),
+		chat.RawSpan(" Stage 2"),
+	))
+	for _, provider := range stats.Providers {
+		if provider.TotalReviews == 0 {
+			continue
+		}
+		local := guardianPercent(provider.LocalReviews, provider.TotalReviews)
+		details := fmt.Sprintf("%s · %d reviews · Local %d%% · Stage 2 %d%% · %s",
+			provider.DisplayName, provider.TotalReviews, local, 100-local,
+			latency(provider.LocalScored, provider.P50LocalLatencyMs, provider.AvgLocalLatencyMs))
+		lines = append(lines, chat.WrapLines([]chat.Line{chat.RawLine(details)}, width)...)
+		barWidth := min(width, 40)
+		localCells := min(int(guardianMulDivRound(provider.LocalReviews, uint64(barWidth), provider.TotalReviews)), barWidth)
+		if barWidth >= 2 && provider.LocalReviews > 0 && provider.Stage2Reviews > 0 {
+			localCells = min(max(localCells, 1), barWidth-1)
+		}
+		lines = append(lines, chat.LineFrom(
+			chat.StyledSpan(strings.Repeat(localGlyph, localCells), localStyle),
+			chat.StyledSpan(strings.Repeat(stage2Glyph, barWidth-localCells), stage2Style),
+		))
+	}
+	return lines
 }
 
 // setupPathPopup is the focused path field whose completion popup draws

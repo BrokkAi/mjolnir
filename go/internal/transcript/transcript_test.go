@@ -508,6 +508,57 @@ func TestTitleWrappersAndMalformedShellFallBackSafely(t *testing.T) {
 	}
 }
 
+func TestToolDisplayTitleStripsRunPrefixForToolNamesOnly(t *testing.T) {
+	for _, entry := range [][2]string{
+		{"Run update_steps", "update_steps"},
+		{"Run update_steps [in_progress]", "update_steps [in_progress]"},
+		{"Run manage_task", "manage_task"},
+		{"Run default_api:update_steps", "default_api:update_steps"},
+		{"Run mcp_mj-agents_spawn_worker", "mj_spawn_worker"},
+		{"Run mcp_mj-agents_spawn_worker [in_progress]", "mj_spawn_worker [in_progress]"},
+		{"Run mcp_github_list_issues", "mcp_github_list_issues"},
+		{"Run", "Run"},
+		{"Run [in_progress]", "Run [in_progress]"},
+		{"Run it?", "Run it?"},
+		{"Run the migration before deployment?", "Run the migration before deployment?"},
+		{"Run cargo test", "Run cargo test"},
+		{"Run cargo [options] test", "Run cargo [options] test"},
+		{"Running: ls -la", "Running: ls -la"},
+	} {
+		if got := ToolDisplayTitle(entry[0]); got != entry[1] {
+			t.Fatalf("title: %s: got %q, want %q", entry[0], got, entry[1])
+		}
+	}
+
+	call := newTranscriptTestCall("steps", "Run update_steps").kind(acp.ToolKindOther).build()
+	presentation := ToolCallPresentation(call)
+	if presentation.Summary != "update_steps" || presentation.Source.Text() != "update_steps" {
+		t.Fatalf("presentation %q from %q", presentation.Summary, presentation.Source.Text())
+	}
+
+	stale := core.ToolCallPresentation{
+		Summary:        "Run",
+		Source:         core.NewPackedText("Run update_steps"),
+		SourceKind:     core.ToolSummarySourceKindTitle,
+		ToolKind:       acp.ToolKindOther,
+		SummaryVersion: 13,
+	}
+	repaired := MaterializedToolCallPresentation(&stale, call)
+	if repaired.Summary != "update_steps" || repaired.Source.Text() != "update_steps" {
+		t.Fatalf("repaired %q from %q", repaired.Summary, repaired.Source.Text())
+	}
+	if repaired.SummaryVersion != ToolSummaryVersion {
+		t.Fatalf("summary version %d", repaired.SummaryVersion)
+	}
+
+	questionCall := newTranscriptTestCall("question", "Run the migration before deployment?").kind(acp.ToolKindOther).build()
+	questionPresentation := ToolCallPresentation(questionCall)
+	if questionPresentation.Summary != "Run the migration before deployment?" ||
+		questionPresentation.Source.Text() != "Run the migration before deployment?" {
+		t.Fatalf("question presentation %q from %q", questionPresentation.Summary, questionPresentation.Source.Text())
+	}
+}
+
 func TestExplicitEmptyRawInputDropsAStaleRawSummary(t *testing.T) {
 	initial := newTranscriptTestCall("call", "Bash").kind(acp.ToolKindExecute).rawInput(`{"command": "python script.py"}`).build()
 	previous := ToolCallPresentation(initial)

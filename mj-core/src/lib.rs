@@ -97,3 +97,5 @@ pub mod attention;
 pub mod notification_message;
 
 pub mod packed_text;
+
+pub mod worktree_observation;

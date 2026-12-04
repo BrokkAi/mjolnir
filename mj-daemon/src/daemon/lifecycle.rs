@@ -992,6 +992,7 @@ impl RuntimeState {
                             | LifecycleKind::UpgradeContainer
                             | LifecycleKind::Create
                             | LifecycleKind::Cleanup
+                            | LifecycleKind::ArchiveStopped
                     ) && state
                         .owner()
                         .lifecycle
@@ -1001,6 +1002,16 @@ impl RuntimeState {
                         // The replacement owns the retained locator. This is
                         // neither a teardown failure nor a caller refusal.
                         result = Ok(DaemonLifecycleResult::Done);
+                    }
+                    if handed_off_lifecycle
+                        && kind == LifecycleKind::ArchiveStopped
+                        && result.is_err()
+                    {
+                        let yield_reason = anyhow::Error::new(
+                            Refusal::precondition("archive yielded to daemon handoff")
+                                .with_code(super::resume::ARCHIVE_HANDOFF_REFUSAL),
+                        );
+                        result = Err(LifecycleFailure::of(&yield_reason));
                     }
                     if let Err(error) = state.reload_controller().await {
                         let reload_error = format!(
@@ -1102,7 +1113,15 @@ impl RuntimeState {
                             .lifecycle
                             .get(&operation_session_id)
                             .and_then(|active| active.control.cancel_cause());
-                        tracing::warn!(session_id = %operation_session_id, ?kind, reference = %operation_reference, ?cancel_cause, %error, "lifecycle operation failed");
+                        if !lifecycle_was_accepted && error.refusal.is_some() {
+                            tracing::debug!(session_id = %operation_session_id, ?kind, reference = %operation_reference, %error, "lifecycle operation refused");
+                        } else if kind == LifecycleKind::ArchiveStopped {
+                            // The archive batch reports errors, including those
+                            // raised before a lifecycle operation is started.
+                            tracing::debug!(session_id = %operation_session_id, ?kind, reference = %operation_reference, ?cancel_cause, %error, "lifecycle operation failed");
+                        } else {
+                            tracing::warn!(session_id = %operation_session_id, ?kind, reference = %operation_reference, ?cancel_cause, %error, "lifecycle operation failed");
+                        }
                     }
                     let failure_notice = if let Err(failure) = &result
                         && !handed_off_lifecycle

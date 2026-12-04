@@ -1,0 +1,15 @@
+Add a stdio MCP server to every new session
+
+Usage: mj mcp add [OPTIONS] <NAME> <COMMAND>...
+
+Arguments:
+  <NAME>        Name the harness namespaces this server's tools under
+  <COMMAND>...  Executable and arguments, after `--`
+
+Options:
+      --env <KEY=VALUE>                 Literal environment entry, as KEY=VALUE. Repeatable
+  -i, --instance <NAME>                 Isolate configuration, database, daemon, and logs under `instances/<name>`. This is a different `mj` world, not a harness profile; explicit `MJ_CONFIG_DIR`/`MJ_DATA_DIR` still take precedence [env: MJ_INSTANCE=]
+      --env-from-env <KEY[=SOURCE]>     Pass an inherited variable through, as KEY or KEY=SOURCE. Repeatable
+      --no-splash                       Start the dashboard without the animated startup splash, for example over a slow remote connection [env: MJ_NO_SPLASH=]
+      --env-from-secret <KEY[=SECRET]>  Read a variable from secrets.toml, as KEY or KEY=SECRET. Repeatable
+  -h, --help                            Print help
