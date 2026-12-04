@@ -345,6 +345,15 @@ type ResumeDialog struct {
 	search    chat.TextInput
 	form      chat.Dialog[ResumeFocus]
 	openedAt  time.Time
+	// rowsQuery is the inputs the displayed rows answer. Row actions act
+	// only when it matches the dialog's current inputs, so Enter right
+	// after typing cannot open a match of the previous query. nil until a
+	// build has been applied.
+	rowsQuery *resumeRowsInputs
+	// focusListOnArrival: when an answer fills a list that was empty when
+	// focus was settled, focus moves to the list unless the person has since
+	// moved it.
+	focusListOnArrival bool
 	// wiki is the newest search results, or the most recent sessions before
 	// anything has been typed. Shared rather than copied: a confirmation
 	// clones the whole dialog.
@@ -1258,10 +1267,43 @@ func buildResumeRows(config *core.Config, state *core.StateState, dialog *resume
 	return rows, hits
 }
 
+// resumeRowsInputs is what a build's answer is checked against: the dialog's
+// open time (a new dialog is a new query), the query, the tab and the state
+// filter. An answer applies whenever it answers these, whatever the feeds
+// did meanwhile.
+type resumeRowsInputs struct {
+	openedAt  time.Time
+	search    string
+	tab       ResumeTab
+	liveState *SessionStateFilter
+}
+
+func newResumeRowsInputs(dialog *ResumeDialog) resumeRowsInputs {
+	return resumeRowsInputs{
+		openedAt:  dialog.openedAt,
+		search:    dialog.search.String(),
+		tab:       dialog.tab,
+		liveState: dialog.liveState,
+	}
+}
+
+func (a resumeRowsInputs) equal(b resumeRowsInputs) bool {
+	return a.openedAt.Equal(b.openedAt) && a.search == b.search && a.tab == b.tab &&
+		(a.liveState == nil) == (b.liveState == nil) &&
+		(a.liveState == nil || *a.liveState == *b.liveState)
+}
+
+// rowsAnswerCurrent is whether the displayed rows answer the dialog's
+// current inputs.
+func (d *ResumeDialog) rowsAnswerCurrent() bool {
+	return d.rowsQuery != nil && d.rowsQuery.equal(newResumeRowsInputs(d))
+}
+
 // resumeRowsQuery is the dialog's side of a build: what was typed, the tab,
 // and the answers it holds. Every part is replaced rather than edited, so a
 // build can read its copy while the dashboard goes on.
 type resumeRowsQuery struct {
+	inputs     resumeRowsInputs
 	search     string
 	tab        ResumeTab
 	liveState  *SessionStateFilter
@@ -1274,6 +1316,7 @@ type resumeRowsQuery struct {
 // newResumeRowsQuery is Rust's From<&ResumeDialog> for ResumeRowsQuery.
 func newResumeRowsQuery(dialog *ResumeDialog) resumeRowsQuery {
 	return resumeRowsQuery{
+		inputs:     newResumeRowsInputs(dialog),
 		search:     dialog.search.String(),
 		tab:        dialog.tab,
 		liveState:  dialog.liveState,
@@ -1305,9 +1348,9 @@ type ResumeRowsBuild struct {
 
 // ResumeRowsAnswer is what a build computed from its inputs.
 type ResumeRowsAnswer struct {
-	generation uint64
-	rows       []ResumeRow
-	hits       [resumeTabCount]int
+	inputs resumeRowsInputs
+	rows   []ResumeRow
+	hits   [resumeTabCount]int
 }
 
 func (b *ResumeRowsBuild) transition(id string) *core.SessionTransitionKind {
@@ -1450,7 +1493,7 @@ func (b *ResumeRowsBuild) Build() ResumeRowsAnswer {
 		}
 		row.moveRecovery = operation
 	}
-	return ResumeRowsAnswer{generation: b.generation, rows: rows, hits: hits}
+	return ResumeRowsAnswer{inputs: b.dialog.inputs, rows: rows, hits: hits}
 }
 
 // RebuildResumeRows marks the current derived answer obsolete. Every
@@ -1506,8 +1549,10 @@ func (d *DashboardState) TakeResumeRowsBuild() *ResumeRowsBuild {
 	return build
 }
 
-// ApplyResumeRowsBuild accepts only the latest answer and keeps the selected
-// row by key. A failed build is reported as a notice.
+// ApplyResumeRowsBuild accepts an answer for the current query, even if feed
+// data changed meanwhile: newer data only schedules the one follow-up
+// build. It keeps the selected row by key. A failed build is reported as a
+// notice.
 func (d *DashboardState) ApplyResumeRowsBuild(generation uint64, answer ResumeRowsAnswer, err error) {
 	if d.resumeBuildInFlight == nil || *d.resumeBuildInFlight != generation {
 		if err == nil {
@@ -1519,11 +1564,26 @@ func (d *DashboardState) ApplyResumeRowsBuild(generation uint64, answer ResumeRo
 	switch {
 	case err != nil:
 		d.SetFailureNotice(fmt.Sprintf("Could not build session search: %s", err))
-	case answer.generation == d.resumeBuildGeneration && resumeDialog(d.mode) != nil:
+	case resumeDialog(d.mode) != nil && answer.inputs.equal(newResumeRowsInputs(resumeDialog(d.mode))):
+		wasEmpty := len(d.resumeRowsField) == 0
 		retire(d.resumeRowsField)
 		d.resumeRowsField = answer.rows
 		d.resumeHitCounts = answer.hits[:]
+		if dialog := resumeDialogMut(&d.mode); dialog != nil {
+			inputs := answer.inputs
+			dialog.rowsQuery = &inputs
+		}
 		d.resyncResumeSelection()
+		if dialog := resumeDialogMut(&d.mode); dialog != nil {
+			if wasEmpty && len(d.resumeRowsField) > 0 && dialog.focusListOnArrival {
+				if focus, ok := dialog.form.Focused(); !ok || focus == ResumeFocusTabs {
+					dialog.form.Focus(ResumeFocusSessions)
+				}
+			}
+			if len(d.resumeRowsField) > 0 {
+				dialog.focusListOnArrival = false
+			}
+		}
 	default:
 		retire(answer)
 	}
@@ -1604,7 +1664,7 @@ func (d *DashboardState) NeedsFastTick() bool {
 
 func (d *DashboardState) resumeCommandSessionID() (string, bool) {
 	dialog := resumeDialog(d.mode)
-	if dialog == nil {
+	if dialog == nil || !dialog.rowsAnswerCurrent() {
 		return "", false
 	}
 	rows := d.resumeRows()
@@ -1633,6 +1693,8 @@ func (d *DashboardState) ShowResumeDialog(discoveryID uint64, profiles []ImportP
 		previews:      map[string]string{},
 		hits:          map[PreviewKey]client.WikiHitTranscript{},
 		history:       HistoryLoadLoading{},
+
+		focusListOnArrival: true,
 	}}
 	d.RebuildResumeRows()
 	// Record which row the initial selection lands on, so the first
@@ -2120,6 +2182,7 @@ func (d *DashboardState) switchResumeTab(tab ResumeTab) DashboardAction {
 	}
 	dialog := mode.ResumeDialog
 	if dialog.tab != tab {
+		dialog.focusListOnArrival = len(d.resumeRowsField) == 0 && dialog.focused() != ResumeFocusSearch
 		dialog.tab = tab
 		dialog.selected = nil
 		dialog.rowIndex = 0
@@ -2206,6 +2269,9 @@ func (d *DashboardState) selectResumeRow(index int) {
 func (d *DashboardState) selectedResumeRow() *ResumeRow {
 	dialog := resumeDialog(d.mode)
 	if dialog == nil {
+		return nil
+	}
+	if !dialog.rowsAnswerCurrent() {
 		return nil
 	}
 	rows := d.resumeRows()
@@ -2332,6 +2398,7 @@ func (d *DashboardState) handleResumeDialogEvent(event tea.Msg) DashboardAction 
 		return DashboardActionNone{}
 	}
 	focused := mode.focused()
+	mode.focusListOnArrival = false
 	if press, ok := event.(tea.KeyPressMsg); ok && !press.IsRepeat &&
 		chat.KeyPressCode(press) == 'd' && resumeKeyModifiers(press.Mod) == 0 &&
 		focused != ResumeFocusSearch {
@@ -2462,6 +2529,9 @@ func (d *DashboardState) handleResumeDialogEvent(event tea.Msg) DashboardAction 
 		// on the list. With nothing matched it only hands the list the
 		// focus.
 		case ResumeFocusSearch:
+			if !mode.rowsAnswerCurrent() {
+				return DashboardActionNone{}
+			}
 			if row := d.selectedResumeRow(); row != nil {
 				return d.activateSelectedResumeRow(row)
 			}

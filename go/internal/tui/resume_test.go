@@ -845,10 +845,20 @@ func TestEnterInTheSearchBoxOpensTheLiveMatch(t *testing.T) {
 	openResumeDialog(dashboard, 1, nil)
 	drawn(dashboard, 120, 40)
 
+	dashboard.resumeBuildAuto = false
 	dashboard.HandleKey(key('/'))
-	for _, character := range "mast" {
+	dashboard.HandleKey(key('m'))
+	if dashboard.selectedResumeRow() != nil {
+		t.Fatal("a row of the previous query is selected before its answer arrives")
+	}
+	dashboard.HandleKey(key(tea.KeyEnter))
+	if _, ok := dashboard.mode.(ModeResumeDialog); !ok {
+		t.Fatalf("Enter before the answer left the dialog: %#v", dashboard.mode)
+	}
+	for _, character := range "ast" {
 		dashboard.HandleKey(key(character))
 	}
+	dashboard.finishResumeRowsForTest()
 	if got := resumeTitles(resumeTestRows(t, dashboard)); !slices.Equal(got, []string{"Raise the mast"}) {
 		t.Fatalf("titles = %q", got)
 	}
@@ -865,7 +875,13 @@ func TestEnterInTheSearchBoxOpensTheLiveMatch(t *testing.T) {
 // person put it.
 func TestAnIndexAnswerLeavesTheFocusedControlUnchanged(t *testing.T) {
 	dashboard := dashboardWithSession(runningSession())
+	dashboard.resumeBuildAuto = false
 	openResumeDialog(dashboard, 1, nil)
+	drawn(dashboard, 120, 40)
+	dashboard.finishResumeRowsForTest()
+	if got := resumeDialogFocus(t, dashboard); got != ResumeFocusSessions {
+		t.Fatalf("focus = %d, want the sessions list", got)
+	}
 	if _, pending := resumeOpenDialog(t, dashboard).wikiSearch.(WikiSearchStatePending); !pending {
 		t.Fatalf("search = %#v", resumeOpenDialog(t, dashboard).wikiSearch)
 	}
@@ -1763,8 +1779,18 @@ func TestStaleResumeBuildCannotReplaceNewerRowsOrSelection(t *testing.T) {
 		resumeNative("old", "Older", 1),
 		resumeNative("new", "Newer", 2),
 	}))
+	// Multiple feed changes while the builder runs must not starve its answer.
+	dashboard.resumeRowsField = nil
+	dashboard.RebuildResumeRows()
+	dashboard.RebuildResumeRows()
 	oldAnswer := older.Build()
 	dashboard.ApplyResumeRowsBuild(olderGeneration, oldAnswer, nil)
+	if got := resumeTitles(resumeTestRows(t, dashboard)); !slices.Equal(got, []string{"Older"}) {
+		t.Fatalf("titles = %q", got)
+	}
+	if !dashboard.resumeBuildDirty {
+		t.Fatal("the feed changes did not schedule a follow-up build")
+	}
 	newer := dashboard.TakeResumeRowsBuild()
 	if newer == nil {
 		t.Fatal("no newer build was taken")
