@@ -193,6 +193,18 @@ func FormatOrphanedModelUsesNotice(orphaned []OrphanedModelUse) *string {
 	return &notice
 }
 
+// offerBroadened is whether after offers a model before withheld: a wider
+// or cleared allow-list, or a narrower set of excluded scopes.
+func offerBroadened(before, after *ModelOffer) bool {
+	return (len(before.Models) != 0 &&
+		(len(after.Models) == 0 || slices.ContainsFunc(after.Models, func(model string) bool {
+			return !slices.Contains(before.Models, model)
+		}))) ||
+		slices.ContainsFunc(before.ExcludedScopes, func(scope string) bool {
+			return !slices.Contains(after.ExcludedScopes, scope)
+		})
+}
+
 func modelOffersEqual(left, right ModelOffer) bool {
 	return slices.Equal(left.Models, right.Models) && slices.Equal(left.ExcludedScopes, right.ExcludedScopes)
 }
@@ -230,9 +242,17 @@ func (s *ProfileCapabilitiesSnapshot) OrphanedModelUses(before, after *Config) [
 	// draft's offer to ready entries, retaining efforts by launch value.
 	var remaining []*ProfileCapabilities
 	for id, profile := range after.EnabledProfiles() {
+		if previous, found := before.EnabledProfile(id); found {
+			previousOffer, offer := previous.ModelOffer(), profile.ModelOffer()
+			if offerBroadened(&previousOffer, &offer) {
+				// Cached discovery was filtered by the previous offer.
+				remaining = append(remaining, nil)
+				continue
+			}
+		}
 		entry, ok := s.Profiles[profile.CapabilitiesKey(id)]
 		if !ok {
-			if previous, found := before.Profiles[id]; found && !slices.Equal(previous.Models, profile.Models) {
+			if previous, found := before.EnabledProfile(id); found && !slices.Equal(previous.Models, profile.Models) {
 				entry, ok = s.Profiles[previous.CapabilitiesKey(id)]
 			}
 		}
@@ -259,17 +279,18 @@ func (s *ProfileCapabilitiesSnapshot) OrphanedModelUses(before, after *Config) [
 			ready = append(ready, readyEntry{choices: entry.Choices.Value, efforts: entry.Efforts})
 		}
 	}
-	var allModels []SessionConfigChoice
+	var beforeModels []SessionConfigChoice
 	for id, profile := range before.EnabledProfiles() {
 		entry, ok := s.Profiles[profile.CapabilitiesKey(id)]
 		if !ok || entry.Choices.Kind != CapabilityStateReady {
 			continue
 		}
 		offer := profile.ModelOffer()
-		allModels = append(allModels, entry.Choices.Value.RestrictedTo(&offer).Models...)
+		beforeModels = append(beforeModels, entry.Choices.Value.RestrictedTo(&offer).Models...)
 	}
+	var afterModels []SessionConfigChoice
 	for _, entry := range ready {
-		allModels = append(allModels, entry.choices.Models...)
+		afterModels = append(afterModels, entry.choices.Models...)
 	}
 	type selectionUse struct {
 		section string
@@ -301,14 +322,14 @@ func (s *ProfileCapabilitiesSnapshot) OrphanedModelUses(before, after *Config) [
 		if strings.TrimSpace(choice.Model) == "" {
 			continue
 		}
-		identity := ModelID(allModels, choice.Model)
+		afterIdentity := ModelID(afterModels, choice.Model)
 		type matchingOffer struct {
 			offer   ModelCatalogModelOffer
 			efforts map[string]CapabilityState[[]SessionConfigChoice]
 		}
 		var matching []matchingOffer
 		for _, entry := range ready {
-			if offer, ok := Offer(entry.choices.Models, identity, choice.Model); ok {
+			if offer, ok := Offer(entry.choices.Models, afterIdentity, choice.Model); ok {
 				matching = append(matching, matchingOffer{offer, entry.efforts})
 			}
 		}
@@ -331,6 +352,7 @@ func (s *ProfileCapabilitiesSnapshot) OrphanedModelUses(before, after *Config) [
 		if pending {
 			continue
 		}
+		beforeIdentity := ModelID(beforeModels, choice.Model)
 		var profiles []ProfileChange
 		for _, change := range changed {
 			entry, ok := s.Profiles[change.profile.CapabilitiesKey(change.id)]
@@ -339,7 +361,7 @@ func (s *ProfileCapabilitiesSnapshot) OrphanedModelUses(before, after *Config) [
 			}
 			beforeOffer := change.profile.ModelOffer()
 			beforeChoices := entry.Choices.Value.RestrictedTo(&beforeOffer)
-			offer, ok := Offer(beforeChoices.Models, identity, choice.Model)
+			offer, ok := Offer(beforeChoices.Models, beforeIdentity, choice.Model)
 			if !ok {
 				continue
 			}
@@ -355,7 +377,7 @@ func (s *ProfileCapabilitiesSnapshot) OrphanedModelUses(before, after *Config) [
 				afterOffer := after.Profiles[change.id].ModelOffer()
 				restricted := entry.Choices.Value.RestrictedTo(&afterOffer)
 				// Allow-lists remove models, not individual efforts.
-				if _, ok := Offer(restricted.Models, identity, choice.Model); ok {
+				if _, ok := Offer(restricted.Models, afterIdentity, choice.Model); ok {
 					continue
 				}
 			}

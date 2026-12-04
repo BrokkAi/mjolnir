@@ -4,13 +4,12 @@ package tui
 
 import (
 	"fmt"
-	"reflect"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
-	"github.com/BrokkAi/acp-go/jsonvalue"
 	uv "github.com/charmbracelet/ultraviolet"
 
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
@@ -495,13 +494,21 @@ func TestWheelScrollsSettingsBodyWithoutMovingFocus(t *testing.T) {
 	}
 }
 
-func TestDisablingASelectedModelsProfileWarnsAndRefusesSaveUntilSelectionIsRemoved(t *testing.T) {
+func TestDisablingASelectedModelsProfileWarnsAndDefersRefusalToMergedSave(t *testing.T) {
 	dashboard := dashboardWithSession(stoppedSession())
+	directory := t.TempDir()
+	path := filepath.Join(directory, "config.toml")
+	dashboard.config.Mut().Profiles = map[string]core.HarnessProfile{
+		"grok1": core.NewHarnessProfile(core.HarnessKindGrok, filepath.Join(directory, "grok1")),
+	}
 	dashboard.config.Mut().Subagents.Straightforward = []core.SubagentChoice{{Model: "grok-4.7"}}
+	if err := dashboard.config.Get().SaveTo(path); err != nil {
+		t.Fatal(err)
+	}
 	profiles := map[string]core.ProfileCapabilities{}
 	for id, profile := range dashboard.config.Get().EnabledProfiles() {
 		models := []core.SessionConfigChoice{}
-		if id == "codex-1" {
+		if id == "grok1" {
 			models = []core.SessionConfigChoice{{Value: "grok-4.7", Name: "Grok"}}
 		}
 		profiles[profile.CapabilitiesKey(id)] = core.ProfileCapabilities{
@@ -513,43 +520,56 @@ func TestDisablingASelectedModelsProfileWarnsAndRefusesSaveUntilSelectionIsRemov
 	}
 	capabilities := core.ProfileCapabilitiesSnapshot{Profiles: profiles}
 	dashboard.SetProfileCapabilities(core.DeepClone(capabilities))
-	section := "profiles"
-	dashboard.beginSettingsSection(section, nil)
+	dashboard.beginSettingsSection("profiles", nil)
 	dialog := setupDialog(t, dashboard)
-	dialog.togglePath([]string{"profiles", "codex-1", "enabled"}, &capabilities)
-	if dialog.notice == nil || *dialog.notice != "Disabled profile \"codex-1\". Remove \"grok-4.7\" from Sub-agents › Straightforward before saving." {
+	dialog.togglePath([]string{"profiles", "grok1", "enabled"}, &capabilities)
+	if dialog.notice == nil || *dialog.notice != "Disabled profile \"grok1\". Remove \"grok-4.7\" from Sub-agents › Straightforward before saving." {
 		t.Fatalf("notice %v", dialog.notice)
 	}
-	if action := dialog.save(&capabilities); !reflect.DeepEqual(action, DashboardAction(DashboardActionNone{})) {
-		t.Fatalf("save = %#v", action)
+	action, ok := dialog.save(&capabilities).(DashboardActionSaveSetup)
+	if !ok {
+		t.Fatal("saving dispatches the draft for the merged settings save")
 	}
-	if dialog.notice == nil || !strings.Contains(*dialog.notice, "Cannot disable profile \"codex-1\"") {
-		t.Fatalf("notice %v", dialog.notice)
+	save := func() (core.Config, error) {
+		return client.SaveAtWithCapabilities(path, action.Original, action.Updated, &core.StateState{}, &capabilities)
 	}
-	if !navigationSetDraftValue(dialog.draft, []string{"subagents", "straightforward"}, []any{}) {
-		t.Fatal("the draft has subagents.straightforward")
+	_, err := save()
+	if err == nil || !strings.Contains(err.Error(), "Cannot disable profile \"grok1\"") {
+		t.Fatalf("%v", err)
 	}
-	if action := dialog.save(&capabilities); func() bool { _, ok := action.(DashboardActionSaveSetup); return !ok }() {
-		t.Fatalf("save = %#v", action)
+	loaded, loadErr := core.ConfigLoadFrom(path)
+	if loadErr != nil {
+		t.Fatal(loadErr)
 	}
-}
+	if !loaded.Profiles["grok1"].Enabled {
+		t.Fatal("a refused save leaves the profile enabled")
+	}
+	dashboard.SetupSaved(action.Generation, core.Config{}, err)
+	dialog = setupDialog(t, dashboard)
+	if want := fmt.Sprintf("Could not save: %s", err.Error()); dialog.notice == nil || *dialog.notice != want {
+		t.Fatalf("notice %v, want %q", dialog.notice, want)
+	}
 
-// navigationSetDraftValue replaces the value at path in a draft, as
-// assigning through Rust's IndexMut on a serde_json Value does.
-func navigationSetDraftValue(draft any, path []string, value any) bool {
-	object, ok := draft.(jsonvalue.Object)
-	if !ok || len(path) == 0 {
-		return false
+	concurrent, loadErr := core.ConfigLoadFrom(path)
+	if loadErr != nil {
+		t.Fatal(loadErr)
 	}
-	for index := range object {
-		if object[index].Key != path[0] {
-			continue
-		}
-		if len(path) == 1 {
-			object[index].Value = value
-			return true
-		}
-		return navigationSetDraftValue(object[index].Value, path[1:], value)
+	concurrent.Subagents.Straightforward = nil
+	if err := concurrent.SaveTo(path); err != nil {
+		t.Fatal(err)
 	}
-	return false
+	saved, err := save()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if saved.Profiles["grok1"].Enabled || len(saved.Subagents.Straightforward) != 0 {
+		t.Fatalf("saved %+v", saved.Profiles["grok1"])
+	}
+	disk, loadErr := core.ConfigLoadFrom(path)
+	if loadErr != nil {
+		t.Fatal(loadErr)
+	}
+	if disk.Profiles["grok1"].Enabled || len(disk.Subagents.Straightforward) != 0 {
+		t.Fatalf("disk %+v", disk.Profiles["grok1"])
+	}
 }

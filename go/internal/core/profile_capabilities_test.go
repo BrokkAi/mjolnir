@@ -141,6 +141,72 @@ func TestUnsavedAllowListRestrictionsReuseDiscoveryAndPreserveEfforts(t *testing
 	orphanExpectNone(t, &snapshot, &before, &after)
 }
 
+func TestBroadeningAnotherProfilesAllowListInSameEditIsNotRefused(t *testing.T) {
+	before, snapshot := orphanFixture()
+	other := NewHarnessProfile(HarnessKindGrok, "/profiles/grok2")
+	other.Models = []string{"other"}
+	snapshot.Profiles[other.CapabilitiesKey("grok2")] = ProfileCapabilities{Choices: orphanReady(orphanModelChoice("other"))}
+	before.Profiles["grok2"] = other
+	for _, models := range [][]string{{"other", "grok-4.7"}, {}} {
+		after := DeepClone(before)
+		orphanSetProfile(&after, "grok1", func(profile *HarnessProfile) { profile.Enabled = false })
+		orphanSetProfile(&after, "grok2", func(profile *HarnessProfile) { profile.Models = models })
+		orphanExpectNone(t, &snapshot, &before, &after)
+	}
+
+	antigravity := NewHarnessProfile(HarnessKindAntigravity, "/profiles/antigravity")
+	antigravity.ThirdPartyModels = false
+	snapshot.Profiles[antigravity.CapabilitiesKey("antigravity")] = ProfileCapabilities{Choices: orphanReady(orphanModelChoice("gemini-4-carbon"))}
+	delete(before.Profiles, "grok2")
+	before.Profiles["antigravity"] = antigravity
+	before.Subagents.Straightforward[0].Model = "claude-sonnet-5-5"
+	key := before.Profiles["grok1"].CapabilitiesKey("grok1")
+	entry := snapshot.Profiles[key]
+	if entry.Choices.Kind == CapabilityStateReady {
+		entry.Choices.Value.Models = []SessionConfigChoice{orphanModelChoice("claude-sonnet-5-5")}
+	}
+	snapshot.Profiles[key] = entry
+	after := DeepClone(before)
+	orphanSetProfile(&after, "grok1", func(profile *HarnessProfile) { profile.Enabled = false })
+	// Without broadening, complete discovery proves the model was lost.
+	if lost := snapshot.OrphanedModelUses(&before, &after); len(lost) != 1 {
+		t.Fatalf("lost = %+v", lost)
+	}
+	orphanSetProfile(&after, "antigravity", func(profile *HarnessProfile) { profile.ThirdPartyModels = true })
+	orphanExpectNone(t, &snapshot, &before, &after)
+}
+
+func TestDisabledNewerAliasProviderAllowsMovingAliasButRefusesExplicitVersionPin(t *testing.T) {
+	before := DefaultConfig()
+	before.Profiles = map[string]HarnessProfile{}
+	snapshot := ProfileCapabilitiesSnapshot{Profiles: map[string]ProfileCapabilities{}}
+	for _, entry := range []struct{ id, name string }{{"claude-new", "Sonnet 5.5"}, {"claude-old", "Sonnet 5"}} {
+		profile := NewHarnessProfile(HarnessKindClaude, "/profiles/"+entry.id)
+		snapshot.Profiles[profile.CapabilitiesKey(entry.id)] = ProfileCapabilities{
+			Choices: orphanReady(SessionConfigChoice{Value: "sonnet", Name: entry.name}),
+		}
+		before.Profiles[entry.id] = profile
+	}
+	for _, entry := range []struct {
+		model    string
+		orphaned bool
+	}{{"sonnet", false}, {"claude-sonnet-5-5", true}} {
+		before.Subagents.Straightforward = []SubagentChoice{{Model: entry.model}}
+		after := DeepClone(before)
+		orphanSetProfile(&after, "claude-new", func(profile *HarnessProfile) { profile.Enabled = false })
+		lost := snapshot.OrphanedModelUses(&before, &after)
+		if (len(lost) != 0) != entry.orphaned {
+			t.Fatalf("%s: lost = %+v", entry.model, lost)
+		}
+		if entry.orphaned {
+			if lost[0].Model != entry.model ||
+				!ValueEqual(lost[0].Profiles, []ProfileChange{{ID: "claude-new", Kind: ProfileChangeKindDisabled}}) {
+				t.Fatalf("%s: lost = %+v", entry.model, lost)
+			}
+		}
+	}
+}
+
 func TestEffortLossRequiresKnownPreviousSupportAndCompleteRemainingDiscovery(t *testing.T) {
 	before, snapshot := orphanFixture()
 	xhigh := "xhigh"
