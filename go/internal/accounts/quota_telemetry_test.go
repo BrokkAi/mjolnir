@@ -818,7 +818,7 @@ func telemetryU64(value uint64) *uint64 { return &value }
 func TestAntigravityPrimaryWeeklyWindowPrefersGeminiScope(t *testing.T) {
 	now := int64(1_795_860_635)
 	reset := now + 4*86_400
-	antigravityProbe := func(ts uint64, geminiRemaining, claudeRemaining uint8) client.ProfileQuota {
+	antigravityProbe := func(ts uint64, geminiScope string, geminiRemaining, claudeRemaining uint8) client.ProfileQuota {
 		return client.ProfileQuota{
 			ProfileID: "gemini",
 			Harness:   core.HarnessKindAntigravity,
@@ -834,59 +834,61 @@ func TestAntigravityPrimaryWeeklyWindowPrefersGeminiScope(t *testing.T) {
 					Label:                "Week",
 					RemainingPercent:     schedulerU8(geminiRemaining),
 					DurationSeconds:      schedulerI64(client.WeeklyPeriodSeconds),
-					ModelScope:           schedulerText("gemini"),
+					ModelScope:           schedulerText(geminiScope),
 					ResetsAtEpochSeconds: schedulerI64(reset),
 				},
 				{
 					Label:                "5H",
 					RemainingPercent:     schedulerU8(95),
 					DurationSeconds:      schedulerI64(18_000),
-					ModelScope:           schedulerText("gemini"),
+					ModelScope:           schedulerText(geminiScope),
 					ResetsAtEpochSeconds: schedulerI64(now + 3*3600),
 				},
 			},
 			RefreshedAtEpochSeconds: ts,
 		}
 	}
-	history := []client.ProfileQuota{
-		antigravityProbe(uint64(now-3600), 80, 90),
-		antigravityProbe(uint64(now), 70, 50),
-	}
-	if !HasWeeklyReading(&history[0]) {
-		t.Fatal("the gemini-scoped week is no weekly reading")
-	}
-	usage, covered, ok := weeklyConsumptionWithCoverage(history, [][2]int64{{now - 3600, now}})
-	if !ok || usage.BasisPoints != 1_000 || covered != 3600 {
-		t.Fatalf("usage %+v, covered %d, %v", usage, covered, ok)
-	}
-
-	telemetryStore := NewQuotaTelemetryStore()
-	if err := telemetryStore.RefreshProjectionsWithLoader(
-		[]QuotaProjectionInput{{ProfileID: "gemini", Identity: "id-gemini", Report: history[1]}}, now,
-		func(string, string, uint64) ([]client.ProfileQuota, error) { return slices.Clone(history), nil }); err != nil {
-		t.Fatal(err)
-	}
-	projections := telemetryStore.Snapshot().Projections
-	find := func(name string, match func(core.ProfileQuotaProjection) bool) core.ProfileQuotaProjection {
-		t.Helper()
-		index := slices.IndexFunc(projections, match)
-		if index < 0 {
-			t.Fatalf("%s projection missing: %+v", name, projections)
+	for _, scope := range []string{"gemini", "gemini,!argon"} {
+		history := []client.ProfileQuota{
+			antigravityProbe(uint64(now-3600), scope, 80, 90),
+			antigravityProbe(uint64(now), scope, 70, 50),
 		}
-		return projections[index]
-	}
-	geminiWeek := find("Week (Ge)", func(p core.ProfileQuotaProjection) bool { return p.WindowLabel == "Week (Ge)" })
-	claudeWeek := find("claude weekly", func(p core.ProfileQuotaProjection) bool {
-		return strings.HasPrefix(p.WindowLabel, "Week") && p.WindowLabel != "Week (Ge)"
-	})
-	gemini5h := find("5H (Ge)", func(p core.ProfileQuotaProjection) bool { return p.WindowLabel == "5H (Ge)" })
-	for _, entry := range []struct {
-		name       string
-		projection core.ProfileQuotaProjection
-		want       bool
-	}{{"Week (Ge)", geminiWeek, true}, {"claude week", claudeWeek, false}, {"5H (Ge)", gemini5h, false}} {
-		if entry.projection.IsWeeklyWindow == nil || *entry.projection.IsWeeklyWindow != entry.want {
-			t.Fatalf("%s is_weekly_window = %v, want Some(%v)", entry.name, entry.projection.IsWeeklyWindow, entry.want)
+		if !HasWeeklyReading(&history[0]) {
+			t.Fatal("the gemini-scoped week is no weekly reading")
+		}
+		usage, covered, ok := weeklyConsumptionWithCoverage(history, [][2]int64{{now - 3600, now}})
+		if !ok || usage.BasisPoints != 1_000 || covered != 3600 {
+			t.Fatalf("usage %+v, covered %d, %v", usage, covered, ok)
+		}
+
+		telemetryStore := NewQuotaTelemetryStore()
+		if err := telemetryStore.RefreshProjectionsWithLoader(
+			[]QuotaProjectionInput{{ProfileID: "gemini", Identity: "id-gemini", Report: history[1]}}, now,
+			func(string, string, uint64) ([]client.ProfileQuota, error) { return slices.Clone(history), nil }); err != nil {
+			t.Fatal(err)
+		}
+		projections := telemetryStore.Snapshot().Projections
+		find := func(name string, match func(core.ProfileQuotaProjection) bool) core.ProfileQuotaProjection {
+			t.Helper()
+			index := slices.IndexFunc(projections, match)
+			if index < 0 {
+				t.Fatalf("%s projection missing: %+v", name, projections)
+			}
+			return projections[index]
+		}
+		geminiWeek := find("Week (Ge)", func(p core.ProfileQuotaProjection) bool { return p.WindowLabel == "Week (Ge)" })
+		claudeWeek := find("claude weekly", func(p core.ProfileQuotaProjection) bool {
+			return strings.HasPrefix(p.WindowLabel, "Week") && p.WindowLabel != "Week (Ge)"
+		})
+		gemini5h := find("5H (Ge)", func(p core.ProfileQuotaProjection) bool { return p.WindowLabel == "5H (Ge)" })
+		for _, entry := range []struct {
+			name       string
+			projection core.ProfileQuotaProjection
+			want       bool
+		}{{"Week (Ge)", geminiWeek, true}, {"claude week", claudeWeek, false}, {"5H (Ge)", gemini5h, false}} {
+			if entry.projection.IsWeeklyWindow == nil || *entry.projection.IsWeeklyWindow != entry.want {
+				t.Fatalf("%s is_weekly_window = %v, want Some(%v)", entry.name, entry.projection.IsWeeklyWindow, entry.want)
+			}
 		}
 	}
 }
