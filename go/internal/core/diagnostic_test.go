@@ -111,6 +111,15 @@ func TestRetryMetadataAndFailureClassification(t *testing.T) {
 	if !d.IsRateLimit() {
 		t.Fatal("too many requests is a rate limit")
 	}
+	// Not in the Rust test: since f2ce39d42 the status is read whenever the
+	// title is JSON, even without a message (review of batch 35).
+	statusOnly := TurnDiagnosticFromSessionFailure(diagnosticRecord(t, "unknown", nil, `{"status":429}`))
+	if statusOnly.HTTPStatus == nil || *statusOnly.HTTPStatus != 429 {
+		t.Fatalf("status = %v", statusOnly.HTTPStatus)
+	}
+	if !statusOnly.IsRateLimit() {
+		t.Fatal("a 429 body without a message is a rate limit")
+	}
 	var busy TurnDiagnostic
 	if err := json.Unmarshal([]byte(`{"message":"server is busy"}`), &busy); err != nil {
 		t.Fatal(err)

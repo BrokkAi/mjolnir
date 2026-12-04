@@ -431,11 +431,13 @@ func TurnDiagnosticFromSessionFailure(failure *SessionFailure) TurnDiagnostic {
 		}
 		if text, isString := jvString(message, ok); isString {
 			diagnostic.Message = text
-			diagnostic.HTTPStatus = nil
-			if status, isU64 := jvUint64(jvGet(body, "status")); isU64 && status <= math.MaxUint16 {
-				narrowed := uint16(status)
-				diagnostic.HTTPStatus = &narrowed
-			}
+		}
+		// The status is read whenever the title is JSON, with or without a
+		// message.
+		diagnostic.HTTPStatus = nil
+		if status, isU64 := jvUint64(jvGet(body, "status")); isU64 && status <= math.MaxUint16 {
+			narrowed := uint16(status)
+			diagnostic.HTTPStatus = &narrowed
 		}
 	}
 	if failure.Details != nil {
