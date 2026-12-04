@@ -523,8 +523,22 @@ type SubagentFinishReport struct {
 // unansweredKeysListedInReports is the keys already named in durable finish
 // reports for this parent and child.
 func unansweredKeysListedInReports(connection Queryer, parent, child string) (map[string]struct{}, error) {
+	// A report only counts as advice if the parent could have read it: a
+	// delivery failure (including an unaccepted /clear) or an accepted
+	// report the parent later discarded did not tell the parent anything,
+	// so a later finish must still name those keys.
 	keys, err := valuesQueryMap(connection,
-		"SELECT DISTINCT keys.value FROM mailbox_outbox AS report, json_each(report.event_json, '$.body.report.unanswered_event_keys') AS keys WHERE report.target_session_id=?1 AND report.event_key LIKE 'subagent-finished-%' AND json_extract(report.event_json, '$.body.report.child_session_id')=?2",
+		`SELECT DISTINCT keys.value
+         FROM mailbox_outbox AS report
+         LEFT JOIN mailbox_delivery_state AS state
+           ON state.session_id = report.target_session_id
+          AND state.event_key = report.event_key
+         CROSS JOIN json_each(report.event_json, '$.body.report.unanswered_event_keys') AS keys
+         WHERE report.target_session_id=?1
+           AND report.event_key LIKE 'subagent-finished-%'
+           AND json_extract(report.event_json, '$.body.report.child_session_id')=?2
+           AND report.failure IS NULL
+           AND state.discarded_reason IS NULL`,
 		[]any{parent, child}, func(rows *sql.Rows) (string, error) {
 			var key string
 			err := rows.Scan(&key)

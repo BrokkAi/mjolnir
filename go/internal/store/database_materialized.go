@@ -3173,8 +3173,12 @@ func LoadProjectedMailboxDeliveries(connection Queryer, sessionID string) ([]Pro
 	if err != nil {
 		return nil, err
 	}
+	return loadProjectedMailboxDeliveriesFromParts(connection, sessionID, turns, reports)
+}
+
+func loadProjectedMailboxDeliveriesFromParts(connection Queryer, sessionID string, turns []core.MaterializedTurnOutcome, reports map[string]core.SubagentHandback) ([]ProjectedMailboxDelivery, error) {
 	var activeJSON *string
-	err = connection.QueryRow("SELECT active_turn_json FROM materialized_sessions WHERE session_id=?1", sessionID).Scan(&activeJSON)
+	err := connection.QueryRow("SELECT active_turn_json FROM materialized_sessions WHERE session_id=?1", sessionID).Scan(&activeJSON)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return nil, err
 	}
@@ -3185,9 +3189,38 @@ func LoadProjectedMailboxDeliveries(connection Queryer, sessionID string) ([]Pro
 			return nil, err
 		}
 	}
+	var activeRoot *string
+	if active != nil {
+		root := core.CarriedCommand(active.CommandID)
+		activeRoot = &root
+	}
 	queued, err := readMaterializedQueuedCommandIDs(connection, sessionID)
 	if err != nil {
 		return nil, err
+	}
+	queuedRoots := map[string]struct{}{}
+	for _, id := range queued {
+		queuedRoots[core.CarriedCommand(id)] = struct{}{}
+	}
+	// turns is newest-first. Index each root once: the first entry is the
+	// turn the parent sees, and a later (older) entry says whether an
+	// interrupted or cancelled attempt preceded it.
+	type rootTurn struct {
+		turn                          *core.MaterializedTurnOutcome
+		earlierInterruptedOrCancelled bool
+	}
+	turnsByRoot := map[string]*rootTurn{}
+	for index := range turns {
+		turn := &turns[index]
+		root := core.CarriedCommand(turn.CommandID)
+		entry, ok := turnsByRoot[root]
+		if !ok {
+			turnsByRoot[root] = &rootTurn{turn: turn}
+			continue
+		}
+		if kind := turn.Result().Kind; kind == core.TurnResultKindInterrupted || kind == core.TurnResultKindCancelled {
+			entry.earlierInterruptedOrCancelled = true
+		}
 	}
 	type stateRow struct {
 		eventKey        string
@@ -3240,28 +3273,20 @@ func LoadProjectedMailboxDeliveries(connection Queryer, sessionID string) ([]Pro
 		case row.carrier != nil:
 			root := *row.carrier
 			_, reported := reports[root]
-			index := slices.IndexFunc(turns, func(turn core.MaterializedTurnOutcome) bool {
-				return core.CarriedCommand(turn.CommandID) == root
-			})
+			_, queuedRoot := queuedRoots[root]
+			indexed, found := turnsByRoot[root]
 			switch {
 			case reported:
 				status = core.ProjectedMailboxStatusAcknowledged
-			case (active != nil && core.CarriedCommand(active.CommandID) == root) ||
-				slices.ContainsFunc(queued, func(id string) bool { return core.CarriedCommand(id) == root }):
+			case (activeRoot != nil && *activeRoot == root) || queuedRoot:
 				status = core.ProjectedMailboxStatusSent
-			case index >= 0:
-				turn := &turns[index]
+			case found:
+				turn := indexed.turn
 				if unanswered(turn) {
 					// An empty recovery cannot say what the interrupted
 					// attempt saw.
 					interrupted := core.IsRestartContinuation(turn.CommandID) &&
-						slices.ContainsFunc(turns[index+1:], func(earlier core.MaterializedTurnOutcome) bool {
-							if core.CarriedCommand(earlier.CommandID) != root {
-								return false
-							}
-							kind := earlier.Result().Kind
-							return kind == core.TurnResultKindInterrupted || kind == core.TurnResultKindCancelled
-						})
+						indexed.earlierInterruptedOrCancelled
 					if interrupted {
 						status = core.ProjectedMailboxStatusUnknown
 					} else {
@@ -3397,6 +3422,11 @@ func LoadChildReportView(connection Queryer, sessionID string) (*ChildReportView
 	if err != nil {
 		return nil, err
 	}
+	return loadChildReportViewFromParts(connection, sessionID, turns, reports)
+}
+
+func loadChildReportViewFromParts(connection Queryer, sessionID string, turns []core.MaterializedTurnOutcome, reports map[string]core.SubagentHandback) (*ChildReportView, error) {
+	var err error
 	for _, turn := range turns {
 		root := core.CarriedCommand(turn.CommandID)
 		var handback *core.SubagentHandback
@@ -3462,26 +3492,98 @@ func ChildReportViewFrom(path, sessionID string) (*ChildReportView, error) {
 	return LoadChildReportView(tx, sessionID)
 }
 
-// ChildReportAndMailboxDeliveries reads a report and mailbox outcomes from
-// the same SQLite snapshot.
-func ChildReportAndMailboxDeliveries(sessionID string) (*ChildReportView, []ProjectedMailboxDelivery, error) {
-	reader, err := openReader(DatabasePath())
+// ChildProgressSnapshot is one child's turn, report, and mailbox facts, all
+// read from one snapshot.
+type ChildProgressSnapshot struct {
+	// TurnState is nil when the session has no materialized projection row.
+	TurnState         *MaterializedTurnState
+	Subagent          *core.SubagentRecord
+	Report            core.SubagentReport
+	Session           *core.SessionRecord
+	FailedTurnMessage *string
+	ReportView        *ChildReportView
+	MailboxDeliveries []ProjectedMailboxDelivery
+}
+
+// LoadChildProgressSnapshots reads every child's turn, progress, report, and
+// delivery facts from one snapshot, so a turn completing between two reads
+// cannot pair an older finish identity with a newer report.
+func LoadChildProgressSnapshots(ids []string) (map[string]ChildProgressSnapshot, error) {
+	return loadChildProgressSnapshotsFrom(DatabasePath(), ids)
+}
+
+func loadChildProgressSnapshotsFrom(path string, ids []string) (map[string]ChildProgressSnapshot, error) {
+	reader, err := openReader(path)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	defer reader.Close()
-	tx, err := reader.Begin()
+	connection, err := reader.Begin()
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
-	defer tx.Rollback()
-	view, err := LoadChildReportView(tx, sessionID)
-	if err != nil {
-		return nil, nil, err
+	defer connection.Rollback()
+	sessionsRoot := configuredSessionsRoot()
+	snapshots := make(map[string]ChildProgressSnapshot, len(ids))
+	for _, id := range ids {
+		turnState, err := readMaterializedTurnState(connection, id)
+		if err != nil {
+			return nil, err
+		}
+		subagent, err := loadSubagentWith(connection, id)
+		if err != nil {
+			return nil, err
+		}
+		report, err := loadSubagentReportWith(connection, id)
+		if err != nil {
+			return nil, err
+		}
+		if report == nil {
+			report = &core.SubagentReport{}
+		}
+		session, err := loadSessionWith(connection, id, sessionsRoot)
+		if err != nil {
+			return nil, err
+		}
+		var wakeError *string
+		if session != nil && session.State == core.SessionStateParked {
+			wakeError = session.LastError
+		}
+		var failedTurnMessage *string
+		if turnState != nil && turnState.LastTurnOutcome != nil && wakeError == nil {
+			turn := turnState.LastTurnOutcome
+			if _, _, failed := core.FailedTurn(turn, nil); failed && turn.TurnStartPosition != nil {
+				failedTurnMessage, err = lastMaterializedAgentMessageWithin(connection, id, *turn.TurnStartPosition, turn.CompletedOrdinal)
+				if err != nil {
+					return nil, err
+				}
+			}
+		}
+		turns, err := projectedTurns(connection, id)
+		if err != nil {
+			return nil, err
+		}
+		handbacks, err := turnHandbacks(connection, id)
+		if err != nil {
+			return nil, err
+		}
+		reportView, err := loadChildReportViewFromParts(connection, id, turns, handbacks)
+		if err != nil {
+			return nil, err
+		}
+		mailboxDeliveries, err := loadProjectedMailboxDeliveriesFromParts(connection, id, turns, handbacks)
+		if err != nil {
+			return nil, err
+		}
+		snapshots[id] = ChildProgressSnapshot{
+			TurnState:         turnState,
+			Subagent:          subagent,
+			Report:            *report,
+			Session:           session,
+			FailedTurnMessage: failedTurnMessage,
+			ReportView:        reportView,
+			MailboxDeliveries: mailboxDeliveries,
+		}
 	}
-	deliveries, err := LoadProjectedMailboxDeliveries(tx, sessionID)
-	if err != nil {
-		return nil, nil, err
-	}
-	return view, deliveries, nil
+	return snapshots, nil
 }
