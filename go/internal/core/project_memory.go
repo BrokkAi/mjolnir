@@ -1474,13 +1474,17 @@ func (s *ProjectMemoryStore) ReplaceTree(tree *ProjectMemorySnapshot) (bool, err
 }
 
 // ApplyDelivery applies only paths named in a handout or its delivered
-// tree.
-func (s *ProjectMemoryStore) ApplyDelivery(handout, incoming *PreparedMemoryTree, mode MemoryApplyMode) error {
+// tree, and returns the base the replica now agrees with.
+func (s *ProjectMemoryStore) ApplyDelivery(handout, incoming *PreparedMemoryTree, mode MemoryApplyMode) (ProjectMemorySnapshot, error) {
 	root, err := ConfinedDirOpenRoot(s.root)
 	if err != nil {
-		return err
+		return ProjectMemorySnapshot{}, err
 	}
 	defer func() { closeConfinedDir(root) }()
+	base := ProjectMemorySnapshot{Files: maps.Clone(handout.tree.Files)}
+	if base.Files == nil {
+		base.Files = map[string]string{}
+	}
 
 	// Replica-only entries, including hidden files and symlinks, are not in
 	// either prepared tree and are never removed.
@@ -1489,20 +1493,27 @@ func (s *ProjectMemoryStore) ApplyDelivery(handout, incoming *PreparedMemoryTree
 		if _, ok := incoming.files[relative]; ok {
 			continue
 		}
-		current, err := readDocument(root, relative)
+		destination, current, err := deliveryDestination(root, relative)
 		if err != nil {
-			return err
+			return ProjectMemorySnapshot{}, err
 		}
-		if mode == MemoryApplyModeDelivery && current != nil && !IsMemoryDocument(*current) {
-			return fmt.Errorf("untracked blank file occupies memory path %s", relative)
+		if destination != deliveryDestinationFile {
+			// Missing or untracked entries are already absent from the
+			// snapshot.
+			delete(base.Files, handout.paths[relative])
+			continue
 		}
-		if current == nil || (mode == MemoryApplyModePreserveEdits && *current != previous) {
+		if !IsMemoryDocument(current) {
+			delete(base.Files, handout.paths[relative])
+			continue
+		}
+		if mode == MemoryApplyModePreserveEdits && current != previous {
 			continue
 		}
 		parent, name := documentLocation(relative)
 		directory, err := root.OpenDir(parent)
 		if err != nil {
-			return err
+			return ProjectMemorySnapshot{}, err
 		}
 		if directory == nil {
 			continue
@@ -1510,8 +1521,9 @@ func (s *ProjectMemoryStore) ApplyDelivery(handout, incoming *PreparedMemoryTree
 		err = directory.RemoveFile(name)
 		closeConfinedDir(directory)
 		if err != nil && !errors.Is(err, fs.ErrNotExist) {
-			return fmt.Errorf("delete memory document %s: %w", relative, err)
+			return ProjectMemorySnapshot{}, fmt.Errorf("delete memory document %s: %w", relative, err)
 		}
+		delete(base.Files, handout.paths[relative])
 	}
 
 	// Only directories that held tracked handout files and now block an
@@ -1540,31 +1552,49 @@ func (s *ProjectMemoryStore) ApplyDelivery(handout, incoming *PreparedMemoryTree
 		})
 		for _, relative := range blocking {
 			if err := removeEmptyTrackedDirectory(root, relative); err != nil {
-				return err
+				return ProjectMemorySnapshot{}, err
 			}
 		}
 	}
 
 	for _, relative := range incoming.sortedPaths() {
 		content := incoming.files[relative]
-		current, err := readDocument(root, relative)
+		destination, value, err := deliveryDestination(root, relative)
 		if err != nil {
-			return err
+			return ProjectMemorySnapshot{}, err
 		}
-		if mode == MemoryApplyModeDelivery && current != nil && !IsMemoryDocument(*current) {
-			return fmt.Errorf("untracked blank file occupies memory path %s", relative)
-		}
-		if current != nil && *current == content {
+		var current *string
+		switch destination {
+		case deliveryDestinationObstructed:
+			slog.Warn("untracked entry blocks project-memory delivery", "path", relative)
+			// The base for an obstruction is what the replica's snapshot
+			// sees: absent. Base and replica agree, so canonical wins.
+			if path, ok := handout.paths[relative]; ok {
+				delete(base.Files, path)
+			}
 			continue
+		case deliveryDestinationFile:
+			current = &value
 		}
 		previous, inHandout := handout.files[relative]
-		if mode == MemoryApplyModeDelivery || current == nil || (inHandout && *current == previous) {
+		differs := current == nil || *current != content
+		shouldWrite := differs && (mode == MemoryApplyModeDelivery || current == nil ||
+			!IsMemoryDocument(*current) || (inHandout && *current == previous))
+		if shouldWrite {
 			if err := writeDocument(s.root, &root, relative, content); err != nil {
-				return fmt.Errorf("write memory document %s: %w", relative, err)
+				return ProjectMemorySnapshot{}, fmt.Errorf("write memory document %s: %w", relative, err)
 			}
+		} else if differs {
+			// An agent edit may be based on either handout or incoming. The
+			// handout is the common three-way base for merging both changes.
+			continue
 		}
+		if path, ok := handout.paths[relative]; ok {
+			delete(base.Files, path)
+		}
+		base.Files[incoming.paths[relative]] = content
 	}
-	return nil
+	return base, nil
 }
 
 // removeEmptyTrackedDirectory removes the directory relative below root when
@@ -1627,28 +1657,82 @@ func openMemoryDirectory(root *ConfinedDir, relative string) (*ConfinedDir, erro
 	return directory, err
 }
 
-// readDocument reads one document below root; nil when root, its directory
-// or the document is missing, or when the name is a directory.
-func readDocument(root *ConfinedDir, relative string) (*string, error) {
+// deliveryDestinationKind is what a delivery finds at a document's path.
+type deliveryDestinationKind int
+
+const (
+	deliveryDestinationMissing deliveryDestinationKind = iota
+	deliveryDestinationFile
+	deliveryDestinationObstructed
+)
+
+// deliveryDestination inspects every component without following links. A
+// directory at the final name, a link, or a non-directory ancestor is not
+// part of the snapshot (obstructed). The content is set for a file.
+func deliveryDestination(root *ConfinedDir, relative string) (deliveryDestinationKind, string, error) {
 	if root == nil {
+		return deliveryDestinationMissing, "", nil
+	}
+	directory, err := root.OpenDir("")
+	if err != nil {
+		return 0, "", err
+	}
+	if directory == nil {
+		panic("open root handle")
+	}
+	defer func() { closeConfinedDir(directory) }()
+	find := func(name string) (*ConfinedEntry, error) {
+		entries, err := directory.Entries()
+		if err != nil {
+			return nil, err
+		}
+		for index := range entries {
+			if entries[index].Name == name {
+				return &entries[index], nil
+			}
+		}
 		return nil, nil
 	}
 	parent, name := documentLocation(relative)
-	directory, err := openMemoryDirectory(root, parent)
-	if err != nil || directory == nil {
-		return nil, err
+	for _, part := range PathComponents(parent) {
+		entry, err := find(part)
+		if err != nil {
+			return 0, "", err
+		}
+		if entry == nil {
+			return deliveryDestinationMissing, "", nil
+		}
+		if entry.Kind != EntryKindDirectory {
+			return deliveryDestinationObstructed, "", nil
+		}
+		child, err := directory.OpenDir(part)
+		if err != nil {
+			return 0, "", err
+		}
+		if child == nil {
+			return deliveryDestinationMissing, "", nil
+		}
+		closeConfinedDir(directory)
+		directory = child
 	}
-	defer closeConfinedDir(directory)
-	entries, err := directory.Entries()
+	entry, err := find(name)
 	if err != nil {
-		return nil, err
+		return 0, "", err
 	}
-	if slices.ContainsFunc(entries, func(entry ConfinedEntry) bool {
-		return entry.Name == name && entry.Kind == EntryKindDirectory
-	}) {
-		return nil, nil
+	switch {
+	case entry == nil:
+		return deliveryDestinationMissing, "", nil
+	case entry.Kind == EntryKindFile:
+		content, err := directory.ReadToString(name)
+		if err != nil {
+			return 0, "", err
+		}
+		if content == nil {
+			return deliveryDestinationMissing, "", nil
+		}
+		return deliveryDestinationFile, *content, nil
 	}
-	return directory.ReadToString(name)
+	return deliveryDestinationObstructed, "", nil
 }
 
 func validateRenderableTree(tree *ProjectMemorySnapshot) error {
@@ -1868,6 +1952,9 @@ const (
 // rendering decision: each document's content by its relative path.
 type PreparedMemoryTree struct {
 	files map[string]string
+	// paths is each relative path's virtual path in tree.
+	paths map[string]string
+	tree  ProjectMemorySnapshot
 }
 
 // sortedPaths is the relative paths in Rust's Path order (a BTreeMap of
@@ -1883,14 +1970,16 @@ func PrepareMemoryTree(tree *ProjectMemorySnapshot) (PreparedMemoryTree, error) 
 		return PreparedMemoryTree{}, err
 	}
 	files := map[string]string{}
+	paths := map[string]string{}
 	for _, path := range sortedMemoryPaths(tree.Files) {
 		relative, err := validateVirtualPath(path)
 		if err != nil {
 			return PreparedMemoryTree{}, err
 		}
 		files[relative] = tree.Files[path]
+		paths[relative] = path
 	}
-	return PreparedMemoryTree{files: files}, nil
+	return PreparedMemoryTree{files: files, paths: paths, tree: *tree}, nil
 }
 
 // Render materializes the prepared tree without rereading the destination.

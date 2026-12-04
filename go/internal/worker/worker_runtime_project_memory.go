@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"log/slog"
 	"maps"
 	"os"
 	"path/filepath"
@@ -149,10 +150,11 @@ func (r *memoryRecord) finishIncoming(memory *core.ProjectMemoryLaunchConfig) er
 		return err
 	}
 	store := core.NewProjectMemoryStore(memory.Root)
-	if err := store.ApplyDelivery(&handout, &incoming, core.MemoryApplyModePreserveEdits); err != nil {
+	base, err := store.ApplyDelivery(&handout, &incoming, core.MemoryApplyModePreserveEdits)
+	if err != nil {
 		return err
 	}
-	r.Base = tree
+	r.Base = base
 	r.BaseVersion = nil
 	r.Handout = nil
 	r.Incoming = nil
@@ -216,13 +218,13 @@ func projectMemorySnapshot(memory *core.ProjectMemoryLaunchConfig, absorbed *str
 // the replica still holds the handout id named and no tool call is in
 // flight.
 func projectMemoryDeliver(memory *core.ProjectMemoryLaunchConfig, id string, tree core.ProjectMemorySnapshot, version core.TreeVersion, tools *core.ToolsInFlight) (core.ProjectMemoryDeliveryOutcome, error) {
-	return projectMemoryDeliverWithApply(memory, id, tree, version, tools, func(root string, handout, incoming *core.PreparedMemoryTree) error {
+	return projectMemoryDeliverWithApply(memory, id, tree, version, tools, func(root string, handout, incoming *core.PreparedMemoryTree) (core.ProjectMemorySnapshot, error) {
 		store := core.NewProjectMemoryStore(root)
 		return store.ApplyDelivery(handout, incoming, core.MemoryApplyModeDelivery)
 	})
 }
 
-func projectMemoryDeliverWithApply(memory *core.ProjectMemoryLaunchConfig, id string, tree core.ProjectMemorySnapshot, version core.TreeVersion, tools *core.ToolsInFlight, apply func(string, *core.PreparedMemoryTree, *core.PreparedMemoryTree) error) (core.ProjectMemoryDeliveryOutcome, error) {
+func projectMemoryDeliverWithApply(memory *core.ProjectMemoryLaunchConfig, id string, tree core.ProjectMemorySnapshot, version core.TreeVersion, tools *core.ToolsInFlight, apply func(string, *core.PreparedMemoryTree, *core.PreparedMemoryTree) (core.ProjectMemorySnapshot, error)) (core.ProjectMemoryDeliveryOutcome, error) {
 	prepared, err := core.PrepareMemoryTree(&tree)
 	if err != nil {
 		return "", err
@@ -271,11 +273,15 @@ func projectMemoryDeliverWithApply(memory *core.ProjectMemoryLaunchConfig, id st
 	if err := persistRecord(pending, memory); err != nil {
 		return "", err
 	}
-	if err := apply(memory.Root, &preparedHandout, &prepared); err != nil {
+	base, err := apply(memory.Root, &preparedHandout, &prepared)
+	if err != nil {
 		return "", err
 	}
-	record.Base = tree
-	record.BaseVersion = &version
+	record.BaseVersion = nil
+	if maps.Equal(base.Files, tree.Files) {
+		record.BaseVersion = &version
+	}
+	record.Base = base
 	record.Handout = nil
 	record.Incoming = nil
 	if err := record.save(memory); err != nil {
@@ -366,6 +372,19 @@ func ensureProjectMemoryReplica(memory *core.ProjectMemoryLaunchConfig) error {
 func projectMemoryPathExists(path string) bool {
 	_, err := os.Stat(path)
 	return err == nil
+}
+
+// prepareProjectMemory prepares the replica for startup; a failed recovery
+// is retried by a snapshot.
+func prepareProjectMemory(memory *core.ProjectMemoryLaunchConfig, sessionID string) error {
+	if err := ensureProjectMemoryReplica(memory); err != nil {
+		return err
+	}
+	if err := recoverProjectMemory(memory); err != nil {
+		slog.Error("project-memory recovery failed; will retry on snapshot",
+			"session_id", sessionID, "error", err.Error())
+	}
+	return nil
 }
 
 // recoverProjectMemory recovers a pending delivery before the worker accepts

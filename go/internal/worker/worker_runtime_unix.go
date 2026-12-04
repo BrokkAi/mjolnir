@@ -1248,10 +1248,7 @@ func RunDaemonOwned(ctx context.Context, owner *WorkerRootOwner, config core.Wor
 	// a task that outlives it can write none.
 	defer durableRelay.Shutdown()
 	if config.ProjectMemory != nil {
-		if err := ensureProjectMemoryReplica(config.ProjectMemory); err != nil {
-			return err
-		}
-		if err := recoverProjectMemory(config.ProjectMemory); err != nil {
+		if err := prepareProjectMemory(config.ProjectMemory, config.SessionID); err != nil {
 			return err
 		}
 	}
@@ -3677,7 +3674,7 @@ func serveClientWithSharedCredentials(ctx context.Context, stream *net.UnixConn,
 				tools := guard.ToolsInFlight()
 				guard.Unlock()
 				go func() {
-					responses <- projectMemoryResponse(memoryCtx, envelope, &projectMemory, &transfer, tools)
+					responses <- projectMemoryResponse(memoryCtx, envelope, &projectMemory, &transfer, sessionID, tools)
 				}()
 				// The relay protocol is strictly request-then-response per
 				// connection.

@@ -475,7 +475,7 @@ func unixNotifyOne(signal chan struct{}) {
 
 // projectMemoryResponse answers a project memory request; nil when ctx
 // cancelled it before it was admitted (the connection went away).
-func projectMemoryResponse(ctx context.Context, envelope core.RelayRequestEnvelope, endpoint *projectMemoryEndpoint, transfer *connectionProjectMemoryTransfer, tools *core.ToolsInFlight) *core.RelayResponseEnvelope {
+func projectMemoryResponse(ctx context.Context, envelope core.RelayRequestEnvelope, endpoint *projectMemoryEndpoint, transfer *connectionProjectMemoryTransfer, sessionID string, tools *core.ToolsInFlight) *core.RelayResponseEnvelope {
 	var body core.RelayResponseBody
 	if endpoint.config == nil {
 		body = core.RelayResponseBodyError{Error: core.RelayProtocolError{
@@ -530,6 +530,7 @@ func projectMemoryResponse(ctx context.Context, envelope core.RelayRequestEnvelo
 			if err != nil {
 				slog.Warn("project-memory request failed",
 					"error", err.Error(),
+					"session_id", sessionID,
 					"project_key", memory.ProjectKey,
 					"operation", core.RelayRequestMethodName(request))
 			}

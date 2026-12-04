@@ -272,17 +272,17 @@ func TestDeliveryPreservesUntrackedNestedFilesAndSymlinks(t *testing.T) {
 	}
 }
 
-// Hard-won: 56bbaa82d: delivery overwrote a blank file omitted from the snapshot.
-func TestDeliveryDoesNotOverwriteABlankUntrackedFile(t *testing.T) {
+// Hard-won: 052101acf: a blank file blocked a canonical note indefinitely.
+func TestDeliveryOverwritesBlankUntrackedFileWithoutRecordingADeletion(t *testing.T) {
 	memory, canonical := memoryRecordSetup(t, memoryRecordTempDir(t))
 	memoryRecordWrite(t, filepath.Join(memory.Root, "blank.md"), " \n")
 	handout := memoryRecordHandout(t, &memory, canonical)
 	incoming := memoryRecordClone(handout.tree)
 	incoming.Files["/blank.md"] = "canonical note"
-	if _, err := projectMemoryDeliver(&memory, handout.id, memoryRecordClone(incoming), incoming.Version(), &core.ToolsInFlight{}); err == nil {
-		t.Fatal("delivery overwrote the blank untracked file")
+	if got := memoryRecordApply(t, &memory, handout.id, memoryRecordClone(incoming)); got != core.ProjectMemoryDeliveryOutcomeDelivered {
+		t.Fatalf("outcome = %v", got)
 	}
-	if got := memoryRecordRead(t, filepath.Join(memory.Root, "blank.md")); got != " \n" {
+	if got := memoryRecordRead(t, filepath.Join(memory.Root, "blank.md")); got != "canonical note" {
 		t.Fatalf("blank.md = %q", got)
 	}
 	state := memoryRecordMust(t, core.ReadCanonicalState(canonical))
@@ -293,11 +293,164 @@ func TestDeliveryDoesNotOverwriteABlankUntrackedFile(t *testing.T) {
 	if !maps.Equal(snapshot.base.Files, incoming.Files) {
 		t.Fatalf("base = %v, want %v", snapshot.base.Files, incoming.Files)
 	}
-	if _, ok := snapshot.tree.Files["/blank.md"]; ok {
-		t.Fatal("the blank file is in the snapshot")
+	if !maps.Equal(snapshot.tree.Files, incoming.Files) {
+		t.Fatalf("replica = %v, want %v", snapshot.tree.Files, incoming.Files)
 	}
-	if got := memoryRecordRead(t, filepath.Join(memory.Root, "blank.md")); got != " \n" {
-		t.Fatalf("blank.md = %q", got)
+	if merged := core.MergeTrees(&snapshot.base, &incoming, &snapshot.tree).Tree; !maps.Equal(merged.Files, incoming.Files) {
+		t.Fatalf("merged = %v, want %v", merged.Files, incoming.Files)
+	}
+}
+
+// Hard-won: 052101acf: a symlink at an incoming path stopped recovery or deleted canonical memory.
+func TestBlockedDeliveryKeepsCanonicalNoteAndStartupRecovers(t *testing.T) {
+	temp := memoryRecordTempDir(t)
+	memory, canonical := memoryRecordSetup(t, temp)
+	target := filepath.Join(temp, "outside")
+	memoryRecordWrite(t, target, "outside")
+	if err := os.Symlink(target, filepath.Join(memory.Root, "blocked.md")); err != nil {
+		t.Fatal(err)
+	}
+	handout := memoryRecordHandout(t, &memory, canonical)
+	state := memoryRecordMust(t, core.ReadCanonicalState(canonical))
+	incoming := memoryRecordClone(state.Tree)
+	incoming.Files["/blocked.md"] = "canonical note"
+	if got := memoryRecordMust(t, core.CommitCanonical(canonical, &state, "other", &incoming, nil)); got != core.SwapOutcomeSwapped {
+		t.Fatalf("commit outcome = %v", got)
+	}
+	if got := memoryRecordApply(t, &memory, handout.id, memoryRecordClone(incoming)); got != core.ProjectMemoryDeliveryOutcomeDelivered {
+		t.Fatalf("outcome = %v", got)
+	}
+	record := memoryRecordMust(t, loadMemoryRecord(&memory))
+	if _, ok := record.Base.Files["/blocked.md"]; ok {
+		t.Fatal("the base records the blocked note")
+	}
+	if record.BaseVersion != nil {
+		t.Fatalf("base version = %v", *record.BaseVersion)
+	}
+	for range 2 {
+		next := memoryRecordHandout(t, &memory, canonical)
+		if _, ok := next.base.Files["/blocked.md"]; ok {
+			t.Fatal("the handout base holds the blocked note")
+		}
+		if _, ok := next.tree.Files["/blocked.md"]; ok {
+			t.Fatal("the handout replica holds the blocked note")
+		}
+		merged := memoryRecordCommit(t, canonical, &next.base, next.id, &next.tree)
+		if !maps.Equal(merged.Files, incoming.Files) {
+			t.Fatalf("merged = %v, want %v", merged.Files, incoming.Files)
+		}
+		if got := memoryRecordApply(t, &memory, next.id, merged); got != core.ProjectMemoryDeliveryOutcomeDelivered {
+			t.Fatalf("outcome = %v", got)
+		}
+	}
+	replica := memoryRecordHandout(t, &memory, canonical).tree
+	record = memoryRecordMust(t, loadMemoryRecord(&memory))
+	pending := memoryRecordClone(incoming)
+	record.Incoming = &pending
+	if err := record.save(&memory); err != nil {
+		t.Fatal(err)
+	}
+	if err := prepareProjectMemory(&memory, "session"); err != nil {
+		t.Fatal(err)
+	}
+	record = memoryRecordMust(t, loadMemoryRecord(&memory))
+	if record.Incoming != nil {
+		t.Fatalf("incoming = %v", record.Incoming)
+	}
+	if !maps.Equal(record.Base.Files, replica.Files) {
+		t.Fatalf("base = %v, want %v", record.Base.Files, replica.Files)
+	}
+	if link, err := os.Readlink(filepath.Join(memory.Root, "blocked.md")); err != nil || link != target {
+		t.Fatalf("blocked.md link = %q, %v", link, err)
+	}
+	if got := memoryRecordRead(t, target); got != "outside" {
+		t.Fatalf("outside = %q", got)
+	}
+	if got := memoryRecordMust(t, core.ReadCanonicalState(canonical)).Tree; !maps.Equal(got.Files, incoming.Files) {
+		t.Fatalf("canonical = %v, want %v", got.Files, incoming.Files)
+	}
+}
+
+// Hard-won: 052101acf: replacing a tracked note with a link during recovery deleted canonical memory.
+func TestRecoveryOfTrackedNoteObstructedByLinkDoesNotDeleteCanonical(t *testing.T) {
+	temp := memoryRecordTempDir(t)
+	memory, canonical := memoryRecordSetup(t, temp)
+	handout := memoryRecordHandout(t, &memory, canonical)
+	state := memoryRecordMust(t, core.ReadCanonicalState(canonical))
+	incoming := memoryRecordClone(state.Tree)
+	incoming.Files["/note.md"] = "canonical update"
+	if got := memoryRecordMust(t, core.CommitCanonical(canonical, &state, "other", &incoming, nil)); got != core.SwapOutcomeSwapped {
+		t.Fatalf("commit outcome = %v", got)
+	}
+	record := memoryRecordMust(t, loadMemoryRecord(&memory))
+	pending := memoryRecordClone(incoming)
+	record.Incoming = &pending
+	if err := record.save(&memory); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(temp, "outside")
+	memoryRecordWrite(t, target, "outside")
+	if err := os.Remove(filepath.Join(memory.Root, "note.md")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, filepath.Join(memory.Root, "note.md")); err != nil {
+		t.Fatal(err)
+	}
+	if err := prepareProjectMemory(&memory, "session"); err != nil {
+		t.Fatal(err)
+	}
+	next := memoryRecordHandout(t, &memory, canonical)
+	if next.id == handout.id {
+		t.Fatal("the handout id was reused")
+	}
+	if _, ok := next.base.Files["/note.md"]; ok {
+		t.Fatal("the base holds the obstructed note")
+	}
+	if _, ok := next.tree.Files["/note.md"]; ok {
+		t.Fatal("the replica holds the obstructed note")
+	}
+	if merged := memoryRecordCommit(t, canonical, &next.base, next.id, &next.tree); !maps.Equal(merged.Files, incoming.Files) {
+		t.Fatalf("merged = %v, want %v", merged.Files, incoming.Files)
+	}
+	if got := memoryRecordMust(t, core.ReadCanonicalState(canonical)).Tree; !maps.Equal(got.Files, incoming.Files) {
+		t.Fatalf("canonical = %v, want %v", got.Files, incoming.Files)
+	}
+	if link, err := os.Readlink(filepath.Join(memory.Root, "note.md")); err != nil || link != target {
+		t.Fatalf("note.md link = %q, %v", link, err)
+	}
+}
+
+// Hard-won: 052101acf: an I/O failure during pending delivery prevented worker startup.
+func TestStartupContinuesAfterRecoveryIOErrorAndSnapshotRetries(t *testing.T) {
+	memory, canonical := memoryRecordSetup(t, memoryRecordTempDir(t))
+	handout := memoryRecordHandout(t, &memory, canonical)
+	incoming := memoryRecordClone(handout.tree)
+	incoming.Files["/foreign.md"] = "foreign"
+	record := memoryRecordMust(t, loadMemoryRecord(&memory))
+	pending := memoryRecordClone(incoming)
+	record.Incoming = &pending
+	if err := record.save(&memory); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.RemoveAll(memory.Root); err != nil {
+		t.Fatal(err)
+	}
+	memoryRecordWrite(t, memory.Root, "not a directory")
+	if err := prepareProjectMemory(&memory, "session"); err != nil {
+		t.Fatal(err)
+	}
+	if got := memoryRecordMust(t, loadMemoryRecord(&memory)).Incoming; got == nil || !maps.Equal(got.Files, incoming.Files) {
+		t.Fatalf("incoming = %v", got)
+	}
+	if err := os.Remove(memory.Root); err != nil {
+		t.Fatal(err)
+	}
+	retried := memoryRecordHandout(t, &memory, canonical)
+	if !maps.Equal(retried.base.Files, incoming.Files) || !maps.Equal(retried.tree.Files, incoming.Files) {
+		t.Fatalf("handout = %v / %v, want %v", retried.base.Files, retried.tree.Files, incoming.Files)
+	}
+	if got := memoryRecordMust(t, loadMemoryRecord(&memory)).Incoming; got != nil {
+		t.Fatalf("incoming = %v", got)
 	}
 }
 
@@ -507,16 +660,16 @@ func TestFailedDeliveryRecoveryPreservesLaterAgentEdits(t *testing.T) {
 	}
 	tools := &core.ToolsInFlight{}
 	_, failed := projectMemoryDeliverWithApply(&memory, handout.id, memoryRecordClone(incoming), incoming.Version(), tools,
-		func(root string, _, _ *core.PreparedMemoryTree) error {
+		func(root string, _, _ *core.PreparedMemoryTree) (core.ProjectMemorySnapshot, error) {
 			if err := os.WriteFile(filepath.Join(root, "note.md"), []byte("remote note"), 0o644); err != nil {
-				return err
+				return core.ProjectMemorySnapshot{}, err
 			}
 			for _, name := range []string{"remaining.md", "remove.md", "to-directory", "to-file/note.md"} {
 				if err := os.Remove(filepath.Join(root, name)); err != nil {
-					return err
+					return core.ProjectMemorySnapshot{}, err
 				}
 			}
-			return errors.New("render failed after partial application")
+			return core.ProjectMemorySnapshot{}, errors.New("render failed after partial application")
 		})
 	if failed == nil {
 		t.Fatal("the failing render reported success")
@@ -540,8 +693,10 @@ func TestFailedDeliveryRecoveryPreservesLaterAgentEdits(t *testing.T) {
 	if recovered == nil {
 		t.Fatal("the recovered replica is in sync")
 	}
-	if !maps.Equal(recovered.base.Files, incoming.Files) {
-		t.Fatalf("recovered base = %v, want %v", recovered.base.Files, incoming.Files)
+	expectedBase := memoryRecordClone(incoming)
+	expectedBase.Files["/note.md"] = "initial\n"
+	if !maps.Equal(recovered.base.Files, expectedBase.Files) {
+		t.Fatalf("recovered base = %v, want %v", recovered.base.Files, expectedBase.Files)
 	}
 	for path, want := range map[string]string{
 		"/note.md":              "agent edit after failure",
@@ -562,8 +717,8 @@ func TestFailedDeliveryRecoveryPreservesLaterAgentEdits(t *testing.T) {
 	if record.Incoming != nil {
 		t.Fatalf("incoming = %v", record.Incoming)
 	}
-	if !maps.Equal(record.Base.Files, incoming.Files) {
-		t.Fatalf("record base = %v, want %v", record.Base.Files, incoming.Files)
+	if !maps.Equal(record.Base.Files, expectedBase.Files) {
+		t.Fatalf("record base = %v, want %v", record.Base.Files, expectedBase.Files)
 	}
 	if record.Handout == nil || !maps.Equal(record.Handout.Tree.Files, recovered.tree.Files) {
 		t.Fatalf("record handout = %v", record.Handout)
@@ -598,7 +753,7 @@ func TestRecoveryAfterRecordSaveFailurePreservesLaterAgentEdits(t *testing.T) {
 	preparedHandout := memoryRecordMust(t, core.PrepareMemoryTree(&record.Handout.Tree))
 	delivered := memoryRecordMust(t, core.PrepareMemoryTree(&incoming))
 	store := core.NewProjectMemoryStore(memory.Root)
-	if err := store.ApplyDelivery(&preparedHandout, &delivered, core.MemoryApplyModeDelivery); err != nil {
+	if _, err := store.ApplyDelivery(&preparedHandout, &delivered, core.MemoryApplyModeDelivery); err != nil {
 		t.Fatal(err)
 	}
 	// The final record save fails: the persisted record still has the
@@ -610,8 +765,10 @@ func TestRecoveryAfterRecordSaveFailurePreservesLaterAgentEdits(t *testing.T) {
 	if snapshot == nil {
 		t.Fatal("the replica is in sync")
 	}
-	if !maps.Equal(snapshot.base.Files, incoming.Files) {
-		t.Fatalf("base = %v, want %v", snapshot.base.Files, incoming.Files)
+	expectedBase := memoryRecordClone(incoming)
+	expectedBase.Files["/note.md"] = "initial\n"
+	if !maps.Equal(snapshot.base.Files, expectedBase.Files) {
+		t.Fatalf("base = %v, want %v", snapshot.base.Files, expectedBase.Files)
 	}
 	for path, want := range map[string]string{
 		"/note.md":                   "later edit",
