@@ -7,6 +7,47 @@ use super::{
 use crate::event_outcome::OutcomeReason;
 use std::borrow::Cow;
 
+/// The retry's worker-owned barriers, evaluated at the same serialized cut.
+pub enum RetryKind {
+    Authentication { pending_checkpoint: bool },
+    Capacity { pending_close: bool },
+}
+
+/// Whether an automatic retry may enter the queue at this instant.
+fn may_retry_dispatch_now(
+    snapshot: &RelaySnapshot,
+    mut facts: crate::activity::ActivityFacts,
+    kind: RetryKind,
+    now_ms: i64,
+) -> bool {
+    if !super::SteeringOperation::allows_queued_command(snapshot.steering.as_ref(), None) {
+        return false;
+    }
+    match kind {
+        RetryKind::Authentication { pending_checkpoint } => {
+            crate::activity::can_submit(&facts)
+                && !crate::activity::driver_present_at(&facts, now_ms)
+                && !pending_checkpoint
+        }
+        RetryKind::Capacity { pending_close } => {
+            facts.capacity_retry_armed = false;
+            snapshot
+                .capacity_retry
+                .as_ref()
+                .is_some_and(|retry| !retry.submitted && retry.retry_at_ms <= now_ms)
+                && snapshot.assessment_questions.is_empty()
+                && !snapshot.goal.budget_limited()
+                && !snapshot
+                    .goal
+                    .snapshot
+                    .as_ref()
+                    .is_some_and(|g| g.status == "paused")
+                && crate::activity::quiet_at(&facts, now_ms).is_yes()
+                && !pending_close
+        }
+    }
+}
+
 /// An in-place move holds promotion of queued prompts and configuration.
 pub fn queued_dispatch_held(snapshot: &RelaySnapshot) -> bool {
     snapshot.in_place_move_hold.is_some()
@@ -60,6 +101,11 @@ pub enum DispatchEvent {
         command: RelayCommand,
     },
     ClaimReady(Vec<ClaimedRelayCommand>),
+    RetryDue {
+        facts: Box<crate::activity::ActivityFacts>,
+        kind: RetryKind,
+        now_ms: i64,
+    },
     QueuedDispatchHold,
     SelectClaims {
         maximum: usize,
@@ -98,6 +144,7 @@ pub enum DispatchEffect {
     Outcome(anyhow::Result<RelayObservation>),
     Claimable(Vec<(u64, String)>),
     QueuedDispatchHeld(bool),
+    RetryAllowed(bool),
     RecoveryCommands(Vec<String>),
     RecoveryCommand(RecoveryCommand),
     PersistJournal(RelayEvent),
@@ -156,6 +203,16 @@ pub fn step(machine: &mut DispatchMachine<'_>, event: DispatchEvent) -> Vec<Disp
             )
     );
     match event {
+        DispatchEvent::RetryDue {
+            facts,
+            kind,
+            now_ms,
+        } => vec![DispatchEffect::RetryAllowed(may_retry_dispatch_now(
+            machine.snapshot(),
+            *facts,
+            kind,
+            now_ms,
+        ))],
         DispatchEvent::Complete {
             command_id,
             outcome,

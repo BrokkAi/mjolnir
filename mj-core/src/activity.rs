@@ -667,10 +667,16 @@ pub fn submit_blockers(facts: &ActivityFacts) -> Vec<&'static str> {
 /// [`has_work_in_flight`], which asks whether killing the worker loses work.
 #[must_use]
 pub fn driver_present(facts: &ActivityFacts) -> bool {
+    driver_present_at(facts, crate::clock::epoch_millis())
+}
+
+/// The driver predicate at a caller-supplied instant.
+#[must_use]
+pub fn driver_present_at(facts: &ActivityFacts, now_ms: i64) -> bool {
     let state = classify(facts);
     matches!(state, ActivityState::Goal)
         || state.has_work_in_flight()
-        || turn_imminent(facts, crate::clock::epoch_millis())
+        || turn_imminent(facts, now_ms)
 }
 
 /// Whether nothing at all is happening, including no checkpoint barrier.

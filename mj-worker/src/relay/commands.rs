@@ -2985,7 +2985,7 @@ impl DurableRelay {
     /// it can submit this instant. Every term here either waits on a person
     /// or on a later decision about the work (so a child holding it must not
     /// look busy), or means the session is ending. Terms that clear by
-    /// themselves belong to [`Self::authentication_retry_gate_open`].
+    /// themselves belong to [`Self::may_retry_dispatch_now`].
     #[cfg_attr(not(unix), allow(dead_code))] // The worker control runtime is Unix-only.
     pub(crate) fn authentication_retry_intent(&self) -> Option<(u64, &str)> {
         // Waits on a person (assessment questions, a paused or budget-limited
@@ -3041,18 +3041,27 @@ impl DurableRelay {
     /// driver such as an active goal or running background work stops), so
     /// none of them withdraws the intent; they only delay the submit.
     #[cfg_attr(not(unix), allow(dead_code))] // The worker control runtime is Unix-only.
-    fn authentication_retry_gate_open(&self) -> bool {
-        let facts = self.activity_facts();
-        mj_core::activity::can_submit(&facts)
-            && !mj_core::activity::driver_present(&facts)
-            && !self.pending_checkpoint_barrier()
-            // A steer holds the queue without counting as queued work. The
-            // retry would be accepted and then wait behind the hold, so do not
-            // announce it until the steer settles or is resolved.
-            && mj_core::relay::SteeringOperation::allows_queued_command(
-                self.snapshot.steering.as_ref(),
-                None,
+    fn may_retry_dispatch_now(
+        &self,
+        kind: mj_core::relay::dispatch_machine::RetryKind,
+        now_ms: i64,
+    ) -> bool {
+        use mj_core::relay::dispatch_machine::{
+            DispatchEffect, DispatchEvent, DispatchMachine, step,
+        };
+        let mut machine = DispatchMachine::borrowed(&self.snapshot);
+        matches!(
+            step(
+                &mut machine,
+                DispatchEvent::RetryDue {
+                    facts: Box::new(self.activity_facts()),
+                    kind,
+                    now_ms,
+                }
             )
+            .pop(),
+            Some(DispatchEffect::RetryAllowed(true))
+        )
     }
 
     #[cfg_attr(not(unix), allow(dead_code))] // The worker control runtime is Unix-only.
@@ -3064,7 +3073,15 @@ impl DurableRelay {
         let Some((ordinal, rejected)) = self.authentication_retry_intent() else {
             return Ok(false);
         };
-        if ordinal != expected || rejected == login || !self.authentication_retry_gate_open() {
+        if ordinal != expected
+            || rejected == login
+            || !self.may_retry_dispatch_now(
+                mj_core::relay::dispatch_machine::RetryKind::Authentication {
+                    pending_checkpoint: self.pending_checkpoint_barrier(),
+                },
+                epoch_millis(),
+            )
+        {
             return Ok(false);
         }
         let id = mj_core::continuation::GeneratedPrompt::AuthenticationRetry.command_id(ordinal);
@@ -3091,37 +3108,21 @@ impl DurableRelay {
 
     /// Admit a due retry through the same durable queue as an external prompt.
     pub fn submit_due_capacity_retry(&mut self, now_ms: i64) -> Result<bool> {
-        let Some(retry) = self
+        if !self.may_retry_dispatch_now(
+            mj_core::relay::dispatch_machine::RetryKind::Capacity {
+                pending_close: self.pending_close_barrier_id().is_some(),
+            },
+            now_ms,
+        ) {
+            return Ok(false);
+        }
+        let id = self
             .snapshot
             .capacity_retry
             .as_ref()
-            .filter(|r| !r.submitted)
-        else {
-            return Ok(false);
-        };
-        // Nothing else may be happening: a retry submits a prompt of its own,
-        // so anything the session still owns would collide with it. That is
-        // the shared quiet predicate, not a list of its own. The retry's own
-        // armed state is cleared first, the same way a caller holding a
-        // checkpoint barrier asks whether anything *else* is running: it is
-        // the reason this is being asked, not a reason to refuse.
-        let mut facts = self.activity_facts();
-        facts.capacity_retry_armed = false;
-        if !self.snapshot.assessment_questions.is_empty()
-            || self.snapshot.goal.budget_limited()
-            || self
-                .snapshot
-                .goal
-                .snapshot
-                .as_ref()
-                .is_some_and(|g| g.status == "paused")
-            || retry.retry_at_ms > now_ms
-            || !mj_core::activity::is_quiet(&facts)
-            || self.pending_close_barrier_id().is_some()
-        {
-            return Ok(false);
-        }
-        let id = retry.command_id.clone();
+            .expect("allowed retry exists")
+            .command_id
+            .clone();
         let prompt = vec![ContentBlock::Text(
             agent_client_protocol::v1::schema::TextContent::new("Continue"),
         )];

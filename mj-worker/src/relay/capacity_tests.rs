@@ -51,6 +51,62 @@ fn assess(relay: &mut DurableRelay, retryable: bool) {
 }
 
 #[test]
+fn capacity_retry_waits_for_uncertain_steering_resolution() {
+    let root = tempfile::tempdir().unwrap();
+    let mut relay = open(root.path());
+    start(&mut relay, "original-prompt");
+    submit_relay(&mut relay, "queued-prompt", prompt("next"));
+    submit_relay(
+        &mut relay,
+        "steering-command",
+        RelayCommand::Steer {
+            active_prompt_id: "original-prompt".into(),
+            queued_prompt_id: "queued-prompt".into(),
+        },
+    );
+    let claimed = relay.claim_pending_commands(true).unwrap();
+    assert_eq!(claimed[0].command_id, "steering-command");
+    relay
+        .record_command_interrupted(
+            "steering-command",
+            mj_core::event_outcome::OutcomeReason::RuntimeFailure,
+            "connection lost",
+        )
+        .unwrap();
+    finish(
+        &mut relay,
+        "original-prompt",
+        "Provider temporarily unavailable",
+        "error",
+    );
+    assess(&mut relay, true);
+    let retry = relay
+        .snapshot
+        .capacity_retry
+        .clone()
+        .expect("capacity retry armed");
+    assert!(!relay.submit_due_capacity_retry(retry.retry_at_ms).unwrap());
+    assert!(!relay.snapshot.capacity_retry.as_ref().unwrap().submitted);
+    assert_eq!(
+        relay
+            .snapshot
+            .steering
+            .as_ref()
+            .unwrap()
+            .uncertain_held_prompt(),
+        Some("queued-prompt")
+    );
+    assert!(
+        relay
+            .snapshot
+            .queued_prompts
+            .iter()
+            .any(|q| q.command_id == "queued-prompt")
+    );
+    assert!(relay.claim_pending_commands(true).unwrap().is_empty());
+}
+
+#[test]
 fn server_retry_requires_a_jev_verdict_and_retries_with_backoff() {
     let root = tempfile::tempdir().unwrap();
     let mut relay = open(root.path());
