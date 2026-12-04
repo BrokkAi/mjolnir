@@ -337,37 +337,29 @@ func harnessStage(base *ImageBase, platform string, harnesses []core.HarnessKind
 		dir := fmt.Sprintf("%s/harnesses/%s/%s", core.BakedHarnessRoot, kind.ID(), selected.InstallID)
 		var command string
 		switch kind {
-		case core.HarnessKindCodex, core.HarnessKindClaude:
+		case core.HarnessKindCodex, core.HarnessKindClaude, core.HarnessKindDsh:
 			packageJSON, lock := codexPackageJSON, codexPackageLock
 			if kind == core.HarnessKindClaude {
 				packageJSON, lock = claudePackageJSON, claudePackageLock
+			} else if kind == core.HarnessKindDsh {
+				packageJSON, lock = dshPackageJSON, dshPackageLock
 			}
 			emitEmbeddedFile(&stage, dir+"/package.json", packageJSON, "0644")
 			emitEmbeddedFile(&stage, dir+"/package-lock.json", lock, "0644")
 			command = fmt.Sprintf("cd %s && export HOME=/tmp/mj-harness-home && mkdir -p \"$HOME\" && npm ci --omit=dev --no-audit --no-fund --cache /tmp/mj-npm-cache && (if npm install-scripts ls --json > /tmp/mj-scripts.json 2>/tmp/mj-scripts.err; then node -e \"%s\" /tmp/mj-scripts.json; else grep -q 'Unknown command' /tmp/mj-scripts.json /tmp/mj-scripts.err || { cat /tmp/mj-scripts.err >&2; exit 1; }; fi) && ./%s --version && test -x %s && test -x %s && rm -rf /tmp/mj-npm-cache /tmp/mj-scripts.json /tmp/mj-scripts.err \"$HOME\"",
 				dir, installScriptsCheck, selected.CLIEntrypoint, selected.Entrypoint, selected.CLIEntrypoint)
-		case core.HarnessKindDsh, core.HarnessKindMuse:
-			prepare := "mkdir -p " + dir
-			if kind == core.HarnessKindMuse {
-				artifact, err := runtimeArtifact("muse", key)
-				if err != nil {
-					return "", "", "", err
-				}
-				fmt.Fprintf(&stage, "ADD --checksum=sha256:%s %s %s/bin/muse\n", artifact.Sha256, artifact.URL, dir)
-				prepare = fmt.Sprintf("chmod 0755 %s/bin/muse", dir)
+		case core.HarnessKindMuse:
+			artifact, err := runtimeArtifact("muse", key)
+			if err != nil {
+				return "", "", "", err
 			}
-			packageName, version := core.DshACPPackage, core.DshACPVersion
-			adapter, symlink := "dsh-acp", fmt.Sprintf("ln -s node_modules/.bin/dsh-acp %s/dsh-acp && ", dir)
-			if kind == core.HarnessKindMuse {
-				bridge, ok := core.NpmBridgeFor(kind)
-				if !ok {
-					panic("Muse adapter")
-				}
-				packageName, version = bridge.Package, bridge.Version
-				adapter, symlink = "muse-acp", ""
+			fmt.Fprintf(&stage, "ADD --checksum=sha256:%s %s %s/bin/muse\n", artifact.Sha256, artifact.URL, dir)
+			bridge, ok := core.NpmBridgeFor(kind)
+			if !ok {
+				panic("Muse adapter")
 			}
-			command = fmt.Sprintf("%s && export HOME=/tmp/mj-harness-home && mkdir -p \"$HOME\" && npm install --no-save --omit=dev --no-audit --no-fund --cache /tmp/mj-npm-cache --prefix %s %s@%s && %stest -x %s/%s && test -x %s/node_modules/.bin/%s && rm -rf /tmp/mj-npm-cache \"$HOME\"",
-				prepare, dir, packageName, version, symlink, dir, selected.Entrypoint, dir, adapter)
+			command = fmt.Sprintf("chmod 0755 %[1]s/bin/muse && export HOME=/tmp/mj-harness-home && mkdir -p \"$HOME\" && npm install --no-save --omit=dev --no-audit --no-fund --cache /tmp/mj-npm-cache --prefix %[1]s %[2]s@%[3]s && test -x %[1]s/%[4]s && test -x %[1]s/node_modules/.bin/muse-acp && rm -rf /tmp/mj-npm-cache \"$HOME\"",
+				dir, bridge.Package, bridge.Version, selected.Entrypoint)
 		default:
 			artifact, err := runtimeArtifact(kind.ID(), key)
 			if err != nil {

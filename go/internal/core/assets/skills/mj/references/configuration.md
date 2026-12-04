@@ -693,11 +693,12 @@ dsh-acp settings may go in
 
 Profiles do not select target-side executables. All bare workers, including
 localhost, SSH, and EC2, resolve an exact pinned runtime from their managed
-cache, except DSH, which has no managed runtime and runs a target `dsh-acp`
-only when it is at least the pinned version (0.8.2), otherwise the pinned npm package. Containers
-use their image-provided runtime or the documented installer fallback. The
-`mj login` command invokes the harness's canonical controller-side command from
-`PATH`.
+cache. Mjolnir manages `@brokkai/dsh-acp@0.8.2` there and bakes it into session
+images; a compatible target `dsh-acp` on `PATH` may be reused. DSH needs Node.js
+24.9 or newer, and Mjolnir supplies managed Node.js 24.22.1 when needed.
+Containers use their image-provided runtime or the documented installer
+fallback. The `mj login` command invokes the harness's canonical
+controller-side command from `PATH`.
 
 Profiles do not accept `model` or `reasoning_effort`. Use `/model` and `/effort`
 or `/config` inside a session, or configure the harness's own defaults in its
