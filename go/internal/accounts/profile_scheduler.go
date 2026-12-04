@@ -1015,11 +1015,26 @@ func prepareScoredPools[T ScheduledCandidateRef](rawCandidates []T, ctx *Schedul
 		priorUsd := cellPriorUsd(entry.bench, priorScale, catStats.MeanAPIUsd)
 		estimateUsd := shrinkCellCostUsd(entry.observation, priorUsd)
 		// The per-task cost when the pool spills to paid use: the learned
-		// estimate when a benchmark or a positive observation backs it, else
-		// 200 / tasks-per-200 (API first), else infinity.
+		// estimate over the API (else subscription) benchmark prior when a
+		// benchmark or a positive observation backs it, else 200 /
+		// tasks-per-200 (API first), else infinity.
+		// A direct API benchmark prices paid use ahead of the subscription
+		// benchmark.
+		var apiBench *float64
+		if entry.lookup != nil {
+			if tasks, ok := usable(entry.lookup.TasksPer200API); ok {
+				value := 200.0 / tasks
+				apiBench = &value
+			}
+		}
 		paidEstimate := math.Inf(1)
-		if entry.bench != nil || (entry.observation != nil && positiveCostObservation(entry.observation)) {
-			paidEstimate = estimateUsd
+		if apiBench != nil || entry.bench != nil || (entry.observation != nil && positiveCostObservation(entry.observation)) {
+			paidPriorBench := apiBench
+			if paidPriorBench == nil {
+				paidPriorBench = entry.bench
+			}
+			paidPrior := cellPriorUsd(paidPriorBench, priorScale, catStats.MeanAPIUsd)
+			paidEstimate = shrinkCellCostUsd(entry.observation, paidPrior)
 		} else if entry.lookup != nil {
 			if tasks, ok := usable(entry.lookup.TasksPer200API); ok {
 				paidEstimate = 200.0 / tasks

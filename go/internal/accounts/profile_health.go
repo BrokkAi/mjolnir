@@ -343,12 +343,12 @@ func profileHealthProviderReset(diagnostic *core.TurnDiagnostic, now time.Time) 
 	// that lands inside chrono's calendar.
 	if seconds := diagnostic.RetryAfterSeconds; seconds != nil && *seconds > 0 && *seconds <= math.MaxInt64 {
 		secs := int64(*seconds)
-		// chrono's TimeDelta::seconds panics beyond i64::MAX milliseconds.
-		if secs > math.MaxInt64/1000 {
-			panic("TimeDelta::seconds out of bounds")
-		}
-		if at, ok := core.ChronoCheckedAddSeconds(now, secs); ok {
-			return at, true
+		// chrono's TimeDelta::try_seconds refuses more than i64::MAX
+		// milliseconds.
+		if secs <= math.MaxInt64/1000 {
+			if at, ok := core.ChronoCheckedAddSeconds(now, secs); ok {
+				return at, true
+			}
 		}
 	}
 	return time.Time{}, false
