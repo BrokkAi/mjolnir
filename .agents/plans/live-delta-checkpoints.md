@@ -296,6 +296,10 @@ To see it working, in an isolated test instance named `live-ckpt`:
   Rationale: before Milestone 4 no mirror-only stopped session exists (suspend still writes an archive), so these are not live defects yet (found by the fix slice's audit).
   Date/Author: 2026-12-03, plan author.
 
+- Decision: keep-directory sync to S3 is on by default only for EC2 spot instances. Non-spot EC2 targets default to off, and the user can enable it with a checkbox in settings (the EC2 target's settings) and an equivalent CLI option on `mj ec2`. The same `keep_bucket` override still selects a custom bucket or "off". Other target kinds don't support it.
+  Rationale: user ruling ("on by default for spot instances, not for others, we can have a checkbox in settings (and a cli option) to enable it for non-spot ec2"). The S3 copy exists for instances AWS can reclaim. On-demand instances rarely vanish, and storage costs aren't free.
+  Date/Author: 2026-12-03, user.
+
 ## Outcomes & Retrospective
 
 Not started.
