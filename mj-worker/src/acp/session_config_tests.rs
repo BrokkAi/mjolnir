@@ -348,7 +348,19 @@ for line in sys.stdin:
         }
     }
     let choices = session_config_choices(&options, "model");
-    assert_eq!(choices.len(), 3);
+    let names = choices
+        .iter()
+        .map(|choice| (choice.value.as_str(), choice.name.as_str()))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        names,
+        [
+            ("m:minimax:MiniMax-M4:v:", "M4 · default"),
+            ("m:minimax:MiniMax-M4:v:thinking", "M4"),
+            ("m:minimax:MiniMax-M4:v:none-thinking", "M4 · none-thinking"),
+            ("m:other:Solo:v:", "Solo"),
+        ]
+    );
     let offer = mj_core::model_catalog::resolve(&choices, "m4").unwrap();
     assert_eq!(offer.value, "m:minimax:MiniMax-M4:v:thinking");
     let options = set_config(&commands, &mut events, "model", &offer.value).await;

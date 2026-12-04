@@ -465,12 +465,21 @@ pub(crate) async fn run_with_guardian(
     result
 }
 
-// Keep the bridge's options intact for selector validation and resume. Only
-// the ordered stream published to discovery and the relay is projected.
+// MiniMax Code lists a model once per variant: a plain entry ("M4") without
+// an effort option, and "M4 · thinking", which carries one. Name the thinking
+// entry after the model so "m4" with an effort resolves to it, as MiniMax
+// Code's own /model does, and keep the plain entry as "M4 · default". Every
+// value stays offered. Only the stream published to discovery and the relay
+// is renamed; the bridge's own options stay intact for selectors and resume.
 fn project_mcode_event(event: &mut RuntimeEvent) -> Result<()> {
     fn project(options: &mut serde_json::Value) {
         let Some(options) = options.as_array_mut() else {
             return;
+        };
+        let base = |choice: &serde_json::Value, variant: &str| {
+            let value = choice.get("value")?.as_str()?;
+            let base = value.strip_prefix("m:")?.strip_suffix(variant)?;
+            Some(base.to_owned())
         };
         for option in options {
             if option.get("category").and_then(|v| v.as_str()) != Some("model") {
@@ -479,46 +488,26 @@ fn project_mcode_event(event: &mut RuntimeEvent) -> Result<()> {
             let Some(choices) = option.get_mut("options").and_then(|v| v.as_array_mut()) else {
                 continue;
             };
-            let mut pairs = std::collections::HashMap::new();
-            for choice in choices.iter() {
-                let (Some(value), Some(name)) = (
-                    choice.get("value").and_then(|v| v.as_str()),
-                    choice.get("name").and_then(|v| v.as_str()),
-                ) else {
-                    continue;
-                };
-                if let Some(base) = value.strip_prefix("m:").and_then(|s| s.strip_suffix(":v:"))
-                    && base.split_once(':').is_some()
-                {
-                    pairs.insert(base.to_owned(), name.to_owned());
-                }
-            }
-            let thinking: std::collections::HashSet<String> = choices
+            let thinking = choices
+                .iter()
+                .filter_map(|choice| base(choice, ":v:thinking"))
+                .collect::<std::collections::HashSet<_>>();
+            let plain_names = choices
                 .iter()
                 .filter_map(|choice| {
-                    let value = choice.get("value")?.as_str()?;
-                    let base = value.strip_prefix("m:")?.strip_suffix(":v:thinking")?;
-                    pairs.contains_key(base).then(|| base.to_owned())
+                    let base = base(choice, ":v:").filter(|base| thinking.contains(base))?;
+                    Some((base, choice.get("name")?.as_str()?.to_owned()))
                 })
-                .collect();
-            choices.retain_mut(|choice| {
-                let Some(value) = choice.get("value").and_then(|v| v.as_str()) else {
-                    return true;
-                };
-                if let Some(base) = value.strip_prefix("m:").and_then(|s| s.strip_suffix(":v:"))
-                    && thinking.contains(base)
+                .collect::<std::collections::HashMap<_, _>>();
+            for choice in choices.iter_mut() {
+                if let Some(name) = base(choice, ":v:").and_then(|base| plain_names.get(&base)) {
+                    choice["name"] = format!("{name} · default").into();
+                } else if let Some(name) =
+                    base(choice, ":v:thinking").and_then(|base| plain_names.get(&base))
                 {
-                    return false;
+                    choice["name"] = name.clone().into();
                 }
-                if let Some(base) = value
-                    .strip_prefix("m:")
-                    .and_then(|s| s.strip_suffix(":v:thinking"))
-                    && thinking.contains(base)
-                {
-                    choice["name"] = pairs[base].clone().into();
-                }
-                true
-            });
+            }
         }
     }
     match event {
