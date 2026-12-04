@@ -347,7 +347,7 @@ func (s *QuotaTelemetrySnapshot) QualifyingPlacements(profileID string, secondTo
 			if created <= *secondToLastCleanTs {
 				continue
 			}
-		} else if created < telemetrySaturatingSub(nowSeconds, int64(HistoryLookbackSeconds)) {
+		} else if created < core.SaturatingSubInt64(nowSeconds, int64(HistoryLookbackSeconds)) {
 			continue
 		}
 		if minInclusiveTs != nil && created < *minInclusiveTs {
@@ -462,7 +462,7 @@ type samplePoint struct {
 func ComputeWindowTelemetry(profileID, cacheIdentity string, history []client.ProfileQuota, nowSeconds int64) map[WindowKey]WindowTelemetry {
 	clean := cleanHistory(history)
 
-	cutoff := telemetrySaturatingSub(nowSeconds, velocityWindowSeconds)
+	cutoff := core.SaturatingSubInt64(nowSeconds, velocityWindowSeconds)
 
 	// Group clean samples by (window_kind, model_scope).
 	type seriesKey struct {
@@ -497,7 +497,7 @@ func ComputeWindowTelemetry(profileID, cacheIdentity string, history []client.Pr
 		switch len(points) {
 		case 0:
 		case 1:
-			value := telemetrySaturatingSub(points[0].ts, singleReadingReservationLookbackSeconds)
+			value := core.SaturatingSubInt64(points[0].ts, singleReadingReservationLookbackSeconds)
 			secondToLastCleanTs = &value
 		default:
 			value := points[len(points)-2].ts
@@ -658,18 +658,6 @@ func (s telemetryScope) pointer() *string {
 	}
 	scope := s.scope
 	return &scope
-}
-
-// telemetrySaturatingSub is Rust's `i64::saturating_sub`.
-func telemetrySaturatingSub(a, b int64) int64 {
-	difference := a - b
-	if b > 0 && difference > a {
-		return math.MinInt64
-	}
-	if b < 0 && difference < a {
-		return math.MaxInt64
-	}
-	return difference
 }
 
 func isCorruptedInterval(prevTs, curTs int64, prevUsed, curUsed float64, prevReset, curReset *int64) bool {
@@ -897,7 +885,7 @@ func weeklyConsumptionWithCoverage(history []client.ProfileQuota, spans [][2]int
 func consumptionWithCoverage(history []client.ProfileQuota, spans [][2]int64, reading func(*client.ProfileQuota) (samplePoint, bool)) (WeeklyConsumption, int64, bool) {
 	duration := int64(0)
 	for _, span := range spans {
-		duration += max(saturatingSubInt64(span[1], span[0]), 0)
+		duration += max(core.SaturatingSubInt64(span[1], span[0]), 0)
 	}
 	if duration == 0 {
 		return WeeklyConsumption{}, 0, false
@@ -956,18 +944,6 @@ func consumptionWithCoverage(history []client.ProfileQuota, spans [][2]int64, re
 		BasisPoints: uint64(math.Round(consumedPct * 100)),
 		Partial:     covered < duration,
 	}, covered, true
-}
-
-// saturatingSubInt64 is Rust's i64::saturating_sub.
-func saturatingSubInt64(a, b int64) int64 {
-	difference := a - b
-	if (b > 0 && difference > a) || (b < 0 && difference < a) {
-		if b > 0 {
-			return math.MinInt64
-		}
-		return math.MaxInt64
-	}
-	return difference
 }
 
 // profilePlacement is a placement on a profile: Rust's `(String,
@@ -1391,7 +1367,7 @@ func (s *QuotaTelemetryStore) RefreshProjectionsWithLoader(reports []QuotaProjec
 			if kind == WindowKindLong {
 				maxReadingAge = 6 * 3600
 			}
-			staleReading := telemetrySaturatingSub(now, observedAt) > maxReadingAge
+			staleReading := core.SaturatingSubInt64(now, observedAt) > maxReadingAge
 			var observed *float64
 			switch {
 			case staleReading:
@@ -1414,7 +1390,7 @@ func (s *QuotaTelemetryStore) RefreshProjectionsWithLoader(reports []QuotaProjec
 					return samplePoint{}, false
 				}
 				rate := func(seconds, minCoverage int64) *float64 {
-					value, covered, ok := consumptionWithCoverage(history, [][2]int64{{telemetrySaturatingSub(now, seconds), now}}, reading)
+					value, covered, ok := consumptionWithCoverage(history, [][2]int64{{core.SaturatingSubInt64(now, seconds), now}}, reading)
 					if !ok || covered < minCoverage {
 						return nil
 					}
@@ -1447,7 +1423,7 @@ func (s *QuotaTelemetryStore) RefreshProjectionsWithLoader(reports []QuotaProjec
 			}
 			var exhaustion *int64
 			if observed != nil && *observed > 0 && pace != nil && *pace > 1 {
-				value := museSaturatingAddInt64(observedAt, quotaF64ToInt64(math.Round(remaining / *observed * 3600.0)))
+				value := core.SaturatingAddInt64(observedAt, quotaF64ToInt64(math.Round(remaining / *observed * 3600.0)))
 				exhaustion = &value
 			}
 			if exhaustion != nil && *exhaustion <= now {
@@ -1515,7 +1491,7 @@ func (s *QuotaTelemetryStore) refreshFromStoreWithLoaders(
 		for _, key := range keys {
 			planned := plannedRefresh{key: key}
 			if ledger, ok := s.inner.ratioLedgers[key]; ok && nowSeconds >= ledger.hydratedAt &&
-				telemetrySaturatingSub(nowSeconds, ledger.hydratedAt) < ratioRehydrateIntervalSeconds {
+				core.SaturatingSubInt64(nowSeconds, ledger.hydratedAt) < ratioRehydrateIntervalSeconds {
 				incremental := ledger.clone()
 				planned.incremental = &incremental
 			}
@@ -1576,7 +1552,7 @@ func (s *QuotaTelemetryStore) refreshFromStoreWithLoaders(
 		maps.Copy(allWindows, computed)
 		ratioLedgers[planned.key] = ledger
 	}
-	placementsSince := telemetrySaturatingSub(nowSeconds, int64(HistoryLookbackSeconds))
+	placementsSince := core.SaturatingSubInt64(nowSeconds, int64(HistoryLookbackSeconds))
 	rows, err := loadPlacements(placementsSince)
 	if err != nil {
 		return err
@@ -1611,7 +1587,7 @@ func (s *QuotaTelemetryStore) publishStoreRefresh(allWindows map[WindowKey]Windo
 	for key, entry := range s.inner.committedPending {
 		created := entry.placement.CreatedAtEpochSeconds
 		rowTs, recorded := seen[key]
-		if created >= placementsSince && (!recorded || rowTs < telemetrySaturatingSub(created, 60)) {
+		if created >= placementsSince && (!recorded || rowTs < core.SaturatingSubInt64(created, 60)) {
 			continue
 		}
 		delete(s.inner.committedPending, key)

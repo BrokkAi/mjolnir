@@ -493,7 +493,7 @@ async fn read_reply(
 #[cfg(test)]
 pub(crate) mod test_support {
     use super::*;
-    use crate::relay::DurableRelay;
+    use crate::relay::{DurableRelay, RelayCell};
     use std::collections::VecDeque;
     use std::sync::{Arc, Mutex};
     use tokio::sync::{mpsc, oneshot};
@@ -530,7 +530,7 @@ pub(crate) mod test_support {
 
     /// A sibling worker's `control.sock` backed by a real [`DurableRelay`].
     pub(crate) struct TestPeer {
-        pub(crate) relay: Arc<Mutex<DurableRelay>>,
+        pub(crate) relay: Arc<RelayCell>,
         attempts: mpsc::UnboundedReceiver<PeerAttempt>,
         task: tokio::task::JoinHandle<()>,
     }
@@ -566,7 +566,7 @@ pub(crate) mod test_support {
             stall_after_hello: bool,
         ) -> Self {
             std::fs::create_dir_all(&root).unwrap();
-            let relay = Arc::new(Mutex::new(
+            let relay = Arc::new(RelayCell::new(
                 DurableRelay::open(&root, session_id, "test").unwrap(),
             ));
             let steps = Arc::new(Mutex::new(VecDeque::from(steps)));
@@ -631,7 +631,7 @@ pub(crate) mod test_support {
 
     async fn serve_connection(
         stream: tokio::net::UnixStream,
-        relay: Arc<Mutex<DurableRelay>>,
+        relay: Arc<RelayCell>,
         steps: Arc<Mutex<VecDeque<PeerStep>>>,
         attempts: mpsc::UnboundedSender<PeerAttempt>,
         stall_after_hello: bool,
@@ -670,7 +670,12 @@ pub(crate) mod test_support {
                             },
                         }
                     } else {
-                        relay.lock().unwrap().handle(envelope.clone()).body
+                        relay
+                            .write({
+                                let envelope = envelope.clone();
+                                move |relay| relay.handle(envelope).body
+                            })
+                            .await
                     };
                     let reply = RelayResponseEnvelope {
                         request_id,
@@ -701,17 +706,19 @@ pub(crate) mod test_support {
                         .ok();
                     let step = steps.lock().unwrap().pop_front().unwrap_or(PeerStep::Relay);
                     let body = match step {
-                        PeerStep::Relay => relay.lock().unwrap().handle(envelope).body,
+                        PeerStep::Relay => {
+                            relay.write(move |relay| relay.handle(envelope).body).await
+                        }
                         PeerStep::DropConnection | PeerStep::IncompatibleProtocol => return,
                         PeerStep::AcceptThenDrop => {
-                            let _ = relay.lock().unwrap().handle(envelope);
+                            let _ = relay.write(move |relay| relay.handle(envelope)).await;
                             return;
                         }
                         PeerStep::Delay(release) => {
                             if release.await.is_err() {
                                 return;
                             }
-                            relay.lock().unwrap().handle(envelope).body
+                            relay.write(move |relay| relay.handle(envelope).body).await
                         }
                     };
                     let reply = RelayResponseEnvelope {
@@ -1018,10 +1025,8 @@ mod tests {
         assert_eq!(peer.next_attempt().await.command_id, attempt.command_id);
         assert_eq!(
             peer.relay
-                .lock()
-                .unwrap()
-                .operational_state()
-                .undelivered_mailbox_event_keys,
+                .read(|relay| relay.operational_state().undelivered_mailbox_event_keys)
+                .await,
             vec![send.event_key]
         );
         peer.shutdown();

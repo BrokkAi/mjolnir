@@ -145,7 +145,8 @@ func opencodeDatabaseURI(path string) string {
 			fmt.Fprintf(&uri, "%%%02X", b)
 		}
 	}
-	uri.WriteString("?_pragma=busy_timeout(5000)")
+	// Foreign keys are enforced, as Rust's bundled SQLite does.
+	uri.WriteString("?_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)")
 	return uri.String()
 }
 

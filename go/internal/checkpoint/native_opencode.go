@@ -291,7 +291,8 @@ func opencodeRelocate(data []byte, id string, targetCwd string) ([]byte, error) 
 // before it returns, as Rust drops it before reading the file back.
 func opencodeRelocateFile(path, id, cwd string) error {
 	ctx := context.Background()
-	db, err := sql.Open("sqlite", sqliteURI(path, ""))
+	// Foreign keys are enforced, as Rust's bundled SQLite does.
+	db, err := sql.Open("sqlite", sqliteURI(path, "_pragma=foreign_keys(1)"))
 	if err != nil {
 		return err
 	}

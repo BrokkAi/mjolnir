@@ -337,3 +337,236 @@ func FormatChronoRFC3339(t time.Time) string {
 	}
 	return t.Format(layout) + "+00:00"
 }
+
+// ParseChronoRFC2822 parses a date as chrono 0.4's
+// `DateTime::parse_from_rfc2822` does (format/parse.rs parse_rfc2822 and
+// scan.rs): an optional weekday that must match the date, a day of one or
+// two digits, a three-letter month in any case, a year of two or more
+// digits (two digits below 50 are 20xx, two digits from 50 and three digits
+// are 19xx), hours and minutes of two digits with optional seconds, and a
+// zone that is `±HHMM` or a name: UT, GMT and Z are +0000, EDT -0400,
+// EST/CDT -0500, CST/MDT -0600, MST/PDT -0700, PST -0800, and any other
+// single letter but J is -0000. Unicode white space separates the fields,
+// trailing comments in parentheses are skipped, and nothing may follow
+// them. The result keeps the instant; its location is the parsed offset.
+// net/mail.ParseDate differs: it resolves zone names through the local
+// time zone, so EST in a UTC process reads as +0000.
+func ParseChronoRFC2822(text string) (time.Time, bool) {
+	s := strings.TrimLeftFunc(text, unicode.IsSpace)
+	// number is scan::number: min to max ASCII digits, more left in s.
+	number := func(minDigits, maxDigits int) (int64, bool) {
+		if len(s) < minDigits {
+			return 0, false
+		}
+		n := int64(0)
+		index := 0
+		for ; index < len(s) && index < maxDigits; index++ {
+			c := s[index]
+			if c < '0' || c > '9' {
+				break
+			}
+			if n > (math.MaxInt64-int64(c-'0'))/10 {
+				return 0, false
+			}
+			n = n*10 + int64(c-'0')
+		}
+		if index < minDigits {
+			return 0, false
+		}
+		s = s[index:]
+		return n, true
+	}
+	// space is scan::space: one or more white space characters.
+	space := func() bool {
+		trimmed := strings.TrimLeftFunc(s, unicode.IsSpace)
+		if len(trimmed) == len(s) {
+			return false
+		}
+		s = trimmed
+		return true
+	}
+	lower3 := func() (string, bool) {
+		if len(s) < 3 {
+			return "", false
+		}
+		return string([]byte{s[0] | 32, s[1] | 32, s[2] | 32}), true
+	}
+	weekdays := map[string]time.Weekday{"mon": time.Monday, "tue": time.Tuesday, "wed": time.Wednesday,
+		"thu": time.Thursday, "fri": time.Friday, "sat": time.Saturday, "sun": time.Sunday}
+	months := map[string]int{"jan": 1, "feb": 2, "mar": 3, "apr": 4, "may": 5, "jun": 6,
+		"jul": 7, "aug": 8, "sep": 9, "oct": 10, "nov": 11, "dec": 12}
+	weekday, hasWeekday := time.Sunday, false
+	if name, ok := lower3(); ok {
+		if day, known := weekdays[name]; known {
+			if len(s) < 4 || s[3] != ',' {
+				return time.Time{}, false
+			}
+			s = s[4:]
+			weekday, hasWeekday = day, true
+		}
+	}
+	s = strings.TrimLeftFunc(s, unicode.IsSpace)
+	day, ok := number(1, 2)
+	if !ok || !space() {
+		return time.Time{}, false
+	}
+	name, ok := lower3()
+	month, known := months[name]
+	if !ok || !known {
+		return time.Time{}, false
+	}
+	s = s[3:]
+	if !space() {
+		return time.Time{}, false
+	}
+	before := len(s)
+	year, ok := number(2, math.MaxInt)
+	if !ok {
+		return time.Time{}, false
+	}
+	switch digits := before - len(s); {
+	case digits == 2 && year <= 49:
+		year += 2000
+	case digits == 2:
+		year += 1900
+	case digits == 3:
+		year += 1900
+	}
+	if !space() {
+		return time.Time{}, false
+	}
+	hour, ok := number(2, 2)
+	if !ok {
+		return time.Time{}, false
+	}
+	s = strings.TrimLeftFunc(s, unicode.IsSpace)
+	if s == "" || s[0] != ':' {
+		return time.Time{}, false
+	}
+	s = strings.TrimLeftFunc(s[1:], unicode.IsSpace)
+	minute, ok := number(2, 2)
+	if !ok {
+		return time.Time{}, false
+	}
+	second := int64(0)
+	if rest := strings.TrimLeftFunc(s, unicode.IsSpace); rest != "" && rest[0] == ':' {
+		s = rest[1:]
+		if second, ok = number(2, 2); !ok {
+			return time.Time{}, false
+		}
+	}
+	if !space() {
+		return time.Time{}, false
+	}
+	offset, ok := chronoRFC2822Zone(&s)
+	if !ok {
+		return time.Time{}, false
+	}
+	for {
+		rest, ok := chronoRFC2822Comment(s)
+		if !ok {
+			break
+		}
+		s = rest
+	}
+	if s != "" {
+		return time.Time{}, false
+	}
+	// Parsed's setters refuse out-of-range fields.
+	if day < 1 || day > 31 || hour > 23 || minute > 59 || second > 60 ||
+		year < ChronoMinYear || year > ChronoMaxYear {
+		return time.Time{}, false
+	}
+	instant, ok := chronoInstant(int(year), month, int(day), int(hour), int(minute), int(second), 0, offset)
+	if !ok {
+		return time.Time{}, false
+	}
+	local := time.Date(int(year), time.Month(month), int(day), 0, 0, 0, 0, time.UTC)
+	if hasWeekday && local.Weekday() != weekday {
+		return time.Time{}, false
+	}
+	checked := instant
+	if second == 60 {
+		checked = instant.Add(-time.Second)
+	}
+	if utcYear := checked.UTC().Year(); utcYear < ChronoMinYear || utcYear > ChronoMaxYear {
+		return time.Time{}, false
+	}
+	return instant, true
+}
+
+// chronoRFC2822Zone is scan::timezone_offset_2822: a zone name or `±HHMM`,
+// in seconds east of UTC, consumed from s.
+func chronoRFC2822Zone(s *string) (int, bool) {
+	text := *s
+	upto := 0
+	for upto < len(text) && (text[upto]|32 >= 'a' && text[upto]|32 <= 'z') {
+		upto++
+	}
+	if upto > 0 {
+		name := strings.ToLower(text[:upto])
+		*s = text[upto:]
+		switch name {
+		case "gmt", "ut", "z":
+			return 0, true
+		case "edt":
+			return -4 * 3600, true
+		case "est", "cdt":
+			return -5 * 3600, true
+		case "cst", "mdt":
+			return -6 * 3600, true
+		case "mst", "pdt":
+			return -7 * 3600, true
+		case "pst":
+			return -8 * 3600, true
+		}
+		if len(name) == 1 && name != "j" {
+			// RFC 2822 recommends reading the military zones as -0000.
+			return 0, true
+		}
+		return 0, false
+	}
+	if text == "" || (text[0] != '+' && text[0] != '-') {
+		return 0, false
+	}
+	negative := text[0] == '-'
+	text = text[1:]
+	if len(text) < 4 || text[0] < '0' || text[0] > '9' || text[1] < '0' || text[1] > '9' ||
+		text[2] < '0' || text[2] > '5' || text[3] < '0' || text[3] > '9' {
+		return 0, false
+	}
+	seconds := int(text[0]-'0')*36000 + int(text[1]-'0')*3600 + int(text[2]-'0')*600 + int(text[3]-'0')*60
+	*s = text[4:]
+	if negative {
+		seconds = -seconds
+	}
+	return seconds, true
+}
+
+// chronoRFC2822Comment is scan::comment_2822: white space and one
+// parenthesized comment, which may nest and escape parentheses; false when
+// s does not start with one.
+func chronoRFC2822Comment(s string) (string, bool) {
+	s = strings.TrimLeftFunc(s, unicode.IsSpace)
+	if s == "" || s[0] != '(' {
+		return "", false
+	}
+	depth, escape := 1, false
+	for index := 1; index < len(s); index++ {
+		c := s[index]
+		switch {
+		case escape:
+			escape = false
+		case c == '\\':
+			escape = true
+		case c == '(':
+			depth++
+		case c == ')':
+			depth--
+			if depth == 0 {
+				return s[index+1:], true
+			}
+		}
+	}
+	return "", false
+}

@@ -7,7 +7,6 @@ package core
 import (
 	"errors"
 	"math"
-	"slices"
 	"strconv"
 	"strings"
 
@@ -147,11 +146,10 @@ func (d *TurnDiagnostic) enrichRetryAfter(data any) {
 		}
 		headerValue, _ := jvGet(object, "headers")
 		if headers, ok := headerValue.(jsonvalue.Object); ok {
-			// serde_json's map holds each key once, in sorted order.
-			names := headers.Keys()
-			slices.Sort(names)
-			names = slices.Compact(names)
-			for _, name := range names {
+			// serde_json is built with preserve_order here, so its map holds
+			// each key once, at its first position, with its last value;
+			// Keys and Get read it the same way.
+			for _, name := range headers.Keys() {
 				if strings.EqualFold(name, "retry-after") {
 					value, _ := headers.Get(name)
 					d.applyRetryAfter(value, false)
@@ -226,6 +224,14 @@ func (d *TurnDiagnostic) setRetryAfter(n uint64, millis bool) {
 func parseRustF64(text string) (float64, bool) {
 	if strings.ContainsAny(text, "xX_pP") {
 		return 0, false
+	}
+	// Rust takes a sign before nan; strconv.ParseFloat does not.
+	unsigned := text
+	if unsigned != "" && (unsigned[0] == '+' || unsigned[0] == '-') {
+		unsigned = unsigned[1:]
+	}
+	if strings.EqualFold(unsigned, "nan") {
+		return math.NaN(), true
 	}
 	value, err := strconv.ParseFloat(text, 64)
 	if err != nil {

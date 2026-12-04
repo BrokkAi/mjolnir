@@ -1164,10 +1164,10 @@ func codexLoginNeedsRefresh(expiryMillis *int64, lastRefreshMillis *int64, nowMi
 	expiry := *expiryMillis
 	var lifetime int64
 	if lastRefreshMillis != nil {
-		lifetime = quotaSaturatingSubInt64(expiry, *lastRefreshMillis)
+		lifetime = core.SaturatingSubInt64(expiry, *lastRefreshMillis)
 	}
 	margin := max(codexMinimumRefreshMarginMs, lifetime/10)
-	return quotaSaturatingSubInt64(expiry, nowMillis) < margin
+	return core.SaturatingSubInt64(expiry, nowMillis) < margin
 }
 
 func credentialMarkerFingerprint(ctx context.Context, path string) (*string, error) {
@@ -2126,18 +2126,6 @@ func quotaLocalFixedNow() time.Time {
 	now := time.Now()
 	_, offset := now.Zone()
 	return now.In(time.FixedZone("", offset))
-}
-
-// quotaSaturatingSubInt64 is Rust's i64::saturating_sub.
-func quotaSaturatingSubInt64(a, b int64) int64 {
-	difference := a - b
-	if b > 0 && difference > a {
-		return math.MinInt64
-	}
-	if b < 0 && difference < a {
-		return math.MaxInt64
-	}
-	return difference
 }
 
 // quotaASCIILower is Rust's str::to_ascii_lowercase: only ASCII letters

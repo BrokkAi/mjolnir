@@ -129,6 +129,9 @@ func TestRelayWireWritesEmptyCollectionsAsSerdeDoes(t *testing.T) {
 	bodies := map[string]string{
 		"checkpoint_mailbox_page": `{"page":"","next_offset":null}`,
 		"checkpoint_quota_input":  `{"page":"","next_offset":null}`,
+		"begin_turn_snapshot":     `{"absorbed":null,"head_version":""}`,
+		"deliver":                 `{"id":"","version":""}`,
+		"delivered":               `{"outcome":"delivered"}`,
 	}
 	for _, registry := range registries {
 		decoders := reflect.ValueOf(registry).MapRange()

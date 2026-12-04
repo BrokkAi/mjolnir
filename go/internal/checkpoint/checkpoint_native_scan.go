@@ -979,7 +979,9 @@ func sqliteCopyInto(source string, destination string, label string, edit func(*
 	sourceConn.Close()
 	sourceDB.Close()
 
-	copyDB, err := sql.Open("sqlite", sqliteURI(destination, ""))
+	// Rust's bundled SQLite enforces foreign keys on every connection; an
+	// edit that must not (OpenCode's retain_session) turns them off itself.
+	copyDB, err := sql.Open("sqlite", sqliteURI(destination, "_pragma=foreign_keys(1)"))
 	if err != nil {
 		return err
 	}

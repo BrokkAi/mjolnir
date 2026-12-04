@@ -6,7 +6,6 @@ package core
 
 import (
 	"net/http"
-	"net/mail"
 	"strconv"
 	"strings"
 	"time"
@@ -19,9 +18,8 @@ func ParseRetryAfter(value string, now time.Time) (time.Duration, bool) {
 	if seconds, err := strconv.ParseUint(value, 10, 64); err == nil {
 		return time.Duration(seconds) * time.Second, true
 	}
-	// chrono's parse_from_rfc2822 accepts the RFC 5322 date forms.
-	date, err := mail.ParseDate(value)
-	if err != nil {
+	date, ok := ParseChronoRFC2822(value)
+	if !ok {
 		return 0, false
 	}
 	wait := date.Sub(now)

@@ -1786,7 +1786,7 @@ func TestGoldenDashboardDialogs(t *testing.T) {
 	expectSelected(request(), []int64{23})
 	usage.HandleKey(key(tea.KeyEnter))
 	drawn(usage, 120, 36)
-	usage.HandleKey(backTab)
+	usage.HandleKey(tea.KeyPressMsg{Code: tea.KeyTab, Mod: tea.ModShift})
 	usage.HandleKey(key(' '))
 	weeklyRequest, query, _ := usage.SessionUsageRequest()
 	if !query.IncludeSuspended {

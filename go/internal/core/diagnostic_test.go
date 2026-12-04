@@ -93,6 +93,11 @@ func TestRetryMetadataAndFailureClassification(t *testing.T) {
 		{`{"retryAfter": "45"}`, 45},
 		{`{"details": {"retryAfterMs": 1001}}`, 2},
 		{`{"headers": {"ReTrY-AfTeR": "1.2"}}`, 2},
+		// Not in the Rust test: serde_json keeps the headers in document
+		// order here (preserve_order), and the first spelling read is the
+		// one kept (review of batch 35).
+		{`{"headers": {"retry-after": "20", "Retry-After": "10"}}`, 20},
+		{`{"headers": {"Retry-After": "10", "retry-after": "20"}}`, 10},
 	} {
 		d := TurnDiagnosticFromProvider(diagnosticParse(t, `{"message":"throttled"}`))
 		if d == nil {
@@ -101,6 +106,16 @@ func TestRetryMetadataAndFailureClassification(t *testing.T) {
 		d.enrichRetryAfter(diagnosticParse(t, c.body))
 		if d.RetryAfterSeconds == nil || *d.RetryAfterSeconds != c.seconds {
 			t.Fatalf("%s: retry after = %v", c.body, d.RetryAfterSeconds)
+		}
+	}
+	// Not in the Rust test: Rust's str::parse::<f64> reads a signed nan, a
+	// number that is not finite, so it is neither a delay nor a reset time
+	// (review of batch 35).
+	for _, text := range []string{"-nan", "+NaN"} {
+		signed := TurnDiagnosticFromProvider(diagnosticParse(t, `{"message":"throttled"}`))
+		signed.enrichRetryAfter(diagnosticParse(t, `{"retryAfter": "`+text+`"}`))
+		if signed.RetryAfterSeconds != nil || signed.ResetAt != nil {
+			t.Fatalf("%s: retry after %v, reset at %v", text, signed.RetryAfterSeconds, signed.ResetAt)
 		}
 	}
 	d := TurnDiagnosticFromSessionFailure(diagnosticRecord(t, "unknown", nil,

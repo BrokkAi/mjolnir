@@ -51,7 +51,7 @@ func QuotaScore(windows []client.QuotaWindow, model string, nowSeconds int64) (f
 			score = 0
 		case window.ResetsAtEpochSeconds != nil && window.DurationSeconds != nil && *window.DurationSeconds > 0:
 			duration := *window.DurationSeconds
-			secondsLeft := min(max(quotaSaturatingSubInt64(*window.ResetsAtEpochSeconds, nowSeconds), 0), duration)
+			secondsLeft := min(max(core.SaturatingSubInt64(*window.ResetsAtEpochSeconds, nowSeconds), 0), duration)
 			pace := 100 * float64(secondsLeft) / float64(duration)
 			if pace <= recoveryEpsilon {
 				score = 4
@@ -213,9 +213,9 @@ func LongWindowStop(windows []client.QuotaWindow, model string, explicit *int64,
 		}
 	}
 	if !anyExhausted {
-		return explicit != nil && quotaSaturatingSubInt64(*explicit, nowSeconds) > fiveHours
+		return explicit != nil && core.SaturatingSubInt64(*explicit, nowSeconds) > fiveHours
 	}
-	return weeklyExhausted && (reset == nil || quotaSaturatingSubInt64(*reset, nowSeconds) > fiveHours)
+	return weeklyExhausted && (reset == nil || core.SaturatingSubInt64(*reset, nowSeconds) > fiveHours)
 }
 
 // RecoveryReset: a reset already used for an unsuccessful retry cannot

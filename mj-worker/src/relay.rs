@@ -50,10 +50,12 @@ pub(crate) use reviewer_admission::ReviewerAdmission;
 mod serving;
 mod verdict;
 pub(crate) mod view;
+mod writer;
 use background::{AirTaskEntry, KimiProvisionalTask, KimiTaskEntry, is_agent_output};
 use commands::validate_identifier;
 pub use replay::{DeferredRelayAttach, RelayReplayPlan};
 pub use serving::serve_relay_json_lines;
+pub use writer::RelayWriterClosed;
 #[cfg(test)]
 mod authentication_tests;
 #[cfg(test)]
@@ -283,16 +285,13 @@ fn local_turn_belongs_to(turn: &LocalTurnReport, command_id: &str) -> bool {
         || turn.steered_command_id.as_deref() == Some(command_id)
 }
 
-/// The relay behind its lock. Every change to the relay takes this lock
-/// through [`Self::lock`], so each such release is counted as a possible
-/// change: a connection waiting for one (see
-/// [`mj_core::relay::RelayRequest::WaitForChange`]) wakes and compares what it
-/// is waiting on, without the relay listing its mutations. A waiting
-/// connection reads through [`Self::observe`], which cannot change the relay
-/// and is not counted, so waits never wake one another.
+/// Serialized owner of the durable relay.
 pub struct RelayCell {
-    relay: std::sync::Mutex<DurableRelay>,
+    tx: Option<tokio::sync::mpsc::UnboundedSender<writer::WriterCommand>>,
+    writer_thread: std::sync::Mutex<Option<std::thread::JoinHandle<()>>>,
+    #[cfg_attr(not(unix), allow(dead_code))]
     root: PathBuf,
+    #[cfg_attr(not(unix), allow(dead_code))]
     session_id: String,
     released: tokio::sync::watch::Sender<u64>,
     drain_gate: tokio::sync::watch::Sender<Arc<view::DrainGateSnapshot>>,
@@ -311,12 +310,15 @@ impl RelayCell {
         let root = relay.root().to_path_buf();
         let session_id = relay.operational_state().session_id;
         let drain_gate = tokio::sync::watch::Sender::new(Arc::new(relay.drain_gate_snapshot()));
+        let released = tokio::sync::watch::Sender::new(0);
+        let (tx, thread) = writer::spawn(relay, released.clone(), drain_gate.clone());
         Self {
             root,
             session_id,
             drain_gate,
-            relay: std::sync::Mutex::new(relay),
-            released: tokio::sync::watch::Sender::new(0),
+            tx: Some(tx),
+            writer_thread: std::sync::Mutex::new(Some(thread)),
+            released,
             #[cfg(unix)]
             git_ref_changes: tokio::sync::watch::Sender::new(0),
             #[cfg(unix)]
@@ -328,80 +330,24 @@ impl RelayCell {
         }
     }
 
-    pub fn lock(&self) -> std::sync::LockResult<RelayGuard<'_>> {
-        let released = &self.released;
-        match self.relay.lock() {
-            Ok(guard) => Ok(RelayGuard {
-                guard,
-                released,
-                drain_gate: &self.drain_gate,
-                mutated: false,
-            }),
-            Err(poisoned) => Err(std::sync::PoisonError::new(RelayGuard {
-                guard: poisoned.into_inner(),
-                released,
-                drain_gate: &self.drain_gate,
-                mutated: false,
-            })),
-        }
-    }
-
+    #[cfg_attr(not(unix), allow(dead_code))]
     pub(crate) fn connection_identity(&self) -> (PathBuf, String) {
         (self.root.clone(), self.session_id.clone())
     }
 
+    #[cfg_attr(not(unix), allow(dead_code))]
     pub(crate) fn drain_gate_is_antigravity(&self) -> bool {
         self.drain_gate.borrow().harness_turns == HarnessTurnPolicy::Antigravity
     }
 
+    #[cfg_attr(not(unix), allow(dead_code))]
     pub(crate) fn drain_gate(&self) -> Arc<view::DrainGateSnapshot> {
         self.drain_gate.borrow().clone()
     }
 
-    /// Read the relay without counting as a possible change. The guard only
-    /// reads, so nothing a change wait must see can happen under it.
-    pub fn observe(&self) -> std::sync::LockResult<std::sync::MutexGuard<'_, DurableRelay>> {
-        self.relay.lock()
-    }
-
-    /// Changes on every release of a [`Self::lock`] guard.
+    /// Changes after every write.
     pub fn releases(&self) -> tokio::sync::watch::Receiver<u64> {
         self.released.subscribe()
-    }
-}
-
-pub struct RelayGuard<'a> {
-    guard: std::sync::MutexGuard<'a, DurableRelay>,
-    released: &'a tokio::sync::watch::Sender<u64>,
-    drain_gate: &'a tokio::sync::watch::Sender<Arc<view::DrainGateSnapshot>>,
-    mutated: bool,
-}
-
-impl std::ops::Deref for RelayGuard<'_> {
-    type Target = DurableRelay;
-
-    fn deref(&self) -> &DurableRelay {
-        &self.guard
-    }
-}
-
-impl std::ops::DerefMut for RelayGuard<'_> {
-    fn deref_mut(&mut self) -> &mut DurableRelay {
-        self.mutated = true;
-        &mut self.guard
-    }
-}
-
-impl Drop for RelayGuard<'_> {
-    fn drop(&mut self) {
-        if self.mutated {
-            self.drain_gate
-                .send_if_modified(|current| self.guard.refresh_drain_gate(current));
-        }
-        // A woken waiter takes the lock to look, so it sees this holder's
-        // writes once the mutex guard below is released.
-        self.released
-            .send_modify(|count| *count = count.wrapping_add(1));
     }
 }
 
@@ -2233,6 +2179,7 @@ impl DurableRelay {
         Ok(true)
     }
 
+    #[cfg_attr(not(unix), allow(dead_code))]
     pub(crate) fn pending_text_chunk_deadline(&self) -> Option<std::time::Instant> {
         self.pending_text_chunk
             .as_ref()
@@ -2256,6 +2203,7 @@ impl DurableRelay {
         Ok(())
     }
 
+    #[cfg_attr(not(unix), allow(dead_code))]
     pub(crate) fn flush_for_clean_shutdown(&mut self) -> Result<()> {
         self.flush_pending_text_chunk()?;
         if self.snapshot.acknowledged_through > self.durable_acknowledged_through {
