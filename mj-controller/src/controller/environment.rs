@@ -1198,7 +1198,10 @@ pub(super) fn loss_placement(
     if environment.owner_session_id != session.id
         || environment.placement.project_directory != session.project_directory
         || environment.placement.target_template_id != session.target_template_id
-        || environment.placement.machine_id != session.machine_id
+        || session
+            .machine_id
+            .as_ref()
+            .is_some_and(|machine| environment.placement.machine_id.as_ref() != Some(machine))
     {
         return Ok(None);
     }

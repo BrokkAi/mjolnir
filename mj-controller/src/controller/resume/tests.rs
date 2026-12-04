@@ -6121,6 +6121,9 @@ fn removed_raw_host_previews_the_selected_mirror_without_a_source_probe() {
     let mut stopped = controller.state.sessions[&id].clone();
     stopped.state = SessionState::Stopped;
     stopped.target = None;
+    // Older session records may lack a machine ID even though the retained
+    // environment has the original machine and SSH placement.
+    stopped.machine_id = None;
     crate::database::save_session(&stopped).unwrap();
     controller.state.sessions.insert(id.clone(), stopped);
     let loss = match super::super::environment::classify_target_loss(&controller, &id, &executor)

@@ -98,7 +98,8 @@ pub fn resume_compatibility_with_checkout(
             && session.published_mirror_at_ms.is_some()
             && ((session.state == mj_core::state::SessionState::Stopped
                 && session.target.is_none()
-                && session.machine_id.as_ref().is_some_and(|id| !id.is_local()))
+                && (session.machine_id.as_ref().is_some_and(|id| !id.is_local())
+                    || !config.targets.contains_key(&session.target_template_id)))
                 || matches!(
                     session.target.as_deref(),
                     Some(
