@@ -14089,3 +14089,32 @@ async fn injected_sync_stall_does_not_block_empty_claude_or_codex_hook() {
         holder.join().unwrap();
     }
 }
+
+#[tokio::test]
+async fn coalescing_deadline_flushes_without_another_event() {
+    let temp = tempfile::tempdir().unwrap();
+    let relay = Arc::new(RelayCell::new(
+        DurableRelay::open(temp.path(), SESSION_ID, "test").unwrap(),
+    ));
+    let (event_tx, event_rx) = runtime_event_channel();
+    let (wake_tx, wake_rx) = mpsc::channel(1);
+    let (command_tx, _command_rx) = mpsc::channel(4);
+    let coordinator = mj_core::runtime::spawn(run_relay_coordinator(
+        relay.clone(),
+        event_rx,
+        wake_rx,
+        command_tx,
+    ));
+    event_tx
+        .send(RuntimeEvent::SessionUpdate {
+            update: serde_json::to_value(SessionUpdate::AgentMessageChunk(ContentChunk::new(
+                ContentBlock::from("timer"),
+            )))
+            .unwrap(),
+        })
+        .unwrap();
+    wait_until(|| relay.lock().unwrap().events_after(0, RELAY_EVENT_GENESIS_DIGEST).unwrap().iter().any(|event| matches!(&event.observation, RelayObservation::SessionUpdate { update } if matches!(update.as_ref(), SessionUpdate::AgentMessageChunk(_)))), "coalesced chunk did not flush on its timer").await;
+    drop(event_tx);
+    drop(wake_tx);
+    coordinator.await.unwrap().unwrap();
+}

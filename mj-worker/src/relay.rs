@@ -411,6 +411,13 @@ pub enum NativeSessionHistory {
 /// `RelaySnapshot` is the canonical operational state. Journal spans retain
 /// observations newer than the durable controller acknowledgement. Operation-owned
 /// command receipts survive separately until their consumers finish.
+struct BufferedSessionChunk {
+    command_id: Option<String>,
+    update: SessionUpdate,
+    buffered_bytes: usize,
+    first_buffered_at: std::time::Instant,
+}
+
 pub struct DurableRelay {
     active_hook_lease: Option<mj_core::relay::MailboxHookLease>,
     // Process-local measurements; relay mutations are serialized by RelayCell.
@@ -465,6 +472,9 @@ pub struct DurableRelay {
     /// permits a `PostToolUse` delivery.
     mailbox_delivery_mode: Option<mj_core::mailbox::MailboxDeliveryMode>,
     snapshot: RelaySnapshot,
+    durable_acknowledged_through: u64,
+    acknowledgement_gc_pending: bool,
+    pending_text_chunk: Option<BufferedSessionChunk>,
     /// The running turn's report span and last assistant message segment.
     /// Process-local: a restart reconstructs what it can from `hot_events`,
     /// and defers a turn whose start is no longer retained.
@@ -1370,6 +1380,9 @@ impl DurableRelay {
                 .map(|harness| SteeringDeliveryMode::for_harness(harness, false))
                 .unwrap_or_default(),
             mailbox_delivery_mode: None,
+            durable_acknowledged_through: snapshot.acknowledged_through,
+            acknowledgement_gc_pending: snapshot.acknowledged_through > 0,
+            pending_text_chunk: None,
             snapshot,
             active_hook_lease: None,
             local_turn: LocalTurnReport::default(),
@@ -2349,6 +2362,11 @@ impl DurableRelay {
         {
             self.consume_claude_stop_acknowledgement(Some(session_id), update);
         }
+        if let RelayObservation::SessionUpdate { update } = &observation
+            && self.buffer_session_text(None, update.as_ref())?
+        {
+            return Ok(self.snapshot.latest_ordinal);
+        }
         let acp_ready = match &observation {
             RelayObservation::SessionConfigured { .. } => Some(true),
             RelayObservation::AgentInitialized { .. }
@@ -2374,6 +2392,105 @@ impl DurableRelay {
             self.session_setup = setup;
         }
         Ok(ordinal)
+    }
+
+    fn buffer_session_text(
+        &mut self,
+        command_id: Option<&str>,
+        update: &SessionUpdate,
+    ) -> Result<bool> {
+        const COALESCE_FLUSH_BYTES: usize = 16 * 1024;
+        let chunk = match update {
+            SessionUpdate::AgentMessageChunk(chunk) | SessionUpdate::AgentThoughtChunk(chunk)
+                if matches!(&chunk.content, ContentBlock::Text(_)) =>
+            {
+                chunk
+            }
+            _ => return Ok(false),
+        };
+        let ContentBlock::Text(new_text) = &chunk.content else {
+            unreachable!();
+        };
+        let bytes = new_text.text.len();
+        let merged = if let Some(pending) = self.pending_text_chunk.as_mut() {
+            let old = match (&mut pending.update, update) {
+                (SessionUpdate::AgentMessageChunk(old), SessionUpdate::AgentMessageChunk(_))
+                | (SessionUpdate::AgentThoughtChunk(old), SessionUpdate::AgentThoughtChunk(_))
+                    if pending.command_id.as_deref() == command_id =>
+                {
+                    Some(old)
+                }
+                _ => None,
+            };
+            if let Some(old) = old
+                && pending.buffered_bytes.saturating_add(bytes) <= COALESCE_FLUSH_BYTES
+                && old.message_id == chunk.message_id
+                && old.meta == chunk.meta
+                && let ContentBlock::Text(old_text) = &mut old.content
+                && old_text.annotations == new_text.annotations
+                && old_text.meta == new_text.meta
+            {
+                old_text.text.push_str(&new_text.text);
+                pending.buffered_bytes += bytes;
+                true
+            } else {
+                false
+            }
+        } else {
+            false
+        };
+        if !merged {
+            self.flush_pending_text_chunk()?;
+            if bytes >= COALESCE_FLUSH_BYTES {
+                return Ok(false);
+            }
+            self.pending_text_chunk = Some(BufferedSessionChunk {
+                command_id: command_id.map(str::to_owned),
+                update: update.clone(),
+                buffered_bytes: bytes,
+                first_buffered_at: std::time::Instant::now(),
+            });
+        }
+        if self
+            .pending_text_chunk
+            .as_ref()
+            .is_some_and(|p| p.buffered_bytes >= COALESCE_FLUSH_BYTES)
+        {
+            self.flush_pending_text_chunk()?;
+        }
+        Ok(true)
+    }
+
+    pub(crate) fn pending_text_chunk_deadline(&self) -> Option<std::time::Instant> {
+        self.pending_text_chunk
+            .as_ref()
+            .map(|pending| pending.first_buffered_at + std::time::Duration::from_millis(50))
+    }
+
+    pub(crate) fn flush_pending_text_chunk(&mut self) -> Result<()> {
+        if let Some(pending) = self.pending_text_chunk.take() {
+            let before = self.snapshot.latest_ordinal;
+            let result = self.append_relay_event(
+                pending.command_id.as_deref(),
+                RelayObservation::SessionUpdate {
+                    update: Box::new(pending.update.clone()),
+                },
+            );
+            if result.is_err() && self.snapshot.latest_ordinal == before {
+                self.pending_text_chunk = Some(pending);
+            }
+            result?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn flush_for_clean_shutdown(&mut self) -> Result<()> {
+        self.flush_pending_text_chunk()?;
+        if self.snapshot.acknowledged_through > self.durable_acknowledged_through {
+            self.persist_snapshot()?;
+        }
+        self.finish_acknowledgement_gc()?;
+        Ok(())
     }
 
     pub fn record_session_update(&mut self, mut update: SessionUpdate) -> Result<u64> {

@@ -410,6 +410,13 @@ fn run_relay_coordinator(
             }
             let mailbox_lease_wake_at =
                 mailbox_lease_timer.map_or_else(tokio::time::Instant::now, |(_, wake)| wake);
+            let text_deadline = relay
+                .lock()
+                .expect("relay state lock poisoned")
+                .pending_text_chunk_deadline();
+            let text_wake_at = text_deadline
+                .map(tokio::time::Instant::from_std)
+                .unwrap_or_else(tokio::time::Instant::now);
             let unanswered_stop = relay
                 .lock()
                 .expect("relay state lock poisoned")
@@ -555,6 +562,9 @@ fn run_relay_coordinator(
                         session_configuration.is_ready(),
                         &mut user_shells,
                     )?;
+                }
+                _ = tokio::time::sleep_until(text_wake_at), if text_deadline.is_some() => {
+                    relay.lock().expect("relay state lock poisoned").flush_pending_text_chunk()?;
                 }
                 _ = tokio::time::sleep_until(mailbox_lease_wake_at), if mailbox_lease_deadline.is_some() && !held => {
                     let deadline = mailbox_lease_deadline.expect("guarded mailbox lease timer");

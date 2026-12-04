@@ -9449,6 +9449,7 @@ fn mailbox_reopen_keeps_latest_instructions_without_the_previous_reply() {
             .unwrap(),
         )
         .unwrap();
+    relay.flush_pending_text_chunk().unwrap();
     drop(relay);
     let mut relay = DurableRelay::open(temp.path(), SESSION, "mailbox-with-output").unwrap();
     assert_eq!(evidence(&relay).assistant_text_tail, "mailbox prefix");
@@ -9461,6 +9462,7 @@ fn mailbox_reopen_keeps_latest_instructions_without_the_previous_reply() {
             .unwrap(),
         )
         .unwrap();
+    relay.flush_pending_text_chunk().unwrap();
     assert_eq!(
         evidence(&relay).assistant_text_tail,
         "mailbox prefix plus suffix"
@@ -9478,6 +9480,7 @@ fn mailbox_reopen_keeps_latest_instructions_without_the_previous_reply() {
             .unwrap(),
         )
         .unwrap();
+    relay.flush_pending_text_chunk().unwrap();
     drop(relay);
     let mut relay = DurableRelay::open(temp.path(), SESSION, "mailbox-after-thought").unwrap();
     relay
@@ -9488,6 +9491,7 @@ fn mailbox_reopen_keeps_latest_instructions_without_the_previous_reply() {
             .unwrap(),
         )
         .unwrap();
+    relay.flush_pending_text_chunk().unwrap();
     assert_eq!(evidence(&relay).assistant_text_tail, "new reply");
 }
 
@@ -10254,7 +10258,7 @@ fn relay_timing_persistence_counters_track_mailbox_chunks_and_acknowledgements()
         .unwrap();
     assert_eq!(
         relay.timing.agent_message_chunk_appends,
-        before.agent_message_chunk_appends + 1
+        before.agent_message_chunk_appends
     );
     submit_relay(
         &mut relay,
@@ -10262,6 +10266,10 @@ fn relay_timing_persistence_counters_track_mailbox_chunks_and_acknowledgements()
         RelayCommand::DeliverMailboxEvent {
             event: mailbox_fixture_event("timing", false),
         },
+    );
+    assert_eq!(
+        relay.timing.agent_message_chunk_appends,
+        before.agent_message_chunk_appends + 1
     );
     let (_, count, lease) = request_mailbox_drain_for_test(&mut relay, "drain");
     assert_eq!(count, 1);
@@ -10283,7 +10291,7 @@ fn relay_timing_persistence_counters_track_mailbox_chunks_and_acknowledgements()
     assert!(matches!(response.body, RelayResponseBody::Ok { .. }));
     assert_eq!(
         relay.timing.acknowledge_snapshot_persists,
-        before.acknowledge_snapshot_persists + 1
+        before.acknowledge_snapshot_persists
     );
 }
 
