@@ -2023,7 +2023,7 @@ func BuildCrossRoleReservePlan(
 			}
 			scale := benchmarkScale(powerRanking, target, bucket.Model, harness)
 			scaled := bucket
-			scaled.PricedUsd *= scale
+			scaled.PricedUsd = float64(scaled.PricedUsd * scale)
 			entry := groupBuckets.Entry(key)
 			*entry = append(*entry, scaled)
 		}
@@ -2144,7 +2144,7 @@ func BuildCrossRoleReservePlan(
 		poolCensored[pool.Identity] = hours
 	}
 
-	nowMs := quotaSaturatingMulInt64(nowSeconds, 1000)
+	nowMs := core.SaturatingMulInt64(nowSeconds, 1000)
 	var lpPools []ReserveLpPool
 	lpIndexOf := map[int]int{}
 	for index, pool := range pools {

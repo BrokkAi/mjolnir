@@ -809,21 +809,21 @@ type NativeUsage struct {
 }
 
 func (u *NativeUsage) add(other NativeUsage) {
-	u.inputOther = kimiSaturatingAdd(u.inputOther, other.inputOther)
-	u.output = kimiSaturatingAdd(u.output, other.output)
-	u.cacheRead = kimiSaturatingAdd(u.cacheRead, other.cacheRead)
-	u.cacheCreation = kimiSaturatingAdd(u.cacheCreation, other.cacheCreation)
+	u.inputOther = core.SaturatingAddUint64(u.inputOther, other.inputOther)
+	u.output = core.SaturatingAddUint64(u.output, other.output)
+	u.cacheRead = core.SaturatingAddUint64(u.cacheRead, other.cacheRead)
+	u.cacheCreation = core.SaturatingAddUint64(u.cacheCreation, other.cacheCreation)
 }
 
 // tokenUsage converts the payload: Kimi counts cache reads and cache writes
 // outside `inputOther`; every other harness reports one input figure that
 // contains them.
 func (u NativeUsage) tokenUsage() core.TokenUsage {
-	input := kimiSaturatingAdd(kimiSaturatingAdd(u.inputOther, u.cacheRead), u.cacheCreation)
+	input := core.SaturatingAddUint64(core.SaturatingAddUint64(u.inputOther, u.cacheRead), u.cacheCreation)
 	cacheRead, cacheCreation := u.cacheRead, u.cacheCreation
 	return core.TokenUsage{
 		Scope:        core.UsageScopeTurn,
-		TotalTokens:  kimiSaturatingAdd(input, u.output),
+		TotalTokens:  core.SaturatingAddUint64(input, u.output),
 		InputTokens:  input,
 		OutputTokens: u.output,
 		// Kimi counts thinking inside its output tokens and reports no
@@ -831,14 +831,6 @@ func (u NativeUsage) tokenUsage() core.TokenUsage {
 		CachedReadTokens:  &cacheRead,
 		CachedWriteTokens: &cacheCreation,
 	}
-}
-
-// kimiSaturatingAdd is u64::saturating_add.
-func kimiSaturatingAdd(a, b uint64) uint64 {
-	if a+b < a {
-		return ^uint64(0)
-	}
-	return a + b
 }
 
 func turnTokenUsage(byModel map[string]NativeUsage, unreadable bool) core.TokenUsage {

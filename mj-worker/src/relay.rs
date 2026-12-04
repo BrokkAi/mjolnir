@@ -70,7 +70,7 @@ use std::sync::atomic::{AtomicI64, Ordering};
 use agent_client_protocol::v1::schema::{ContentBlock, SessionUpdate};
 use anyhow::{Context, Result, anyhow, bail};
 
-use journal::{JournalReadMode, read_restored_relay_seed, visit_relay_journal_file};
+use journal::read_restored_relay_seed;
 use mj_checkpoint::archive::CanonicalQueuedCommandKind;
 use mj_core::clock::epoch_millis;
 /// Whether this relay models turns the harness starts on its own.
@@ -562,11 +562,6 @@ pub struct DurableRelay {
     /// The background work the relay last saw, to tell work that starts from
     /// work already running. See `checkpoint_hold`.
     known_background_work: BTreeSet<String>,
-    /// Benchmark aid: stage and persist a snapshot on every append, the way
-    /// the relay did before transcript appends were amortized, so both
-    /// policies can be timed in one process.
-    #[cfg(test)]
-    stage_snapshot_every_append: bool,
 }
 
 #[derive(Default, Clone, Copy)]
@@ -579,7 +574,6 @@ pub(crate) struct RelayTiming {
     pub(crate) snapshot_persist_us: u128,
     pub(crate) journal_appends: u64,
     pub(crate) snapshot_persists: u64,
-    pub(crate) segment_seals: u64,
     pub(crate) acknowledge_snapshot_persists: u64,
     pub(crate) drain_mailbox_persists: u64,
     pub(crate) ack_mailbox_persists: u64,
@@ -1079,8 +1073,6 @@ impl DurableRelay {
             cut_spoiled_for: None,
             checkpoint_mailbox_text: None,
             known_background_work: BTreeSet::new(),
-            #[cfg(test)]
-            stage_snapshot_every_append: false,
         };
         // Startup already reads the active journal into the bounded hot window.
         // Reuse it: old sealed history must not make worker startup slow or fail.
@@ -1952,13 +1944,18 @@ impl DurableRelay {
         {
             return Ok(());
         }
-        let old_evidence = self.snapshot.native_use_evidence.clone();
-        self.snapshot.native_session_used = true;
-        self.snapshot.record_native_use(NativeSessionUse::Used);
-        if self.snapshot.native_use_evidence != old_evidence {
-            self.spoil_checkpoint_cut()?;
+        let mut next = self.snapshot.clone();
+        next.native_session_used = true;
+        next.record_native_use(NativeSessionUse::Used);
+        // Mark any ready checkpoint cut spoiled before persistence can fail so
+        // an already-used native session cannot be archived as unused.
+        if next.native_use_evidence != self.snapshot.native_use_evidence
+            && self.snapshot.checkpoint_ready_through.is_some()
+            && let Some(barrier) = self.snapshot.checkpoint_barrier.clone()
+        {
+            self.cut_spoiled_for = Some(barrier);
         }
-        self.persist_snapshot()
+        self.commit_snapshot(next)
     }
 
     /// Journal an observation. While a checkpoint barrier holds its cut, one
@@ -2981,6 +2978,14 @@ impl DurableRelay {
 
 #[cfg(test)]
 pub(crate) mod test_support {
+    pub(crate) fn persist_relay_snapshot(
+        root: &std::path::Path,
+        snapshot: &mj_core::relay::RelaySnapshot,
+    ) -> anyhow::Result<()> {
+        let body = serde_json::to_vec(snapshot)?;
+        mj_core::config::atomic_write_existing(&root.join(super::RELAY_STATE_FILE), &body)
+    }
+
     use super::*;
 
     pub(crate) fn export_legacy_root(relay: DurableRelay) {

@@ -1,28 +1,14 @@
-//! Durable storage for the relay: the on-disk journal of sealed and active
-//! segments, snapshot persistence, restart recovery, and the parts of
-//! `DurableRelay` that make an event or a snapshot durable before it is
-//! acknowledged to a caller.
+//! Durable relay event and snapshot commits.
 
 /// Terminal command ids kept past journal acknowledgement so a retried
 /// submit with a known id is answered from the ledger instead of re-run.
 pub(crate) const RETAINED_TERMINAL_COMMANDS: usize = mj_core::relay::RELAY_RETRY_ID_RETENTION;
 
-use std::fs::{self, File, OpenOptions};
-use std::io::BufRead;
-#[cfg(test)]
-use std::io::Write;
-use std::ops::ControlFlow;
+use std::fs;
 use std::path::Path;
-#[cfg(test)]
-use std::path::PathBuf;
 
 use agent_client_protocol::v1::schema::{SessionUpdate, ToolCallContent};
 use anyhow::{Context, Result, anyhow, bail};
-#[cfg(test)]
-use flate2::Compression;
-use flate2::read::GzDecoder;
-#[cfg(test)]
-use flate2::write::GzEncoder;
 
 use mj_core::activity::ForegroundOwner;
 use mj_core::clock::epoch_millis;
@@ -31,9 +17,8 @@ use mj_core::clock::epoch_millis;
 use super::snapshot::validate_relay_event;
 use super::snapshot::{
     RELAY_EVENT_FORMAT_V2, RelayCommand, RelayCommandOutcome, RelayDispatchState, RelayEvent,
-    RelayObservation, RelaySnapshot, apply_relay_event, clamp_observation, ensure_byte_budget,
-    ensure_serialized_budget, observation_changes_state, relay_event_digest,
-    validate_relay_event_self,
+    RelayObservation, RelaySnapshot, clamp_observation, ensure_byte_budget,
+    ensure_serialized_budget, relay_event_digest, validate_relay_digest,
 };
 use super::{
     DurableRelay, RELAY_EVENT_BYTE_BUDGET, RELAY_EVENT_ENVELOPE_RESERVE, RELAY_HOT_EVENT_CAPACITY,
@@ -41,323 +26,6 @@ use super::{
 };
 #[cfg(test)]
 use super::{RELAY_ACTIVE_SEGMENT, RELAY_JOURNAL_DIR, RELAY_STATE_FILE};
-
-/// Journal segments hold the full session transcript; create them owner-only
-/// the way credentials and checkpoint archives are created.
-#[cfg(test)]
-fn owner_only_create_options() -> OpenOptions {
-    let options = OpenOptions::new();
-    #[cfg(unix)]
-    let options = {
-        use std::os::unix::fs::OpenOptionsExt;
-        let mut options = options;
-        options.mode(0o600);
-        options
-    };
-    options
-}
-
-#[derive(Debug, Clone)]
-pub(crate) struct RelayJournalSpan {
-    #[cfg(test)]
-    pub(crate) path: PathBuf,
-    /// Physical first ordinal in `path`; it may precede `after_ordinal` when a
-    /// crash left an overlapping active/sealed copy.
-    pub(crate) file_first_ordinal: u64,
-    pub(crate) file_last_ordinal: u64,
-}
-
-/// Persist the snapshot without ever recreating the worker root. Session
-/// teardown deletes that directory while this daemon may still be alive, and a
-/// recreated root holding only a snapshot cannot be reopened: its frontier
-/// would run ahead of a journal that no longer exists.
-#[cfg(test)]
-pub(crate) fn persist_relay_snapshot(root: &Path, snapshot: &RelaySnapshot) -> Result<()> {
-    let body = serde_json::to_vec(snapshot)?;
-    mj_core::config::atomic_write_existing(&root.join(RELAY_STATE_FILE), &body)
-}
-
-#[cfg(test)]
-fn seal_active_relay_segment(journal: &Path, metadata: &mut RelayJournalSpan) -> Result<()> {
-    let active = journal.join(RELAY_ACTIVE_SEGMENT);
-    let sealed_name = format!(
-        "segment-{:020}-{:020}.jsonl.gz",
-        metadata.file_first_ordinal, metadata.file_last_ordinal
-    );
-    let temporary = journal.join(format!("{sealed_name}.new"));
-    let destination = journal.join(sealed_name);
-    let file = owner_only_create_options()
-        .create(true)
-        .truncate(true)
-        .write(true)
-        .open(&temporary)?;
-    let mut encoder = GzEncoder::new(file, Compression::default());
-    visit_relay_journal_file(&active, JournalReadMode::Strict, |event, _| {
-        serde_json::to_writer(&mut encoder, &event)?;
-        encoder.write_all(b"\n")?;
-        Ok(ControlFlow::Continue(()))
-    })?;
-    let file = encoder.finish()?;
-    file.sync_all()?;
-    fs::rename(&temporary, &destination)?;
-    // The sealed copy must be durable before the active segment is replaced.
-    sync_directory(journal)?;
-
-    let replacement = journal.join("active.jsonl.new");
-    let file = owner_only_create_options()
-        .create(true)
-        .truncate(true)
-        .write(true)
-        .open(&replacement)?;
-    file.sync_all()?;
-    fs::rename(&replacement, active)?;
-    // From this point the live active path is empty. Publish the sealed path
-    // in memory before the final directory sync so even a reported sync error
-    // cannot make a subsequent retry append against stale file metadata.
-    metadata.path = destination;
-    sync_directory(journal)
-}
-
-#[cfg(test)]
-fn inspect_relay_journal_file(
-    path: &Path,
-    repair_partial_tail: bool,
-) -> Result<Option<RelayJournalSpan>> {
-    let mut first: Option<RelayEvent> = None;
-    let mut previous: Option<RelayEvent> = None;
-    let mode = if repair_partial_tail {
-        JournalReadMode::RepairTail
-    } else {
-        JournalReadMode::Strict
-    };
-    visit_relay_journal_file(path, mode, |event, encoded_len| {
-        ensure_byte_budget(encoded_len, RELAY_EVENT_BYTE_BUDGET, "relay event")?;
-        if let Some(previous) = &previous {
-            validate_relay_event(previous.ordinal, &previous.digest, &event)
-                .with_context(|| format!("validate relay journal {}", path.display()))?;
-        } else {
-            validate_relay_event_self(&event)
-                .with_context(|| format!("validate relay journal {}", path.display()))?;
-            first = Some(event.clone());
-        }
-        previous = Some(event);
-        Ok(ControlFlow::Continue(()))
-    })?;
-    Ok(first.zip(previous).map(|(first, last)| RelayJournalSpan {
-        #[cfg(test)]
-        path: path.to_owned(),
-        file_first_ordinal: first.ordinal,
-        file_last_ordinal: last.ordinal,
-    }))
-}
-
-pub(in crate::relay) fn sealed_relay_journal_metadata(path: &Path) -> Result<RelayJournalSpan> {
-    let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
-        bail!("relay segment has a non-UTF-8 name: {}", path.display());
-    };
-    let Some(range) = name
-        .strip_prefix("segment-")
-        .and_then(|name| name.strip_suffix(".jsonl.gz"))
-    else {
-        bail!("invalid sealed relay segment name {}", path.display());
-    };
-    let Some((first, last)) = range.split_once('-') else {
-        bail!("invalid sealed relay segment range {}", path.display());
-    };
-    let first = first
-        .parse::<u64>()
-        .with_context(|| format!("parse first ordinal from {}", path.display()))?;
-    let last = last
-        .parse::<u64>()
-        .with_context(|| format!("parse last ordinal from {}", path.display()))?;
-    if first == 0 || first > last {
-        bail!("invalid sealed relay segment range {first}-{last}");
-    }
-    Ok(RelayJournalSpan {
-        #[cfg(test)]
-        path: path.to_owned(),
-        file_first_ordinal: first,
-        file_last_ordinal: last,
-    })
-}
-
-pub(crate) fn visit_relay_journal_file(
-    path: &Path,
-    mode: JournalReadMode,
-    mut visitor: impl FnMut(RelayEvent, usize) -> Result<ControlFlow<()>>,
-) -> Result<Vec<RelayJournalGap>> {
-    if !path.exists() {
-        return Ok(Vec::new());
-    }
-    let compressed = path.extension().is_some_and(|extension| extension == "gz");
-    if compressed {
-        let file = File::open(path).with_context(|| format!("open {}", path.display()))?;
-        let decoder = GzDecoder::new(file);
-        let mut reader = std::io::BufReader::new(decoder);
-        let scan = visit_relay_journal_reader(
-            path,
-            &mut reader,
-            mode.without_tail_repair(),
-            &mut visitor,
-        )?;
-        return Ok(scan.gaps);
-    }
-
-    let file = File::open(path).with_context(|| format!("open {}", path.display()))?;
-    let mut reader = std::io::BufReader::new(file);
-    let scan = visit_relay_journal_reader(path, &mut reader, mode, &mut visitor)?;
-    drop(reader);
-    if let Some(valid_len) = scan.truncate_to {
-        let file = OpenOptions::new()
-            .write(true)
-            .open(path)
-            .with_context(|| format!("open torn relay journal {}", path.display()))?;
-        file.set_len(valid_len)?;
-        file.sync_data()?;
-        if let Some(parent) = path.parent() {
-            sync_directory(parent)?;
-        }
-    }
-    Ok(scan.gaps)
-}
-
-/// How a journal file is read when a record does not parse.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) enum JournalReadMode {
-    /// Read-only and strict: an unparseable terminated record aborts the scan.
-    /// A torn tail (no trailing newline) stops cleanly without touching the file.
-    Strict,
-    /// Startup repair of the live active segment: like `Strict`, but a torn tail
-    /// is truncated to the last complete record.
-    RepairTail,
-    /// Recovery: an unparseable terminated record is skipped and recorded as a
-    /// byte gap; the scan recovers every intact record either side of it. A torn
-    /// tail stops cleanly (never truncates — recovery is read-only).
-    Recover,
-}
-
-impl JournalReadMode {
-    /// Tail repair is meaningless for a compressed sealed segment (its bytes are
-    /// gzip-framed and immutable), so drop it there while keeping recovery.
-    fn without_tail_repair(self) -> Self {
-        match self {
-            JournalReadMode::RepairTail => JournalReadMode::Strict,
-            other => other,
-        }
-    }
-}
-
-/// A run of unrecoverable bytes skipped during `Recover` — one or more corrupt
-/// records. The surrounding good records are recovered; the caller correlates
-/// the byte range with ordinals from the events it did receive.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct RelayJournalGap {
-    pub(crate) byte_offset: u64,
-    pub(crate) byte_len: usize,
-}
-
-struct RelayJournalScan {
-    truncate_to: Option<u64>,
-    gaps: Vec<RelayJournalGap>,
-}
-
-fn visit_relay_journal_reader(
-    path: &Path,
-    reader: &mut impl BufRead,
-    mode: JournalReadMode,
-    visitor: &mut impl FnMut(RelayEvent, usize) -> Result<ControlFlow<()>>,
-) -> Result<RelayJournalScan> {
-    let mut line = Vec::new();
-    let mut complete_bytes = 0_u64;
-    let mut gaps = Vec::new();
-    loop {
-        let (consumed, terminated) = read_bounded_line(reader, &mut line, RELAY_EVENT_BYTE_BUDGET)
-            .with_context(|| format!("read relay journal {}", path.display()))?;
-        if consumed == 0 {
-            return Ok(RelayJournalScan {
-                truncate_to: None,
-                gaps,
-            });
-        }
-        if !terminated {
-            // A line with no trailing newline is a partial or in-flight append,
-            // never a committed event: `append_relay_event` writes each record
-            // and its newline in a single call. Stop at the last complete
-            // record instead of parsing the torn bytes (which fails with an
-            // "EOF while parsing" error). Repair mode truncates the torn tail;
-            // every other mode leaves the file untouched for the writer to
-            // finish.
-            return Ok(RelayJournalScan {
-                truncate_to: (mode == JournalReadMode::RepairTail).then_some(complete_bytes),
-                gaps,
-            });
-        }
-        let record_offset = complete_bytes;
-        complete_bytes = complete_bytes
-            .checked_add(u64::try_from(consumed).context("relay journal length overflow")?)
-            .ok_or_else(|| anyhow!("relay journal length overflow"))?;
-        if line.is_empty() {
-            continue;
-        }
-        let event = match serde_json::from_slice(&line) {
-            Ok(event) => event,
-            Err(error) => {
-                // A terminated record that will not parse is unrecoverable. In
-                // recovery, skip it so its corruption cannot poison the intact
-                // records around it; otherwise fail as before.
-                if mode == JournalReadMode::Recover {
-                    tracing::warn!(
-                        journal = %path.display(),
-                        byte_offset = record_offset,
-                        bytes = line.len(),
-                        %error,
-                        "skipping unparseable relay journal record during recovery",
-                    );
-                    gaps.push(RelayJournalGap {
-                        byte_offset: record_offset,
-                        byte_len: line.len(),
-                    });
-                    continue;
-                }
-                return Err(anyhow::Error::new(error)).with_context(|| {
-                    format!(
-                        "parse relay journal {} at byte offset {record_offset}",
-                        path.display()
-                    )
-                });
-            }
-        };
-        // A record that parses but whose bytes were altered fails to recompute
-        // its own digest. In recovery that is corruption too — skip it so a
-        // flipped byte cannot be served as a valid but wrong record, and so it
-        // cannot poison its neighbours. Strict/RepairTail leave this to the
-        // caller's own validation, as before.
-        if mode == JournalReadMode::Recover
-            && let Err(error) = validate_relay_event_self(&event)
-        {
-            tracing::warn!(
-                journal = %path.display(),
-                byte_offset = record_offset,
-                bytes = line.len(),
-                %error,
-                "skipping relay journal record that failed self-validation during recovery",
-            );
-            gaps.push(RelayJournalGap {
-                byte_offset: record_offset,
-                byte_len: line.len(),
-            });
-            continue;
-        }
-        if visitor(event, line.len())?.is_break() {
-            return Ok(RelayJournalScan {
-                truncate_to: None,
-                gaps,
-            });
-        }
-    }
-}
-
-use mj_core::relay::protocol::read_bounded_line;
 
 pub(crate) fn read_restored_relay_seed(root: &Path) -> Result<Option<RestoredRelaySeed>> {
     let path = restored_relay_seed_path(root);
@@ -371,8 +39,6 @@ pub(crate) fn read_restored_relay_seed(root: &Path) -> Result<Option<RestoredRel
         .with_context(|| format!("validate {}", path.display()))?;
     Ok(Some(seed))
 }
-
-use mj_core::config::sync_directory;
 
 impl DurableRelay {
     #[cfg(test)]
@@ -459,6 +125,7 @@ impl DurableRelay {
                 "steering is leased to a tool hook"
             );
         }
+        validate_relay_digest(&self.snapshot.latest_digest, "relay latest digest")?;
         let ordinal = self
             .snapshot
             .latest_ordinal
@@ -490,12 +157,17 @@ impl DurableRelay {
         };
         let encoded = serde_json::to_vec(&event).context("serialize relay event")?;
         ensure_byte_budget(encoded.len(), RELAY_EVENT_BYTE_BUDGET, "relay event")?;
-        let stage_snapshot = self.stages_snapshot(&event.observation);
-        let start = std::time::Instant::now();
-        let mut next_snapshot = self.snapshot.clone();
-        apply_relay_event(&mut next_snapshot, &event)?;
-        self.timing.stage_clone_us += start.elapsed().as_micros();
-        if stage_snapshot {
+        let next_snapshot = if let Some(stateful) = event.observation.stateful() {
+            let start = std::time::Instant::now();
+            let mut next_snapshot = self.snapshot.clone();
+            next_snapshot.apply_stateful_observation(
+                stateful,
+                event.ordinal,
+                event.recorded_at_ms,
+                &event.digest,
+            )?;
+            next_snapshot.advance_frontier(event.ordinal, event.digest.clone());
+            self.timing.stage_clone_us += start.elapsed().as_micros();
             let start = std::time::Instant::now();
             ensure_serialized_budget(
                 &next_snapshot.operational_state(),
@@ -503,16 +175,35 @@ impl DurableRelay {
                 "relay operational state",
             )?;
             self.timing.budget_serialize_us += start.elapsed().as_micros();
-        }
-        let start = std::time::Instant::now();
-        self.commit_image(&mut next_snapshot, std::slice::from_ref(&event))?;
-        self.timing.journal_sync_us += start.elapsed().as_micros();
-        self.timing.journal_appends += 1;
-        if matches!(&event.observation, RelayObservation::SessionUpdate { update } if matches!(update.as_ref(), SessionUpdate::AgentMessageChunk(_)))
-        {
-            self.timing.agent_message_chunk_appends += 1;
-        }
-        mj_core::test_hooks::reach_test_hook("journal_append_before_snapshot_publication")?;
+            let start = std::time::Instant::now();
+            self.commit_image(&mut next_snapshot, std::slice::from_ref(&event))?;
+            self.timing.journal_sync_us += start.elapsed().as_micros();
+            self.timing.journal_appends += 1;
+            if matches!(&event.observation, RelayObservation::SessionUpdate { update } if matches!(update.as_ref(), SessionUpdate::AgentMessageChunk(_)))
+            {
+                self.timing.agent_message_chunk_appends += 1;
+            }
+            mj_core::test_hooks::reach_test_hook("journal_append_before_snapshot_publication")?;
+            Some(next_snapshot)
+        } else {
+            debug_assert!(!hook_ack);
+            let previous_ordinal = self.snapshot.latest_ordinal;
+            let previous_digest = self.snapshot.latest_digest.clone();
+            self.snapshot
+                .advance_frontier(event.ordinal, event.digest.clone());
+            let start = std::time::Instant::now();
+            self.commit_frontier_image(&event)?;
+            self.timing.journal_sync_us += start.elapsed().as_micros();
+            self.timing.journal_appends += 1;
+            if let Err(error) =
+                mj_core::test_hooks::reach_test_hook("journal_append_before_snapshot_publication")
+            {
+                self.snapshot
+                    .advance_frontier(previous_ordinal, previous_digest);
+                return Err(error);
+            }
+            None
+        };
 
         // A delivered steer terminalizes its queued prompt. Capture the summary
         // before publishing the snapshot that drops terminal execution bodies.
@@ -536,8 +227,10 @@ impl DurableRelay {
         }
         let previous_native_session_id = self.snapshot.native_session_id.clone();
         let previous_assessment = self.snapshot.assessment.clone();
-        self.retire_tools_at_boundary(&next_snapshot, &event.observation);
-        self.snapshot = next_snapshot;
+        if let Some(next_snapshot) = next_snapshot {
+            self.retire_tools_at_boundary(&next_snapshot, &event.observation);
+            self.snapshot = next_snapshot;
+        }
         if hook_ack {
             self.active_hook_lease = None;
         }
@@ -762,13 +455,49 @@ impl DurableRelay {
         }
     }
 
-    /// Whether appending this observation has to stage and persist a snapshot.
-    fn stages_snapshot(&self, observation: &RelayObservation) -> bool {
-        #[cfg(test)]
-        if self.stage_snapshot_every_append {
-            return true;
+    fn prune_for_commit(working: &mut RelaySnapshot, through: Option<u64>) {
+        if let Some(through) = through {
+            for command_id in Self::prunable_command_ids(working, through) {
+                working.handled_commands.remove(&command_id);
+                working.dispatches.remove(&command_id);
+            }
         }
-        observation_changes_state(observation)
+    }
+
+    fn finish_image_commit(
+        &mut self,
+        result: std::result::Result<u64, db::RelayCommitError>,
+        through: Option<u64>,
+        acknowledged_through: u64,
+        acknowledged_digest: String,
+        restore_on_fatal: bool,
+    ) -> Result<()> {
+        match result {
+            Ok(_) => {
+                self.durable_acknowledged_through = acknowledged_through;
+                self.acknowledgement_gc_pending = false;
+                if let Some(through) = through {
+                    self.hot_events.retain(|event| event.ordinal > through);
+                }
+                Ok(())
+            }
+            Err(error) => {
+                if matches!(error, db::RelayCommitError::WriteRolledBack(_)) || restore_on_fatal {
+                    self.snapshot = (*self.db.committed_snapshot()).clone();
+                    if acknowledged_through > self.snapshot.acknowledged_through {
+                        self.snapshot.acknowledged_through = acknowledged_through;
+                        self.snapshot.acknowledged_digest = acknowledged_digest;
+                    }
+                }
+                match error {
+                    db::RelayCommitError::WriteRolledBack(error) => Err(error),
+                    db::RelayCommitError::FsyncFatal(error) => {
+                        self.fatal_sync_error = Some(format!("{error:#}"));
+                        Err(error)
+                    }
+                }
+            }
+        }
     }
 
     fn commit_image(&mut self, working: &mut RelaySnapshot, events: &[RelayEvent]) -> Result<()> {
@@ -778,36 +507,39 @@ impl DurableRelay {
         let through = (self.acknowledgement_gc_pending
             || working.acknowledged_through > self.durable_acknowledged_through)
             .then(|| working.retained_through());
-        if let Some(through) = through {
-            for command_id in Self::prunable_command_ids(working, through) {
-                working.handled_commands.remove(&command_id);
-                working.dispatches.remove(&command_id);
-            }
+        Self::prune_for_commit(working, through);
+        let result = self.db.commit_batch(working, events, through);
+        self.finish_image_commit(
+            result,
+            through,
+            self.snapshot.acknowledged_through,
+            self.snapshot.acknowledged_digest.clone(),
+            false,
+        )?;
+        self.durable_acknowledged_through = working.acknowledged_through;
+        Ok(())
+    }
+
+    fn commit_frontier_image(&mut self, event: &RelayEvent) -> Result<()> {
+        if let Some(failure) = &self.fatal_sync_error {
+            bail!("relay writes disabled after sync failure: {failure}");
         }
-        match self.db.commit_batch(working, events, through) {
-            Ok(_) => {
-                self.durable_acknowledged_through = working.acknowledged_through;
-                self.acknowledgement_gc_pending = false;
-                if let Some(through) = through {
-                    self.hot_events.retain(|event| event.ordinal > through);
-                }
-                Ok(())
-            }
-            Err(db::RelayCommitError::WriteRolledBack(error)) => {
-                let acknowledged_through = self.snapshot.acknowledged_through;
-                let acknowledged_digest = self.snapshot.acknowledged_digest.clone();
-                self.snapshot = (*self.db.committed_snapshot()).clone();
-                if acknowledged_through > self.snapshot.acknowledged_through {
-                    self.snapshot.acknowledged_through = acknowledged_through;
-                    self.snapshot.acknowledged_digest = acknowledged_digest;
-                }
-                Err(error)
-            }
-            Err(db::RelayCommitError::FsyncFatal(error)) => {
-                self.fatal_sync_error = Some(format!("{error:#}"));
-                Err(error)
-            }
-        }
+        let through = (self.acknowledgement_gc_pending
+            || self.snapshot.acknowledged_through > self.durable_acknowledged_through)
+            .then(|| self.snapshot.retained_through());
+        Self::prune_for_commit(&mut self.snapshot, through);
+        let acknowledged_through = self.snapshot.acknowledged_through;
+        let acknowledged_digest = self.snapshot.acknowledged_digest.clone();
+        let result = self
+            .db
+            .commit_frontier_event(&self.snapshot, event, through);
+        self.finish_image_commit(
+            result,
+            through,
+            acknowledged_through,
+            acknowledged_digest,
+            true,
+        )
     }
 
     pub(crate) fn persist_snapshot(&mut self) -> Result<()> {
@@ -1036,7 +768,7 @@ impl DurableRelay {
             }
             // Applying this interruption records that an in-flight prompt may
             // have reached ACP before the runtime's use notification was
-            // persisted (see the `CommandInterrupted` arm of `apply_relay_event`).
+            // persisted (see the interrupted-command transition).
             self.record_command_interrupted(
                 &command_id,
                 mj_core::event_outcome::OutcomeReason::WorkerRestarted,
@@ -1049,10 +781,6 @@ impl DurableRelay {
         Ok(())
     }
 }
-
-#[cfg(test)]
-#[path = "journal_chaos.rs"]
-mod chaos;
 
 #[cfg(test)]
 mod tests;

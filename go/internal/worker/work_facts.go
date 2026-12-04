@@ -211,7 +211,7 @@ func selectProcesses(rows []ProcRow, scan *ScanContext, describe func(*ProcRow) 
 		// on macOS): one that may have started on either side of it is
 		// reported as work, so uncertainty shows a process and never hides
 		// one.
-		if inTree && (scan.HarnessAgeMs == nil || row.AgeMs >= workFactsSaturatingAdd(*scan.HarnessAgeMs, scan.ResolutionMs)) {
+		if inTree && (scan.HarnessAgeMs == nil || row.AgeMs >= core.SaturatingAddInt64(*scan.HarnessAgeMs, scan.ResolutionMs)) {
 			continue
 		}
 		described := describe(row)
@@ -249,29 +249,6 @@ func selectProcesses(rows []ProcRow, scan *ScanContext, describe func(*ProcRow) 
 		Shown:        shown,
 		Identities:   identities,
 	}
-}
-
-// workFactsSaturatingAdd is Rust's i64::saturating_add.
-func workFactsSaturatingAdd(a, b int64) int64 {
-	sum := a + b
-	switch {
-	case a > 0 && b > 0 && sum < 0:
-		return math.MaxInt64
-	case a < 0 && b < 0 && sum >= 0:
-		return math.MinInt64
-	}
-	return sum
-}
-
-// workFactsSaturatingSub is Rust's i64::saturating_sub.
-func workFactsSaturatingSub(a, b int64) int64 {
-	if b == math.MinInt64 {
-		if a >= 0 {
-			return math.MaxInt64
-		}
-		return a - b
-	}
-	return workFactsSaturatingAdd(a, -b)
 }
 
 // workFactsBlocking runs blocking work as Rust's spawn_blocking does: a
@@ -342,7 +319,7 @@ func scanProcessesFrom(observer *WorkObserver, readTable func(sessionID string) 
 	// The configured moment is wall-clock; ages are monotonic, so convert
 	// through the instant the ages were sampled at, not the present.
 	if readyMs > 0 {
-		age := workFactsSaturatingSub(table.SampledMs, readyMs)
+		age := core.SaturatingSubInt64(table.SampledMs, readyMs)
 		scan.HarnessAgeMs = &age
 	}
 	return core.ObservedKnown(selectProcesses(table.Rows, &scan, table.Reader.describe))

@@ -11,7 +11,6 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
-	"math"
 	"slices"
 	"time"
 
@@ -305,21 +304,6 @@ func pushReconcileWith(db *Connection, runtime *client.RuntimeProjection, now in
 	return due, next, nil
 }
 
-// saturatingMul is i64::saturating_mul.
-func saturatingMul(a, b int64) int64 {
-	if a == 0 || b == 0 {
-		return 0
-	}
-	product := a * b
-	if product/b != a || (a == -1 && b == math.MinInt64) || (b == -1 && a == math.MinInt64) {
-		if (a < 0) != (b < 0) {
-			return math.MinInt64
-		}
-		return math.MaxInt64
-	}
-	return product
-}
-
 func pushObserveIn(tx *sql.Tx, runtime *client.RuntimeProjection, entries map[string]PushEntry, now int64) (bool, error) {
 	complete := true
 	// The cutover baseline applies even to devices enrolled later. An absent
@@ -354,7 +338,7 @@ func pushObserveIn(tx *sql.Tx, runtime *client.RuntimeProjection, entries map[st
              completed_ordinal=excluded.completed_ordinal,visible=excluded.visible
          WHERE session IS NOT excluded.session OR completed_ordinal IS NOT excluded.completed_ordinal
              OR visible IS NOT excluded.visible`,
-			identity, entry.Session, entry.CompletedOrdinal, !entry.Paused, baseline, saturatingMul(now, 1_000)); err != nil {
+			identity, entry.Session, entry.CompletedOrdinal, !entry.Paused, baseline, core.SaturatingMulInt64(now, 1_000)); err != nil {
 			return false, err
 		}
 	}

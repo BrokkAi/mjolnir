@@ -9,10 +9,44 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
+
+func TestDshNodeEntrypointIsFrozenOutsideProjectCwd(t *testing.T) {
+	root := t.TempDir()
+	bin := filepath.Join(root, "bin")
+	if err := os.Mkdir(bin, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	entry := filepath.Join(bin, "dsh-acp")
+	if err := os.WriteFile(entry, []byte("#!/usr/bin/env node\n"), 0o666); err != nil {
+		t.Fatal(err)
+	}
+	core.InstallFakeCommand(bin, "node", "#!/bin/sh\n[ \"$PWD\" = / ] || exit 1\necho /opt/node/bin/node\n")
+	launch := PreparedHarnessLaunch{
+		Spec: AcpSupervisorSpec{
+			Command:             entry,
+			Args:                []string{},
+			Environment:         map[string]string{},
+			ExcludedEnvironment: []string{},
+			Cwd:                 filepath.Join(root, "missing-project"),
+		},
+		environment: map[string]string{"PATH": bin},
+	}
+	setup := t.TempDir()
+	if err := freezeNodeEntrypoints(context.Background(), setup, &launch); err != nil {
+		t.Fatal(err)
+	}
+	if launch.Spec.Command != "/opt/node/bin/node" {
+		t.Fatal(launch.Spec.Command)
+	}
+	if !slices.Equal(launch.Spec.Args, []string{entry}) {
+		t.Fatal(launch.Spec.Args)
+	}
+}
 
 // Hard-won: dsh-acp 0.8 always drives the JavaScript DSH runtime.
 func TestDshAlwaysPreparesACompatibleNodeRuntime(t *testing.T) {

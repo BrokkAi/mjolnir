@@ -4,8 +4,8 @@
 ╰──────────────────────────────────────╯│                                                          │
 ╭ Sessions                                                                                ─────────╯
 │ Create                                                                                  ─────────╮
-│           ╭ × Repository history is missing ─────────────────────────────────────────╮           │
-│           │Repository: bifrost                                                       │  open.    │
+│hel ─────  ╭ × Repository history is missing ─────────────────────────────────────────╮           │
+│› ■ ACP p  │Repository: bifrost                                                       │  open.    │
 ╰─────────  │                                                                          │  ─────────╯
 ╭ Targets   │The configured source does not contain checkpoint base b41dc78.           │  ── ▁   ▄ ╮
 │  Host /   │Checkpoint origin: https://github.com/BrokkAi/bifrost.git                 │           │
@@ -34,8 +34,8 @@ Cancel action focused: false
 ╰──────────────────────────────────────╯│                                                          │
 ╭ Sessions                                                                                ─────────╯
 │ Create                                                                                  ─────────╮
-│           ╭ × Repository history is missing ─────────────────────────────────────────╮           │
-│           │Repository: bifrost                                                       │  open.    │
+│hel ─────  ╭ × Repository history is missing ─────────────────────────────────────────╮           │
+│› ■ ACP p  │Repository: bifrost                                                       │  open.    │
 ╰─────────  │                                                                          │  ─────────╯
 ╭ Targets   │The configured source does not contain checkpoint base b41dc78.           │  ── ▁   ▄ ╮
 │  Host /   │Checkpoint origin: https://github.com/BrokkAi/bifrost.git                 │           │

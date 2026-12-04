@@ -455,7 +455,7 @@ func userConfiguresSharing(sshArgs []string) bool {
 			return true
 		}
 		option := strings.TrimLeftFunc(strings.TrimPrefix(argument, "-o"), unicode.IsSpace)
-		option = sshASCIILower(option)
+		option = ASCIILowercase(option)
 		for _, name := range []string{"controlmaster", "controlpath"} {
 			if rest, ok := strings.CutPrefix(option, name); ok && rest != "" && strings.ContainsRune("= \t", rune(rest[0])) {
 				return true
@@ -2303,19 +2303,9 @@ func sshLossy(output []byte) string {
 	return strings.ToValidUTF8(string(output), "�")
 }
 
-// sshASCIILower is Rust's str::to_ascii_lowercase.
-func sshASCIILower(value string) string {
-	return strings.Map(func(character rune) rune {
-		if character >= 'A' && character <= 'Z' {
-			return character + ('a' - 'A')
-		}
-		return character
-	}, value)
-}
-
 // sshEqualFoldASCII is Rust's str::eq_ignore_ascii_case.
 func sshEqualFoldASCII(left, right string) bool {
-	return len(left) == len(right) && sshASCIILower(left) == sshASCIILower(right)
+	return len(left) == len(right) && ASCIILowercase(left) == ASCIILowercase(right)
 }
 
 func isSSHASCIILetter(character byte) bool {

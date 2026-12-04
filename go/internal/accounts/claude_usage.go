@@ -431,7 +431,7 @@ func queryPaidCredits(ctx context.Context, httpClient *http.Client, usageEndpoin
 		}
 		spend, spendOK := quotaJSONGetString(extra, "currency")
 		funds, fundsOK := quotaJSONGetString(wallet, "currency")
-		if spendOK && fundsOK && quotaASCIILower(spend) != quotaASCIILower(funds) {
+		if spendOK && fundsOK && core.ASCIILowercase(spend) != core.ASCIILowercase(funds) {
 			return client.PaidCredits{}, ClaudeUsageErrorQuery{Value: "paid-credit currencies disagree"}
 		}
 		credits := client.NewPaidCreditsLimited(balance)
@@ -1240,7 +1240,7 @@ func parseCLIUsage(output string) *ClaudeUsageReport {
 		if !ok {
 			continue
 		}
-		label = quotaASCIILower(strings.TrimSpace(label))
+		label = core.ASCIILowercase(strings.TrimSpace(label))
 		if label != "current session" && !strings.HasPrefix(label, "current week") {
 			continue
 		}
@@ -1334,7 +1334,7 @@ func stripANSI(input string) string {
 }
 
 func isAuthenticationError(detail string) bool {
-	lower := quotaASCIILower(detail)
+	lower := core.ASCIILowercase(detail)
 	for _, needle := range []string{
 		"not logged in",
 		"not signed in",
@@ -1360,6 +1360,6 @@ func apiScopeName(value any) *string {
 	if !ok {
 		return nil
 	}
-	lower := quotaASCIILower(text)
+	lower := core.ASCIILowercase(text)
 	return &lower
 }

@@ -417,6 +417,133 @@ func TestMoveDestinationFencePurgesOnlySourceAndHistoricalClosedBorrowers(t *tes
 	}
 }
 
+func TestInPlaceMoveOutcomeDoesNotFailACloseOwnedRow(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "controller.sqlite")
+	record := session("moving", "project")
+	record.State = core.SessionStateClosing
+	moveTestSaveSession(t, path, &record)
+	connection := moveTestOpen(t, path)
+	intent := moveTestOperation(&record)
+	intent.InPlace = true
+	intent.Phase = core.MovePhaseCancelled
+	intent.CancellationRequested = true
+	moveTestSave(t, connection, &intent)
+	if _, err := connection.Exec("UPDATE session_moves SET close_requested_operation_id=operation_id WHERE session_id=?1", record.ID); err != nil {
+		t.Fatal(err)
+	}
+	failure := "failure"
+	stateOf := func() core.SessionState {
+		t.Helper()
+		state, err := LoadStateFrom(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return state.Sessions.Index(record.ID).State
+	}
+	failed, err := saveMoveOutcomeWith(connection, &intent, &failure, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if failed {
+		t.Fatal("the Move failed a Close-owned row")
+	}
+	if state := stateOf(); state != core.SessionStateClosing {
+		t.Fatalf("state %s", state)
+	}
+	if _, err := connection.Exec("UPDATE session_moves SET close_requested_operation_id=NULL WHERE session_id=?1", record.ID); err != nil {
+		t.Fatal(err)
+	}
+	failed, err = saveMoveOutcomeWith(connection, &intent, &failure, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !failed {
+		t.Fatal("the Move did not fail its own Closing row")
+	}
+	if state := stateOf(); state != core.SessionStateError {
+		t.Fatalf("state %s", state)
+	}
+}
+
+// Hard-won: #1709: Move-owned Closing without durable Suspend consent was torn down on restart.
+func TestInPlaceMoveOutcomeRequiresDurableCloseAuthority(t *testing.T) {
+	for _, test := range []struct {
+		inPlace, resolved bool
+		marker            int
+		consent           bool
+		expectedError     bool
+	}{
+		{false, false, 1, false, true},
+		{true, false, 1, false, false},
+		{true, false, 0, false, true},
+		{true, false, 2, false, true},
+		{true, true, 1, false, false},
+		{true, true, 0, true, true},
+		{true, true, 2, true, true},
+		{true, true, 1, true, false},
+		{true, false, 1, true, false},
+		{true, false, 0, true, true},
+		{true, true, 0, false, true},
+	} {
+		label := fmt.Sprintf("in_place=%t resolved=%t marker=%d consent=%t", test.inPlace, test.resolved, test.marker, test.consent)
+		path := filepath.Join(t.TempDir(), "controller.sqlite")
+		record := session("moving", "project")
+		record.State = core.SessionStateClosing
+		moveTestSaveSession(t, path, &record)
+		connection := moveTestOpen(t, path)
+		intent := moveTestOperation(&record)
+		intent.InPlace = test.inPlace
+		intent.Phase = core.MovePhaseCancelled
+		intent.CancellationRequested = true
+		intent.QueueAdmissionStarted = false
+		intent.QueueAdmissionFinished = test.resolved
+		moveTestSave(t, connection, &intent)
+		switch test.marker {
+		case 1:
+			if _, err := connection.Exec("UPDATE session_moves SET close_requested_operation_id=operation_id WHERE session_id=?1", record.ID); err != nil {
+				t.Fatal(err)
+			}
+		case 2:
+			if _, err := connection.Exec("UPDATE session_moves SET close_requested_operation_id='stale-operation' WHERE session_id=?1", record.ID); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if test.consent {
+			if _, err := connection.Exec("UPDATE sessions SET closing_consent='{}' WHERE session_id=?1", record.ID); err != nil {
+				t.Fatal(err)
+			}
+		}
+		failure := "failure"
+		failed, err := saveMoveOutcomeWith(connection, &intent, &failure, true)
+		if err != nil {
+			t.Fatalf("%s: %v", label, err)
+		}
+		if failed != test.expectedError {
+			t.Fatalf("%s: failed %t", label, failed)
+		}
+		var state string
+		var savedConsent *string
+		if err := connection.QueryRow("SELECT state, closing_consent FROM sessions WHERE session_id=?1", record.ID).Scan(&state, &savedConsent); err != nil {
+			t.Fatal(err)
+		}
+		wantState := "closing"
+		if test.expectedError {
+			wantState = "error"
+		}
+		if state != wantState {
+			t.Fatalf("%s: state %s", label, state)
+		}
+		if test.consent && !test.expectedError {
+			if savedConsent == nil || *savedConsent != "{}" {
+				t.Fatalf("%s: consent %v", label, savedConsent)
+			}
+		} else if savedConsent != nil {
+			t.Fatalf("%s: consent %q", label, *savedConsent)
+		}
+		connection.Close()
+	}
+}
+
 func TestMoveOutcomeCommitsTheMessageWithTheResultAndRollsBackBothOnFailure(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "controller.sqlite")
 	record := session("moving", "project")
@@ -433,7 +560,7 @@ func TestMoveOutcomeCommitsTheMessageWithTheResultAndRollsBackBothOnFailure(t *t
 	intent.Phase = core.MovePhaseFailed
 	diagnostic, message := "private diagnostic", "public message"
 	intent.Error = &diagnostic
-	if saveMoveOutcomeWith(connection, &intent, &message, true) == nil {
+	if _, err := saveMoveOutcomeWith(connection, &intent, &message, true); err == nil {
 		t.Fatal("the refused message must fail the outcome")
 	}
 	if loaded := moveTestLoad(t, connection, record.ID); loaded == nil || loaded.Phase != core.MovePhaseCapturing {
@@ -449,7 +576,7 @@ func TestMoveOutcomeCommitsTheMessageWithTheResultAndRollsBackBothOnFailure(t *t
 	if _, err := connection.Exec("DROP TRIGGER refuse_move_message"); err != nil {
 		t.Fatal(err)
 	}
-	if err := saveMoveOutcomeWith(connection, &intent, &message, true); err != nil {
+	if _, err := saveMoveOutcomeWith(connection, &intent, &message, true); err != nil {
 		t.Fatal(err)
 	}
 	connection.Close()

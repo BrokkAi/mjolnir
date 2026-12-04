@@ -1046,16 +1046,10 @@ impl RuntimeState {
                     } else if let Ok(DaemonLifecycleResult::Move(outcome)) = &result
                         && outcome.outcome == "failed"
                     {
-                        // A Move that fails after acceptance returns its
-                        // outcome rather than an error; the controller has
-                        // already stored the public sentence for it.
-                        state
-                            .owner()
-                            .controller()
-                            .state
-                            .sessions
-                            .get(&operation_session_id)
-                            .and_then(|record| record.public_error().map(str::to_owned))
+                        // The Move carries the sentence it published. A queued
+                        // turn starting on the retained worker may have cleared
+                        // the session's last_error since.
+                        outcome.public_error.clone()
                     } else {
                         None
                     };

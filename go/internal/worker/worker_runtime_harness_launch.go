@@ -20,7 +20,6 @@ import (
 	"log/slog"
 	"maps"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -305,9 +304,9 @@ func freezeNodeEntrypoints(ctx context.Context, setup string, launch *PreparedHa
 	if !bridgeUsesNode && len(providers) == 0 {
 		return nil
 	}
-	probe := exec.Command("node", "-p", "process.execPath")
-	probe.Env = workerRuntimeEnvironmentList(launch.environment)
-	probe.Dir = launch.Spec.Cwd
+	// Rust's Command finds node on the launch's PATH, not the worker's.
+	probe := childCommand("node", []string{"-p", "process.execPath"}, launch.environment)
+	probe.Dir = "/"
 	output, err := core.Capture(ctx, probe)
 	if err != nil {
 		return fmt.Errorf("resolve bridge Node executable: %w", err)

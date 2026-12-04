@@ -404,6 +404,8 @@ type SetupDialog struct {
 	// API-key profiles.
 	loginStatuses map[string]core.LoginStatus
 	notice        *string
+	// warningModal is a warning shown over Settings until it is dismissed.
+	warningModal *string
 	// noticeAnchor is where the notice was first shown. A status line
 	// belongs to the page or prompt that set it and goes when the dialog is
 	// no longer there.

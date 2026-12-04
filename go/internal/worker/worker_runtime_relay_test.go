@@ -5001,12 +5001,13 @@ func TestClientDisconnectDuringMemoryIoReleasesCheckpointAndRunsQueuedPrompt(t *
 				releaseIO <- nil
 				releasePending = false
 			}
-			select {
-			case endpoint.io <- struct{}{}:
-				<-endpoint.io
-			case <-time.After(ioTimeout):
+			permitCtx, cancelPermit := context.WithTimeout(context.Background(), ioTimeout)
+			permitErr := endpoint.io.acquire(permitCtx, nil)
+			cancelPermit()
+			if permitErr != nil {
 				t.Fatalf("%s: the project-memory I/O permit was never returned", mode)
 			}
+			endpoint.io.release()
 			message := ""
 			switch mode {
 			case "failed_read":
@@ -7287,7 +7288,7 @@ func TestProjectMemoryPartialUploadIsDiscardedWithItsConnection(t *testing.T) {
 }
 
 func TestAbandonedProjectMemoryRequestsDoNotOverlapBlockingIo(t *testing.T) {
-	gate := make(chan struct{}, 1)
+	gate := &projectMemoryPermit{}
 	firstStarted := make(chan struct{}, 1)
 	// Rust's std mpsc sender never blocks.
 	releaseFirst := make(chan struct{}, 1)

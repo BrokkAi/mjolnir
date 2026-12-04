@@ -1506,6 +1506,7 @@ async fn move_session(args: MoveArgs) -> Result<()> {
                 target_template_id: args.target.clone().unwrap_or_default(),
                 outcome: "failed".to_owned(),
                 error: Some(error.to_string()),
+                public_error: None,
                 recovery: None,
             })?;
         }
@@ -1522,6 +1523,7 @@ async fn move_session(args: MoveArgs) -> Result<()> {
                     target_template_id: args.target.clone().unwrap_or_default(),
                     outcome: "failed".to_owned(),
                     error: Some(format!("{error:#}")),
+                    public_error: None,
                     recovery: None,
                 })?;
             }
@@ -1542,6 +1544,7 @@ async fn move_session(args: MoveArgs) -> Result<()> {
                             target_template_id: args.target.clone().unwrap_or_default(),
                             outcome: "failed".to_owned(),
                             error: Some(error.to_string()),
+                            public_error: None,
                             recovery: None,
                         })?;
                     }
@@ -1618,6 +1621,7 @@ async fn move_session(args: MoveArgs) -> Result<()> {
                     target_template_id: args.target.clone().unwrap_or_default(),
                     outcome: "failed".to_owned(),
                     error: Some(format!("{error:#}")),
+                    public_error: None,
                     recovery: None,
                 })?;
             }
@@ -1778,6 +1782,7 @@ async fn move_session(args: MoveArgs) -> Result<()> {
                 target_template_id: preparation.selection.target_template_id.clone().unwrap_or_else(|| preparation.source_target_template_id.clone()),
                 outcome: "cancelled".to_owned(),
                 error: Some(error.to_string()),
+                public_error: None,
                 recovery: Some("Reconnect to observe the daemon-owned move operation.".to_owned()),
             };
             if args.json {
@@ -2147,6 +2152,7 @@ fn move_error_outcome(
             .unwrap_or_else(|| preparation.source_target_template_id.clone()),
         outcome: "failed".to_owned(),
         error: Some(error),
+        public_error: None,
         recovery: None,
     }
 }

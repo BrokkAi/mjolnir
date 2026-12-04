@@ -1,8 +1,8 @@
 //! The deterministic relay state machine: commands, events, observations,
-//! and the snapshot they fold into. `apply_relay_event` is the single place
-//! that turns one more event into the next snapshot; everything else here is
-//! either a type that shape describes, or the byte-budget/truncation and
-//! digest machinery that keeps wire events verifiable and within budget.
+//! and the snapshot they fold into. Domain methods own state transitions;
+//! `transition` classifies observations and applies stateful transitions.
+//! The byte-budget and digest machinery keeps wire events verifiable and
+//! within budget.
 //! Nothing in this module touches the filesystem.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -32,15 +32,22 @@ use super::{
 // works on them is split by responsibility and re-exported here, so every
 // path a caller already uses stays the same: `budget` holds the byte budgets
 // and the truncation that keeps them, `digest` the event digest chain and its
-// validation, and `apply` the fold of one event into the next snapshot.
-mod apply;
+// validation, and `transition` the stateful observation transitions.
+pub(super) mod assessment;
 mod budget;
+mod commands;
 mod digest;
+mod mailbox;
+mod session;
+mod transition;
 mod turn_control;
 
-pub use apply::*;
+pub use assessment::*;
 pub use budget::*;
+pub use commands::*;
 pub use digest::*;
+pub use session::*;
+pub use transition::*;
 pub use turn_control::*;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

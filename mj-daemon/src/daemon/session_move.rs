@@ -568,7 +568,8 @@ impl RuntimeState {
             Err(error) => Ok(MoveOutcome {
                 operation_id, session_id, profile_id: selection.profile_id.unwrap_or_default(),
                 target_template_id: selection.target_template_id.unwrap_or_default(), outcome: "failed".into(),
-                error: Some(format!("{error:#}")), recovery: Some("Inspect session status and prepare Move again; any verified checkpoint is retained.".into()),
+                error: Some(format!("{error:#}")), public_error: None,
+                recovery: Some("Inspect session status and prepare Move again; any verified checkpoint is retained.".into()),
             }),
         }
     }
@@ -670,6 +671,7 @@ impl RuntimeState {
                                                 .source_target_template_id,
                                             outcome: "completed".into(),
                                             error: None,
+                                            public_error: None,
                                             recovery: Some(notice),
                                         })
                                     },
@@ -807,6 +809,7 @@ impl RuntimeState {
             target_template_id: String::new(),
             outcome: "unchanged".into(),
             error: None,
+            public_error: None,
             recovery: None,
         }
     }
@@ -1656,6 +1659,7 @@ impl RuntimeState {
                                         .unwrap_or_default(),
                                     outcome: "cleaned_up".into(),
                                     error: None,
+                                    public_error: None,
                                     recovery: None,
                                 })
                             },
@@ -1765,6 +1769,7 @@ mod admission_tests {
             target_template_id: String::new(),
             outcome: status.into(),
             error: None,
+            public_error: None,
             recovery: None,
         }
     }

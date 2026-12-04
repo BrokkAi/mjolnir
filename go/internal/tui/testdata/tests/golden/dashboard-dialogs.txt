@@ -4,9 +4,9 @@
 ╰──────────────────────────────────────╯│                                                          │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                          │
 │ Create   O                                                                            ───────────╯
-│                                                                                       ───────────╮
-│             ╭ × Suspension could not complete ─────────────────────────────────────╮             │
-│             │Session: ACP pretty name                                              │  o open.    │
+│hel ───────                                                                            ───────────╮
+│› · ACP pre  ╭ × Suspension could not complete ─────────────────────────────────────╮             │
+│  Idle  pod  │Session: ACP pretty name                                              │  o open.    │
 ╰───────────  │                                                                      │  ───────────╯
 ╭ Targets ▾   │Suspension failed: archive unavailable                                │  ──── ▁   ▄ ╮
 │  Host / fl  │                                                                      │             │
@@ -35,9 +35,9 @@ action: Suspend { session_id: "session-1", consent: SuspendConsent { discard_unt
 ╰───────────                                                                                       │
 ╭ Sessions ─                                                                                       │
 │ Create   O  ╭ × Suspend session? ──────────────────────────────────────────────────╮  ───────────╯
-│             │Session: session-1                                                    │  ───────────╮
-│             │Save a recovery copy and release the environment.                     │             │
-│             │You can resume this session later.                                    │  o open.    │
+│hel ───────  │Session: session-1                                                    │  ───────────╮
+│› · ACP pre  │Save a recovery copy and release the environment.                     │             │
+│  Idle  pod  │You can resume this session later.                                    │  o open.    │
 ╰───────────  │7 untracked files will not be kept (ignored files are never kept):    │  ───────────╯
 ╭ Targets ▾   │  scratch-1.txt                                                       │  ──── ▁   ▄ ╮
 │  Host / fl  │  scratch-2.txt                                                       │             │
@@ -65,9 +65,9 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╰───────────                                                                                       │
 ╭ Sessions ─                                                                                       │
 │ Create   O  ╭ × Suspend session? ──────────────────────────────────────────────────╮  ───────────╯
-│             │Session: session-1                                                    │  ───────────╮
-│             │Save a recovery copy and release the environment.                     │             │
-│             │You can resume this session later.                                    │  o open.    │
+│hel ───────  │Session: session-1                                                    │  ───────────╮
+│› · ACP pre  │Save a recovery copy and release the environment.                     │             │
+│  Idle  pod  │You can resume this session later.                                    │  o open.    │
 ╰───────────  │In-progress Git operation (rebase) will be aborted, discarding        │  ───────────╯
 ╭ Targets ▾   │conflict resolution.                                                  │  ──── ▁   ▄ ╮
 │  Host / fl  │                                                                      │             │
@@ -95,9 +95,9 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╰───────────                                                                                       │
 ╭ Sessions ─                                                                                       │
 │ Create   O  ╭ × Suspend session? ──────────────────────────────────────────────────╮  ───────────╯
-│             │Session: session-1                                                    │  ───────────╮
-│             │Save a recovery copy and release the environment.                     │             │
-│             │You can resume this session later.                                    │  o open.    │
+│hel ───────  │Session: session-1                                                    │  ───────────╮
+│› · ACP pre  │Save a recovery copy and release the environment.                     │             │
+│  Idle  pod  │You can resume this session later.                                    │  o open.    │
 ╰───────────  │Raw checkout is kept in place; untracked files do not travel with the │  ───────────╯
 ╭ Targets ▾   │snapshot.                                                             │  ──── ▁   ▄ ╮
 │  Host / fl  │                                                                      │             │
@@ -125,9 +125,9 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╰───────────                                                                                       │
 ╭ Sessions ─  ╭ × Suspend session? ──────────────────────────────────────────────────╮             │
 │ Create   O  │Session: session-1                                                    │  ───────────╯
-│             │Cannot suspend until these blockers are resolved:                     │  ───────────╮
-│             │1. Hidden tracked edits (7 items)                                     │             │
-│             │  - linked/file-1.txt                                                 │  o open.    │
+│hel ───────  │Cannot suspend until these blockers are resolved:                     │  ───────────╮
+│› · ACP pre  │1. Hidden tracked edits (7 items)                                     │             │
+│  Idle  pod  │  - linked/file-1.txt                                                 │  o open.    │
 ╰───────────  │  - linked/file-2.txt                                                 │  ───────────╯
 ╭ Targets ▾   │  - linked/file-3.txt                                                 │  ──── ▁   ▄ ╮
 │  Host / fl  │  - linked/file-4.txt                                                 │             │
@@ -155,9 +155,9 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╰───────────                                                                                       │
 ╭ Sessions ─  ╭ × Suspend session? ──────────────────────────────────────────────────╮             │
 │ Create   O  │Session: session-1                                                    │  ───────────╯
-│             │Cannot suspend until these blockers are resolved:                     │  ───────────╮
-│             │1. Hidden tracked edits (7 items)                                     │             │
-│             │  - linked/file-1.txt                                                 │  o open.    │
+│hel ───────  │Cannot suspend until these blockers are resolved:                     │  ───────────╮
+│› · ACP pre  │1. Hidden tracked edits (7 items)                                     │             │
+│  Idle  pod  │  - linked/file-1.txt                                                 │  o open.    │
 ╰───────────  │  - linked/file-2.txt                                                 │  ───────────╯
 ╭ Targets ▾   │  - linked/file-3.txt                                                 │  ──── ▁   ▄ ╮
 │  Host / fl  │  - linked/file-4.txt                                                 │             │
@@ -185,9 +185,9 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╰───────────                                                                                       │
 ╭ Sessions ─                                                                                       │
 │ Create   O  ╭ × Suspend session? ──────────────────────────────────────────────────╮  ───────────╯
-│             │Session: session-1                                                    │  ───────────╮
-│             │Discard workspace Git changes and save session history only?          │             │
-│             │Resuming will start from a fresh checkout with your conversation      │  o open.    │
+│hel ───────  │Session: session-1                                                    │  ───────────╮
+│› · ACP pre  │Discard workspace Git changes and save session history only?          │             │
+│  Idle  pod  │Resuming will start from a fresh checkout with your conversation      │  o open.    │
 ╰───────────  │history intact.                                                       │  ───────────╯
 ╭ Targets ▾   │Removing the clone removes its shared .git directory, invalidating    │  ──── ▁   ▄ ╮
 │  Host / fl  │linked worktrees outside the clone (including locked ones) and        │             │
@@ -215,9 +215,9 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╰───────────                                                                                       │
 ╭ Sessions ─                                                                                       │
 │ Create   O  ╭ × Suspend session? ──────────────────────────────────────────────────╮  ───────────╯
-│             │Session: session-1                                                    │  ───────────╮
-│             │Save a recovery copy and release the environment.                     │             │
-│             │You can resume this session later.                                    │  o open.    │
+│hel ───────  │Session: session-1                                                    │  ───────────╮
+│› · ACP pre  │Save a recovery copy and release the environment.                     │             │
+│  Idle  pod  │You can resume this session later.                                    │  o open.    │
 ╰───────────  │The current turn will be interrupted.                                 │  ───────────╯
 ╭ Targets ▾   │Sub-agent "native-child" has not handed back; suspending stops it.    │  ──── ▁   ▄ ╮
 │  Host / fl  │                                                                      │             │
@@ -431,8 +431,8 @@ action: ProbeGitStatus { session_id: "session-1" }
 ╰──────────────────────────────────────╯│                                                          │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮╰──────────────────────────────────────────────────────────╯
 │ Create   Open   Filter: _____________│╭ No conversation open ────────────────────────────────────╮
-│                                                                                                  │
-│                                                                                           en.    │
+│hel ───                                                                                           │
+│› · ACP                                                                                    en.    │
 ╰───────  ╭ × Changed files · ACP pretty name ───────────────────────────────────────────╮  ───────╯
 ╭ Target  │Reading the checkout…                                                         │   ▁   ▄ ╮
 │  Host   │                                                                              │         │
@@ -457,8 +457,8 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╰───────  ╭ × Changed files · ACP pretty name ───────────────────────────────────────────╮         │
 ╭ Sessio  │⎇ feature/dialogs ↑3 ↓1 ±36   36 files · +666 −630                            │  ───────╯
 │ Create  │                                                                              │  ───────╮
-│         │modified src/module-00.rs         +1 −0                                       │         │
-│         │modified src/module-01.rs         +2 −1                                      ▐│  en.    │
+│hel ───  │modified src/module-00.rs         +1 −0                                       │         │
+│› · ACP  │modified src/module-01.rs         +2 −1                                      ▐│  en.    │
 ╰───────  │modified src/module-02.rs         +3 −2                                      ▐│  ───────╯
 ╭ Target  │modified src/module-03.rs         +4 −3                                      ▐│   ▁   ▄ ╮
 │  Host   │modified src/module-04.rs         +5 −4                                      ▐│         │
@@ -483,8 +483,8 @@ Enter op
 ╰───────  ╭ × Changed files · ACP pretty name ───────────────────────────────────────────╮         │
 ╭ Sessio  │⎇ feature/dialogs ↑3 ↓1 ±36   36 files · +666 −630                            │  ───────╯
 │ Create  │                                                                              │  ───────╮
-│         │modified src/module-10.rs       +11 −10                                       │         │
-│         │modified src/module-11.rs       +12 −11                                      ││  en.    │
+│hel ───  │modified src/module-10.rs       +11 −10                                       │         │
+│› · ACP  │modified src/module-11.rs       +12 −11                                      ││  en.    │
 ╰───────  │modified src/module-12.rs       +13 −12                                      ││  ───────╯
 ╭ Target  │modified src/module-13.rs       +14 −13                                      ││   ▁   ▄ ╮
 │  Host   │modified src/module-14.rs       +15 −14                                      ▐│         │
@@ -511,8 +511,8 @@ action: None
 ╰──────────────────────────────────────╯│                                                          │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮╰──────────────────────────────────────────────────────────╯
 │ Create   Open   Filter: _____________│╭ No conversation open ────────────────────────────────────╮
-│                                      ││No conversation open.                                     │
-│                                  ◇ ⋯ ││Press Tab for Sessions, then Enter on the one to open.    │
+│hel ──────────────────────────────────││No conversation open.                                     │
+│› · ACP pretty name  ⎇ featu…logs ◇ ⋯ ││Press Tab for Sessions, then Enter on the one to open.    │
 ╰──────────────────────────────────────╯╰──────────────────────────────────────────────────────────╯
 ╭ Targets ▾ ──────────────────────────────────────────────────────────────────────────────── ▁   ▄ ╮
 │  Host / fleet  Targets  CPU  RAM                                                                 │
@@ -537,9 +537,9 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╰──────────────────────────────────────╯│                                                          │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                          │
 │ Create   Open   Filter: _____________│╰──────────────────────────────────────────────────────────╯
-│                                      │╭ No conversation open ────────────────────────────────────╮
-│                                  ◇ ⋯ ││No conversation open.                                     │
-│                                      ││Press Tab for Sessions, then Enter on the one to open.    │
+│hel ──────────────────────────────────│╭ No conversation open ────────────────────────────────────╮
+│› · ACP pretty name               ◇ ⋯ ││No conversation open.                                     │
+│  Idle  podman  codex-1               ││Press Tab for Sessions, then Enter on the one to open.    │
 ╰───────────                                                                            ───────────╯
 ╭ Targets ▾                                                                             ──── ▁   ▄ ╮
 │  Host / fl  ╭ × ✦ Commands ───────────────────────────────────────────── 1 command ╮             │
@@ -568,9 +568,9 @@ action: None
 ╰──────────────────────────────────────╯│                                                          │
 ╭ Sessio                                                                                           │
 │ Create                                                                                    ───────╯
-│         ╭ × Recent messages ───────────────────────────────────────────────────────────╮  ───────╮
-│         ????? ago Build step 11 failed: the remote worker could not start its checkout or│         │
-│         │load the requested profile                                                    │  en.    │
+│hel ───  ╭ × Recent messages ───────────────────────────────────────────────────────────╮  ───────╮
+│› · ACP  ????? ago Build step 11 failed: the remote worker could not start its checkout or│         │
+│  Idle   │load the requested profile                                                    │  en.    │
 ╰───────  ????? ago Build step 10 failed: the remote worker could not start its checkout or│  ───────╯
 ╭ Target  │load the requested profile                                                    │   ▁   ▄ ╮
 │  Host   ????? ago Build step 09 failed: the remote worker could not start its checkout or│         │
@@ -598,9 +598,9 @@ action: None
 ╰──────────────────────────────────────╯│                                                          │
 ╭ Sessio                                                                                           │
 │ Create                                                                                    ───────╯
-│         ╭ × Recent messages ───────────────────────────────────────────────────────────╮  ───────╮
-│         ????? ago Build step 06 failed: the remote worker could not start its checkout or│         │
-│         │load the requested profile                                                    │  en.    │
+│hel ───  ╭ × Recent messages ───────────────────────────────────────────────────────────╮  ───────╮
+│› · ACP  ????? ago Build step 06 failed: the remote worker could not start its checkout or│         │
+│  Idle   │load the requested profile                                                    │  en.    │
 ╰───────  ????? ago Build step 05 failed: the remote worker could not start its checkout or│  ───────╯
 ╭ Target  │load the requested profile                                                    │   ▁   ▄ ╮
 │  Host   ????? ago Build step 04 failed: the remote worker could not start its checkout or│         │
@@ -833,7 +833,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
   │                                                                                                                  │
   │Total $11.200+ · last 24 clock hours · estimated API USD                                                          │
   │                                                                                                                  │
-  │▾ Provider Pace           0%        100%      200%+   Pace      Tank    Est $   Forecast / Models                 │
+  │▾ Weekly Pace             0%        100%      200%+   Pace      Tank    Est $   Forecast / Models                 │
   │▸ Anthropic               ━━━━━━······│············   ~47%         ?  $8.200+  slack · ~53% unused                │
   │▸ OpenAI                  ━━━━━━━━━━━━┼━━━━━·······   140%         ?   $3.000  over pace                          │
   │                                                                                                                  │
@@ -867,7 +867,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
   │    16  18  20  22  00  02  04  06  08  10  12  14              │
   │                                                                │
   │Total ? · last 24 clock hours · estimated API USD               │
-  │▾ Provider Pace              Pace      Tank    Est $   Forecast │
+  │▾ Weekly Pace                Pace      Tank    Est $   Forecast │
   │▸ Anthropic                   35%         ?  $8.200+  slack · ~6│
   │▸ Write release notes · 0 su…  claude       $8.200+   1,100,000+│
   │Click/←→ hour · Ctrl toggle · Shift range · Ctrl+Shift add · Ent│
@@ -887,7 +887,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
   │    ────────────────────────────────────────────────            │
   │    16  18  20  22  00  02  04  06  08  10  12  14              │
   │Total ? · last 24 clock hours · estimated API USD               │
-  │▾ Provider Pace              Pace      Tank    Est $   Forecast │
+  │▾ Weekly Pace                Pace      Tank    Est $   Forecast │
   │▸ Anthropic                  ~70%         ?  $8.200+  slack · ~3│
   │▸ Write release notes · 0 su…  claude       $8.200+   1,100,000+│
   │Sub-agents included · profile filters turns · + partial · ░ unpr│
@@ -914,7 +914,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
   │                                                                │
   │Total ? · last 24 clock hours · estimated API USD               │
   │                                                                │
-  │▾ Provider Pace              Pace      Tank    Est $   Forecast │
+  │▾ Weekly Pace                Pace      Tank    Est $   Forecast │
   │▸ Anthropic                   47%         ?  $8.200+  slack · ~5│
   │▸ OpenAI                     140%         ?        ?  over pace │
   │▸ retired-account-with-l…    payg         ∞   $0.500  usage-bill│
@@ -946,7 +946,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
   │                                                                                                                  │
   │Total ? · last 24 clock hours · estimated API USD                                                                 │
   │                                                                                                                  │
-  │▾ Provider Pace           0%        100%      200%+   Pace      Tank    Est $   Forecast / Models                 │
+  │▾ Weekly Pace             0%        100%      200%+   Pace      Tank    Est $   Forecast / Models                 │
   │▸ Anthropic               ━━━━━━······│············    47%         ?  $8.200+  slack · ~53% unused                │
   │▸ Codex (resolving)       ━━━━━━━━━━━━┼━━━━━·······   140%         ?        ?  over pace                          │
   │▸ Unattributed profile    ┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄   payg         ∞        ?  usage-billed                       │
@@ -976,7 +976,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
   │    ────────────────────────────────────────────────            │
   │    16  18  20  22  00  02  04  06  08  10  12  14              │
   │Total ? · last 24 clock hours · estimated API USD               │
-  │▾ Provider Pace              Pace      Tank    Est $   Forecast │
+  │▾ Weekly Pace                Pace      Tank    Est $   Forecast │
   │▸ Anthropic                   47%         ?  $8.200+  slack · ~5│
   │▸ Write release notes · 0 su…  claude       $8.200+   1,100,000+│
   │Sub-agents included · profile filters turns · + partial · ░ unpr│
@@ -1003,7 +1003,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
   │                                                                                                                  │
   │Total ? · last 24 clock hours · estimated API USD                                                                 │
   │                                                                                                                  │
-  │▾ Provider Pace           0%        100%      200%+   Pace      Tank    Est $   Forecast / Models                 │
+  │▾ Weekly Pace             0%        100%      200%+   Pace      Tank    Est $   Forecast / Models                 │
   │▸ Anthropic               ━━━━━━······│············    47%         ?  $8.200+  slack · ~53% unused                │
   │▸ OpenAI                  ━━━━━━━━━━━━┼━━━━━·······   140%         ?        ?  over pace                          │
   │▸ codex4 (unconfigured)   ┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄      ?  38% left   $0.000  unmeasured                         │
@@ -1041,7 +1041,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
   │                                                                                                                  │
   │Total ? · last 24 clock hours · estimated API USD                                                                 │
   │                                                                                                                  │
-  │▾ Provider Pace           0%        100%      200%+   Pace      Tank    Est $   Forecast / Models                 │
+  │▾ Weekly Pace             0%        100%      200%+   Pace      Tank    Est $   Forecast / Models                 │
   │▸ Anthropic               ━━━━━━······│············    47%         ?  $8.200+  slack · ~53% unused                │
   │▸ OpenAI                  ━━━━━━━━━━━━┼━━━━━·······   140%         ?        ?  over pace                          │
   │                                                                                                                  │
@@ -1079,7 +1079,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
   │                                                                                                                  │
   │Total ? · last 24 clock hours · estimated API USD                                                                 │
   │                                                                                                                  │
-  │▾ Provider Pace           0%        100%      200%+   Pace      Tank    Est $   Forecast / Models                 │
+  │▾ Weekly Pace             0%        100%      200%+   Pace      Tank    Est $   Forecast / Models                 │
   │▸ Anthropic               ━━━━━━······│············    47%         ?  $8.200+  slack · ~53% unused                │
   │▸ OpenAI                  ━━━━━━━━━━━━┼━━━━━·······   140%         ?        ?  over pace                          │
   │                                                                                                                  │
@@ -1113,7 +1113,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
   │    16  18  20  22  00  02  04  06  08  10  12  14              │
   │                                                                │
   │Total ? · last 24 clock hours · estimated API USD               │
-  │▾ Provider Pace              Pace      Tank    Est $   Forecast │
+  │▾ Weekly Pace                Pace      Tank    Est $   Forecast │
   │▸ Anthropic                   47%         ?  $8.200+  slack · ~5│
   │▸ Investigate recovery · 2 s…  codex              ?            —│
   │Click/←→ hour · Ctrl toggle · Shift range · Ctrl+Shift add · Ent│
@@ -1137,7 +1137,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
   │    16  18  20  22  00  02  04  06  08  10  12  14              │
   │                                                                │
   │Total ? · last 24 clock hours · estimated API USD               │
-  │▾ Provider Pace              Pace      Tank    Est $   Forecast │
+  │▾ Weekly Pace                Pace      Tank    Est $   Forecast │
   │▸ Anthropic                   47%         ?  $8.200+  slack · ~5│
   │▸ Investigate recovery · 2 s…  codex              ?            —│
   │Click/←→ hour · Ctrl toggle · Shift range · Ctrl+Shift add · Ent│
@@ -1165,7 +1165,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
   │                                                                                                                  │
   │Total ? · last 24 clock hours · estimated API USD                                                                 │
   │                                                                                                                  │
-  │▾ Provider Pace           0%        100%      200%+   Pace      Tank    Est $   Forecast / Models                 │
+  │▾ Weekly Pace             0%        100%      200%+   Pace      Tank    Est $   Forecast / Models                 │
   │▸ Anthropic               ━━━━━━······│············    47%         ?  $8.200+  slack · ~53% unused                │
   │▸ OpenAI                  ━━━━━━━━━━━━┼━━━━━·······   140%         ?        ?  over pace                          │
   │                                                                                                                  │
@@ -1203,7 +1203,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
   │                                                                                                                  │
   │Total ? · last 24 clock hours · estimated API USD                                                                 │
   │                                                                                                                  │
-  │▾ Provider Pace           0%        100%      200%+   Pace      Tank    Est $   Forecast / Models                 │
+  │▾ Weekly Pace             0%        100%      200%+   Pace      Tank    Est $   Forecast / Models                 │
   │▸ OpenAI                  ━━━━━━━━━━━━┼━━━━━·······   140%         ?        ?  over pace                          │
   │                                                                                                                  │
   │Session / Model                                          Profile           Est $        Tokens  Coverage          │
@@ -1241,7 +1241,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
   │                                                                                                                  │
   │Total ? · Mon Nov 24 18:00–19:00 · estimated API USD                                                              │
   │                                                                                                                  │
-  │▾ Provider Pace           0%        100%      200%+   Pace      Tank    Est $   Forecast / Models                 │
+  │▾ Weekly Pace             0%        100%      200%+   Pace      Tank    Est $   Forecast / Models                 │
   │▸ OpenAI                  ━···········│············    ~9%         ?        ?  slack · ~91% unused                │
   │                                                                                                                  │
   │Session / Model                                          Profile           Est $        Tokens  Coverage          │
@@ -1279,7 +1279,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
   │                                                                                                                  │
   │Total ? · 2 hours selected · estimated API USD                                                                    │
   │                                                                                                                  │
-  │▾ Provider Pace           0%        100%      200%+   Pace      Tank    Est $   Forecast / Models                 │
+  │▾ Weekly Pace             0%        100%      200%+   Pace      Tank    Est $   Forecast / Models                 │
   │▸ OpenAI                  ━━━━━━━━━━━━┼━━━━━·······   140%         ?        ?  over pace                          │
   │                                                                                                                  │
   │Session / Model                                          Profile           Est $        Tokens  Coverage          │
@@ -1317,7 +1317,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
   │                                                                                                                  │
   │Total ? · 7 hours selected · estimated API USD                                                                    │
   │                                                                                                                  │
-  │▾ Provider Pace           0%        100%      200%+   Pace      Tank    Est $   Forecast / Models                 │
+  │▾ Weekly Pace             0%        100%      200%+   Pace      Tank    Est $   Forecast / Models                 │
   │▸ OpenAI                  ━━━━━━━━━━━━┼━━━━━·······   140%         ?        ?  over pace                          │
   │                                                                                                                  │
   │Session / Model                                          Profile           Est $        Tokens  Coverage          │
@@ -1355,7 +1355,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
   │                                                                                                                  │
   │Total $0.000 · last 24 clock hours · estimated API USD                                                            │
   │                                                                                                                  │
-  │▾ Provider Pace           0%        100%      200%+   Pace      Tank    Est $   Forecast / Models                 │
+  │▾ Weekly Pace             0%        100%      200%+   Pace      Tank    Est $   Forecast / Models                 │
   │▸ OpenAI                  ············│············     0%         ?   $0.000  idle                               │
   │                                                                                                                  │
   │Session / Model                                          Profile           Est $        Tokens  Coverage          │
@@ -1393,7 +1393,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
   │                                                                                                                  │
   │Total ? · last 24 clock hours · estimated API USD                                                                 │
   │                                                                                                                  │
-  │▾ Provider Pace           0%        100%      200%+   Pace      Tank    Est $   Forecast / Models                 │
+  │▾ Weekly Pace             0%        100%      200%+   Pace      Tank    Est $   Forecast / Models                 │
   │▸ OpenAI                  ━━━━━━━━━━━━┼━━━━━·······   140%         ?        ?  over pace                          │
   │                                                                                                                  │
   │Session / Model                                          Profile           Est $        Tokens  Coverage          │
@@ -1423,7 +1423,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
   │    ────────────────────────────────────────────────            │
   │    16  18  20  22  00  02  04  06  08  10  12  14              │
   │Total ? · last 24 clock hours · estimated API USD               │
-  │▾ Provider Pace              Pace      Tank    Est $   Forecast │
+  │▾ Weekly Pace                Pace      Tank    Est $   Forecast │
   │▸ OpenAI                     140%         ?        ?  over pace │
   │▸ Investigate recovery [susp…  codex              ?            —│
   │Sub-agents included · profile filters turns · + partial · ░ unpr│
@@ -1479,8 +1479,8 @@ notice while the check runs: Some("Still checking the Git identity on this host�
 ╰──────────────────────────────────────╯│                                                          │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮╰──────────────────────────────────────────────────────────╯
 │ Create   Open                                                                   ─────────────────╮
-│                                                                                                  │
-│                   ╭ × Set up Git identity ───────────────────────────────────╮   one to open.    │
+│hel ─────────────                                                                                 │
+│› · ACP pretty na  ╭ × Set up Git identity ───────────────────────────────────╮   one to open.    │
 ╰─────────────────  │Git on this host has no commit author, so sessions cannot │  ─────────────────╯
 ╭ Targets ▾ ──────  │commit. Mjolnir saves this to your global Git             │  ────────── ▁   ▄ ╮
 │  Host / fleet  T  │configuration.                                            │                   │
@@ -1507,8 +1507,8 @@ escape while saving: None
 ╰──────────────────────────────────────╯│                                                          │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮╰──────────────────────────────────────────────────────────╯
 │ Create   Open                                                                   ─────────────────╮
-│                                                                                                  │
-│                   ╭ × Set up Git identity ───────────────────────────────────╮   one to open.    │
+│hel ─────────────                                                                                 │
+│› · ACP pretty na  ╭ × Set up Git identity ───────────────────────────────────╮   one to open.    │
 ╰─────────────────  │Git on this host has no commit author, so sessions cannot │  ─────────────────╯
 ╭ Targets ▾ ──────  │commit. Mjolnir saves this to your global Git             │  ────────── ▁   ▄ ╮
 │  Host / fleet  T  │configuration.                                            │                   │
@@ -1533,8 +1533,8 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╰──────────────────────────────────────╯│                                                          │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮╰──────────────────────────────────────────────────────────╯
 │ Create   Open                                                                   ─────────────────╮
-│                                                                                                  │
-│                   ╭ × Set up Git identity ───────────────────────────────────╮   one to open.    │
+│hel ─────────────                                                                                 │
+│› · ACP pretty na  ╭ × Set up Git identity ───────────────────────────────────╮   one to open.    │
 ╰─────────────────  │Git on this host has no commit author, so sessions cannot │  ─────────────────╯
 ╭ Targets ▾ ──────  │commit. Mjolnir saves this to your global Git             │  ────────── ▁   ▄ ╮
 │  Host / fleet  T  │configuration.                                            │                   │

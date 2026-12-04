@@ -728,14 +728,13 @@ func TestAmbientNativeLaunchesUseTargetToolsAndKeepCustomCommands(t *testing.T) 
 			t.Fatalf("%s: %q", harness.DisplayName(), located.Command)
 		}
 	}
-	dshCommand, dshArgs := core.FallbackLaunch(core.HarnessKindDsh, core.ExecutionPolicyUnconstrained)
 	for _, c := range []struct {
 		harness core.HarnessKind
 		command string
 		args    []string
 	}{
 		{core.HarnessKindKimi, "/opt/custom-kimi", []string{}},
-		{core.HarnessKindDsh, dshCommand, dshArgs},
+		{core.HarnessKindDsh, "sh", []string{"-c", "exec custom-dsh"}},
 	} {
 		located, err := Locate(context.Background(), core.HarnessRuntimePolicyAmbient, c.harness, core.ExecutionPolicyUnconstrained, c.command, c.args, map[string]string{})
 		if err != nil {
@@ -899,7 +898,7 @@ func TestImageHarnessesNeverFallBackToAManagedInstall(t *testing.T) {
 	home := t.TempDir()
 	tools := t.TempDir()
 	environment := func(path string) map[string]string {
-		return map[string]string{"HOME": home, "PATH": path, "MJ_ANTIGRAVITY_HOME": home}
+		return map[string]string{"HOME": home, "PATH": path, "MJ_ANTIGRAVITY_HOME": home, "DSH_ACP_DATA_DIR": home}
 	}
 	for _, harness := range core.HarnessKindAll {
 		command, args := core.FallbackLaunch(harness, core.ExecutionPolicyUnconstrained)
@@ -985,6 +984,22 @@ func TestCompatibleSystemNodeIsReusedWithoutDownloading(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(temp, "cache/mjolnir/node")); err == nil {
 		t.Fatal("managed cache created")
+	}
+}
+
+func TestSystemNodeProbeDoesNotUseAProjectDependentShim(t *testing.T) {
+	skipHarnessInstallOnWindows(t)
+	temp := t.TempDir()
+	environment := harnessTestFakeNodeTools(t, temp, filepath.Join(temp, "unused"))
+	tools := filepath.Join(temp, "bin")
+	cwd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	harnessTestExecutable(t, filepath.Join(tools, "node"),
+		fmt.Sprintf("#!/bin/sh\n[ \"$PWD\" = '%s' ] || exit 1\necho v24.22.1\n", cwd))
+	if systemNodeIsCompatible(context.Background(), environment, core.HarnessNodeMinimumVersion(core.HarnessKindDsh)) {
+		t.Fatal("a Node.js that answers only in the project directory was taken as the system runtime")
 	}
 }
 
@@ -1998,27 +2013,150 @@ func TestMuseRealInstallIsVerifiedConcurrentAndReusable(t *testing.T) {
 	}
 }
 
-func TestLegacyDshLaunchUpgradesUnderAmbientAndManagedPolicies(t *testing.T) {
-	policy := core.ExecutionPolicyConfiguredApprovals
-	legacy := []string{"-c", core.LegacyDshACPLaunchScript()}
-	currentCommand, currentArgs := core.FallbackLaunch(core.HarnessKindDsh, policy)
-	for _, runtimePolicy := range []core.HarnessRuntimePolicy{core.HarnessRuntimePolicyAmbient, core.HarnessRuntimePolicyManaged} {
-		for _, args := range [][]string{legacy, currentArgs} {
-			located, err := Locate(context.Background(), runtimePolicy, core.HarnessKindDsh, policy, "sh", args, map[string]string{})
-			if err != nil {
-				t.Fatal(err)
-			}
-			if located.Command != currentCommand || !slices.Equal(located.Args, currentArgs) || located.Managed != nil {
-				t.Fatalf("%v: %s %q", runtimePolicy, located.Command, located.Args)
+func TestNpmLockfilesMatchBridgePins(t *testing.T) {
+	for _, c := range []struct {
+		kind        core.HarnessKind
+		packageJSON []byte
+		lock        []byte
+	}{
+		{core.HarnessKindCodex, codexPackageJSON, codexPackageLock},
+		{core.HarnessKindClaude, claudePackageJSON, claudePackageLock},
+		{core.HarnessKindDsh, dshPackageJSON, dshPackageLock},
+	} {
+		var packageDocument, lock map[string]any
+		if err := json.Unmarshal(c.packageJSON, &packageDocument); err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal(c.lock, &lock); err != nil {
+			t.Fatal(err)
+		}
+		// serde_json's Index yields Null for a missing key or a non-object.
+		member := func(value any, key string) any {
+			object, _ := value.(map[string]any)
+			return object[key]
+		}
+		bridge, ok := core.NpmBridgeFor(c.kind)
+		if !ok {
+			t.Fatalf("%s has no bridge", c.kind)
+		}
+		for _, document := range []any{packageDocument, member(member(lock, "packages"), "")} {
+			if got := member(member(document, "dependencies"), bridge.Package); got != any(bridge.Version) {
+				t.Fatalf("%s: dependency %v, want %s", c.kind, got, bridge.Version)
 			}
 		}
-		custom := []string{"-c", "exec custom-dsh"}
-		located, err := Locate(context.Background(), runtimePolicy, core.HarnessKindDsh, policy, "sh", custom, map[string]string{})
+		if got := member(member(member(lock, "packages"), "node_modules/"+bridge.Package), "version"); got != any(bridge.Version) {
+			t.Fatalf("%s: locked %v, want %s", c.kind, got, bridge.Version)
+		}
+	}
+}
+
+// Hard-won: c330ea5f2: a pre-0.4 dsh-acp silently received no staged instructions.
+func TestDshSelectionRejectsOldAmbientBridgesAndKeepsCustomWrappers(t *testing.T) {
+	skipHarnessInstallOnWindows(t)
+	root := t.TempDir()
+	baked := filepath.Join(root, "baked")
+	environment := harnessTestFakeNodeTools(t, root, filepath.Join(root, "installs"))
+	environment["DSH_ACP_DATA_DIR"] = filepath.Join(root, "data")
+	environment["MJ_TEST_BAKED_HARNESS_ROOT"] = baked
+	environment["XDG_CACHE_HOME"] = filepath.Join(root, "cache")
+	pin := core.Pin(core.HarnessKindDsh)
+	harnessTestCompleteFake(t, filepath.Join(baked, "harnesses/dsh"), core.HarnessKindDsh, pin.InstallID, pin.Entrypoint)
+	bakedEntry := filepath.Join(core.BakedHarnessInstallDir(baked, core.HarnessKindDsh), pin.Entrypoint)
+	ambient := filepath.Join(root, "bin/dsh-acp")
+	fixture, err := filepath.Abs(filepath.Join("testdata", "harness_install", "bridge-version.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(fixture, ambient); err != nil {
+		t.Fatal(err)
+	}
+	policy := core.ExecutionPolicyConfiguredApprovals
+	command, args := core.FallbackLaunch(core.HarnessKindDsh, policy)
+	locateDsh := func(runtimePolicy core.HarnessRuntimePolicy, environment map[string]string) (Located, error) {
+		return Locate(context.Background(), runtimePolicy, core.HarnessKindDsh, policy, command, args, environment)
+	}
+	canonical := func(path string) string {
+		t.Helper()
+		resolved, err := core.Canonicalize(path)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !slices.Equal(located.Args, custom) {
-			t.Fatalf("%q", located.Args)
+		return resolved
+	}
+	for _, version := range []string{"0.3.0", "0.8.0", "0.8.2"} {
+		environment["MJ_TEST_BRIDGE_VERSION"] = "dsh-acp " + version
+		located, err := locateDsh(core.HarnessRuntimePolicyAmbient, environment)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := bakedEntry
+		if version == "0.8.2" {
+			want = canonical(ambient)
+		}
+		if located.Command != want {
+			t.Fatalf("%s: %s, want %s", version, located.Command, want)
+		}
+		if len(located.Args) != 0 {
+			t.Fatalf("%s: %q", version, located.Args)
+		}
+		if prompt, ok := located.Environment["DSH_ACP_SYSTEM_PROMPT"]; !ok || prompt != "" {
+			t.Fatalf("%s: %v", version, located.Environment)
+		}
+		if home := located.Environment["DSH_ACP_DSH_HOME"]; home != filepath.Join(root, "data/dsh-home") {
+			t.Fatalf("%s: %s", version, home)
+		}
+	}
+	managed, err := locateDsh(core.HarnessRuntimePolicyManaged, environment)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if managed.Command != bakedEntry {
+		t.Fatal(managed.Command)
+	}
+	image, err := locateDsh(core.HarnessRuntimePolicyImage, environment)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if image.Command != canonical(ambient) {
+		t.Fatal(image.Command)
+	}
+	if prompt, ok := image.Environment["DSH_ACP_SYSTEM_PROMPT"]; !ok || prompt != "" {
+		t.Fatal(image.Environment)
+	}
+	if len(image.Args) != 0 {
+		t.Fatalf("%q", image.Args)
+	}
+	bridge, _ := core.NpmBridgeFor(core.HarnessKindDsh)
+	for _, launch := range []struct {
+		command string
+		args    []string
+	}{
+		{"dsh-acp", []string{}},
+		{"sh", []string{"-c", bridge.BootstrapScript()}},
+	} {
+		for _, runtimePolicy := range []core.HarnessRuntimePolicy{core.HarnessRuntimePolicyManaged, core.HarnessRuntimePolicyAmbient, core.HarnessRuntimePolicyImage} {
+			located, err := Locate(context.Background(), runtimePolicy, core.HarnessKindDsh, policy, launch.command, launch.args, environment)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if located.Command == "sh" || len(located.Args) != 0 {
+				t.Fatalf("%v %s: %s %q", runtimePolicy, launch.command, located.Command, located.Args)
+			}
+		}
+	}
+	missing := maps.Clone(environment)
+	delete(missing, "DSH_ACP_DATA_DIR")
+	if _, err := Locate(context.Background(), core.HarnessRuntimePolicyImage, core.HarnessKindDsh, policy, command, args, missing); err == nil || !strings.Contains(err.Error(), "DSH_ACP_DATA_DIR") {
+		t.Fatal(err)
+	}
+	for _, runtimePolicy := range []core.HarnessRuntimePolicy{core.HarnessRuntimePolicyManaged, core.HarnessRuntimePolicyAmbient, core.HarnessRuntimePolicyImage} {
+		custom := []string{"-c", "exec custom-dsh"}
+		result, err := Locate(context.Background(), runtimePolicy, core.HarnessKindDsh, policy, "sh", custom, environment)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(result.Args, custom) {
+			t.Fatalf("%v: %q", runtimePolicy, result.Args)
 		}
 	}
 }
@@ -2087,6 +2225,7 @@ func TestBakedHarnessesPreserveWritableCacheAndLaunchOverrides(t *testing.T) {
 	environment["MJ_TEST_BAKED_HARNESS_ROOT"] = baked
 	environment["XDG_CACHE_HOME"] = filepath.Join(root, "xdg")
 	environment[core.HarnessKindAntigravity.HomeEnv()] = filepath.Join(root, "agy-home")
+	environment["DSH_ACP_DATA_DIR"] = filepath.Join(root, "dsh-home")
 	ctx := context.Background()
 	exists := func(path string) bool {
 		_, err := os.Stat(path)
@@ -2096,6 +2235,7 @@ func TestBakedHarnessesPreserveWritableCacheAndLaunchOverrides(t *testing.T) {
 		kind     core.HarnessKind
 		variable string
 	}{
+		{core.HarnessKindDsh, "DSH_ACP_DSH_HOME"},
 		{core.HarnessKindCodex, "CODEX_PATH"},
 		{core.HarnessKindClaude, "CLAUDE_CODE_EXECUTABLE"},
 		{core.HarnessKindMuse, "MUSE_CLI"},

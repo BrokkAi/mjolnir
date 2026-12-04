@@ -112,8 +112,11 @@ after AWS catches up. Once termination is confirmed, the record keeps that fact
 so a retry can finish partial cleanup after EC2 stops listing the terminated VM.
 After checking the AWS console yourself, `mj ec2 destroy <operation-id>
 --forget-uncertain` deletes only the local operation record and its keys; it does
-not verify or delete AWS resources or remove configuration. It also accepts a
-record whose acknowledged instance EC2 did not list.
+not delete AWS resources or remove configuration. It also accepts a record whose
+acknowledged instance EC2 did not list. That case rechecks the recorded account,
+region, and instance ID first and refuses while EC2 lists the instance, but a
+still-lagging inventory cannot prove an instance is gone: only use this after
+confirming in the AWS console that no instance runs.
 
 `destroy` accepts a target name, instance ID, or operation ID. It permanently
 terminates the selected managed VM, including all sessions and its EBS disks,
