@@ -125,6 +125,38 @@ func TestSignInUsesTheTerminalEnvironmentWithoutStartingTheAccountShell(t *testi
 	if err := os.Mkdir(ambientHome, 0o777); err != nil {
 		t.Fatal(err)
 	}
+	// DSH is managed too: provide its install and Node tools so this
+	// shell-startup regression never waits for downloads or npm installs.
+	tools := filepath.Join(directory, "tools")
+	if err := os.Mkdir(tools, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"node", "npm", "npx"} {
+		body := "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 11.6.2; fi\n"
+		if name == "node" {
+			body = "#!/bin/sh\nif [ \"$1\" = --version ]; then echo v24.22.1; fi\n"
+		}
+		acpWriteScript(tools, name, body)
+	}
+	cache := filepath.Join(directory, "cache")
+	cacheRoot, err := core.ManagedHarnessCacheRoot(cache, ambientHome)
+	if err != nil {
+		t.Fatal(err)
+	}
+	install := core.ManagedHarnessInstallDir(cacheRoot, core.HarnessKindDsh)
+	selected := core.Pin(core.HarnessKindDsh)
+	bridge := filepath.Join(install, selected.Entrypoint)
+	if err := os.MkdirAll(filepath.Dir(bridge), 0o777); err != nil {
+		t.Fatal(err)
+	}
+	acpWriteScript(filepath.Dir(bridge), filepath.Base(bridge), "#!/bin/sh\nexit 0\n")
+	manifest, err := core.SerdeJSONPretty(core.ManagedHarnessManifestForHarness(core.HarnessKindDsh))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := core.AtomicWrite(filepath.Join(install, core.ManifestFile), manifest); err != nil {
+		t.Fatal(err)
+	}
 	executable, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
@@ -135,6 +167,8 @@ func TestSignInUsesTheTerminalEnvironmentWithoutStartingTheAccountShell(t *testi
 		"MJ_TEST_SIGNIN_ROOT="+directory,
 		"MJ_TEST_ACCOUNT_SHELL="+slowShell,
 		"MJ_TEST_AMBIENT_VALUE=kept",
+		"PATH="+tools+":/usr/bin:/bin",
+		"XDG_CACHE_HOME="+cache,
 		"HOME="+ambientHome,
 	)
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)

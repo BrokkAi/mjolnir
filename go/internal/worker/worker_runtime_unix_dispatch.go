@@ -128,9 +128,14 @@ func runRelayCoordinatorWithVerdict(ctx context.Context, relay *RelayCell, event
 // taskMonitors are the native task trackers the coordinator serves.
 type taskMonitors struct {
 	// claudeMCP is the utility service's controller, kept across reloads.
-	claudeMCP   *ClaudeMCPController
-	kimi        *KimiTaskMonitor
-	antigravity *AntigravityTaskMonitor
+	claudeMCP *ClaudeMCPController
+	// projectMemory is the session's project memory endpoint, kept across
+	// reloads; a live reload applies under its I/O permit. Use
+	// projectMemoryEndpoint, which supplies Rust's default endpoint when the
+	// field was never set.
+	projectMemory *projectMemoryEndpoint
+	kimi          *KimiTaskMonitor
+	antigravity   *AntigravityTaskMonitor
 	// abandonedScans are the scans of Antigravity monitors a reload
 	// replaced, still running. Rust aborts them and never waits; Go has no
 	// drop, so they stay here until a poll tick finds them finished, and
@@ -176,9 +181,22 @@ func (m *taskMonitors) replace(next *taskMonitors) {
 		abandoned = append(abandoned, m.antigravity.release()...)
 	}
 	claudeMCP := m.claudeMCP
+	projectMemory := m.projectMemory
 	*m = *next
 	m.claudeMCP = claudeMCP
+	m.projectMemory = projectMemory
 	m.abandonedScans = append(m.abandonedScans, abandoned...)
+}
+
+// projectMemoryEndpoint is the monitors' project memory endpoint; a
+// zero-valued taskMonitors gets Rust's Default endpoint (no configuration,
+// its own permit) the first time it is asked, and keeps it.
+func (m *taskMonitors) projectMemoryEndpoint() projectMemoryEndpoint {
+	if m.projectMemory == nil {
+		endpoint := defaultProjectMemoryEndpoint()
+		m.projectMemory = &endpoint
+	}
+	return *m.projectMemory
 }
 
 // reapAbandonedScans closes the followers of replaced monitors' scans that
@@ -1285,17 +1303,7 @@ func applyHarnessReloadTransition(ctx context.Context, relay *RelayCell, monitor
 			if err != nil {
 				return nil, err
 			}
-			applied, err := core.SpawnBlocking(func() error {
-				if err := syncPendingReloadDir(root); err != nil {
-					return err
-				}
-				_, err := applyCommittedReload(root, &pending)
-				return err
-			}).Join(ctx)
-			if err == nil {
-				err = applied
-			}
-			if err != nil {
+			if err := applyReloadWithProjectMemory(ctx, monitors.projectMemoryEndpoint(), root, pending, launchConfig.ProjectMemory); err != nil {
 				return nil, err
 			}
 		} else if err := publishGitSetup(root, setup); err != nil {
@@ -1389,6 +1397,35 @@ func applyHarnessReloadTransition(ctx context.Context, relay *RelayCell, monitor
 	}
 	monitors.replace(newTaskMonitors(transition.harness, transition.credentials))
 	return runtime, nil
+}
+
+// applyReloadWithProjectMemory applies a committed reload while it holds the
+// project memory I/O permit, and publishes the next project memory
+// configuration under the same permit, so a relay memory request can never
+// see the replica or baseline mid-reload.
+func applyReloadWithProjectMemory(ctx context.Context, memory projectMemoryEndpoint, root string, pending core.PendingInPlaceReload, nextMemory *core.ProjectMemoryLaunchConfig) error {
+	// The semaphore is never closed; only the caller's cancellation ends the
+	// wait, as dropping Rust's future does. The test notification fires once
+	// the reload is in line, which Rust's single-threaded test runtime
+	// guarantees by the time the notified test runs.
+	if err := memory.io.acquire(ctx, func() { unixNotifyOne(memory.reloadIoRequested) }); err != nil {
+		return err
+	}
+	applied, err := core.SpawnBlocking(func() error {
+		defer memory.io.release()
+		if err := syncPendingReloadDir(root); err != nil {
+			return err
+		}
+		if _, err := applyCommittedReload(root, &pending); err != nil {
+			return err
+		}
+		memory.config.set(nextMemory)
+		return nil
+	}).Join(ctx)
+	if err != nil {
+		return err
+	}
+	return applied
 }
 
 func recordRuntimeEventWithStartup(relay *RelayCell, inFlight map[string]core.RelayCommand, event core.RuntimeEvent, sessionConfiguration *sessionConfiguration, workFacts *core.WorkFacts, startup *harnessStartup) (bool, error) {
