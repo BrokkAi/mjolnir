@@ -661,6 +661,12 @@ type SubagentToolActionFetch struct {
 
 type SubagentToolActionListProfiles struct{}
 
+// SubagentToolActionSubscribeGithub subscribes the calling session to a
+// GitHub issue or pull request.
+type SubagentToolActionSubscribeGithub struct {
+	Target string `json:"target"`
+}
+
 // SubagentToolActionRequestReview reviews the worktrees in Paths together.
 // Empty means the repository that contains the session's working
 // directory.
@@ -756,6 +762,7 @@ type SubagentToolActionHandback struct {
 
 func (SubagentToolActionFetch) isSubagentToolAction()                {}
 func (SubagentToolActionListProfiles) isSubagentToolAction()         {}
+func (SubagentToolActionSubscribeGithub) isSubagentToolAction()      {}
 func (SubagentToolActionRequestReview) isSubagentToolAction()        {}
 func (SubagentToolActionAskOracle) isSubagentToolAction()            {}
 func (SubagentToolActionOverrideReview) isSubagentToolAction()       {}
@@ -781,6 +788,8 @@ func SubagentToolActionToolName(action SubagentToolAction) string {
 		return "fetch"
 	case SubagentToolActionListProfiles:
 		return "list_profiles"
+	case SubagentToolActionSubscribeGithub:
+		return "gh_subscribe"
 	case SubagentToolActionRequestReview:
 		return "request_review"
 	case SubagentToolActionAskOracle:
@@ -817,6 +826,7 @@ func SubagentToolActionToolName(action SubagentToolAction) string {
 
 func (SubagentToolActionFetch) MutatesChildState() bool                { return false }
 func (SubagentToolActionListProfiles) MutatesChildState() bool         { return false }
+func (SubagentToolActionSubscribeGithub) MutatesChildState() bool      { return true }
 func (SubagentToolActionRequestReview) MutatesChildState() bool        { return true }
 func (SubagentToolActionAskOracle) MutatesChildState() bool            { return true }
 func (SubagentToolActionOverrideReview) MutatesChildState() bool       { return true }
@@ -840,6 +850,11 @@ func (a SubagentToolActionFetch) MarshalJSON() ([]byte, error) {
 
 func (SubagentToolActionListProfiles) MarshalJSON() ([]byte, error) {
 	return transcriptMarshalAdjacent("action", "list_profiles", "params", nil)
+}
+
+func (a SubagentToolActionSubscribeGithub) MarshalJSON() ([]byte, error) {
+	type plain SubagentToolActionSubscribeGithub
+	return transcriptMarshalAdjacent("action", "subscribe_github", "params", plain(a))
 }
 
 func (a SubagentToolActionRequestReview) MarshalJSON() ([]byte, error) {
@@ -971,6 +986,11 @@ func DecodeSubagentToolAction(data []byte) (SubagentToolAction, error) {
 		return SubagentToolActionFetch(v), err
 	case "list_profiles":
 		return unit(SubagentToolActionListProfiles{}, "ListProfiles")
+	case "subscribe_github":
+		type plain SubagentToolActionSubscribeGithub
+		var v plain
+		err = transcriptStrictDecode(params, &v, true)
+		return SubagentToolActionSubscribeGithub(v), err
 	case "request_review":
 		var v struct {
 			Paths []string `json:"paths" serde:"default"`

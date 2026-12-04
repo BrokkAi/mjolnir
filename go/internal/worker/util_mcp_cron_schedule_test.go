@@ -12,7 +12,7 @@ import (
 )
 
 // TestCronNextOccurrencesMatchCroner runs every case recorded from croner
-// 4.0.3 (testdata/croner_next_occurrences.tsv): mj-claude's parse, then
+// 4.0.3 (testdata/croner_next_occurrences.tsv): mj-util's parse, then
 // repeated next-occurrence searches in the case's zone, each from the
 // instant before. The cases cover the expression forms croner documents,
 // its own DST and calendar tests in their zones, and both 2026 daylight
@@ -51,7 +51,7 @@ func TestCronNextOccurrencesMatchCroner(t *testing.T) {
 		wantInstants, wantErr, _ := strings.Cut(want, "ERR ")
 		count := len(strings.Fields(wantInstants))
 		var got []string
-		schedule, err := claudeMCPCronParse(expression)
+		schedule, err := utilMCPCronParse(expression)
 		for err == nil && len(got) < count {
 			at, err = schedule.findNextOccurrence(at, false, loc)
 			if err == nil {

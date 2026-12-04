@@ -1,4 +1,4 @@
-// Port of the tests of mj-worker-mcp/src/claude_mcp.rs (`cfg(all(test, unix))`).
+// Port of the tests of mj-worker-mcp/src/util_mcp.rs (`cfg(all(test, unix))`).
 
 //go:build unix
 
@@ -19,7 +19,12 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
-func claudeMCPExchange(t *testing.T, socket string, harness core.HarnessKind, method string, params any) map[string]any {
+func utilMCPExchange(t *testing.T, socket string, harness core.HarnessKind, method string, params any) map[string]any {
+	t.Helper()
+	return utilMCPExchangeWithGithub(t, socket, harness, false, method, params)
+}
+
+func utilMCPExchangeWithGithub(t *testing.T, socket string, harness core.HarnessKind, githubSubscribe bool, method string, params any) map[string]any {
 	t.Helper()
 	server, client := unixStreamPair(t)
 	defer client.Close()
@@ -29,7 +34,7 @@ func claudeMCPExchange(t *testing.T, socket string, harness core.HarnessKind, me
 	serving := make(chan error, 1)
 	go func() {
 		defer server.Close()
-		serving <- claudeMCPServe(socket, harness, server, server)
+		serving <- utilMCPServe(socket, harness, githubSubscribe, server, server)
 	}()
 	body, err := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": method, "params": params})
 	if err != nil {
@@ -55,7 +60,72 @@ func claudeMCPExchange(t *testing.T, socket string, harness core.HarnessKind, me
 	return reply
 }
 
-func TestClaudeMcpStdioSelectivelyAdvertisesToolsAndInstructions(t *testing.T) {
+func TestSubscribeAdvertisementAndForwardingFollowLaunchGate(t *testing.T) {
+	socket := filepath.Join(t.TempDir(), "util.sock")
+	listener, err := net.ListenUnix("unix", &net.UnixAddr{Name: socket, Net: "unix"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	disabled := utilMCPExchangeWithGithub(t, socket, core.HarnessKindClaude, false, "tools/list", map[string]any{})
+	if tools := mcpField(disabled, "result", "tools").([]any); len(tools) != 0 {
+		t.Fatalf("a launch without the gate advertised %v", tools)
+	}
+	rejected := utilMCPExchangeWithGithub(t, socket, core.HarnessKindClaude, false, "tools/call",
+		map[string]any{"name": "gh_subscribe", "arguments": map[string]any{"target": "#1"}})
+	if mcpField(rejected, "result", "isError") != true {
+		t.Fatalf("%v", rejected)
+	}
+	enabled := utilMCPExchangeWithGithub(t, socket, core.HarnessKindClaude, true, "tools/list", map[string]any{})
+	tool := mcpField(enabled, "result", "tools").([]any)[0]
+	if mcpField(tool, "name") != "gh_subscribe" {
+		t.Fatalf("%v", tool)
+	}
+	annotations := mcpField(tool, "annotations").(map[string]any)
+	if annotations["readOnlyHint"] != false || annotations["destructiveHint"] != false || annotations["idempotentHint"] != true ||
+		len(annotations) != 3 {
+		t.Fatalf("annotations %v", annotations)
+	}
+	worker := make(chan error, 1)
+	go func() {
+		worker <- func() error {
+			stream, err := listener.Accept()
+			if err != nil {
+				return err
+			}
+			defer stream.Close()
+			if err := stream.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
+				return err
+			}
+			line, err := bufio.NewReader(stream).ReadString('\n')
+			if err != nil {
+				return err
+			}
+			var request struct {
+				Tool      string         `json:"tool"`
+				Arguments map[string]any `json:"arguments"`
+			}
+			if err := json.Unmarshal([]byte(line), &request); err != nil {
+				return err
+			}
+			if request.Tool != "gh_subscribe" || request.Arguments["target"] != "#1" {
+				return errors.New("unexpected request " + line)
+			}
+			_, err = stream.Write([]byte(`{"ok":true,"result":{"number":1}}` + "\n"))
+			return err
+		}()
+	}()
+	reply := utilMCPExchangeWithGithub(t, socket, core.HarnessKindClaude, true, "tools/call",
+		map[string]any{"name": "gh_subscribe", "arguments": map[string]any{"target": "#1"}})
+	if mcpField(reply, "result", "isError") == true {
+		t.Fatalf("%v", reply)
+	}
+	if err := <-worker; err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestUtilMcpStdioSelectivelyAdvertisesToolsAndInstructions(t *testing.T) {
 	full := []string{"monitor", "monitor_stop", "monitor_list", "cron_create", "cron_list", "cron_delete", "schedule_wakeup"}
 	for _, check := range []struct {
 		harness  core.HarnessKind
@@ -70,7 +140,7 @@ func TestClaudeMcpStdioSelectivelyAdvertisesToolsAndInstructions(t *testing.T) {
 		{core.HarnessKindDsh, full},
 		{core.HarnessKindGrok, full},
 	} {
-		reply := claudeMCPExchange(t, "/missing.sock", check.harness, "tools/list", map[string]any{})
+		reply := utilMCPExchange(t, "/missing.sock", check.harness, "tools/list", map[string]any{})
 		actual := []string{}
 		for _, tool := range mcpField(reply, "result", "tools").([]any) {
 			actual = append(actual, mcpField(tool, "name").(string))
@@ -78,8 +148,8 @@ func TestClaudeMcpStdioSelectivelyAdvertisesToolsAndInstructions(t *testing.T) {
 		if !slices.Equal(actual, check.expected) {
 			t.Fatalf("%s: %q, want %q", check.harness, actual, check.expected)
 		}
-		initialized := claudeMCPExchange(t, "/missing.sock", check.harness, "initialize", map[string]any{"protocolVersion": "2025-03-26"})
-		if mcpField(initialized, "result", "serverInfo", "name") != "mj-claude" {
+		initialized := utilMCPExchange(t, "/missing.sock", check.harness, "initialize", map[string]any{"protocolVersion": "2025-03-26"})
+		if mcpField(initialized, "result", "serverInfo", "name") != "mj-util" {
 			t.Fatalf("%v", initialized)
 		}
 		if mcpField(initialized, "result", "protocolVersion") != "2025-03-26" {
@@ -94,7 +164,7 @@ func TestClaudeMcpStdioSelectivelyAdvertisesToolsAndInstructions(t *testing.T) {
 	}
 }
 
-func TestClaudeMcpStdioRoundTripsWorkerResultsAndRefusesDisabledTools(t *testing.T) {
+func TestUtilMcpStdioRoundTripsWorkerResultsAndRefusesDisabledTools(t *testing.T) {
 	socket := filepath.Join(t.TempDir(), "claude.sock")
 	listener, err := net.ListenUnix("unix", &net.UnixAddr{Name: socket, Net: "unix"})
 	if err != nil {
@@ -105,7 +175,7 @@ func TestClaudeMcpStdioRoundTripsWorkerResultsAndRefusesDisabledTools(t *testing
 		harness core.HarnessKind
 		name    string
 	}{{core.HarnessKindKimi, "web_fetch"}, {core.HarnessKindAntigravity, "cron_create"}} {
-		reply := claudeMCPExchange(t, socket, check.harness, "tools/call", map[string]any{"name": check.name, "arguments": map[string]any{}})
+		reply := utilMCPExchange(t, socket, check.harness, "tools/call", map[string]any{"name": check.name, "arguments": map[string]any{}})
 		if mcpField(reply, "result", "isError") != true {
 			t.Fatalf("%v", reply)
 		}
@@ -168,7 +238,7 @@ func TestClaudeMcpStdioRoundTripsWorkerResultsAndRefusesDisabledTools(t *testing
 		}()
 	}()
 	for _, ok := range []bool{true, false} {
-		reply := claudeMCPExchange(t, socket, core.HarnessKindCodex, "tools/call",
+		reply := utilMCPExchange(t, socket, core.HarnessKindCodex, "tools/call",
 			map[string]any{"name": "web_fetch", "arguments": map[string]any{"url": "https://example.com"}})
 		if mcpField(reply, "result", "isError") != !ok {
 			t.Fatalf("%v", reply)

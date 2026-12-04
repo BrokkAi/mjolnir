@@ -101,7 +101,7 @@ const claudeMailboxHookMarker = "MJOLNIR_MAILBOX_HOOK=1 "
 // `send_message`. Returns whether the role servers were registered.
 // oracle and orchestratorsEnabled are the launch's tool capabilities, which
 // decide the tools the role's server lists and so the rules allowed here.
-func configureClaudeSubagentMCP(root string, sessionID string, home string, role *core.SubagentMcpRole, oracle bool, orchestratorsEnabled bool, subtleSubagents bool, reviewTools bool) (bool, error) {
+func configureClaudeSubagentMCPWithGithub(root string, sessionID string, home string, role *core.SubagentMcpRole, oracle bool, orchestratorsEnabled bool, subtleSubagents bool, reviewTools bool, githubSubscribe bool) (bool, error) {
 	if !filepath.IsAbs(root) {
 		return false, errors.New("Claude MCP worker root must be absolute")
 	}
@@ -122,7 +122,7 @@ func configureClaudeSubagentMCP(root string, sessionID string, home string, role
 
 	err := editProfileJSON(configPath, "staged Claude configuration", func(config *jsonvalue.Object) error {
 		existing, hasServers := config.Get("mcpServers")
-		if role == nil && !hasServers {
+		if role == nil && !githubSubscribe && !hasServers {
 			return nil
 		}
 		servers := jsonvalue.Object{}
@@ -134,7 +134,15 @@ func configureClaudeSubagentMCP(root string, sessionID string, home string, role
 			servers = object
 		}
 		defer func() { config.Set("mcpServers", servers) }()
-		servers.SwapDelete(core.ClaudeMCPServer)
+		servers.SwapDelete(core.UtilMCPServer)
+		servers.SwapDelete(core.LegacyClaudeMCPServer)
+		if githubSubscribe {
+			servers.Set(core.UtilMCPServer, jsonvalue.Object{
+				{Key: "type", Value: "stdio"},
+				{Key: "command", Value: filepath.Join(root, "hel")},
+				{Key: "args", Value: subagentsStringArray(core.UtilMcpServerArgs(filepath.Join(root, UtilMCPSocket), core.HarnessKindClaude, true))},
+			})
+		}
 		if role == nil {
 			servers.SwapDelete(core.SubagentMCPServer)
 			servers.SwapDelete(core.ReviewMCPServer)
@@ -180,7 +188,7 @@ func configureClaudeSubagentMCP(root string, sessionID string, home string, role
 		return false, err
 	}
 
-	if role == nil {
+	if _, err := os.Stat(settingsPath); role == nil && !githubSubscribe && err != nil {
 		return false, nil
 	}
 	// In any mode but Auto, Claude would otherwise ask a person before a
@@ -196,14 +204,22 @@ func configureClaudeSubagentMCP(root string, sessionID string, home string, role
 		if err != nil {
 			return err
 		}
+		// The utility tool's rule is written only while the launch offers
+		// it, so a stale one is dropped first.
+		allow = slices.DeleteFunc(allow, func(rule any) bool { return rule == any("mcp__mj-util__gh_subscribe") })
 		var rules []string
-		for _, tool := range role.ToolNames(oracle, orchestratorsEnabled) {
-			rules = append(rules, fmt.Sprintf("mcp__%s__%s", core.SubagentMCPServer, tool))
+		if role != nil {
+			for _, tool := range role.ToolNames(oracle, orchestratorsEnabled) {
+				rules = append(rules, fmt.Sprintf("mcp__%s__%s", core.SubagentMCPServer, tool))
+			}
 		}
-		if reviewTools {
+		if reviewTools && role != nil {
 			for _, tool := range core.ReviewMCPTools {
 				rules = append(rules, fmt.Sprintf("mcp__%s__%s", core.ReviewMCPServer, tool))
 			}
+		}
+		if githubSubscribe {
+			rules = append(rules, "mcp__mj-util__gh_subscribe")
 		}
 		for _, rule := range rules {
 			if !slices.ContainsFunc(allow, func(existing any) bool { return jsonvalue.Equal(existing, rule) }) {
@@ -217,7 +233,7 @@ func configureClaudeSubagentMCP(root string, sessionID string, home string, role
 	if err != nil {
 		return false, err
 	}
-	return true, nil
+	return role != nil || githubSubscribe, nil
 }
 
 // subagentsStringArray is a string list as a JSON array value.
@@ -287,7 +303,7 @@ func configureDshNativeSubagents(root string, sessionID string, home string, sup
 	return nil
 }
 
-func configureKimiSubagentMCP(root string, sessionID string, home string, role *core.SubagentMcpRole, reviewTools bool) error {
+func configureKimiSubagentMCPWithGithub(root string, sessionID string, home string, role *core.SubagentMcpRole, reviewTools bool, githubSubscribe bool) error {
 	path := filepath.Join(home, "mcp.json")
 	if !(filepath.IsAbs(root) && privateStagedHome(root, sessionID, home) && regularFileOrAbsent(path)) {
 		return errors.New("cannot register the Kimi session tools outside a private staged profile")
@@ -299,10 +315,11 @@ func configureKimiSubagentMCP(root string, sessionID string, home string, role *
 		if err != nil {
 			return err
 		}
-		servers.Set(core.ClaudeMCPServer, jsonvalue.Object{
+		servers.SwapDelete(core.LegacyClaudeMCPServer)
+		servers.Set(core.UtilMCPServer, jsonvalue.Object{
 			{Key: "transport", Value: "stdio"},
 			{Key: "command", Value: command},
-			{Key: "args", Value: subagentsStringArray(core.ClaudeMcpServerArgs(filepath.Join(root, ClaudeMCPSocket), core.HarnessKindKimi))},
+			{Key: "args", Value: subagentsStringArray(core.UtilMcpServerArgs(filepath.Join(root, UtilMCPSocket), core.HarnessKindKimi, githubSubscribe))},
 			{Key: "runtime_id", Value: "local"},
 		})
 		if role == nil {
@@ -830,7 +847,7 @@ func excludeDefaultClaudeInstructions(root string, sessionID string, home string
 	})
 }
 
-func configureCodexMCPProfile(root string, sessionID string, home string, role *core.SubagentMcpRole, policy core.ExecutionPolicy, subtleSubagents bool, reviewTools bool, managedSubagent bool, claudeMCP bool, sandbox *gitHarnessSandbox) (bool, error) {
+func configureCodexMCPProfile(root string, sessionID string, home string, role *core.SubagentMcpRole, policy core.ExecutionPolicy, subtleSubagents bool, reviewTools bool, managedSubagent bool, utilMCP bool, githubSubscribe bool, sandbox *gitHarnessSandbox) (bool, error) {
 	if !privateStagedHome(root, sessionID, home) {
 		return false, nil
 	}
@@ -841,7 +858,7 @@ func configureCodexMCPProfile(root string, sessionID string, home string, role *
 	if err != nil {
 		return false, err
 	}
-	changed, err := configureCodexMCPServers(config, path, root, role, policy, subtleSubagents, reviewTools, claudeMCP)
+	changed, err := configureCodexMCPServers(config, path, root, role, policy, subtleSubagents, reviewTools, utilMCP, githubSubscribe)
 	if err != nil {
 		return false, err
 	}
@@ -927,9 +944,9 @@ func disableCodexSubagentFeatures(config map[string]any, path string) (bool, err
 }
 
 // configureCodexMCPServers returns whether the configuration changed.
-func configureCodexMCPServers(config map[string]any, path string, root string, role *core.SubagentMcpRole, policy core.ExecutionPolicy, subtleSubagents bool, reviewTools bool, claudeMCP bool) (bool, error) {
+func configureCodexMCPServers(config map[string]any, path string, root string, role *core.SubagentMcpRole, policy core.ExecutionPolicy, subtleSubagents bool, reviewTools bool, utilMCP bool, githubSubscribe bool) (bool, error) {
 	name := core.SubagentMCPServer
-	if _, ok := config["mcp_servers"]; role == nil && !claudeMCP && !ok {
+	if _, ok := config["mcp_servers"]; role == nil && !utilMCP && !ok {
 		return false, nil
 	}
 	servers, ok := stagedTOMLTable(config, "mcp_servers")
@@ -940,21 +957,22 @@ func configureCodexMCPServers(config map[string]any, path string, root string, r
 	if err != nil {
 		return false, err
 	}
-	if claudeMCP {
+	delete(servers, core.LegacyClaudeMCPServer)
+	if utilMCP {
 		worker, err := os.Executable()
 		if err != nil {
 			return false, err
 		}
 		server := map[string]any{
 			"command": worker,
-			"args":    subagentsStringArray(core.ClaudeMcpServerArgs(filepath.Join(root, ClaudeMCPSocket), core.HarnessKindCodex)),
+			"args":    subagentsStringArray(core.UtilMcpServerArgs(filepath.Join(root, UtilMCPSocket), core.HarnessKindCodex, githubSubscribe)),
 		}
 		if policy == core.ExecutionPolicyConfiguredApprovals {
 			server["default_tools_approval_mode"] = "approve"
 		}
-		servers[core.ClaudeMCPServer] = server
+		servers[core.UtilMCPServer] = server
 	} else {
-		delete(servers, core.ClaudeMCPServer)
+		delete(servers, core.UtilMCPServer)
 	}
 	if role == nil {
 		_, removedAgents := servers[name]
@@ -1044,12 +1062,12 @@ func configureCodexMCPServers(config map[string]any, path string, root string, r
 	return true, nil
 }
 
-func configureCodexProfile(root string, sessionID string, home string, environment map[string]string, role *core.SubagentMcpRole, policy core.ExecutionPolicy, subtleSubagents bool, reviewTools bool, managedSubagent bool, sandbox *gitHarnessSandbox) (bool, error) {
+func configureCodexProfile(root string, sessionID string, home string, environment map[string]string, role *core.SubagentMcpRole, policy core.ExecutionPolicy, subtleSubagents bool, reviewTools bool, managedSubagent bool, sandbox *gitHarnessSandbox, githubSubscribe bool) (bool, error) {
 	if err := configureCodexMailboxHook(root, environment); err != nil {
 		return false, err
 	}
 	return configureCodexMCPProfile(root, sessionID, home, role, policy, subtleSubagents, reviewTools, managedSubagent,
-		!core.ClaudeMcpCapabilitiesForHarness(core.HarnessKindCodex).IsEmpty(), sandbox)
+		!core.UtilMcpCapabilitiesForHarness(core.HarnessKindCodex).IsEmpty(), githubSubscribe, sandbox)
 }
 
 // configureCodexMailboxHook puts the mailbox hook in codex-acp's per-thread
@@ -3464,6 +3482,33 @@ func (e *SubagentEndpoint) persist(state *queueState) error {
 }
 
 // generations changes after every write to the queue.
+// execute runs one tool action as a request of this worker's own and
+// returns its result, through the same queue, answer and acknowledgement a
+// socket caller gets.
+func (e *SubagentEndpoint) execute(ctx context.Context, action core.SubagentToolAction) (*core.SubagentToolResult, error) {
+	requestID, err := core.NewSessionID()
+	if err != nil {
+		return nil, err
+	}
+	reply, err := subagentsExecuteRequest(ctx, core.SubagentToolRequest{
+		RequestID:   requestID,
+		CreatedAtMs: core.EpochMillis(),
+		Action:      action,
+	}, e)
+	if err != nil {
+		return nil, err
+	}
+	if reply.AcknowledgmentRequired {
+		if err := e.acknowledgeReplies([]string{requestID}, true); err != nil {
+			slog.Warn("could not acknowledge utility reply; its body remains durable", "error", err)
+		}
+	}
+	if reply.Result == nil {
+		return nil, errors.New("subscription request did not complete")
+	}
+	return reply.Result, nil
+}
+
 func (e *SubagentEndpoint) generations() *core.Watch[uint64] {
 	return e.generationWatch
 }
@@ -3527,12 +3572,12 @@ func (r *socketReply) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-// subagentsServe binds the sub-agent socket in `root` and serves it until
-// the returned guard is released.
-func subagentsServe(runtime *core.Runtime, root string, relay *RelayCell, harness core.HarnessKind, subagentKind *core.SubagentKind, handbackTool bool, presence *DaemonPresence) (*SubagentEndpoint, *subagentSocketGuard, error) {
+// subagentsOpenEndpoint opens this worker's in-process sub-agent endpoint,
+// without binding the socket a model's tools reach it through.
+func subagentsOpenEndpoint(root string, relay *RelayCell, subagentKind *core.SubagentKind, handbackTool bool, presence *DaemonPresence) (*SubagentEndpoint, error) {
 	endpoint, err := SubagentEndpointOpen(root)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	endpoint.presence = presence
 	// Preserve a closed gate if this worker restarts during Move recovery. A
@@ -3540,16 +3585,22 @@ func subagentsServe(runtime *core.Runtime, root string, relay *RelayCell, harnes
 	endpoint.relay = relay
 	endpoint.subagentKind = subagentKind
 	endpoint.handbackTool = handbackTool
+	return endpoint, nil
+}
+
+// subagentsServe binds the sub-agent socket in `root` and serves endpoint
+// through it until the returned guard is released.
+func subagentsServe(runtime *core.Runtime, root string, endpoint *SubagentEndpoint) (*subagentSocketGuard, error) {
 	path := filepath.Join(root, SubagentSocket)
 	_ = os.Remove(path)
 	listener, err := core.BindUnixListener(path)
 	if err != nil {
-		return nil, nil, fmt.Errorf("bind sub-agent socket %s: %w", path, err)
+		return nil, fmt.Errorf("bind sub-agent socket %s: %w", path, err)
 	}
 	listener.SetUnlinkOnClose(false)
 	if err := os.Chmod(path, 0o600); err != nil {
 		listener.Close()
-		return nil, nil, err
+		return nil, err
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	service := endpoint.clone()
@@ -3593,7 +3644,7 @@ func subagentsServe(runtime *core.Runtime, root string, relay *RelayCell, harnes
 		}
 	})
 	guard := socketGuard(path)
-	return endpoint, &subagentSocketGuard{cancel: cancel, task: task, socket: &guard}, nil
+	return &subagentSocketGuard{cancel: cancel, task: task, socket: &guard}, nil
 }
 
 // subagentSocketGuard stops the socket's accept loop and removes the socket
@@ -3659,6 +3710,17 @@ func subagentsServeOne(ctx context.Context, stream net.Conn, endpoint *SubagentE
 	if err := json.Unmarshal([]byte(line), &request); err != nil {
 		return fmt.Errorf("parse sub-agent request: data did not match any variant of untagged enum SocketRequest: %w", err)
 	}
+	reply, err := subagentsExecuteRequest(ctx, request, endpoint)
+	if err != nil {
+		return err
+	}
+	return subagentsWriteReply(ctx, stream, reply)
+}
+
+// subagentsExecuteRequest runs one tool request through this worker's queue
+// to its answer: the socket server serves its callers with it, and so does
+// the worker's own utility service for gh_subscribe.
+func subagentsExecuteRequest(ctx context.Context, request core.SubagentToolRequest, endpoint *SubagentEndpoint) (socketReply, error) {
 	// Origin attribution belongs to this worker, never to the socket caller.
 	request.OriginatingCommandID = nil
 	lane := endpoint.admission.control
@@ -3670,7 +3732,7 @@ func subagentsServeOne(ctx context.Context, stream net.Conn, endpoint *SubagentE
 	case lane <- struct{}{}:
 		defer func() { <-lane }()
 	default:
-		return subagentsWriteReply(ctx, stream, socketReply{
+		return socketReply{
 			Accepted: false,
 			Result: &core.SubagentToolResult{
 				RequestID:     request.RequestID,
@@ -3678,7 +3740,7 @@ func subagentsServeOne(ctx context.Context, stream net.Conn, endpoint *SubagentE
 				IsError:       true,
 				Message:       "Sub-agent request was not accepted: this operation's queue is full; retry later.",
 			},
-		})
+		}, nil
 	}
 	requestID := request.RequestID
 	deadlineBudget := subagentsReplyBudget
@@ -3691,7 +3753,7 @@ func subagentsServeOne(ctx context.Context, stream net.Conn, endpoint *SubagentE
 			{Key: "next_action", Value: "Input is stored, not yet confirmed delivered. Use list_agents to check delivery; do not resend it."},
 		})
 		if err != nil {
-			return err
+			return socketReply{}, err
 		}
 		queuedInput = &core.SubagentToolResult{
 			RequestID:     requestID,
@@ -3714,7 +3776,7 @@ func subagentsServeOne(ctx context.Context, stream net.Conn, endpoint *SubagentE
 	if _, handback := request.Action.(core.SubagentToolActionHandback); handback {
 		release, err := endpoint.handbackGate.lock(ctx)
 		if err != nil {
-			return err
+			return socketReply{}, err
 		}
 		releaseGate = release
 	}
@@ -3731,18 +3793,18 @@ func subagentsServeOne(ctx context.Context, stream net.Conn, endpoint *SubagentE
 	if _, handback := request.Action.(core.SubagentToolActionHandback); handback {
 		outcome, err := endpoint.tryLocalHandback(ctx, &request)
 		if err != nil {
-			return err
+			return socketReply{}, err
 		}
 		if outcome.handled != nil {
 			if _, err := endpoint.completeLocal(*outcome.handled); err != nil {
-				return err
+				return socketReply{}, err
 			}
 			unlockGate()
-			return subagentsWriteReply(ctx, stream, socketReply{
+			return socketReply{
 				Accepted:               true,
 				AcknowledgmentRequired: true,
 				Result:                 outcome.handled,
-			})
+			}, nil
 		}
 		handbackChecked = outcome.checked
 	}
@@ -3750,11 +3812,11 @@ func subagentsServeOne(ctx context.Context, stream net.Conn, endpoint *SubagentE
 	if !handbackChecked {
 		bounced, err := endpoint.checkHandback(ctx, &request)
 		if err != nil {
-			return err
+			return socketReply{}, err
 		}
 		if bounced != nil {
 			if _, err := endpoint.Complete(*bounced); err != nil {
-				return err
+				return socketReply{}, err
 			}
 		}
 	}
@@ -3767,18 +3829,18 @@ func subagentsServeOne(ctx context.Context, stream net.Conn, endpoint *SubagentE
 	peerSend := endpoint.preparePeerSend(&request)
 	if peerSend == nil && !endpoint.requestKnown(requestID) && endpoint.presence != nil {
 		if seconds, unavailable := endpoint.presence.checkOrArmQueueUnavailable(toolName); unavailable {
-			return subagentsWriteReply(ctx, stream, socketReply{
+			return socketReply{
 				Accepted:               false,
 				AcknowledgmentRequired: false,
 				Result:                 daemonUnavailableResult(requestID, toolName, seconds),
-			})
+			}, nil
 		}
 	}
 	capturedOrigin := request.OriginatingCommandID
 	request.OriginatingCommandID = nil
 	accepted, queued, mark, peerPlan, err := endpoint.enqueueMarkedAtOriginWith(request, capturedOrigin, peerSend)
 	if err != nil {
-		return err
+		return socketReply{}, err
 	}
 	// Rust drops the plan, and its guard with it, on every return.
 	if peerPlan != nil && peerPlan.guard != nil {
@@ -3786,7 +3848,7 @@ func subagentsServeOne(ctx context.Context, stream net.Conn, endpoint *SubagentE
 	}
 	unlockGate()
 	if !accepted {
-		return subagentsWriteReply(ctx, stream, socketReply{Accepted: false, Result: queued})
+		return socketReply{Accepted: false, Result: queued}, nil
 	}
 	var answer subagentAnswer
 	switch {
@@ -3802,12 +3864,12 @@ func subagentsServeOne(ctx context.Context, stream net.Conn, endpoint *SubagentE
 	case peerPlan != nil:
 		answer, err = endpoint.runPeerSend(ctx, requestID, peerPlan, toolName, started.Add(deadlineBudget), waiter)
 		if err != nil {
-			return err
+			return socketReply{}, err
 		}
 	default:
 		answer, err = endpoint.waitForDaemonResult(ctx, requestID, toolName, started.Add(deadlineBudget), waiter)
 		if err != nil {
-			return err
+			return socketReply{}, err
 		}
 	}
 	accepted, result, acknowledgmentRequired := answer.accepted, answer.result, answer.acknowledgmentRequired
@@ -3819,12 +3881,12 @@ func subagentsServeOne(ctx context.Context, stream net.Conn, endpoint *SubagentE
 		contact := endpoint.daemonContact(mark)
 		daemon = &contact
 	}
-	return subagentsWriteReply(ctx, stream, socketReply{
+	return socketReply{
 		Accepted:               accepted,
 		AcknowledgmentRequired: acknowledgmentRequired,
 		Result:                 result,
 		Daemon:                 daemon,
-	})
+	}, nil
 }
 
 func subagentsWriteReply(ctx context.Context, write net.Conn, reply socketReply) error {
