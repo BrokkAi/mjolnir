@@ -47,7 +47,10 @@ To see it working, in an isolated test instance named `live-ckpt`:
   - **Tests:** controller `mirror_restore` 3 and `resume` 60; `mirror_canonical` 1 in controller and 1 in transcript; checkpoint `mirror_archive` 2; store `mirror_restore` 1; worker `live_sync` 3; clippy on eight packages and fmt pass.
   - **Not yet done:** the full end-to-end restore in an isolated instance.
 - [x] (2026-12-03) Measurement and SQLite direct capture: c6cf1a716 (`LIBSQLITE3_FLAGS=-DSQLITE_ENABLE_DBPAGE_VTAB` in `.cargo/config.toml`, with a clear runtime error if an external override drops it; OpenCode keeps the backup-and-scrub path).
-- [ ] Milestone 3.5: multi-repository live capture (the daemon passes bundle repositories in PrepareSync; the worker stages per-repository Git parts; synthesis and assembly cover all of them).
+- [x] (2026-12-03) Milestone 3.5 on master (107a623f7, 3416f3f35, 03b45398f).
+  - **Pieces:** `PrepareSync` carries per-repository inputs from a controller-installed provider shared with suspend's layout; the worker stages `git/<repository-id>/…`; per-repository inheritance and capture ordinals; multi-repository synthesis; cutoff-aware live capture, which fixed the worker passing no origin override.
+  - **Tests:** protocol 4; checkpoint live_sync 6 and mirror_archive 3; worker 3; session-runtime 13; controller mirror_restore 3; daemon 2; clippy on six packages and fmt pass.
+  - **Not yet done:** a full daemon-driven multi-repository Resume (left to the end-to-end rerun).
 - [ ] Milestone 4: suspend and Move switch to the mirror; legacy archives stay restorable; the quiesced capture path is removed; removed and AWS-terminated hosts count as gone; the floor is raised.
 - [ ] Milestone 5: keep directory to S3 on EC2 through presigned URLs; spot interruption trigger.
 - [ ] Milestone 6: end-to-end scenarios.
