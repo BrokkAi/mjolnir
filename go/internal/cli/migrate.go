@@ -1,4 +1,7 @@
-// Port of mj-cli/src/migrate.rs.
+// Port of mj-cli/src/migrate.rs, with the argument declarations of
+// mj-controller/src/migrate/cli.rs, where Rust moved them in 5a104e11f to
+// keep mj-cli under its crate-size budget; their cobra binding needs this
+// package's clap layer, so they stay beside the commands in Go.
 //
 // Host migration commands and the source cutover owner. The commands' bodies
 // drive mj-controller's migrate modules (preflight, protocol, transfer, pin),

@@ -629,7 +629,7 @@ func inspectMigrationPreconditionsIn(connection Queryer, oldDataRoot string, ext
 	}); err != nil {
 		return result, err
 	}
-	if err := migrateQueryRows(connection, "SELECT environment_id,phase FROM environments WHERE phase NOT IN ('active','reclaimed') ORDER BY environment_id", nil, func(scan func(...any) error) error {
+	if err := migrateQueryRows(connection, "SELECT environment_id,phase FROM environments WHERE phase NOT IN ('active','reclaimed','retiring') ORDER BY environment_id", nil, func(scan func(...any) error) error {
 		var id, phase string
 		if err := scan(&id, &phase); err != nil {
 			return err
