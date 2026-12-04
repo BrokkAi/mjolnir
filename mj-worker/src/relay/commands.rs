@@ -2468,8 +2468,7 @@ impl DurableRelay {
             }
         }
         let mut claimed = Vec::with_capacity(claimable.len());
-        let mut next_snapshot = self.snapshot.clone();
-        let mut claims_native_prompt = false;
+        let next_snapshot = &self.snapshot;
         for (accepted_ordinal, command_id) in claimable {
             let steering_prompt = (self.steering_delivery_mode.uses_acp()
                 && matches!(
@@ -2492,10 +2491,8 @@ impl DurableRelay {
             });
             let dispatch = next_snapshot
                 .dispatches
-                .get_mut(&command_id)
+                .get(&command_id)
                 .expect("claimable command disappeared");
-            dispatch.state = RelayDispatchState::InFlight;
-            claims_native_prompt |= dispatch.command.prompt_blocks().is_some();
             let hidden_prompt_context = mailbox_prompt_eligible(&dispatch.command)
                 .then(|| {
                     let mut contexts = Vec::new();
@@ -2521,23 +2518,24 @@ impl DurableRelay {
                 steering_prompt,
             });
         }
-        if !claimed.is_empty() {
-            // Persist uncertainty in the same transaction as the in-flight
-            // claim, before ACP can see it. Pending queue entries remain unused.
-            if claims_native_prompt
-                && next_snapshot
-                    .native_use_evidence
-                    .as_ref()
-                    .is_some_and(|evidence| evidence.usage == NativeSessionUse::Unused)
-            {
-                next_snapshot.native_session_used = true;
-                next_snapshot.record_native_use(NativeSessionUse::Unknown);
+        use mj_core::relay::dispatch_machine::{
+            DispatchEffect, DispatchEvent, DispatchMachine, step,
+        };
+        let mut machine = DispatchMachine::new(self.snapshot.clone());
+        let effects = step(&mut machine, DispatchEvent::ClaimReady(claimed));
+        for effect in effects {
+            if let DispatchEffect::Persist(next) = effect {
+                let result = self.commit_snapshot(next);
+                let effects = step(&mut machine, DispatchEvent::Committed(result.is_ok()));
+                result?;
+                for effect in effects {
+                    if let DispatchEffect::SendToHarness(claimed) = effect {
+                        return Ok(claimed);
+                    }
+                }
             }
-            // An in-flight claim is not in the journal, so it is only durable
-            // once the snapshot itself is.
-            self.commit_snapshot(next_snapshot)?;
         }
-        Ok(claimed)
+        Ok(Vec::new())
     }
 
     /// Steer the head of the queue into the running prompt without being
