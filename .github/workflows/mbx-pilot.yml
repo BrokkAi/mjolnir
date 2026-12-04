@@ -41,7 +41,7 @@ jobs:
         version: 2.0.0
         backend: remote
         remote-url: s3://brokkai-mjolnir-mbx-cache
-        namespace: mjolnir/change-3
+        namespace: mjolnir/change-1
     - name: Disk before build
       run: df -h; du -sh target ~/.cache/mbx 2>/dev/null || true
     - name: Build tests
@@ -98,7 +98,7 @@ jobs:
         version: 2.0.0
         backend: remote
         remote-url: s3://brokkai-mjolnir-mbx-cache
-        namespace: mjolnir/change-3
+        namespace: mjolnir/change-1
     - name: Disk before build
       run: df -h; du -sh target ~/.cache/mbx 2>/dev/null || true
     - name: Run Clippy lints
