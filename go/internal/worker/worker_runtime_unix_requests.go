@@ -600,6 +600,36 @@ type activeProjectMemoryTransferUpload struct {
 	kind       core.ProjectMemoryUploadKind
 	totalBytes uint64
 	bytes      []byte
+	// replica is the replica the upload was started against. Commit and
+	// append refuse to apply buffered bytes after an in-place reload swaps
+	// the endpoint.
+	replica projectMemoryReplicaIdentity
+}
+
+// projectMemoryReplicaIdentity is the identity of the project-memory
+// replica an upload is bound to.
+//
+// Other launch fields (history socket, MCP delivery, repository roots) can
+// change without making a buffered snapshot belong to a different tree.
+type projectMemoryReplicaIdentity struct {
+	projectKey   string
+	root         string
+	baselineRoot string
+}
+
+func projectMemoryReplicaIdentityFromConfig(memory *core.ProjectMemoryLaunchConfig) projectMemoryReplicaIdentity {
+	return projectMemoryReplicaIdentity{
+		projectKey:   memory.ProjectKey,
+		root:         memory.Root,
+		baselineRoot: memory.BaselineRoot,
+	}
+}
+
+// uploadReplicaChanged reports whether active is an upload started against
+// a replica other than memory's.
+func uploadReplicaChanged(active activeProjectMemoryTransfer, memory *core.ProjectMemoryLaunchConfig) bool {
+	upload, ok := active.(*activeProjectMemoryTransferUpload)
+	return ok && upload.replica != projectMemoryReplicaIdentityFromConfig(memory)
 }
 
 func (*activeProjectMemoryTransferDownload) isActiveProjectMemoryTransfer() {}
@@ -731,9 +761,14 @@ func applyProjectMemoryTransferRequest(memory *core.ProjectMemoryLaunchConfig, t
 			kind:       action.Kind,
 			totalBytes: action.TotalBytes,
 			bytes:      []byte{},
+			replica:    projectMemoryReplicaIdentityFromConfig(memory),
 		}
 		return transferPayload(core.ProjectMemoryTransferResultUploadStarted{TransferID: transferID}), nil
 	case core.ProjectMemoryTransferActionAppendUpload:
+		if uploadReplicaChanged(transfer.active, memory) {
+			transfer.active = nil
+			return nil, errors.New("project-memory replica changed after upload started; restart the transfer")
+		}
 		upload, ok := transfer.active.(*activeProjectMemoryTransferUpload)
 		if !ok {
 			return nil, errors.New("this connection has no project-memory upload transfer")
@@ -768,6 +803,11 @@ func applyProjectMemoryTransferRequest(memory *core.ProjectMemoryLaunchConfig, t
 			// download is dropped here.
 			transfer.active = nil
 			return nil, errors.New("this connection has no project-memory upload transfer")
+		}
+		if upload.replica != projectMemoryReplicaIdentityFromConfig(memory) {
+			// Rust has already taken the upload out of the connection.
+			transfer.active = nil
+			return nil, errors.New("project-memory replica changed after upload started; restart the transfer")
 		}
 		if action.TransferID != upload.transferID {
 			return nil, errors.New("project-memory upload transfer ID does not match this connection")
