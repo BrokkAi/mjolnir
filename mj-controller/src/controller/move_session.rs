@@ -2558,13 +2558,13 @@ impl Controller {
         executor: &(impl CommandExecutor + Sync),
     ) -> Result<MoveOutcome> {
         let id = &operation.selection.session_id;
-        let latest =
-            crate::database::load_session_record(id)?.context("Move session disappeared")?;
         let record = self
             .state
             .sessions
             .get_mut(id)
-            .context("Move session missing from controller")?;
+            .context("Move outcome session is missing")?;
+        let latest =
+            crate::database::load_session_record(id)?.context("Move session disappeared")?;
         record.state = latest.state;
         let committed_parked_boot = operation.phase == MovePhase::DestinationStarting
             && latest.state == SessionState::Running;
@@ -2641,19 +2641,18 @@ impl Controller {
             .err()
             .and_then(|error| error.downcast_ref::<SettledMoveCancellation>())
             .map(|settled| settled.message.clone());
-        let fail_closing_source = mj_core::state::move_machine::outcome_fails_closing_source(
-            operation,
-            self.state.sessions[&session_id].state,
-            result.is_err(),
-            settled_cancellation.is_some(),
-        );
-        let mut last_error = self
+        let session = self
             .state
             .sessions
             .get(&session_id)
-            .context("Move outcome session is missing")?
-            .last_error
-            .clone();
+            .context("Move outcome session is missing")?;
+        let fail_closing_source = mj_core::state::move_machine::outcome_fails_closing_source(
+            operation,
+            session.state,
+            result.is_err(),
+            settled_cancellation.is_some(),
+        );
+        let mut last_error = session.last_error.clone();
         let mut released_handoffs = Vec::new();
         let (status, error, recovery) = match result {
             Ok(()) => {

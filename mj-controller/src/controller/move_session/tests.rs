@@ -4706,3 +4706,24 @@ async fn recovered_parked_move_submits_saved_quota_continuation_before_completio
     )
     .await;
 }
+
+#[test]
+fn move_outcome_missing_session_returns_error() {
+    let session = crate::controller::test_support::checkpoint_test_session("missing-outcome");
+    let mut operation = super::test_fixtures::source_recovery_operation(&session);
+    let mut controller = crate::controller::Controller {
+        config: Default::default(),
+        state: Default::default(),
+    };
+    let error = controller
+        .finish_move_result(
+            &mut operation,
+            Err(anyhow::anyhow!("recovery session is missing")),
+            &crate::targets::ProcessExecutor,
+        )
+        .unwrap_err();
+    assert!(
+        format!("{error:#}").contains("Move outcome session is missing"),
+        "{error:#}"
+    );
+}

@@ -1639,6 +1639,7 @@ struct CompositeState {
     wrong_ready_identity: bool,
     queue_started: bool,
     queue_admitted: bool,
+    queue_finished: bool,
     queue_store_mask: u8,
     queue_ack_lost: bool,
     destination_store_recreated: bool,
@@ -1650,7 +1651,7 @@ struct CompositeState {
     cancel_requested: bool,
     teardown_confirmed: bool,
     restarted_without_teardown: bool,
-    lifecycle_waiting: bool,
+    lifecycle_waiting: Option<LifecycleRequest>,
     lifecycle_running: bool,
     lifecycle_done: bool,
     lifecycle_seen: bool,
@@ -1698,6 +1699,7 @@ struct CompositeModel {
     omit_queue_lock: bool,
     unlock_destination: bool,
     ignore_queue_refusal: bool,
+    allow_pending_lifecycle: bool,
 }
 impl CompositeModel {
     fn stage(phase: crate::state::MovePhase) -> u8 {
@@ -1760,6 +1762,7 @@ impl Model for CompositeModel {
                 wrong_ready_identity: false,
                 queue_started: false,
                 queue_admitted: false,
+                queue_finished: false,
                 queue_store_mask: 0,
                 queue_ack_lost: false,
                 destination_store_recreated: false,
@@ -1771,7 +1774,7 @@ impl Model for CompositeModel {
                 cancel_requested: false,
                 teardown_confirmed: false,
                 restarted_without_teardown: false,
-                lifecycle_waiting: false,
+                lifecycle_waiting: None,
                 lifecycle_running: false,
                 lifecycle_done: false,
                 lifecycle_seen: false,
@@ -1831,7 +1834,7 @@ impl Model for CompositeModel {
         if s.queue_started && !s.queue_retry_seen && (s.stage <= 6 || s.stage == 9) {
             actions.push(CompositeAction::RetryDifferentQueue);
         }
-        if s.lifecycle_waiting && !s.lifecycle_done && s.stage >= 7 {
+        if s.lifecycle_waiting.is_some() && !s.lifecycle_done && s.stage >= 7 {
             if s.lifecycle_running {
                 actions.push(CompositeAction::FinishLifecycle);
             } else {
@@ -1948,6 +1951,7 @@ impl Model for CompositeModel {
                 let (queue, _) = retry_queue(None, Some(&op));
                 n.changed_queue |= queue != op.queue;
                 n.queue_admitted = true;
+                n.queue_finished = true;
                 n.queue_store_mask |= 1 << (s.destination_store - 1);
                 step(&mut op, Event::QueueAdmitted);
                 n.stage = Self::stage(op.phase);
@@ -2040,7 +2044,8 @@ impl Model for CompositeModel {
                         ContendedAdmission::Wait
                             | ContendedAdmission::Preempt
                             | ContendedAdmission::CancelAutomaticAndWait
-                    );
+                    )
+                    .then_some(request);
                     n.lifecycle_done = admission == ContendedAdmission::Refuse;
                     if admission == ContendedAdmission::Preempt {
                         n.cancel_requested = true;
@@ -2056,7 +2061,18 @@ impl Model for CompositeModel {
                 n.draining = true;
                 n.drain_seen = true;
             }
-            CompositeAction::StartLifecycle => n.lifecycle_running = true,
+            CompositeAction::StartLifecycle => {
+                let request = s.lifecycle_waiting.expect("waiting lifecycle request");
+                if s.queue_started
+                    && !s.queue_finished
+                    && !lifecycle_allowed_with_pending_move_queue(request)
+                    && !self.allow_pending_lifecycle
+                {
+                    n.lifecycle_done = true;
+                } else {
+                    n.lifecycle_running = true;
+                }
+            }
             CompositeAction::FinishLifecycle => {
                 n.lifecycle_running = false;
                 n.lifecycle_done = true;
@@ -2125,6 +2141,16 @@ impl Model for CompositeModel {
             Property::always("lifecycle_owner_is_exclusive", |_, s: &CompositeState| {
                 !s.lifecycle_running || s.stage >= 7
             }),
+            Property::always(
+                "pending_queue_blocks_disallowed_lifecycle",
+                |_, s: &CompositeState| {
+                    !s.lifecycle_running
+                        || !s.queue_started
+                        || s.queue_finished
+                        || s.lifecycle_waiting
+                            .is_some_and(lifecycle_allowed_with_pending_move_queue)
+                },
+            ),
             Property::always("one_harness", |_, s: &CompositeState| {
                 !(s.source_running && s.destination_running)
             }),
@@ -2148,7 +2174,8 @@ impl Model for CompositeModel {
             }),
             Property::always("terminal_is_settled", |model, s: &CompositeState| {
                 !crate::model_check::is_terminal(model, s)
-                    || (matches!(s.stage, 7..=9) && (!s.lifecycle_waiting || s.lifecycle_done))
+                    || (matches!(s.stage, 7..=9)
+                        && (s.lifecycle_waiting.is_none() || s.lifecycle_done))
             }),
         ]
     }
@@ -2159,6 +2186,7 @@ fn cross_target_recovery_and_lifecycle_composition() {
         omit_queue_lock: false,
         unlock_destination: false,
         ignore_queue_refusal: false,
+        allow_pending_lifecycle: false,
     };
     crate::model_check::assert_acyclic(&model);
     let checker = model.checker().spawn_bfs().join();
@@ -2176,6 +2204,7 @@ fn composed_missing_queue_lock_mutant() {
         omit_queue_lock: true,
         unlock_destination: false,
         ignore_queue_refusal: false,
+        allow_pending_lifecycle: false,
     }
     .checker()
     .spawn_bfs()
@@ -2192,6 +2221,7 @@ fn composed_destination_changed_after_queue_start_mutant() {
         omit_queue_lock: false,
         unlock_destination: true,
         ignore_queue_refusal: false,
+        allow_pending_lifecycle: false,
     }
     .checker()
     .spawn_bfs()
@@ -2686,6 +2716,7 @@ impl Model for SequenceModel {
             omit_queue_lock: false,
             unlock_destination: false,
             ignore_queue_refusal: false,
+            allow_pending_lifecycle: false,
         }
         .init_states()
         .into_iter()
@@ -2730,7 +2761,7 @@ impl Model for SequenceModel {
             }
             if matches!(s.cross.stage, 7 | 8)
                 && s.successor_requested
-                && (!s.cross.lifecycle_waiting || s.cross.lifecycle_done)
+                && (s.cross.lifecycle_waiting.is_none() || s.cross.lifecycle_done)
             {
                 actions.push(SequenceAction::StartSuccessor);
             }
@@ -2739,6 +2770,7 @@ impl Model for SequenceModel {
                 omit_queue_lock: false,
                 unlock_destination: false,
                 ignore_queue_refusal: false,
+                allow_pending_lifecycle: false,
             }
             .actions(&s.cross, &mut candidates);
             for candidate in candidates {
@@ -2904,6 +2936,7 @@ impl Model for SequenceModel {
                     omit_queue_lock: false,
                     unlock_destination: false,
                     ignore_queue_refusal: false,
+                    allow_pending_lifecycle: false,
                 }
                 .next_state(&s.cross, action)?
             }
@@ -2962,6 +2995,17 @@ impl Model for SequenceModel {
                 "capture_has_exact_accepted_consent",
                 |_, s: &SequenceState| !s.unauthorized_capture,
             ),
+            Property::always(
+                "pending_queue_blocks_disallowed_lifecycle",
+                |_, s: &SequenceState| {
+                    !s.cross.lifecycle_running
+                        || !s.cross.queue_started
+                        || s.cross.queue_finished
+                        || s.cross
+                            .lifecycle_waiting
+                            .is_some_and(lifecycle_allowed_with_pending_move_queue)
+                },
+            ),
             Property::always("one_lifecycle_owner", |_, s: &SequenceState| {
                 !s.cross.lifecycle_running || (!s.successor_started && s.cross.stage >= 7)
             }),
@@ -3008,7 +3052,7 @@ impl Model for SequenceModel {
                         && matches!(s.inplace.stage, 5 | 6)
                         && (!s.inplace.restart_waiting || s.inplace.restart_done))
                     || (!s.successor_started
-                        && (!s.cross.lifecycle_waiting || s.cross.lifecycle_done)
+                        && (s.cross.lifecycle_waiting.is_none() || s.cross.lifecycle_done)
                         && (s.cross.stage == 9
                             || (matches!(s.cross.stage, 7 | 8)
                                 && s.cross.draining
@@ -3053,6 +3097,7 @@ fn composed_explicit_queue_change_mutant() {
         omit_queue_lock: false,
         unlock_destination: false,
         ignore_queue_refusal: true,
+        allow_pending_lifecycle: false,
     }
     .checker()
     .spawn_bfs()
@@ -3556,5 +3601,22 @@ fn explicit_resume_ignores_fenced_reload_mutant() {
     println!(
         "{:?}",
         checker.assert_any_discovery("resume_preserves_fenced_reload")
+    );
+}
+
+#[test]
+fn pending_queue_admits_disallowed_lifecycle_mutant() {
+    let checker = CompositeModel {
+        omit_queue_lock: false,
+        unlock_destination: false,
+        ignore_queue_refusal: false,
+        allow_pending_lifecycle: true,
+    }
+    .checker()
+    .spawn_bfs()
+    .join();
+    println!(
+        "{:?}",
+        checker.assert_any_discovery("pending_queue_blocks_disallowed_lifecycle")
     );
 }

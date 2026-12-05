@@ -405,7 +405,7 @@ pub enum ContendedAdmission {
 }
 
 /// The lifecycle requests that can contend with a Move on one session.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum LifecycleRequest {
     Move,
     Suspend,
