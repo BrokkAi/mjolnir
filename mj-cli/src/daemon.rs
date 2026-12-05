@@ -5,6 +5,8 @@ use mj_core::daemon_exit::{
     DaemonExitRecord, daemon_exits_dir, daemon_launch_exit_record_path, format_exit_reason,
     read_daemon_exit_record,
 };
+use std::collections::HashSet;
+use std::ffi::OsString;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -997,6 +999,8 @@ async fn launch_daemon(
                 container: Some(launched),
                 service_unit: None,
                 service_pid_unknown: false,
+                started_at: None,
+                prior_daemon_logs: HashSet::new(),
                 launch_id: None,
             });
         }
@@ -1015,6 +1019,11 @@ async fn launch_daemon(
     mj_core::runtime::spawn_blocking({
         let log_path = log_path.to_path_buf();
         move || -> Result<LaunchedDaemon> {
+            let started_at = chrono::Utc::now();
+            let prior_daemon_logs = log_path
+                .parent()
+                .map(mj_client::logging::existing_daemon_log_names)
+                .unwrap_or_default();
             // Everything the daemon writes from here on belongs to this launch.
             let log_offset = fs::metadata(&log_path)
                 .map(|metadata| metadata.len())
@@ -1127,6 +1136,8 @@ async fn launch_daemon(
                 container: None,
                 service_unit: launched.1,
                 service_pid_unknown: launched.2,
+                started_at: Some(started_at),
+                prior_daemon_logs,
                 launch_id: Some(launch_id),
             })
         }
@@ -3033,6 +3044,8 @@ struct LaunchedDaemon {
     service_unit: Option<(String, PathBuf, ServiceEnvironment)>,
     service_pid_unknown: bool,
     launch_id: Option<String>,
+    started_at: Option<chrono::DateTime<chrono::Utc>>,
+    prior_daemon_logs: HashSet<OsString>,
 }
 
 impl LaunchedDaemon {
@@ -3158,11 +3171,19 @@ impl LaunchedDaemon {
         let offset = self.log_offset;
         let pid = self.pid;
         let launch_id = self.launch_id.clone();
+        let started_at = self.started_at;
+        let prior_daemon_logs = self.prior_daemon_logs.clone();
         let output = mj_core::runtime::spawn_blocking(move || -> Result<(PathBuf, String)> {
             let directory = log_path
                 .parent()
                 .context("daemon stderr path has no parent")?;
-            let (diagnostics, exit) = launch_diagnostics(directory, launch_id.as_deref(), pid)?;
+            let (diagnostics, exit) = launch_diagnostics(
+                directory,
+                launch_id.as_deref(),
+                pid,
+                started_at,
+                &prior_daemon_logs,
+            )?;
             let mut output = String::new();
             if let Some(path) = &diagnostics {
                 output.push_str(&launch_log_tail(path, 0)?);
@@ -3219,8 +3240,12 @@ fn launch_diagnostics(
     directory: &Path,
     launch_id: Option<&str>,
     pid: u32,
+    started_at: Option<chrono::DateTime<chrono::Utc>>,
+    prior_daemon_logs: &HashSet<OsString>,
 ) -> Result<(Option<PathBuf>, Option<DaemonExitRecord>)> {
-    use mj_client::logging::daemon_log_path;
+    let daemon_log_path = |directory: &Path, pid| {
+        mj_client::logging::daemon_log_path_since(directory, pid, started_at, prior_daemon_logs)
+    };
 
     if let Some(id) = launch_id {
         let path = daemon_launch_exit_record_path(&daemon_exits_dir(directory), id)?;
@@ -6356,6 +6381,10 @@ esac
             service_unit: None,
 
             service_pid_unknown: false,
+
+            started_at: None,
+
+            prior_daemon_logs: HashSet::new(),
             launch_id: None,
         };
         let result: StartupOutcome<()> = tokio::time::timeout(
@@ -6973,6 +7002,10 @@ esac
             service_unit: Some(("mj-daemon-test".into(), dir.path().into(), environment)),
 
             service_pid_unknown: true,
+
+            started_at: None,
+
+            prior_daemon_logs: HashSet::new(),
             launch_id: None,
         };
         fs::write(&state, "LoadState=loaded\nActiveState=active\nJob=\n").unwrap();
@@ -7009,6 +7042,10 @@ esac
             service_unit: Some(("mj-daemon-test".into(), dir.path().into(), environment)),
 
             service_pid_unknown: true,
+
+            started_at: None,
+
+            prior_daemon_logs: HashSet::new(),
             launch_id: None,
         };
         fs::write(&state, "not-found\n").unwrap();
@@ -7037,6 +7074,8 @@ esac
             container: None,
             service_unit: Some(("mj-daemon-test".into(), dir.path().into(), environment)),
             service_pid_unknown: true,
+            started_at: None,
+            prior_daemon_logs: HashSet::new(),
             launch_id: None,
         };
         for script in [
@@ -7133,6 +7172,10 @@ esac
                 service_unit: Some((unit, dir.path().into(), environment)),
 
                 service_pid_unknown: true,
+
+                started_at: None,
+
+                prior_daemon_logs: HashSet::new(),
                 launch_id: None,
             };
             assert!(launched.is_alive().await);
@@ -7705,6 +7748,10 @@ esac
             service_unit: None,
 
             service_pid_unknown: false,
+
+            started_at: None,
+
+            prior_daemon_logs: HashSet::new(),
             launch_id: None,
         };
         let (path, output) = launched.output_since_launch(&stderr).await;
@@ -7719,6 +7766,68 @@ esac
             launched.failure("startup timed out".into(), output, &path)
         );
         assert!(message.contains(&diagnostics.display().to_string()));
+    }
+
+    #[tokio::test]
+    async fn launch_output_excludes_reused_pid_logs_but_preserves_exit_and_stderr() {
+        let directory = tempfile::tempdir().unwrap();
+        let logs = directory.path().join("logs");
+        fs::create_dir(&logs).unwrap();
+        let stderr = directory.path().join("daemon.log");
+        fs::write(&stderr, "detached stderr").unwrap();
+        let id = "c".repeat(64);
+        let record = DaemonExitRecord {
+            schema: mj_core::daemon_exit::DAEMON_EXIT_SCHEMA,
+            pid: 42,
+            waiter_pid: None,
+            launch_id: Some(id.clone()),
+            exited_at: String::new(),
+            exit_code: Some(3),
+            signal: None,
+            signal_name: None,
+            core_dumped: None,
+        };
+        mj_core::daemon_exit::write_daemon_exit_record(
+            &daemon_exits_dir(directory.path()),
+            &record,
+        )
+        .unwrap();
+        let old = logs.join("mj-daemon-20260930T000000.122Z-42.log");
+        let same = logs.join("mj-daemon-20260930T000000.123Z-42.log");
+        let future = logs.join("mj-daemon-20260930T000005.000Z-42.log");
+        for path in [&old, &same, &future] {
+            fs::write(path, "unrelated old daemon").unwrap();
+        }
+        let mut prior = mj_client::logging::existing_daemon_log_names(directory.path());
+        prior.remove(old.file_name().unwrap());
+        let launched = LaunchedDaemon {
+            pid: 0,
+            log_offset: 0,
+            container: None,
+            service_unit: None,
+            service_pid_unknown: true,
+            launch_id: Some(id),
+            started_at: Some(
+                chrono::DateTime::parse_from_rfc3339("2026-09-30T00:00:00.123456Z")
+                    .unwrap()
+                    .with_timezone(&chrono::Utc),
+            ),
+            prior_daemon_logs: prior,
+        };
+        let (path, output) = launched.output_since_launch(&stderr).await;
+        assert_eq!(path, stderr);
+        assert!(output.contains("detached stderr") && output.contains("exited with status 3"));
+        assert!(!output.contains("unrelated old daemon"));
+        let current = logs.join("mj-daemon-20260930T000000.124Z-42.log");
+        fs::write(&current, "current daemon diagnostics").unwrap();
+        let (path, output) = launched.output_since_launch(&stderr).await;
+        assert_eq!(path, current);
+        assert!(
+            output.contains("current daemon diagnostics")
+                && output.contains("detached stderr")
+                && output.contains("exited with status 3")
+        );
+        assert!(!output.contains("unrelated old daemon"));
     }
 
     #[tokio::test]
@@ -7751,6 +7860,8 @@ esac
             container: None,
             service_unit: None,
             service_pid_unknown: true,
+            started_at: None,
+            prior_daemon_logs: HashSet::new(),
             launch_id: Some(id.clone()),
         };
         let (path, output) = launched.output_since_launch(&stderr).await;
@@ -7761,7 +7872,7 @@ esac
         record.launch_id = Some("b".repeat(64));
         fs::write(&record_path, serde_json::to_vec(&record).unwrap()).unwrap();
         assert_eq!(
-            launch_diagnostics(directory.path(), Some(&id), 0).unwrap(),
+            launch_diagnostics(directory.path(), Some(&id), 0, None, &HashSet::new()).unwrap(),
             (None, None)
         );
     }
@@ -7790,11 +7901,18 @@ esac
         record.launch_id = Some("a".repeat(64));
         mj_core::daemon_exit::write_daemon_exit_record(&exit_dir, &record).unwrap();
         assert_eq!(
-            launch_diagnostics(directory.path(), Some(&"b".repeat(64)), pid).unwrap(),
+            launch_diagnostics(
+                directory.path(),
+                Some(&"b".repeat(64)),
+                pid,
+                None,
+                &HashSet::new()
+            )
+            .unwrap(),
             (None, None)
         );
         assert_eq!(
-            launch_diagnostics(directory.path(), None, pid).unwrap(),
+            launch_diagnostics(directory.path(), None, pid, None, &HashSet::new()).unwrap(),
             (Some(old_log), None)
         );
     }
@@ -7820,6 +7938,10 @@ esac
             service_unit: None,
 
             service_pid_unknown: false,
+
+            started_at: None,
+
+            prior_daemon_logs: HashSet::new(),
             launch_id: None,
         };
         let (path, output) = launched.output_since_launch(&stderr).await;
@@ -7841,6 +7963,10 @@ esac
             service_unit: None,
 
             service_pid_unknown: false,
+
+            started_at: None,
+
+            prior_daemon_logs: HashSet::new(),
             launch_id: None,
         };
         let (path, output) = launched.output_since_launch(&stderr).await;
