@@ -189,6 +189,7 @@ pub enum Event {
     Completed,
     SettledCancellation,
     ReloadCommitted,
+    ReloadFailedAfterCommit,
     HandoffInstalled,
     DispatchReleaseStarted,
     DispatchReleaseCompleted,
@@ -215,6 +216,10 @@ pub fn step(operation: &mut crate::state::MoveOperation, event: Event) {
             operation.error = None;
         }
         Event::ReloadCommitted => operation.in_place_state.mark_destination_committed(),
+        Event::ReloadFailedAfterCommit => {
+            operation.in_place_state.abort_fence();
+            operation.phase = MovePhase::Failed;
+        }
         Event::HandoffInstalled => operation.in_place_state.mark_handoff_complete(),
         Event::DispatchReleaseStarted => {
             operation.phase = MovePhase::DispatchReleased;

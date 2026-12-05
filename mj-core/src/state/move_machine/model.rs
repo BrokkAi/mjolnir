@@ -1911,6 +1911,9 @@ struct InPlaceState {
     stage: u8, // unfenced, held, committed, handoff, releasing, completed, retry
     hold: bool,
     worker_reloaded: bool,
+    worker_failed: bool,
+    destination_applied: bool,
+    failed_reload_accepted: bool,
     new_store: bool,
     fence_new: bool,
     hold_ack_lost: bool,
@@ -1931,7 +1934,10 @@ enum InPlaceAction {
     AcquireAckLost,
     RecordHold,
     ReloadWorker,
+    ReloadWorkerFailed,
     RecordReload,
+    ReleaseFailedHold,
+    ReleaseFailedHoldAckLost,
     Handoff,
     BeginRelease,
     Release,
@@ -1943,7 +1949,9 @@ enum InPlaceAction {
     Restart,
     FinishRestart,
 }
-struct InPlaceModel;
+struct InPlaceModel {
+    promote_failed_reload: bool,
+}
 impl InPlaceModel {
     fn operation(s: &InPlaceState) -> crate::state::MoveOperation {
         use crate::state::{InPlaceMoveState, MovePhase};
@@ -1964,6 +1972,8 @@ impl InPlaceModel {
             MovePhase::DispatchReleased
         } else if s.stage == 5 {
             MovePhase::Completed
+        } else if s.stage == 8 {
+            MovePhase::Failed
         } else {
             MovePhase::Capturing
         };
@@ -1975,9 +1985,14 @@ impl InPlaceModel {
             operation_id: "original".into(),
             captured_pending_command_ids: vec!["queued".into()],
             harness_restarted: s.worker_reloaded,
-            reload_phase: s
-                .worker_reloaded
-                .then_some(crate::relay::InPlaceReloadPhase::Started),
+            reload_phase: if s.worker_failed {
+                Some(crate::relay::InPlaceReloadPhase::FailedAfterCommit {
+                    message: "failed".into(),
+                })
+            } else {
+                s.worker_reloaded
+                    .then_some(crate::relay::InPlaceReloadPhase::Started)
+            },
         })
     }
 }
@@ -1989,6 +2004,9 @@ impl Model for InPlaceModel {
             stage: 0,
             hold: false,
             worker_reloaded: false,
+            worker_failed: false,
+            destination_applied: false,
+            failed_reload_accepted: false,
             new_store: false,
             fence_new: false,
             hold_ack_lost: false,
@@ -2012,7 +2030,7 @@ impl Model for InPlaceModel {
             }
             return;
         }
-        if !s.crashed && s.stage < 5 {
+        if !s.crashed && (s.stage < 5 || s.stage == 8) {
             actions.push(InPlaceAction::Crash);
         }
         if !s.restart_seen && s.stage < 5 {
@@ -2021,7 +2039,7 @@ impl Model for InPlaceModel {
         if s.stage == 4 && !s.cancelled {
             actions.push(InPlaceAction::Cancel);
         }
-        if s.restart_waiting && !s.restart_done && s.stage >= 5 {
+        if s.restart_waiting && !s.restart_done && matches!(s.stage, 5 | 6) {
             actions.push(InPlaceAction::FinishRestart);
         }
         match s.stage {
@@ -2030,7 +2048,10 @@ impl Model for InPlaceModel {
                 actions.push(InPlaceAction::AcquireAckLost);
             }
             0 => actions.push(InPlaceAction::RecordHold),
-            1 if !s.worker_reloaded => actions.push(InPlaceAction::ReloadWorker),
+            1 if !s.worker_reloaded && !s.worker_failed => {
+                actions.push(InPlaceAction::ReloadWorker);
+                actions.push(InPlaceAction::ReloadWorkerFailed);
+            }
             1 => actions.push(InPlaceAction::RecordReload),
             2 => actions.push(InPlaceAction::Handoff),
             3 => actions.push(InPlaceAction::BeginRelease),
@@ -2038,6 +2059,12 @@ impl Model for InPlaceModel {
                 actions.push(InPlaceAction::Release);
                 if !s.release_ack_lost && s.hold {
                     actions.push(InPlaceAction::ReleaseAckLost);
+                }
+            }
+            8 => {
+                actions.push(InPlaceAction::ReleaseFailedHold);
+                if !s.release_ack_lost && s.hold {
+                    actions.push(InPlaceAction::ReleaseFailedHoldAckLost);
                 }
             }
             _ => {}
@@ -2059,16 +2086,54 @@ impl Model for InPlaceModel {
                 n.stage = u8::from(op.in_place_state.is_fenced());
             }
             InPlaceAction::ReloadWorker => n.worker_reloaded = true,
+            InPlaceAction::ReloadWorkerFailed => n.worker_failed = true,
             InPlaceAction::RecordReload => {
                 let hold = Self::hold(s);
-                if reload_reconciliation(&op, hold.as_ref()) == ReloadReconciliation::Started {
-                    step(&mut op, Event::ReloadCommitted);
-                    n.stage = if op.in_place_state.destination_committed() {
-                        2
-                    } else {
-                        7
-                    };
+                let observed = reload_reconciliation(&op, hold.as_ref());
+                let observed = if self.promote_failed_reload
+                    && matches!(observed, ReloadReconciliation::FailedAfterCommit(_))
+                {
+                    ReloadReconciliation::Started
                 } else {
+                    observed
+                };
+                match observed {
+                    ReloadReconciliation::Started => {
+                        n.failed_reload_accepted = s.worker_failed;
+                        step(&mut op, Event::ReloadCommitted);
+                        n.destination_applied = true;
+                        n.stage = if op.in_place_state.destination_committed() {
+                            2
+                        } else {
+                            7
+                        };
+                    }
+                    ReloadReconciliation::FailedAfterCommit(_) => {
+                        n.destination_applied = true;
+                        step(&mut op, Event::ReloadFailedAfterCommit);
+                        n.stage = if op.phase == crate::state::MovePhase::Failed
+                            && !op.in_place_state.is_fenced()
+                        {
+                            8
+                        } else {
+                            7
+                        };
+                    }
+                    _ => n.stage = 6,
+                }
+            }
+            InPlaceAction::ReleaseFailedHold | InPlaceAction::ReleaseFailedHoldAckLost => {
+                if let Some(hold) = Self::hold(s) {
+                    assert!(matches!(
+                        classify_orphaned_in_place_move_hold(&hold, Some(&op)),
+                        OrphanedInPlaceMoveHoldAction::Release { .. }
+                    ));
+                    n.hold = false;
+                }
+                if action == InPlaceAction::ReleaseFailedHoldAckLost {
+                    n.release_ack_lost = true;
+                } else {
+                    n.child_admission_closed = false;
                     n.stage = 6;
                 }
             }
@@ -2145,7 +2210,8 @@ impl Model for InPlaceModel {
             }
             InPlaceAction::FinishRestart => n.restart_done = true,
         }
-        n.lost_committed_outcome |= s.worker_reloaded && n.stage == 0 && !n.new_store;
+        n.lost_committed_outcome |= (s.worker_reloaded && n.stage == 0 && !n.new_store)
+            || (s.destination_applied && !n.destination_applied);
         Some(n)
     }
     fn properties(&self) -> Vec<Property<Self>> {
@@ -2153,6 +2219,10 @@ impl Model for InPlaceModel {
             Property::always(
                 "own_hold_not_left_after_completion",
                 |_, s: &InPlaceState| !s.settled_with_own_hold,
+            ),
+            Property::always(
+                "failed_reload_not_promoted_to_started",
+                |_, s: &InPlaceState| !s.failed_reload_accepted,
             ),
             Property::always("committed_reload_not_reverted", |_, s: &InPlaceState| {
                 !s.lost_committed_outcome
@@ -2169,7 +2239,9 @@ impl Model for InPlaceModel {
 }
 #[test]
 fn in_place_hold_reload_and_restart_composition() {
-    let model = InPlaceModel;
+    let model = InPlaceModel {
+        promote_failed_reload: false,
+    };
     crate::model_check::assert_acyclic(&model);
     let checker = model.checker().spawn_bfs().join();
     println!(
@@ -2178,4 +2250,18 @@ fn in_place_hold_reload_and_restart_composition() {
         checker.unique_state_count()
     );
     checker.assert_properties();
+}
+
+#[test]
+fn failed_reload_promoted_to_started_mutant() {
+    let checker = InPlaceModel {
+        promote_failed_reload: true,
+    }
+    .checker()
+    .spawn_bfs()
+    .join();
+    println!(
+        "{:?}",
+        checker.assert_any_discovery("failed_reload_not_promoted_to_started")
+    );
 }

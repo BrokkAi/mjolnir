@@ -1159,8 +1159,10 @@ impl Controller {
             return Err(error);
         }
         // Unfence only after the row names the same account as committed disk.
-        operation.in_place_state.abort_fence();
-        operation.phase = MovePhase::Failed;
+        mj_core::state::move_machine::step(
+            operation,
+            mj_core::state::move_machine::Event::ReloadFailedAfterCommit,
+        );
         operation.error = Some(failure.message);
         operation.updated_at = now();
         crate::database::save_move_operation(operation)
