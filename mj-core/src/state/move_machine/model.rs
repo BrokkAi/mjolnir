@@ -1569,12 +1569,17 @@ fn hold_repair_is_serialized_with_move_model() {
 }
 
 // Composition of cross-target phase changes, startup routing, and a competing
-// Suspend. The source cut remains one abstract verified-or-failed effect.
-// Worker hold/reload faults and child handback remain separate slices above.
+// lifecycle. It permits one crash, one target partition, one worker death,
+// and one competing lifecycle request. The cut is an abstract effect.
+// Worker hold/reload faults also have a separate in-place composition.
 #[derive(Clone, Debug, Hash, PartialEq, Eq)]
 struct CompositeState {
     stage: u8, // capture, transfer, restore, ready, owns, retired, admitted, done, cancelled, retry
     source_running: bool,
+    death_seen: bool,
+    quota_child: bool,
+    handback_recorded: bool,
+    handback_lost: bool,
     source_reachable: bool,
     source_partition_seen: bool,
     destination_reachable: bool,
@@ -1603,6 +1608,8 @@ struct CompositeState {
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum CompositeAction {
+    SourceDies,
+    DestinationDies,
     SourceUnreachable,
     SourceReachable,
     DestinationUnreachable,
@@ -1669,6 +1676,7 @@ impl CompositeModel {
             _ => MovePhase::Failed,
         };
         op.queue = ResumeQueueDisposition::Start;
+        op.quota_stop_reason = s.quota_child.then(|| "quota".into());
         op.queue_admission_started = s.queue_started;
         op.cancellation_requested = s.cancel_requested;
         op
@@ -1678,35 +1686,42 @@ impl Model for CompositeModel {
     type State = CompositeState;
     type Action = CompositeAction;
     fn init_states(&self) -> Vec<Self::State> {
-        vec![CompositeState {
-            stage: 0,
-            source_running: true,
-            source_reachable: true,
-            source_partition_seen: false,
-            destination_reachable: true,
-            destination_partition_seen: false,
-            destination_running: false,
-            destination_owned: false,
-            queue_started: false,
-            queue_admitted: false,
-            queue_store_mask: 0,
-            queue_ack_lost: false,
-            destination_store: 1,
-            target_retry_seen: false,
-            queue_retry_seen: false,
-            changed_destination: false,
-            changed_queue: false,
-            cancel_requested: false,
-            teardown_confirmed: false,
-            restarted_without_teardown: false,
-            lifecycle_waiting: false,
-            lifecycle_done: false,
-            lifecycle_seen: false,
-            draining: false,
-            drain_seen: false,
-            recovering: false,
-            crashed: false,
-        }]
+        [false, true]
+            .into_iter()
+            .map(|quota_child| CompositeState {
+                stage: 0,
+                source_running: true,
+                death_seen: false,
+                quota_child,
+                handback_recorded: false,
+                handback_lost: false,
+                source_reachable: true,
+                source_partition_seen: false,
+                destination_reachable: true,
+                destination_partition_seen: false,
+                destination_running: false,
+                destination_owned: false,
+                queue_started: false,
+                queue_admitted: false,
+                queue_store_mask: 0,
+                queue_ack_lost: false,
+                destination_store: 1,
+                target_retry_seen: false,
+                queue_retry_seen: false,
+                changed_destination: false,
+                changed_queue: false,
+                cancel_requested: false,
+                teardown_confirmed: false,
+                restarted_without_teardown: false,
+                lifecycle_waiting: false,
+                lifecycle_done: false,
+                lifecycle_seen: false,
+                draining: false,
+                drain_seen: false,
+                recovering: false,
+                crashed: false,
+            })
+            .collect()
     }
     fn actions(&self, s: &Self::State, actions: &mut Vec<Self::Action>) {
         if !s.source_reachable {
@@ -1721,10 +1736,16 @@ impl Model for CompositeModel {
             }
             return;
         }
-        if !s.source_partition_seen && s.stage < 3 {
+        if !s.death_seen && s.source_running {
+            actions.push(CompositeAction::SourceDies);
+        }
+        if !s.death_seen && s.destination_running && s.stage < 7 {
+            actions.push(CompositeAction::DestinationDies);
+        }
+        if !s.source_partition_seen && !s.destination_partition_seen && s.stage < 3 {
             actions.push(CompositeAction::SourceUnreachable);
         }
-        if !s.destination_partition_seen && (1..7).contains(&s.stage) {
+        if !s.destination_partition_seen && !s.source_partition_seen && (1..7).contains(&s.stage) {
             actions.push(CompositeAction::DestinationUnreachable);
         }
         if !s.crashed && s.stage < 7 {
@@ -1792,6 +1813,18 @@ impl Model for CompositeModel {
         let mut n = s.clone();
         let mut op = Self::operation(s);
         match action {
+            CompositeAction::SourceDies => {
+                n.source_running = false;
+                n.death_seen = true;
+                step(&mut op, Event::Failed { cancelled: false });
+                n.stage = Self::stage(op.phase);
+            }
+            CompositeAction::DestinationDies => {
+                n.destination_running = false;
+                n.death_seen = true;
+                step(&mut op, Event::Failed { cancelled: false });
+                n.stage = Self::stage(op.phase);
+            }
             CompositeAction::SourceUnreachable => {
                 n.source_reachable = false;
                 n.source_partition_seen = true;
@@ -1827,6 +1860,12 @@ impl Model for CompositeModel {
                 n.stage = Self::stage(op.phase);
             }
             CompositeAction::Queue => {
+                if op.quota_stop_reason.is_some() && s.handback_recorded {
+                    n.handback_lost = !child_handback_superseded_continuation(
+                        true,
+                        Some(crate::relay::RelayErrorCode::InvalidRequest),
+                    );
+                }
                 let (queue, _) = retry_queue(None, Some(&op));
                 n.changed_queue |= queue != op.queue;
                 n.queue_admitted = true;
@@ -1835,6 +1874,12 @@ impl Model for CompositeModel {
                 n.stage = Self::stage(op.phase);
             }
             CompositeAction::QueueAckLost => {
+                if op.quota_stop_reason.is_some() && s.handback_recorded {
+                    n.handback_lost = !child_handback_superseded_continuation(
+                        true,
+                        Some(crate::relay::RelayErrorCode::InvalidRequest),
+                    );
+                }
                 n.queue_admitted = true;
                 n.queue_store_mask |= 1 << (s.destination_store - 1);
                 n.queue_ack_lost = true;
@@ -1885,6 +1930,9 @@ impl Model for CompositeModel {
             | CompositeAction::Destroy
             | CompositeAction::ChildHandback => {
                 n.lifecycle_seen = true;
+                if action == CompositeAction::ChildHandback {
+                    n.handback_recorded = true;
+                }
                 if !s.draining {
                     let request = match action {
                         CompositeAction::Suspend => LifecycleRequest::Suspend,
@@ -1913,6 +1961,7 @@ impl Model for CompositeModel {
                 }
             }
             CompositeAction::RetainCancelledDestination => {
+                assert!(!destination_queue_may_continue(&op));
                 step(&mut op, Event::Failed { cancelled: true });
                 n.stage = 9;
             }
@@ -1957,6 +2006,9 @@ impl Model for CompositeModel {
     }
     fn properties(&self) -> Vec<Property<Self>> {
         vec![
+            Property::always("child_handback_is_preserved", |_, s: &CompositeState| {
+                !s.handback_lost
+            }),
             Property::always("one_harness", |_, s: &CompositeState| {
                 !(s.source_running && s.destination_running)
             }),
@@ -2044,6 +2096,8 @@ fn composed_destination_changed_after_queue_start_mutant() {
 struct InPlaceState {
     stage: u8, // unfenced, held, committed, handoff, releasing, completed, retry
     hold: bool,
+    worker_alive: bool,
+    worker_death_seen: bool,
     reachable: bool,
     partition_seen: bool,
     worker_reloaded: bool,
@@ -2066,6 +2120,9 @@ struct InPlaceState {
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum InPlaceAction {
+    WorkerDies,
+    RestartSameStore,
+    RestartRecreatedStore,
     Unreachable,
     Reachable,
     Acquire,
@@ -2142,6 +2199,8 @@ impl Model for InPlaceModel {
         vec![InPlaceState {
             stage: 0,
             hold: false,
+            worker_alive: true,
+            worker_death_seen: false,
             reachable: true,
             partition_seen: false,
             worker_reloaded: false,
@@ -2164,6 +2223,13 @@ impl Model for InPlaceModel {
         }]
     }
     fn actions(&self, s: &Self::State, actions: &mut Vec<Self::Action>) {
+        if !s.worker_alive {
+            actions.push(InPlaceAction::RestartSameStore);
+            if !s.new_store {
+                actions.push(InPlaceAction::RestartRecreatedStore);
+            }
+            return;
+        }
         if !s.reachable {
             actions.push(InPlaceAction::Reachable);
         }
@@ -2175,6 +2241,9 @@ impl Model for InPlaceModel {
                 actions.push(InPlaceAction::RecreateStore);
             }
             return;
+        }
+        if !s.worker_death_seen && s.stage < 5 {
+            actions.push(InPlaceAction::WorkerDies);
         }
         if !s.partition_seen && s.stage < 5 {
             actions.push(InPlaceAction::Unreachable);
@@ -2226,6 +2295,17 @@ impl Model for InPlaceModel {
         let mut n = s.clone();
         let mut op = self.operation(s);
         match action {
+            InPlaceAction::WorkerDies => {
+                n.worker_alive = false;
+                n.worker_death_seen = true;
+                n.recovering = true;
+            }
+            InPlaceAction::RestartSameStore => n.worker_alive = true,
+            InPlaceAction::RestartRecreatedStore => {
+                n.worker_alive = true;
+                n.new_store = true;
+                n.hold = false;
+            }
             InPlaceAction::Unreachable => {
                 n.reachable = false;
                 n.partition_seen = true;
