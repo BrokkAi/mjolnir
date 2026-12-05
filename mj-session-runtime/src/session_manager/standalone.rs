@@ -178,7 +178,11 @@ impl StandaloneSession {
         let session = target.session_id.clone();
         let protocol = client.protocol_version();
         mj_core::runtime::spawn_blocking(move || {
-            crate::database::record_operator_away_worker_protocol(session, protocol)
+            crate::database::record_operator_away_worker_protocol(
+                session,
+                projection_generation,
+                protocol,
+            )
         })
         .await
         .context("record negotiated worker protocol")??;
@@ -1440,9 +1444,11 @@ impl StandaloneSession {
         );
         if event_count != 0 && self.materialized.execution == MaterializedExecutionState::Idle {
             let session_id = self.materialized.session_id.clone();
+            let projection_generation = self.projection_generation;
             match mj_core::runtime::spawn_blocking(move || {
                 crate::database::spill_and_trim_settled_tools_versioned(
                     &session_id,
+                    projection_generation,
                     delivered_through,
                 )
             })
@@ -1466,6 +1472,9 @@ impl StandaloneSession {
                     }
                 }
                 Ok(_) => {}
+                Err(error) if error.is::<crate::database::ProjectionSupersededError>() => {
+                    return Err(error);
+                }
                 Err(error) => tracing::warn!(
                     session_id = %self.materialized.session_id, error = %format!("{error:#}"),
                     "could not spill settled tool details at committed relay frontier"

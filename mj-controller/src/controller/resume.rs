@@ -4973,53 +4973,42 @@ fn restore_projection_after_failed_resume(
     canonical_session: &mj_checkpoint::archive::CanonicalSessionSnapshot,
     discard_queued_prompts: bool,
 ) {
-    let stored_frontier = crate::database::materialized_event_frontier(session_id)
-        .unwrap_or_else(|error| {
-            tracing::warn!(
-                session_id,
-                error = format!("{error:#}"),
-                "could not read the stored projection frontier after a failed resume; rebuilding it from the archive"
-            );
-            None
-        });
-    if projection_rebuild_required(
-        stored_frontier
-            .as_ref()
-            .map(|(ordinal, digest)| (*ordinal, digest.as_str())),
+    let queue = discard_queued_prompts.then(|| {
+        mj_transcript::projection::materialized_queued_prompts_from_canonical(
+            &canonical_session.queued_prompts,
+        )
+    });
+    match crate::database::advance_projection_generation_if_frontier(
+        session_id,
         canonical_session.event_frontier,
         &canonical_session.event_frontier_digest,
+        queue.as_deref(),
     ) {
-        match materialized_session_from_canonical(session_id, canonical_session) {
-            Ok(previous_projection) => {
-                if let Err(restore_error) =
-                    crate::database::save_materialized_session(&previous_projection)
-                {
-                    tracing::error!(
-                        session_id,
-                        error = format!("{restore_error:#}"),
-                        "could not restore the durable projection after a failed resume"
-                    );
-                }
-            }
-            Err(restore_error) => tracing::error!(
-                session_id,
-                error = format!("{restore_error:#}"),
-                "could not rebuild the durable projection after a failed resume"
-            ),
-        }
-    } else if discard_queued_prompts
-        && let Err(restore_error) = crate::database::replace_materialized_queued_prompts(
+        Ok(true) => return,
+        Ok(false) => {}
+        Err(error) => tracing::warn!(
             session_id,
-            &mj_transcript::projection::materialized_queued_prompts_from_canonical(
-                &canonical_session.queued_prompts,
-            ),
-        )
-    {
-        tracing::error!(
+            error = format!("{error:#}"),
+            "could not advance projection generation after a failed resume; rebuilding it from the archive"
+        ),
+    }
+    match materialized_session_from_canonical(session_id, canonical_session) {
+        Ok(previous_projection) => {
+            if let Err(restore_error) =
+                crate::database::save_materialized_session(&previous_projection)
+            {
+                tracing::error!(
+                    session_id,
+                    error = format!("{restore_error:#}"),
+                    "could not restore the durable projection after a failed resume"
+                );
+            }
+        }
+        Err(restore_error) => tracing::error!(
             session_id,
             error = format!("{restore_error:#}"),
-            "could not restore queued prompts after a failed resume"
-        );
+            "could not rebuild the durable projection after a failed resume"
+        ),
     }
 }
 

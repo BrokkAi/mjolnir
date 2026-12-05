@@ -12122,3 +12122,44 @@ fn sync_subagent_handbacks_writes_only_missing_turns_and_reads_first() {
         0
     );
 }
+
+#[test]
+fn superseded_protocol_and_tool_spill_leave_replacement_state_intact() {
+    const CHILD: &str = "MJ_TEST_SUPERSEDED_PROTOCOL_SPILL";
+    if std::env::var_os(CHILD).is_none() {
+        let directory = tempfile::tempdir().unwrap();
+        crate::test_isolation::IsolatedTest::new(crate::test_isolation::test_name(
+            module_path!(),
+            "superseded_protocol_and_tool_spill_leave_replacement_state_intact",
+        ))
+        .env(CHILD, "1")
+        .isolated_store(directory.path())
+        .run();
+        return;
+    }
+    let _writer = install_isolated_test_writer();
+    save_session(&session("session-1", "project-1")).unwrap();
+    let mut cut = MaterializedSession::empty("session-1");
+    cut.applied_event_ordinal = 2;
+    cut.applied_event_digest = event_digest(2);
+    cut.transcript.push(tool_item(1, "file", "old", "new"));
+    save_materialized_session(&cut).unwrap();
+    let stale = read_projection_generation("session-1").unwrap();
+    save_materialized_session(&cut).unwrap();
+    record_operator_away_worker_protocol("session-1".into(), stale + 1, 42).unwrap();
+    let error = record_operator_away_worker_protocol("session-1".into(), stale, 7).unwrap_err();
+    assert!(error.is::<ProjectionSupersededError>());
+    let conn = open_reader(&database_path()).unwrap();
+    let protocol: u32 = conn
+        .query_row(
+            "SELECT protocol FROM operator_away_workers WHERE session_id='session-1'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(protocol, 42);
+    let before = load_materialized_session("session-1").unwrap();
+    let error = spill_and_trim_settled_tools_versioned("session-1", stale, 2).unwrap_err();
+    assert!(error.is::<ProjectionSupersededError>());
+    assert_eq!(load_materialized_session("session-1").unwrap(), before);
+}

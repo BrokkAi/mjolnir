@@ -2238,9 +2238,24 @@ pub fn set_operator_away(away: bool, auto_afk_window: std::time::Duration) -> Re
 
 /// Persist the last negotiated worker protocol so AFK-off remains correct
 /// before the daemon has reattached every worker after a restart.
-pub fn record_operator_away_worker_protocol(session: String, protocol: u32) -> Result<()> {
+pub fn record_operator_away_worker_protocol(
+    session: String,
+    expected_generation: u64,
+    protocol: u32,
+) -> Result<()> {
     submit_database_write("operator away worker protocol", move |connection| {
-        connection.execute("INSERT INTO operator_away_workers(session_id,protocol) VALUES(?1,?2) ON CONFLICT(session_id) DO UPDATE SET protocol=excluded.protocol WHERE protocol != excluded.protocol", params![session,protocol])?;
+        let tx = connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let durable = super::materialized::generation_if_present_with(&tx, &session)?.unwrap_or(0);
+        if durable != expected_generation {
+            return Err(super::materialized::ProjectionSupersededError {
+                session_id: session,
+                expected_generation,
+                durable_generation: durable,
+            }
+            .into());
+        }
+        tx.execute("INSERT INTO operator_away_workers(session_id,protocol) VALUES(?1,?2) ON CONFLICT(session_id) DO UPDATE SET protocol=excluded.protocol WHERE protocol != excluded.protocol", params![session,protocol])?;
+        tx.commit()?;
         Ok(())
     })
 }

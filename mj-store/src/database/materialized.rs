@@ -1196,7 +1196,10 @@ pub fn spill_and_trim_settled_tools_through(
     session_id: &str,
     frontier_ordinal: u64,
 ) -> Result<Vec<(String, TranscriptBody)>> {
-    spill_and_trim_settled_tools_versioned(session_id, frontier_ordinal).map(spilled_bodies)
+    drain_tool_detail_batches(|after| {
+        submit_tool_detail_batch(session_id, None, frontier_ordinal, after.cloned())
+    })
+    .map(|batch| spilled_bodies(batch.items))
 }
 
 pub fn spill_and_trim_settled_tools_through_from(
@@ -1210,6 +1213,7 @@ pub fn spill_and_trim_settled_tools_through_from(
             &mut connection,
             tool_details::data_dir_from(path),
             session_id,
+            None,
             frontier_ordinal,
             after,
             RETENTION_BATCH_ITEMS,
@@ -1229,10 +1233,16 @@ fn spilled_bodies(items: Vec<TranscriptItem>) -> Vec<(String, TranscriptBody)> {
 /// can reconcile the result with their own committed window.
 pub fn spill_and_trim_settled_tools_versioned(
     session_id: &str,
+    expected_generation: u64,
     frontier_ordinal: u64,
 ) -> Result<Vec<TranscriptItem>> {
     drain_tool_detail_batches(|after| {
-        submit_tool_detail_batch(session_id, frontier_ordinal, after.cloned())
+        submit_tool_detail_batch(
+            session_id,
+            Some(expected_generation),
+            frontier_ordinal,
+            after.cloned(),
+        )
     })
     .map(|batch| batch.items)
 }
@@ -1241,7 +1251,7 @@ pub fn compact_materialized_transcript_through(
     session_id: &str,
     event_frontier: u64,
 ) -> Result<TranscriptRetention> {
-    Ok(submit_tool_detail_batch(session_id, event_frontier, None)?.retention)
+    Ok(submit_tool_detail_batch(session_id, None, event_frontier, None)?.retention)
 }
 
 pub fn compact_materialized_transcript_all_through(
@@ -1249,7 +1259,7 @@ pub fn compact_materialized_transcript_all_through(
     event_frontier: u64,
 ) -> Result<TranscriptRetention> {
     drain_tool_detail_batches(|after| {
-        let mut batch = submit_tool_detail_batch(session_id, event_frontier, after.cloned())?;
+        let mut batch = submit_tool_detail_batch(session_id, None, event_frontier, after.cloned())?;
         batch.items.clear();
         Ok(batch)
     })
@@ -1266,6 +1276,7 @@ pub(super) fn compact_materialized_transcript_in(
         &mut open(path)?,
         tool_details::data_dir_from(path),
         session_id,
+        None,
         event_frontier,
         None,
         RETENTION_BATCH_ITEMS,
@@ -1286,6 +1297,7 @@ pub(super) fn compact_materialized_transcript_all_in(
             &mut connection,
             tool_details::data_dir_from(path),
             session_id,
+            None,
             event_frontier,
             after,
             batch_size,
@@ -1321,6 +1333,7 @@ fn drain_tool_detail_batches(
 
 fn submit_tool_detail_batch(
     session_id: &str,
+    expected_generation: Option<u64>,
     frontier_ordinal: u64,
     after: Option<ToolDetailCursor>,
 ) -> Result<SpilledToolBatch> {
@@ -1330,6 +1343,7 @@ fn submit_tool_detail_batch(
             connection,
             tool_details::data_dir_from(&database_path()),
             &session_id,
+            expected_generation,
             frontier_ordinal,
             after.as_ref(),
             RETENTION_BATCH_ITEMS,
@@ -1365,13 +1379,14 @@ pub fn backfill_tool_details_batch(
     frontier: u64,
     after: Option<ToolDetailCursor>,
 ) -> Result<Option<ToolDetailCursor>> {
-    Ok(submit_tool_detail_batch(session_id, frontier, after)?.next)
+    Ok(submit_tool_detail_batch(session_id, None, frontier, after)?.next)
 }
 
 fn spill_tool_detail_batch(
     connection: &mut Connection,
     data_dir: &Path,
     session_id: &str,
+    expected_generation: Option<u64>,
     frontier: u64,
     after: Option<&ToolDetailCursor>,
     batch_size: usize,
@@ -1380,6 +1395,9 @@ fn spill_tool_detail_batch(
     // working against an explicit database without the daemon's writer queue.
     let transaction =
         connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    if let Some(expected) = expected_generation {
+        check_generation(&transaction, session_id, expected)?;
+    }
     let unsettled_tool: bool = transaction.query_row(
         "SELECT EXISTS(SELECT 1 FROM materialized_transcript_items
          WHERE session_id = ?1 AND settled = 0 AND item_kind = 'tool')",

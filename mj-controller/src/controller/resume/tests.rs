@@ -7239,3 +7239,66 @@ fn lost_raw_legacy_archive_restores_history_on_fresh_origin() {
         result.err().map(|error| format!("{error:#}"))
     );
 }
+
+#[test]
+fn failed_resume_matching_frontier_fences_delayed_pages() {
+    const CHILD: &str = "MJ_TEST_FAILED_RESUME_MATCHING_FENCE";
+    if std::env::var_os(CHILD).is_none() {
+        let directory = tempfile::tempdir().unwrap();
+        IsolatedTest::new(test_name(
+            module_path!(),
+            "failed_resume_matching_frontier_fences_delayed_pages",
+        ))
+        .env(CHILD, "1")
+        .isolated_store(directory.path())
+        .run();
+        return;
+    }
+    let _writer = crate::database::install_isolated_test_writer();
+    let directory = tempfile::tempdir().unwrap();
+    let session_id = "0123456789abcdef0123456789abcdef";
+    let (session, _) = missing_native_history_session(directory.path(), session_id);
+    crate::database::save_session(&session).unwrap();
+    let mut canonical = Arc::unwrap_or_clone(claude_prior_snapshot());
+    canonical.queued_prompts = vec![mj_core::archive::CanonicalQueuedPrompt {
+        command_id: "held".into(),
+        kind: Default::default(),
+        content: vec![serde_json::json!({"type":"text","text":"held"})],
+        queued_at_ms: 1,
+    }];
+    let projection = materialized_session_from_canonical(session_id, &canonical).unwrap();
+    for discard in [false, true] {
+        crate::database::save_materialized_session(&projection).unwrap();
+        if discard {
+            crate::database::replace_materialized_queued_prompts(session_id, &[]).unwrap();
+        }
+        let generation = crate::database::read_projection_generation(session_id).unwrap();
+        restore_projection_after_failed_resume(session_id, &canonical, discard);
+        assert_eq!(
+            crate::database::read_projection_generation(session_id).unwrap(),
+            generation + 1
+        );
+        let before = crate::database::load_materialized_session(session_id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(before.queued_prompts, projection.queued_prompts);
+        let ordinal = canonical.event_frontier + 1;
+        let digest = canonical.event_frontier_digest.clone();
+        let error = crate::database::apply_projection_page(session_id, generation, move |page| {
+            page.apply(
+                ordinal,
+                &digest,
+                &"f".repeat(64),
+                &mj_core::storage::MaterializedSessionMutation::default(),
+            )
+        })
+        .unwrap_err();
+        assert!(error.is::<crate::database::ProjectionSupersededError>());
+        assert_eq!(
+            crate::database::load_materialized_session(session_id)
+                .unwrap()
+                .unwrap(),
+            before
+        );
+    }
+}
