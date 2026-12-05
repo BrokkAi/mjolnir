@@ -377,15 +377,10 @@ impl RuntimeState {
                             }
                             if let Some(mut operation) =
                                 mj_controller::database::load_move_operation(&session_id)?
-                                && !operation.queue_admission_started
-                                && !operation.awaits_worker_reload()
-                                && !operation.is_resolved()
+                                && mj_core::state::move_machine::may_retire_after_explicit_resume(&operation)
                             {
-                                operation.phase = mj_core::state::MovePhase::Cancelled;
-                                operation.queue_admission_finished = true;
+                                mj_core::state::move_machine::step(&mut operation, mj_core::state::move_machine::Event::ExplicitResumeRetired);
                                 operation.updated_at = chrono::Utc::now().to_rfc3339();
-                                operation.error =
-                                    Some("Recovered through an explicit Resume operation".into());
                                 mj_controller::database::save_move_operation(&operation)?;
                             }
                             Ok(())

@@ -2303,7 +2303,10 @@ impl Controller {
                         staged
                     };
                     if !transfer.already_transferred {
-                        transfer.operation.phase = mj_core::state::MovePhase::Transferring;
+                        mj_core::state::move_machine::step(
+                            transfer.operation,
+                            mj_core::state::move_machine::Event::CapturePublished,
+                        );
                         transfer.operation.updated_at = now();
                         crate::database::save_move_operation(transfer.operation)?;
                         let restoring = &StagedExecutor::new(executor, ProvisionStage::Restoring);
@@ -2320,7 +2323,10 @@ impl Controller {
                         )?;
                         transfer.already_transferred = true;
                     }
-                    transfer.operation.phase = mj_core::state::MovePhase::Restoring;
+                    mj_core::state::move_machine::step(
+                        transfer.operation,
+                        mj_core::state::move_machine::Event::RestoreStarted,
+                    );
                     transfer.operation.updated_at = now();
                     crate::database::save_move_operation(transfer.operation)?;
                     staged
@@ -2410,7 +2416,10 @@ impl Controller {
                         restoring,
                     )?;
                     transfer.already_transferred = true;
-                    transfer.operation.phase = mj_core::state::MovePhase::Restoring;
+                    mj_core::state::move_machine::step(
+                        transfer.operation,
+                        mj_core::state::move_machine::Event::RestoreStarted,
+                    );
                     transfer.operation.updated_at = now();
                     crate::database::save_move_operation(transfer.operation)?;
                 }
@@ -2466,7 +2475,10 @@ impl Controller {
                     }
                 }
                 if let Some(transfer) = move_transfer.as_mut() {
-                    transfer.operation.phase = mj_core::state::MovePhase::DestinationStarting;
+                    mj_core::state::move_machine::step(
+                        transfer.operation,
+                        mj_core::state::move_machine::Event::DestinationStarting,
+                    );
                     transfer.operation.updated_at = now();
                     crate::database::save_move_operation(transfer.operation)?;
                 }
@@ -3240,25 +3252,16 @@ impl Controller {
         session_id: &str,
         reason: &str,
     ) -> Result<()> {
-        use mj_core::state::MovePhase;
+        use mj_core::state::move_machine::{self, Event};
         let Some(mut operation) = crate::database::load_move_operation(session_id)? else {
             return Ok(());
         };
-        if !operation.in_place || operation.is_resolved() {
+        if !move_machine::may_retire_dead_in_place(&operation) {
             return Ok(());
         }
-        operation.in_place_state.abort_fence();
+        move_machine::step(&mut operation, Event::FenceAborted);
         crate::database::clear_pending_retired_login(session_id, &operation.operation_id)?;
-        if operation.phase == MovePhase::DispatchReleased || operation.queue_admission_started {
-            // Once queue admission began, resolving the lost destination must
-            // not make that queue eligible for another Move retry.
-            operation.phase = MovePhase::Completed;
-            operation.error = None;
-        } else {
-            operation.phase = MovePhase::Cancelled;
-            operation.error = Some(reason.to_owned());
-        }
-        operation.queue_admission_finished = true;
+        move_machine::step(&mut operation, Event::DeadInPlaceRetired { reason });
         operation.updated_at = now();
         crate::database::save_move_operation(&operation)?;
         super::move_session::restore_move_queue_hold(&operation);
@@ -4178,7 +4181,7 @@ impl Controller {
                         // publishes it. Stage keep on the same filesystem.
                         let staged_keep =
                             super::worktree::managed_clone_move_keep_stage(&conversion.worktree);
-                        operation.phase = mj_core::state::MovePhase::Transferring;
+                        mj_core::state::move_machine::step(operation, mj_core::state::move_machine::Event::CapturePublished);
                         operation.updated_at = now();
                         crate::database::save_move_operation(operation)?;
                         let receipt = super::move_session::transfer_move_snapshot_to_destination(

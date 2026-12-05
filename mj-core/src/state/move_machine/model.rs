@@ -3374,3 +3374,187 @@ fn changed_store_after_lost_queue_ack_mutant() {
         checker.assert_any_discovery("queue_admitted_to_at_most_one_store")
     );
 }
+
+#[derive(Clone, Debug, Hash, PartialEq, Eq)]
+struct RetirementState {
+    scenario: u8,
+    done: bool,
+    duplicate_admission_possible: bool,
+    resume_cancelled_owned_move: bool,
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum RetirementAction {
+    DeadWorker,
+    ExplicitResume,
+}
+struct RetirementModel {
+    remove_admission_boundary: bool,
+    remove_resume_guards: bool,
+}
+impl Model for RetirementModel {
+    type State = RetirementState;
+    type Action = RetirementAction;
+
+    fn init_states(&self) -> Vec<Self::State> {
+        (0..5)
+            .map(|scenario| RetirementState {
+                scenario,
+                done: false,
+                duplicate_admission_possible: false,
+                resume_cancelled_owned_move: false,
+            })
+            .collect()
+    }
+
+    fn actions(&self, s: &Self::State, actions: &mut Vec<Self::Action>) {
+        if !s.done {
+            actions.push(RetirementAction::DeadWorker);
+            actions.push(RetirementAction::ExplicitResume);
+        }
+    }
+
+    fn next_state(&self, s: &Self::State, action: Self::Action) -> Option<Self::State> {
+        use crate::state::MovePhase;
+        let mut n = s.clone();
+        let mut op = operation("original");
+        op.phase = if s.scenario == 1 {
+            MovePhase::DispatchReleased
+        } else if s.scenario == 4 {
+            MovePhase::Completed
+        } else {
+            MovePhase::Capturing
+        };
+        op.queue_admission_started = s.scenario == 2;
+        op.queue_admission_finished = false;
+        if s.scenario == 3 {
+            op.in_place_state.fence_dispatch("store".into());
+        }
+        let protected = op.queue_admission_started || op.awaits_worker_reload();
+        match action {
+            RetirementAction::DeadWorker => {
+                if may_retire_dead_in_place(&op) {
+                    step(&mut op, Event::FenceAborted);
+                    if self.remove_admission_boundary {
+                        op.phase = MovePhase::Capturing;
+                        op.queue_admission_started = false;
+                    }
+                    step(
+                        &mut op,
+                        Event::DeadInPlaceRetired {
+                            reason: "worker lost",
+                        },
+                    );
+                    n.duplicate_admission_possible =
+                        matches!(s.scenario, 1 | 2) && op.phase == MovePhase::Cancelled;
+                }
+            }
+            RetirementAction::ExplicitResume => {
+                if self.remove_resume_guards || may_retire_after_explicit_resume(&op) {
+                    step(&mut op, Event::ExplicitResumeRetired);
+                    n.resume_cancelled_owned_move = protected && op.phase == MovePhase::Cancelled;
+                }
+            }
+        }
+        n.done = true;
+        Some(n)
+    }
+
+    fn properties(&self) -> Vec<Property<Self>> {
+        vec![
+            Property::always(
+                "dead_worker_preserves_queue_boundary",
+                |_, s: &RetirementState| !s.duplicate_admission_possible,
+            ),
+            Property::always("resume_preserves_owned_move", |_, s: &RetirementState| {
+                !s.resume_cancelled_owned_move
+            }),
+            Property::always(
+                "resume_preserves_admitted_queue",
+                |_, s: &RetirementState| s.scenario != 2 || !s.resume_cancelled_owned_move,
+            ),
+            Property::always(
+                "resume_preserves_fenced_reload",
+                |_, s: &RetirementState| s.scenario != 3 || !s.resume_cancelled_owned_move,
+            ),
+            Property::always("terminal_is_settled", |model, s: &RetirementState| {
+                !crate::model_check::is_terminal(model, s) || s.done
+            }),
+        ]
+    }
+}
+
+#[test]
+fn move_retirement_preserves_queue_and_worker_ownership() {
+    let model = RetirementModel {
+        remove_admission_boundary: false,
+        remove_resume_guards: false,
+    };
+    crate::model_check::assert_acyclic(&model);
+    let checker = model.checker().spawn_bfs().join();
+    println!(
+        "{} states ({} unique)",
+        checker.state_count(),
+        checker.unique_state_count()
+    );
+    checker.assert_properties();
+}
+
+#[test]
+fn dead_worker_retirement_drops_queue_boundary_mutant() {
+    let checker = RetirementModel {
+        remove_admission_boundary: true,
+        remove_resume_guards: false,
+    }
+    .checker()
+    .spawn_bfs()
+    .join();
+    println!(
+        "{:?}",
+        checker.assert_any_discovery("dead_worker_preserves_queue_boundary")
+    );
+}
+
+#[test]
+fn explicit_resume_ignores_move_ownership_mutant() {
+    let checker = RetirementModel {
+        remove_admission_boundary: false,
+        remove_resume_guards: true,
+    }
+    .checker()
+    .spawn_bfs()
+    .join();
+    println!(
+        "{:?}",
+        checker.assert_any_discovery("resume_preserves_owned_move")
+    );
+}
+
+#[test]
+fn explicit_resume_ignores_queue_admission_mutant() {
+    let checker = RetirementModel {
+        remove_admission_boundary: false,
+        remove_resume_guards: true,
+    }
+    .checker()
+    .spawn_bfs()
+    .join();
+    println!(
+        "{:?}",
+        checker.assert_any_discovery("resume_preserves_admitted_queue")
+    );
+}
+
+#[test]
+fn explicit_resume_ignores_fenced_reload_mutant() {
+    let checker = RetirementModel {
+        remove_admission_boundary: false,
+        remove_resume_guards: true,
+    }
+    .checker()
+    .spawn_bfs()
+    .join();
+    println!(
+        "{:?}",
+        checker.assert_any_discovery("resume_preserves_fenced_reload")
+    );
+}

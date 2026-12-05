@@ -225,6 +225,10 @@ pub enum Event<'a> {
         phase: crate::state::MovePhase,
     },
     ParkedMoveCompleted,
+    DeadInPlaceRetired {
+        reason: &'a str,
+    },
+    ExplicitResumeRetired,
     ReloadCommitted,
     ReloadFailedAfterCommit,
     HandoffInstalled,
@@ -294,6 +298,21 @@ pub fn step(operation: &mut crate::state::MoveOperation, event: Event<'_>) {
             operation.phase = MovePhase::Completed;
             operation.queue_admission_finished = true;
         }
+        Event::DeadInPlaceRetired { reason } => {
+            if operation.phase == MovePhase::DispatchReleased || operation.queue_admission_started {
+                operation.phase = MovePhase::Completed;
+                operation.error = None;
+            } else {
+                operation.phase = MovePhase::Cancelled;
+                operation.error = Some(reason.to_owned());
+            }
+            operation.queue_admission_finished = true;
+        }
+        Event::ExplicitResumeRetired => {
+            operation.phase = MovePhase::Cancelled;
+            operation.queue_admission_finished = true;
+            operation.error = Some("Recovered through an explicit Resume operation".into());
+        }
         Event::ReloadCommitted => operation.in_place_state.mark_destination_committed(),
         Event::ReloadFailedAfterCommit => {
             operation.in_place_state.abort_fence();
@@ -325,6 +344,18 @@ pub fn step(operation: &mut crate::state::MoveOperation, event: Event<'_>) {
             operation.cancellation_requested = cancelled;
         }
     }
+}
+
+/// Whether a dead in-place Move still owns a retirement decision.
+pub fn may_retire_dead_in_place(operation: &crate::state::MoveOperation) -> bool {
+    operation.in_place && !operation.is_resolved()
+}
+
+/// Explicit Resume must not retire an admitted queue or a fenced worker reload.
+pub fn may_retire_after_explicit_resume(operation: &crate::state::MoveOperation) -> bool {
+    !operation.queue_admission_started
+        && !operation.awaits_worker_reload()
+        && !operation.is_resolved()
 }
 
 /// Whether the durable row may record a cancellation request. Older active
