@@ -1651,6 +1651,7 @@ struct CompositeState {
     teardown_confirmed: bool,
     restarted_without_teardown: bool,
     lifecycle_waiting: bool,
+    lifecycle_running: bool,
     lifecycle_done: bool,
     lifecycle_seen: bool,
     draining: bool,
@@ -1687,6 +1688,7 @@ enum CompositeAction {
     ChildHandback,
     RetainCancelledDestination,
     Drain,
+    StartLifecycle,
     FinishLifecycle,
     Crash,
     WrongReadyIdentity,
@@ -1770,6 +1772,7 @@ impl Model for CompositeModel {
                 teardown_confirmed: false,
                 restarted_without_teardown: false,
                 lifecycle_waiting: false,
+                lifecycle_running: false,
                 lifecycle_done: false,
                 lifecycle_seen: false,
                 draining: false,
@@ -1829,7 +1832,11 @@ impl Model for CompositeModel {
             actions.push(CompositeAction::RetryDifferentQueue);
         }
         if s.lifecycle_waiting && !s.lifecycle_done && s.stage >= 7 {
-            actions.push(CompositeAction::FinishLifecycle);
+            if s.lifecycle_running {
+                actions.push(CompositeAction::FinishLifecycle);
+            } else {
+                actions.push(CompositeAction::StartLifecycle);
+            }
         }
         if s.cancel_requested && s.stage < 4 {
             if s.source_reachable && s.destination_reachable {
@@ -2032,8 +2039,9 @@ impl Model for CompositeModel {
                         admission,
                         ContendedAdmission::Wait
                             | ContendedAdmission::Preempt
-                            | ContendedAdmission::Refuse
+                            | ContendedAdmission::CancelAutomaticAndWait
                     );
+                    n.lifecycle_done = admission == ContendedAdmission::Refuse;
                     if admission == ContendedAdmission::Preempt {
                         n.cancel_requested = true;
                     }
@@ -2048,7 +2056,11 @@ impl Model for CompositeModel {
                 n.draining = true;
                 n.drain_seen = true;
             }
-            CompositeAction::FinishLifecycle => n.lifecycle_done = true,
+            CompositeAction::StartLifecycle => n.lifecycle_running = true,
+            CompositeAction::FinishLifecycle => {
+                n.lifecycle_running = false;
+                n.lifecycle_done = true;
+            }
             CompositeAction::Crash => {
                 n.crashed = true;
                 n.recovering = true;
@@ -2109,6 +2121,9 @@ impl Model for CompositeModel {
         vec![
             Property::always("child_handback_is_preserved", |_, s: &CompositeState| {
                 !s.handback_lost
+            }),
+            Property::always("lifecycle_owner_is_exclusive", |_, s: &CompositeState| {
+                !s.lifecycle_running || s.stage >= 7
             }),
             Property::always("one_harness", |_, s: &CompositeState| {
                 !(s.source_running && s.destination_running)
@@ -2792,6 +2807,7 @@ impl Model for SequenceModel {
                         | CompositeAction::CleanupUncertain
                         | CompositeAction::RetainCancelledDestination
                         | CompositeAction::Drain
+                        | CompositeAction::StartLifecycle
                         | CompositeAction::FinishLifecycle
                         | CompositeAction::Complete
                         | CompositeAction::Crash
@@ -2946,6 +2962,9 @@ impl Model for SequenceModel {
                 "capture_has_exact_accepted_consent",
                 |_, s: &SequenceState| !s.unauthorized_capture,
             ),
+            Property::always("one_lifecycle_owner", |_, s: &SequenceState| {
+                !s.cross.lifecycle_running || (!s.successor_started && s.cross.stage >= 7)
+            }),
             Property::always(
                 "successor_waits_for_previous_owner",
                 |_, s: &SequenceState| !s.successor_started || matches!(s.cross.stage, 7 | 8),
