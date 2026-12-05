@@ -322,7 +322,15 @@ fn collect_git_snapshot_into<P: CapturePayloads>(
             BTreeMap::new()
         };
         include_review_history(&mut history, &review_refs);
-        let linked = discover_linked_worktrees(runner, repository)?;
+        let linked = discover_linked_worktrees_scoped(
+            runner,
+            repository,
+            if clone_state.is_some() {
+                WorktreeScope::IncludeExternalRoot
+            } else {
+                WorktreeScope::InCloneOnly
+            },
+        )?;
         let linked_directories = linked
             .iter()
             .map(|worktree| worktree.directory.clone())
@@ -1802,6 +1810,7 @@ pub(crate) struct LinkedWorktreeDirectory {
     pub(crate) relative: PathBuf,
     /// The directory, with symbolic links resolved.
     pub(crate) directory: PathBuf,
+    pub(crate) external: bool,
 }
 
 /// A linked worktree whose state has been read and whose commits are held by
@@ -1895,12 +1904,9 @@ pub(crate) fn registered_worktree_paths(
                         };
                         let path = path.strip_suffix(b"\n").unwrap_or(&path);
                         let registered = mj_core::path_input::from_git_bytes(path)?;
-                        let checkout = registered
+                        registered
                             .parent()
                             .context("worktree registration has no checkout")?;
-                        if !checkout.starts_with(repository) && !checkout.starts_with(&top_level) {
-                            continue;
-                        }
                         ensure!(
                             !path.contains(&b'\n'),
                             "Git cannot list newline worktree paths; upgrade Git to 2.36 or newer"
@@ -1936,56 +1942,108 @@ pub(crate) fn registered_worktree_paths(
     Ok(paths)
 }
 
-/// The linked worktrees of `repository`'s checkout that live inside it, at any
-/// depth, parents before children.
-///
-/// A worktree is "ours" by Git's own definition of the same repository: the
-/// common Git directory that `git rev-parse` names inside it is the checkout's.
-/// A registered worktree outside the checkout, or whose directory is gone,
-/// holds nothing this checkout's session owns and is left out; this never
-/// prunes a registration.
+/// Scope discovery to a checkout or include its unlocked external worktrees.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum WorktreeScope {
+    InCloneOnly,
+    IncludeExternalRoot,
+}
+
 pub(crate) fn discover_linked_worktrees(
     runner: &dyn GitCommandRunner,
     repository: &Path,
 ) -> Result<Vec<LinkedWorktreeDirectory>> {
-    let top_level = fs::canonicalize(repository)
-        .with_context(|| format!("resolve {}", repository.display()))?;
+    discover_linked_worktrees_scoped(runner, repository, WorktreeScope::InCloneOnly)
+}
+
+pub(crate) fn discover_linked_worktrees_scoped(
+    runner: &dyn GitCommandRunner,
+    repository: &Path,
+    scope: WorktreeScope,
+) -> Result<Vec<LinkedWorktreeDirectory>> {
+    let top_level = fs::canonicalize(repository)?;
     let (_, common_directory) = git_directories(runner, repository)?;
     let mut found = Vec::new();
+    let mut external = Vec::new();
     for path in registered_worktree_paths(runner, repository)? {
-        // `worktree list` names the user's worktrees anywhere on disk. Only a
-        // path that can lie inside the checkout may fail the capture, so
-        // decide that lexically, against the top level as given and resolved.
-        if !path.starts_with(repository) && !path.starts_with(&top_level) {
+        if scope == WorktreeScope::InCloneOnly
+            && !path.starts_with(repository)
+            && !path.starts_with(&top_level)
+        {
             continue;
         }
         let directory = match fs::canonicalize(&path) {
             Ok(directory) => directory,
-            // Registered, but the directory is gone: nothing to capture.
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(error) => {
-                return Err(error).with_context(|| format!("resolve {}", path.display()));
-            }
+            Err(error) => return Err(error).with_context(|| format!("resolve {}", path.display())),
         };
-        let Ok(relative) = directory.strip_prefix(&top_level) else {
-            continue;
-        };
-        if relative.as_os_str().is_empty() || !directory.join(".git").is_file() {
+        if directory == top_level || !directory.join(".git").is_file() {
             continue;
         }
-        let relative = relative.to_path_buf();
-        validate_worktree_relative_path(&relative)?;
-        // A directory Git no longer reads as a repository is not one of ours.
-        let Ok((_, common)) = git_directories(runner, &directory) else {
+        let Ok((admin, common)) = git_directories(runner, &directory) else {
             continue;
         };
         if !same_directory(&common, &common_directory)? {
             continue;
         }
-        found.push(LinkedWorktreeDirectory {
-            relative,
-            directory,
-        });
+        if let Ok(relative) = directory.strip_prefix(&top_level) {
+            validate_worktree_relative_path(relative)?;
+            found.push(LinkedWorktreeDirectory {
+                relative: relative.to_path_buf(),
+                directory: directory.clone(),
+                external: false,
+            });
+        } else if scope == WorktreeScope::IncludeExternalRoot {
+            let admin = fs::canonicalize(admin)?;
+            if admin.join("locked").exists() {
+                continue;
+            }
+            external.push((admin, directory));
+        }
+    }
+    external.sort_by(|a, b| a.0.cmp(&b.0));
+    if !external.is_empty() {
+        ensure!(
+            !found
+                .iter()
+                .any(|tree| Path::new(".mj/worktrees").starts_with(&tree.relative)),
+            "external worktree destination is inside another worktree"
+        );
+    }
+    for (admin, directory) in external {
+        let hash = blake3::hash(admin.as_os_str().as_encoded_bytes())
+            .to_hex()
+            .to_string();
+        let base = format!("external-{hash}");
+        let mut suffix = 1;
+        loop {
+            let name = if suffix == 1 {
+                base.clone()
+            } else {
+                format!("{base}-{suffix}")
+            };
+            let relative = Path::new(".mj/worktrees").join(name);
+            validate_worktree_relative_path(&relative)?;
+            ensure_no_symlink_ancestors(&top_level, &relative)?;
+            let occupied = match fs::symlink_metadata(top_level.join(&relative)) {
+                Ok(_) => true,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
+                Err(e) => return Err(e.into()),
+            };
+            if !occupied
+                && !found.iter().any(|tree| {
+                    tree.relative.starts_with(&relative) || relative.starts_with(&tree.relative)
+                })
+            {
+                found.push(LinkedWorktreeDirectory {
+                    relative,
+                    directory,
+                    external: true,
+                });
+                break;
+            }
+            suffix += 1;
+        }
     }
     found.sort_by(|left, right| left.relative.cmp(&right.relative));
     Ok(found)

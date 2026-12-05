@@ -4,8 +4,9 @@
 const RAW_NOTICE: &str = "raw checkout is kept; teardown audits are skipped; untracked files and unsupported Git state do not travel with the snapshot";
 
 use crate::archive::git::{
-    GitCommand, GitCommandRunner, discover_linked_worktrees, git_bytes, git_failure, git_text,
-    run_git, synthetic_git_commit_identity, synthetic_git_identity, untracked_paths,
+    GitCommand, GitCommandRunner, WorktreeScope, discover_linked_worktrees,
+    discover_linked_worktrees_scoped, git_bytes, git_failure, git_text, run_git,
+    synthetic_git_commit_identity, synthetic_git_identity, untracked_paths,
 };
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
@@ -475,6 +476,8 @@ impl std::error::Error for SnapshotRefused {}
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WorkspaceInventory {
     pub notices: Vec<String>,
+    #[serde(skip)]
+    source_directory: PathBuf,
     pub checkout: CheckoutKey,
     pub untracked: Vec<UntrackedPath>,
     pub untracked_stashes: Vec<Scoped<SnapshotStashEntry>>,
@@ -1451,6 +1454,10 @@ fn check_stash_consent(
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PinnedWorktree {
     pub relative_path: PathBuf,
+    #[serde(skip)]
+    source_directory: PathBuf,
+    #[serde(skip)]
+    external: bool,
     pub head: SnapshotHead,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1464,7 +1471,20 @@ pub struct PinnedWorkspaceCut {
 pub fn pin_workspace_cut(
     runner: &dyn GitCommandRunner,
     checkout: &Path,
-    _ownership: &CheckoutOwnership,
+    ownership: &CheckoutOwnership,
+) -> Result<PinnedWorkspaceCut> {
+    let scope = if matches!(ownership, CheckoutOwnership::Managed) {
+        WorktreeScope::IncludeExternalRoot
+    } else {
+        WorktreeScope::InCloneOnly
+    };
+    pin_workspace_cut_scoped(runner, checkout, scope)
+}
+
+fn pin_workspace_cut_scoped(
+    runner: &dyn GitCommandRunner,
+    checkout: &Path,
+    scope: WorktreeScope,
 ) -> Result<PinnedWorkspaceCut> {
     let refs = read_all_refs(runner, checkout)?;
     let read = |path: &Path| -> Result<SnapshotHead> {
@@ -1479,11 +1499,13 @@ pub fn pin_workspace_cut(
         Ok(head)
     };
     let head = read(checkout)?;
-    let worktrees = discover_linked_worktrees(runner, checkout)?
+    let worktrees = discover_linked_worktrees_scoped(runner, checkout, scope)?
         .into_iter()
         .map(|tree| {
             Ok(PinnedWorktree {
                 head: read(&tree.directory)?,
+                source_directory: tree.directory,
+                external: tree.external,
                 relative_path: tree.relative,
             })
         })
@@ -2241,6 +2263,15 @@ fn estimate_delta_with_source(
         false,
     )?;
     let cut = pin_workspace_cut(runner, checkout, ownership)?;
+    ensure!(
+        cut.worktrees.len() == inventory.worktrees.len()
+            && cut.worktrees.iter().all(|p| inventory
+                .worktrees
+                .iter()
+                .any(|(path, tree)| path == &p.relative_path
+                    && tree.source_directory == p.source_directory)),
+        "linked worktrees changed during snapshot; retry preflight"
+    );
     let refs = selected_refs(runner, checkout, &cut, ownership)?;
     let exclusions = snapshot_exclusions(runner, checkout, &remote, &cut.refs, &refs, source)?;
     let mut committed: Vec<_> = refs.values().cloned().collect();
@@ -2288,11 +2319,7 @@ fn estimate_delta_with_source(
     let mut working = Vec::new();
     working.extend(working_state(runner, checkout, false)?);
     for tree in &cut.worktrees {
-        working.extend(working_state(
-            runner,
-            &checkout.join(&tree.relative_path),
-            false,
-        )?);
+        working.extend(working_state(runner, &tree.source_directory, false)?);
     }
     let mut working_exclusions = exclusions.objects.clone();
     working_exclusions.extend(committed.clone());
@@ -2377,6 +2404,7 @@ fn in_place_only_inventory(
     let notices = vec![RAW_NOTICE.to_owned()];
     Ok(WorkspaceInventory {
         notices,
+        source_directory: checkout.to_path_buf(),
         checkout: key.clone(),
         in_place_only: true,
         origin_missing: true,
@@ -2500,7 +2528,7 @@ pub fn capture_session_snapshot(
         if inventory.raw {
             continue;
         }
-        for (relative, tree) in std::iter::once((Path::new(""), inventory.as_ref())).chain(
+        for (_relative, tree) in std::iter::once((Path::new(""), inventory.as_ref())).chain(
             inventory
                 .worktrees
                 .iter()
@@ -2509,7 +2537,7 @@ pub fn capture_session_snapshot(
             if let Some(operation) = &tree.operation {
                 prepare_operation(
                     runner,
-                    &repository.checkout.join(relative),
+                    &tree.source_directory,
                     &repository.ownership,
                     Some(operation.kind),
                 )?;
@@ -2644,6 +2672,7 @@ pub fn capture_live_workspace_snapshot_with_cutoff(
         .map(|id| LaunchRecord::read(runner, checkout, id))
         .transpose()?
         .flatten();
+    let include_external = launch.is_none();
     let ownership = CheckoutOwnership::Raw { launch };
     let configured = config_values(runner, checkout, "remote.origin.url")?
         .into_iter()
@@ -2677,7 +2706,12 @@ pub fn capture_live_workspace_snapshot_with_cutoff(
         Some(origin) => absolute_config_url(checkout, origin)?,
         None => String::new(),
     };
-    let cut = pin_workspace_cut(runner, checkout, &ownership)?;
+    let scope = if include_external {
+        WorktreeScope::IncludeExternalRoot
+    } else {
+        WorktreeScope::InCloneOnly
+    };
+    let cut = pin_workspace_cut_scoped(runner, checkout, scope)?;
     let refs = selected_refs(runner, checkout, &cut, &ownership)?;
     let stash = selected_stash(runner, checkout, &ownership)?
         .iter()
@@ -2713,9 +2747,21 @@ pub fn capture_live_workspace_snapshot_with_cutoff(
             .to_owned(),
         );
     }
+    for tree in &cut.worktrees {
+        if tree.external {
+            notices.push(format!("External linked worktree {} -> {}; restored inside the clone; external files on bare hosts are not deleted", tree.source_directory.display(), tree.relative_path.display()));
+        }
+    }
     let root = fs::canonicalize(checkout)?;
     for path in crate::archive::git::registered_worktree_paths(runner, checkout)? {
-        if !path.starts_with(checkout) && !path.starts_with(&root) {
+        let resolved = fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
+        if !path.starts_with(checkout)
+            && !resolved.starts_with(&root)
+            && !cut
+                .worktrees
+                .iter()
+                .any(|tree| tree.source_directory == resolved)
+        {
             notices.push(format!(
                 "Commits reachable only from external linked worktree {} were omitted.",
                 path.display()
@@ -2732,7 +2778,7 @@ pub fn capture_live_workspace_snapshot_with_cutoff(
     let mut working = working_state(runner, checkout, skipped)?;
     let mut worktrees = Vec::new();
     for tree in &cut.worktrees {
-        let directory = checkout.join(&tree.relative_path);
+        let directory = tree.source_directory.clone();
         let tree_skipped = operation(runner, &directory)?.is_some();
         let state = working_state(runner, &directory, tree_skipped)?;
         worktrees.push(SnapshotWorktree {
@@ -2750,7 +2796,7 @@ pub fn capture_live_workspace_snapshot_with_cutoff(
         || cut
             .worktrees
             .iter()
-            .map(|tree| Ok(read_head(runner, &checkout.join(&tree.relative_path))? != tree.head))
+            .map(|tree| Ok(read_head(runner, &tree.source_directory)? != tree.head))
             .collect::<Result<Vec<bool>>>()?
             .into_iter()
             .any(|moved| moved);
@@ -2759,10 +2805,11 @@ pub fn capture_live_workspace_snapshot_with_cutoff(
         != cut.head
         || worktrees
             .iter()
-            .map(|tree| {
+            .zip(&cut.worktrees)
+            .map(|(tree, pinned)| {
                 Ok(head_for_working_state(
                     runner,
-                    &checkout.join(&tree.relative_path),
+                    &pinned.source_directory,
                     tree.head.clone(),
                     &tree.working_state,
                 )? != tree.head)
@@ -2929,6 +2976,15 @@ fn capture_prepared_workspace(
         }
     };
     let cut = pin_workspace_cut(runner, checkout, ownership)?;
+    ensure!(
+        cut.worktrees.len() == inventory.worktrees.len()
+            && cut.worktrees.iter().all(|p| inventory
+                .worktrees
+                .iter()
+                .any(|(path, tree)| path == &p.relative_path
+                    && tree.source_directory == p.source_directory)),
+        "linked worktrees changed during snapshot; retry preflight"
+    );
     let refs = selected_refs(runner, checkout, &cut, ownership)?;
     let exclusions = snapshot_exclusions(
         runner,
@@ -2977,7 +3033,7 @@ fn capture_prepared_workspace(
     tips.extend(working.clone());
     let mut worktrees = Vec::new();
     for tree in &cut.worktrees {
-        let directory = checkout.join(&tree.relative_path);
+        let directory = tree.source_directory.clone();
         let own = &inventory
             .worktrees
             .iter()
@@ -3278,8 +3334,8 @@ fn repository_inventory(
             .tracked_keep_files
             .sort_by(|left, right| left.value.cmp(&right.value));
         inventory.tracked_keep_files.dedup();
-        for (path, nested) in &mut inventory.worktrees {
-            let directory = repository.checkout.join(path.as_path());
+        for (_, nested) in &mut inventory.worktrees {
+            let directory = nested.source_directory.clone();
             nested.keep_dir = repository.keep_dir.clone();
             strip_keep_paths_from_untracked(nested, &keep);
             nested.tracked_keep_files =
@@ -3363,7 +3419,7 @@ pub fn resolve_safe_suspend_blockers(
             inventory
                 .worktrees
                 .iter()
-                .map(|(path, tree)| (root.join(path), tree)),
+                .map(|(_, tree)| (tree.source_directory.clone(), tree)),
         );
         for (checkout, tree) in checkouts {
             if tree.raw && tree.operation.is_some() {
@@ -3430,85 +3486,15 @@ pub fn resolve_safe_suspend_blockers(
         }
         for entry in &inventory.unrepresented_worktrees {
             let tree = &entry.value;
-            if tree.locked || !tree.can_move_inside {
-                result.skipped_worktrees.push(format!(
-                    "{} ({})",
-                    tree.path.display(),
-                    if tree.locked {
-                        "locked"
-                    } else {
-                        "cannot move inside clone"
-                    }
-                ));
-                continue;
-            }
-            let parent =
-                match mj_core::confined_path::ConfinedDir::open_root(&root).and_then(|root_dir| {
-                    root_dir
-                        .context("managed clone root disappeared")?
-                        .create_dir_all(Path::new(".mj/worktrees"))
-                }) {
-                    Ok(parent) => parent.path().to_path_buf(),
-                    Err(_) => {
-                        result.skipped_worktrees.push(format!(
-                            "{} (.mj/worktrees escapes clone)",
-                            tree.path.display()
-                        ));
-                        continue;
-                    }
-                };
-            let Ok(canonical_parent) = fs::canonicalize(&parent) else {
-                result.skipped_worktrees.push(format!(
-                    "{} (.mj/worktrees escapes clone)",
-                    tree.path.display()
-                ));
-                continue;
-            };
-            if !canonical_parent.starts_with(&root) {
-                result.skipped_worktrees.push(format!(
-                    "{} (.mj/worktrees escapes clone)",
-                    tree.path.display()
-                ));
-                continue;
-            }
-            let name = tree
-                .path
-                .file_name()
-                .unwrap_or(std::ffi::OsStr::new("worktree"));
-            let mut destination = parent.join(name);
-            let mut suffix = 2;
-            while destination.try_exists()? {
-                let mut unique = name.to_os_string();
-                unique.push(format!("-{suffix}"));
-                destination = parent.join(unique);
-                suffix += 1;
-            }
-            let output = runner.run(
-                &input.checkout,
-                &GitCommand {
-                    arguments: vec![
-                        "worktree".into(),
-                        "move".into(),
-                        "--".into(),
-                        tree.path.as_os_str().into(),
-                        destination.as_os_str().into(),
-                    ],
-                    stdin: vec![],
-                    env: vec![],
-                },
-            )?;
-            if output.status != 0 {
-                result.skipped_worktrees.push(format!(
-                    "{} ({})",
-                    tree.path.display(),
-                    git_failure("move external worktree inside clone", &output)
-                ));
-                continue;
-            }
-            result.moved_worktrees.push(MovedWorktree {
-                from: tree.path.clone(),
-                to: destination,
-            });
+            result.skipped_worktrees.push(format!(
+                "{} ({})",
+                tree.path.display(),
+                if tree.locked {
+                    "locked"
+                } else {
+                    "cannot move inside clone"
+                }
+            ));
         }
     }
     Ok(result)
@@ -3891,7 +3877,7 @@ fn inventory_origin_dependencies(
         inventory.checkout.clone(),
         origin_override,
     )];
-    for (path, tree) in std::iter::once((Path::new(""), &*inventory)).chain(
+    for (_path, tree) in std::iter::once((Path::new(""), &*inventory)).chain(
         inventory
             .worktrees
             .iter()
@@ -3902,7 +3888,7 @@ fn inventory_origin_dependencies(
                 repository_id: tree.checkout.repository_id.clone(),
                 checkout_path: tree.checkout.checkout_path.join(&module.value.path),
             };
-            repositories.push((checkout.join(path).join(&module.value.path), key, None));
+            repositories.push((tree.source_directory.join(&module.value.path), key, None));
         }
     }
     let mut candidates = Vec::new();
@@ -4113,6 +4099,7 @@ fn workspace_inventory_scoped(
         }
         Ok(WorkspaceInventory {
             notices: Vec::new(),
+            source_directory: checkout.to_path_buf(),
             checkout: key.clone(),
             untracked,
             untracked_stashes: Vec::new(),
@@ -4188,9 +4175,14 @@ fn workspace_inventory_scoped(
         .transpose()?
     };
     let origin_override = restore_origin.as_deref();
-    let nested = discover_linked_worktrees(runner, checkout)?;
-    let paths: Vec<_> = nested.iter().map(|tree| tree.relative.clone()).collect();
-    for path in &paths {
+    let raw = matches!(ownership, CheckoutOwnership::Raw { .. });
+    let scope = if raw {
+        WorktreeScope::InCloneOnly
+    } else {
+        WorktreeScope::IncludeExternalRoot
+    };
+    let nested = discover_linked_worktrees_scoped(runner, checkout, scope)?;
+    for path in nested.iter().map(|tree| &tree.relative) {
         crate::archive::slash_path(path).with_context(|| {
             format!(
                 "snapshot paths must be UTF-8; rename {} before suspending",
@@ -4198,12 +4190,16 @@ fn workspace_inventory_scoped(
             )
         })?;
     }
-    let raw = matches!(ownership, CheckoutOwnership::Raw { .. });
+    let root_children = nested
+        .iter()
+        .filter(|tree| !tree.external)
+        .map(|tree| tree.relative.clone())
+        .collect::<Vec<_>>();
     let mut result = collect(
         runner,
         checkout,
         raw,
-        &paths,
+        &root_children,
         key,
         origin_override,
         history_cutoff,
@@ -4213,10 +4209,13 @@ fn workspace_inventory_scoped(
             result.untracked_stashes.push(scoped(key, entry));
         }
     }
-    for tree in nested {
-        let children: Vec<_> = paths
+    for tree in &nested {
+        if tree.external {
+            result.notices.push(format!("External linked worktree {} -> {}; restored inside the clone; external files on bare hosts are not deleted", tree.directory.display(), tree.relative.display()));
+        }
+        let children: Vec<_> = nested
             .iter()
-            .filter_map(|path| path.strip_prefix(&tree.relative).ok())
+            .filter_map(|other| other.directory.strip_prefix(&tree.directory).ok())
             .filter(|path| !path.as_os_str().is_empty())
             .map(Path::to_path_buf)
             .collect();
@@ -4225,7 +4224,7 @@ fn workspace_inventory_scoped(
             checkout_path: key.checkout_path.join(&tree.relative),
         };
         result.worktrees.push((
-            tree.relative,
+            tree.relative.clone(),
             collect(
                 runner,
                 &tree.directory,
@@ -4243,8 +4242,8 @@ fn workspace_inventory_scoped(
         .iter()
         .map(|module| checkout.join(&module.value.path))
         .collect::<Vec<_>>();
-    for (path, tree) in &result.worktrees {
-        let root = checkout.join(path);
+    for (_, tree) in &result.worktrees {
+        let root = tree.source_directory.clone();
         roots.push(root.clone());
         modules.extend(
             tree.initialized_submodules
@@ -5102,16 +5101,7 @@ mod tests {
                 None,
             )
             .unwrap();
-            let fixed = resolve_safe_suspend_blockers(&FileGit, &[input]).unwrap();
-
-            assert!(fixed.moved_worktrees.is_empty());
-            assert_eq!(
-                fixed.skipped_worktrees,
-                [format!(
-                    "{} (.mj/worktrees escapes clone)",
-                    external.display()
-                )]
-            );
+            assert!(resolve_safe_suspend_blockers(&FileGit, &[input]).is_err());
             assert!(external.is_dir(), "external worktree must stay in place");
             assert!(
                 fs::read_dir(&outside).unwrap().next().is_none(),
@@ -5202,7 +5192,6 @@ mod tests {
     fn safe_suspend_remediation_clears_each_index_and_moves_colliding_worktrees() {
         let root = Repo::new();
         let fixture_root = fs::canonicalize(root.temp.path()).unwrap();
-        let checkout_root = fs::canonicalize(&root.checkout).unwrap();
         let module = Repo::new();
         let sub = add_submodule(&root, &module);
         let inside = root.checkout.join(".mj/worktrees/inside");
@@ -5259,13 +5248,9 @@ mod tests {
         .unwrap();
         let fixed = resolve_safe_suspend_blockers(&FileGit, std::slice::from_ref(&input)).unwrap();
         assert_eq!(fixed.cleared_hidden_paths.len(), 6);
-        assert_eq!(fixed.moved_worktrees.len(), 2);
+        assert!(fixed.moved_worktrees.is_empty());
         assert_eq!(fixed.skipped_worktrees.len(), 1);
-        assert_ne!(fixed.moved_worktrees[0].to, fixed.moved_worktrees[1].to);
-        for tree in &fixed.moved_worktrees {
-            assert!(tree.to.starts_with(checkout_root.join(".mj/worktrees")));
-            assert!(tree.to.join("file").exists());
-        }
+        assert!(external.iter().all(|path| path.exists()));
         assert!(external[2].exists());
         for checkout in [&root.checkout, &inside, &sub] {
             let flags = git(checkout, &["ls-files", "-v"]);
@@ -5390,6 +5375,381 @@ mod tests {
             );
         }
     }
+    // Hard-won: #1762: external linked worktrees could not move across filesystems.
+    #[test]
+    fn external_worktrees_capture_in_place_and_restore_under_stable_names() {
+        let root = Repo::new();
+        let paths = [
+            root.temp.path().join("a/lane"),
+            root.temp.path().join("b/lane"),
+        ];
+        for path in &paths {
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            git(
+                &root.checkout,
+                &[
+                    "worktree",
+                    "add",
+                    "--detach",
+                    path.to_str().unwrap(),
+                    "HEAD",
+                ],
+            );
+        }
+        fs::write(paths[0].join("unique"), "commit\n").unwrap();
+        git(&paths[0], &["add", "unique"]);
+        git(&paths[0], &["commit", "-m", "detached"]);
+        let head = git(&paths[0], &["rev-parse", "HEAD"]);
+        fs::write(paths[0].join("file"), "staged\n").unwrap();
+        git(&paths[0], &["add", "file"]);
+        fs::write(paths[0].join("file"), "unstaged\n").unwrap();
+        fs::write(paths[0].join("untracked"), "secret").unwrap();
+        let inventory =
+            workspace_inventory(&FileGit, &root.checkout, &CheckoutOwnership::Managed).unwrap();
+        assert_eq!(inventory.worktrees.len(), 2);
+        assert!(inventory.unrepresented_worktrees.is_empty());
+        assert_eq!(inventory.notices.len(), 2);
+        let first = inventory
+            .worktrees
+            .iter()
+            .find(|(_, tree)| tree.source_directory == paths[0])
+            .unwrap();
+        let relative = first.0.clone();
+        let other = inventory
+            .worktrees
+            .iter()
+            .find(|(_, tree)| tree.source_directory == paths[1])
+            .unwrap()
+            .0
+            .clone();
+        assert_ne!(inventory.worktrees[0].0, inventory.worktrees[1].0);
+        assert_eq!(first.1.untracked.len(), 1);
+        let consent = CaptureConsent {
+            untracked: UntrackedConsent::None,
+            operations: OperationConsent::None,
+            move_keep: None,
+        };
+        assert!(
+            capture_workspace_snapshot(
+                &FileGit,
+                &root.checkout,
+                &CheckoutOwnership::Managed,
+                &root.temp.path().join("refused"),
+                &consent,
+                None
+            )
+            .is_err()
+        );
+        let shown = &first.1.untracked[0];
+        let stale = UntrackedItem::Path {
+            checkout: shown.checkout.clone(),
+            path: shown.path.clone(),
+            identity: shown.identity.clone(),
+        };
+        fs::write(paths[0].join("untracked"), "changed secret and size").unwrap();
+        let stale_consent = CaptureConsent {
+            untracked: UntrackedConsent::Shown(vec![stale]),
+            operations: OperationConsent::None,
+            move_keep: None,
+        };
+        assert!(
+            capture_workspace_snapshot(
+                &FileGit,
+                &root.checkout,
+                &CheckoutOwnership::Managed,
+                &root.temp.path().join("stale"),
+                &stale_consent,
+                None
+            )
+            .is_err()
+        );
+        let staged = git(&paths[0], &["diff", "--cached"]);
+        let unstaged = git(&paths[0], &["diff"]);
+        let snapshot = root.capture(&CheckoutOwnership::Managed);
+        assert!(paths.iter().all(|path| path.exists()));
+        assert!(paths[0].join("untracked").exists());
+        let restored_root = root.restore(&snapshot, None);
+        assert!(restored_root.join(other).join("file").exists());
+        let restored = restored_root.join(relative);
+        assert_eq!(git(&restored, &["rev-parse", "HEAD"]), head);
+        assert_eq!(git(&restored, &["diff", "--cached"]), staged);
+        assert_eq!(git(&restored, &["diff"]), unstaged);
+        assert!(!restored.join("untracked").exists());
+    }
+
+    // Hard-won: #1762: linked checkout remediation must target the external index.
+    #[test]
+    fn external_worktree_collision_live_and_hidden_index() {
+        let root = Repo::new();
+        let outside = root.temp.path().join("outside");
+        git(
+            &root.checkout,
+            &[
+                "worktree",
+                "add",
+                "--detach",
+                outside.to_str().unwrap(),
+                "HEAD",
+            ],
+        );
+        let first = discover_linked_worktrees_scoped(
+            &FileGit,
+            &root.checkout,
+            WorktreeScope::IncludeExternalRoot,
+        )
+        .unwrap();
+        let occupied = root.checkout.join(&first[0].relative);
+        fs::create_dir_all(&occupied).unwrap();
+        let second = discover_linked_worktrees_scoped(
+            &FileGit,
+            &root.checkout,
+            WorktreeScope::IncludeExternalRoot,
+        )
+        .unwrap();
+        assert_ne!(first[0].relative, second[0].relative);
+        assert!(second[0].relative.to_string_lossy().ends_with("-2"));
+        let live = capture_live_workspace_snapshot(
+            &FileGit,
+            &root.checkout,
+            &root.temp.path().join("live"),
+            None,
+            None,
+        )
+        .unwrap();
+        assert_eq!(live.worktrees[0].relative_path, second[0].relative);
+        git(&outside, &["update-index", "--skip-worktree", "--", "file"]);
+        let input = crate::checkpoint::managed_clone_snapshot_input(
+            "project",
+            &root.checkout,
+            None,
+            PathBuf::new(),
+            None,
+        )
+        .unwrap();
+        let fixed = resolve_safe_suspend_blockers(&FileGit, &[input]).unwrap();
+        assert_eq!(fixed.cleared_hidden_paths.len(), 1);
+        assert!(
+            crate::archive::git::hidden_tracked_paths(&FileGit, &outside)
+                .unwrap()
+                .is_empty()
+        );
+        assert!(outside.exists());
+    }
+
+    // Hard-won: #1762: external source paths may contain non-UTF-8 bytes.
+    #[cfg(unix)]
+    #[test]
+    fn external_non_utf8_worktree_restores_and_raw_excludes_it() {
+        use std::os::unix::ffi::OsStringExt;
+        let root = Repo::new();
+        let outside = root
+            .temp
+            .path()
+            .join(OsString::from_vec(b"outside-\xff".to_vec()));
+        let output = FileGit
+            .run(
+                &root.checkout,
+                &GitCommand {
+                    arguments: vec![
+                        "worktree".into(),
+                        "add".into(),
+                        "--detach".into(),
+                        outside.as_os_str().into(),
+                        "HEAD".into(),
+                    ],
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(output.status, 0);
+        let raw = workspace_inventory(
+            &FileGit,
+            &root.checkout,
+            &CheckoutOwnership::Raw { launch: None },
+        )
+        .unwrap();
+        assert!(raw.worktrees.is_empty());
+        let snapshot = root.capture(&CheckoutOwnership::Managed);
+        assert!(
+            snapshot.worktrees[0]
+                .relative_path
+                .to_str()
+                .unwrap()
+                .is_ascii()
+        );
+        let relative = snapshot.worktrees[0].relative_path.clone();
+        let restored = root.restore(&snapshot, None);
+        assert!(restored.join(relative).join("file").exists());
+        assert!(outside.exists());
+    }
+
+    // Hard-won: #1762: operation consent must name and abort the physical checkout.
+    #[test]
+    fn external_operation_requires_shown_consent_before_abort() {
+        let root = Repo::new();
+        root.conflict();
+        let outside = root.temp.path().join("operation");
+        git(
+            &root.checkout,
+            &[
+                "worktree",
+                "add",
+                "--detach",
+                outside.to_str().unwrap(),
+                "HEAD",
+            ],
+        );
+        assert_ne!(
+            run_git(&FileGit, &outside, ["merge", "side"], &[])
+                .unwrap()
+                .status,
+            0
+        );
+        let inventory =
+            workspace_inventory(&FileGit, &root.checkout, &CheckoutOwnership::Managed).unwrap();
+        let operation = inventory.worktrees[0].1.operation.clone().unwrap();
+        let no = CaptureConsent::default();
+        assert!(
+            capture_workspace_snapshot(
+                &FileGit,
+                &root.checkout,
+                &CheckoutOwnership::Managed,
+                &root.temp.path().join("no-operation"),
+                &no,
+                None
+            )
+            .is_err()
+        );
+        assert!(
+            operation_record(&FileGit, &outside, &operation.checkout)
+                .unwrap()
+                .is_some()
+        );
+        let yes = CaptureConsent {
+            untracked: UntrackedConsent::None,
+            operations: OperationConsent::Shown(vec![operation]),
+            move_keep: None,
+        };
+        let snapshot = capture_workspace_snapshot(
+            &FileGit,
+            &root.checkout,
+            &CheckoutOwnership::Managed,
+            &root.temp.path().join("operation-pack"),
+            &yes,
+            None,
+        )
+        .unwrap();
+        assert!(
+            operation_record(&FileGit, &outside, &CheckoutKey::default())
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(snapshot.worktrees.len(), 1);
+        assert!(outside.exists());
+    }
+
+    // Hard-won: #1762: symlinked checkout paths produced false live worktree notices.
+    #[cfg(unix)]
+    #[test]
+    fn live_capture_symlinked_checkout_notices_use_canonical_locations() {
+        let root = Repo::new();
+        let internal = root.checkout.join("internal");
+        let external = root.temp.path().join("external");
+        for path in [&internal, &external] {
+            git(
+                &root.checkout,
+                &[
+                    "worktree",
+                    "add",
+                    "--detach",
+                    path.to_str().unwrap(),
+                    "HEAD",
+                ],
+            );
+        }
+        let alias = root.temp.path().join("alias");
+        std::os::unix::fs::symlink(&root.checkout, &alias).unwrap();
+        let snapshot = capture_live_workspace_snapshot(
+            &FileGit,
+            &alias,
+            &root.temp.path().join("live"),
+            None,
+            None,
+        )
+        .unwrap();
+        assert_eq!(snapshot.worktrees.len(), 2);
+        let notices = snapshot
+            .notices
+            .iter()
+            .filter(|notice| notice.starts_with("External linked worktree "))
+            .collect::<Vec<_>>();
+        assert_eq!(notices.len(), 1, "{:?}", snapshot.notices);
+        assert!(notices[0].contains(&external.display().to_string()));
+        assert!(
+            !snapshot
+                .notices
+                .iter()
+                .any(|notice| notice.contains("were omitted")),
+            "{:?}",
+            snapshot.notices
+        );
+    }
+
+    // Hard-won: #1762: external worktrees nested physically were inventoried twice.
+    #[test]
+    fn external_nested_worktrees_inventory_physical_children_and_restore() {
+        let root = Repo::new();
+        let parent = root.temp.path().join("parent");
+        let child = parent.join("child");
+        for path in [&parent, &child] {
+            git(
+                &root.checkout,
+                &[
+                    "worktree",
+                    "add",
+                    "--detach",
+                    path.to_str().unwrap(),
+                    "HEAD",
+                ],
+            );
+        }
+        let inventory =
+            workspace_inventory(&FileGit, &root.checkout, &CheckoutOwnership::Managed).unwrap();
+        assert_eq!(inventory.worktrees.len(), 2);
+        let parent_tree = inventory
+            .worktrees
+            .iter()
+            .find(|(_, tree)| tree.source_directory == parent)
+            .unwrap();
+        assert!(
+            parent_tree
+                .1
+                .untracked
+                .iter()
+                .all(|entry| !entry.path.starts_with("child"))
+        );
+        assert!(
+            parent_tree
+                .1
+                .nested_repositories
+                .iter()
+                .all(|entry| !entry.path.starts_with("child"))
+        );
+        let relatives = inventory
+            .worktrees
+            .iter()
+            .map(|(path, _)| path.clone())
+            .collect::<Vec<_>>();
+        let snapshot = root.capture(&CheckoutOwnership::Managed);
+        let restored = root.restore(&snapshot, None);
+        assert!(
+            relatives
+                .iter()
+                .all(|path| restored.join(path).join("file").exists())
+        );
+        assert!(parent.exists() && child.exists());
+    }
+
     #[test]
     fn live_capture_dirty_and_stash_restore() {
         let r = Repo::new();
