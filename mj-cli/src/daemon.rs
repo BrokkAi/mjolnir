@@ -573,12 +573,7 @@ async fn connect_or_start_prepared(
     tracing::info!(daemon = %label, "launched the daemon");
 
     let outcome = wait_for_ready_daemon(
-        || async {
-            let alive = launched.is_alive().await;
-            // A lost systemd reply can precede the accepted waiter's start.
-            // Keep polling until the existing readiness deadline in that case.
-            alive || launched.racing_owner
-        },
+        || async { launched.is_alive().await },
         || async {
             if let Some(container) = &launched.container {
                 let mut client = connect_ready_container(&container.metadata).await?;
@@ -957,7 +952,6 @@ async fn launch_daemon(
                 container: Some(launched),
                 service_unit: None,
                 racing_owner: false,
-                launch_id: None,
                 service_pid_unknown: false,
             });
         }
@@ -1100,7 +1094,6 @@ async fn launch_daemon(
                 container: None,
                 service_unit: launched.1,
                 racing_owner: launched.2,
-                launch_id: Some(launch_id),
                 service_pid_unknown: launched.3,
             })
         }
@@ -2845,25 +2838,7 @@ struct LaunchedDaemon {
     container: Option<container::ContainerLaunch>,
     service_unit: Option<(String, PathBuf, ServiceEnvironment)>,
     racing_owner: bool,
-    launch_id: Option<String>,
     service_pid_unknown: bool,
-}
-
-// An ambiguous service can own its launch's waiter before it owns the store.
-fn racing_daemon_owner_alive(id: &str) -> Result<bool> {
-    let path = DataLayout::current().daemon_launch_waiter_lock(id);
-    match OpenOptions::new().read(true).write(true).open(path) {
-        Ok(file) => match file.try_lock() {
-            Ok(()) => {
-                mj_core::file_lock::FileLock::new(file).release()?;
-                Ok(false)
-            }
-            Err(std::fs::TryLockError::WouldBlock) => Ok(true),
-            Err(std::fs::TryLockError::Error(error)) => Err(error.into()),
-        },
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
-        Err(error) => Err(error.into()),
-    }
 }
 
 impl LaunchedDaemon {
@@ -2908,27 +2883,10 @@ impl LaunchedDaemon {
                     }
                     return true;
                 }
-                if process_is_alive(self.pid) {
-                    return true;
-                }
-                if !self.racing_owner {
-                    return false;
-                }
-                let Some(id) = self.launch_id.clone() else {
-                    return false;
-                };
-                match mj_core::runtime::spawn_blocking(move || racing_daemon_owner_alive(&id)).await
-                {
-                    Ok(Ok(alive)) => alive,
-                    Ok(Err(error)) => {
-                        tracing::warn!(%error, "could not check daemon waiter ownership");
-                        true
-                    }
-                    Err(error) => {
-                        tracing::warn!(%error, "daemon waiter ownership check failed");
-                        true
-                    }
-                }
+                // Only an Unknown service outcome with an unreachable manager
+                // races: an accepted waiter might still start, so retain the
+                // existing readiness deadline. Rejected launches fail promptly.
+                self.racing_owner || process_is_alive(self.pid)
             }
         }
     }
@@ -5742,41 +5700,16 @@ esac
     }
 
     #[tokio::test]
-    async fn fallback_observes_only_its_own_waiter() {
-        if crate::test_support::rerun_in_isolated_child(
-            "MJ_TEST_FALLBACK_WAITER_OWNER",
-            "daemon::tests::fallback_observes_only_its_own_waiter",
-        ) {
-            return;
-        }
-        let id = "a".repeat(64);
-        let layout = DataLayout::current();
-        fs::create_dir_all(layout.daemon_launches_dir()).unwrap();
+    async fn ambiguous_fallback_remains_unknown_until_readiness_deadline() {
         let launched = LaunchedDaemon {
             pid: 0,
             log_offset: 0,
             container: None,
             service_unit: None,
             racing_owner: true,
-            launch_id: Some(id.clone()),
             service_pid_unknown: false,
         };
-        assert!(!launched.is_alive().await);
-        let file = OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .read(true)
-            .write(true)
-            .open(layout.daemon_launch_waiter_lock(&id))
-            .unwrap();
-        file.try_lock().unwrap();
-        let waiter = mj_core::file_lock::FileLock::new(file);
-        assert!(
-            launched.is_alive().await,
-            "waiter owns the launch before the store"
-        );
-        drop(waiter);
-        assert!(!launched.is_alive().await);
+        assert!(launched.is_alive().await);
     }
 
     #[cfg(target_os = "linux")]
@@ -5791,13 +5724,12 @@ esac
             container: None,
             service_unit: None,
             racing_owner: outcome.detached_fallback_races().unwrap(),
-            launch_id: None,
             service_pid_unknown: false,
         };
         let result: StartupOutcome<()> = tokio::time::timeout(
             Duration::from_secs(2),
             wait_for_ready_daemon(
-                || async { launched.is_alive().await || launched.racing_owner },
+                || async { launched.is_alive().await },
                 || async { Err(anyhow!("not ready")) },
                 |_| {},
             ),
@@ -6331,7 +6263,6 @@ esac
             container: None,
             service_unit: Some(("mj-daemon-test".into(), dir.path().into(), environment)),
             racing_owner: false,
-            launch_id: None,
             service_pid_unknown: true,
         };
         fs::write(&state, "LoadState=loaded\nActiveState=active\nJob=\n").unwrap();
@@ -6367,7 +6298,6 @@ esac
             container: None,
             service_unit: Some(("mj-daemon-test".into(), dir.path().into(), environment)),
             racing_owner: false,
-            launch_id: None,
             service_pid_unknown: true,
         };
         fs::write(&state, "not-found\n").unwrap();
@@ -6451,7 +6381,6 @@ esac
                 container: None,
                 service_unit: Some((unit, dir.path().into(), environment)),
                 racing_owner: false,
-                launch_id: None,
                 service_pid_unknown: true,
             };
             assert!(launched.is_alive().await);
@@ -7022,7 +6951,6 @@ esac
             container: None,
             service_unit: None,
             racing_owner: false,
-            launch_id: None,
             service_pid_unknown: false,
         };
         let (path, output) = launched.output_since_launch(&stderr).await;
@@ -7059,7 +6987,6 @@ esac
             container: None,
             service_unit: None,
             racing_owner: false,
-            launch_id: None,
             service_pid_unknown: false,
         };
         let (path, output) = launched.output_since_launch(&stderr).await;
@@ -7080,7 +7007,6 @@ esac
             container: None,
             service_unit: None,
             racing_owner: false,
-            launch_id: None,
             service_pid_unknown: false,
         };
         let (path, output) = launched.output_since_launch(&stderr).await;

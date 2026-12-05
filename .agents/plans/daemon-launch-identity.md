@@ -36,6 +36,11 @@ To see it working, run the reliability lab and the `daemon_stop` and `daemon_sta
 
 ## Decision Log
 
+- Decision: an Unknown systemd outcome with an unreachable manager remains unknown through the existing readiness deadline. Rejected outcomes use an ordinary fallback and fail promptly. No observer acquires a live launch's waiter lock.
+  Rationale: probing the lock can make the actual waiter mistake the observer for a duplicate. Cleanup may acquire it only after that launch has ended.
+  Date/Author: 2026-12-05, parent agent.
+
+
 - Decision: key every launch-scoped fact by a per-launch ID: admission, waiter liveness, the daemon's launch, and exit records. Only two locks stay instance-wide: the startup lock (one client launching at a time) and the controller store lock (one daemon serving at a time).
   Rationale: across five review rounds, every finding against the earlier designs came from an instance-wide waiter lock that waiters of different launches contended for. Only waiters of the same launch are real duplicates.
   Date/Author: 2026-12-05, user and parent agent.
