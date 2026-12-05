@@ -334,23 +334,44 @@ struct SharedStartGuard {
 type StartLock = mj_core::file_lock::FileLock;
 
 pub(crate) async fn acquire_start_guard(path: PathBuf) -> Result<DaemonStartGuard> {
-    acquire_start_lock(path, false)
+    acquire_start_lock(path, false, None)
+        .await
+        .map(|lock| DaemonStartGuard { _lock: lock })
+}
+
+async fn acquire_start_guard_cancellable(
+    path: PathBuf,
+    cancelled: &AtomicBool,
+) -> Result<DaemonStartGuard> {
+    acquire_start_lock(path, false, Some(cancelled))
         .await
         .map(|lock| DaemonStartGuard { _lock: lock })
 }
 
 async fn acquire_shared_start_guard(path: PathBuf) -> Result<SharedStartGuard> {
-    acquire_start_lock(path, true)
+    acquire_start_lock(path, true, None)
         .await
         .map(|lock| SharedStartGuard { _lock: lock })
 }
 
-async fn acquire_start_lock(path: PathBuf, shared: bool) -> Result<StartLock> {
+async fn acquire_start_lock(
+    path: PathBuf,
+    shared: bool,
+    cancelled: Option<&AtomicBool>,
+) -> Result<StartLock> {
     let asked = tokio::time::Instant::now();
     let prewarm_at = asked + START_NOTICE_DELAY.saturating_sub(BLOCKER_PREWARM_LEAD);
     let mut notice_at = asked + START_NOTICE_DELAY;
     let mut blockers = PendingBlockers::default();
+    let check_cancelled = || -> Result<()> {
+        ensure!(
+            !cancelled.is_some_and(|flag| flag.load(Ordering::Relaxed)),
+            "daemon restart cancelled"
+        );
+        Ok(())
+    };
     loop {
+        check_cancelled()?;
         let path = path.clone();
         let guard = mj_core::runtime::spawn_blocking(move || -> Result<Option<StartLock>> {
             if let Some(parent) = path.parent() {
@@ -379,6 +400,7 @@ async fn acquire_start_lock(path: PathBuf, shared: bool) -> Result<StartLock> {
         })
         .await
         .context("daemon startup lock task failed")??;
+        check_cancelled()?;
         if let Some(guard) = guard {
             let waited = asked.elapsed();
             if waited >= LOGGED_PHASE {
@@ -399,7 +421,9 @@ async fn acquire_start_lock(path: PathBuf, shared: bool) -> Result<StartLock> {
         } else if now >= prewarm_at {
             blockers.ensure_started(running_daemon_blockers);
         }
+        check_cancelled()?;
         tokio::time::sleep(RETRY_DELAY).await;
+        check_cancelled()?;
     }
 }
 
@@ -2676,28 +2700,17 @@ async fn wait_for_exit_waiter(id: &str, caller_cancelled: Option<Arc<AtomicBool>
     } else {
         eprintln!("waiting for the daemon exit waiter (pid {pid}) to finish");
     }
-    let cancel = CancellationToken::new();
-    let worker_cancel = cancel.clone();
-    let mut task = mj_core::runtime::spawn_blocking(move || {
+    mj_core::runtime::spawn_blocking(move || {
         mj_core::file_lock::FileLock::acquire_cancellable(file, &|| {
-            worker_cancel.is_cancelled()
-                || caller_cancelled
-                    .as_ref()
-                    .is_some_and(|cancelled| cancelled.load(Ordering::Relaxed))
+            caller_cancelled
+                .as_ref()
+                .is_some_and(|cancelled| cancelled.load(Ordering::Relaxed))
         })
-    });
-    tokio::select! {
-        result = &mut task => {
-            result.context("daemon exit waiter lock task failed")??.release()?;
-            Ok(())
-        }
-        signal = tokio::signal::ctrl_c() => {
-            cancel.cancel();
-            let _ = task.await;
-            signal.context("listen for Ctrl-C while waiting for the daemon exit waiter")?;
-            bail!("interrupted while waiting for the daemon exit waiter")
-        }
-    }
+    })
+    .await
+    .context("daemon exit waiter lock task failed")??
+    .release()?;
+    Ok(())
 }
 
 fn clear_unreadable_container_owner() -> Result<()> {
@@ -2777,7 +2790,9 @@ pub(crate) async fn restart_daemon_cancellable(
         !cancelled.load(Ordering::Relaxed),
         "daemon restart cancelled"
     );
-    let startup = acquire_start_guard(DataLayout::current().daemon_start_lock()).await?;
+    let startup =
+        acquire_start_guard_cancellable(DataLayout::current().daemon_start_lock(), &cancelled)
+            .await?;
     ensure!(
         !cancelled.load(Ordering::Relaxed),
         "daemon restart cancelled"
@@ -4303,6 +4318,29 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn queued_startup_lock_wait_observes_caller_cancellation() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("daemon-start.lock");
+        let held = acquire_start_guard(path.clone()).await.unwrap();
+        let cancelled = AtomicBool::new(false);
+        let waiting = acquire_start_guard_cancellable(path.clone(), &cancelled);
+        tokio::pin!(waiting);
+        assert!(
+            tokio::time::timeout(Duration::from_millis(200), &mut waiting)
+                .await
+                .is_err()
+        );
+        cancelled.store(true, Ordering::Relaxed);
+        let error = tokio::time::timeout(Duration::from_secs(2), waiting)
+            .await
+            .expect("startup lock wait did not observe cancellation")
+            .unwrap_err();
+        assert!(format!("{error:#}").contains("daemon restart cancelled"));
+        drop(held);
+        acquire_start_guard(path).await.unwrap();
+    }
+
+    #[tokio::test]
     async fn cancelled_restart_does_not_contact_or_lock_the_daemon() {
         const CHILD: &str = "MJ_TEST_CANCELLED_DAEMON_RESTART";
         const TEST: &str = "daemon::tests::cancelled_restart_does_not_contact_or_lock_the_daemon";
@@ -5307,7 +5345,7 @@ esac
         let (listener, metadata) = fake_daemon(std::process::id()).await;
         fs::write(metadata_path(), serde_json::to_vec(&metadata).unwrap()).unwrap();
         let (route, mut notices) = StartupNoticeRoute::open();
-        let waiting = mj_core::runtime::spawn(acquire_start_lock(path, false));
+        let waiting = mj_core::runtime::spawn(acquire_start_lock(path, false, None));
         let mut stream = tokio::time::timeout(START_NOTICE_DELAY + Duration::from_secs(1), async {
             let (mut stream, _) = listener.accept().await.unwrap();
             let request: RequestEnvelope = read_frame(&mut stream).await.unwrap();
