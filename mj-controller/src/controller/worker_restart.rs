@@ -801,11 +801,7 @@ impl Controller {
                     // The checkpoint-only fallback may retry after a proved dead
                     // boot. Never stop or overwrite a still-live replacement.
                     if mj_core::state::worker_restart_machine::launch(
-                        if intent.operation_id == owner.operation_id() {
-                            crate::database::worker_restart_phase(session_id)?
-                        } else {
-                            Some(crate::database::WorkerRestartPhase::Prepared)
-                        },
+                        crate::database::worker_restart_phase(session_id)?,
                         intent.operation_id == owner.operation_id(),
                         true,
                     ) == mj_core::state::worker_restart_machine::Effect::ProbeDeadAndSettle

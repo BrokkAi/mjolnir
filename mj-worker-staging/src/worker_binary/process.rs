@@ -502,7 +502,7 @@ pub fn start_worker_durably_with_aws_profile(
     let id = owner.session_id();
     if let Some(intent) = crate::database::load_worker_restart(id)?
         && mj_core::state::worker_restart_machine::launch(
-            Some(crate::database::WorkerRestartPhase::Prepared),
+            crate::database::worker_restart_phase(id)?,
             intent.operation_id == owner.operation_id(),
             false,
         ) == mj_core::state::worker_restart_machine::Effect::ProbeDeadAndSettle
@@ -515,8 +515,11 @@ pub fn start_worker_durably_with_aws_profile(
         owner.settle_dead_restart(target)?;
     }
     if mj_core::state::worker_restart_machine::launch(
-        crate::database::load_worker_restart(id)?
-            .map(|_| crate::database::WorkerRestartPhase::Prepared),
+        if crate::database::load_worker_restart(id)?.is_some() {
+            crate::database::worker_restart_phase(id)?
+        } else {
+            None
+        },
         true,
         false,
     ) == mj_core::state::worker_restart_machine::Effect::WriteIntent

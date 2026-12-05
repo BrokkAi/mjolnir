@@ -17,6 +17,11 @@ impl Phase {
     }
 }
 
+/// A snapshot can settle an intent only on its target and after boot resolves.
+pub fn is_observable(target_matches: bool, ready: bool, failed: bool) -> bool {
+    target_matches && (ready || failed)
+}
+
 /// The caller verifies identity before performing `Activate`.
 pub fn step(
     target_matches: bool,
@@ -26,7 +31,7 @@ pub fn step(
     desired: &str,
     observed: Option<&str>,
 ) -> Effect {
-    if !target_matches || (!ready && !failed) {
+    if !is_observable(target_matches, ready, failed) {
         Effect::Wait
     } else if !failed
         && phase != Some(Phase::Prepared)

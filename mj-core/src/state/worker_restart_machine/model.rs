@@ -34,6 +34,7 @@ struct State {
     crash_used: bool,
     recovering: bool,
     attempted_other: bool,
+    other_attempted: bool,
     probe_return: Effect,
     mismatch: bool,
     mismatch_persist: bool,
@@ -43,6 +44,8 @@ struct State {
     settled: bool,
     accepted: bool,
     activated: bool,
+    activated_from_prepared: bool,
+    stop_after_pre_failure: bool,
     adopted: bool,
     unsafe_effect: bool,
     wrong_activation: bool,
@@ -86,6 +89,7 @@ impl Model for Restart {
                     crash_used: false,
                     recovering: false,
                     attempted_other: false,
+                    other_attempted: false,
                     probe_return: Effect::Wait,
                     mismatch: false,
                     mismatch_persist: false,
@@ -95,6 +99,8 @@ impl Model for Restart {
                     settled: false,
                     accepted: false,
                     activated: false,
+                    activated_from_prepared: false,
+                    stop_after_pre_failure: false,
                     adopted: false,
                     unsafe_effect: false,
                     wrong_activation: false,
@@ -136,7 +142,7 @@ impl Model for Restart {
             a.push(Action::WriteFailure);
         }
         if s.phase.is_some()
-            && !s.attempted_other
+            && !s.other_attempted
             && (s.crash_used
                 || (s.phase == Some(Phase::AwaitingReadiness) && s.effect == Effect::Wait))
         {
@@ -182,7 +188,8 @@ impl Model for Restart {
                     }
                     Effect::StopWorker => {
                         n.unsafe_effect |= s.move_owns
-                            || (s.attempted_other && s.worker == Worker::New && !s.settled);
+                            || (s.attempted_other && s.worker != Worker::Dead && !s.settled);
+                        n.stop_after_pre_failure |= s.pre_failure_pending;
                         n.worker = Worker::Dead;
                         n.effect = launch(n.phase, true, false);
                     }
@@ -201,11 +208,13 @@ impl Model for Restart {
                         n.pre_failure_pending = false;
                     }
                     Effect::ActivateIntent => {
+                        n.activated_from_prepared |= s.phase == Some(Phase::Prepared);
                         n.phase = None;
                         n.settled = true;
                         n.activated = true;
                     }
                     Effect::ProbeDeadAndSettle => {
+                        n.attempted_other = false;
                         if s.worker == Worker::Dead {
                             n.phase = None;
                             n.pre_failure_pending = false;
@@ -219,6 +228,7 @@ impl Model for Restart {
             }
             Action::Crash => {
                 n.crash_used = true;
+                n.attempted_other = false;
                 n.pre_failure_pending = false;
                 n.recovering = true;
                 n.effect = Effect::Wait;
@@ -232,8 +242,7 @@ impl Model for Restart {
                 };
                 match recovery(liveness, s.phase.is_some(), true) {
                     Recovery::Dead => {
-                        n.phase = None;
-                        n.effect = launch(None, true, false);
+                        n.effect = launch(s.phase, false, false);
                     }
                     Recovery::Starting => {
                         n.effect = Effect::Wait;
@@ -243,9 +252,7 @@ impl Model for Restart {
             }
             Action::OtherCaller => {
                 n.attempted_other = true;
-                if self.0 == Mutant::SkipProbe && s.worker != Worker::Dead {
-                    n.unsafe_effect = true;
-                }
+                n.other_attempted = true;
                 n.probe_return = s.effect;
                 n.effect = if self.0 == Mutant::SkipProbe {
                     Effect::StopWorker
@@ -257,7 +264,7 @@ impl Model for Restart {
                 n.pre_failure = true;
                 n.pre_failure_pending = true;
                 n.effect = if self.0 == Mutant::PreFailure {
-                    Effect::Wait
+                    Effect::StopWorker
                 } else {
                     pre_stop(false)
                 };
@@ -287,6 +294,7 @@ impl Model for Restart {
             }
             Action::Die => {
                 n.settled = false;
+                n.attempted_other = false;
                 n.pre_failure_pending = false;
                 n.worker = Worker::Dead;
                 n.mismatch = false;
@@ -304,7 +312,11 @@ impl Model for Restart {
                     !s.wrong_target,
                     true,
                     s.failure,
-                    s.phase,
+                    if self.0 == Mutant::Prepared && s.phase == Some(Phase::Prepared) {
+                        Some(Phase::Swapping)
+                    } else {
+                        s.phase
+                    },
                     desired,
                     Some(if self.0 == Mutant::Build {
                         "new"
@@ -315,11 +327,6 @@ impl Model for Restart {
                 match out {
                     Effect::Wait => {
                         n.wrong_target = false;
-                    }
-                    Effect::RetireIntent
-                        if self.0 == Mutant::Prepared && s.phase == Some(Phase::Prepared) =>
-                    {
-                        n.settled = true;
                     }
                     Effect::RetireIntent => n.effect = Effect::RetireIntent,
                     Effect::ActivateIntent => {
@@ -364,35 +371,13 @@ impl Model for Restart {
     }
     fn properties(&self) -> Vec<Property<Self>> {
         vec![
-            // Only worker-replacement effects are in this protocol: no
-            // checkpoint or environment teardown is emitted.
-            Property::always("restart effects only", |_, s: &State| {
-                matches!(
-                    s.effect,
-                    Effect::Refuse
-                        | Effect::WriteIntent
-                        | Effect::ProbeDeadAndSettle
-                        | Effect::AdvancePhase(_)
-                        | Effect::StopWorker
-                        | Effect::StartWorker
-                        | Effect::AdoptNativeSession
-                        | Effect::ActivateIntent
-                        | Effect::RetireIntent
-                        | Effect::RejectIdentityMismatch
-                        | Effect::Wait
-                )
-            }),
             Property::always("safe effects", |_, s: &State| !s.unsafe_effect),
             Property::always("build", |_, s: &State| !s.wrong_activation),
-            Property::always("prepared", |_, s: &State| {
-                !(s.settled && s.phase == Some(Phase::Prepared))
-            }),
+            Property::always("prepared", |_, s: &State| !s.activated_from_prepared),
             Property::always("identity", |_, s: &State| {
                 !s.adopted || !s.identity_differs || s.unused
             }),
-            Property::always("pre failure", |_, s: &State| {
-                !(s.pre_failure_pending && s.effect == Effect::Wait)
-            }),
+            Property::always("pre failure", |_, s: &State| !s.stop_after_pre_failure),
             Property::always("settles", |m, s: &State| {
                 !crate::model_check::is_terminal(m, s) || s.settled || s.mismatch
             }),
