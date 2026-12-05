@@ -2046,11 +2046,12 @@ enum InPlaceAction {
 }
 struct InPlaceModel {
     promote_failed_reload: bool,
+    operation_id: &'static str,
 }
 impl InPlaceModel {
-    fn operation(s: &InPlaceState) -> crate::state::MoveOperation {
+    fn operation(&self, s: &InPlaceState) -> crate::state::MoveOperation {
         use crate::state::{InPlaceMoveState, MovePhase};
-        let mut op = operation("original");
+        let mut op = operation(self.operation_id);
         op.in_place = true;
         op.in_place_state = InPlaceMoveState::Unfenced;
         if (1..=4).contains(&s.stage) {
@@ -2075,9 +2076,9 @@ impl InPlaceModel {
         op.cancellation_requested = s.cancelled;
         op
     }
-    fn hold(s: &InPlaceState) -> Option<crate::relay::InPlaceMoveHold> {
+    fn hold(&self, s: &InPlaceState) -> Option<crate::relay::InPlaceMoveHold> {
         s.hold.then(|| crate::relay::InPlaceMoveHold {
-            operation_id: "original".into(),
+            operation_id: self.operation_id.into(),
             captured_pending_command_ids: vec!["queued".into()],
             harness_restarted: s.worker_reloaded,
             reload_phase: if s.worker_failed {
@@ -2180,7 +2181,7 @@ impl Model for InPlaceModel {
     }
     fn next_state(&self, s: &Self::State, action: Self::Action) -> Option<Self::State> {
         let mut n = s.clone();
-        let mut op = Self::operation(s);
+        let mut op = self.operation(s);
         match action {
             InPlaceAction::Unreachable => {
                 n.reachable = false;
@@ -2201,7 +2202,7 @@ impl Model for InPlaceModel {
             InPlaceAction::ReloadWorker => n.worker_reloaded = true,
             InPlaceAction::ReloadWorkerFailed => n.worker_failed = true,
             InPlaceAction::RecordReload => {
-                let hold = Self::hold(s);
+                let hold = self.hold(s);
                 let observed = reload_reconciliation(&op, hold.as_ref());
                 let observed = if self.promote_failed_reload
                     && matches!(observed, ReloadReconciliation::FailedAfterCommit(_))
@@ -2236,7 +2237,7 @@ impl Model for InPlaceModel {
                 }
             }
             InPlaceAction::ReleaseFailedHold | InPlaceAction::ReleaseFailedHoldAckLost => {
-                if let Some(hold) = Self::hold(s) {
+                if let Some(hold) = self.hold(s) {
                     assert!(matches!(
                         classify_orphaned_in_place_move_hold(&hold, Some(&op)),
                         OrphanedInPlaceMoveHoldAction::Release { .. }
@@ -2267,7 +2268,7 @@ impl Model for InPlaceModel {
                 };
             }
             InPlaceAction::Release | InPlaceAction::ReleaseAckLost => {
-                let hold = Self::hold(s);
+                let hold = self.hold(s);
                 let store = if s.new_store { "new" } else { "old" };
                 let release = dispatch_release_store(
                     op.in_place_state.expected_store_id(),
@@ -2309,7 +2310,7 @@ impl Model for InPlaceModel {
                     assert_eq!(in_place_recovery(&op), InPlaceRecovery::ReleaseDispatch);
                 } else if s.stage == 0 && s.hold {
                     assert_eq!(
-                        classify_orphaned_in_place_move_hold(&Self::hold(s).unwrap(), Some(&op)),
+                        classify_orphaned_in_place_move_hold(&self.hold(s).unwrap(), Some(&op)),
                         OrphanedInPlaceMoveHoldAction::OwnedByActiveMove
                     );
                 }
@@ -2354,6 +2355,7 @@ impl Model for InPlaceModel {
 fn in_place_hold_reload_and_restart_composition() {
     let model = InPlaceModel {
         promote_failed_reload: false,
+        operation_id: "original",
     };
     crate::model_check::assert_acyclic(&model);
     let checker = model.checker().spawn_bfs().join();
@@ -2369,6 +2371,7 @@ fn in_place_hold_reload_and_restart_composition() {
 fn failed_reload_promoted_to_started_mutant() {
     let checker = InPlaceModel {
         promote_failed_reload: true,
+        operation_id: "original",
     }
     .checker()
     .spawn_bfs()
@@ -2386,6 +2389,9 @@ fn failed_reload_promoted_to_started_mutant() {
 struct SequenceState {
     cross: CompositeState,
     inplace: InPlaceState,
+    accepted_json: String,
+    source_changed: bool,
+    unauthorized_capture: bool,
     successor_requested: bool,
     partition_spent: bool,
     successor_started: bool,
@@ -2396,18 +2402,28 @@ struct SequenceState {
 enum SequenceAction {
     Cross(CompositeAction),
     RequestSuccessor,
+    SourceChanges,
     StartSuccessor,
     InPlace(InPlaceAction),
     StaleCancel,
 }
 struct SequenceModel {
     ignore_cancel_identity: bool,
+    wrong_acceptance: bool,
 }
 impl Model for SequenceModel {
     type State = SequenceState;
     type Action = SequenceAction;
     fn init_states(&self) -> Vec<Self::State> {
+        let mut accepted = accepted_fixture(false, "original");
+        if self.wrong_acceptance {
+            accepted.selection.consent.discard_untracked =
+                crate::suspend_consent::UntrackedConsent::None;
+        }
         vec![SequenceState {
+            accepted_json: serde_json::to_string(&accepted).unwrap(),
+            source_changed: false,
+            unauthorized_capture: false,
             cross: CompositeModel {
                 omit_queue_lock: false,
                 unlock_destination: false,
@@ -2417,6 +2433,7 @@ impl Model for SequenceModel {
             .remove(0),
             inplace: InPlaceModel {
                 promote_failed_reload: false,
+                operation_id: "successor",
             }
             .init_states()
             .remove(0),
@@ -2429,6 +2446,9 @@ impl Model for SequenceModel {
     }
     fn actions(&self, s: &Self::State, actions: &mut Vec<Self::Action>) {
         if !s.successor_started {
+            if !s.source_changed && s.cross.stage == 0 {
+                actions.push(SequenceAction::SourceChanges);
+            }
             if !s.successor_requested {
                 actions.push(SequenceAction::RequestSuccessor);
             }
@@ -2476,6 +2496,7 @@ impl Model for SequenceModel {
             let mut candidates = Vec::new();
             InPlaceModel {
                 promote_failed_reload: false,
+                operation_id: "successor",
             }
             .actions(&s.inplace, &mut candidates);
             for candidate in candidates {
@@ -2517,6 +2538,16 @@ impl Model for SequenceModel {
         let mut n = s.clone();
         match action {
             SequenceAction::Cross(action) => {
+                if action == CompositeAction::Capture {
+                    let accepted: crate::state::MoveOperation =
+                        serde_json::from_str(&s.accepted_json).unwrap();
+                    n.unauthorized_capture = accepted.operation_id != "original"
+                        || accepted.consent != accepted.selection.consent
+                        || accepted.selection.consent.discard_untracked
+                            != crate::suspend_consent::UntrackedConsent::Any
+                        || accepted.accepted_origins.get("repo")
+                            != Some(&crate::relay::AcceptedOrigin::Url("origin-a".into()));
+                }
                 n.partition_spent |= matches!(
                     action,
                     CompositeAction::SourceUnreachable | CompositeAction::DestinationUnreachable
@@ -2537,17 +2568,22 @@ impl Model for SequenceModel {
                 }
                 n.successor_requested = true;
             }
+            SequenceAction::SourceChanges => n.source_changed = true,
             SequenceAction::StartSuccessor => n.successor_started = true,
             SequenceAction::InPlace(action) => {
                 n.partition_spent |= action == InPlaceAction::Unreachable;
                 n.inplace = InPlaceModel {
                     promote_failed_reload: false,
+                    operation_id: "successor",
                 }
                 .next_state(&s.inplace, action)?
             }
             SequenceAction::StaleCancel => {
-                let mut op = InPlaceModel::operation(&s.inplace);
-                op.operation_id = "successor".into();
+                let op = InPlaceModel {
+                    promote_failed_reload: false,
+                    operation_id: "successor",
+                }
+                .operation(&s.inplace);
                 let target = if self.ignore_cancel_identity {
                     None
                 } else {
@@ -2564,6 +2600,10 @@ impl Model for SequenceModel {
     }
     fn properties(&self) -> Vec<Property<Self>> {
         vec![
+            Property::always(
+                "capture_has_exact_accepted_consent",
+                |_, s: &SequenceState| !s.unauthorized_capture,
+            ),
             Property::always(
                 "successor_waits_for_previous_owner",
                 |_, s: &SequenceState| !s.successor_started || s.cross.stage == 7,
@@ -2592,6 +2632,7 @@ impl Model for SequenceModel {
 fn cross_target_move_then_in_place_successor_model() {
     let model = SequenceModel {
         ignore_cancel_identity: false,
+        wrong_acceptance: false,
     };
     crate::model_check::assert_acyclic(&model);
     let checker = model.checker().spawn_bfs().join();
@@ -2606,6 +2647,7 @@ fn cross_target_move_then_in_place_successor_model() {
 fn stale_cancel_affects_successor_mutant() {
     let checker = SequenceModel {
         ignore_cancel_identity: true,
+        wrong_acceptance: false,
     }
     .checker()
     .spawn_bfs()
@@ -2630,6 +2672,39 @@ fn composed_explicit_queue_change_mutant() {
         "{:?}",
         checker.assert_any_discovery("locked_queue_unchanged")
     );
+}
+
+fn accepted_fixture(no_origin: bool, operation_id: &str) -> crate::state::MoveOperation {
+    let mut preparation: crate::state::MovePreparation = serde_json::from_str(r#"{"selection":{"session_id":"s","profile_id":"p","target_template_id":"t","additional_mounts":null,"resource_allocation":null},"source_profile_id":"p","source_target_template_id":"t","cross_harness":false,"active":false,"queued_commands":[],"fingerprint":"f","operation_id":"original"}"#).unwrap();
+    preparation.operation_id = operation_id.into();
+    preparation.selection.consent.discard_untracked = crate::suspend_consent::UntrackedConsent::Any;
+    let mut preflight: crate::suspend_consent::SuspendPreflight =
+        serde_json::from_str(r#"{"session_id":"s"}"#).unwrap();
+    let origin = if no_origin {
+        crate::relay::AcceptedOrigin::NoOrigin
+    } else {
+        crate::relay::AcceptedOrigin::Url("origin-a".into())
+    };
+    preflight.accepted_origins.insert("repo".into(), origin);
+    preparation.suspend_preflight = Some(Box::new(preflight));
+    let source = retained_source();
+    let mut op = accept(Acceptance {
+        source: &source,
+        preparation: &preparation,
+        operation_id,
+        fingerprint: "f".into(),
+        queue: crate::state::ResumeQueueDisposition::Start,
+        timestamp: "now".into(),
+        carried_keys: vec![],
+    });
+    step(
+        &mut op,
+        Event::Accepted {
+            preparation: &preparation,
+            acknowledge_interruption: true,
+        },
+    );
+    op
 }
 
 #[derive(Clone, Debug, Hash, PartialEq, Eq)]
@@ -2685,35 +2760,7 @@ impl Model for AcceptanceModel {
         let mut n = s.clone();
         match action {
             AcceptanceAction::Accept => {
-                let mut preparation: crate::state::MovePreparation = serde_json::from_str(r#"{"selection":{"session_id":"s","profile_id":"p","target_template_id":"t","additional_mounts":null,"resource_allocation":null},"source_profile_id":"p","source_target_template_id":"t","cross_harness":false,"active":false,"queued_commands":[],"fingerprint":"f","operation_id":"original"}"#).unwrap();
-                preparation.selection.consent.discard_untracked =
-                    crate::suspend_consent::UntrackedConsent::Any;
-                let mut preflight: crate::suspend_consent::SuspendPreflight =
-                    serde_json::from_str(r#"{"session_id":"s"}"#).unwrap();
-                let origin = if s.no_origin {
-                    crate::relay::AcceptedOrigin::NoOrigin
-                } else {
-                    crate::relay::AcceptedOrigin::Url("origin-a".into())
-                };
-                preflight.accepted_origins.insert("repo".into(), origin);
-                preparation.suspend_preflight = Some(Box::new(preflight));
-                let source = retained_source();
-                let mut op = accept(Acceptance {
-                    source: &source,
-                    preparation: &preparation,
-                    operation_id: "original",
-                    fingerprint: "f".into(),
-                    queue: crate::state::ResumeQueueDisposition::Start,
-                    timestamp: "now".into(),
-                    carried_keys: vec![],
-                });
-                step(
-                    &mut op,
-                    Event::Accepted {
-                        preparation: &preparation,
-                        acknowledge_interruption: true,
-                    },
-                );
+                let mut op = accepted_fixture(s.no_origin, "original");
                 if self.mutant {
                     op.accepted_origins.insert(
                         "repo".into(),
@@ -2777,5 +2824,20 @@ fn accepted_origin_changed_mutant() {
     println!(
         "{:?}",
         checker.assert_any_discovery("capture_uses_accepted_operation_consent_and_origin")
+    );
+}
+
+#[test]
+fn composed_wrong_acceptance_consent_mutant() {
+    let checker = SequenceModel {
+        ignore_cancel_identity: false,
+        wrong_acceptance: true,
+    }
+    .checker()
+    .spawn_bfs()
+    .join();
+    println!(
+        "{:?}",
+        checker.assert_any_discovery("capture_has_exact_accepted_consent")
     );
 }
