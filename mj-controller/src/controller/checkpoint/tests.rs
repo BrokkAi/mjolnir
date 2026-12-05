@@ -1735,7 +1735,7 @@ async fn workspace_lease_blocks_prompts_and_releases_without_advancing_recovery(
 #[cfg(unix)]
 const IN_PLACE_CLOSE_CHILD: &str = "MJ_TEST_IN_PLACE_CLOSE_CHILD";
 
-/// A cross-target Move captures its snapshot onto the source target without
+/// A cross-target Move pins its mirror generation while retaining the source target without
 /// overwriting the session's existing suspend checkpoint or tearing down the
 /// source environment before `DestinationOwns` commits.
 #[cfg(unix)]
@@ -1758,8 +1758,7 @@ fn a_cross_target_move_capture_keeps_the_source_target_and_preserves_session_che
                 LATCH_RELAY_MAX_PROTOCOL,
                 mj_core::relay::RELAY_PROTOCOL_VERSION.to_string(),
             )
-            // Checkpoint-only mode advances the lifecycle commands itself, so
-            // the sealed Close reaches `Closed` without an ACP harness.
+            // Checkpoint-only mode advances lifecycle commands without an ACP harness.
             .env(LATCH_CHECKPOINT_ONLY, "1")
             .env("MJ_DATA_DIR", directory.path().join("data"))
             .env("MJ_CONFIG_DIR", directory.path().join("config"))
@@ -1776,16 +1775,43 @@ fn a_cross_target_move_capture_keeps_the_source_target_and_preserves_session_che
         std::fs::create_dir_all(directory).unwrap();
     }
     std::fs::create_dir_all(relay_root.join("profile")).unwrap();
+    let peer = data_directory.join("sync-peer.py");
+    std::fs::write(&peer, r#"import base64, hashlib, json, os, subprocess, sys, threading
+exe, root = sys.argv[1:3]
+env = os.environ.copy()
+env['MJ_TEST_LATCH_RELAY_ROOT'] = root
+output_lock = threading.Lock()
+child = subprocess.Popen([exe, '--exact', 'stand_in_relay::latch_relay_child_serves_stdio', '--nocapture'], stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=env, text=True, bufsize=1)
+def forward():
+    for line in child.stdout:
+        if line.startswith('{'):
+            with output_lock:
+                sys.stdout.write(line); sys.stdout.flush()
+threading.Thread(target=forward, daemon=True).start()
+fields = json.dumps({'ordinal':0,'assessment_state':None,'notification_stack':None,'mailbox':{'mailbox':{},'wake_prompts':{}},'native_use_evidence':None,'pending_prompt_context':None}, separators=(',', ':')).encode()
+for line in sys.stdin:
+    req = json.loads(line)
+    method = req['request']['method']
+    params = req['request'].get('params', {})
+    if method == 'prepare_sync':
+        git = [{'id':r['id'],'capture':{'type':'retained','checkout':r['checkout']}} for r in params['repositories']]
+        payload = {'type':'sync_prepared','data':{'prepare_id':'fixture','files':[{'path':'fields.json','sync_type':'whole_file','inode':None,'delta':{'type':'whole','len':len(fields),'sha256':hashlib.sha256(fields).hexdigest()}}],'worker_fields_ordinal':0,'git':git}}
+    elif method == 'read_sync_range':
+        payload = {'type':'sync_range','data':{'data':base64.b64encode(fields[params['offset']:params['offset']+params['len']]).decode()}}
+    elif method == 'release_sync':
+        payload = {'type':'sync_released'}
+    else:
+        child.stdin.write(line); child.stdin.flush(); continue
+    with output_lock:
+        print(json.dumps({'request_id':req['request_id'],'protocol_version':105,'result':'ok','payload':payload}),flush=True)
+"#).unwrap();
+    let executable = std::env::current_exe().unwrap();
+    let proxy = format!("python3 -u '{}' '{}' '{}'", peer.display(), executable.display(), relay_root.display());
     mj_core::test_hooks::install_fake_command(
-        &relay_root,
-        "hel",
-        &format!(
-            "case \"${{2:-}}\" in proxy) {} ;; esac\nexit 0\n",
-            latch_relay_proxy_command(&relay_root)
-        ),
+        &relay_root, "hel", &format!("case \"${{2:-}}\" in proxy) {proxy} ;; esac\nexit 0\n"),
     );
-    // The existing checkpoint represents the seeded observations; a cross-target
-    // Move still exports a new archive onto the source target.
+    // The existing checkpoint represents the seeded observations; Move must
+    // retain it while publishing its new mirror generation.
     let mut seed =
         mj_worker::relay::DurableRelay::open(&relay_root, LATCH_RELAY_SESSION, "1.0.0").unwrap();
     seed.record_observation(mj_core::relay::RelayObservation::SessionOpened {
@@ -1991,15 +2017,10 @@ fn a_cross_target_move_capture_keeps_the_source_target_and_preserves_session_che
     }
 
     let channels = crate::session_manager::spawn_session_manager().unwrap();
-    channels
-        .targets
-        .send(vec![latch_relay_target(
-            &relay_root,
-            None,
-            ReleaseSupport::Supported,
-            false,
-        )])
-        .unwrap();
+    channels.control.install_sync_repository_provider(std::sync::Arc::new(|_, repositories| Ok(repositories.unwrap_or_default().into())));
+    let mut target = latch_relay_target(&relay_root, None, ReleaseSupport::Supported, false);
+    target.spec = CommandSpec::new("python3", ["-u".to_owned(), peer.to_string_lossy().into_owned(), executable.to_string_lossy().into_owned(), relay_root.to_string_lossy().into_owned()]);
+    channels.targets.send(vec![target]).unwrap();
     let executor = RecordingExecutor::default();
     let (deferred, controller, operation, channels, executor) =
         mj_core::runtime::spawn(async move {
@@ -2034,15 +2055,10 @@ fn a_cross_target_move_capture_keeps_the_source_target_and_preserves_session_che
         operation.checkpoint.is_none(),
         "cross-target Move must not install a daemon checkpoint row"
     );
-    let snapshot = operation
-        .source_snapshot
-        .as_ref()
-        .expect("cross-target Move records its source-target snapshot");
-    assert!(
-        snapshot.archive_path.exists(),
-        "source-target snapshot must remain on source for direct streaming"
-    );
-    assert!(!snapshot.sha256.is_empty());
+    assert!(operation.source_snapshot.is_none());
+    let published = crate::database::load_published_generation(LATCH_RELAY_SESSION).unwrap().unwrap();
+    let pinned = crate::database::load_suspend_generation(LATCH_RELAY_SESSION).unwrap().unwrap();
+    assert_eq!(pinned, crate::database::SuspendGeneration::Published { generation: published.generation, history_only: false });
     // The durable record has to agree: recovery reads it, not this process.
     let persisted = crate::database::load_state().unwrap().sessions[LATCH_RELAY_SESSION].clone();
     assert_eq!(persisted.state, SessionState::Closing);
@@ -2078,9 +2094,8 @@ fn in_close_cut_child(test_name: &str, late_write: &str) -> bool {
     let directory = tempfile::tempdir().unwrap();
     let needs_current_worker = matches!(
         test_name,
-        "a_suspend_seals_when_the_worker_journals_after_the_close_cut"
-            | "an_automatic_restart_stands_down_instead_of_cancelling_a_running_turn"
-            | "a_refused_close_returns_the_session_to_running_and_releases_its_barrier"
+        "an_automatic_restart_stands_down_instead_of_cancelling_a_running_turn"
+            | "a_failed_final_sync_returns_the_session_to_running_and_releases_its_barrier"
             | "suspended_archive_serializes_compact_tool_and_terminal_bodies"
     );
     let test_name = format!(
@@ -2101,53 +2116,6 @@ fn in_close_cut_child(test_name: &str, late_write: &str) -> bool {
     }
     test.run();
     false
-}
-
-/// Every target command succeeds. A close behind [`close_cut_controller`]
-/// reuses the installed archive, so the only commands are the local target's
-/// teardown.
-#[cfg(unix)]
-struct SucceedingExecutor;
-
-#[cfg(unix)]
-impl CommandExecutor for SucceedingExecutor {
-    fn pause_deadline(&self) -> mj_core::targets::DeadlinePause {
-        mj_core::targets::DeadlinePause::none()
-    }
-
-    fn cancellation_requested_without_deadline(&self) -> bool {
-        self.cancellation_requested()
-    }
-
-    fn execute_without_deadline(
-        &self,
-        command: &mj_core::targets::CommandSpec,
-    ) -> anyhow::Result<mj_core::targets::CommandOutput> {
-        self.execute(command)
-    }
-
-    fn execute_with_stdin_without_deadline(
-        &self,
-        command: &mj_core::targets::CommandSpec,
-        input: &mut (dyn std::io::Read + Send),
-    ) -> anyhow::Result<mj_core::targets::CommandOutput> {
-        self.execute_with_stdin(command, input)
-    }
-
-    fn execute(&self, _command: &CommandSpec) -> Result<CommandOutput> {
-        Ok(CommandOutput {
-            status: 0,
-            stdout: Vec::new(),
-            stderr: Vec::new(),
-        })
-    }
-    fn execute_with_stdin(
-        &self,
-        command: &CommandSpec,
-        _input: &mut (dyn std::io::Read + Send),
-    ) -> Result<CommandOutput> {
-        anyhow::bail!("unexpected streamed command {:?}", command.purpose)
-    }
 }
 
 #[cfg(unix)]
@@ -2238,56 +2206,6 @@ impl CommandExecutor for RestartCheckpointExecutor {
             stderr: Vec::new(),
         })
     }
-}
-
-/// I2-3 (test-and-fix campaign 2026-09-29): a suspend issued right after a
-/// turn ended failed with "close does not match the current checkpoint cut".
-///
-/// The daemon took the cut from the barrier's ready cursor, but the worker
-/// kept journaling its own output under that barrier (the completed-turn
-/// classifier's answer, the harness's notifications), and its Close requires
-/// the frontier to equal the cut exactly. One such write between the daemon's
-/// last look and its Close made the worker refuse.
-///
-/// The worker now owns the cut: while a barrier is ready, output that changes
-/// no work waits, and a relay sealed at the cut drops it. The stand-in worker
-/// here makes that write through the real relay just before it reads the
-/// Close, the window the real session hit about half a second after its first
-/// turn ended, and the suspend seals and stops the session.
-// Hard-won: 634af0a367a2: I2-3 worker-owned journal writes moved the daemon cut and made suspend fail
-#[cfg(unix)]
-#[tokio::test]
-async fn a_suspend_seals_when_the_worker_journals_after_the_close_cut() {
-    if !in_close_cut_child(
-        "a_suspend_seals_when_the_worker_journals_after_the_close_cut",
-        LATE_HARNESS_NOTIFICATION,
-    ) {
-        return;
-    }
-    let _writer = crate::database::install_isolated_test_writer();
-    let (mut controller, channels, _handle) = close_cut_controller(SessionState::Running).await;
-    let suspended = controller
-        .suspend_session_managed_controlled(
-            &crate::controller::test_support::session_admission(LATCH_RELAY_SESSION),
-            LATCH_RELAY_SESSION,
-            &SucceedingExecutor,
-            &channels.control,
-            &mj_core::suspend_consent::SuspendConsent::default(),
-            None,
-            crate::controller::lifecycle::SuspendSettlement::Suspend,
-        )
-        .await;
-    channels.shutdown.shutdown().await.unwrap();
-
-    let record = &controller.state.sessions[LATCH_RELAY_SESSION];
-    if let Err(error) = suspended {
-        panic!(
-            "the suspend failed: {error:#}; the session was left {:?} with error {:?}",
-            record.state, record.last_error
-        );
-    }
-    assert_eq!(record.state, SessionState::Stopped);
-    assert_eq!(record.last_error, None);
 }
 
 /// The container recreation an upgrade starts on its own may never cancel
@@ -2643,84 +2561,93 @@ async fn restart_retains_an_error_session_when_worker_is_unavailable() {
     );
 }
 
-/// A worker that answers a Close with a refusal did not seal its relay: the
-/// session is still live, and nothing about the refused close can be resumed.
-/// The suspend therefore releases its barrier and returns the session to
-/// `Running` with the refusal as its visible error, the way a close that stops
-/// before sealing does. Recording an interrupted close instead left I2-3's
-/// session `suspending` with an error until someone suspended it again.
-///
-/// The refusal comes from a question the harness asks between the cut and the
-/// Close: a question cannot wait behind the cut, so it spoils it. This goes
-/// through the daemon's route: its suspend marks the record `Closing` first
-/// and then recovers that close.
-// Hard-won: d45082024979: a worker refusal left a suspended session stuck in Closing
+// A failed final sync must give the running session its connection and sync slot back.
 #[cfg(unix)]
 #[tokio::test]
-async fn a_refused_close_returns_the_session_to_running_and_releases_its_barrier() {
+async fn a_failed_final_sync_returns_the_session_to_running_and_releases_its_barrier() {
     if !in_close_cut_child(
-        "a_refused_close_returns_the_session_to_running_and_releases_its_barrier",
-        LATE_HARNESS_QUESTION,
+        "a_failed_final_sync_returns_the_session_to_running_and_releases_its_barrier",
+        LATE_HARNESS_NOTIFICATION,
     ) {
         return;
     }
     let _writer = crate::database::install_isolated_test_writer();
-    let (mut controller, channels, handle) = close_cut_controller(SessionState::Closing).await;
-    let suspended = controller
-        .recover_interrupted_close_managed(
-            &crate::controller::test_support::session_admission(LATCH_RELAY_SESSION),
+    let data = PathBuf::from(std::env::var_os("MJ_DATA_DIR").unwrap());
+    let repository = crate::controller::test_support::committed_repository();
+    let (mut controller, channels, handle) = close_cut_controller(SessionState::Running).await;
+    channels
+        .control
+        .install_sync_repository_provider(std::sync::Arc::new(|_, _| {
+            Err(anyhow::anyhow!("injected final sync provider failure"))
+        }));
+    controller
+        .config
+        .targets
+        .insert("local".into(), TargetTemplate::LocalBare);
+    let session = controller
+        .state
+        .sessions
+        .get_mut(LATCH_RELAY_SESSION)
+        .unwrap();
+    session.target_template_id = "local".into();
+    session.project_directory = Some(repository.path().to_owned());
+    let TargetLocator::LocalBare { worker_root } = session.target.as_deref().unwrap() else {
+        panic!("expected local worker")
+    };
+    let worker_root = worker_root.clone();
+    std::fs::create_dir_all(&worker_root).unwrap();
+    crate::database::save_session(session).unwrap();
+    let (backend, _) = controller.worker_placement(LATCH_RELAY_SESSION).unwrap();
+    let mut launch = controller
+        .current_worker_launch_config(LATCH_RELAY_SESSION, &backend)
+        .unwrap();
+    launch.run_mode = mj_core::worker_launch::WorkerRunMode::CheckpointOnly;
+    launch.write(&worker_root.join("launch.json")).unwrap();
+    let proxy = latch_relay_proxy_command(&data.join("relay"));
+    mj_core::test_hooks::install_fake_worker(
+        &worker_root,
+        "hel",
+        &format!(
+            "case \"$1 $2\" in\n'worker liveness') echo alive;;\n'worker stop') exit 0;;\n'worker proxy') if grep -Eq '\"run_mode\"[[:space:]]*:[[:space:]]*\"checkpoint_only\"' '{}/launch.json'; then export MJ_TEST_LATCH_CHECKPOINT_ONLY=1; else unset MJ_TEST_LATCH_CHECKPOINT_ONLY; fi; {proxy};;\n*) exit 1;;\nesac\n",
+            worker_root.display()
+        ),
+    );
+    let admission = crate::controller::test_support::session_admission(LATCH_RELAY_SESSION);
+    let error = controller
+        .suspend_session_managed_controlled(
+            &admission,
             LATCH_RELAY_SESSION,
-            &SucceedingExecutor,
+            &ProcessExecutor,
             &channels.control,
             &mj_core::suspend_consent::SuspendConsent::default(),
             None,
             crate::controller::lifecycle::SuspendSettlement::Suspend,
         )
-        .await;
-
-    let error = suspended.expect_err("the scripted worker refuses the Close");
+        .await
+        .unwrap_err();
     assert!(
-        format!("{error:#}").contains("close does not match the current checkpoint cut"),
+        format!("{error:#}").contains("injected final sync provider failure"),
         "{error:#}"
     );
-    let record = &controller.state.sessions[LATCH_RELAY_SESSION];
     assert_eq!(
-        record.state,
-        SessionState::Running,
-        "{:?}",
-        record.last_error
+        controller.state.sessions[LATCH_RELAY_SESSION].state,
+        SessionState::Running
     );
-    assert!(
-        record
-            .last_error
-            .as_deref()
-            .is_some_and(|error| error.contains("close does not match the current checkpoint cut")),
-        "{:?}",
-        record.last_error
+    assert_eq!(
+        crate::database::load_state().unwrap().sessions[LATCH_RELAY_SESSION].state,
+        SessionState::Running
     );
-    let persisted = crate::database::load_state().unwrap().sessions[LATCH_RELAY_SESSION].clone();
-    assert_eq!(persisted.state, SessionState::Running);
-
-    // The barrier is gone and the relay was never sealed, so the session can
-    // take work again.
     wait_until_the_actor_serves_again(&handle).await;
-    let mut lease = handle
-        .lease_connection(&crate::controller::test_support::session_admission(
-            handle.session_id(),
-        ))
-        .await
-        .unwrap();
+    let mut lease = handle.lease_connection(&admission).await.unwrap();
     let snapshot = lease.connection_mut().sync().await.unwrap();
     lease.release();
     assert_eq!(snapshot.operational.checkpoint_barrier, None);
-    assert!(
-        !matches!(
-            snapshot.operational.execution,
-            RelayExecutionState::Closing | RelayExecutionState::Closed
-        ),
-        "{:?}",
-        snapshot.operational.execution
-    );
+    let guard = channels
+        .control
+        .hold_live_sync(LATCH_RELAY_SESSION)
+        .await
+        .unwrap();
+    drop(guard);
     channels.shutdown.shutdown().await.unwrap();
 }
 
@@ -2904,33 +2831,53 @@ async fn suspended_archive_serializes_compact_tool_and_terminal_bodies() {
     }
     drop(relay);
 
-    let (mut controller, channels, handle) = close_cut_controller(SessionState::Running).await;
+    let (controller, channels, handle) = close_cut_controller(SessionState::Closing).await;
     wait_until_the_actor_serves_again(&handle).await;
-    let archive_directory = data_dir.join("fresh-checkpoints");
-    std::fs::create_dir_all(&archive_directory).unwrap();
-    let executor = RestartCheckpointExecutor {
-        archive_directory,
-        ..Default::default()
+    let manifest = mj_checkpoint::mirror::Manifest {
+        files: crate::controller::test_support::mirror_git_parts(LATCH_RELAY_SESSION, &["project"]),
+        repositories_covered: vec!["project".into()],
+        primary_repository: None,
+        worker_fields_ordinal: 0,
+        trigger: "suspend".into(),
+        git: mj_core::relay::GitCapture::Captured,
+        git_ordinal: None,
+        git_ordinals: Default::default(),
+        retained_checkouts: Default::default(),
+        git_capture_times: None,
+        history_only: false,
+        git_notices: Vec::new(),
     };
-    let admission = crate::controller::test_support::session_admission(LATCH_RELAY_SESSION);
-    let result = controller
-        .suspend_session_managed_controlled(
-            &admission,
-            LATCH_RELAY_SESSION,
-            &executor,
-            &channels.control,
-            &mj_core::suspend_consent::SuspendConsent::default(),
-            None,
-            crate::controller::lifecycle::SuspendSettlement::Suspend,
-        )
+    crate::database::publish_generation(
+        LATCH_RELAY_SESSION,
+        1,
+        0,
+        "compact",
+        &serde_json::to_string(&manifest).unwrap(),
+        false,
+    )
+    .unwrap();
+    crate::database::record_suspend_generation(LATCH_RELAY_SESSION, 1, false).unwrap();
+    let record = &controller.state.sessions[LATCH_RELAY_SESSION];
+    let selected = crate::controller::resume::select_restore_source(
+        record,
+        &controller.config,
+        crate::controller::resume::RestoreScope::FullRestore,
+        Some(1),
+    )
+    .unwrap();
+    let prepared =
+        crate::controller::test_support::worker_test_scope_async(LATCH_RELAY_SESSION, async {
+            let owner = crate::worker_lifecycle::require(LATCH_RELAY_SESSION).unwrap();
+            let (gate, _) = owner.admission().gate_and_session();
+            let slot = gate.project_memory_sync_slot(LATCH_RELAY_SESSION);
+            let guard = slot.checkpoint().await;
+            controller
+                .prepare_mirror_archive(record, &selected, false, None, &guard)
+                .unwrap()
+        })
         .await;
     channels.shutdown.shutdown().await.unwrap();
-    result.unwrap();
-
-    let record = &controller.state.sessions[LATCH_RELAY_SESSION];
-    assert_eq!(record.state, SessionState::Stopped);
-    let checkpoint = record.checkpoint.as_ref().unwrap();
-    let verified = verify_archive_streaming(&checkpoint.archive_path).unwrap();
+    let verified = verify_archive_streaming(&prepared.archive.path).unwrap();
     let restored = mj_transcript::projection::materialized_session_from_canonical(
         LATCH_RELAY_SESSION,
         &verified.canonical_session,
@@ -2945,7 +2892,7 @@ async fn suspended_archive_serializes_compact_tool_and_terminal_bodies() {
         4
     );
     let mut archive =
-        zip::ZipArchive::new(std::fs::File::open(&checkpoint.archive_path).unwrap()).unwrap();
+        zip::ZipArchive::new(std::fs::File::open(&prepared.archive.path).unwrap()).unwrap();
     let canonical_bytes = archive.by_name("canonical/session.json").unwrap().size();
     assert!(
         canonical_bytes * 5 < full_body_bytes as u64,
