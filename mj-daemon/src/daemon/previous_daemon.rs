@@ -270,12 +270,14 @@ fn report_exit_record(
     claimed: &HashSet<OsString>,
 ) {
     let previous_pid = previous.map_or(record.pid, |(metadata, _)| metadata.pid);
-    let name = record.launch_id.as_ref().map(|_| {
+    let name = if let Some(file) = record.log_file.as_deref() {
+        Some(Some(file))
+    } else {
         record
-            .log_file
-            .as_deref()
-            .or_else(|| matched_launch.and_then(|launch| launch.log_file.as_deref()))
-    });
+            .launch_id
+            .as_ref()
+            .map(|_| matched_launch.and_then(|launch| launch.log_file.as_deref()))
+    };
     let paths = selected_logs(data_dir, previous_pid, name, claimed);
     let last_seen = last_logged_at(&paths);
     let kept_logs = keep_crashed_logs(&paths);
@@ -372,6 +374,41 @@ mod tests {
             },
         )
         .unwrap()
+    }
+
+    #[test]
+    fn legacy_exit_with_named_log_preserves_only_its_own_log() {
+        use mj_core::daemon_exit::{DAEMON_EXIT_SCHEMA, write_daemon_exit_record};
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        let logs = root.join("logs");
+        fs::create_dir(&logs).unwrap();
+        let actual = logs.join("mj-daemon-20261106T163501.626Z-42.log");
+        let other = logs.join("mj-daemon-20261106T163502.626Z-42.log");
+        for (path, seconds) in [(&actual, 1_000), (&other, 2_000)] {
+            let file = fs::File::create(path).unwrap();
+            file.set_modified(UNIX_EPOCH + Duration::from_secs(seconds))
+                .unwrap();
+        }
+        let record = DaemonExitRecord {
+            schema: DAEMON_EXIT_SCHEMA,
+            pid: 42,
+            waiter_pid: Some(41),
+            launch_id: None,
+            log_file: Some(actual.file_name().unwrap().to_str().unwrap().to_owned()),
+            exited_at: String::new(),
+            exit_code: Some(1),
+            signal: None,
+            signal_name: None,
+            core_dumped: None,
+        };
+        write_daemon_exit_record(&daemon_exits_dir(root), &record).unwrap();
+        let warnings = report(root, absent(root), None);
+        assert!(warnings.contains("1970-01-01T00:16:40Z"), "{warnings}");
+        assert!(warnings.contains("163501.626Z"), "{warnings}");
+        assert!(!warnings.contains("163502.626Z"), "{warnings}");
+        assert!(actual.with_extension("crashed.log").is_file());
+        assert!(other.is_file());
     }
 
     #[test]

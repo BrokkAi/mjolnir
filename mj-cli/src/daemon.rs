@@ -3278,7 +3278,11 @@ fn launch_diagnostics(
                     && let Ok(record) = read_daemon_exit_record(&path)
                     && record.waiter_pid == Some(pid)
                 {
-                    return Ok((daemon_log_path(directory, record.pid)?, Some(record)));
+                    let log = match record.log_file.as_deref() {
+                        Some(name) => mj_client::logging::named_daemon_log(directory, name),
+                        None => daemon_log_path(directory, record.pid)?,
+                    };
+                    return Ok((log, Some(record)));
                 }
             }
         }
@@ -7889,6 +7893,38 @@ esac
         assert_eq!(
             launch_diagnostics(directory.path(), Some(&id), 0, None, &HashSet::new()).unwrap(),
             (None, None)
+        );
+    }
+
+    #[test]
+    fn legacy_exit_diagnostics_use_the_named_log() {
+        let directory = tempfile::tempdir().unwrap();
+        let logs = directory.path().join("logs");
+        fs::create_dir(&logs).unwrap();
+        let actual = logs.join("mj-daemon-20260930T000000.000Z-42.log");
+        let other = logs.join("mj-daemon-20260930T000001.000Z-42.log");
+        fs::write(&actual, "actual").unwrap();
+        fs::write(&other, "other").unwrap();
+        let record = DaemonExitRecord {
+            schema: mj_core::daemon_exit::DAEMON_EXIT_SCHEMA,
+            pid: 42,
+            waiter_pid: Some(u32::MAX),
+            launch_id: None,
+            log_file: Some(actual.file_name().unwrap().to_str().unwrap().to_owned()),
+            exited_at: String::new(),
+            exit_code: Some(3),
+            signal: None,
+            signal_name: None,
+            core_dumped: None,
+        };
+        mj_core::daemon_exit::write_daemon_exit_record(
+            &daemon_exits_dir(directory.path()),
+            &record,
+        )
+        .unwrap();
+        assert_eq!(
+            launch_diagnostics(directory.path(), None, u32::MAX, None, &HashSet::new()).unwrap(),
+            (Some(actual), Some(record))
         );
     }
 
