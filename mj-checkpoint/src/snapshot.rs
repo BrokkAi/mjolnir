@@ -3675,6 +3675,9 @@ fn scan_worktree_entries(
             length += read as u64;
         }
         let hash = hasher.finalize();
+        if let Some(file) = output {
+            file.set_modified(metadata.modified()?)?;
+        }
         #[cfg(unix)]
         if let (Some(_), Some((_, previous_hash))) = (&to, previous) {
             ensure!(
@@ -5616,6 +5619,13 @@ mod tests {
         fs::write(external.join("untracked"), "data").unwrap();
         fs::write(external.join(".gitignore"), "ignored\n").unwrap();
         fs::write(external.join("ignored"), "ignored data").unwrap();
+        let older_mtime = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+        fs::OpenOptions::new()
+            .write(true)
+            .open(external.join("ignored"))
+            .unwrap()
+            .set_modified(older_mtime)
+            .unwrap();
         fs::write(external.join("hard-a"), "shared data").unwrap();
         fs::hard_link(external.join("hard-a"), external.join("hard-b")).unwrap();
         fs::create_dir(external.join("empty")).unwrap();
@@ -5683,6 +5693,13 @@ mod tests {
         assert_eq!(
             fs::read(destination.join("ignored")).unwrap(),
             b"ignored data"
+        );
+        assert_eq!(
+            fs::metadata(destination.join("ignored"))
+                .unwrap()
+                .modified()
+                .unwrap(),
+            older_mtime
         );
         assert_eq!(
             fs::metadata(destination.join("hard-a")).unwrap().ino(),

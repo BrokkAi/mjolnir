@@ -108,16 +108,105 @@ pub fn load_session_usage(
     load_session_usage_from(&database_path(), session_id, after_seq, limit)
 }
 
-/// Find the next session with unmatched selections written before revision 182.
-pub fn next_legacy_turn_selection_session(after: &str) -> Result<Option<(String, i64)>> {
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LegacyTurnSelectionScan {
+    Found {
+        session_id: String,
+        frontier: i64,
+    },
+    Continue {
+        session_after: String,
+        command_after: String,
+    },
+    Done,
+}
+
+/// Scan one bounded primary-key page of `session_turn_selections` for unmatched
+/// rows written before revision 182 so daemon shutdown stays interruptible.
+pub fn next_legacy_turn_selection_session(
+    session_after: &str,
+    command_after: Option<&str>,
+) -> Result<LegacyTurnSelectionScan> {
     let connection = open_reader(&database_path())?;
-    Ok(connection.query_row(
-        "SELECT s.session_id, COALESCE((SELECT MAX(seq) FROM api_events e WHERE e.session_id=s.session_id), 0) FROM session_turn_selections s
-         WHERE s.session_id > ?1 AND s.started_at_ms IS NULL
-           AND NOT EXISTS (SELECT 1 FROM session_turn_usage u WHERE u.session_id=s.session_id AND u.command_id=s.command_id)
-         ORDER BY s.session_id LIMIT 1",
-        [after], |row| Ok((row.get(0)?, row.get(1)?)),
-    ).optional()?)
+    next_legacy_turn_selection_session_with(&connection, session_after, command_after, 256)
+}
+
+fn next_legacy_turn_selection_session_with(
+    connection: &Connection,
+    session_after: &str,
+    command_after: Option<&str>,
+    limit: usize,
+) -> Result<LegacyTurnSelectionScan> {
+    let limit = limit.max(1) as i64;
+    let rows = match command_after {
+        Some(command_after) => {
+            let mut query = connection.prepare(
+                "SELECT session_id, command_id, started_at_ms
+                 FROM session_turn_selections
+                 WHERE (session_id, command_id) > (?1, ?2)
+                 ORDER BY session_id, command_id
+                 LIMIT ?3",
+            )?;
+            query
+                .query_map(params![session_after, command_after, limit], |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, Option<i64>>(2)?,
+                    ))
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?
+        }
+        None => {
+            let mut query = connection.prepare(
+                "SELECT session_id, command_id, started_at_ms
+                 FROM session_turn_selections
+                 WHERE session_id > ?1
+                 ORDER BY session_id, command_id
+                 LIMIT ?2",
+            )?;
+            query
+                .query_map(params![session_after, limit], |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, Option<i64>>(2)?,
+                    ))
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?
+        }
+    };
+    for (session_id, command_id, started_at_ms) in &rows {
+        if started_at_ms.is_some() {
+            continue;
+        }
+        let has_usage: bool = connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM session_turn_usage WHERE session_id=?1 AND command_id=?2)",
+            params![session_id, command_id],
+            |row| row.get(0),
+        )?;
+        if !has_usage {
+            let frontier: i64 = connection.query_row(
+                "SELECT COALESCE((SELECT MAX(seq) FROM api_events WHERE session_id=?1), 0)",
+                [session_id],
+                |row| row.get(0),
+            )?;
+            return Ok(LegacyTurnSelectionScan::Found {
+                session_id: session_id.clone(),
+                frontier,
+            });
+        }
+    }
+    if (rows.len() as i64) < limit {
+        return Ok(LegacyTurnSelectionScan::Done);
+    }
+    let Some((last_session, last_command, _)) = rows.last() else {
+        return Ok(LegacyTurnSelectionScan::Done);
+    };
+    Ok(LegacyTurnSelectionScan::Continue {
+        session_after: last_session.clone(),
+        command_after: last_command.clone(),
+    })
 }
 
 /// Reconcile one bounded page of retained events, committing before the next page.
@@ -1223,11 +1312,29 @@ mod tests {
                 params![time, event.to_string()],
             )?;
         }
+        let first_page = next_legacy_turn_selection_session_with(&connection, "", None, 1)?;
+        assert_eq!(
+            first_page,
+            LegacyTurnSelectionScan::Continue {
+                session_after: "root".into(),
+                command_after: "new".into(),
+            }
+        );
+        let found = next_legacy_turn_selection_session_with(&connection, "root", Some("new"), 1)?;
+        assert!(matches!(
+            found,
+            LegacyTurnSelectionScan::Found { ref session_id, frontier }
+                if session_id == "root" && frontier > 0
+        ));
         let cursor =
             reconcile_legacy_turn_selections_with(&mut connection, "root", 0, i64::MAX)?.unwrap();
         assert!(
             reconcile_legacy_turn_selections_with(&mut connection, "root", cursor, i64::MAX)?
                 .is_none()
+        );
+        assert_eq!(
+            next_legacy_turn_selection_session_with(&connection, "", None, 10)?,
+            LegacyTurnSelectionScan::Done
         );
         let old: Option<i64> = connection.query_row("SELECT started_at_ms FROM session_turn_selections WHERE session_id='root' AND command_id='old'", [], |r| r.get(0))?;
         assert_eq!(old, Some(10));

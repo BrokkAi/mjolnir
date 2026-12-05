@@ -1666,6 +1666,7 @@ async fn reconcile_turn_selections(cancellation: CancellationToken) {
     }
     let result = async {
         let mut session_after = String::new();
+        let mut command_after: Option<String> = None;
         'sessions: loop {
             tokio::select! {
                 biased;
@@ -1673,11 +1674,34 @@ async fn reconcile_turn_selections(cancellation: CancellationToken) {
                 () = &mut drain => break,
                 () = tokio::task::yield_now() => {}
             }
-            let next = mj_core::runtime::spawn_blocking(move || {
-                mj_controller::database::next_legacy_turn_selection_session(&session_after)
-            }).await??;
-            let Some((session, frontier)) = next else { break };
-            session_after = session.clone();
+            let scan_session = session_after.clone();
+            let scan_command = command_after.clone();
+            let scan = mj_core::runtime::spawn_blocking(move || {
+                mj_controller::database::next_legacy_turn_selection_session(
+                    &scan_session,
+                    scan_command.as_deref(),
+                )
+            })
+            .await??;
+            let (session, frontier) = match scan {
+                mj_controller::database::LegacyTurnSelectionScan::Done => break,
+                mj_controller::database::LegacyTurnSelectionScan::Continue {
+                    session_after: next_session,
+                    command_after: next_command,
+                } => {
+                    session_after = next_session;
+                    command_after = Some(next_command);
+                    continue;
+                }
+                mj_controller::database::LegacyTurnSelectionScan::Found {
+                    session_id,
+                    frontier,
+                } => {
+                    session_after = session_id.clone();
+                    command_after = None;
+                    (session_id, frontier)
+                }
+            };
             let mut after = 0;
             loop {
                 tokio::select! {
