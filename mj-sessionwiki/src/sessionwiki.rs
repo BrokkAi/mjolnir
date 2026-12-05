@@ -5849,9 +5849,12 @@ mod tests {
             &state,
             &crate::database::NativeConversations::from([(
                 mj_child_id.to_owned(),
-                BTreeSet::from([(
-                    mj_core::config::HarnessKind::Claude,
-                    cleared_native_id.to_owned(),
+                BTreeMap::from([(
+                    (
+                        mj_core::config::HarnessKind::Claude,
+                        cleared_native_id.to_owned(),
+                    ),
+                    0,
                 )]),
             )]),
         );
@@ -5877,9 +5880,12 @@ mod tests {
             &importing_state,
             &crate::database::NativeConversations::from([(
                 mj_child_id.to_owned(),
-                BTreeSet::from([(
-                    mj_core::config::HarnessKind::Claude,
-                    cleared_native_id.to_owned(),
+                BTreeMap::from([(
+                    (
+                        mj_core::config::HarnessKind::Claude,
+                        cleared_native_id.to_owned(),
+                    ),
+                    0,
                 )]),
             )]),
         );
@@ -5911,16 +5917,19 @@ mod tests {
             &crate::database::NativeConversations::from([
                 (
                     mj_child_id.to_owned(),
-                    BTreeSet::from([(
-                        mj_core::config::HarnessKind::Claude,
-                        cleared_native_id.to_owned(),
+                    BTreeMap::from([(
+                        (
+                            mj_core::config::HarnessKind::Claude,
+                            cleared_native_id.to_owned(),
+                        ),
+                        0,
                     )]),
                 ),
                 (
                     "mj-importing-session".to_owned(),
-                    BTreeSet::from([(
-                        mj_core::config::HarnessKind::Claude,
-                        logged_only.to_owned(),
+                    BTreeMap::from([(
+                        (mj_core::config::HarnessKind::Claude, logged_only.to_owned()),
+                        0,
                     )]),
                 ),
             ]),
@@ -5929,6 +5938,61 @@ mod tests {
             kept.exact_native_session_id(logged_only),
             Some("mj-importing-session"),
             "an identity only the log names still belongs to the session that was in it"
+        );
+
+        // With no session holding it now, the session that most recently
+        // stopped holding it owns it: the child released this conversation
+        // before the importing session did, so the importing session's later
+        // release wins even though the child's id sorts first.
+        let mut released_state = importing_state.clone();
+        released_state
+            .sessions
+            .get_mut("mj-importing-session")
+            .expect("the importing session is in the state")
+            .native_session_id = None;
+        let latest = top_level::Snapshot::from_state(
+            &released_state,
+            &crate::database::NativeConversations::from([
+                (
+                    mj_child_id.to_owned(),
+                    BTreeMap::from([(
+                        (
+                            mj_core::config::HarnessKind::Claude,
+                            cleared_native_id.to_owned(),
+                        ),
+                        1,
+                    )]),
+                ),
+                (
+                    "mj-importing-session".to_owned(),
+                    BTreeMap::from([(
+                        (
+                            mj_core::config::HarnessKind::Claude,
+                            cleared_native_id.to_owned(),
+                        ),
+                        2,
+                    )]),
+                ),
+            ]),
+        );
+        assert_eq!(
+            latest.exact_native_session_id(cleared_native_id),
+            Some("mj-importing-session"),
+            "the session that released the conversation last owns it"
+        );
+        assert!(
+            !latest.owns_indexed_child(
+                cleared_native_id,
+                &cleared_path.to_string_lossy(),
+                "claude",
+                "main",
+            ),
+            "the conversation the importing session released is not the child's"
+        );
+        assert_eq!(
+            by_id_with(&latest, cleared_native_id).len(),
+            1,
+            "the conversation stays listed as the importing session's own"
         );
     }
 

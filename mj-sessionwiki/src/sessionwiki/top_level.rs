@@ -76,23 +76,32 @@ impl Snapshot {
             .cloned()
             .collect();
 
-        // One owner per native id, lowercased. The identity a record names now
-        // beats any identity another session only logged, so a conversation a
-        // session imported after another cleared away from it resolves to the
-        // session that holds it. Among logged-only claims the lowest Mjolnir
-        // session id wins, which is the order the log's map already iterates
-        // in. Nothing in the store keeps two rows from naming the same
-        // identity, so current claims resolve the same way rather than by
-        // whichever record the state map happens to yield last.
-        let mut owners: BTreeMap<String, String> = BTreeMap::new();
+        // One owner per native id, lowercased. Ownership is the session that
+        // holds the conversation now, and otherwise the session that most
+        // recently stopped holding it: the identity a record names beats every
+        // logged claim, and among logged claims the highest `released_seq`
+        // wins, so a conversation a session imported and then cleared away from
+        // stays that session's rather than flipping back to an earlier holder.
+        // The lowest Mjolnir session id only breaks a tie between equal
+        // sequences, and between current claims, which nothing in the store
+        // keeps unique; either way the owner does not depend on map order.
+        let mut logged_owners: BTreeMap<String, (i64, String)> = BTreeMap::new();
         for (session_id, conversations) in logged {
             if !state.sessions.contains_key(session_id) {
                 continue;
             }
-            for (_, native_session_id) in conversations {
-                owners
-                    .entry(native_session_id.to_ascii_lowercase())
-                    .or_insert_with(|| session_id.clone());
+            for ((_, native_session_id), released_seq) in conversations {
+                let native_session_id = native_session_id.to_ascii_lowercase();
+                match logged_owners.entry(native_session_id) {
+                    std::collections::btree_map::Entry::Vacant(slot) => {
+                        slot.insert((*released_seq, session_id.clone()));
+                    }
+                    std::collections::btree_map::Entry::Occupied(mut slot) => {
+                        if *released_seq > slot.get().0 {
+                            slot.insert((*released_seq, session_id.clone()));
+                        }
+                    }
+                }
             }
         }
         let mut current: BTreeMap<String, &str> = BTreeMap::new();
@@ -112,6 +121,10 @@ impl Snapshot {
                 }
             }
         }
+        let mut owners: BTreeMap<String, String> = logged_owners
+            .into_iter()
+            .map(|(native_session_id, (_, session_id))| (native_session_id, session_id))
+            .collect();
         for (native_session_id, session_id) in current {
             owners.insert(native_session_id, session_id.to_owned());
         }

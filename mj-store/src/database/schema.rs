@@ -4262,6 +4262,14 @@ PRAGMA user_version=171;"#)?;
     // then adds (destination harness, old identity) as well, which is harmless
     // because native IDs are unique across harnesses: no other harness owns
     // that conversation.
+    // Each entry carries `released_seq`, the order the store released
+    // conversations in, so a reader can tell which session most recently
+    // stopped holding a conversation: backfilled rows sit at 0 and every
+    // release takes the next sequence. A conversation released again therefore
+    // moves to the newest sequence instead of keeping the one it had. The
+    // trigger bumps an existing entry and inserts a missing one in two
+    // statements with no conflict clause, because conflict clauses are
+    // overridden under an upsert just as OR IGNORE is.
     if version < NATIVE_CONVERSATION_LOG_REVISION {
         let transaction =
             Transaction::new_unchecked(connection, rusqlite::TransactionBehavior::Immediate)?;
@@ -4269,18 +4277,27 @@ PRAGMA user_version=171;"#)?;
                 session_id TEXT NOT NULL REFERENCES sessions(session_id) ON DELETE CASCADE,
                 harness_kind TEXT NOT NULL,
                 native_session_id TEXT NOT NULL,
+                released_seq INTEGER NOT NULL,
                 PRIMARY KEY(session_id, harness_kind, native_session_id)
             ) WITHOUT ROWID, STRICT;
-            INSERT OR IGNORE INTO session_native_conversations(session_id, harness_kind, native_session_id)
-                SELECT session_id, harness_kind, native_session_id FROM sessions WHERE native_session_id IS NOT NULL;
+            CREATE INDEX IF NOT EXISTS session_native_conversations_released_seq
+                ON session_native_conversations(released_seq);
+            INSERT OR IGNORE INTO session_native_conversations(session_id, harness_kind, native_session_id, released_seq)
+                SELECT session_id, harness_kind, native_session_id, 0 FROM sessions WHERE native_session_id IS NOT NULL;
             CREATE TRIGGER IF NOT EXISTS sessions_log_replaced_native_conversation
             AFTER UPDATE OF native_session_id, harness_kind ON sessions
             WHEN OLD.native_session_id IS NOT NULL
               AND (OLD.native_session_id IS NOT NEW.native_session_id
                    OR OLD.harness_kind IS NOT NEW.harness_kind)
             BEGIN
-                INSERT INTO session_native_conversations(session_id, harness_kind, native_session_id)
-                    SELECT OLD.session_id, OLD.harness_kind, OLD.native_session_id
+                UPDATE session_native_conversations
+                    SET released_seq = (SELECT coalesce(max(released_seq), 0) + 1 FROM session_native_conversations)
+                    WHERE session_id = OLD.session_id
+                      AND harness_kind = OLD.harness_kind
+                      AND native_session_id = OLD.native_session_id;
+                INSERT INTO session_native_conversations(session_id, harness_kind, native_session_id, released_seq)
+                    SELECT OLD.session_id, OLD.harness_kind, OLD.native_session_id,
+                           (SELECT coalesce(max(released_seq), 0) + 1 FROM session_native_conversations)
                     WHERE NOT EXISTS (SELECT 1 FROM session_native_conversations
                         WHERE session_id = OLD.session_id
                           AND harness_kind = OLD.harness_kind

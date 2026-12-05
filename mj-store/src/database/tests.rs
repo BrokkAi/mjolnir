@@ -298,6 +298,10 @@ fn compatible_migration_preserves_new_data_through_existing_session_writes() {
             .remove(&record.id)
             .unwrap_or_default()
     };
+    let logged_pairs = || logged().keys().cloned().collect::<BTreeSet<_>>();
+    let released_seq = |harness: HarnessKind, native_session_id: &str| {
+        logged()[&(harness, native_session_id.to_owned())]
+    };
 
     // Setting the session's first identity logged nothing, and rewriting that
     // same identity adds nothing.
@@ -310,17 +314,21 @@ fn compatible_migration_preserves_new_data_through_existing_session_writes() {
     // even though the value it replaces is logged: an upsert's ABORT policy
     // overrides OR IGNORE inside a trigger.
     raw.execute(
-        "INSERT INTO session_native_conversations(session_id, harness_kind, native_session_id)
-         VALUES (?1, ?2, ?3)",
+        "INSERT INTO session_native_conversations(session_id, harness_kind, native_session_id, released_seq)
+         VALUES (?1, ?2, ?3, 0)",
         [&record.id, HarnessKind::Codex.id(), "native-1"],
     )
     .unwrap();
     record.native_session_id = Some("native-2".into());
     upsert("replace native session", &record);
     assert_eq!(
-        logged(),
+        logged_pairs(),
         BTreeSet::from([(HarnessKind::Codex, "native-1".to_owned())]),
         "replacing an already-logged identity succeeds and logs it once"
+    );
+    assert!(
+        released_seq(HarnessKind::Codex, "native-1") > 0,
+        "a backfilled entry that is released moves above the sequence it was backfilled at"
     );
 
     // An upsert that replaces the harness as well logs the old pair under the
@@ -329,7 +337,7 @@ fn compatible_migration_preserves_new_data_through_existing_session_writes() {
     record.native_session_id = Some("native-3".into());
     upsert("replace harness and native session", &record);
     assert_eq!(
-        logged(),
+        logged_pairs(),
         BTreeSet::from([
             (HarnessKind::Codex, "native-1".to_owned()),
             (HarnessKind::Codex, "native-2".to_owned()),
@@ -364,7 +372,7 @@ fn compatible_migration_preserves_new_data_through_existing_session_writes() {
         "keep"
     );
     assert_eq!(
-        logged(),
+        logged_pairs(),
         BTreeSet::from([
             (HarnessKind::Codex, "native-1".to_owned()),
             (HarnessKind::Codex, "native-2".to_owned()),
@@ -381,7 +389,7 @@ fn compatible_migration_preserves_new_data_through_existing_session_writes() {
     record.native_session_id = None;
     save_resumed_session_to(&database, &record, None).unwrap();
     assert_eq!(
-        logged(),
+        logged_pairs(),
         BTreeSet::from([
             (HarnessKind::Codex, "native-1".to_owned()),
             (HarnessKind::Codex, "native-2".to_owned()),
@@ -390,6 +398,20 @@ fn compatible_migration_preserves_new_data_through_existing_session_writes() {
         ]),
         "the source pair is logged under the source harness; the pair the second \
          statement adds names an identity no other harness owns"
+    );
+
+    // A conversation released a second time moves to the newest sequence, so
+    // the session that most recently held it stays its owner. The row holds no
+    // identity after the resume above, so adopting one logs nothing; releasing
+    // it again bumps the entry that is already there.
+    let before = released_seq(HarnessKind::Codex, "native-2");
+    record.native_session_id = Some("native-2".into());
+    save_session_to(&database, &record).unwrap();
+    record.native_session_id = Some("native-4".into());
+    save_session_to(&database, &record).unwrap();
+    assert!(
+        released_seq(HarnessKind::Codex, "native-2") > before,
+        "releasing a conversation again raises its sequence"
     );
     assert_eq!(
         raw.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))

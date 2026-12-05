@@ -2374,10 +2374,13 @@ pub(super) fn set_session_notifications_ignored_to(
 }
 
 /// Every native conversation a session's row has been overwritten from, by
-/// session id. A row's `native_session_id` names only the identity as of its
-/// last lifecycle handoff, so a session that ran `/clear` since owns two
-/// conversations; this log keeps both.
-pub type NativeConversations = BTreeMap<String, BTreeSet<(mj_core::config::HarnessKind, String)>>;
+/// session id, each with the sequence the store released it at: a larger
+/// sequence means the session stopped holding that conversation later. A row's
+/// `native_session_id` names only the identity as of its last lifecycle
+/// handoff, so a session that ran `/clear` since owns two conversations; this
+/// log keeps both.
+pub type NativeConversations =
+    BTreeMap<String, BTreeMap<(mj_core::config::HarnessKind, String), i64>>;
 
 /// The conversation log, read from the store. A reader that pairs it with
 /// session records must read the records first: an overwrite committing in
@@ -2391,18 +2394,20 @@ pub(super) fn session_native_conversations_with(
     connection: &Connection,
 ) -> Result<NativeConversations> {
     let mut statement = connection.prepare(
-        "SELECT session_id, harness_kind, native_session_id FROM session_native_conversations",
+        "SELECT session_id, harness_kind, native_session_id, released_seq
+         FROM session_native_conversations",
     )?;
     let rows = statement.query_map([], |row| {
         Ok((
             row.get::<_, String>(0)?,
             row.get::<_, String>(1)?,
             row.get::<_, String>(2)?,
+            row.get::<_, i64>(3)?,
         ))
     })?;
     let mut conversations = NativeConversations::new();
     for row in rows {
-        let (session_id, harness, native_session_id) = row?;
+        let (session_id, harness, native_session_id, released_seq) = row?;
         // A harness this release no longer supports can still own rows an
         // earlier release logged; they own nothing now.
         match harness.parse::<mj_core::config::HarnessKind>() {
@@ -2410,7 +2415,7 @@ pub(super) fn session_native_conversations_with(
                 conversations
                     .entry(session_id)
                     .or_default()
-                    .insert((harness, native_session_id));
+                    .insert((harness, native_session_id), released_seq);
             }
             Err(_) => tracing::warn!(
                 %harness,
