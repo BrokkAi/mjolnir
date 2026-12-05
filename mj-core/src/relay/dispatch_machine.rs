@@ -24,8 +24,6 @@ pub struct AutomaticSteerContext {
     pub held_claude_turn: bool,
     pub antigravity: bool,
     pub hook_turn_end: bool,
-    pub pending_checkpoint: bool,
-    pub pending_close: bool,
 }
 
 pub struct SteerValidation {
@@ -156,6 +154,8 @@ pub enum DispatchEvent {
         steering_id: String,
     },
     AutomaticSteer(AutomaticSteerContext),
+    AutomaticSteerCheckpoint(bool),
+    AutomaticSteerClose(bool),
     SteeringTransition(super::SteeringEvent),
     FinalizeSteering,
     SelectClaims {
@@ -199,6 +199,8 @@ pub enum DispatchEffect {
     SteerValid(bool),
     SteerResolution(Result<(), &'static str>),
     AutomaticSteerAllowed(bool),
+    AutomaticSteerNeedsCheckpoint,
+    AutomaticSteerNeedsClose,
     SteeringState(Option<super::SteeringOperation>),
     FinalizeSteering(bool),
     RetryAllowed(bool),
@@ -370,15 +372,25 @@ pub fn step(machine: &mut DispatchMachine<'_>, event: DispatchEvent) -> Vec<Disp
                         .is_some_and(|d| d.state == RelayDispatchState::InFlight)
                         && snapshot.cancelling_prompt_id.is_none()
                         && snapshot.checkpoint_barrier.is_none()
-                        && !context.pending_checkpoint
-                        && !context.pending_close
                         && !snapshot.steering.as_ref().is_some_and(|steering| {
                             steering.holds_queue()
                                 || (steering.active_prompt_id == prompt.command_id
                                     && steering.status != super::SteeringStatus::Applied)
                         })
                 });
-            vec![DispatchEffect::AutomaticSteerAllowed(allowed)]
+            vec![if allowed {
+                DispatchEffect::AutomaticSteerNeedsCheckpoint
+            } else {
+                DispatchEffect::AutomaticSteerAllowed(false)
+            }]
+        }
+        DispatchEvent::AutomaticSteerCheckpoint(pending) => vec![if pending {
+            DispatchEffect::AutomaticSteerAllowed(false)
+        } else {
+            DispatchEffect::AutomaticSteerNeedsClose
+        }],
+        DispatchEvent::AutomaticSteerClose(pending) => {
+            vec![DispatchEffect::AutomaticSteerAllowed(!pending)]
         }
         DispatchEvent::SteeringTransition(transition) => {
             let mut steering = machine.snapshot().steering.clone();

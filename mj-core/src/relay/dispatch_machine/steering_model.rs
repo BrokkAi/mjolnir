@@ -1,11 +1,12 @@
 //! Steering and retry interleavings for one active prompt and one queued prompt.
 //! The environment supplies an approved retry intent after the active outcome;
 //! production `step` owns steer validation, hold resolution and retry gating.
-//! It models a crash after uncertainty, both durability outcomes and rollback
-//! of the steer's interruption write, and a Move hold while uncertain. Failed
-//! interruption writes and external crashes occur after the active turn ends;
-//! steer admission and claim commits succeed. It does not compose these with
-//! R1's lost replies, Close, or continuation recovery, which the R1 model
+//! It models a crash at any point, both durability outcomes and rollback of
+//! the steer's interruption write, and a Move hold while uncertain. Failed
+//! interruption writes occur after the active turn ends; steer admission and
+//! claim commits succeed. Recovery interrupts all in-flight commands and runs
+//! restart continuations to completion atomically. It does not compose these
+//! with R1's lost replies, Close, or continuation faults, which the R1 model
 //! checks separately. A combined model with multiple pending sends and outcomes
 //! (an active prompt and an in-flight steer) remains a follow-up.
 use super::model::{add, apply, image, prompt};
@@ -26,7 +27,6 @@ struct State {
     retry: Retry,
     admitted: bool,
     steer_claimed: bool,
-    uncertain: bool,
     pending_write: Option<RelaySnapshot>,
     pending_event: Option<RelayEvent>,
     failure_left: bool,
@@ -45,6 +45,8 @@ struct State {
     retry_under_hold: bool,
     prompt_started_under_hold: bool,
     prompt_done: bool,
+    crashed_promoted: bool,
+    old_harness_completed: bool,
     resolved: bool,
     resent: bool,
     reply_valid: bool,
@@ -59,7 +61,6 @@ impl State {
             format!("{:?}", self.retry),
             self.admitted,
             self.steer_claimed,
-            self.uncertain,
             self.pending_write.as_ref().map(image),
             self.pending_event
                 .as_ref()
@@ -80,6 +81,8 @@ impl State {
             self.retry_under_hold,
             self.prompt_started_under_hold,
             self.prompt_done,
+            self.crashed_promoted,
+            self.old_harness_completed,
             self.resolved,
             self.resent,
             self.reply_valid,
@@ -116,6 +119,7 @@ enum Action {
     Resolve,
     Promote,
     FinishPrompt,
+    FinishContinuation,
     Resend,
     Crash,
     SetHold,
@@ -124,6 +128,7 @@ enum Action {
 #[derive(Clone)]
 struct SteeringModel {
     old_gate: Option<Retry>,
+    native_mutant: bool,
 }
 
 fn steer() -> RelayCommand {
@@ -141,7 +146,7 @@ fn steering_held(snapshot: &RelaySnapshot) -> bool {
         .as_ref()
         .is_some_and(|s| s.uncertain_held_prompt().is_some())
 }
-fn may_promote(snapshot: &RelaySnapshot) -> bool {
+fn may_promote(snapshot: &RelaySnapshot, command_id: &str) -> bool {
     matches!(
         step(&mut machine(snapshot), DispatchEvent::QueuedDispatchHold).pop(),
         Some(DispatchEffect::QueuedDispatchHeld(false))
@@ -149,7 +154,7 @@ fn may_promote(snapshot: &RelaySnapshot) -> bool {
         step(
             &mut machine(snapshot),
             DispatchEvent::SteeringQueueAllowed {
-                command_id: Some("prompt".into())
+                command_id: Some(command_id.into())
             }
         )
         .pop(),
@@ -223,6 +228,96 @@ fn complete(snapshot: &mut RelaySnapshot, id: &str) {
     };
     apply(snapshot, &observation);
 }
+
+fn recover_all(snapshot: &mut RelaySnapshot) {
+    let (_, mut effects) = recover(Cow::Owned(snapshot.clone()));
+    let Some(DispatchEffect::RecoveryCommands(ids)) = effects.pop() else {
+        panic!("recovery commands")
+    };
+    for id in ids {
+        let mut m = machine(snapshot);
+        assert!(matches!(
+            step(
+                &mut m,
+                DispatchEvent::RecoverCommand {
+                    command_id: id.clone()
+                }
+            )
+            .pop(),
+            Some(DispatchEffect::RecoveryCommand(RecoveryCommand::Other))
+        ));
+        let Some(DispatchEffect::Interrupted(Ok(InterruptDecision::Record(observation)))) = step(
+            &mut m,
+            DispatchEvent::Interrupt {
+                command_id: id.clone(),
+                reason: OutcomeReason::WorkerRestarted,
+                message: "worker restarted".into(),
+            },
+        )
+        .pop() else {
+            panic!("restart interruption")
+        };
+        let event = RelayEvent {
+            format: super::super::RELAY_EVENT_FORMAT_V2,
+            ordinal: snapshot.latest_ordinal + 1,
+            previous_digest: String::new(),
+            digest: "digest".into(),
+            recorded_at_ms: 0,
+            command_id: Some(id),
+            observation: *observation,
+        };
+        assert!(matches!(
+            step(&mut m, DispatchEvent::PreparedInterrupt(event.clone())).pop(),
+            Some(DispatchEffect::PersistJournal(_))
+        ));
+        let mut next = snapshot.clone();
+        apply(&mut next, &event.observation);
+        step(
+            &mut m,
+            DispatchEvent::JournalCommitted(Some(Box::new(next.clone()))),
+        );
+        *snapshot = next;
+    }
+}
+fn claim_and_receive(s: &mut State, id: &str, native_mutant: bool) {
+    let command = s.snapshot.dispatches[id].command.clone();
+    let claim = ClaimedRelayCommand {
+        command_id: id.into(),
+        accepted_ordinal: s.snapshot.handled_commands[id].accepted_ordinal,
+        command: command.clone(),
+        hidden_prompt_context: None,
+        quota_interrupted_input: vec![],
+        steering_prompt: None,
+    };
+    let mut m = machine(&s.snapshot);
+    let Some(DispatchEffect::Persist(next)) =
+        step(&mut m, DispatchEvent::ClaimReady(vec![claim])).pop()
+    else {
+        panic!("prompt claim")
+    };
+    let mut next = *next;
+    if native_mutant {
+        next.native_session_used = false;
+        next.record_native_use(NativeSessionUse::Unused);
+    }
+    let mut pending = m.detach_claim();
+    let Some(DispatchEffect::SendToHarness(claims)) =
+        step(&mut pending, DispatchEvent::Committed(true)).pop()
+    else {
+        panic!("claim commit")
+    };
+    s.snapshot = next;
+    for claim in claims {
+        s.receipts.push(claim.command_id.clone());
+        if id != "prompt" {
+            s.rendered.push((
+                id.into(),
+                command.prompt_blocks_for_command(id).unwrap().into_owned(),
+            ));
+        }
+    }
+}
+
 impl Model for SteeringModel {
     type State = State;
     type Action = Action;
@@ -232,7 +327,7 @@ impl Model for SteeringModel {
             .map(|retry| {
                 let mut snapshot = RelaySnapshot::new("steering-model".into());
                 snapshot.native_session_id = Some("native".into());
-                snapshot.record_native_use(NativeSessionUse::Used);
+                snapshot.record_native_use(NativeSessionUse::Unused);
                 add(&mut snapshot, "active", prompt(), 1);
                 add(&mut snapshot, "prompt", prompt(), 2);
                 snapshot.latest_ordinal = 2;
@@ -263,12 +358,15 @@ impl Model for SteeringModel {
                     Some(DispatchEffect::SendToHarness(_))
                 ));
                 snapshot = *next;
+                if self.native_mutant {
+                    snapshot.native_session_used = false;
+                    snapshot.record_native_use(NativeSessionUse::Unused);
+                }
                 State {
                     snapshot,
                     retry,
                     admitted: false,
                     steer_claimed: false,
-                    uncertain: false,
                     pending_write: None,
                     pending_event: None,
                     failure_left: true,
@@ -287,6 +385,8 @@ impl Model for SteeringModel {
                     retry_under_hold: false,
                     prompt_started_under_hold: false,
                     prompt_done: false,
+                    crashed_promoted: false,
+                    old_harness_completed: false,
                     resolved: false,
                     resent: false,
                     reply_valid: true,
@@ -306,6 +406,9 @@ impl Model for SteeringModel {
     fn actions(&self, s: &State, out: &mut Vec<Action>) {
         if s.pending_write.is_some() {
             out.push(Action::CommitSteer);
+            if s.crash_left {
+                out.push(Action::Crash);
+            }
             if s.failure_left && s.active_done {
                 out.extend([
                     Action::RolledBack,
@@ -315,28 +418,54 @@ impl Model for SteeringModel {
             }
             return;
         }
-        if !s.admitted {
+        if !s.admitted
+            && s.snapshot
+                .active_prompt
+                .as_ref()
+                .is_some_and(|p| p.command_id == "active")
+        {
             out.push(Action::AdmitSteer);
         }
-        if s.admitted && !s.steer_claimed {
+        if s.admitted
+            && !s.steer_claimed
+            && s.snapshot
+                .dispatches
+                .get("steer")
+                .is_some_and(|d| d.state == RelayDispatchState::Queued)
+        {
             out.push(Action::ClaimSteer);
         }
-        if s.steer_claimed && !s.uncertain {
+        if s.steer_claimed
+            && s.snapshot
+                .dispatches
+                .get("steer")
+                .is_some_and(|d| d.state == RelayDispatchState::InFlight)
+        {
             out.extend([Action::Unknown(false), Action::Unknown(true)]);
         }
-        if s.steer_claimed && !s.active_done {
+        if s.steer_claimed
+            && !s.active_done
+            && s.snapshot
+                .dispatches
+                .get("active")
+                .is_some_and(|d| d.state == RelayDispatchState::InFlight)
+        {
             out.push(Action::FinishActive);
         }
         if s.active_done && !s.retry_tried {
             out.push(Action::TryRetry);
         }
-        if s.active_done && s.uncertain && !s.resolved {
+        if s.active_done && steering_held(&s.snapshot) && !s.resolved {
             out.push(Action::Resolve);
         }
         if s.active_done
             && !s.prompt_done
             && s.snapshot.active_prompt.is_none()
-            && may_promote(&s.snapshot)
+            && may_promote(&s.snapshot, "prompt")
+            && s.snapshot
+                .queued_prompts
+                .first()
+                .is_some_and(|q| q.command_id == "prompt")
         {
             out.push(Action::Promote);
         }
@@ -348,10 +477,20 @@ impl Model for SteeringModel {
         {
             out.push(Action::FinishPrompt);
         }
-        if !s.resent {
+        if s.snapshot.active_prompt.is_none()
+            && s.snapshot.queued_prompts.first().is_some_and(|q| {
+                crate::continuation::is_restart_continuation(&q.command_id)
+                    && may_promote(&s.snapshot, &q.command_id)
+            })
+        {
+            out.push(Action::FinishContinuation);
+        }
+        // R1 explores lost replies at all stages; this scenario checks the
+        // same-ID retry after settlement and a crash to avoid redundant paths.
+        if !s.resent && s.prompt_done && !s.crash_left {
             out.push(Action::Resend);
         }
-        if s.active_done && s.uncertain && s.crash_left {
+        if s.crash_left {
             out.push(Action::Crash);
         }
         if steering_held(&s.snapshot) && s.hold_left && s.snapshot.in_place_move_hold.is_none() {
@@ -375,13 +514,27 @@ impl Model for SteeringModel {
                         held_claude_turn: false,
                         antigravity: false,
                         hook_turn_end: false,
-                        pending_checkpoint: false,
-                        pending_close: false,
                     }),
                 )
                 .pop();
                 assert!(matches!(
                     automatic,
+                    Some(DispatchEffect::AutomaticSteerNeedsCheckpoint)
+                ));
+                assert!(matches!(
+                    step(
+                        &mut machine(&s.snapshot),
+                        DispatchEvent::AutomaticSteerCheckpoint(false)
+                    )
+                    .pop(),
+                    Some(DispatchEffect::AutomaticSteerNeedsClose)
+                ));
+                assert!(matches!(
+                    step(
+                        &mut machine(&s.snapshot),
+                        DispatchEvent::AutomaticSteerClose(false)
+                    )
+                    .pop(),
                     Some(DispatchEffect::AutomaticSteerAllowed(true))
                 ));
                 let effect = step(
@@ -500,7 +653,6 @@ impl Model for SteeringModel {
                     DispatchEvent::JournalCommitted(Some(Box::new(next))),
                 );
                 s.snapshot = m.snapshot().clone();
-                s.uncertain = true;
             }
             Action::RolledBack | Action::UnknownWritten | Action::UnknownUnwritten => {
                 let next = s.pending_write.take().unwrap();
@@ -518,30 +670,7 @@ impl Model for SteeringModel {
                 if matches!(action, Action::UnknownWritten) {
                     s.snapshot = next;
                 }
-                // Coordinator commit failures exit. Reopen the durable image;
-                // if the interruption did not land, startup interrupts the
-                // still in-flight steer and records its uncertain outcome.
-                let (mut recovered, effects) = recover(Cow::Owned(s.snapshot.clone()));
-                if let [DispatchEffect::RecoveryCommands(ids)] = effects.as_slice()
-                    && ids.iter().any(|id| id == "steer")
-                {
-                    let Some(DispatchEffect::Interrupted(Ok(InterruptDecision::Record(
-                        observation,
-                    )))) = step(
-                        &mut recovered,
-                        DispatchEvent::Interrupt {
-                            command_id: "steer".into(),
-                            reason: OutcomeReason::WorkerRestarted,
-                            message: "worker restarted".into(),
-                        },
-                    )
-                    .pop()
-                    else {
-                        panic!("recover in-flight steer")
-                    };
-                    apply(&mut s.snapshot, &observation);
-                }
-                s.uncertain = true;
+                recover_all(&mut s.snapshot);
                 s.failed_write_recovered = true;
             }
             Action::FinishActive => {
@@ -599,11 +728,24 @@ impl Model for SteeringModel {
                         started_at_ms: 0,
                     },
                 );
-                s.receipts.push("prompt".into());
+                claim_and_receive(&mut s, "prompt", self.native_mutant);
             }
             Action::FinishPrompt => {
+                s.old_harness_completed |= s.crashed_promoted;
                 complete(&mut s.snapshot, "prompt");
                 s.prompt_done = true;
+            }
+            Action::FinishContinuation => {
+                let id = s.snapshot.queued_prompts[0].command_id.clone();
+                apply(
+                    &mut s.snapshot,
+                    &RelayObservation::CommandStarted {
+                        command_id: id.clone(),
+                        started_at_ms: 0,
+                    },
+                );
+                claim_and_receive(&mut s, &id, self.native_mutant);
+                complete(&mut s.snapshot, &id);
             }
             Action::Resend => {
                 let expected = s.snapshot.handled_commands["prompt"].accepted_ordinal;
@@ -631,8 +773,24 @@ impl Model for SteeringModel {
                 s.resent = true;
             }
             Action::Crash => {
-                let (recovered, _) = recover(Cow::Owned(s.snapshot.clone()));
-                s.snapshot = recovered.snapshot().clone();
+                s.pending_write = None;
+                s.pending_event = None;
+                s.crashed_promoted |= s
+                    .snapshot
+                    .active_prompt
+                    .as_ref()
+                    .is_some_and(|p| p.command_id == "prompt");
+                recover_all(&mut s.snapshot);
+                s.active_done |= s
+                    .snapshot
+                    .handled_commands
+                    .get("active")
+                    .is_some_and(|h| h.terminal_ordinal.is_some());
+                s.prompt_done |= s
+                    .snapshot
+                    .handled_commands
+                    .get("prompt")
+                    .is_some_and(|h| h.terminal_ordinal.is_some());
                 s.crash_left = false;
                 s.uncertain_recovered = steering_held(&s.snapshot);
             }
@@ -657,7 +815,7 @@ impl Model for SteeringModel {
         vec![
             Property::<Self>::always("held_prompt_not_sent_before_resolution", |_, s| {
                 !s.prompt_started_under_hold
-                    && (!steering_held(&s.snapshot) || !may_promote(&s.snapshot))
+                    && (!steering_held(&s.snapshot) || !may_promote(&s.snapshot, "prompt"))
             }),
             Property::<Self>::always("no_claim_under_hold", |_, s| !s.prompt_started_under_hold),
             Property::<Self>::always("retry_respects_hold", |_, s| !s.retry_under_hold),
@@ -673,12 +831,10 @@ impl Model for SteeringModel {
             }),
             Property::<Self>::always("terminal_commands_settled", |model, s| {
                 !crate::model_check::is_terminal(model, s)
-                    || ["active", "prompt", "steer"].into_iter().all(|id| {
-                        s.snapshot
-                            .handled_commands
-                            .get(id)
-                            .is_some_and(|h| h.terminal_ordinal.is_some())
-                    })
+                    || s.snapshot
+                        .handled_commands
+                        .values()
+                        .all(|h| h.terminal_ordinal.is_some())
             }),
             Property::<Self>::always("never_sent_twice", |_, s| {
                 let mut ids = s.receipts.clone();
@@ -686,11 +842,20 @@ impl Model for SteeringModel {
                 ids.dedup();
                 ids.len() == s.receipts.len()
             }),
+            // R1 checks every send; this scenario checks the same invariant
+            // once steering has reached its claim, including promoted sends.
             Property::<Self>::always("send_implies_native_use_recorded", |_, s| {
-                s.snapshot
-                    .native_use_evidence
-                    .as_ref()
-                    .is_some_and(|e| e.usage != NativeSessionUse::Unused)
+                !s.steer_claimed
+                    || s.snapshot
+                        .native_use_evidence
+                        .as_ref()
+                        .is_some_and(|e| e.usage != NativeSessionUse::Unused)
+            }),
+            Property::<Self>::always("crashed_prompt_not_completed_by_old_harness", |_, s| {
+                !s.old_harness_completed
+            }),
+            Property::<Self>::sometimes("crashed_promoted_prompt", |_, s| {
+                s.crashed_promoted && s.prompt_done
             }),
             Property::<Self>::sometimes("unknown_received", |_, s| s.delivered == Some(true)),
             Property::<Self>::sometimes("unknown_not_received", |_, s| s.delivered == Some(false)),
@@ -731,9 +896,29 @@ impl Model for SteeringModel {
 
 #[test]
 fn steering_and_both_retries_respect_uncertain_hold() {
-    let model = SteeringModel { old_gate: None };
+    let model = SteeringModel {
+        old_gate: None,
+        native_mutant: false,
+    };
     crate::model_check::assert_acyclic(&model);
     model.checker().spawn_bfs().join().assert_properties();
+}
+
+#[test]
+fn native_use_omission_mutant_is_caught_during_steering() {
+    let checker = SteeringModel {
+        old_gate: None,
+        native_mutant: true,
+    }
+    .checker()
+    .spawn_bfs()
+    .join();
+    println!(
+        "steering native-use omission: {:?}",
+        checker
+            .assert_any_discovery("send_implies_native_use_recorded")
+            .into_actions()
+    );
 }
 
 #[test]
@@ -741,6 +926,7 @@ fn old_retry_queue_count_mutants_are_caught() {
     for retry in [Retry::Authentication, Retry::Capacity] {
         let model = SteeringModel {
             old_gate: Some(retry),
+            native_mutant: false,
         };
         let checker = model.checker().spawn_bfs().join();
         println!(
@@ -819,10 +1005,13 @@ impl Model for TargetModel {
     type State = TargetState;
     type Action = TargetAction;
     fn init_states(&self) -> Vec<TargetState> {
-        let snapshot = SteeringModel { old_gate: None }
-            .init_states()
-            .remove(0)
-            .snapshot;
+        let snapshot = SteeringModel {
+            old_gate: None,
+            native_mutant: false,
+        }
+        .init_states()
+        .remove(0)
+        .snapshot;
         let original = queued_turn_target(&snapshot, true).unwrap();
         vec![TargetState {
             snapshot,

@@ -2608,19 +2608,33 @@ impl DurableRelay {
             AutomaticSteerContext, DispatchEffect, DispatchEvent, DispatchMachine, step,
         };
         let mut machine = DispatchMachine::borrowed(&self.snapshot);
+        let cheap = step(
+            &mut machine,
+            DispatchEvent::AutomaticSteer(AutomaticSteerContext {
+                enabled: self.automatic_steering,
+                checkpoint_only: self.checkpoint_only,
+                held_claude_turn: self.has_held_claude_turn(),
+                antigravity: self.harness_turns == HarnessTurnPolicy::Antigravity
+                    || self.verdict_harness == Some(mj_core::config::HarnessKind::Antigravity),
+                hook_turn_end: self.steering_delivery_mode == SteeringDeliveryMode::HookTurnEnd,
+            }),
+        )
+        .pop();
+        if !matches!(cheap, Some(DispatchEffect::AutomaticSteerNeedsCheckpoint)) {
+            return false;
+        }
+        let checkpoint = step(
+            &mut machine,
+            DispatchEvent::AutomaticSteerCheckpoint(self.next_queued_checkpoint().is_some()),
+        )
+        .pop();
+        if !matches!(checkpoint, Some(DispatchEffect::AutomaticSteerNeedsClose)) {
+            return false;
+        }
         matches!(
             step(
                 &mut machine,
-                DispatchEvent::AutomaticSteer(AutomaticSteerContext {
-                    enabled: self.automatic_steering,
-                    checkpoint_only: self.checkpoint_only,
-                    held_claude_turn: self.has_held_claude_turn(),
-                    antigravity: self.harness_turns == HarnessTurnPolicy::Antigravity
-                        || self.verdict_harness == Some(mj_core::config::HarnessKind::Antigravity),
-                    hook_turn_end: self.steering_delivery_mode == SteeringDeliveryMode::HookTurnEnd,
-                    pending_checkpoint: self.next_queued_checkpoint().is_some(),
-                    pending_close: self.pending_close_barrier_id().is_some(),
-                })
+                DispatchEvent::AutomaticSteerClose(self.pending_close_barrier_id().is_some(),)
             )
             .pop(),
             Some(DispatchEffect::AutomaticSteerAllowed(true))
