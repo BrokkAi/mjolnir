@@ -3492,7 +3492,9 @@ impl Controller {
                     }
                 }
 
-                if operation.phase == MovePhase::DispatchReleased {
+                use mj_core::state::move_machine::InPlaceRecovery;
+                let in_place_recovery = mj_core::state::move_machine::in_place_recovery(&operation);
+                if in_place_recovery == InPlaceRecovery::ReleaseDispatch {
                     let mut relay = MoveSourceRelay::lease(admission, manager, &id).await?;
                     let conn = relay
                         .0
@@ -3505,7 +3507,7 @@ impl Controller {
                         .await?;
                     return Ok(());
                 }
-                if operation.cancellation_requested || operation.phase == MovePhase::Cancelled {
+                if in_place_recovery == InPlaceRecovery::ReconcileCancellation {
                     operation.cancellation_requested = true;
                     let fenced = operation.in_place_state.is_fenced();
                     match Box::pin(self.reconcile_cancelled_in_place_move(admission, &mut operation, executor, manager, false)).await? {
@@ -3523,7 +3525,7 @@ impl Controller {
                 // worker's hold. Settle it through the same reconciliation
                 // instead of re-executing the Move, whose closed admission
                 // would refuse it.
-                if operation.phase == MovePhase::Failed && operation.awaits_worker_reload() {
+                if in_place_recovery == InPlaceRecovery::ReconcileFailedReload {
                     let mut relay = MoveSourceRelay::lease(admission, manager, &id).await?;
                     let conn = relay
                         .0

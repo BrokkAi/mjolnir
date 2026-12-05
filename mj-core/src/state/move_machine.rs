@@ -457,3 +457,25 @@ pub fn recovery_continuation(
         _ => RecoveryContinuation::ExplicitRetry,
     }
 }
+
+/// In-place recovery after probing the worker for a committed reload failure.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InPlaceRecovery {
+    ReleaseDispatch,
+    ReconcileCancellation,
+    ReconcileFailedReload,
+    CheckStoreAndExecute,
+}
+
+pub fn in_place_recovery(operation: &crate::state::MoveOperation) -> InPlaceRecovery {
+    use crate::state::MovePhase;
+    if operation.phase == MovePhase::DispatchReleased {
+        InPlaceRecovery::ReleaseDispatch
+    } else if operation.cancellation_requested || operation.phase == MovePhase::Cancelled {
+        InPlaceRecovery::ReconcileCancellation
+    } else if operation.phase == MovePhase::Failed && operation.awaits_worker_reload() {
+        InPlaceRecovery::ReconcileFailedReload
+    } else {
+        InPlaceRecovery::CheckStoreAndExecute
+    }
+}

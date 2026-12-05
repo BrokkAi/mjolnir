@@ -572,3 +572,88 @@ fn missing_recovery_continuation_mutant() {
         checker.assert_any_discovery("every_phase_has_continuation")
     );
 }
+
+#[derive(Clone, Debug, Hash, PartialEq, Eq)]
+struct ReleaseState {
+    crashed: bool,
+    cancelled: bool,
+    recovered: bool,
+    wrong_outcome: bool,
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum ReleaseAction {
+    Crash,
+    Cancel,
+    Recover,
+}
+struct ReleaseModel {
+    mutant: bool,
+}
+impl Model for ReleaseModel {
+    type State = ReleaseState;
+    type Action = ReleaseAction;
+    fn init_states(&self) -> Vec<Self::State> {
+        vec![ReleaseState {
+            crashed: false,
+            cancelled: false,
+            recovered: false,
+            wrong_outcome: false,
+        }]
+    }
+    fn actions(&self, s: &Self::State, actions: &mut Vec<Self::Action>) {
+        if !s.crashed {
+            actions.push(ReleaseAction::Crash);
+        }
+        if !s.cancelled && !s.recovered {
+            actions.push(ReleaseAction::Cancel);
+        }
+        if s.crashed && !s.recovered {
+            actions.push(ReleaseAction::Recover);
+        }
+    }
+    fn next_state(&self, s: &Self::State, action: Self::Action) -> Option<Self::State> {
+        let mut n = s.clone();
+        match action {
+            ReleaseAction::Crash => n.crashed = true,
+            ReleaseAction::Cancel => n.cancelled = true,
+            ReleaseAction::Recover => {
+                let mut op = operation("original");
+                op.cancellation_requested = s.cancelled;
+                let decision = if self.mutant && s.cancelled {
+                    InPlaceRecovery::ReconcileCancellation
+                } else {
+                    in_place_recovery(&op)
+                };
+                n.wrong_outcome = decision != InPlaceRecovery::ReleaseDispatch;
+                n.recovered = true;
+            }
+        }
+        Some(n)
+    }
+    fn properties(&self) -> Vec<Property<Self>> {
+        vec![Property::always(
+            "dispatch_commit_finishes_forward",
+            |_, s: &ReleaseState| !s.wrong_outcome,
+        )]
+    }
+}
+#[test]
+fn committed_dispatch_release_survives_cancel_and_crash_model() {
+    let model = ReleaseModel { mutant: false };
+    crate::model_check::assert_acyclic(&model);
+    let checker = model.checker().spawn_bfs().join();
+    println!(
+        "{} states ({} unique)",
+        checker.state_count(),
+        checker.unique_state_count()
+    );
+    checker.assert_properties();
+}
+#[test]
+fn committed_dispatch_cancellation_mutant() {
+    let checker = ReleaseModel { mutant: true }.checker().spawn_bfs().join();
+    println!(
+        "{:?}",
+        checker.assert_any_discovery("dispatch_commit_finishes_forward")
+    );
+}
