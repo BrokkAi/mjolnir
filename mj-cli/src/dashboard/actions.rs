@@ -2206,25 +2206,28 @@ impl DashboardContext {
 /// build must not look like the one that was asked for.
 fn spawn_daemon_restart(context: &mut DashboardContext) {
     let updates = context.dashboard_io_tx.clone();
+    let cancelled = Arc::new(AtomicBool::new(false));
     let guard = context
         .critical_operations
-        .begin("restarting the Mjolnir daemon");
+        .begin_cancellable("restarting the Mjolnir daemon", cancelled.clone());
     context
         .dashboard
         .set_notice("Restarting the Mjolnir daemon...");
     mj_core::runtime::spawn(async move {
-        let result = daemon::restart_daemon().await.map_or_else(
-            |error| Err(format!("Could not restart the Mjolnir daemon: {error:#}")),
-            |restarted| {
-                Ok(match restarted.runs_this_build {
-                    Some(true) => format!(
-                        "Mjolnir daemon restarted as PID {}, running this build.",
-                        restarted.pid
-                    ),
-                    _ => format!("Mjolnir daemon restarted as PID {}.", restarted.pid),
-                })
-            },
-        );
+        let result = daemon::restart_daemon_cancellable(cancelled)
+            .await
+            .map_or_else(
+                |error| Err(format!("Could not restart the Mjolnir daemon: {error:#}")),
+                |restarted| {
+                    Ok(match restarted.runs_this_build {
+                        Some(true) => format!(
+                            "Mjolnir daemon restarted as PID {}, running this build.",
+                            restarted.pid
+                        ),
+                        _ => format!("Mjolnir daemon restarted as PID {}.", restarted.pid),
+                    })
+                },
+            );
         if let Err(error) = updates.send(DashboardIoUpdate::DaemonRestarted(result)) {
             tracing::warn!(%error, "daemon restart outcome dropped because the surface closed");
         }

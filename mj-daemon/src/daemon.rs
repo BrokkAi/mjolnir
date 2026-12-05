@@ -279,6 +279,7 @@ struct SurfaceNotice {
 }
 
 pub struct RuntimeState {
+    launch_id: Option<String>,
     attachments: Mutex<BTreeMap<String, Attachment>>,
     phone_status: Mutex<WebViewerStatus>,
     pub web_viewer: crate::web_viewer::ViewerControl,

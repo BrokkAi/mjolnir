@@ -325,7 +325,7 @@ test('real viewer converges with a TUI after an SSE disconnect', async ({ browse
     await openMenu(page);
     await page.getByRole('navigation', { name: 'Mjolnir' }).getByRole('button', { name: 'Settings' }).click();
     await expect(page.getByRole('heading', { name: 'Sessions', exact: true })).toBeVisible();
-    for (const item of ['Guardian', 'Code Review', 'Sub-agents', 'SessionWiki', 'Web Access']) {
+    for (const item of ['Guardian', 'Code Review', 'Sub-agents', 'Session History', 'Web Access']) {
       await expect(page.getByRole('button', { name: new RegExp(item) }).first()).toBeVisible();
     }
     await expect(page.getByText('Unsaved changes')).toHaveCount(0);
@@ -433,11 +433,8 @@ test('real viewer converges with a TUI after an SSE disconnect', async ({ browse
       if ((await session.count()) === 0) break;
       await session.getByRole('button', { name: `Actions for ${title}` }).click();
       const suspend = page.getByRole('menuitem', { name: 'Suspend…', exact: true });
-      if ((await suspend.count()) === 0) {
-        await page.keyboard.press('Escape');
-        await page.waitForTimeout(1000);
-        continue;
-      }
+      // Resume may still be starting when its dashboard card appears.
+      await expect(suspend).toBeVisible();
       await suspend.click();
       const dialog = page.getByRole('dialog');
       await dialog.getByRole('button', { name: 'Suspend session' }).click();

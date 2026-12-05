@@ -84,6 +84,9 @@ Linux releases need glibc 2.28 or newer on x86-64 or ARM64. See the
 [installation guide](https://mjolnir.brokk.ai/install/) for Cargo and source
 builds.
 
+**Upgrades only:** Mjolnir supports forward upgrades across releases and does
+not support downgrading an installation or data directory to an older release.
+
 ## Quick start
 
 From a project directory:

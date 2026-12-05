@@ -1,7 +1,9 @@
 use super::*;
 use mj_core::daemon_exit::{
-    DaemonExitRecord, daemon_exits_dir, format_exit_reason, read_daemon_exit_record,
+    DaemonExitRecord, DaemonLaunch, daemon_exits_dir, format_exit_reason, read_daemon_exit_record,
 };
+use std::collections::HashSet;
+use std::ffi::OsString;
 
 /// Why the previous daemon of this instance is gone, judged from what it left
 /// behind. A daemon removes `daemon.json` on every exit path it controls (the
@@ -53,22 +55,41 @@ fn daemon_logs(data_dir: &Path) -> Vec<(PathBuf, mj_core::logging::DaemonLogName
 
 /// When the daemon with `pid` last wrote its tracing log, which the daemon
 /// already keeps current: the cheapest record of when it was last alive.
-fn last_logged_at(data_dir: &Path, pid: u32) -> Option<SystemTime> {
-    daemon_logs(data_dir)
-        .into_iter()
-        .filter(|(_, name)| name.pid == pid)
-        .filter_map(|(path, _)| path.metadata().ok()?.modified().ok())
+fn selected_logs(
+    data_dir: &Path,
+    pid: u32,
+    name: Option<Option<&str>>,
+    claimed: &HashSet<OsString>,
+) -> Vec<PathBuf> {
+    match name {
+        Some(name) => name
+            .and_then(|name| mj_client::logging::named_daemon_log(data_dir, name))
+            .into_iter()
+            .collect(),
+        None => daemon_logs(data_dir)
+            .into_iter()
+            .filter(|(path, parsed)| {
+                parsed.pid == pid
+                    && !parsed.crashed
+                    && path.file_name().is_none_or(|name| !claimed.contains(name))
+            })
+            .map(|(path, _)| path)
+            .collect(),
+    }
+}
+
+fn last_logged_at(paths: &[PathBuf]) -> Option<SystemTime> {
+    paths
+        .iter()
+        .filter_map(|path| path.metadata().ok()?.modified().ok())
         .max()
 }
 
 /// Rename the previous daemon's tracing log to its crashed name so log
 /// retention keeps it apart from ordinary logs. Returns the new paths.
-fn keep_crashed_logs(data_dir: &Path, previous_pid: u32) -> Vec<PathBuf> {
+fn keep_crashed_logs(paths: &[PathBuf]) -> Vec<PathBuf> {
     let mut kept = Vec::new();
-    for (path, name) in daemon_logs(data_dir) {
-        if name.crashed || name.pid != previous_pid {
-            continue;
-        }
+    for path in paths {
         let Some(crashed) = path
             .file_name()
             .and_then(|file| file.to_str())
@@ -77,7 +98,7 @@ fn keep_crashed_logs(data_dir: &Path, previous_pid: u32) -> Vec<PathBuf> {
             continue;
         };
         let destination = path.with_file_name(crashed);
-        match fs::rename(&path, &destination) {
+        match fs::rename(path, &destination) {
             Ok(()) => kept.push(destination),
             Err(error) => tracing::warn!(
                 log = %path.display(),
@@ -95,10 +116,11 @@ fn rfc3339(time: SystemTime) -> String {
 
 /// Report abnormal exits and preserve their diagnostic logs. Call this only
 /// while holding the controller store guard, which excludes a live predecessor.
-pub(super) fn report_unclean_previous_daemon() {
+pub(super) fn report_unclean_previous_daemon(previous_launch: Option<&DaemonLaunch>) {
     report_unclean_previous_daemon_at(
         mj_core::config::DataLayout::current().root(),
         read_metadata_any(),
+        previous_launch,
         host_boot_time,
     );
 }
@@ -106,24 +128,53 @@ pub(super) fn report_unclean_previous_daemon() {
 fn report_unclean_previous_daemon_at(
     data_dir: &Path,
     previous: Result<DaemonMetadata>,
+    previous_launch: Option<&DaemonLaunch>,
     host_boot_time: impl FnOnce() -> Option<SystemTime>,
 ) {
     let mut exits = read_exit_records(data_dir);
+    let claimed: HashSet<OsString> = exits
+        .iter()
+        .filter_map(|(_, record)| record.log_file.as_ref())
+        .chain(previous_launch.and_then(|launch| launch.log_file.as_ref()))
+        .map(OsString::from)
+        .collect();
     match previous {
         Ok(previous) if previous.pid > 0 => {
             let boot = host_boot_time();
-            if let Some(index) = exits
-                .iter()
-                .position(|(_, record)| record.pid == previous.pid)
-            {
+            let previous_id = previous_launch
+                .filter(|launch| launch.pid == previous.pid)
+                .map(|launch| launch.launch_id.as_str());
+            if let Some(index) = exits.iter().position(|(_, record)| {
+                match (previous_id, record.launch_id.as_deref()) {
+                    (Some(expected), Some(actual)) => expected == actual,
+                    (None, None) => record.pid == previous.pid,
+                    (Some(_), None) => false,
+                    (None, Some(_)) => false,
+                }
+            }) {
                 let (path, record) = exits.remove(index);
-                report_exit_record(data_dir, &record, Some((&previous, boot)));
+                let matched_launch = previous_launch.filter(|launch| {
+                    Some(launch.launch_id.as_str()) == record.launch_id.as_deref()
+                });
+                report_exit_record(
+                    data_dir,
+                    &record,
+                    Some((&previous, boot)),
+                    matched_launch,
+                    &claimed,
+                );
                 remove_exit_record(&path);
             } else {
-                let last_seen = last_logged_at(data_dir, previous.pid);
-                let kept_logs = keep_crashed_logs(data_dir, previous.pid);
+                let name = previous_launch
+                    .filter(|launch| launch.pid == previous.pid)
+                    .and_then(|launch| launch.log_file.as_deref())
+                    .map(Some);
+                let paths = selected_logs(data_dir, previous.pid, name, &claimed);
+                let last_seen = last_logged_at(&paths);
+                let kept_logs = keep_crashed_logs(&paths);
                 tracing::warn!(
                     previous_pid = previous.pid,
+                    launch_id = previous_id,
                     previous_started_at = %previous.started_at,
                     last_seen = %timestamp(last_seen),
                     host_boot = %boot_timestamp(boot),
@@ -145,7 +196,9 @@ fn report_unclean_previous_daemon_at(
     }
 
     for (path, record) in exits {
-        report_exit_record(data_dir, &record, None);
+        let matched_launch = previous_launch
+            .filter(|launch| Some(launch.launch_id.as_str()) == record.launch_id.as_deref());
+        report_exit_record(data_dir, &record, None, matched_launch, &claimed);
         remove_exit_record(&path);
     }
 }
@@ -213,11 +266,24 @@ fn report_exit_record(
     data_dir: &Path,
     record: &DaemonExitRecord,
     previous: Option<(&DaemonMetadata, Option<SystemTime>)>,
+    matched_launch: Option<&DaemonLaunch>,
+    claimed: &HashSet<OsString>,
 ) {
-    let last_seen = last_logged_at(data_dir, record.pid);
-    let kept_logs = keep_crashed_logs(data_dir, record.pid);
+    let previous_pid = previous.map_or(record.pid, |(metadata, _)| metadata.pid);
+    let name = if let Some(file) = record.log_file.as_deref() {
+        Some(Some(file))
+    } else {
+        record
+            .launch_id
+            .as_ref()
+            .map(|_| matched_launch.and_then(|launch| launch.log_file.as_deref()))
+    };
+    let paths = selected_logs(data_dir, previous_pid, name, claimed);
+    let last_seen = last_logged_at(&paths);
+    let kept_logs = keep_crashed_logs(&paths);
     tracing::warn!(
-        previous_pid = record.pid,
+        previous_pid,
+        launch_id = record.launch_id.as_deref(),
         previous_started_at = previous.map(|(metadata, _)| metadata.started_at.as_str()),
         exited_at = %record.exited_at,
         exit_code = record.exit_code,
@@ -276,7 +342,7 @@ mod tests {
             .with_writer(trace.reopen().unwrap())
             .finish();
         tracing::subscriber::with_default(subscriber, || {
-            report_unclean_previous_daemon_at(data_dir, metadata, || boot);
+            report_unclean_previous_daemon_at(data_dir, metadata, None, || boot);
         });
         fs::read_to_string(trace.path()).unwrap()
     }
@@ -298,6 +364,8 @@ mod tests {
                 schema: DAEMON_EXIT_SCHEMA,
                 pid,
                 waiter_pid: Some(pid - 1),
+                launch_id: None,
+                log_file: None,
                 exited_at: "2026-11-06T16:35:02Z".to_owned(),
                 exit_code: None,
                 signal: Some(9),
@@ -306,6 +374,119 @@ mod tests {
             },
         )
         .unwrap()
+    }
+
+    #[test]
+    fn legacy_exit_with_named_log_preserves_only_its_own_log() {
+        use mj_core::daemon_exit::{DAEMON_EXIT_SCHEMA, write_daemon_exit_record};
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        let logs = root.join("logs");
+        fs::create_dir(&logs).unwrap();
+        let actual = logs.join("mj-daemon-20261106T163501.626Z-42.log");
+        let other = logs.join("mj-daemon-20261106T163502.626Z-42.log");
+        for (path, seconds) in [(&actual, 1_000), (&other, 2_000)] {
+            let file = fs::File::create(path).unwrap();
+            file.set_modified(UNIX_EPOCH + Duration::from_secs(seconds))
+                .unwrap();
+        }
+        let record = DaemonExitRecord {
+            schema: DAEMON_EXIT_SCHEMA,
+            pid: 42,
+            waiter_pid: Some(41),
+            launch_id: None,
+            log_file: Some(actual.file_name().unwrap().to_str().unwrap().to_owned()),
+            exited_at: String::new(),
+            exit_code: Some(1),
+            signal: None,
+            signal_name: None,
+            core_dumped: None,
+        };
+        write_daemon_exit_record(&daemon_exits_dir(root), &record).unwrap();
+        let warnings = report(root, absent(root), None);
+        assert!(warnings.contains("1970-01-01T00:16:40Z"), "{warnings}");
+        assert!(warnings.contains("163501.626Z"), "{warnings}");
+        assert!(!warnings.contains("163502.626Z"), "{warnings}");
+        assert!(actual.with_extension("crashed.log").is_file());
+        assert!(other.is_file());
+    }
+
+    #[test]
+    fn reused_pid_crashes_keep_only_their_launch_logs_and_timestamps() {
+        use mj_core::daemon_exit::{DAEMON_EXIT_SCHEMA, write_daemon_exit_record};
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        let logs = root.join("logs");
+        fs::create_dir(&logs).unwrap();
+        let first = "mj-daemon-20261106T163501.626Z-42.log";
+        let second = "mj-daemon-20261106T163502.626Z-42.log";
+        for (name, seconds) in [(first, 1_000), (second, 2_000)] {
+            let file = fs::File::create(logs.join(name)).unwrap();
+            file.set_modified(UNIX_EPOCH + Duration::from_secs(seconds))
+                .unwrap();
+        }
+        for (id, name) in [('a', Some(first)), ('b', Some(second)), ('0', None)] {
+            write_daemon_exit_record(
+                &daemon_exits_dir(root),
+                &DaemonExitRecord {
+                    schema: DAEMON_EXIT_SCHEMA,
+                    pid: 42,
+                    waiter_pid: None,
+                    launch_id: Some(id.to_string().repeat(64)),
+                    log_file: name.map(str::to_owned),
+                    exited_at: String::new(),
+                    exit_code: Some(1),
+                    signal: None,
+                    signal_name: None,
+                    core_dumped: None,
+                },
+            )
+            .unwrap();
+        }
+        // The legacy record must not take a log reserved by an identified launch.
+        exit_record(root, 42);
+        let warnings = report(root, absent(root), None);
+        let line = |c: char| {
+            warnings
+                .lines()
+                .find(|line| line.contains(&c.to_string().repeat(64)))
+                .unwrap()
+        };
+        let one = line('a');
+        let two = line('b');
+        let none = line('0');
+        assert!(
+            one.contains("1970-01-01T00:16:40Z") && one.contains("163501.626Z"),
+            "{warnings}"
+        );
+        assert!(!one.contains("163502.626Z"), "{warnings}");
+        assert!(
+            two.contains("1970-01-01T00:33:20Z") && two.contains("163502.626Z"),
+            "{warnings}"
+        );
+        assert!(
+            none.contains("last_seen=unknown") && none.contains("kept_logs=[]"),
+            "{warnings}"
+        );
+        assert!(logs.join(first).with_extension("crashed.log").is_file());
+        assert!(logs.join(second).with_extension("crashed.log").is_file());
+    }
+
+    #[test]
+    fn previous_sidecar_without_exit_record_preserves_only_its_named_log() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        let first = daemon_log(root, 42);
+        let other = root.join("logs/mj-daemon-20261106T163502.626Z-42.log");
+        fs::write(&other, "other").unwrap();
+        let launch = DaemonLaunch {
+            pid: 42,
+            launch_id: "a".repeat(64),
+            log_file: Some(first.file_name().unwrap().to_str().unwrap().to_owned()),
+        };
+        report_unclean_previous_daemon_at(root, Ok(previous(42)), Some(&launch), || None);
+        assert!(first.with_extension("crashed.log").is_file());
+        assert!(other.is_file());
     }
 
     #[test]
@@ -339,6 +520,70 @@ mod tests {
         assert!(!exit.exists());
         // This daemon publishes and later removes its own metadata.
         assert!(report(data_dir, absent(data_dir), boot).is_empty());
+    }
+
+    #[test]
+    fn previous_daemon_matches_its_launch_and_reports_other_launches_separately() {
+        use mj_core::daemon_exit::{DAEMON_EXIT_SCHEMA, write_daemon_exit_record};
+
+        let directory = tempfile::tempdir().unwrap();
+        let data_dir = directory.path();
+        let own = "a".repeat(64);
+        let other = "b".repeat(64);
+        let previous_launch = DaemonLaunch {
+            pid: 42,
+            launch_id: own.clone(),
+            log_file: None,
+        };
+        // A legacy record may reuse this daemon's PID.
+        exit_record(data_dir, 42);
+        // The waiter may have reaped a scope launcher with a different PID.
+        for (pid, id) in [(41, &own), (42, &other)] {
+            write_daemon_exit_record(
+                &daemon_exits_dir(data_dir),
+                &DaemonExitRecord {
+                    schema: DAEMON_EXIT_SCHEMA,
+                    pid,
+                    waiter_pid: None,
+                    launch_id: Some(id.clone()),
+                    log_file: None,
+                    exited_at: "2026-11-06T16:35:02Z".into(),
+                    exit_code: Some(1),
+                    signal: None,
+                    signal_name: None,
+                    core_dumped: None,
+                },
+            )
+            .unwrap();
+        }
+        let trace = tempfile::NamedTempFile::new().unwrap();
+        let subscriber = tracing_subscriber::fmt()
+            .without_time()
+            .with_ansi(false)
+            .with_writer(trace.reopen().unwrap())
+            .finish();
+        tracing::subscriber::with_default(subscriber, || {
+            report_unclean_previous_daemon_at(
+                data_dir,
+                Ok(previous(42)),
+                Some(&previous_launch),
+                || None,
+            );
+        });
+        let warnings = fs::read_to_string(trace.path()).unwrap();
+        let own_line = warnings.lines().find(|line| line.contains(&own)).unwrap();
+        let other_line = warnings.lines().find(|line| line.contains(&other)).unwrap();
+        assert!(
+            own_line.contains("previous_started_at=\"2026-11-06T16:35:01Z\""),
+            "{warnings}"
+        );
+        assert!(!other_line.contains("previous_started_at"), "{warnings}");
+        assert_eq!(warnings.lines().count(), 3, "{warnings}");
+        let legacy_line = warnings
+            .lines()
+            .find(|line| line.contains("signal=9"))
+            .unwrap();
+        assert!(!legacy_line.contains("previous_started_at"), "{warnings}");
     }
 
     #[test]
@@ -435,7 +680,7 @@ mod tests {
             fs::write(logs.join(name), "log").unwrap();
         }
 
-        let kept = keep_crashed_logs(data_dir.path(), dead);
+        let kept = keep_crashed_logs(&selected_logs(data_dir.path(), dead, None, &HashSet::new()));
 
         assert_eq!(kept.len(), 1);
         let present: std::collections::BTreeSet<String> = fs::read_dir(&logs)
@@ -452,7 +697,10 @@ mod tests {
         .into();
         assert_eq!(present, expected);
         // A second report finds nothing left to rename.
-        assert!(keep_crashed_logs(data_dir.path(), dead).is_empty());
+        assert!(
+            keep_crashed_logs(&selected_logs(data_dir.path(), dead, None, &HashSet::new()))
+                .is_empty()
+        );
     }
 
     #[test]

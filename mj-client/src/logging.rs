@@ -2,7 +2,8 @@
 
 use mj_core::logging::LOG_TIMESTAMP_FORMAT as LOG_TIMESTAMP;
 use mj_core::logging::ResilientWriter;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -58,6 +59,7 @@ impl ProcessKind {
 
 pub struct ControllerLog {
     _writer_guard: ReliableWorkerGuard,
+    path: PathBuf,
 }
 
 /// A non-blocking logger with reliable delivery to its writer thread. The
@@ -239,6 +241,10 @@ impl Write for DeferredLogFile {
 }
 
 impl ControllerLog {
+    pub fn file_name(&self) -> Option<String> {
+        self.path.file_name()?.to_str().map(str::to_owned)
+    }
+
     pub fn start(command: &'static str, kind: ProcessKind) -> Result<Self> {
         let layout = mj_core::config::DataLayout::current();
         let directory = layout.logs_dir();
@@ -283,6 +289,7 @@ impl ControllerLog {
         }
         Ok(Self {
             _writer_guard: writer_guard,
+            path,
         })
     }
 }
@@ -346,25 +353,91 @@ fn log_timestamp(name: &str) -> Option<String> {
 }
 
 pub fn daemon_log_path(data_dir: &Path, pid: u32) -> Result<Option<PathBuf>> {
+    daemon_log_path_since(data_dir, pid, None, &HashSet::new())
+}
+
+/// Resolve a recorded log basename without permitting paths or crash markers.
+pub fn named_daemon_log(data_dir: &Path, name: &str) -> Option<PathBuf> {
+    if Path::new(name).file_name()? != std::ffi::OsStr::new(name)
+        || name.contains(['/', '\\'])
+        || mj_core::logging::parse_daemon_log_name(name)?.crashed
+    {
+        return None;
+    }
+    let path = mj_core::config::DataLayout::at(data_dir)
+        .logs_dir()
+        .join(name);
+    path.is_file().then_some(path)
+}
+
+/// Snapshot names already present before starting a daemon.
+pub fn existing_daemon_log_names(data_dir: &Path) -> HashSet<OsString> {
+    let directory = mj_core::config::DataLayout::at(data_dir).logs_dir();
+    fs::read_dir(directory)
+        .ok()
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|entry| {
+            let name = entry.file_name();
+            let parsed = mj_core::logging::parse_daemon_log_name(name.to_str()?)?;
+            (!parsed.crashed).then_some(name)
+        })
+        .collect()
+}
+
+fn daemon_log_started(started: &str) -> Option<chrono::DateTime<Utc>> {
+    ["%Y%m%dT%H%M%S%.fZ", "%Y%m%dT%H%M%SZ"]
+        .into_iter()
+        .find_map(|format| {
+            chrono::NaiveDateTime::parse_from_str(started, format)
+                .ok()
+                .map(|time| time.and_utc())
+        })
+}
+
+/// Find a daemon log created for this launch, excluding earlier filenames.
+pub fn daemon_log_path_since(
+    data_dir: &Path,
+    pid: u32,
+    started_at: Option<chrono::DateTime<Utc>>,
+    excluded_names: &HashSet<OsString>,
+) -> Result<Option<PathBuf>> {
     let directory = mj_core::config::DataLayout::at(data_dir).logs_dir();
     let entries = match fs::read_dir(&directory) {
         Ok(entries) => entries,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error).context("find the launched daemon's diagnostic log"),
     };
+    let min_started = started_at.map(|time| {
+        chrono::DateTime::from_timestamp_millis(time.timestamp_millis()).unwrap_or(time)
+    });
     let mut latest = None;
     for entry in entries {
         let entry = entry.context("read daemon diagnostic log entry")?;
-        if entry.file_name().to_str().and_then(parse_log_filename)
-            == Some((ProcessKind::Daemon, Some(pid)))
-        {
-            let path = entry.path();
-            if latest.as_ref().is_none_or(|previous| path > *previous) {
-                latest = Some(path);
-            }
+        let name = entry.file_name();
+        if excluded_names.contains(&name) {
+            continue;
+        }
+        let Some(parsed) = name
+            .to_str()
+            .and_then(mj_core::logging::parse_daemon_log_name)
+        else {
+            continue;
+        };
+        if parsed.crashed || parsed.pid != pid {
+            continue;
+        }
+        let timestamp = daemon_log_started(&parsed.started);
+        if min_started.is_some_and(|minimum| !timestamp.is_some_and(|time| time >= minimum)) {
+            continue;
+        }
+        let candidate = (timestamp, entry.path());
+        if latest.as_ref().is_none_or(|previous| candidate > *previous) {
+            latest = Some(candidate);
         }
     }
-    Ok(latest)
+    Ok(latest.map(|(_, path)| path))
 }
 
 fn prune_logs(directory: &Path, retain: usize, protected_pid: Option<u32>) -> Result<()> {
@@ -444,6 +517,75 @@ fn remove_expired_log(path: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recorded_daemon_log_rejects_paths_and_crash_markers() {
+        let directory = tempfile::tempdir().unwrap();
+        let logs = directory.path().join("logs");
+        fs::create_dir(&logs).unwrap();
+        let name = "mj-daemon-20261106T163501.626Z-42.log";
+        fs::write(logs.join(name), "log").unwrap();
+        assert_eq!(
+            named_daemon_log(directory.path(), name),
+            Some(logs.join(name))
+        );
+        assert_eq!(
+            named_daemon_log(directory.path(), &format!("../{name}")),
+            None
+        );
+        assert_eq!(
+            named_daemon_log(directory.path(), &format!("dir\\{name}")),
+            None
+        );
+        assert_eq!(
+            named_daemon_log(
+                directory.path(),
+                "mj-daemon-20261106T163501.626Z-42.crashed.log"
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn launch_log_selection_excludes_previous_names_and_orders_timestamp_formats() {
+        let dir = tempfile::tempdir().unwrap();
+        let logs = dir.path().join("logs");
+        fs::create_dir(&logs).unwrap();
+        let started = chrono::DateTime::parse_from_rfc3339("2026-09-30T00:00:00.123456Z")
+            .unwrap()
+            .with_timezone(&Utc);
+        let old = "mj-daemon-20260930T000000.122Z-42.log";
+        let same = "mj-daemon-20260930T000000.123Z-42.log";
+        let future = "mj-daemon-20260930T000005.000Z-42.log";
+        for name in [old, same, future] {
+            fs::write(logs.join(name), "old").unwrap();
+        }
+        let excluded = existing_daemon_log_names(dir.path());
+        assert_eq!(
+            daemon_log_path_since(dir.path(), 42, Some(started), &excluded).unwrap(),
+            None
+        );
+        let mut excluded = excluded;
+        excluded.remove(std::ffi::OsStr::new(same));
+        assert_eq!(
+            daemon_log_path_since(dir.path(), 42, Some(started), &excluded).unwrap(),
+            Some(logs.join(same))
+        );
+        fs::remove_file(logs.join(same)).unwrap();
+        assert_eq!(
+            daemon_log_path_since(dir.path(), 42, Some(started), &excluded).unwrap(),
+            None
+        );
+        let whole = "mj-daemon-20260930T000001Z-42.log";
+        let fraction = "mj-daemon-20260930T000001.500Z-42.log";
+        for name in [whole, fraction] {
+            fs::write(logs.join(name), "new").unwrap();
+        }
+        assert_eq!(
+            daemon_log_path_since(dir.path(), 42, Some(started), &excluded).unwrap(),
+            Some(logs.join(fraction))
+        );
+    }
 
     #[test]
     fn reliable_writer_queues_every_line_without_dropping_a_burst() {

@@ -199,7 +199,10 @@ migration, and service readiness before serving the upgraded client, including
 when the wire protocol is unchanged. Retain forward migrations for every shipped
 database revision; never require an intermediate release, manual daemon restart,
 or data reset. Preserve active workers and terminal drafts across handoff, and
-never automatically downgrade a newer daemon or incompatible store. Changes to
+never automatically downgrade a newer daemon or incompatible store. Downgrading
+to an older release is unsupported; do not add compatibility or diagnostic
+machinery solely to handle running an older binary against state left by a
+newer one. Changes to
 startup, schema, protocol, or release installation must preserve the isolated
 upgrade regressions. Keep terminal upgrade handoff formats backward compatible.
 
