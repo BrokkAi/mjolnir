@@ -2871,34 +2871,32 @@ async fn reopen_subagent_admission_after_move(
     connection: &mut StandaloneSession,
     readiness_owner: Option<&crate::worker_lifecycle::WorkerPermit>,
 ) -> Result<AdmissionRepairOutcome> {
-    // A failed harness has no delegation service to reopen. Keep its snapshot
-    // attached so background policy can replace the worker that failed startup.
-    if connection.operational().harness_preparation_failed() {
-        return Ok(AdmissionRepairOutcome::Done {
-            worker_mutated: false,
-        });
-    }
-    let owner = if let Some(owner) = readiness_owner {
-        Some(owner.clone())
-    } else {
-        match gate.try_start(
-            &target.session_id,
-            crate::recovery_gate::BackgroundWork::WorkerObservation,
-        ) {
-            Ok(admission) => Some(crate::worker_lifecycle::WorkerPermit::acquire(
+    use mj_core::state::move_machine::{HoldRepairAdmission, hold_repair_admission};
+    let owner = match hold_repair_admission(
+        connection.operational().harness_preparation_failed(),
+        readiness_owner.is_some(),
+    ) {
+        HoldRepairAdmission::SkipFailedWorker => {
+            // A failed harness has no delegation service to reopen.
+            return Ok(AdmissionRepairOutcome::Done {
+                worker_mutated: false,
+            });
+        }
+        HoldRepairAdmission::ExistingOwner => {
+            readiness_owner.expect("existing repair owner").clone()
+        }
+        HoldRepairAdmission::AcquireObservation => {
+            match gate.try_start(
                 &target.session_id,
-                &admission,
-            )?),
-            // A lifecycle operation owns this worker. Its durable phase
-            // decides when it is safe to open admission again, and the actor
-            // retries when that owner releases the gate.
-            Err(refusal) => {
-                return Ok(AdmissionRepairOutcome::GateBusy(refusal.cause));
+                crate::recovery_gate::BackgroundWork::WorkerObservation,
+            ) {
+                Ok(admission) => {
+                    crate::worker_lifecycle::WorkerPermit::acquire(&target.session_id, &admission)?
+                }
+                // The lifecycle owns this worker until it releases the gate.
+                Err(refusal) => return Ok(AdmissionRepairOutcome::GateBusy(refusal.cause)),
             }
         }
-    };
-    let Some(owner) = owner else {
-        unreachable!("repair ownership");
     };
 
     let id = target.session_id.clone();

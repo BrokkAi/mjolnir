@@ -1424,3 +1424,115 @@ fn child_handback_rejection_fails_move_mutant() {
         checker.assert_any_discovery("handback_can_supersede_child_continuation")
     );
 }
+
+#[derive(Clone, Debug, Hash, PartialEq, Eq)]
+struct GateState {
+    move_started: bool,
+    move_active: bool,
+    repair_observed: bool,
+    repair_has_gate: bool,
+    repaired: bool,
+    released_during_move: bool,
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum GateAction {
+    StartMove,
+    FinishMove,
+    ObserveRepair,
+    ReleaseHold,
+}
+struct GateModel;
+impl Model for GateModel {
+    type State = GateState;
+    type Action = GateAction;
+    fn init_states(&self) -> Vec<Self::State> {
+        vec![GateState {
+            move_started: false,
+            move_active: false,
+            repair_observed: false,
+            repair_has_gate: false,
+            repaired: false,
+            released_during_move: false,
+        }]
+    }
+    fn actions(&self, s: &Self::State, actions: &mut Vec<Self::Action>) {
+        if !s.move_started && !s.repair_has_gate {
+            actions.push(GateAction::StartMove);
+        }
+        if s.move_active {
+            actions.push(GateAction::FinishMove);
+        }
+        if !s.repair_observed && !s.repaired && !s.move_active {
+            actions.push(GateAction::ObserveRepair);
+        }
+        if s.repair_observed && !s.repaired {
+            actions.push(GateAction::ReleaseHold);
+        }
+    }
+    fn next_state(&self, s: &Self::State, action: Self::Action) -> Option<Self::State> {
+        let mut n = s.clone();
+        match action {
+            GateAction::StartMove => {
+                n.move_started = true;
+                n.move_active = true;
+            }
+            GateAction::FinishMove => n.move_active = false,
+            GateAction::ObserveRepair => {
+                let decision = hold_repair_admission(false, false);
+                n.repair_has_gate = decision == HoldRepairAdmission::AcquireObservation;
+                let mut op = operation("original");
+                op.phase = if s.move_active {
+                    crate::state::MovePhase::Capturing
+                } else {
+                    crate::state::MovePhase::Failed
+                };
+                op.in_place_state = crate::state::InPlaceMoveState::Unfenced;
+                let hold = crate::relay::InPlaceMoveHold {
+                    operation_id: "original".into(),
+                    captured_pending_command_ids: vec![],
+                    harness_restarted: false,
+                    reload_phase: None,
+                };
+                let classification = classify_orphaned_in_place_move_hold(&hold, Some(&op));
+                n.repair_observed = matches!(
+                    classification,
+                    OrphanedInPlaceMoveHoldAction::Release { .. }
+                );
+                if !n.repair_observed {
+                    n.repaired = true;
+                    n.repair_has_gate = false;
+                }
+            }
+            GateAction::ReleaseHold => {
+                n.released_during_move = s.move_active;
+                n.repaired = true;
+                n.repair_has_gate = false;
+            }
+        }
+        Some(n)
+    }
+    fn properties(&self) -> Vec<Property<Self>> {
+        vec![
+            Property::always(
+                "hold_repair_respects_lifecycle_owner",
+                |_, s: &GateState| !s.released_during_move,
+            ),
+            Property::always("terminal_is_settled", |model, s: &GateState| {
+                !crate::model_check::is_terminal(model, s)
+                    || (s.repaired && s.move_started && !s.move_active)
+            }),
+        ]
+    }
+}
+#[test]
+fn hold_repair_is_serialized_with_move_model() {
+    let model = GateModel;
+    crate::model_check::assert_acyclic(&model);
+    let checker = model.checker().spawn_bfs().join();
+    println!(
+        "{} states ({} unique)",
+        checker.state_count(),
+        checker.unique_state_count()
+    );
+    checker.assert_properties();
+}

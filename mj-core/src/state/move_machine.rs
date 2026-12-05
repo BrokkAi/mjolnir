@@ -582,3 +582,22 @@ pub fn quota_recovery_is_current(operational: &crate::relay::RelayOperationalSta
                     })
         })
 }
+
+/// Hold repair either uses an existing lifecycle owner or acquires the worker
+/// observation gate before inspecting and mutating the worker.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HoldRepairAdmission {
+    SkipFailedWorker,
+    ExistingOwner,
+    AcquireObservation,
+}
+
+pub fn hold_repair_admission(worker_failed: bool, has_owner: bool) -> HoldRepairAdmission {
+    if worker_failed {
+        HoldRepairAdmission::SkipFailedWorker
+    } else if has_owner {
+        HoldRepairAdmission::ExistingOwner
+    } else {
+        HoldRepairAdmission::AcquireObservation
+    }
+}
