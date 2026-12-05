@@ -74,14 +74,19 @@ pub fn adopt_replacement_native_session(
     let _owner = require(session_id)?;
     let session = crate::database::read_durable_session_record(session_id)?
         .context("worker replacement session disappeared")?;
-    if let Some(previous) = session.native_session_id.as_deref() {
-        ensure!(
-            restored_native_session_accepted(previous, opened, replaced_unused),
-            "replacement worker opened native session {opened}, expected {previous}"
-        );
-    }
-    if session.native_session_id.as_deref() != Some(opened) {
-        crate::database::adopt_native_session_id(session_id, opened)?;
+    use mj_core::state::worker_restart_machine::{Effect, native_identity};
+    match native_identity(
+        session.native_session_id.as_deref(),
+        opened,
+        replaced_unused,
+    ) {
+        Effect::RejectIdentityMismatch => anyhow::bail!(
+            "replacement worker opened native session {opened}, expected {}",
+            session.native_session_id.as_deref().unwrap_or_default()
+        ),
+        Effect::AdoptNativeSession => crate::database::adopt_native_session_id(session_id, opened)?,
+        Effect::Wait => {}
+        _ => unreachable!("native identity returned an unrelated effect"),
     }
     Ok(())
 }
@@ -98,7 +103,7 @@ pub fn observe_worker_restart_outcome(
         let Some(intent) = crate::database::load_worker_restart(session_id)? else {
             return Ok(());
         };
-        use mj_core::state::worker_restart_machine::{step, Outcome};
+        use mj_core::state::worker_restart_machine::{step, Effect};
         let failed = snapshot.operational.harness_preparation_failed();
         let ready = snapshot.operational.native_session_is_ready()
             || snapshot.operational.checkpoint_only
@@ -109,7 +114,7 @@ pub fn observe_worker_restart_outcome(
             &intent.target == target, ready, failed,
             Some(crate::database::WorkerRestartPhase::Prepared),
             &intent.desired_build, snapshot.worker_build.as_deref(),
-        ) == Outcome::Wait {
+        ) == Effect::Wait {
             return Ok(());
         }
         if failed {
@@ -118,19 +123,20 @@ pub fn observe_worker_restart_outcome(
         }
         let phase = crate::database::worker_restart_phase(session_id)?;
         let outcome = step(true, ready, failed, phase, &intent.desired_build, snapshot.worker_build.as_deref());
-        if outcome == Outcome::Retire && !failed && phase != Some(crate::database::WorkerRestartPhase::Prepared) {
+        if outcome == Effect::RetireIntent && !failed && phase != Some(crate::database::WorkerRestartPhase::Prepared) {
             tracing::warn!(session_id, expected = %intent.desired_build,
                 actual = ?snapshot.worker_build, "ready worker did not reach replacement build; releasing failed intent");
         }
         match outcome {
-            Outcome::Wait => {},
-            Outcome::Activate => {
+            Effect::Wait => {},
+            Effect::ActivateIntent => {
                 if let Some(opened) = snapshot.operational.native_session_id.as_deref() {
                     adopt_replacement_native_session(session_id, opened, snapshot.operational.replaced_unused_native_session_id.as_deref())?;
                 }
                 crate::database::activate_worker_restart(session_id, &intent.operation_id)?;
             }
-            Outcome::Retire => crate::database::finish_worker_restart(session_id, &intent.operation_id)?,
+            Effect::RetireIntent => crate::database::finish_worker_restart(session_id, &intent.operation_id)?,
+            _ => unreachable!("observation returned an unrelated effect"),
         }
         Ok(())
     })

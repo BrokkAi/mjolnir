@@ -498,7 +498,11 @@ impl Controller {
                     "cannot upgrade older worker before suspend: container upgrade owns target"
                 );
             }
-            if crate::database::load_worker_restart(session_id)?.is_some() {
+            if mj_core::state::worker_restart_machine::admission(
+                false,
+                crate::database::load_worker_restart(session_id)?.is_some(),
+            ) == mj_core::state::worker_restart_machine::Effect::Refuse
+            {
                 anyhow::bail!(
                     "cannot upgrade older worker before suspend: another worker restart is already in progress"
                 );
@@ -580,17 +584,21 @@ impl Controller {
                     )?;
                     Ok(())
                 })();
-                if let Err(error) = pre_stop {
-                    if let Err(cleanup) =
-                        crate::database::finish_worker_restart(session_id, &operation_id)
-                    {
-                        tracing::warn!(
-                            %session_id,
-                            %cleanup,
-                            "could not clear worker restart intent after pre-stop failure"
-                        );
+                match (
+                    mj_core::state::worker_restart_machine::pre_stop(pre_stop.is_ok()),
+                    pre_stop,
+                ) {
+                    (mj_core::state::worker_restart_machine::Effect::RetireIntent, Err(error)) => {
+                        if let Err(cleanup) =
+                            crate::database::finish_worker_restart(session_id, &operation_id)
+                        {
+                            tracing::warn!(%session_id, %cleanup,
+                                "could not clear worker restart intent after pre-stop failure");
+                        }
+                        return Err(error);
                     }
-                    return Err(error);
+                    (mj_core::state::worker_restart_machine::Effect::StopWorker, Ok(())) => {}
+                    _ => unreachable!("pre-stop decision disagrees with preparation"),
                 }
                 stop_worker_after_target_recovery(executor, &backend, session_id, &worker_root)
                     .context(RESTART_FOR_UPGRADE.stop)
@@ -792,14 +800,16 @@ impl Controller {
                 if let Some(intent) = crate::database::load_worker_restart(session_id)? {
                     // The checkpoint-only fallback may retry after a proved dead
                     // boot. Never stop or overwrite a still-live replacement.
-                    if mj_core::state::worker_restart_machine::requires_dead_probe(
-                        intent.operation_id == owner.operation_id(),
+                    if mj_core::state::worker_restart_machine::launch(
                         if intent.operation_id == owner.operation_id() {
                             crate::database::worker_restart_phase(session_id)?
                         } else {
-                            None
+                            Some(crate::database::WorkerRestartPhase::Prepared)
                         },
-                    ) {
+                        intent.operation_id == owner.operation_id(),
+                        true,
+                    ) == mj_core::state::worker_restart_machine::Effect::ProbeDeadAndSettle
+                    {
                         let output = super::worker_binary::probe_worker_liveness(
                             executor,
                             backend,

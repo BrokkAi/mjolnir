@@ -17,13 +17,6 @@ impl Phase {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Outcome {
-    Wait,
-    Retire,
-    Activate,
-}
-
 /// The caller verifies identity before performing `Activate`.
 pub fn step(
     target_matches: bool,
@@ -32,16 +25,16 @@ pub fn step(
     phase: Option<Phase>,
     desired: &str,
     observed: Option<&str>,
-) -> Outcome {
+) -> Effect {
     if !target_matches || (!ready && !failed) {
-        Outcome::Wait
+        Effect::Wait
     } else if !failed
         && phase != Some(Phase::Prepared)
         && (desired.is_empty() || observed == Some(desired))
     {
-        Outcome::Activate
+        Effect::ActivateIntent
     } else {
-        Outcome::Retire
+        Effect::RetireIntent
     }
 }
 
@@ -53,13 +46,71 @@ pub fn native_session_accepted(
     opened == previous || replaced_unused == Some(previous)
 }
 
-pub fn admit_restart(move_owns_source: bool) -> bool {
-    !move_owns_source
+/// Protocol effects are performed by the caller after the ownership check.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Effect {
+    Refuse,
+    WriteIntent,
+    ProbeDeadAndSettle,
+    AdvancePhase(Phase),
+    StopWorker,
+    StartWorker,
+    AdoptNativeSession,
+    ActivateIntent,
+    RetireIntent,
+    RejectIdentityMismatch,
+    Wait,
 }
 
-/// Another operation's boot, or an already-launched boot, must be proved dead.
-pub fn requires_dead_probe(same_operation: bool, phase: Option<Phase>) -> bool {
-    !same_operation || phase == Some(Phase::AwaitingReadiness)
+/// A new intent must not replace a Move or an already-owned worker boot.
+pub fn admission(move_owns_source: bool, existing_intent: bool) -> Effect {
+    if move_owns_source || existing_intent {
+        Effect::Refuse
+    } else {
+        Effect::WriteIntent
+    }
+}
+
+/// Decide the next durable launch action from the current intent image.
+/// The controller may probe an already launched boot; the launch helper
+/// itself refuses to launch the same operation twice.
+pub fn launch(phase: Option<Phase>, same_operation: bool, probe_same_launched: bool) -> Effect {
+    match phase {
+        None => Effect::WriteIntent,
+        Some(_) if !same_operation => Effect::ProbeDeadAndSettle,
+        Some(Phase::Prepared) => Effect::AdvancePhase(Phase::Swapping),
+        Some(Phase::Swapping) => Effect::StartWorker,
+        Some(Phase::AwaitingReadiness) if probe_same_launched => Effect::ProbeDeadAndSettle,
+        Some(Phase::AwaitingReadiness) => Effect::Refuse,
+    }
+}
+
+/// A successful detached launch publishes its readiness phase.
+pub fn worker_started() -> Effect {
+    Effect::AdvancePhase(Phase::AwaitingReadiness)
+}
+
+/// A failed preparation cannot authorize stopping the incumbent.
+pub fn pre_stop(prepared: bool) -> Effect {
+    if prepared {
+        Effect::StopWorker
+    } else {
+        Effect::RetireIntent
+    }
+}
+
+pub fn native_identity(
+    previous: Option<&str>,
+    opened: &str,
+    replaced_unused: Option<&str>,
+) -> Effect {
+    match previous {
+        Some(id) if !native_session_accepted(id, opened, replaced_unused) => {
+            Effect::RejectIdentityMismatch
+        }
+        Some(id) if id == opened => Effect::Wait,
+        _ => Effect::AdoptNativeSession,
+    }
 }
 
 /// Recovery acts on a live pending boot only after it has been proved dead.

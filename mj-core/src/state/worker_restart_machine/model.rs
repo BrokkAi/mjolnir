@@ -1,4 +1,4 @@
-//! Bounded exploration of restart effects, crashes and observations.
+//! Bounded restart protocol: durable writes, process effects and reconnect.
 use super::*;
 use stateright::{Checker, Model, Property};
 
@@ -10,49 +10,58 @@ enum Mutant {
     Identity,
     RetireMismatch,
     Move,
+    SkipProbe,
+    PreFailure,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-enum Stage {
-    Admit,
-    Prepared,
-    Swapping,
-    Stopped,
-    Booted,
-    Mismatch,
-    Settled,
-    Refused,
+enum Worker {
+    Old,
+    Dead,
+    New,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 struct State {
-    stage: Stage,
+    effect: Effect,
+    phase: Option<Phase>,
+    worker: Worker,
     move_owns: bool,
     wrong_build: bool,
     wrong_target: bool,
-    failed: bool,
+    failure: bool,
     identity_differs: bool,
     unused: bool,
-    crash: bool,
-    death: bool,
-    death_after_mismatch: bool,
+    empty_build: bool,
+    crash_used: bool,
+    recovering: bool,
+    attempted_other: bool,
+    probe_return: Effect,
+    mismatch: bool,
+    mismatch_persist: bool,
+    write_failed: bool,
+    pre_failure: bool,
+    failed_start: bool,
+    settled: bool,
+    accepted: bool,
     activated: bool,
-    stopped: bool,
-    native_changed: bool,
-    intent: bool,
+    adopted: bool,
+    unsafe_effect: bool,
+    wrong_activation: bool,
     mismatch_retired: bool,
-    checkpoint: bool,
-    journal: bool,
-    files: bool,
-    checkout: bool,
+    pre_failure_pending: bool,
 }
 #[derive(Clone, Debug, PartialEq)]
 enum Action {
-    Admit,
-    Advance,
-    Stop,
-    Start,
-    Observe,
+    Apply,
     Crash,
-    Death,
+    Recover,
+    OtherCaller,
+    Observe,
+    Die,
+    PreFailure,
+    StartFailure,
+    AmbiguousStartFailure,
+    WriteFailure,
+    PersistMismatch,
     Reconnect,
 }
 struct Restart(Mutant);
@@ -60,182 +69,294 @@ impl Model for Restart {
     type State = State;
     type Action = Action;
     fn init_states(&self) -> Vec<State> {
-        let mut out = Vec::new();
-        for bits in 0..128 {
-            out.push(State {
-                stage: Stage::Admit,
-                move_owns: bits & 1 != 0,
-                wrong_build: bits & 2 != 0,
-                wrong_target: bits & 4 != 0,
-                failed: bits & 8 != 0,
-                identity_differs: bits & 16 != 0,
-                unused: bits & 32 != 0,
-                crash: false,
-                death: false,
-                death_after_mismatch: bits & 64 != 0,
-                activated: false,
-                stopped: false,
-                native_changed: false,
-                intent: false,
-                mismatch_retired: false,
-                checkpoint: false,
-                journal: true,
-                files: true,
-                checkout: true,
-            });
-        }
-        out
+        (0..128)
+            .map(|bits| {
+                let move_owns = bits & 1 != 0;
+                State {
+                    effect: admission(move_owns, false),
+                    phase: None,
+                    worker: Worker::Old,
+                    move_owns,
+                    wrong_build: bits & 2 != 0,
+                    wrong_target: bits & 4 != 0,
+                    failure: bits & 8 != 0,
+                    identity_differs: bits & 16 != 0,
+                    unused: bits & 32 != 0,
+                    empty_build: bits & 64 != 0,
+                    crash_used: false,
+                    recovering: false,
+                    attempted_other: false,
+                    probe_return: Effect::Wait,
+                    mismatch: false,
+                    mismatch_persist: false,
+                    write_failed: false,
+                    pre_failure: false,
+                    failed_start: false,
+                    settled: false,
+                    accepted: false,
+                    activated: false,
+                    adopted: false,
+                    unsafe_effect: false,
+                    wrong_activation: false,
+                    mismatch_retired: false,
+                    pre_failure_pending: false,
+                }
+            })
+            .collect()
     }
     fn actions(&self, s: &State, a: &mut Vec<Action>) {
-        match s.stage {
-            Stage::Admit => a.push(Action::Admit),
-            Stage::Prepared => {
-                a.push(Action::Advance);
-                if !s.crash {
-                    a.push(Action::Crash);
-                }
-                if !s.death {
-                    a.push(Action::Death);
+        if s.settled {
+            if s.mismatch_retired {
+                a.push(Action::Reconnect);
+            } else if s.worker == Worker::New && !s.failed_start {
+                a.push(Action::Die);
+            }
+            return;
+        }
+        if s.recovering {
+            a.push(Action::Recover);
+            return;
+        }
+        if s.mismatch {
+            if !s.mismatch_persist {
+                a.push(Action::PersistMismatch);
+                if !s.failed_start {
+                    a.push(Action::Die);
                 }
             }
-            Stage::Swapping => {
-                a.push(Action::Stop);
-                if !s.crash {
-                    a.push(Action::Crash);
-                }
-                if !s.death {
-                    a.push(Action::Death);
-                }
-            }
-            Stage::Stopped => {
-                a.push(Action::Start);
-                if !s.crash {
-                    a.push(Action::Crash);
-                }
-            }
-            Stage::Booted => {
-                a.push(Action::Observe);
-                if !s.crash {
-                    a.push(Action::Crash);
-                }
-                if !s.death {
-                    a.push(Action::Death);
-                }
-            }
-            Stage::Mismatch => {
-                if !s.death && s.death_after_mismatch {
-                    a.push(Action::Death);
-                }
-            }
-            Stage::Settled if s.mismatch_retired => a.push(Action::Reconnect),
-            _ => (),
+            return;
+        }
+        if s.phase.is_some() && !s.crash_used {
+            a.push(Action::Crash);
+        }
+        if s.phase.is_some() && s.worker != Worker::Dead && !s.failed_start {
+            a.push(Action::Die);
+        }
+        if matches!(s.effect, Effect::AdvancePhase(_)) && !s.write_failed {
+            a.push(Action::WriteFailure);
+        }
+        if s.phase.is_some()
+            && !s.attempted_other
+            && (s.crash_used
+                || (s.phase == Some(Phase::AwaitingReadiness) && s.effect == Effect::Wait))
+        {
+            a.push(Action::OtherCaller);
+        }
+        if s.phase == Some(Phase::Prepared) && !s.pre_failure {
+            a.push(Action::PreFailure);
+        }
+        if s.effect == Effect::StartWorker && !s.failed_start {
+            a.push(Action::StartFailure);
+            a.push(Action::AmbiguousStartFailure);
+        }
+        if s.effect == Effect::Wait && s.phase.is_some() {
+            a.push(Action::Observe);
+        } else {
+            a.push(Action::Apply);
         }
     }
-    fn next_state(&self, s: &State, a: Action) -> Option<State> {
+    fn next_state(&self, s: &State, action: Action) -> Option<State> {
         let mut n = s.clone();
-        match a {
-            Action::Admit => {
-                if admit_restart(s.move_owns) || self.0 == Mutant::Move {
-                    n.stage = Stage::Prepared;
-                    n.intent = true;
+        match action {
+            Action::Apply => {
+                let effect = if self.0 == Mutant::Move && s.effect == Effect::Refuse && s.move_owns
+                {
+                    Effect::WriteIntent
                 } else {
-                    n.stage = Stage::Refused
-                }
-            }
-            Action::Advance => {
-                assert_eq!(Phase::Swapping.transition(), ("prepared", "swapping"));
-                n.stage = Stage::Swapping;
-            }
-            Action::Stop => {
-                n.stopped = true;
-                n.stage = Stage::Stopped;
-            }
-            Action::Start => {
-                assert_eq!(
-                    Phase::AwaitingReadiness.transition(),
-                    ("swapping", "awaiting_readiness")
-                );
-                n.stage = Stage::Booted;
-            }
-            Action::Crash => {
-                n.crash = true;
-                if matches!(s.stage, Stage::Prepared | Stage::Swapping | Stage::Booted) {
-                    assert_eq!(recovery("alive", true, true), Recovery::Starting);
-                }
-                match s.stage {
-                    Stage::Prepared => {
-                        let out =
-                            step(true, true, false, Some(Phase::Prepared), "new", Some("old"));
-                        if out == Outcome::Retire && self.0 != Mutant::Prepared {
-                            n.intent = false;
-                            n.stage = Stage::Settled;
+                    s.effect
+                };
+                match effect {
+                    Effect::Refuse => n.settled = true,
+                    Effect::WriteIntent => {
+                        n.phase = Some(Phase::Prepared);
+                        n.accepted = true;
+                        n.effect = launch(n.phase, true, false);
+                    }
+                    Effect::AdvancePhase(Phase::Swapping) => {
+                        n.phase = Some(Phase::Swapping);
+                        n.effect = if s.worker == Worker::Dead {
+                            launch(n.phase, true, false)
+                        } else {
+                            pre_stop(true)
+                        };
+                    }
+                    Effect::StopWorker => {
+                        n.unsafe_effect |= s.move_owns
+                            || (s.attempted_other && s.worker == Worker::New && !s.settled);
+                        n.worker = Worker::Dead;
+                        n.effect = launch(n.phase, true, false);
+                    }
+                    Effect::StartWorker => {
+                        n.unsafe_effect |= s.move_owns || s.worker == Worker::New;
+                        n.worker = Worker::New;
+                        n.effect = worker_started();
+                    }
+                    Effect::AdvancePhase(Phase::AwaitingReadiness) => {
+                        n.phase = Some(Phase::AwaitingReadiness);
+                        n.effect = Effect::Wait;
+                    }
+                    Effect::RetireIntent => {
+                        n.phase = None;
+                        n.settled = true;
+                        n.pre_failure_pending = false;
+                    }
+                    Effect::ActivateIntent => {
+                        n.phase = None;
+                        n.settled = true;
+                        n.activated = true;
+                    }
+                    Effect::ProbeDeadAndSettle => {
+                        if s.worker == Worker::Dead {
+                            n.phase = None;
+                            n.pre_failure_pending = false;
+                            n.effect = launch(None, true, false);
+                        } else {
+                            n.effect = s.probe_return;
                         }
                     }
-                    Stage::Swapping
-                        if step(true, true, false, Some(Phase::Swapping), "new", Some("old"))
-                            == Outcome::Retire =>
-                    {
-                        n.intent = false;
-                        n.stage = Stage::Settled;
-                    }
-                    _ => (),
+                    _ => return None,
                 }
             }
-            Action::Death => {
-                assert_eq!(recovery("dead", s.intent, true), Recovery::Dead);
-                n.death = true;
-                n.intent = false;
-                n.stage = Stage::Settled;
+            Action::Crash => {
+                n.crash_used = true;
+                n.pre_failure_pending = false;
+                n.recovering = true;
+                n.effect = Effect::Wait;
+            }
+            Action::Recover => {
+                n.recovering = false;
+                let liveness = if s.worker == Worker::Dead {
+                    "dead"
+                } else {
+                    "alive"
+                };
+                match recovery(liveness, s.phase.is_some(), true) {
+                    Recovery::Dead => {
+                        n.phase = None;
+                        n.effect = launch(None, true, false);
+                    }
+                    Recovery::Starting => {
+                        n.effect = Effect::Wait;
+                    }
+                    _ => return None,
+                }
+            }
+            Action::OtherCaller => {
+                n.attempted_other = true;
+                if self.0 == Mutant::SkipProbe && s.worker != Worker::Dead {
+                    n.unsafe_effect = true;
+                }
+                n.probe_return = s.effect;
+                n.effect = if self.0 == Mutant::SkipProbe {
+                    Effect::StopWorker
+                } else {
+                    launch(s.phase, false, true)
+                };
+            }
+            Action::PreFailure => {
+                n.pre_failure = true;
+                n.pre_failure_pending = true;
+                n.effect = if self.0 == Mutant::PreFailure {
+                    Effect::Wait
+                } else {
+                    pre_stop(false)
+                };
+            }
+            Action::WriteFailure => {
+                n.write_failed = true;
+                if s.phase == Some(Phase::Prepared) {
+                    n.pre_failure = true;
+                    n.pre_failure_pending = true;
+                    n.effect = pre_stop(false);
+                } else {
+                    n.recovering = true;
+                    n.effect = Effect::Wait;
+                }
+            }
+            Action::PersistMismatch => n.mismatch_persist = true,
+            Action::AmbiguousStartFailure => {
+                n.failed_start = true;
+                n.worker = Worker::New;
+                n.recovering = true;
+                n.effect = Effect::Wait;
+            }
+            Action::StartFailure => {
+                n.failed_start = true;
+                n.recovering = true;
+                n.effect = Effect::Wait;
+            }
+            Action::Die => {
+                n.settled = false;
+                n.pre_failure_pending = false;
+                n.worker = Worker::Dead;
+                n.mismatch = false;
+                n.failed_start = true;
+                n.recovering = true;
             }
             Action::Observe => {
-                let target = !s.wrong_target;
-                let build = if s.wrong_build { "old" } else { "new" };
+                let desired = if s.empty_build { "" } else { "new" };
+                let observed = if s.worker == Worker::Old || s.wrong_build {
+                    "old"
+                } else {
+                    "new"
+                };
                 let out = step(
-                    target,
+                    !s.wrong_target,
                     true,
-                    s.failed,
-                    Some(Phase::AwaitingReadiness),
-                    "new",
+                    s.failure,
+                    s.phase,
+                    desired,
                     Some(if self.0 == Mutant::Build {
                         "new"
                     } else {
-                        build
+                        observed
                     }),
                 );
                 match out {
-                    Outcome::Wait => {
-                        n.stage = Stage::Booted;
+                    Effect::Wait => {
                         n.wrong_target = false;
                     }
-                    Outcome::Retire => {
-                        n.intent = false;
-                        n.stage = Stage::Settled;
+                    Effect::RetireIntent
+                        if self.0 == Mutant::Prepared && s.phase == Some(Phase::Prepared) =>
+                    {
+                        n.settled = true;
                     }
-                    Outcome::Activate => {
-                        let accepted = !s.identity_differs
-                            || native_session_accepted(
-                                "prior",
-                                "replacement",
+                    Effect::RetireIntent => n.effect = Effect::RetireIntent,
+                    Effect::ActivateIntent => {
+                        n.wrong_activation |=
+                            s.failure || s.wrong_target || (!s.empty_build && observed != "new");
+                        let native = if !s.identity_differs {
+                            Effect::Wait
+                        } else if self.0 == Mutant::Identity {
+                            Effect::AdoptNativeSession
+                        } else {
+                            native_identity(
+                                Some("prior"),
+                                "new",
                                 if s.unused { Some("prior") } else { None },
                             )
-                            || self.0 == Mutant::Identity;
-                        if accepted {
-                            n.activated = true;
-                            n.native_changed = s.identity_differs;
-                            n.intent = false;
-                            n.stage = Stage::Settled;
-                        } else if self.0 == Mutant::RetireMismatch {
-                            n.intent = false;
-                            n.mismatch_retired = true;
-                            n.stage = Stage::Settled;
-                        } else {
-                            n.stage = Stage::Mismatch;
+                        };
+                        match native {
+                            Effect::RejectIdentityMismatch if self.0 == Mutant::RetireMismatch => {
+                                n.mismatch_retired = true;
+                                n.effect = Effect::RetireIntent;
+                            }
+                            Effect::RejectIdentityMismatch => {
+                                n.mismatch = true;
+                            }
+                            Effect::AdoptNativeSession => {
+                                n.adopted = true;
+                                n.effect = Effect::ActivateIntent;
+                            }
+                            Effect::Wait => n.effect = Effect::ActivateIntent,
+                            _ => unreachable!(),
                         }
                     }
+                    _ => unreachable!("observation returned an unrelated effect"),
                 }
             }
             Action::Reconnect => {
-                n.native_changed = true;
+                n.adopted = true;
                 n.mismatch_retired = false;
             }
         }
@@ -243,26 +364,37 @@ impl Model for Restart {
     }
     fn properties(&self) -> Vec<Property<Self>> {
         vec![
-            // The environment assumes these artifacts are preserved; this is
-            // not a check of the production stop and launch effects.
-            Property::always("preserves", |_, s: &State| {
-                !s.checkpoint && s.journal && s.files && s.checkout
+            // Only worker-replacement effects are in this protocol: no
+            // checkpoint or environment teardown is emitted.
+            Property::always("restart effects only", |_, s: &State| {
+                matches!(
+                    s.effect,
+                    Effect::Refuse
+                        | Effect::WriteIntent
+                        | Effect::ProbeDeadAndSettle
+                        | Effect::AdvancePhase(_)
+                        | Effect::StopWorker
+                        | Effect::StartWorker
+                        | Effect::AdoptNativeSession
+                        | Effect::ActivateIntent
+                        | Effect::RetireIntent
+                        | Effect::RejectIdentityMismatch
+                        | Effect::Wait
+                )
             }),
-            Property::always("build", |_, s: &State| {
-                !s.activated || (!s.wrong_build && !s.failed && !s.wrong_target)
-            }),
+            Property::always("safe effects", |_, s: &State| !s.unsafe_effect),
+            Property::always("build", |_, s: &State| !s.wrong_activation),
             Property::always("prepared", |_, s: &State| {
-                !(s.crash && s.stage == Stage::Prepared)
+                !(s.settled && s.phase == Some(Phase::Prepared))
             }),
             Property::always("identity", |_, s: &State| {
-                !s.native_changed || !s.identity_differs || s.unused
+                !s.adopted || !s.identity_differs || s.unused
             }),
-            Property::always("move", |_, s: &State| {
-                !s.move_owns || !s.intent && !s.stopped
+            Property::always("pre failure", |_, s: &State| {
+                !(s.pre_failure_pending && s.effect == Effect::Wait)
             }),
             Property::always("settles", |m, s: &State| {
-                !crate::model_check::is_terminal(m, s)
-                    || matches!(s.stage, Stage::Settled | Stage::Refused | Stage::Mismatch)
+                !crate::model_check::is_terminal(m, s) || s.settled || s.mismatch
             }),
         ]
     }
@@ -286,7 +418,9 @@ fn worker_restart_machine_mutants() {
         (Mutant::Prepared, "prepared"),
         (Mutant::Identity, "identity"),
         (Mutant::RetireMismatch, "identity"),
-        (Mutant::Move, "move"),
+        (Mutant::Move, "safe effects"),
+        (Mutant::SkipProbe, "safe effects"),
+        (Mutant::PreFailure, "pre failure"),
     ] {
         let checker = Restart(mutant).checker().spawn_bfs().join();
         println!("{mutant:?}: {:?}", checker.assert_any_discovery(property));
