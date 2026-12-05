@@ -183,7 +183,7 @@ fn writer_refuses_a_projection_write_after_the_store_moves() {
     let digest = event_digest(1);
     let failure = writer
         .execute("apply_projection_event", move |connection| {
-            apply_projection_page_with(connection, "session-1", |page| {
+            apply_projection_page_with_test(connection, "session-1", |page| {
                 page.apply(1, RELAY_EVENT_GENESIS_DIGEST, &digest, &mutation)
             })
         })
@@ -1783,7 +1783,7 @@ fn a_relay_title_commits_and_rolls_back_with_its_projection_page() {
     )
     .unwrap();
 
-    let rejected: anyhow::Result<()> = apply_projection_page_to(&path, "session-1", |page| {
+    let rejected: anyhow::Result<()> = apply_projection_page_test(&path, "session-1", |page| {
         page.set_resolved_title(Some("Rejected title"))?;
         anyhow::bail!("fail after changing the title");
     });
@@ -1793,7 +1793,7 @@ fn a_relay_title_commits_and_rolls_back_with_its_projection_page() {
         record.acp_session_title
     );
 
-    apply_projection_page_to(&path, "session-1", |page| {
+    apply_projection_page_test(&path, "session-1", |page| {
         page.apply(
             1,
             RELAY_EVENT_GENESIS_DIGEST,
@@ -1830,7 +1830,7 @@ fn a_delayed_relay_title_cannot_replace_the_title_of_a_newer_projection() {
     save_materialized_session_to(&path, &materialized).unwrap();
 
     let connection = open(&path).unwrap();
-    set_session_acp_title_at_projection_with(
+    set_session_acp_title_at_projection_test(
         &connection,
         "session-1",
         2,
@@ -1838,7 +1838,7 @@ fn a_delayed_relay_title_cannot_replace_the_title_of_a_newer_projection() {
         Some("New title"),
     )
     .unwrap();
-    set_session_acp_title_at_projection_with(
+    set_session_acp_title_at_projection_test(
         &connection,
         "session-1",
         1,
@@ -1846,7 +1846,7 @@ fn a_delayed_relay_title_cannot_replace_the_title_of_a_newer_projection() {
         Some("Old title"),
     )
     .unwrap();
-    set_session_acp_title_at_projection_with(&connection, "session-1", 2, &previous_digest, None)
+    set_session_acp_title_at_projection_test(&connection, "session-1", 2, &previous_digest, None)
         .unwrap();
     let stored = load_state_from(&path).unwrap();
     assert_eq!(
@@ -2978,7 +2978,7 @@ fn projection_event_application_is_atomic_ordered_and_idempotent() {
     let second_digest = event_digest(2);
     let third_digest = event_digest(3);
     assert_eq!(
-        apply_projection_event_to(
+        apply_projection_event_test(
             &database,
             "session-1",
             1,
@@ -2997,7 +2997,7 @@ fn projection_event_application_is_atomic_ordered_and_idempotent() {
         ..MaterializedSessionMutation::default()
     };
     assert_eq!(
-        apply_projection_event_to(
+        apply_projection_event_test(
             &database,
             "session-1",
             1,
@@ -3009,7 +3009,7 @@ fn projection_event_application_is_atomic_ordered_and_idempotent() {
         ProjectionApplyOutcome::AlreadyApplied
     );
     assert!(
-        apply_projection_event_to(
+        apply_projection_event_test(
             &database,
             "session-1",
             1,
@@ -3022,7 +3022,7 @@ fn projection_event_application_is_atomic_ordered_and_idempotent() {
         .contains("digest mismatch")
     );
     assert!(
-        apply_projection_event_to(
+        apply_projection_event_test(
             &database,
             "session-1",
             3,
@@ -3035,7 +3035,7 @@ fn projection_event_application_is_atomic_ordered_and_idempotent() {
         .contains("expected ordinal 2")
     );
     assert!(
-        apply_projection_event_to(
+        apply_projection_event_test(
             &database,
             "session-1",
             2,
@@ -3059,7 +3059,7 @@ fn projection_event_application_is_atomic_ordered_and_idempotent() {
         },
         ..first_item.clone()
     };
-    apply_projection_event_to(
+    apply_projection_event_test(
         &database,
         "session-1",
         2,
@@ -3079,7 +3079,7 @@ fn projection_event_application_is_atomic_ordered_and_idempotent() {
         ..updated_item.clone()
     };
     assert!(
-        apply_projection_event_to(
+        apply_projection_event_test(
             &database,
             "session-1",
             3,
@@ -3101,7 +3101,7 @@ fn projection_event_application_is_atomic_ordered_and_idempotent() {
         ..updated_item
     };
     assert!(
-        apply_projection_event_to(
+        apply_projection_event_test(
             &database,
             "session-1",
             3,
@@ -3146,7 +3146,7 @@ fn detach_receipt_is_monotonic_and_cannot_pass_projection() {
     let mut previous_digest = RELAY_EVENT_GENESIS_DIGEST.to_owned();
     for ordinal in 1..=2 {
         let digest = event_digest(ordinal);
-        apply_projection_event_to(
+        apply_projection_event_test(
             &database,
             "session-1",
             ordinal,
@@ -3353,7 +3353,7 @@ fn projection_activity_watermark_is_atomic_and_monotonic() {
     let database = directory.path().join("hel.sqlite3");
     save_session_to(&database, &session("session-1", "project-1")).unwrap();
     let first_digest = event_digest(1);
-    apply_projection_event_to(
+    apply_projection_event_test(
         &database,
         "session-1",
         1,
@@ -3372,7 +3372,7 @@ fn projection_activity_watermark_is_atomic_and_monotonic() {
         },
     )
     .unwrap();
-    apply_projection_event_to(
+    apply_projection_event_test(
         &database,
         "session-1",
         2,
@@ -3416,13 +3416,201 @@ fn agent_message_mutation(ordinal: u64) -> MaterializedSessionMutation {
 }
 
 #[test]
+fn generation_advance_checks_frontier_before_mutating() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("store.sqlite");
+    save_session_to(&path, &session("session-1", "project-1")).unwrap();
+    let mut cut = MaterializedSession::empty("session-1");
+    cut.applied_event_ordinal = 2;
+    cut.applied_event_digest = event_digest(2);
+    cut.queued_prompts.push(MaterializedQueuedPrompt {
+        accepted_ordinal: None,
+        command_id: "queued".into(),
+        kind: QueuedCommandKind::SetConfig {
+            key: "model".into(),
+            value: "test".into(),
+        },
+        content: vec![],
+        queued_at_ms: 1,
+    });
+    save_materialized_session_to(&path, &cut).unwrap();
+    let mut conn = open(&path).unwrap();
+    let initial = materialized::generation_with(&conn, "session-1").unwrap();
+    let tx = conn
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .unwrap();
+    assert!(
+        materialized::advance_projection_generation_if_frontier_with(
+            &tx,
+            "session-1",
+            2,
+            &event_digest(2),
+            Some(&[]),
+        )
+        .unwrap()
+    );
+    tx.commit().unwrap();
+    assert_eq!(
+        materialized::generation_with(&conn, "session-1").unwrap(),
+        initial + 1
+    );
+    assert!(
+        load_materialized_session_from(&path, "session-1")
+            .unwrap()
+            .unwrap()
+            .queued_prompts
+            .is_empty()
+    );
+    save_materialized_session_to(&path, &cut).unwrap();
+    let initial = materialized::generation_with(&conn, "session-1").unwrap() - 1;
+    conn.execute("UPDATE materialized_sessions SET applied_event_ordinal=3, applied_event_digest=?1 WHERE session_id='session-1'", [event_digest(3)]).unwrap();
+    let before = load_materialized_session_from(&path, "session-1").unwrap();
+    let tx = conn
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .unwrap();
+    assert!(
+        !materialized::advance_projection_generation_if_frontier_with(
+            &tx,
+            "session-1",
+            2,
+            &event_digest(2),
+            Some(&[]),
+        )
+        .unwrap()
+    );
+    tx.commit().unwrap();
+    assert_eq!(
+        materialized::generation_with(&conn, "session-1").unwrap(),
+        initial + 1
+    );
+    assert_eq!(
+        load_materialized_session_from(&path, "session-1").unwrap(),
+        before
+    );
+}
+
+#[test]
+fn superseded_projection_page_cannot_mutate_a_restored_cut() {
+    use mj_core::storage::MaterializedMailboxDeliveryEvent as Delivery;
+    for mode in 0..3 {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("store.sqlite");
+        save_session_to(&path, &session("session-1", "project-1")).unwrap();
+        let mut cut = MaterializedSession::empty("session-1");
+        cut.applied_event_ordinal = 2;
+        cut.applied_event_digest = event_digest(2);
+        save_materialized_session_to(&path, &cut).unwrap();
+        let mut conn = open(&path).unwrap();
+        conn.execute(
+            "UPDATE materialized_sessions SET projection_generation=0 WHERE session_id='session-1'",
+            [],
+        )
+        .unwrap();
+        match mode {
+            0 => save_materialized_session_to(&path, &cut).unwrap(),
+            1 => materialized::save_move_materialized_session_with(&mut conn, &cut).unwrap(),
+            _ => {
+                let tx = conn
+                    .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+                    .unwrap();
+                assert!(
+                    materialized::advance_projection_generation_if_frontier_with(
+                        &tx,
+                        "session-1",
+                        2,
+                        &event_digest(2),
+                        None,
+                    )
+                    .unwrap()
+                );
+                tx.commit().unwrap();
+            }
+        }
+        assert_eq!(
+            materialized::generation_with(&conn, "session-1").unwrap(),
+            1
+        );
+        let mut mutation = agent_message_mutation(3);
+        mutation.mailbox_deliveries.push(Delivery::Accepted {
+            event_key: "stale".into(),
+            sender_session_id: None,
+            from_parent: false,
+            ordinal: 3,
+        });
+        let snapshot = || {
+            let c = open(&path).unwrap();
+            let counts: Vec<i64> = [
+                "materialized_transcript_items",
+                "session_steering",
+                "mailbox_delivery_state",
+                "materialized_queued_prompts",
+            ]
+            .iter()
+            .map(|table| {
+                c.query_row(&format!("SELECT count(*) FROM {table}"), [], |row| {
+                    row.get(0)
+                })
+                .unwrap()
+            })
+            .collect();
+            (
+                load_materialized_session_from(&path, "session-1")
+                    .unwrap()
+                    .unwrap(),
+                counts,
+                c.query_row("SELECT projection_generation, input_required_event_frontier, operator_away_event_frontier FROM materialized_sessions WHERE session_id='session-1'", [], |row| Ok((row.get::<_, u64>(0)?, row.get::<_, u64>(1)?, row.get::<_, u64>(2)?))).unwrap(),
+            )
+        };
+        let before = snapshot();
+        let error = materialized::apply_projection_page_to(&path, "session-1", 0, |page| {
+            page.apply(3, &event_digest(2), &event_digest(3), &mutation)
+        })
+        .unwrap_err();
+        assert!(error.is::<ProjectionSupersededError>());
+        assert_eq!(snapshot(), before);
+        let error = materialized::repair_materialized_session_if_current_to(
+            &path,
+            &cut,
+            0,
+            2,
+            &event_digest(2),
+        )
+        .unwrap_err();
+        assert!(error.is::<ProjectionSupersededError>());
+        let baseline = mj_core::relay::LiveSessionBaseline {
+            delivered_initial_prompts: Vec::new(),
+            state: mj_core::relay::RelaySnapshot::new("session-1".into()).operational_state(),
+            queue: Vec::new(),
+            questions: Vec::new(),
+            unavailable_questions: 0,
+            native_agent_replay: None,
+            native_use_evidence: None,
+        };
+        let error =
+            materialized::install_live_session_baseline_to(&path, &cut, &baseline, 0).unwrap_err();
+        assert!(error.is::<ProjectionSupersededError>());
+        assert_eq!(snapshot(), before);
+        assert_eq!(
+            materialized::apply_projection_page_to(&path, "session-1", 1, |page| page.apply(
+                3,
+                &event_digest(2),
+                &event_digest(3),
+                &mutation
+            ))
+            .unwrap(),
+            ProjectionApplyOutcome::Applied
+        );
+    }
+}
+
+#[test]
 fn projection_page_records_steering_at_its_frontier_and_a_full_replace_clears_it() {
     let directory = tempfile::tempdir().unwrap();
     let database = directory.path().join("hel.sqlite3");
     save_session_to(&database, &session("session-1", "project-1")).unwrap();
 
     // A page that observed no steering lifecycle does not claim to know it.
-    apply_projection_page_to(&database, "session-1", |page| {
+    apply_projection_page_test(&database, "session-1", |page| {
         page.apply(
             1,
             RELAY_EVENT_GENESIS_DIGEST,
@@ -3442,7 +3630,7 @@ fn projection_page_records_steering_at_its_frontier_and_a_full_replace_clears_it
 
     // An interrupted steer this projection never saw queued says nothing about
     // which prompt is held, so it must not claim a state either.
-    apply_projection_page_to(&database, "session-1", |page| {
+    apply_projection_page_test(&database, "session-1", |page| {
         page.apply(
             2,
             &event_digest(1),
@@ -3477,7 +3665,7 @@ fn projection_page_records_steering_at_its_frontier_and_a_full_replace_clears_it
         status: mj_core::relay::SteeringStatus::Pending,
         message: None,
     };
-    apply_projection_page_to(&database, "session-1", |page| {
+    apply_projection_page_test(&database, "session-1", |page| {
         page.apply(
             3,
             &event_digest(2),
@@ -3507,7 +3695,7 @@ fn projection_page_records_steering_at_its_frontier_and_a_full_replace_clears_it
 
     // A later page with no steering event keeps the known state at the new
     // frontier.
-    apply_projection_page_to(&database, "session-1", |page| {
+    apply_projection_page_test(&database, "session-1", |page| {
         page.apply(
             4,
             &event_digest(3),
@@ -3532,7 +3720,7 @@ fn projection_page_records_steering_at_its_frontier_and_a_full_replace_clears_it
 
     // A page whose events were applied without their steering transition must
     // leave the sidecar at its previous frontier rather than claim the new one.
-    apply_projection_page_to(&database, "session-1", |page| {
+    apply_projection_page_test(&database, "session-1", |page| {
         page.apply(
             5,
             &event_digest(4),
@@ -3639,7 +3827,7 @@ fn projection_page_advances_the_frontier_only_when_the_whole_page_commits() {
 
     // The second event breaks the chain only after the first has written
     // its rows, so the page has to unwind work it already did.
-    let interrupted = apply_projection_page_to(&database, "session-1", |page| {
+    let interrupted = apply_projection_page_test(&database, "session-1", |page| {
         page.apply(
             1,
             RELAY_EVENT_GENESIS_DIGEST,
@@ -3669,7 +3857,7 @@ fn projection_page_advances_the_frontier_only_when_the_whole_page_commits() {
     assert!(rolled_back.transcript.is_empty());
     assert_eq!(rolled_back.last_activity_at_ms(), None);
 
-    apply_projection_page_to(&database, "session-1", |page| {
+    apply_projection_page_test(&database, "session-1", |page| {
         page.apply(
             1,
             RELAY_EVENT_GENESIS_DIGEST,
@@ -3715,7 +3903,7 @@ fn projection_page_coalesces_repeated_item_updates_to_the_final_value() {
     second_item.stable_id = "item-1".into();
     second_item.position = 1;
     second_item.created_at_ms = 1_001;
-    apply_projection_page_to(&database, "session-1", |page| {
+    apply_projection_page_test(&database, "session-1", |page| {
         page.apply(1, RELAY_EVENT_GENESIS_DIGEST, &event_digest(1), &first)?;
         page.apply(2, &event_digest(1), &event_digest(2), &second)
     })
@@ -3743,7 +3931,7 @@ fn projection_page_preserves_remove_then_reinsert_identity_boundary() {
     let directory = tempfile::tempdir().unwrap();
     let database = directory.path().join("hel.sqlite3");
     save_session_to(&database, &session("session-1", "project-1")).unwrap();
-    apply_projection_event_to(
+    apply_projection_event_test(
         &database,
         "session-1",
         1,
@@ -3764,7 +3952,7 @@ fn projection_page_preserves_remove_then_reinsert_identity_boundary() {
         unreachable!();
     };
     reinserted_item.stable_id = "item-1".into();
-    apply_projection_page_to(&database, "session-1", |page| {
+    apply_projection_page_test(&database, "session-1", |page| {
         page.apply(2, &event_digest(1), &event_digest(2), &removed)?;
         page.apply(3, &event_digest(2), &event_digest(3), &reinserted)
     })
@@ -3812,7 +4000,7 @@ fn projection_page_apply_outruns_per_event_apply() {
     save_session_to(&per_event_database, &session("session-1", "project-1")).unwrap();
     let started = std::time::Instant::now();
     for ordinal in 1..=EVENTS {
-        apply_projection_event_to(
+        apply_projection_event_test(
             &per_event_database,
             "session-1",
             ordinal,
@@ -3827,7 +4015,7 @@ fn projection_page_apply_outruns_per_event_apply() {
     let per_page_database = directory.path().join("per-page/hel.sqlite3");
     save_session_to(&per_page_database, &session("session-1", "project-1")).unwrap();
     let started = std::time::Instant::now();
-    apply_projection_page_to(&per_page_database, "session-1", |page| {
+    apply_projection_page_test(&per_page_database, "session-1", |page| {
         for ordinal in 1..=EVENTS {
             page.apply(
                 ordinal,
@@ -6223,7 +6411,7 @@ fn a_projection_page_persists_the_turn_outcome_and_the_queue_acceptance_ordinal(
         }]),
         ..MaterializedSessionMutation::default()
     };
-    apply_projection_event_to(
+    apply_projection_event_test(
         &database,
         "session-1",
         1,
@@ -6272,7 +6460,7 @@ fn a_projection_page_persists_the_turn_outcome_and_the_queue_acceptance_ordinal(
         }),
         ..MaterializedSessionMutation::default()
     };
-    apply_projection_event_to(
+    apply_projection_event_test(
         &database,
         "session-1",
         2,
@@ -6346,7 +6534,7 @@ fn a_turn_summary_counts_turn_starts_and_reads_that_turn_s_final_message() {
         } else {
             event_digest(ordinal - 1)
         };
-        apply_projection_event_to(
+        apply_projection_event_test(
             &database,
             "session-1",
             ordinal,
@@ -6449,7 +6637,7 @@ fn a_turn_summary_counts_the_tool_calls_the_turn_made() {
         } else {
             event_digest(ordinal - 1)
         };
-        apply_projection_event_to(
+        apply_projection_event_test(
             &database,
             "session-1",
             ordinal,
@@ -6560,7 +6748,7 @@ fn a_finished_turn_reports_its_own_answer_and_not_a_later_harness_notice() {
         } else {
             event_digest(ordinal - 1)
         };
-        apply_projection_event_to(
+        apply_projection_event_test(
             &database,
             "session-1",
             ordinal,
@@ -6614,7 +6802,7 @@ fn transcript_paging_by_sequence_returns_a_rewritten_agent_message_once() {
     item.stable_id = "item-1".into();
     item.position = 1;
 
-    apply_projection_page_to(&database, "session-1", |page| {
+    apply_projection_page_test(&database, "session-1", |page| {
         page.apply(
             1,
             RELAY_EVENT_GENESIS_DIGEST,
@@ -6668,7 +6856,7 @@ fn filtered_transcript_pages_include_ties_and_advance_across_gaps() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("hel.sqlite3");
     save_session_to(&path, &session("session-1", "project-1")).unwrap();
-    apply_projection_page_to(&path, "session-1", |page| {
+    apply_projection_page_test(&path, "session-1", |page| {
         for ordinal in 1..=6 {
             let mut mutation = agent_message_mutation(ordinal);
             if ordinal % 2 == 1 {
@@ -6789,7 +6977,7 @@ fn filtered_transcript_pages_include_ties_and_advance_across_gaps() {
         terminal_refs: Vec::new(),
         presentation: None,
     };
-    apply_projection_page_to(&path, "session-1", |page| {
+    apply_projection_page_test(&path, "session-1", |page| {
         page.apply(7, &event_digest(6), &event_digest(7), &later_tool)
     })
     .unwrap();
@@ -6834,7 +7022,7 @@ fn finished_transcript_cursor_stops_before_open_agent_and_releases_it_once_close
     };
     *streaming = true;
 
-    apply_projection_page_to(&path, "session-1", |page| {
+    apply_projection_page_test(&path, "session-1", |page| {
         page.apply(
             1,
             RELAY_EVENT_GENESIS_DIGEST,
@@ -6863,7 +7051,7 @@ fn finished_transcript_cursor_stops_before_open_agent_and_releases_it_once_close
     item.stable_id = "agent-1".into();
     item.position = 2;
     item.created_at_ms = 1_002;
-    apply_projection_page_to(&path, "session-1", |page| {
+    apply_projection_page_test(&path, "session-1", |page| {
         page.apply(3, &event_digest(2), &event_digest(3), &closed_agent)
     })
     .unwrap();
@@ -6903,7 +7091,7 @@ fn finished_transcript_cursor_advances_across_non_agent_rows() {
     let path = directory.path().join("hel.sqlite3");
     save_session_to(&path, &session("session-1", "project-1")).unwrap();
 
-    apply_projection_page_to(&path, "session-1", |page| {
+    apply_projection_page_test(&path, "session-1", |page| {
         for ordinal in 1..=3 {
             let mut mutation = agent_message_mutation(ordinal);
             let TranscriptMutation::Upsert(item) = &mut mutation.transcript[0] else {
@@ -7914,7 +8102,7 @@ fn history_window_deduplicates_deliveries_after_their_row_leaves_the_live_tail()
                 .unwrap()
                 .mutation;
             assert!(mutation.transcript.is_empty());
-            apply_projection_page_to(&path, &full.session_id, |page| {
+            apply_projection_page_test(&path, &full.session_id, |page| {
                 page.apply(
                     event.ordinal,
                     &event.previous_digest,
@@ -8001,7 +8189,7 @@ fn history_window_rehydrates_late_tool_updates_before_durable_projection() {
         let mutation = mj_transcript::projection::project_relay_event(&live, &event)
             .unwrap()
             .mutation;
-        apply_projection_page_to(&path, &full.session_id, |page| {
+        apply_projection_page_test(&path, &full.session_id, |page| {
             page.apply(
                 event.ordinal,
                 &event.previous_digest,
@@ -8155,7 +8343,7 @@ fn history_window_keeps_pending_turn_for_late_completion() {
             let mutation = mj_transcript::projection::project_relay_event(&live, &event)
                 .unwrap()
                 .mutation;
-            apply_projection_page_to(&path, &full.session_id, |page| {
+            apply_projection_page_test(&path, &full.session_id, |page| {
                 page.apply(
                     event.ordinal,
                     &event.previous_digest,
@@ -9373,7 +9561,7 @@ fn terminal_output_for_evicted_owner_parks_and_joins_history_pages() {
     let mutation = mj_transcript::projection::project_relay_event(&live, &event)
         .unwrap()
         .mutation;
-    apply_projection_page_to(&path, &full.session_id, |page| {
+    apply_projection_page_test(&path, &full.session_id, |page| {
         page.apply(
             event.ordinal,
             &event.previous_digest,
@@ -9540,7 +9728,8 @@ fn live_baseline_install_rolls_back_and_retries_without_overwriting_a_winner() {
     assert_eq!(projection.execution, MaterializedExecutionState::Idle);
     // Fail after published identities were written but before the cut commits.
     assert!(
-        materialized::install_live_session_baseline_to(&database, &projection, &baseline).is_err()
+        materialized::install_live_session_baseline_test(&database, &projection, &baseline)
+            .is_err()
     );
     let saved = load_materialized_session_from(&database, "session-1").unwrap();
     assert!(saved.is_none_or(|saved| saved.applied_event_ordinal == 0));
@@ -9568,10 +9757,12 @@ fn live_baseline_install_rolls_back_and_retries_without_overwriting_a_winner() {
     );
     baseline.native_agent_replay = Some(vec![child]);
     assert!(
-        materialized::install_live_session_baseline_to(&database, &projection, &baseline).unwrap()
+        materialized::install_live_session_baseline_test(&database, &projection, &baseline)
+            .unwrap()
     );
     assert!(
-        !materialized::install_live_session_baseline_to(&database, &projection, &baseline).unwrap()
+        !materialized::install_live_session_baseline_test(&database, &projection, &baseline)
+            .unwrap()
     );
     let required = events::load_api_events_from(&database, &filter, Some(0), 100).unwrap();
     assert_eq!(required.events.iter().filter(|event| matches!(&event.event, ApiEventData::InputRequired { request: Some(request), .. } if request.id == question.id)).count(), 1);
@@ -9663,7 +9854,7 @@ fn projection_repair_yields_to_a_concurrent_committed_frontier() {
     // Both repairs observed the same broken cursor. The first repairs and
     // catches up before the second reaches the serialized replacement write.
     assert!(
-        materialized::repair_materialized_session_if_current_to(
+        materialized::repair_materialized_session_if_current_test(
             &database,
             &replacement,
             observed.applied_event_ordinal,
@@ -9677,7 +9868,7 @@ fn projection_repair_yields_to_a_concurrent_committed_frontier() {
     winner.session_title = Some("concurrent recovered transcript".into());
     save_materialized_session_to(&database, &winner).unwrap();
     assert!(
-        !materialized::repair_materialized_session_if_current_to(
+        !materialized::repair_materialized_session_if_current_test(
             &database,
             &replacement,
             observed.applied_event_ordinal,
@@ -9694,7 +9885,7 @@ fn projection_repair_yields_to_a_concurrent_committed_frontier() {
     );
     // A changed digest at the same ordinal is also a different owner state.
     assert!(
-        !materialized::repair_materialized_session_if_current_to(
+        !materialized::repair_materialized_session_if_current_test(
             &database,
             &replacement,
             winner.applied_event_ordinal,
@@ -9722,7 +9913,7 @@ fn projection_repair_never_rewinds_a_frontier_an_attachment_can_acknowledge() {
         if ordinal > 0 {
             candidate.applied_event_digest = event_digest(ordinal);
         }
-        let error = materialized::repair_materialized_session_if_current_to(
+        let error = materialized::repair_materialized_session_if_current_test(
             &database,
             &candidate,
             durable.applied_event_ordinal,
@@ -10398,7 +10589,7 @@ fn materialized_foreground_tool_settles_after_actor_reload() {
         let mutation = mj_transcript::projection::project_relay_event(&current, &event)
             .unwrap()
             .mutation;
-        apply_projection_page_to(&path, session_id, |page| {
+        apply_projection_page_test(&path, session_id, |page| {
             page.apply(
                 event.ordinal,
                 &event.previous_digest,
@@ -10532,7 +10723,7 @@ fn mailbox_delivery_state_replay_replacement_and_large_outbox() {
         mailbox_deliveries: facts,
         ..Default::default()
     };
-    let aborted = apply_projection_page_to(&path, "session-1", |page| {
+    let aborted = apply_projection_page_test(&path, "session-1", |page| {
         page.apply(1, RELAY_EVENT_GENESIS_DIGEST, &event_digest(1), &mutation)?;
         page.apply(
             3,
@@ -10551,7 +10742,7 @@ fn mailbox_delivery_state_replay_replacement_and_large_outbox() {
     );
     drop(conn);
     let apply = || {
-        apply_projection_event_to(
+        apply_projection_event_test(
             &path,
             "session-1",
             1,
@@ -10632,7 +10823,7 @@ fn mailbox_delivery_state_replay_replacement_and_large_outbox() {
         }],
         ..Default::default()
     };
-    apply_projection_event_to(
+    apply_projection_event_test(
         &path,
         "session-1",
         1,
@@ -10706,7 +10897,7 @@ fn mailbox_delivery_state_turn_handbacks_and_report_order() {
         }],
         ..Default::default()
     };
-    apply_projection_event_to(
+    apply_projection_event_test(
         &path,
         &child.id,
         1,
@@ -11013,7 +11204,7 @@ fn mailbox_delivery_state_derives_turn_outcomes_and_explicit_acknowledgements() 
         path: Path::Wake,
         ordinal: 1,
     });
-    apply_projection_event_to(
+    apply_projection_event_test(
         &path,
         "session-1",
         1,
@@ -11084,7 +11275,7 @@ fn mailbox_delivery_state_survives_checkpoint_projection_replacement() {
         }]),
         ..Default::default()
     };
-    apply_projection_event_to(
+    apply_projection_event_test(
         &path,
         "session-1",
         1,
@@ -11272,7 +11463,7 @@ fn mailbox_delivery_state_interrupted_wake_with_empty_restart_is_unknown() {
         }],
         ..Default::default()
     };
-    apply_projection_event_to(
+    apply_projection_event_test(
         &path,
         "session-1",
         1,
@@ -11290,7 +11481,7 @@ fn mailbox_delivery_state_interrupted_wake_with_empty_restart_is_unknown() {
         }],
         ..Default::default()
     };
-    apply_projection_event_to(
+    apply_projection_event_test(
         &path,
         "session-1",
         2,
@@ -11362,7 +11553,7 @@ fn mailbox_delivery_state_projects_worker_origin_wake_without_outbox() {
     let mutation = mj_transcript::projection::project_relay_event(&projection, &event)
         .unwrap()
         .mutation;
-    apply_projection_event_to(
+    apply_projection_event_test(
         &path,
         "session-1",
         1,
@@ -11413,7 +11604,7 @@ fn mailbox_delivery_state_clear_discards_only_pending_and_allows_new_claims() {
         } else {
             event_digest(ordinal - 1)
         };
-        apply_projection_event_to(
+        apply_projection_event_test(
             &path,
             "session-1",
             ordinal,
@@ -11546,7 +11737,7 @@ fn mailbox_delivery_state_recovers_pre_upgrade_outbox_attribution() {
         conn.execute("INSERT INTO mailbox_outbox(event_key,target_session_id,event_json,wake,created_at,accepted_at,accepted_ordinal) VALUES (?1,'session-1',?2,1,'now','now',7)", params![key, serde_json::to_string(&event).unwrap()]).unwrap();
     }
     drop(conn);
-    apply_projection_event_to(
+    apply_projection_event_test(
         &path,
         "session-1",
         1,
@@ -11930,4 +12121,45 @@ fn sync_subagent_handbacks_writes_only_missing_turns_and_reads_first() {
         sync_subagent_handbacks_to(&path, &child.id, &[second]).unwrap(),
         0
     );
+}
+
+#[test]
+fn superseded_protocol_and_tool_spill_leave_replacement_state_intact() {
+    const CHILD: &str = "MJ_TEST_SUPERSEDED_PROTOCOL_SPILL";
+    if std::env::var_os(CHILD).is_none() {
+        let directory = tempfile::tempdir().unwrap();
+        crate::test_isolation::IsolatedTest::new(crate::test_isolation::test_name(
+            module_path!(),
+            "superseded_protocol_and_tool_spill_leave_replacement_state_intact",
+        ))
+        .env(CHILD, "1")
+        .isolated_store(directory.path())
+        .run();
+        return;
+    }
+    let _writer = install_isolated_test_writer();
+    save_session(&session("session-1", "project-1")).unwrap();
+    let mut cut = MaterializedSession::empty("session-1");
+    cut.applied_event_ordinal = 2;
+    cut.applied_event_digest = event_digest(2);
+    cut.transcript.push(tool_item(1, "file", "old", "new"));
+    save_materialized_session(&cut).unwrap();
+    let stale = read_projection_generation("session-1").unwrap();
+    save_materialized_session(&cut).unwrap();
+    record_operator_away_worker_protocol("session-1".into(), stale + 1, 42).unwrap();
+    let error = record_operator_away_worker_protocol("session-1".into(), stale, 7).unwrap_err();
+    assert!(error.is::<ProjectionSupersededError>());
+    let conn = open_reader(&database_path()).unwrap();
+    let protocol: u32 = conn
+        .query_row(
+            "SELECT protocol FROM operator_away_workers WHERE session_id='session-1'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(protocol, 42);
+    let before = load_materialized_session("session-1").unwrap();
+    let error = spill_and_trim_settled_tools_versioned("session-1", stale, 2).unwrap_err();
+    assert!(error.is::<ProjectionSupersededError>());
+    assert_eq!(load_materialized_session("session-1").unwrap(), before);
 }

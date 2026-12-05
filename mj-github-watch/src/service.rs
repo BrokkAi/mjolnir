@@ -3939,7 +3939,15 @@ mod tests {
             })],
             ..Default::default()
         };
-        database::apply_projection_event(&owner.id, 1, "", &"1".repeat(64), &clear).unwrap();
+        database::apply_projection_event(
+            &owner.id,
+            database::read_projection_generation(&owner.id).unwrap(),
+            1,
+            "",
+            &"1".repeat(64),
+            &clear,
+        )
+        .unwrap();
         assert!(!database::commit_github_watch_registration(stale).unwrap());
         scan_actor(
             &Arc::new(TestHost),

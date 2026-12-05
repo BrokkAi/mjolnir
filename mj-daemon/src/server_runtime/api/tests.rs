@@ -7315,6 +7315,7 @@ async fn replayed_child_input_reuses_durable_acceptance_without_a_second_prompt(
     for (ordinal, command) in [(10, "subagent-input-request"), (11, "newer-turn")] {
         mj_controller::database::apply_projection_event(
             "child-1",
+            mj_controller::database::read_projection_generation("child-1").unwrap(),
             ordinal,
             &format!("{:064x}", ordinal - 1),
             &format!("{ordinal:064x}"),

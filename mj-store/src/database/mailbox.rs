@@ -1559,7 +1559,7 @@ mod tests {
         };
         event.digest = relay_event_digest(&event)?;
         let mutation = mj_transcript::projection::project_relay_event(&session, &event)?.mutation;
-        apply_projection_page_to(path, "cleared", |page| {
+        apply_projection_page_test(path, "cleared", |page| {
             page.apply(
                 event.ordinal,
                 &event.previous_digest,

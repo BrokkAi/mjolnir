@@ -5703,6 +5703,7 @@ async fn notification_message_reads_only_entries_on_the_current_card() {
     };
     mj_store::database::apply_projection_event(
         "session-1",
+        mj_store::database::read_projection_generation("session-1").unwrap(),
         5,
         "",
         &format!("{:064x}", 5),

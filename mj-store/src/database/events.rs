@@ -455,7 +455,7 @@ mod tests {
         fail: bool,
     ) -> Result<()> {
         let mut current = load_materialized_session_from(path, session)?.unwrap();
-        apply_projection_page_to(path, session, |page| {
+        apply_projection_page_test(path, session, |page| {
             for observation in observations {
                 let mut event = RelayEvent {
                     format: mj_core::relay::RELAY_EVENT_FORMAT_V1,
@@ -543,7 +543,7 @@ mod tests {
             .unwrap();
         assert!(current.active_turn.is_none());
         // Re-delivery of the committed frontier must not insert a duplicate.
-        apply_projection_event_to(
+        apply_projection_event_test(
             &path,
             "session-1",
             current.applied_event_ordinal,
@@ -935,7 +935,7 @@ mod tests {
             current.pending_elicitations.is_empty(),
             "every form resolved in this same projection page"
         );
-        apply_projection_event_to(
+        apply_projection_event_test(
             &path,
             "session-1",
             current.applied_event_ordinal,

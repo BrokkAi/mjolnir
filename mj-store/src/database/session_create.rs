@@ -257,8 +257,14 @@ pub fn reset_session_for_create_retry(session: &SessionRecord) -> Result<()> {
             "session {} no longer has an unfinished Create",
             session.id
         );
-        // The lifecycle owner fences relay attachment and confirms worker stop
-        // before calling this, so no page from the retired worker can arrive.
+        let generation: u64 = tx
+            .query_row(
+                "SELECT projection_generation FROM materialized_sessions WHERE session_id = ?1",
+                [&session.id],
+                |row| row.get(0),
+            )
+            .optional()?
+            .unwrap_or(0);
         tx.execute(
             "DELETE FROM worker_restart_intents WHERE session_id = ?1",
             [&session.id],
@@ -268,8 +274,8 @@ pub fn reset_session_for_create_retry(session: &SessionRecord) -> Result<()> {
             [&session.id],
         )?;
         tx.execute(
-            "INSERT INTO materialized_sessions(session_id) VALUES (?1)",
-            [&session.id],
+            "INSERT INTO materialized_sessions(session_id, projection_generation) VALUES (?1, ?2)",
+            params![session.id, generation + 1],
         )?;
         tx.execute(
             "UPDATE sessions SET acp_session_title = NULL, native_session_id = NULL WHERE session_id = ?1",
@@ -381,6 +387,16 @@ mod tests {
         }
         drop(connection);
         let claim = MaterializedSessionMutation {
+            transcript: vec![mj_core::storage::TranscriptMutation::Upsert(
+                TranscriptItem {
+                    stable_id: "new-item".into(),
+                    position: 1,
+                    latest_content_event_ordinal: None,
+                    created_at_ms: 1,
+                    last_changed_at_ms: 1,
+                    body: TranscriptBody::System { text: "new".into() },
+                },
+            )],
             mailbox_deliveries: vec![MaterializedMailboxDeliveryEvent::ClaimedByCommand {
                 event_keys: vec!["mail".into()],
                 carrier_command_id: "new-wake".into(),
@@ -389,8 +405,38 @@ mod tests {
             }],
             ..Default::default()
         };
+        assert_eq!(read_projection_generation("retry").unwrap(), 1);
+        let stale = apply_projection_event(
+            "retry",
+            0,
+            1,
+            mj_core::relay::RELAY_EVENT_GENESIS_DIGEST,
+            &super::super::test_fixtures::event_digest(1),
+            &claim,
+        )
+        .unwrap_err();
+        assert!(stale.is::<ProjectionSupersededError>());
+        assert_eq!(materialized_event_frontier("retry").unwrap().unwrap().0, 0);
+        assert_eq!(read_projection_generation("retry").unwrap(), 1);
+        let connection = open_reader(&database_path()).unwrap();
+        for table in [
+            "materialized_transcript_items",
+            "session_steering",
+            "materialized_queued_prompts",
+        ] {
+            let count: u64 = connection
+                .query_row(&format!("SELECT count(*) FROM {table}"), [], |row| {
+                    row.get(0)
+                })
+                .unwrap();
+            assert_eq!(count, 0, "{table}");
+        }
+        let carrier: String = connection.query_row("SELECT carrier_command_id FROM mailbox_delivery_state WHERE session_id='retry' AND event_key='mail'", [], |row| row.get(0)).unwrap();
+        assert_eq!(carrier, "old-wake");
+        drop(connection);
         apply_projection_event(
             "retry",
+            read_projection_generation("retry").unwrap(),
             1,
             mj_core::relay::RELAY_EVENT_GENESIS_DIGEST,
             &super::super::test_fixtures::event_digest(1),

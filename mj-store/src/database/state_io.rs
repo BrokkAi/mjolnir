@@ -413,6 +413,7 @@ pub(super) fn write_materialized_session(
     tx: &Transaction<'_>,
     materialized: &MaterializedSession,
     preserve_queue: bool,
+    advance_generation: bool,
 ) -> Result<()> {
     let (execution, running_started_at_ms) = materialized_execution_columns(materialized.execution);
     tx.execute(
@@ -423,6 +424,7 @@ pub(super) fn write_materialized_session(
              input_required_event_frontier
          ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?2)
          ON CONFLICT(session_id) DO UPDATE SET
+             projection_generation = materialized_sessions.projection_generation + ?12,
              input_required_event_frontier = max(materialized_sessions.input_required_event_frontier,
                  materialized_sessions.applied_event_ordinal, excluded.applied_event_ordinal),
              applied_event_ordinal = excluded.applied_event_ordinal,
@@ -455,6 +457,7 @@ pub(super) fn write_materialized_session(
                 .as_ref()
                 .map(serialize_turn_outcome)
                 .transpose()?,
+            advance_generation,
         ],
     )?;
     // A full replacement invalidates the steering state projected with the old
@@ -2235,9 +2238,24 @@ pub fn set_operator_away(away: bool, auto_afk_window: std::time::Duration) -> Re
 
 /// Persist the last negotiated worker protocol so AFK-off remains correct
 /// before the daemon has reattached every worker after a restart.
-pub fn record_operator_away_worker_protocol(session: String, protocol: u32) -> Result<()> {
+pub fn record_operator_away_worker_protocol(
+    session: String,
+    expected_generation: u64,
+    protocol: u32,
+) -> Result<()> {
     submit_database_write("operator away worker protocol", move |connection| {
-        connection.execute("INSERT INTO operator_away_workers(session_id,protocol) VALUES(?1,?2) ON CONFLICT(session_id) DO UPDATE SET protocol=excluded.protocol WHERE protocol != excluded.protocol", params![session,protocol])?;
+        let tx = connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let durable = super::materialized::generation_if_present_with(&tx, &session)?.unwrap_or(0);
+        if durable != expected_generation {
+            return Err(super::materialized::ProjectionSupersededError {
+                session_id: session,
+                expected_generation,
+                durable_generation: durable,
+            }
+            .into());
+        }
+        tx.execute("INSERT INTO operator_away_workers(session_id,protocol) VALUES(?1,?2) ON CONFLICT(session_id) DO UPDATE SET protocol=excluded.protocol WHERE protocol != excluded.protocol", params![session,protocol])?;
+        tx.commit()?;
         Ok(())
     })
 }
