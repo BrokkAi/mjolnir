@@ -46,6 +46,10 @@ pub(crate) fn confirmation_buttons(
             borrowed(&["Cancel", "Retry suspension", "Suspend without checkpoint…"])
         }
         Confirmation::SuspendSession {
+            confirming_discard_all_untracked: true,
+            ..
+        } => borrowed(&["Back", "Discard all untracked and suspend"]),
+        Confirmation::SuspendSession {
             confirming_history_only: true,
             ..
         } => borrowed(&["Back", "Suspend with history only"]),
@@ -71,6 +75,9 @@ pub(crate) fn confirmation_buttons(
             preflight: Some(preflight),
             ..
         } => {
+            if preflight.has_unreadable_untracked() {
+                return borrowed(&["Cancel", "Discard all untracked…"]);
+            }
             let untracked = preflight.untracked_discard_count();
             if untracked > 0 {
                 vec![
@@ -1649,9 +1656,16 @@ pub(crate) fn confirmation_body(
             viewing_all_untracked,
             resolving_blockers,
             confirming_history_only,
+            confirming_discard_all_untracked,
             ..
         } => {
             let mut lines = vec![session_line(session_id, session_name, width)];
+            if *confirming_discard_all_untracked {
+                lines.push(Line::raw(
+                    "Some untracked files could not be read to verify their contents.",
+                ));
+                lines.push(Line::raw("Confirming discards all untracked files in this checkout (including any changed since preflight) while saving your Git checkpoint."));
+            }
             if *confirming_history_only {
                 lines.push(Line::raw(
                     "Discard workspace Git changes and save session history only?",
@@ -1694,7 +1708,10 @@ pub(crate) fn confirmation_body(
                         }
                         lines.push(Line::raw(format!("  Fix: {}", blocker.remedy)));
                     }
-                } else if !confirming_history_only {
+                } else if !confirming_history_only && !confirming_discard_all_untracked {
+                    if preflight.has_unreadable_untracked() {
+                        lines.push(Line::styled("Some untracked files could not be read, so their contents cannot be verified before discarding.", Style::default().fg(theme::palette().warning)));
+                    }
                     lines.push(Line::raw(
                         "Save a recovery copy and release the environment.",
                     ));

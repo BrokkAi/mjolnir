@@ -379,6 +379,7 @@ pub(crate) enum Confirmation {
         can_prompt: bool,
         resolving_blockers: bool,
         confirming_history_only: bool,
+        confirming_discard_all_untracked: bool,
     },
     /// Stop or restart asked for while the agent is mid-turn. An idle session
     /// stops without asking; this exists for the one case a mis-click costs
@@ -1903,6 +1904,7 @@ impl DashboardState {
             (
                 Confirmation::SuspendSession {
                     confirming_history_only: true,
+                    confirming_discard_all_untracked: false,
                     session_id,
                     preflight,
                     ..
@@ -1922,6 +1924,7 @@ impl DashboardState {
             (
                 mut confirmation @ Confirmation::SuspendSession {
                     confirming_history_only: true,
+                    confirming_discard_all_untracked: false,
                     ..
                 },
                 0,
@@ -1958,6 +1961,7 @@ impl DashboardState {
                         can_prompt,
                         resolving_blockers: true,
                         confirming_history_only: false,
+                        confirming_discard_all_untracked: false,
                     }));
                     DashboardAction::ResolveSuspendBlockers {
                         session_id,
@@ -1988,9 +1992,63 @@ impl DashboardState {
                         viewing_all_untracked: false,
                         resolving_blockers: false,
                         confirming_history_only: true,
+                        confirming_discard_all_untracked: false,
                     }));
                     DashboardAction::None
                 }
+            }
+            (
+                Confirmation::SuspendSession {
+                    confirming_discard_all_untracked: true,
+                    session_id,
+                    preflight: Some(preflight),
+                    ..
+                },
+                1,
+            ) => {
+                self.cancel_modal();
+                let mut consent = preflight.shown_consent();
+                consent.discard_untracked = mj_core::suspend_consent::UntrackedConsent::Any;
+                DashboardAction::Suspend {
+                    session_id,
+                    consent,
+                }
+            }
+            (
+                mut confirmation @ Confirmation::SuspendSession {
+                    confirming_discard_all_untracked: true,
+                    ..
+                },
+                0,
+            ) => {
+                if let Confirmation::SuspendSession {
+                    confirming_discard_all_untracked,
+                    ..
+                } = &mut confirmation
+                {
+                    *confirming_discard_all_untracked = false;
+                }
+                self.mode = Mode::Confirm(ConfirmDialog::new(confirmation));
+                DashboardAction::None
+            }
+            (
+                mut confirmation @ Confirmation::SuspendSession {
+                    preflight: Some(_),
+                    confirming_discard_all_untracked: false,
+                    ..
+                },
+                1,
+            ) if matches!(&confirmation, Confirmation::SuspendSession { preflight: Some(p), .. } if !p.has_blockers() && p.has_unreadable_untracked()) =>
+            {
+                if let Confirmation::SuspendSession {
+                    confirming_discard_all_untracked,
+                    ..
+                } = &mut confirmation
+                {
+                    *confirming_discard_all_untracked = true;
+                }
+                self.mode = Mode::Confirm(ConfirmDialog::new(confirmation));
+                DashboardAction::None
             }
             (
                 Confirmation::SuspendSession {

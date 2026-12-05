@@ -460,6 +460,26 @@ impl SuspendPreflight {
         !self.blockers.is_empty()
     }
 
+    pub fn has_unreadable_untracked(&self) -> bool {
+        !self.raw
+            && (self.untracked.iter().any(|entry| {
+                entry
+                    .identity
+                    .as_str()
+                    .starts_with(UNREADABLE_IDENTITY_PREFIX)
+            }) || self.nested_repositories.iter().any(|entry| {
+                entry
+                    .identity
+                    .as_str()
+                    .starts_with(UNREADABLE_IDENTITY_PREFIX)
+            }) || self.keep_dir_entries.iter().any(|entry| {
+                entry
+                    .identity
+                    .as_str()
+                    .starts_with(UNREADABLE_IDENTITY_PREFIX)
+            }))
+    }
+
     pub fn untracked_count(&self) -> usize {
         self.untracked.len()
             + self.nested_repositories.len()
@@ -726,6 +746,37 @@ mod tests {
 #[cfg(test)]
 mod unreadable_consent_tests {
     use super::*;
+
+    #[test]
+    fn suspend_consent_detects_unreadable_preflight_entries() {
+        for identity in ["readable", "unreadable:file"] {
+            for kind in 0..3 {
+                let mut p = SuspendPreflight::default();
+                let path = UntrackedPath {
+                    checkout: CheckoutKey::default(),
+                    path: "file".into(),
+                    bytes: 0,
+                    identity: FileIdentity::new(identity.into()),
+                };
+                match kind {
+                    0 => p.untracked.push(path),
+                    1 => p.nested_repositories.push(path),
+                    _ => p.keep_dir_entries.push(KeepDirEntry {
+                        checkout: path.checkout,
+                        path: path.path,
+                        bytes: path.bytes,
+                        identity: path.identity,
+                    }),
+                }
+                assert_eq!(
+                    p.has_unreadable_untracked(),
+                    identity.starts_with("unreadable:")
+                );
+                p.raw = true;
+                assert!(!p.has_unreadable_untracked());
+            }
+        }
+    }
 
     // Hard-won: #1765: shown consent cannot authorize an unverifiable identity.
     #[test]

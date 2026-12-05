@@ -970,11 +970,26 @@ mod tests {
         let mut session = super::super::tests::session("target", "project");
         session.state = SessionState::Running;
         save_session(&session).unwrap();
+        let parent = super::super::tests::session("parent", "project");
+        save_session(&parent).unwrap();
         let connection = open(&database_path()).unwrap();
+        let mut relation = super::super::tests::test_subagent("parent", "target");
+        relation.resume_with_parent = true;
+        connection.execute("INSERT INTO subagent_sessions(child_session_id,parent_session_id,request_key,record_json) VALUES ('target','parent','key',?1)", [serde_json::to_string(&relation).unwrap()]).unwrap();
+        let resume = || {
+            connection.query_row("SELECT json_extract(record_json, '$.resume_with_parent') FROM subagent_sessions WHERE child_session_id='target'", [], |row| row.get::<_, Option<bool>>(0)).unwrap().unwrap_or(false)
+        };
         let mut closing = session.clone();
         closing.state = SessionState::Closing;
         let save = |required| {
-            save_suspension_intent_with_origins(&closing, None, None, Default::default(), required)
+            save_suspension_intent_with_origins(
+                &closing,
+                None,
+                None,
+                Default::default(),
+                required,
+                Some(false),
+            )
         };
         connection.execute("INSERT INTO mailbox_outbox(event_key,target_session_id,event_json,wake,unpark,created_at) VALUES ('event','target','{}',1,0,'now')", []).unwrap();
         assert!(save(true).is_err());
@@ -982,6 +997,7 @@ mod tests {
             load_session_state("target").unwrap().unwrap(),
             SessionState::Running
         );
+        assert!(resume());
         connection
             .execute("DELETE FROM mailbox_outbox", [])
             .unwrap();
@@ -991,13 +1007,14 @@ mod tests {
             load_session_state("target").unwrap().unwrap(),
             SessionState::Running
         );
-        save(false).unwrap();
+        assert!(resume());
+        connection.execute("DELETE FROM startup_steps", []).unwrap();
+        save(true).unwrap();
+        assert!(!resume());
         assert_eq!(
             load_session_state("target").unwrap().unwrap(),
             SessionState::Closing
         );
-        connection.execute("DELETE FROM startup_steps", []).unwrap();
-        save(true).unwrap();
     }
 
     // Hard-won: #1765: closing and mailbox admission must share the writer transaction.

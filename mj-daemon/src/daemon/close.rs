@@ -143,7 +143,7 @@ impl RuntimeState {
                 &ProcessExecutor,
             )
             .await?;
-        self.persist_suspension_intent(session_id, None, Default::default(), false)
+        self.persist_suspension_intent(session_id, None, Default::default(), false, None)
             .await
             .map(drop)
     }
@@ -331,6 +331,7 @@ impl RuntimeState {
             mj_core::relay::protocol::AcceptedOrigin,
         >,
         require_idle_queues: bool,
+        resume_with_parent: Option<bool>,
     ) -> Result<SessionRecord> {
         let consent = consent.cloned();
         let previous = blocking({
@@ -370,6 +371,7 @@ impl RuntimeState {
                     consent.as_ref(),
                     accepted_origins,
                     require_idle_queues,
+                    resume_with_parent,
                 )?;
                 Ok(previous)
             }
@@ -627,44 +629,20 @@ impl RuntimeState {
                             && state.has_pending_startup_work(&session_id).await? {
                             return Err(mj_core::refusal::Refusal::precondition("cannot suspend: session has queued startup prompts; retry later or pass --interrupt").into());
                         }
-                        if invocation == SuspendInvocation::Parent {
-                            // Persist parent-resume eligibility before committing the
-                            // Closing intent so daemon restart during or right after child
-                            // suspension still resumes the child with its parent.
-                            let id = session_id.clone();
-                            blocking(move || {
-                                mj_controller::database::set_subagent_resume_with_parent(&id, true)
-                            })
-                            .await?;
-                        }
+                        let resume_with_parent = if invocation == SuspendInvocation::Parent {
+                            Some(true)
+                        } else if owned_child && invocation == SuspendInvocation::Standalone {
+                            Some(false)
+                        } else {
+                            None
+                        };
                         if fresh_admission && let Some(reservation) = &mut held_reservation {
                             reservation.seal_actor_admission().await?;
                         }
-                        let accepted_record = match state
-                            .persist_suspension_intent(&session_id, Some(&consent), accepted_origins, fresh_admission)
-                            .await
-                        {
-                            Ok(previous) => { state.request_close(&session_id); previous },
-                            Err(error) => {
-                                if invocation == SuspendInvocation::Parent {
-                                    let id = session_id.clone();
-                                    let _ = blocking(move || {
-                                        mj_controller::database::set_subagent_resume_with_parent(
-                                            &id, false,
-                                        )
-                                    })
-                                    .await;
-                                }
-                                return Err(error);
-                            }
-                        };
-                        if owned_child && invocation == SuspendInvocation::Standalone {
-                            let id = session_id.clone();
-                            blocking(move || {
-                                mj_controller::database::set_subagent_resume_with_parent(&id, false)
-                            })
+                        let accepted_record = state
+                            .persist_suspension_intent(&session_id, Some(&consent), accepted_origins, fresh_admission, resume_with_parent)
                             .await?;
-                        }
+                        state.request_close(&session_id);
                         drop(_startup_enqueue);
                         #[cfg(all(test, unix))]
                         super::tests::suspend_after_closing_test_hook().await;

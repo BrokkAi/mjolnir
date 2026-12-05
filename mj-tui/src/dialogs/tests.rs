@@ -951,6 +951,7 @@ fn golden_dashboard_dialogs() {
             viewing_all_untracked: false,
             resolving_blockers: false,
             confirming_history_only: false,
+            confirming_discard_all_untracked: false,
             can_prompt: true,
         }));
         assert_eq!(
@@ -2675,6 +2676,7 @@ fn suspend_safe_fix_enters_pending_state_and_refresh_requires_confirmation() {
         can_prompt: true,
         resolving_blockers: false,
         confirming_history_only: false,
+        confirming_discard_all_untracked: false,
     }));
     let preflight = mj_core::suspend_consent::SuspendPreflight {
         session_id: "session-1".into(),
@@ -2697,7 +2699,8 @@ fn suspend_safe_fix_enters_pending_state_and_refresh_requires_confirmation() {
     );
     assert!(
         matches!(&dashboard.mode, Mode::Confirm(dialog) if matches!(&dialog.confirmation, Confirmation::SuspendSession { resolving_blockers: true,
-                        confirming_history_only: false, preflight: None, .. }))
+                        confirming_history_only: false,
+                        confirming_discard_all_untracked: false, preflight: None, .. }))
     );
     let action = dashboard.apply_suspend_preflight(
         request_id,
@@ -2709,7 +2712,8 @@ fn suspend_safe_fix_enters_pending_state_and_refresh_requires_confirmation() {
     assert_eq!(action, DashboardAction::None);
     assert!(
         matches!(&dashboard.mode, Mode::Confirm(dialog) if matches!(&dialog.confirmation, Confirmation::SuspendSession { resolving_blockers: false,
-                        confirming_history_only: false, preflight: Some(_), .. }))
+                        confirming_history_only: false,
+                        confirming_discard_all_untracked: false, preflight: Some(_), .. }))
     );
     let Mode::Confirm(dialog) = &dashboard.mode else {
         panic!("confirmation");
@@ -2740,6 +2744,7 @@ fn suspend_history_only_requires_second_confirmation_and_back_returns_to_blocker
         can_prompt: true,
         resolving_blockers: false,
         confirming_history_only: false,
+        confirming_discard_all_untracked: false,
     };
     dashboard.activate_confirmation_button(confirmation.clone(), 0);
     assert!(matches!(dashboard.mode, Mode::Dashboard));
@@ -3261,6 +3266,7 @@ fn suspend_history_only_confirmation_preserves_interrupt() {
         can_prompt: true,
         resolving_blockers: false,
         confirming_history_only: true,
+        confirming_discard_all_untracked: false,
     }));
     dashboard.handle_key(key(KeyCode::Right));
     assert_eq!(
@@ -3274,4 +3280,96 @@ fn suspend_history_only_confirmation_preserves_interrupt() {
             },
         }
     );
+}
+
+// Hard-won: #1765: unreadable untracked files need explicit discard-all consent.
+#[test]
+fn suspend_unreadable_requires_discard_all_confirmation() {
+    use mj_core::suspend_consent::{
+        FileIdentity, GitOperation, GitOperationKind, OperationConsent, SuspendPreflight,
+        UntrackedConsent, UntrackedPath,
+    };
+    let operation = GitOperation {
+        checkout: Default::default(),
+        kind: GitOperationKind::Merge,
+    };
+    let preflight = SuspendPreflight {
+        untracked: vec![UntrackedPath {
+            checkout: Default::default(),
+            path: "secret".into(),
+            bytes: 0,
+            identity: FileIdentity::new("unreadable:secret".into()),
+        }],
+        operations: vec![operation.clone()],
+        interrupting: true,
+        ..Default::default()
+    };
+    let mut dashboard = dashboard_with_session(running_session());
+    dashboard.mode = Mode::Confirm(ConfirmDialog::new(Confirmation::SuspendSession {
+        session_id: "session-1".into(),
+        request_id: 1,
+        child_warning_titles: vec![],
+        preflight: Some(preflight),
+        viewing_all_untracked: false,
+        can_prompt: true,
+        resolving_blockers: false,
+        confirming_history_only: false,
+        confirming_discard_all_untracked: false,
+    }));
+    assert!(
+        drawn(&mut dashboard, 120, 30)
+            .join(" ")
+            .contains("contents cannot be verified")
+    );
+    let Mode::Confirm(dialog) = &dashboard.mode else {
+        panic!()
+    };
+    assert_eq!(
+        confirmation_buttons(&dialog.confirmation),
+        vec!["Cancel", "Discard all untracked…"]
+    );
+    dashboard.handle_key(key(KeyCode::Right));
+    assert_eq!(
+        dashboard.handle_key(key(KeyCode::Enter)),
+        DashboardAction::None
+    );
+    assert!(
+        drawn(&mut dashboard, 120, 30)
+            .join(" ")
+            .contains("Confirming discards all untracked")
+    );
+    let Mode::Confirm(dialog) = &dashboard.mode else {
+        panic!()
+    };
+    assert_eq!(
+        confirmation_buttons(&dialog.confirmation),
+        vec!["Back", "Discard all untracked and suspend"]
+    );
+    assert_eq!(
+        dashboard.handle_key(key(KeyCode::Enter)),
+        DashboardAction::None
+    );
+    let Mode::Confirm(dialog) = &dashboard.mode else {
+        panic!()
+    };
+    assert!(matches!(
+        dialog.confirmation,
+        Confirmation::SuspendSession {
+            confirming_discard_all_untracked: false,
+            ..
+        }
+    ));
+    dashboard.handle_key(key(KeyCode::Right));
+    dashboard.handle_key(key(KeyCode::Enter));
+    dashboard.handle_key(key(KeyCode::Right));
+    let DashboardAction::Suspend { consent, .. } = dashboard.handle_key(key(KeyCode::Enter)) else {
+        panic!()
+    };
+    assert_eq!(consent.discard_untracked, UntrackedConsent::Any);
+    assert_eq!(
+        consent.abort_operations,
+        OperationConsent::Shown(vec![operation])
+    );
+    assert!(consent.interrupt);
+    assert!(!consent.without_checkpoint && !consent.history_only);
 }
