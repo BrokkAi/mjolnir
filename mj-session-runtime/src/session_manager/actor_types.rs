@@ -34,6 +34,14 @@ pub enum StartingEvent {
     },
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SuspendLeaseSeal {
+    /// Verify idleness while keeping later submissions pending until admission resolves.
+    CheckIdle,
+    /// Durable admission succeeded; reject submissions as closing.
+    CommitClosing,
+}
+
 #[allow(clippy::large_enum_variant)] // Submit owns its relay command; the other requests are small.
 pub enum ActorCommand {
     Submit {
@@ -77,6 +85,7 @@ pub enum ActorCommand {
     /// which formatting the error to a string would destroy.
     SealSuspendLease {
         lease_id: u64,
+        mode: SuspendLeaseSeal,
         reply: oneshot::Sender<Result<()>>,
     },
     Lease {

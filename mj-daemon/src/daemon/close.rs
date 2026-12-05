@@ -637,7 +637,7 @@ impl RuntimeState {
                             None
                         };
                         if fresh_admission && let Some(reservation) = &mut held_reservation {
-                            reservation.seal_actor_admission().await?;
+                            reservation.check_actor_idle().await?;
                         }
                         let accepted_record = state
                             .persist_suspension_intent(&session_id, Some(&consent), accepted_origins, fresh_admission, resume_with_parent)
@@ -687,6 +687,11 @@ impl RuntimeState {
                                 }
                                 return Err(error);
                             }
+                        }
+                        if let Some(reservation) = &mut held_reservation
+                            && let Err(error) = reservation.commit_actor_closing().await
+                        {
+                            tracing::debug!(%session_id, error = format!("{error:#}"), "could not seal actor after suspend acceptance");
                         }
                         accepted.send_replace(Some(Ok(())));
                         let outcome = Box::pin(state.suspend_admitted(

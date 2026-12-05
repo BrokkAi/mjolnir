@@ -4931,7 +4931,11 @@ async fn seal_suspend_refuses_deferred_submit_and_rejects_later_submits() {
     let (reply, result) = oneshot::channel();
     actor
         .commands
-        .send(ActorCommand::SealSuspendLease { lease_id, reply })
+        .send(ActorCommand::SealSuspendLease {
+            lease_id,
+            mode: SuspendLeaseSeal::CheckIdle,
+            reply,
+        })
         .await
         .unwrap();
     let error = result.await.unwrap().unwrap_err().to_string();
@@ -4961,11 +4965,32 @@ async fn seal_suspend_refuses_deferred_submit_and_rejects_later_submits() {
         .commands
         .send(ActorCommand::SealSuspendLease {
             lease_id: lease.lease_id.unwrap(),
+            mode: SuspendLeaseSeal::CheckIdle,
             reply,
         })
         .await
         .unwrap();
     result.await.unwrap().unwrap();
+    let pending = submit_a_deferred_prompt(&actor).await;
+    let (reply, result) = oneshot::channel();
+    actor
+        .commands
+        .send(ActorCommand::SealSuspendLease {
+            lease_id: lease.lease_id.unwrap(),
+            mode: SuspendLeaseSeal::CommitClosing,
+            reply,
+        })
+        .await
+        .unwrap();
+    result.await.unwrap().unwrap();
+    assert!(
+        pending
+            .await
+            .unwrap()
+            .unwrap_err()
+            .message
+            .contains("session is closing")
+    );
     let (reply, result) = oneshot::channel();
     actor
         .commands
@@ -4988,6 +5013,41 @@ async fn seal_suspend_refuses_deferred_submit_and_rejects_later_submits() {
             .contains("session is closing")
     );
     drop(lease);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn seal_suspend_admission_failure_replays_deferred_submit() {
+    if std::env::var_os(DEFERRED_SUBMIT_TEST_CHILD).is_none() {
+        run_in_isolated_child(
+            DEFERRED_SUBMIT_TEST_CHILD,
+            "seal_suspend_admission_failure_replays_deferred_submit",
+        );
+        return;
+    }
+    let _writer = crate::database::install_isolated_test_writer();
+    fail_if_the_actor_stalls("suspend admission replay stalled");
+    let (actor, lease_id, connection) = lease_a_live_actor().await;
+    let (reply, result) = oneshot::channel();
+    actor
+        .commands
+        .send(ActorCommand::SealSuspendLease {
+            lease_id,
+            mode: SuspendLeaseSeal::CheckIdle,
+            reply,
+        })
+        .await
+        .unwrap();
+    result.await.unwrap().unwrap();
+    let response = submit_a_deferred_prompt(&actor).await;
+    actor
+        .releases
+        .send(ReturnedConnection {
+            lease_id,
+            connection: Some(Box::new(connection)),
+        })
+        .unwrap();
+    assert!(response.await.unwrap().unwrap() > 0);
 }
 
 #[cfg(unix)]

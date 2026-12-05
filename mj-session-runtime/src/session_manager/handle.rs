@@ -439,10 +439,24 @@ impl ManagedSessionHandle {
             .map_err(anyhow::Error::msg)
     }
 
-    pub async fn seal_suspend_lease(&self, lease_id: u64) -> Result<()> {
+    pub async fn check_suspend_lease_idle(&self, lease_id: u64) -> Result<()> {
+        self.seal_suspend_lease(lease_id, SuspendLeaseSeal::CheckIdle)
+            .await
+    }
+
+    pub async fn commit_suspend_lease_closing(&self, lease_id: u64) -> Result<()> {
+        self.seal_suspend_lease(lease_id, SuspendLeaseSeal::CommitClosing)
+            .await
+    }
+
+    async fn seal_suspend_lease(&self, lease_id: u64, mode: SuspendLeaseSeal) -> Result<()> {
         let (reply, response) = oneshot::channel();
         self.commands
-            .send(ActorCommand::SealSuspendLease { lease_id, reply })
+            .send(ActorCommand::SealSuspendLease {
+                lease_id,
+                mode,
+                reply,
+            })
             .await
             .context("session manager stopped")?;
         response.await.context("session manager stopped")?

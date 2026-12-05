@@ -2099,16 +2099,27 @@ async fn run_session_actor_inner(
                             );
                         }
                     }
-                    ActorCommand::SealSuspendLease { lease_id, reply } => {
+                    ActorCommand::SealSuspendLease {
+                        lease_id,
+                        mode,
+                        reply,
+                    } => {
                         let result = if lifecycle.active_lease.as_ref().map(|(id, _)| *id)
                             != Some(lease_id)
                         {
                             Err(anyhow::anyhow!("suspend lease is no longer active"))
-                        } else if !deferred_submits.is_empty() {
-                            Err(mj_core::refusal::Refusal::precondition("cannot suspend: session has queued prompts; retry later or pass --interrupt").into())
                         } else {
-                            lifecycle.suspend_sealed = true;
-                            Ok(())
+                            match mode {
+                                SuspendLeaseSeal::CheckIdle if !deferred_submits.is_empty() => Err(mj_core::refusal::Refusal::precondition("cannot suspend: session has queued prompts; retry later or pass --interrupt").into()),
+                                SuspendLeaseSeal::CheckIdle => Ok(()),
+                                SuspendLeaseSeal::CommitClosing => {
+                                    lifecycle.suspend_sealed = true;
+                                    for deferred in deferred_submits.drain(..) {
+                                        let _ = deferred.reply.send(Err("session is closing".into()));
+                                    }
+                                    Ok(())
+                                }
+                            }
                         };
                         let _ = reply.send(result);
                     }
