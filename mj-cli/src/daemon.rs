@@ -2,7 +2,8 @@
 use mj_controller::controller::ControllerStoreGuard;
 use mj_core::config::{ConfigLayout, DaemonRuntime, DataLayout};
 use mj_core::daemon_exit::{
-    DaemonExitRecord, daemon_exits_dir, format_exit_reason, read_daemon_exit_record,
+    DaemonExitRecord, daemon_exits_dir, daemon_launch_exit_record_path, format_exit_reason,
+    read_daemon_exit_record,
 };
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -985,6 +986,7 @@ async fn launch_daemon(
                 container: Some(launched),
                 service_unit: None,
                 service_pid_unknown: false,
+                launch_id: None,
             });
         }
     }
@@ -1113,6 +1115,7 @@ async fn launch_daemon(
                 container: None,
                 service_unit: launched.1,
                 service_pid_unknown: launched.2,
+                launch_id: Some(launch_id),
             })
         }
     })
@@ -2779,6 +2782,19 @@ pub async fn restart_daemon() -> Result<RestartedDaemon> {
 pub(crate) async fn restart_daemon_cancellable(
     cancelled: Arc<AtomicBool>,
 ) -> Result<RestartedDaemon> {
+    restart_daemon_cancellable_with(cancelled, host_daemon_login_environment).await
+}
+
+async fn restart_daemon_cancellable_with<F>(
+    cancelled: Arc<AtomicBool>,
+    discover: F,
+) -> Result<RestartedDaemon>
+where
+    F: Fn() -> Result<Option<mj_harness_install::login_environment::Environment>>
+        + Clone
+        + Send
+        + 'static,
+{
     mj_core::config::ensure_may_control_store(
         DataLayout::current().root(),
         "restart the Mjolnir daemon",
@@ -2800,11 +2816,12 @@ pub(crate) async fn restart_daemon_cancellable(
     let held = StartLockHeld::from(&startup);
     let mut prepared = PreparedDaemonLaunch::default();
     for attempt in 1..=RESTART_ATTEMPTS {
+        let mut stopped_existing = false;
         ensure!(
             !cancelled.load(Ordering::Relaxed),
             "daemon restart cancelled"
         );
-        prepared.resolve(host_daemon_login_environment).await?;
+        prepared.resolve(discover.clone()).await?;
         if let Err(error) = read_metadata_any()
             && daemon_not_running(&error).is_some()
             && let Some(record) = read_container_owner()?
@@ -2840,6 +2857,13 @@ pub(crate) async fn restart_daemon_cancellable(
                 Some(cancelled.clone()),
             )
             .await?;
+            stopped_existing = true;
+        }
+        if !stopped_existing {
+            ensure!(
+                !cancelled.load(Ordering::Relaxed),
+                "daemon restart cancelled"
+            );
         }
         let mut client = connect_or_start_prepared(&held, &mut prepared).await?;
         let status = client.status().await?;
@@ -2969,6 +2993,7 @@ struct LaunchedDaemon {
     container: Option<container::ContainerLaunch>,
     service_unit: Option<(String, PathBuf, ServiceEnvironment)>,
     service_pid_unknown: bool,
+    launch_id: Option<String>,
 }
 
 impl LaunchedDaemon {
@@ -3093,11 +3118,12 @@ impl LaunchedDaemon {
         let fallback_path = log_path.clone();
         let offset = self.log_offset;
         let pid = self.pid;
+        let launch_id = self.launch_id.clone();
         let output = mj_core::runtime::spawn_blocking(move || -> Result<(PathBuf, String)> {
             let directory = log_path
                 .parent()
                 .context("daemon stderr path has no parent")?;
-            let (diagnostics, exit) = launch_diagnostics(directory, pid)?;
+            let (diagnostics, exit) = launch_diagnostics(directory, launch_id.as_deref(), pid)?;
             let mut output = String::new();
             if let Some(path) = &diagnostics {
                 output.push_str(&launch_log_tail(path, 0)?);
@@ -3152,10 +3178,22 @@ impl LaunchedDaemon {
 
 fn launch_diagnostics(
     directory: &Path,
+    launch_id: Option<&str>,
     pid: u32,
 ) -> Result<(Option<PathBuf>, Option<DaemonExitRecord>)> {
     use mj_client::logging::daemon_log_path;
 
+    if let Some(id) = launch_id {
+        let path = daemon_launch_exit_record_path(&daemon_exits_dir(directory), id)?;
+        if let Ok(record) = read_daemon_exit_record(&path)
+            && record.launch_id.as_deref() == Some(id)
+        {
+            return Ok((daemon_log_path(directory, record.pid)?, Some(record)));
+        }
+    }
+    if pid == 0 {
+        return Ok((None, None));
+    }
     if let Some(path) = daemon_log_path(directory, pid)? {
         return Ok((Some(path), None));
     }
@@ -4360,6 +4398,45 @@ mod tests {
                 .await
                 .is_err()
         );
+    }
+
+    #[tokio::test]
+    async fn restart_cancelled_during_preparation_does_not_start_absent_daemon() {
+        const CHILD: &str = "MJ_TEST_CANCEL_RESTART_PREPARATION";
+        const TEST: &str =
+            "daemon::tests::restart_cancelled_during_preparation_does_not_start_absent_daemon";
+        if crate::test_support::rerun_in_isolated_child(CHILD, TEST) {
+            return;
+        }
+        fs::write(mj_core::config::config_path(), "version = 1\n").unwrap();
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let resolver_cancelled = cancelled.clone();
+        let (entered, received) = std::sync::mpsc::channel();
+        let restart = mj_core::runtime::spawn(restart_daemon_cancellable_with(
+            cancelled.clone(),
+            move || {
+                entered.send(()).unwrap();
+                let deadline = Instant::now() + Duration::from_secs(5);
+                while !resolver_cancelled.load(Ordering::Relaxed) {
+                    ensure!(Instant::now() < deadline, "test did not cancel preparation");
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                Ok(None)
+            },
+        ));
+        mj_core::runtime::spawn_blocking(move || received.recv_timeout(Duration::from_secs(5)))
+            .await
+            .unwrap()
+            .expect("restart did not enter preparation");
+        cancelled.store(true, Ordering::Relaxed);
+        let error = tokio::time::timeout(Duration::from_secs(5), restart)
+            .await
+            .expect("restart did not stop after cancellation")
+            .unwrap()
+            .unwrap_err();
+        assert!(format!("{error:#}").contains("daemon restart cancelled"));
+        assert!(!DataLayout::current().daemon_json().exists());
+        assert!(!DataLayout::current().daemon_launches_dir().exists());
     }
 
     #[cfg(unix)]
@@ -6020,6 +6097,7 @@ esac
             service_unit: None,
 
             service_pid_unknown: false,
+            launch_id: None,
         };
         let result: StartupOutcome<()> = tokio::time::timeout(
             Duration::from_secs(2),
@@ -6551,6 +6629,7 @@ esac
             service_unit: Some(("mj-daemon-test".into(), dir.path().into(), environment)),
 
             service_pid_unknown: true,
+            launch_id: None,
         };
         fs::write(&state, "LoadState=loaded\nActiveState=active\nJob=\n").unwrap();
         assert!(launched.is_alive().await);
@@ -6586,6 +6665,7 @@ esac
             service_unit: Some(("mj-daemon-test".into(), dir.path().into(), environment)),
 
             service_pid_unknown: true,
+            launch_id: None,
         };
         fs::write(&state, "not-found\n").unwrap();
         launched.stop_failed_service().await;
@@ -6613,6 +6693,7 @@ esac
             container: None,
             service_unit: Some(("mj-daemon-test".into(), dir.path().into(), environment)),
             service_pid_unknown: true,
+            launch_id: None,
         };
         for script in [
             "#!/bin/sh\n: > \"$MJ_TEST_REACHED\"; exec /bin/sleep 30\n",
@@ -6707,6 +6788,7 @@ esac
                 service_unit: Some((unit, dir.path().into(), environment)),
 
                 service_pid_unknown: true,
+                launch_id: None,
             };
             assert!(launched.is_alive().await);
         }
@@ -7277,6 +7359,7 @@ esac
             service_unit: None,
 
             service_pid_unknown: false,
+            launch_id: None,
         };
         let (path, output) = launched.output_since_launch(&stderr).await;
         assert_eq!(path, diagnostics);
@@ -7290,6 +7373,51 @@ esac
             launched.failure("startup timed out".into(), output, &path)
         );
         assert!(message.contains(&diagnostics.display().to_string()));
+    }
+
+    #[tokio::test]
+    async fn unknown_waiter_pid_uses_its_launch_exit_record_and_daemon_log() {
+        let directory = tempfile::tempdir().unwrap();
+        let logs = directory.path().join("logs");
+        fs::create_dir(&logs).unwrap();
+        let stderr = directory.path().join("daemon.log");
+        fs::write(&stderr, "").unwrap();
+        let diagnostics = logs.join("mj-daemon-20260930T000000.000Z-42.log");
+        fs::write(&diagnostics, "daemon startup failed").unwrap();
+        let id = "a".repeat(64);
+        let mut record = DaemonExitRecord {
+            schema: mj_core::daemon_exit::DAEMON_EXIT_SCHEMA,
+            pid: 42,
+            waiter_pid: Some(77),
+            launch_id: Some(id.clone()),
+            exited_at: String::new(),
+            exit_code: Some(3),
+            signal: None,
+            signal_name: None,
+            core_dumped: None,
+        };
+        let exit_dir = daemon_exits_dir(directory.path());
+        let record_path =
+            mj_core::daemon_exit::write_daemon_exit_record(&exit_dir, &record).unwrap();
+        let launched = LaunchedDaemon {
+            pid: 0,
+            log_offset: 0,
+            container: None,
+            service_unit: None,
+            service_pid_unknown: true,
+            launch_id: Some(id.clone()),
+        };
+        let (path, output) = launched.output_since_launch(&stderr).await;
+        assert_eq!(path, diagnostics);
+        assert!(output.contains("daemon startup failed"));
+        assert!(output.contains("exited with status 3"));
+
+        record.launch_id = Some("b".repeat(64));
+        fs::write(&record_path, serde_json::to_vec(&record).unwrap()).unwrap();
+        assert_eq!(
+            launch_diagnostics(directory.path(), Some(&id), 0).unwrap(),
+            (None, None)
+        );
     }
 
     #[cfg(unix)]
@@ -7313,6 +7441,7 @@ esac
             service_unit: None,
 
             service_pid_unknown: false,
+            launch_id: None,
         };
         let (path, output) = launched.output_since_launch(&stderr).await;
         child.kill().unwrap();
@@ -7333,6 +7462,7 @@ esac
             service_unit: None,
 
             service_pid_unknown: false,
+            launch_id: None,
         };
         let (path, output) = launched.output_since_launch(&stderr).await;
         assert_eq!(path, stderr);

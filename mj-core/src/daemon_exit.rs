@@ -60,15 +60,18 @@ pub fn daemon_exits_dir(data_dir: &Path) -> PathBuf {
     crate::config::DataLayout::at(data_dir).daemon_exits_dir()
 }
 
+pub fn daemon_launch_exit_record_path(exit_dir: &Path, launch_id: &str) -> Result<PathBuf> {
+    anyhow::ensure!(valid_launch_id(launch_id), "invalid daemon exit launch ID");
+    Ok(exit_dir.join(format!("launch-{launch_id}.json")))
+}
+
 pub fn write_daemon_exit_record(exit_dir: &Path, record: &DaemonExitRecord) -> Result<PathBuf> {
     crate::config::create_owner_only_directory(exit_dir)?;
-    let name = if let Some(id) = &record.launch_id {
-        anyhow::ensure!(valid_launch_id(id), "invalid daemon exit launch ID");
-        format!("launch-{id}.json")
+    let path = if let Some(id) = &record.launch_id {
+        daemon_launch_exit_record_path(exit_dir, id)?
     } else {
-        format!("{}.json", record.pid)
+        exit_dir.join(format!("{}.json", record.pid))
     };
-    let path = exit_dir.join(name);
     crate::config::atomic_write_existing(&path, &serde_json::to_vec(record)?)?;
     Ok(path)
 }
