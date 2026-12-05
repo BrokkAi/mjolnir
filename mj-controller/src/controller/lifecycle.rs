@@ -1914,18 +1914,27 @@ impl Controller {
         session_id: &str,
         executor: &(impl CommandExecutor + Sync),
     ) -> Result<bool> {
-        if !matches!(
-            self.state.checkout(session_id)?,
+        match self.state.checkout(session_id)? {
             mj_core::state::Checkout::ManagedWorktree { .. }
-                | mj_core::state::Checkout::ManagedWorkspace
-                | mj_core::state::Checkout::Attached { .. }
-        ) {
-            return Ok(false);
+            | mj_core::state::Checkout::ManagedWorkspace
+            | mj_core::state::Checkout::Attached { .. } => {
+                let attempt = OriginDeltaSuspend::load(self, session_id, executor)?;
+                Ok(attempt.already_quiescent()
+                    || attempt.request_recorded()
+                    || attempt.live_worker_mode(executor)?.is_none())
+            }
+            mj_core::state::Checkout::Borrowed { .. } => {
+                let (backend, worker_root) = self.worker_placement(session_id)?;
+                let liveness = super::worker_binary::probe_worker_liveness(
+                    executor,
+                    &backend,
+                    session_id,
+                    &worker_root,
+                )?;
+                Ok(liveness.status == 0
+                    && String::from_utf8_lossy(&liveness.stdout).trim() == "dead")
+            }
         }
-        let attempt = OriginDeltaSuspend::load(self, session_id, executor)?;
-        Ok(attempt.already_quiescent()
-            || attempt.request_recorded()
-            || attempt.live_worker_mode(executor)?.is_none())
     }
 
     #[allow(clippy::too_many_arguments)] // Session ownership is an explicit capability.

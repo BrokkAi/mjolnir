@@ -1646,7 +1646,7 @@ pub fn save_suspension_intent(
     ready_move: Option<&mj_core::state::MoveOperation>,
     consent: Option<&mj_core::suspend_consent::SuspendConsent>,
 ) -> Result<()> {
-    save_suspension_intent_with_origins(session, ready_move, consent, Default::default())
+    save_suspension_intent_with_origins(session, ready_move, consent, Default::default(), false)
 }
 
 pub fn save_suspension_intent_with_origins(
@@ -1654,6 +1654,7 @@ pub fn save_suspension_intent_with_origins(
     ready_move: Option<&mj_core::state::MoveOperation>,
     consent: Option<&mj_core::suspend_consent::SuspendConsent>,
     accepted_origins: std::collections::BTreeMap<String, mj_core::relay::protocol::AcceptedOrigin>,
+    require_idle_queues: bool,
 ) -> Result<()> {
     let mut session = session.clone();
     let ready_move = ready_move.cloned();
@@ -1670,6 +1671,14 @@ pub fn save_suspension_intent_with_origins(
         .transpose()?;
     submit_database_write("save suspension intent", move |connection| {
         let tx = connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        if require_idle_queues {
+            if super::startup::has_pending_startup_delivery_with(&tx, &session.id)? {
+                return Err(mj_core::refusal::Refusal::precondition("cannot suspend: session has queued startup prompts; retry later or pass --interrupt").into());
+            }
+            if super::mailbox::session_has_undelivered_mailbox_events_with(&tx, &session.id)? {
+                return Err(mj_core::refusal::Refusal::precondition("cannot suspend: session has undelivered mailbox events; retry later or pass --interrupt").into());
+            }
+        }
         let mut operation = super::session_move::load_move_operation_with(&tx, &session.id)?;
         if let Some(operation) = operation.as_mut() {
             if operation.is_resolved() {

@@ -1904,9 +1904,10 @@ pub(crate) fn registered_worktree_paths_scoped(
                         let checkout = registered
                             .parent()
                             .context("worktree registration has no checkout")?;
-                        if scope == WorktreeScope::InCloneOnly
-                            && !checkout.starts_with(repository)
+                        if !checkout.starts_with(repository)
                             && !checkout.starts_with(&top_level)
+                            && (scope == WorktreeScope::InCloneOnly
+                                || entry.path().join("locked").exists())
                         {
                             continue;
                         }
@@ -4325,6 +4326,100 @@ fn push_remote(
 #[cfg(test)]
 mod review_record_tests {
     use super::*;
+
+    // Hard-won: #1762: locked external worktrees do not require legacy Git to represent their paths.
+    #[cfg(unix)]
+    #[test]
+    fn legacy_git_locked_external_newline_worktree_is_ignored() {
+        struct LegacyGit;
+        impl GitCommandRunner for LegacyGit {
+            fn run(&self, path: &Path, command: &GitCommand) -> Result<crate::archive::GitOutput> {
+                if command.arguments == ["worktree", "list", "--porcelain", "-z"] {
+                    return Ok(crate::archive::GitOutput {
+                        status: 129,
+                        stdout: Vec::new(),
+                        stderr: Vec::new(),
+                    });
+                }
+                SystemGit.run(path, command)
+            }
+        }
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("repo");
+        fs::create_dir(&root).unwrap();
+        git_bytes(&SystemGit, &root, ["init", "-q"], &[], "init").unwrap();
+        let tree = empty_tree_id(&SystemGit, &root).unwrap();
+        let commit = SystemGit
+            .run(
+                &root,
+                &GitCommand {
+                    arguments: vec![
+                        "commit-tree".into(),
+                        tree.into(),
+                        "-m".into(),
+                        "initial".into(),
+                    ],
+                    env: [
+                        "GIT_AUTHOR_NAME",
+                        "GIT_AUTHOR_EMAIL",
+                        "GIT_COMMITTER_NAME",
+                        "GIT_COMMITTER_EMAIL",
+                    ]
+                    .into_iter()
+                    .map(|key| (key.into(), "test@example.test".into()))
+                    .collect(),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(commit.status, 0);
+        let commit = String::from_utf8(commit.stdout).unwrap();
+        git_bytes(
+            &SystemGit,
+            &root,
+            ["update-ref", "refs/heads/main", commit.trim()],
+            &[],
+            "update ref",
+        )
+        .unwrap();
+        let outside = temp.path().join("line\nbreak");
+        let add = SystemGit
+            .run(
+                &root,
+                &GitCommand {
+                    arguments: vec![
+                        "worktree".into(),
+                        "add".into(),
+                        "--detach".into(),
+                        outside.as_os_str().into(),
+                        commit.trim().into(),
+                    ],
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(add.status, 0);
+        let error =
+            discover_linked_worktrees_scoped(&LegacyGit, &root, WorktreeScope::IncludeExternalRoot)
+                .err()
+                .unwrap();
+        assert!(error.to_string().contains("upgrade Git to 2.36 or newer"));
+        let lock = SystemGit
+            .run(
+                &root,
+                &GitCommand {
+                    arguments: vec!["worktree".into(), "lock".into(), outside.as_os_str().into()],
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(lock.status, 0);
+        assert!(
+            discover_linked_worktrees_scoped(&LegacyGit, &root, WorktreeScope::IncludeExternalRoot)
+                .unwrap()
+                .is_empty()
+        );
+    }
 
     #[test]
     fn reviewed_tree_ref_points_to_the_reviewed_commit() {
