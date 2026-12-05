@@ -486,6 +486,8 @@ struct RecoveryState {
     ready: bool,
     closing: bool,
     exact_close: bool,
+    wrong_identity: u8, // none, profile, target
+    adopted_wrong_destination: bool,
     wrong_owner: bool,
     crashed: bool,
     recovered: bool,
@@ -499,6 +501,7 @@ enum RecoveryAction {
 }
 struct RecoveryModel {
     mutant: bool,
+    ignore_identity: bool,
 }
 impl Model for RecoveryModel {
     type State = RecoveryState;
@@ -509,17 +512,23 @@ impl Model for RecoveryModel {
             .flat_map(|phase| {
                 [false, true].into_iter().flat_map(move |ready| {
                     [false, true].into_iter().flat_map(move |closing| {
-                        [false, true].into_iter().filter_map(move |exact_close| {
-                            (!(ready && closing)).then_some(RecoveryState {
-                                phase,
-                                ready,
-                                closing,
-                                exact_close,
-                                wrong_owner: false,
-                                crashed: false,
-                                recovered: false,
-                                missing: false,
-                                lost_ready_destination: false,
+                        [false, true].into_iter().flat_map(move |exact_close| {
+                            [0, 1, 2].into_iter().filter_map(move |wrong_identity| {
+                                (!(ready && closing) && (ready || wrong_identity == 0)).then_some(
+                                    RecoveryState {
+                                        phase,
+                                        ready,
+                                        closing,
+                                        exact_close,
+                                        wrong_identity,
+                                        adopted_wrong_destination: false,
+                                        wrong_owner: false,
+                                        crashed: false,
+                                        recovered: false,
+                                        missing: false,
+                                        lost_ready_destination: false,
+                                    },
+                                )
                             })
                         })
                     })
@@ -565,9 +574,16 @@ impl Model for RecoveryModel {
                 } else {
                     SessionState::Stopped
                 };
+                let mut session = retained_source();
+                session.state = state;
+                if s.wrong_identity == 1 {
+                    session.last_profile = "different-profile".into();
+                } else if s.wrong_identity == 2 {
+                    session.target_template_id = "different-target".into();
+                }
                 let plan = recover(RecoveryImage {
                     operation: Some(&op),
-                    session_state: Some(state),
+                    session: Some(RecoverySession::Record(&session)),
                     exact_close_intent: Some(s.exact_close),
                 });
                 let expected_owner = if s.exact_close {
@@ -580,12 +596,19 @@ impl Model for RecoveryModel {
                 n.wrong_owner = plan.owner != Some(expected_owner);
                 let continuation = if self.mutant && op.phase == Transferring {
                     RecoveryContinuation::ExplicitRetry
+                } else if self.ignore_identity
+                    && plan.continuation == Some(RecoveryContinuation::ReadyDestinationMismatch)
+                {
+                    RecoveryContinuation::AdoptReadyDestination
                 } else {
                     plan.continuation.expect("operation and session supplied")
                 };
+                n.adopted_wrong_destination = s.wrong_identity != 0
+                    && continuation == RecoveryContinuation::AdoptReadyDestination;
                 n.missing = matches!(op.phase, Capturing | Transferring)
                     && continuation == RecoveryContinuation::ExplicitRetry;
                 n.lost_ready_destination = s.ready
+                    && s.wrong_identity == 0
                     && matches!(op.phase, Restoring | DestinationStarting)
                     && continuation != RecoveryContinuation::AdoptReadyDestination;
                 n.recovered = true;
@@ -605,6 +628,9 @@ impl Model for RecoveryModel {
             Property::always("ready_destination_adopted", |_, s: &RecoveryState| {
                 !s.lost_ready_destination
             }),
+            Property::always("wrong_destination_not_adopted", |_, s: &RecoveryState| {
+                !s.adopted_wrong_destination
+            }),
         ];
         properties.push(Property::always(
             "terminal_is_settled",
@@ -615,7 +641,10 @@ impl Model for RecoveryModel {
 }
 #[test]
 fn cross_target_recovery_phases_model() {
-    let model = RecoveryModel { mutant: false };
+    let model = RecoveryModel {
+        mutant: false,
+        ignore_identity: false,
+    };
     crate::model_check::assert_acyclic(&model);
     let checker = model.checker().spawn_bfs().join();
     println!(
@@ -627,10 +656,31 @@ fn cross_target_recovery_phases_model() {
 }
 #[test]
 fn missing_recovery_continuation_mutant() {
-    let checker = RecoveryModel { mutant: true }.checker().spawn_bfs().join();
+    let checker = RecoveryModel {
+        mutant: true,
+        ignore_identity: false,
+    }
+    .checker()
+    .spawn_bfs()
+    .join();
     println!(
         "{:?}",
         checker.assert_any_discovery("every_phase_has_continuation")
+    );
+}
+
+#[test]
+fn wrong_ready_destination_adopted_mutant() {
+    let checker = RecoveryModel {
+        mutant: false,
+        ignore_identity: true,
+    }
+    .checker()
+    .spawn_bfs()
+    .join();
+    println!(
+        "{:?}",
+        checker.assert_any_discovery("wrong_destination_not_adopted")
     );
 }
 
@@ -1586,6 +1636,7 @@ struct CompositeState {
     destination_partition_seen: bool,
     destination_running: bool,
     destination_owned: bool,
+    wrong_ready_identity: bool,
     queue_started: bool,
     queue_admitted: bool,
     queue_store_mask: u8,
@@ -1638,6 +1689,7 @@ enum CompositeAction {
     Drain,
     FinishLifecycle,
     Crash,
+    WrongReadyIdentity,
     Recover,
 }
 struct CompositeModel {
@@ -1703,6 +1755,7 @@ impl Model for CompositeModel {
                 destination_partition_seen: false,
                 destination_running: false,
                 destination_owned: false,
+                wrong_ready_identity: false,
                 queue_started: false,
                 queue_admitted: false,
                 queue_store_mask: 0,
@@ -1734,6 +1787,9 @@ impl Model for CompositeModel {
             actions.push(CompositeAction::DestinationReachable);
         }
         if s.recovering {
+            if s.stage == 3 && !s.wrong_ready_identity {
+                actions.push(CompositeAction::WrongReadyIdentity);
+            }
             if s.source_reachable && s.destination_reachable {
                 actions.push(CompositeAction::Recover);
             }
@@ -1997,28 +2053,50 @@ impl Model for CompositeModel {
                 n.crashed = true;
                 n.recovering = true;
             }
+            CompositeAction::WrongReadyIdentity => n.wrong_ready_identity = true,
             CompositeAction::Recover => {
-                let entry = recovery_entry(&op);
+                let mut session = retained_source();
+                session.state = if s.stage == 3 {
+                    SessionState::Running
+                } else {
+                    SessionState::Stopped
+                };
+                if s.wrong_ready_identity {
+                    session.last_profile = "different-profile".into();
+                }
+                let plan = recover(RecoveryImage {
+                    operation: Some(&op),
+                    session: Some(RecoverySession::Record(&session)),
+                    exact_close_intent: None,
+                });
                 if s.destination_owned {
-                    assert_eq!(entry, RecoveryEntry::DestinationOwned);
+                    assert_eq!(plan.entry, Some(RecoveryEntry::DestinationOwned));
                 }
                 if s.stage == 3 {
-                    assert_eq!(
-                        recovery_continuation(&op, SessionState::Running),
-                        RecoveryContinuation::AdoptReadyDestination
-                    );
-                    step(&mut op, Event::DestinationReady);
-                    n.queue_started = op.queue_admission_started;
-                    n.destination_owned = op.phase.destination_owns();
-                    n.stage = if destination_queue_may_continue(&op) {
-                        Self::stage(op.phase)
+                    if s.wrong_ready_identity {
+                        assert_eq!(
+                            plan.continuation,
+                            Some(RecoveryContinuation::ReadyDestinationMismatch)
+                        );
+                        n.stage = 9;
                     } else {
-                        9
-                    };
+                        assert_eq!(
+                            plan.continuation,
+                            Some(RecoveryContinuation::AdoptReadyDestination)
+                        );
+                        step(&mut op, Event::DestinationReady);
+                        n.queue_started = op.queue_admission_started;
+                        n.destination_owned = op.phase.destination_owns();
+                        n.stage = if destination_queue_may_continue(&op) {
+                            Self::stage(op.phase)
+                        } else {
+                            9
+                        };
+                    }
                 } else if s.stage == 2 {
                     assert_eq!(
-                        recovery_continuation(&op, SessionState::Stopped),
-                        RecoveryContinuation::RollBackDestination
+                        plan.continuation,
+                        Some(RecoveryContinuation::RollBackDestination)
                     );
                     n.stage = 1;
                 }
@@ -2457,7 +2535,15 @@ impl Model for InPlaceModel {
                 if s.new_store && !s.fence_new && (1..4).contains(&s.stage) {
                     n.stage = 6;
                 } else if s.stage == 4 {
-                    assert_eq!(in_place_recovery(&op), InPlaceRecovery::ReleaseDispatch);
+                    assert_eq!(
+                        recover(RecoveryImage {
+                            operation: Some(&op),
+                            session: Some(RecoverySession::State(SessionState::Running)),
+                            exact_close_intent: None,
+                        })
+                        .in_place,
+                        Some(InPlaceRecovery::ReleaseDispatch)
+                    );
                 } else if s.stage == 0 && s.hold {
                     assert_eq!(
                         classify_orphaned_in_place_move_hold(&self.hold(s).unwrap(), Some(&op)),
@@ -2709,6 +2795,7 @@ impl Model for SequenceModel {
                         | CompositeAction::FinishLifecycle
                         | CompositeAction::Complete
                         | CompositeAction::Crash
+                        | CompositeAction::WrongReadyIdentity
                         | CompositeAction::Recover
                 ) {
                     actions.push(SequenceAction::Cross(candidate));

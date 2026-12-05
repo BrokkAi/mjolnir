@@ -15,7 +15,7 @@ pub fn move_recovery_owner(
 ) -> Option<MoveRecoveryOwner> {
     recover(RecoveryImage {
         operation: None,
-        session_state: state,
+        session: state.map(RecoverySession::State),
         exact_close_intent: Some(exact_close_intent),
     })
     .owner
@@ -589,6 +589,7 @@ pub enum RecoveryContinuation {
     CancelBeforeInterruption,
     ResumeDestination,
     AdoptReadyDestination,
+    ReadyDestinationMismatch,
     RollBackDestination,
     RecoverCapture,
     ExplicitRetry,
@@ -846,9 +847,23 @@ pub fn validate_retry(
 /// A durable recovery image can be partial: store GC reads close ownership
 /// without decoding a Move, while the controller has the operation but has
 /// already had close ownership decided by the daemon.
+pub enum RecoverySession<'a> {
+    State(SessionState),
+    Record(&'a crate::state::SessionRecord),
+}
+
+impl RecoverySession<'_> {
+    fn state(&self) -> SessionState {
+        match self {
+            Self::State(state) => *state,
+            Self::Record(record) => record.state,
+        }
+    }
+}
+
 pub struct RecoveryImage<'a> {
     pub operation: Option<&'a crate::state::MoveOperation>,
-    pub session_state: Option<SessionState>,
+    pub session: Option<RecoverySession<'a>>,
     pub exact_close_intent: Option<bool>,
 }
 
@@ -863,17 +878,28 @@ pub struct RecoveryPlan {
 
 pub fn recover(image: RecoveryImage<'_>) -> RecoveryPlan {
     let operation = image.operation;
+    let state = image.session.as_ref().map(RecoverySession::state);
+    let continuation = operation.zip(state).map(|(op, state)| {
+        let continuation = recovery_continuation(op, state);
+        if continuation == RecoveryContinuation::AdoptReadyDestination
+            && let Some(RecoverySession::Record(session)) = image.session.as_ref()
+            && (Some(&session.last_profile) != op.selection.profile_id.as_ref()
+                || Some(&session.target_template_id) != op.selection.target_template_id.as_ref())
+        {
+            RecoveryContinuation::ReadyDestinationMismatch
+        } else {
+            continuation
+        }
+    });
     RecoveryPlan {
         owner: image
             .exact_close_intent
-            .map(|close| recovery_owner(image.session_state, close)),
+            .map(|close| recovery_owner(state, close)),
         entry: operation.map(recovery_entry),
-        continuation: operation
-            .zip(image.session_state)
-            .map(|(op, state)| recovery_continuation(op, state)),
+        continuation,
         in_place: operation.filter(|op| op.in_place).map(in_place_recovery),
         needs_final_capture_probe: operation
-            .zip(image.session_state)
+            .zip(state)
             .is_some_and(|(op, state)| recovery_needs_final_capture_probe(op, state)),
     }
 }

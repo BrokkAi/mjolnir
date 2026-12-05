@@ -3404,9 +3404,9 @@ impl Controller {
             // (which also sets `queue_admission_started`) routes to the
             // idempotent release handler rather than cross-target
             // `admit_move_queue`.
-            use mj_core::state::move_machine::{RecoveryImage, recover};
+            use mj_core::state::move_machine::{RecoveryImage, RecoverySession, recover};
             let recovery = recover(RecoveryImage {
-                operation: Some(&operation), session_state: Some(session.state), exact_close_intent: None,
+                operation: Some(&operation), session: Some(RecoverySession::Record(&session)), exact_close_intent: None,
             });
             if recovery.entry == Some(mj_core::state::move_machine::RecoveryEntry::InPlace) {
                 let session = self.state.sessions[&id].clone();
@@ -3635,7 +3635,7 @@ impl Controller {
             }
             use mj_core::state::move_machine::RecoveryContinuation;
             match recover(RecoveryImage {
-                operation: Some(&operation), session_state: Some(session.state), exact_close_intent: None,
+                operation: Some(&operation), session: Some(RecoverySession::Record(&session)), exact_close_intent: None,
             }).continuation.expect("recovery continuation") {
                 RecoveryContinuation::ResumeCapture =>
                 {
@@ -3672,11 +3672,10 @@ impl Controller {
                     restore_move_queue_hold(&operation);
                     self.admit_move_queue(&mut operation, executor).await
                 }
-                RecoveryContinuation::AdoptReadyDestination =>
+                continuation @ (RecoveryContinuation::AdoptReadyDestination | RecoveryContinuation::ReadyDestinationMismatch) =>
                 {
                     self.cleanup_move_granted_keys(&mut operation, executor);
-                    ensure!(Some(&session.last_profile) == operation.selection.profile_id.as_ref()
-                        && Some(&session.target_template_id) == operation.selection.target_template_id.as_ref(),
+                    ensure!(continuation == RecoveryContinuation::AdoptReadyDestination,
                         "ready destination does not match the move intent");
                     mj_core::state::move_machine::step(&mut operation, mj_core::state::move_machine::Event::DestinationIdentified { session: &session });
                     mj_core::state::move_machine::step(&mut operation, mj_core::state::move_machine::Event::DestinationReady);
