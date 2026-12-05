@@ -349,6 +349,18 @@ impl RuntimeStateOwner {
         self.relay_sessions.contains(session_id)
     }
 
+    /// The native conversation each connected worker's relay journal owns now,
+    /// by session id. A record's `native_session_id` names the identity as of
+    /// the last lifecycle handoff, so a session that ran `/clear` since owns
+    /// two conversations, and a reader that must recognize the one it is in
+    /// takes the union of the two.
+    pub(super) fn live_native_session_ids(&self) -> BTreeMap<String, String> {
+        mj_client::daemon::live_native_session_ids(&self.sessions)
+            .into_iter()
+            .filter(|(session_id, _)| self.runs_relay_actor(session_id))
+            .collect()
+    }
+
     pub(super) fn seed_materialized(
         &mut self,
         seed: BTreeMap<String, mj_client::daemon::RuntimeMaterializedSession>,

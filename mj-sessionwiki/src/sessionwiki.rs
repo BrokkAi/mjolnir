@@ -96,7 +96,7 @@ struct Sessions {
 }
 
 impl Sessions {
-    fn of(state: &State, config: Option<&Config>) -> Self {
+    fn of(state: &State, config: Option<&Config>, live_native_ids: &LiveNativeIds) -> Self {
         let activity = live_tokens(state);
         let activity_error = activity.is_err();
         let live = activity.unwrap_or_else(|error| {
@@ -105,7 +105,7 @@ impl Sessions {
         });
         Self {
             records: state.sessions.clone(),
-            ownership: top_level::Snapshot::from_state(state),
+            ownership: top_level::Snapshot::from_state(state, live_native_ids),
             project_directories: project_directories_of(state, config),
             live,
             activity_error,
@@ -198,12 +198,32 @@ fn live_tokens(state: &State) -> Result<BTreeMap<String, i64>> {
         .collect())
 }
 
+/// The native conversation each live worker's relay journal owns now, by
+/// Mjolnir session id. A record's `native_session_id` names the identity as of
+/// the last lifecycle handoff; a `/clear` starts another that only the worker
+/// knows until the next handoff, and both belong to the session. Empty for a
+/// caller that only reads the store.
+pub type LiveNativeIds = BTreeMap<String, String>;
+
+/// Reads [`LiveNativeIds`] when a sync pass needs them. A pass walks every
+/// store and can take minutes, so the indexer asks again rather than keeping
+/// the answer it had when the pass started.
+pub type LiveNativeIdsSource = Arc<dyn Fn() -> LiveNativeIds + Send + Sync>;
+
+/// The source behind a caller that runs no workers of its own.
+pub fn no_live_native_ids() -> LiveNativeIdsSource {
+    Arc::new(LiveNativeIds::new)
+}
+
 /// Mjolnir's sessions, as SessionWiki sees them.
 pub struct MjolnirAdapter {
     sessions_dir: PathBuf,
     sessions: std::sync::Mutex<Sessions>,
     /// Re-read controller state when the indexer reaches this adapter.
     reload: bool,
+    /// Where the live workers' native conversations come from, asked again on
+    /// every reload.
+    live_native_ids: LiveNativeIdsSource,
     #[cfg(test)]
     database_path: Option<PathBuf>,
 }
@@ -211,11 +231,12 @@ pub struct MjolnirAdapter {
 impl MjolnirAdapter {
     /// A fixed view of the given state, which is what a caller with a state in
     /// hand wants.
-    pub fn from_state(state: &State) -> Self {
+    pub fn from_state(state: &State, live_native_ids: LiveNativeIdsSource) -> Self {
         Self {
             sessions_dir: mj_core::config::DataLayout::current().sessions_dir(),
-            sessions: std::sync::Mutex::new(Sessions::of(state, None)),
+            sessions: std::sync::Mutex::new(Sessions::of(state, None, &live_native_ids())),
             reload: false,
+            live_native_ids,
             #[cfg(test)]
             database_path: None,
         }
@@ -223,11 +244,16 @@ impl MjolnirAdapter {
 
     /// A fixed view that can resolve bundle-backed session directories from
     /// the configuration snapshot paired with the state.
-    pub fn from_state_with_config(state: &State, config: &Config) -> Self {
+    pub fn from_state_with_config(
+        state: &State,
+        config: &Config,
+        live_native_ids: LiveNativeIdsSource,
+    ) -> Self {
         Self {
             sessions_dir: mj_core::config::DataLayout::current().sessions_dir(),
-            sessions: std::sync::Mutex::new(Sessions::of(state, Some(config))),
+            sessions: std::sync::Mutex::new(Sessions::of(state, Some(config), &live_native_ids())),
             reload: false,
+            live_native_ids,
             #[cfg(test)]
             database_path: None,
         }
@@ -241,10 +267,10 @@ impl MjolnirAdapter {
     /// during that walk would be indexed with no record: no project, no start
     /// time, and the title guessed from the first prompt. Their checkpoints do
     /// not change afterwards, so nothing would ever correct them.
-    pub fn reloading(state: &State) -> Self {
+    pub fn reloading(state: &State, live_native_ids: LiveNativeIdsSource) -> Self {
         Self {
             reload: true,
-            ..Self::from_state(state)
+            ..Self::from_state(state, live_native_ids)
         }
     }
 
@@ -288,7 +314,7 @@ impl MjolnirAdapter {
                     .sessions
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner) =
-                    Sessions::of(&state, Some(&config))
+                    Sessions::of(&state, Some(&config), &(self.live_native_ids)())
             }
             Err(error) => {
                 tracing::warn!(%error, "could not refresh session records for SessionWiki")
@@ -966,6 +992,8 @@ struct Indexer {
     updates: tokio::sync::watch::Sender<WikiSyncState>,
     notify: tokio::sync::Notify,
     native_scan_cache: crate::import::NativeScanCache,
+    /// The live workers' native conversations, asked at each pass.
+    live_native_ids: LiveNativeIdsSource,
     completed: tokio::sync::watch::Sender<u64>,
 }
 
@@ -1020,6 +1048,7 @@ impl Default for Indexer {
             }),
             notify: tokio::sync::Notify::new(),
             native_scan_cache: crate::import::NativeScanCache::default(),
+            live_native_ids: no_live_native_ids(),
             completed: tokio::sync::watch::channel(0).0,
         }
     }
@@ -1027,8 +1056,15 @@ impl Default for Indexer {
 
 impl WikiIndexer {
     pub fn spawn() -> Self {
+        Self::spawn_with_live_native_ids(no_live_native_ids())
+    }
+
+    /// The same, with the live workers' native conversations a pass classifies
+    /// rows by. A store-only caller wants [`Self::spawn`].
+    pub fn spawn_with_live_native_ids(live_native_ids: LiveNativeIdsSource) -> Self {
         let inner = Arc::new(Indexer {
             native_scan_cache: crate::import::NativeScanCache::shared(),
+            live_native_ids,
             ..Indexer::default()
         });
         if let Ok(handle) = tokio::runtime::Handle::try_current() {
@@ -1306,7 +1342,11 @@ fn sync_blocking(
     // store for many minutes, and a just-closed session should not wait on it.
     // Cleanup and enumeration use one ownership snapshot. Native discovery
     // happens afterwards, so it cannot make this snapshot stale before use.
-    let mjolnir = Arc::new(MjolnirAdapter::from_state_with_config(&state, &config));
+    let mjolnir = Arc::new(MjolnirAdapter::from_state_with_config(
+        &state,
+        &config,
+        Arc::clone(&owner.live_native_ids),
+    ));
     let owned: Vec<Box<dyn Adapter>> = vec![Box::new(SharedMjolnirAdapter(Arc::clone(&mjolnir)))];
     let ownership = mjolnir
         .sessions
@@ -1858,7 +1898,7 @@ fn unindexed_session(root: &str) -> Result<Vec<String>> {
         return Ok(Vec::new());
     }
     unindexed(
-        &MjolnirAdapter::from_state_with_config(&state, &config),
+        &MjolnirAdapter::from_state_with_config(&state, &config, no_live_native_ids()),
         &[root.to_owned()],
     )
 }
@@ -1919,7 +1959,7 @@ fn capture_sessions(session_ids: &[String]) -> Result<Vec<CapturedSession>> {
     let (config, state) =
         load_config_and_state().context("load controller state to index a destroyed session")?;
     capture_sessions_from(
-        &MjolnirAdapter::from_state_with_config(&state, &config),
+        &MjolnirAdapter::from_state_with_config(&state, &config, no_live_native_ids()),
         session_ids,
     )
 }
@@ -2171,6 +2211,7 @@ pub fn query_rows(
     limit: usize,
     live: &BTreeSet<String>,
     include_tool_matches: bool,
+    live_native_ids: &LiveNativeIds,
 ) -> Result<Vec<WikiRow>> {
     let limit = limit.clamp(1, MAX_WIKI_LIMIT);
     let Some(connection) = readable_index()? else {
@@ -2179,7 +2220,7 @@ pub fn query_rows(
         // says which.
         return Ok(Vec::new());
     };
-    let ownership = top_level::current_snapshot()?;
+    let ownership = top_level::current_snapshot(live_native_ids)?;
     let cache = crate::import::NativeScanCache::shared();
     // Rows skipped as unclassifiable are logged by the visibility; the
     // listing itself has no place to carry notices.
@@ -2362,7 +2403,11 @@ const TEXT_SEARCH_MESSAGE_LIMIT: i64 = 20_000;
 /// term, ignoring case; quotes group phrases. User matches take precedence over
 /// agent matches. Tool messages never match. Runs SQLite work, so callers on the async
 /// runtime wrap it in `spawn_blocking`.
-pub fn session_text_matches(query: &str, live: &BTreeSet<String>) -> Result<Vec<SessionTextMatch>> {
+pub fn session_text_matches(
+    query: &str,
+    live: &BTreeSet<String>,
+    live_native_ids: &LiveNativeIds,
+) -> Result<Vec<SessionTextMatch>> {
     let query = query.trim();
     if query.is_empty() {
         return Ok(Vec::new());
@@ -2370,7 +2415,7 @@ pub fn session_text_matches(query: &str, live: &BTreeSet<String>) -> Result<Vec<
     let Some(connection) = readable_index()? else {
         return Ok(Vec::new());
     };
-    let ownership = top_level::current_snapshot()?;
+    let ownership = top_level::current_snapshot(live_native_ids)?;
     text_matches_in(&connection, query, live, &ownership)
 }
 
@@ -2523,11 +2568,15 @@ fn named_like(
 }
 
 /// The briefing for one indexed session, or `None` when the id names none.
-pub fn brief(id: &str, max_chars: usize) -> Result<Option<String>> {
+pub fn brief(
+    id: &str,
+    max_chars: usize,
+    live_native_ids: &LiveNativeIds,
+) -> Result<Option<String>> {
     let Some(connection) = readable_index()? else {
         return Ok(None);
     };
-    let ownership = top_level::current_snapshot()?;
+    let ownership = top_level::current_snapshot(live_native_ids)?;
     let cache = crate::import::NativeScanCache::shared();
     let Some(row) = visible_row_by_id(&connection, id, &ownership, &cache)? else {
         return Ok(None);
@@ -2551,11 +2600,12 @@ pub fn transcript_hits(
     query: &str,
     context_messages: usize,
     per_message_chars: usize,
+    live_native_ids: &LiveNativeIds,
 ) -> Result<Option<WikiHitTranscript>> {
     let Some(connection) = readable_index()? else {
         return Ok(None);
     };
-    let ownership = top_level::current_snapshot()?;
+    let ownership = top_level::current_snapshot(live_native_ids)?;
     let cache = crate::import::NativeScanCache::shared();
     let Some(row) = visible_row_by_id(&connection, id, &ownership, &cache)? else {
         return Ok(None);
@@ -2717,11 +2767,14 @@ pub struct ArchivedSession {
 }
 
 /// Load one indexed session for restore, or `None` when the id names none.
-pub fn archived_session(id: &str) -> Result<Option<ArchivedSession>> {
+pub fn archived_session(
+    id: &str,
+    live_native_ids: &LiveNativeIds,
+) -> Result<Option<ArchivedSession>> {
     let Some(connection) = readable_index()? else {
         return Ok(None);
     };
-    let ownership = top_level::current_snapshot()?;
+    let ownership = top_level::current_snapshot(live_native_ids)?;
     let cache = crate::import::NativeScanCache::shared();
     let Some(row) = visible_row_by_id(&connection, id, &ownership, &cache)? else {
         return Ok(None);
@@ -3387,11 +3440,12 @@ pub fn wiki_continuation(
 pub fn wiki_session(
     wiki_id: &str,
     known_sessions: &BTreeSet<String>,
+    live_native_ids: &LiveNativeIds,
 ) -> Result<Option<WikiSessionInfo>> {
     let Some(connection) = readable_index()? else {
         return Ok(None);
     };
-    let ownership = top_level::current_snapshot()?;
+    let ownership = top_level::current_snapshot(live_native_ids)?;
     let cache = crate::import::NativeScanCache::shared();
     wiki_session_from(&connection, wiki_id, known_sessions, &ownership, &cache)
 }
@@ -3789,6 +3843,7 @@ mod tests {
         }
         MjolnirAdapter {
             sessions_dir: directory.to_path_buf(),
+            live_native_ids: no_live_native_ids(),
             sessions: std::sync::Mutex::new(Sessions {
                 records,
                 ownership: top_level::Snapshot::default(),
@@ -3810,13 +3865,14 @@ mod tests {
     fn adapter_for_state(directory: &Path, state: &State, config: &Config) -> MjolnirAdapter {
         let sessions = Sessions {
             records: state.sessions.clone(),
-            ownership: top_level::Snapshot::from_state(state),
+            ownership: top_level::Snapshot::from_state(state, &LiveNativeIds::new()),
             project_directories: project_directories_of(state, Some(config)),
             live: BTreeMap::new(),
             activity_error: false,
         };
         MjolnirAdapter {
             sessions_dir: directory.to_path_buf(),
+            live_native_ids: no_live_native_ids(),
             sessions: std::sync::Mutex::new(sessions),
             reload: false,
             #[cfg(test)]
@@ -4116,7 +4172,7 @@ mod tests {
         let activity = crate::database::load_transcribed_session_activity_from(&database).unwrap();
         let sessions = Sessions {
             records: state.sessions.clone(),
-            ownership: top_level::Snapshot::from_state(&state),
+            ownership: top_level::Snapshot::from_state(&state, &LiveNativeIds::new()),
             project_directories: project_directories_of(&state, None),
             live: activity
                 .into_iter()
@@ -4126,6 +4182,7 @@ mod tests {
         };
         let source = MjolnirAdapter {
             sessions_dir: directory.path().into(),
+            live_native_ids: no_live_native_ids(),
             sessions: std::sync::Mutex::new(sessions),
             reload: false,
             database_path: Some(database),
@@ -5683,7 +5740,7 @@ mod tests {
             }
             .into(),
         );
-        let ownership = top_level::Snapshot::from_state(&state);
+        let ownership = top_level::Snapshot::from_state(&state, &LiveNativeIds::new());
         let ids_for_paths: Vec<String> = paths
             .iter()
             .map(|path| {
@@ -5790,6 +5847,47 @@ mod tests {
             &crate::import::NativeScanCache::new(),
         );
         assert!(child_brief.unwrap_err().to_string().contains("not found"));
+
+        // The child ran `/clear`: its record names the conversation from
+        // before, and its worker's journal owns the one it is in now. The
+        // record alone leaves the second transcript to be listed as its own.
+        let cleared_native_id = "00000000-0000-4000-8000-000000000005";
+        let cleared_path = project.join(format!("{cleared_native_id}.jsonl"));
+        std::fs::write(
+            &cleared_path,
+            transcript("2026-10-02T00:00:00Z", "quokka after the clear", false),
+        )
+        .unwrap();
+        sessionwiki::index::sync_with(
+            &mut connection,
+            &[Box::new(sessionwiki::adapters::ClaudeCode::in_home(
+                home.path().to_owned(),
+            ))],
+            None,
+        )
+        .unwrap();
+        let by_id_with = |ownership: &top_level::Snapshot, id: &str| -> Vec<String> {
+            query_rows_with_snapshot_for_test(id, 10, false, ownership)
+                .unwrap()
+                .into_iter()
+                .map(|row| row.id)
+                .collect()
+        };
+        assert_eq!(
+            by_id_with(&ownership, cleared_native_id).len(),
+            1,
+            "the record alone does not own the conversation after the clear"
+        );
+        let cleared = top_level::Snapshot::from_state(
+            &state,
+            &LiveNativeIds::from([(mj_child_id.to_owned(), cleared_native_id.to_owned())]),
+        );
+        assert!(
+            by_id_with(&cleared, cleared_native_id).is_empty(),
+            "the conversation the child's worker owns is the child's too"
+        );
+        // The union keeps the conversation the record names.
+        assert!(by_id_with(&cleared, "00000000-0000-4000-8000-000000000003").is_empty());
     }
 
     #[test]

@@ -786,6 +786,7 @@ pub(crate) fn merged_resume_rows(
     history: &HistoryLoad,
     profiles: &[ImportProfileOption],
     wiki: &[WikiRow],
+    live_native_ids: &BTreeMap<String, String>,
 ) -> Vec<ResumeRow> {
     // Until the daemon answers, nothing says which stopped sessions exist or
     // which native sessions Mjolnir already holds, so the Mjolnir and Import
@@ -808,6 +809,13 @@ pub(crate) fn merged_resume_rows(
         // native file of a session Hel is running now must not be offered as
         // a second import.
         if let Some(native_session_id) = &session.native_session_id {
+            adopted.insert((session.harness_kind, native_session_id.clone()));
+        }
+        // The record names the conversation as of the last lifecycle handoff.
+        // While its worker runs, the journal owns the current one, which a
+        // `/clear` started without the daemon; that conversation is the
+        // session's too, so it is not offered as a second import.
+        if let Some(native_session_id) = live_native_ids.get(&session.id) {
             adopted.insert((session.harness_kind, native_session_id.clone()));
         }
         // The record names one native thread, but a `/clear` starts another
@@ -1036,6 +1044,7 @@ fn build_resume_rows(
     state: &State,
     dialog: &ResumeRowsQuery,
     checkpoint_archive_sizes: &BTreeMap<String, Option<u64>>,
+    live_native_ids: &BTreeMap<String, String>,
 ) -> (Vec<ResumeRow>, [usize; ResumeTab::COUNT]) {
     let searching = !dialog.search.is_empty();
     let merged = merged_resume_rows(
@@ -1044,6 +1053,7 @@ fn build_resume_rows(
         &dialog.history,
         &dialog.profiles,
         &dialog.wiki,
+        live_native_ids,
     );
     // Counted before the tab filter: the other tabs' hits are already ranked
     // here, and throwing them away is what hid where a query matched.
@@ -1156,6 +1166,9 @@ pub struct ResumeRowsBuild {
     attention: Arc<HashMap<String, crate::AttentionLevel>>,
     activity: Arc<HashMap<String, u64>>,
     workspaces: BTreeMap<String, String>,
+    /// The native conversation each connected worker's relay journal owns now,
+    /// by session id, as the runtime feed published it.
+    live_native_ids: BTreeMap<String, String>,
 }
 
 #[cfg_attr(test, derive(Clone))]
@@ -1273,7 +1286,13 @@ impl ResumeRowsBuild {
         {
             (Vec::new(), [0; ResumeTab::COUNT])
         } else {
-            build_resume_rows(&self.config, &self.state, dialog, &self.sizes)
+            build_resume_rows(
+                &self.config,
+                &self.state,
+                dialog,
+                &self.sizes,
+                &self.live_native_ids,
+            )
         };
         let live = if dialog.tab == ResumeTab::Live || !dialog.search.is_empty() {
             self.live_rows()
@@ -1342,7 +1361,12 @@ impl DashboardState {
     }
 
     /// Capture the newest inputs only when no other build is outstanding.
-    pub fn take_resume_rows_build(&mut self) -> Option<ResumeRowsBuild> {
+    /// `live_native_ids` is what the runtime feed says each connected worker's
+    /// journal owns now, which no record carries until the next handoff.
+    pub fn take_resume_rows_build(
+        &mut self,
+        live_native_ids: BTreeMap<String, String>,
+    ) -> Option<ResumeRowsBuild> {
         if resume_dialog(&self.mode).is_some()
             && self
                 .resume_facts_inputs
@@ -1371,6 +1395,7 @@ impl DashboardState {
             attention,
             activity,
             workspaces: self.workspace_names.clone(),
+            live_native_ids,
         };
         self.resume_build_dirty = false;
         self.resume_build_in_flight = Some(build.generation);
@@ -1445,7 +1470,7 @@ impl DashboardState {
 
     #[cfg(test)]
     fn finish_resume_rows_for_test(&mut self) {
-        if let Some(build) = self.take_resume_rows_build() {
+        if let Some(build) = self.take_resume_rows_build(BTreeMap::new()) {
             let generation = build.generation;
             self.apply_resume_rows_build(generation, Ok(build.build()));
         }

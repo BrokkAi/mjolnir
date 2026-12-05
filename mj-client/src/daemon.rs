@@ -639,6 +639,35 @@ impl RuntimeSessionView {
             error: view.error,
         }
     }
+
+    /// The native conversation this session's worker holds now, or `None`
+    /// while no worker is connected. A record's `native_session_id` names the
+    /// identity as of the last lifecycle handoff; while a worker runs, its
+    /// relay journal owns the current one, which a `/clear` or an unused-thread
+    /// replacement changes without the daemon.
+    pub fn live_native_session_id(&self) -> Option<&str> {
+        if !self.connected {
+            return None;
+        }
+        self.operational.as_ref()?.native_session_id.as_deref()
+    }
+}
+
+/// The native conversation each connected worker's relay journal owns now, by
+/// session id. A session that owns a conversation is recognized by either this
+/// ID or its record's, never by one instead of the other.
+pub fn live_native_session_ids(
+    views: &mj_core::snapshot_map::SnapshotMap<String, RuntimeSessionView>,
+) -> std::collections::BTreeMap<String, String> {
+    views
+        .iter()
+        .filter_map(|(session_id, view)| {
+            Some((
+                session_id.clone(),
+                view.live_native_session_id()?.to_owned(),
+            ))
+        })
+        .collect()
 }
 
 /// Something the daemon did on its own that a surface should report once.

@@ -405,7 +405,9 @@ fn query(
     let mut connection = super::readable_index()?.with_context(super::unreadable_reason)?;
     connection.busy_timeout(Duration::from_secs(2))?;
     budget.install(&mut connection)?;
-    let ownership = super::top_level::current_snapshot()?;
+    // A target-side history tool runs inside its session's actor, which knows
+    // no other session's worker, so it classifies rows by the store alone.
+    let ownership = super::top_level::current_snapshot(&super::LiveNativeIds::new())?;
     let cache = crate::import::NativeScanCache::shared();
     let value = query_in_for(&connection, request, &ownership, &cache, caller_session_id)?;
     // The constant source and coverage prose lives in the `search_history` and

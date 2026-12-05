@@ -44,7 +44,13 @@ pub(super) struct ChildPointer {
 }
 
 impl Snapshot {
-    pub(super) fn from_state(state: &State) -> Self {
+    /// The ownership view of `state`, widened by the native conversation each
+    /// live worker's relay journal owns now (`live_native_ids`, by session id;
+    /// empty for a caller that only reads the store). A record's
+    /// `native_session_id` names the identity as of the last lifecycle
+    /// handoff, so a session that ran `/clear` since owns two conversations,
+    /// and both belong to it.
+    pub(super) fn from_state(state: &State, live_native_ids: &BTreeMap<String, String>) -> Self {
         let child_session_ids: BTreeSet<String> = state
             .subagents
             .keys()
@@ -58,7 +64,8 @@ impl Snapshot {
             .collect();
         let child_native_ids = child_session_ids
             .iter()
-            .filter_map(|id| state.sessions.get(id)?.native_session_id.as_deref())
+            .filter_map(|id| state.sessions.get(id))
+            .flat_map(|record| owned_native_ids(record, live_native_ids))
             .map(str::to_ascii_lowercase)
             .collect();
         let top_level_session_ids: BTreeSet<String> = state
@@ -73,20 +80,19 @@ impl Snapshot {
                 child_session_id: id.clone(),
                 parent_session_id: metadata.parent_session_id.clone(),
             };
-            if let Some(native) = state
-                .sessions
-                .get(id)
-                .and_then(|record| record.native_session_id.as_deref())
-            {
-                child_pointers.insert(native.to_ascii_lowercase(), pointer.clone());
+            if let Some(record) = state.sessions.get(id) {
+                for native in owned_native_ids(record, live_native_ids) {
+                    child_pointers.insert(native.to_ascii_lowercase(), pointer.clone());
+                }
             }
             child_pointers.insert(id.clone(), pointer);
         }
         let native_to_session = top_level_session_ids
             .iter()
-            .filter_map(|id| {
-                let native = state.sessions.get(id)?.native_session_id.as_deref()?;
-                Some((native.to_ascii_lowercase(), id.clone()))
+            .filter_map(|id| state.sessions.get(id))
+            .flat_map(|record| {
+                owned_native_ids(record, live_native_ids)
+                    .map(|native| (native.to_ascii_lowercase(), record.id.clone()))
             })
             .collect();
         Self {
@@ -238,9 +244,23 @@ impl Snapshot {
 
 /// Load the ownership snapshot used to classify rows a standalone SessionWiki
 /// sync may have discovered independently.
-pub(super) fn current_snapshot() -> Result<Snapshot> {
+pub(super) fn current_snapshot(live_native_ids: &BTreeMap<String, String>) -> Result<Snapshot> {
     let state = crate::database::load_state().context("load session ownership for SessionWiki")?;
-    Ok(Snapshot::from_state(&state))
+    Ok(Snapshot::from_state(&state, live_native_ids))
+}
+
+/// The native conversations a session owns: the one its record names and the
+/// one its worker's relay journal holds now. A `/clear` starts the second
+/// without the daemon, so both belong to the session.
+fn owned_native_ids<'a>(
+    record: &'a mj_core::state::SessionRecord,
+    live_native_ids: &'a BTreeMap<String, String>,
+) -> impl Iterator<Item = &'a str> {
+    record
+        .native_session_id
+        .as_deref()
+        .into_iter()
+        .chain(live_native_ids.get(&record.id).map(String::as_str))
 }
 
 /// Whether a native Claude or Codex transcript is a child, using the same

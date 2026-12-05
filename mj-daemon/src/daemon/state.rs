@@ -139,6 +139,17 @@ impl RuntimeState {
             .unwrap_or_else(PoisonError::into_inner)
             .quota_reserve_refresh
             .clone();
+        // A sync pass classifies rows by the conversations live workers own
+        // now, and asks again at every pass because a pass can take minutes.
+        let wiki_live_native_ids = {
+            let owner = owner.clone();
+            Arc::new(move || {
+                owner
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .live_native_session_ids()
+            })
+        };
         Self {
             attachments: Mutex::new(BTreeMap::new()),
             phone_status: Mutex::new(WebViewerStatus::Starting),
@@ -187,7 +198,9 @@ impl RuntimeState {
             review_config,
             review_host,
             reviewer_runtime,
-            wiki: mj_controller::sessionwiki::WikiIndexer::spawn(),
+            wiki: mj_controller::sessionwiki::WikiIndexer::spawn_with_live_native_ids(
+                wiki_live_native_ids,
+            ),
             power_ranking: mj_controller::power_ranking::PowerRankingStore::open(
                 mj_core::config::DataLayout::current().root(),
                 mj_core::clock::epoch_seconds(),
@@ -396,10 +409,12 @@ impl RuntimeState {
     /// sessions marked so a surface can resume them instead of restoring them.
     pub async fn wiki_search(&self, query: String, limit: usize) -> Result<WikiSearchPage> {
         let live = self.live_session_ids();
+        let live_native_ids = self.live_native_session_ids();
         let status = self.wiki.status();
-        let rows =
-            blocking(move || mj_controller::sessionwiki::query_rows(&query, limit, &live, false))
-                .await?;
+        let rows = blocking(move || {
+            mj_controller::sessionwiki::query_rows(&query, limit, &live, false, &live_native_ids)
+        })
+        .await?;
         Ok(WikiSearchPage { rows, status })
     }
 
@@ -409,16 +424,20 @@ impl RuntimeState {
         query: String,
     ) -> Result<mj_client::daemon::SessionTextSearchPage> {
         let live = self.live_session_ids();
-        let matches =
-            blocking(move || mj_controller::sessionwiki::session_text_matches(&query, &live))
-                .await?;
+        let live_native_ids = self.live_native_session_ids();
+        let matches = blocking(move || {
+            mj_controller::sessionwiki::session_text_matches(&query, &live, &live_native_ids)
+        })
+        .await?;
         Ok(mj_client::daemon::SessionTextSearchPage { matches })
     }
 
     /// The markdown briefing for one indexed session, or `None` when the index
     /// holds no session with that id.
     pub async fn wiki_brief(&self, wiki_id: String, max_chars: usize) -> Result<Option<String>> {
-        blocking(move || mj_controller::sessionwiki::brief(&wiki_id, max_chars)).await
+        let live_native_ids = self.live_native_session_ids();
+        blocking(move || mj_controller::sessionwiki::brief(&wiki_id, max_chars, &live_native_ids))
+            .await
     }
 
     /// The passages of one indexed session that match a query, or `None` when
@@ -430,12 +449,14 @@ impl RuntimeState {
         context_messages: usize,
         per_message_chars: usize,
     ) -> Result<Option<WikiHitTranscript>> {
+        let live_native_ids = self.live_native_session_ids();
         blocking(move || {
             mj_controller::sessionwiki::transcript_hits(
                 &wiki_id,
                 &query,
                 context_messages,
                 per_message_chars,
+                &live_native_ids,
             )
         })
         .await
@@ -450,7 +471,11 @@ impl RuntimeState {
         // A session with a record here is one `mj resume` can take; anything
         // else has to be restored or imported first.
         let known = self.live_session_ids();
-        blocking(move || mj_controller::sessionwiki::wiki_session(&wiki_id, &known)).await
+        let live_native_ids = self.live_native_session_ids();
+        blocking(move || {
+            mj_controller::sessionwiki::wiki_session(&wiki_id, &known, &live_native_ids)
+        })
+        .await
     }
 
     /// Start a new session carrying a hand-off compacted from an archived one.
@@ -466,8 +491,11 @@ impl RuntimeState {
         cancellation: &CancellationToken,
     ) -> Result<Option<RegisteredSession>> {
         let wiki_id = request.wiki_id.clone();
-        let Some(archived) =
-            blocking(move || mj_controller::sessionwiki::archived_session(&wiki_id)).await?
+        let live_native_ids = self.live_native_session_ids();
+        let Some(archived) = blocking(move || {
+            mj_controller::sessionwiki::archived_session(&wiki_id, &live_native_ids)
+        })
+        .await?
         else {
             return Ok(None);
         };
@@ -546,6 +574,13 @@ impl RuntimeState {
         &self,
     ) -> mj_core::snapshot_map::SnapshotMap<String, SessionRecord> {
         self.owner().controller().state.sessions.clone()
+    }
+
+    /// The native conversation each connected worker's relay journal owns now,
+    /// by session id: what a session is in after a `/clear`, which its record
+    /// does not carry until the next lifecycle handoff.
+    pub(super) fn live_native_session_ids(&self) -> mj_controller::sessionwiki::LiveNativeIds {
+        self.owner().live_native_session_ids()
     }
 
     pub(super) fn live_session_ids(&self) -> BTreeSet<String> {

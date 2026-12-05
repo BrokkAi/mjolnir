@@ -15683,7 +15683,20 @@ async fn resume_candidates_are_inactive_top_level_sessions_with_every_adopted_na
         "child".into(),
         runtime_test_subagent("child", "live").into(),
     );
-    let candidates = test_runtime_state_holding(state).resume_candidates();
+    let runtime = test_runtime_state_holding(state);
+    // The live session ran `/clear`: its record still names the conversation
+    // from before, and its worker's journal owns the one it is in now.
+    runtime
+        .owner()
+        .install_relay_sessions(["live".to_owned()].into());
+    let mut view = ready_startup_view();
+    view.snapshot
+        .as_mut()
+        .unwrap()
+        .operational
+        .native_session_id = Some("native-live-after-clear".into());
+    runtime.owner().publish_view("live".into(), view);
+    let candidates = runtime.resume_candidates();
     let ids = candidates
         .candidates
         .iter()
@@ -15705,7 +15718,11 @@ async fn resume_candidates_are_inactive_top_level_sessions_with_every_adopted_na
         .iter()
         .map(|(_, id)| id.as_str())
         .collect::<BTreeSet<_>>();
-    assert_eq!(adopted, BTreeSet::from(["native-live", "native-stopped"]));
+    assert_eq!(
+        adopted,
+        BTreeSet::from(["native-live", "native-live-after-clear", "native-stopped"]),
+        "the conversation a live worker's journal owns is adopted as well as the record's"
+    );
 }
 
 #[tokio::test]
@@ -15822,8 +15839,14 @@ async fn archiving_old_children_needs_no_index_copy_and_preserves_the_parent() {
     let stored = mj_controller::database::load_state().unwrap();
     assert!(!stored.sessions.contains_key(parent_id));
     assert!(!stored.sessions.contains_key(child_id));
-    let rows =
-        mj_controller::sessionwiki::query_rows("quokka", 10, &Default::default(), true).unwrap();
+    let rows = mj_controller::sessionwiki::query_rows(
+        "quokka",
+        10,
+        &Default::default(),
+        true,
+        &Default::default(),
+    )
+    .unwrap();
     assert_eq!(
         rows.iter().map(|row| row.id.as_str()).collect::<Vec<_>>(),
         [parent_id]
