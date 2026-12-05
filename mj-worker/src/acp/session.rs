@@ -757,6 +757,7 @@ pub(super) async fn serve_session(
     // modes are selected after the session exists, before any prompt can run.
     let enforcement = session_enforcement(spec);
     let mut config_options = config_options.unwrap_or_default();
+    normalize_config_options(spec.harness, &mut config_options)?;
     let mut modes = modes;
     // Model selection can replace the effort catalogue. Both must be
     // restored before SessionConfigured releases queued prompts. They are
