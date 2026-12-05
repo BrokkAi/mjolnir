@@ -5451,6 +5451,7 @@ fn durable_worker_restart_never_kills_a_live_replacement_and_fences_old_completi
     let mut record = crate::database::load_state().unwrap().sessions[LEASED_RELAY_SESSION].clone();
     record.target = Some(Box::new(recovery_source_target()));
     record.state = mj_core::state::SessionState::Running;
+    record.native_session_id = Some("prior-native".into());
     crate::database::save_session(&record).unwrap();
     let plan = WorkerRecoveryPlan {
         source_target: recovery_source_target(),
@@ -5645,6 +5646,30 @@ fn durable_worker_restart_never_kills_a_live_replacement_and_fences_old_completi
     let observer = crate::database::test_fixtures::worker_test_observation(&record.id)
         .unwrap()
         .unwrap();
+    snapshot.operational.native_session_id = Some("replacement-native".into());
+    snapshot.operational.replaced_unused_native_session_id = Some("unrelated-native".into());
+    assert!(
+        crate::worker_lifecycle::observe_worker_restart_outcome(
+            &observer,
+            &record.target.clone().unwrap(),
+            &snapshot,
+        )
+        .is_err()
+    );
+    assert!(
+        crate::database::load_worker_restart(&record.id)
+            .unwrap()
+            .is_some()
+    );
+    assert_eq!(
+        crate::database::load_session_record(&record.id)
+            .unwrap()
+            .unwrap()
+            .native_session_id
+            .as_deref(),
+        Some("prior-native")
+    );
+    snapshot.operational.replaced_unused_native_session_id = Some("prior-native".into());
     crate::worker_lifecycle::observe_worker_restart_outcome(
         &observer,
         &record.target.clone().unwrap(),
@@ -5655,6 +5680,14 @@ fn durable_worker_restart_never_kills_a_live_replacement_and_fences_old_completi
         crate::database::load_worker_restart(&record.id)
             .unwrap()
             .is_none()
+    );
+    assert_eq!(
+        crate::database::load_session_record(&record.id)
+            .unwrap()
+            .unwrap()
+            .native_session_id
+            .as_deref(),
+        Some("replacement-native")
     );
 }
 

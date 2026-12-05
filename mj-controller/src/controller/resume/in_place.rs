@@ -30,7 +30,6 @@ struct InPlaceRestorePlan {
     verified_archive: super::VerifiedResumeArchive,
     _transient_archive: Option<mj_checkpoint::mirror::TransientArchive>,
     mirror_mailbox: Option<(mj_core::archive::CanonicalMailbox, u64)>,
-    settled_sealed_cut: bool,
     resume_notices: Vec<String>,
     profile: mj_core::config::HarnessProfile,
     native_continuity: bool,
@@ -203,7 +202,6 @@ impl Controller {
                 verified_archive,
                 _transient_archive,
                 mirror_mailbox,
-                settled_sealed_cut,
                 resume_notices,
                 profile,
                 native_continuity,
@@ -236,14 +234,13 @@ impl Controller {
                 );
                 None
             });
-            let rebuild_projection = settled_sealed_cut
-                || projection_rebuild_required(
-                    stored_frontier
-                        .as_ref()
-                        .map(|(ordinal, digest)| (*ordinal, digest.as_str())),
-                    canonical_session.event_frontier,
-                    &canonical_session.event_frontier_digest,
-                );
+            let rebuild_projection = projection_rebuild_required(
+                stored_frontier
+                    .as_ref()
+                    .map(|(ordinal, digest)| (*ordinal, digest.as_str())),
+                canonical_session.event_frontier,
+                &canonical_session.event_frontier_digest,
+            );
             let projection_build = rebuild_projection.then(|| {
                 let canonical = std::sync::Arc::clone(&canonical_session);
                 let session_id = session_id.to_owned();
@@ -425,10 +422,13 @@ impl Controller {
         };
         let mut transient_archive = None;
         let mut mirror_mailbox = None;
-        let mut settled_sealed_cut = false;
-        let handoff = restart_intent
-            .as_ref()
-            .and_then(|intent| intent.handoff.as_ref());
+        let handoff = restart_intent.as_ref().and_then(|intent| {
+            intent.handoff.as_ref().or_else(|| {
+                previous.checkpoint.as_deref().filter(|checkpoint| {
+                    intent.checkpoint_sha256.as_deref() == Some(checkpoint.sha256.as_str())
+                })
+            })
+        });
         let pinned_generation = if handoff.is_none() {
             crate::database::load_suspend_generation(session_id)?.map(|intent| match intent {
                 crate::database::SuspendGeneration::Published { generation, .. } => generation,
@@ -440,11 +440,7 @@ impl Controller {
             Some(super::select_restore_source(
                 previous,
                 &self.config,
-                if mode == InPlaceRestoreMode::Restart {
-                    super::RestoreScope::NativeOnly
-                } else {
-                    super::RestoreScope::FullRestore
-                },
+                super::RestoreScope::FullRestore,
                 pinned_generation,
             )?)
         } else {
@@ -504,7 +500,6 @@ impl Controller {
                 };
                 let verified = verify_resume_checkpoint(session_id, &metadata)?;
                 mirror_mailbox = Some((prepared.mailbox, prepared.worker_fields_ordinal));
-                settled_sealed_cut = prepared.settled_sealed_cut;
                 transient_archive = Some(prepared.archive);
                 verified
             }
@@ -635,7 +630,6 @@ impl Controller {
             verified_archive,
             _transient_archive: transient_archive,
             mirror_mailbox,
-            settled_sealed_cut,
             resume_notices,
             profile,
             native_continuity,

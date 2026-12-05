@@ -11833,7 +11833,6 @@ async fn sealed_suspend_retains_its_checkpoint_when_capture_contact_fails() {
             &consent,
             Some(before_close()),
             SuspendSettlement::Suspend,
-            mj_controller::controller::lifecycle::SourceTargetDisposition::Destroy,
         )
         .await
         .unwrap_err();
@@ -11865,7 +11864,6 @@ async fn sealed_suspend_retains_its_checkpoint_when_capture_contact_fails() {
             &consent,
             Some(before_close()),
             SuspendSettlement::Suspend,
-            mj_controller::controller::lifecycle::SourceTargetDisposition::Destroy,
         )
         .await
         .unwrap();

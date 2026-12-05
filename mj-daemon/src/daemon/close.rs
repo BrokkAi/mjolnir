@@ -830,31 +830,6 @@ impl RuntimeState {
         Ok(())
     }
 
-    /// An automatic close keeps every sub-agent. Their workers run in this
-    /// session's container, so it stands down while any child still has a
-    /// target. It runs under the checkpoint barrier, when the parent cannot
-    /// start another child.
-    pub(super) fn keep_subagents_before_close(
-        self: &Arc<Self>,
-        parent_session_id: &str,
-    ) -> BeforeClose {
-        let state = Arc::clone(self);
-        let parent_session_id = parent_session_id.to_owned();
-        Box::pin(async move {
-            let occupied = state
-                .owner()
-                .controller()
-                .state
-                .subagents_occupy_container(&parent_session_id);
-            if occupied {
-                return Err(
-                    mj_controller::controller::CheckpointDeferred::sub_agents_in_container().into(),
-                );
-            }
-            Ok(())
-        })
-    }
-
     /// Suspend independently owned children after the parent has a verified checkpoint.
     async fn suspend_owned_children(self: &Arc<Self>, session_id: &str) -> Result<()> {
         let id = session_id.to_owned();
@@ -1340,7 +1315,6 @@ impl RuntimeState {
                         cascade_owned,
                     )),
                     settlement,
-                    mj_controller::controller::lifecycle::SourceTargetDisposition::Destroy,
                 ))
                 .await?
             }

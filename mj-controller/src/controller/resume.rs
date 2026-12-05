@@ -18,6 +18,7 @@ use tokio_util::sync::CancellationToken;
 use crate::checkpoint_transfer::restore_stdin_command;
 use crate::handoff::NativePriorSource;
 use crate::session_manager::new_command_id;
+use crate::worker_lifecycle::restored_native_session_accepted;
 use mj_checkpoint::archive::{
     CanonicalQueuedCommandKind, CanonicalSessionSnapshot, CheckpointRepositoryBundle, SystemGit,
     checkpoint_bundle_prerequisites, manifest_uses_origin_delta,
@@ -87,7 +88,6 @@ enum RestoreSourceId {
 
 #[derive(Debug, Clone)]
 pub(super) struct SelectedMirror {
-    pub generation: i64,
     pub build_dir: String,
     pub manifest_sha256: String,
     pub published_at: String,
@@ -98,7 +98,6 @@ impl From<&crate::database::SessionMirrorRecord> for SelectedMirror {
     fn from(mirror: &crate::database::SessionMirrorRecord) -> Self {
         use sha2::Digest;
         Self {
-            generation: mirror.generation,
             build_dir: mirror.build_dir.clone(),
             manifest_sha256: mj_core::hex::lower_hex(sha2::Sha256::digest(
                 mirror.manifest_json.as_bytes(),
@@ -334,13 +333,6 @@ pub(super) fn verify_published_mirror_scope(
     );
     if scope == RestoreScope::GitOnly {
         manifest.files.retain(|file| file.path.starts_with("git/"));
-    } else if scope == RestoreScope::NativeOnly {
-        manifest.files.retain(|file| !file.path.starts_with("git/"));
-        manifest.repositories_covered.clear();
-        manifest.retained_checkouts.clear();
-        manifest.git_ordinals.clear();
-        manifest.git_ordinal = None;
-        manifest.git = mj_core::relay::GitCapture::Borrowed;
     }
     let directory = mj_core::config::DataLayout::current().session_mirror_build_dir(session_id, "");
     let verified =
@@ -380,7 +372,6 @@ impl RestoreSelection {
 pub(super) enum RestoreScope {
     FullRestore,
     GitOnly,
-    NativeOnly,
 }
 
 pub(super) fn select_restore_source(
@@ -463,8 +454,7 @@ pub(super) fn select_restore_source(
         let result = (|| -> Result<_> {
             let (mut verified, fields) =
                 verify_published_mirror_scope(&session.id, &mirror, scope)?;
-            let missing = if scope == RestoreScope::NativeOnly
-                || verified.manifest().history_only && scope == RestoreScope::FullRestore
+            let missing = if verified.manifest().history_only && scope == RestoreScope::FullRestore
             {
                 Vec::new()
             } else {
@@ -4936,24 +4926,6 @@ pub(super) fn conversion_checkpoint(
         created_at: now(),
         event_frontier,
     })
-}
-
-/// Whether the native session a restored worker opened may stand in for the
-/// archived one.
-///
-/// The archived session is the one the conversation lives in, so a different
-/// one is refused: resuming in it would silently drop that history. The one
-/// exception is a worker that says it replaced exactly the archived session
-/// because the harness had no record of it and this session never used it.
-/// Claude Code and Codex write nothing for a native session until its first
-/// prompt, so a session suspended before one (or right after `/clear`) can
-/// only ever come back this way (R7-5).
-fn restored_native_session_accepted(
-    archived: &str,
-    opened: &str,
-    replaced_unused: Option<&str>,
-) -> bool {
-    opened == archived || replaced_unused == Some(archived)
 }
 
 /// Put the durable projection back to the archived one after a failed resume

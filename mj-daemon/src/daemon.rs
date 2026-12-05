@@ -868,9 +868,6 @@ type LifecycleWatch = tokio::sync::watch::Receiver<Option<LifecycleResult>>;
 type LifecycleAcceptance =
     tokio::sync::watch::Receiver<Option<std::result::Result<(), LifecycleFailure>>>;
 
-type LifecycleAcceptanceSender =
-    tokio::sync::watch::Sender<Option<std::result::Result<(), LifecycleFailure>>>;
-
 pub(crate) struct StartedLifecycle {
     receipt: LifecycleReceipt,
     result: LifecycleWatch,

@@ -584,7 +584,7 @@ fn a_deferral_attached_as_context_under_more_context_is_still_a_deferral() {
 }
 
 #[test]
-fn a_working_session_defers_but_close_waits_for_cancellation_before_recovery() {
+fn a_close_waits_for_cancellation_before_recovery() {
     let cursor = RelayCursor {
         ordinal: 7,
         digest: "a".repeat(64),
@@ -592,20 +592,6 @@ fn a_working_session_defers_but_close_waits_for_cancellation_before_recovery() {
     let mut snapshot = checkpoint_barrier_snapshot(&cursor);
     snapshot.operational.execution = RelayExecutionState::Running;
 
-    let deferred = checkpoint_barrier_wait_ended(
-        &snapshot,
-        "checkpoint-1",
-        BarrierBusyPolicy::DeferWhileRunning,
-        HarnessKind::Codex,
-        false,
-        false,
-    )
-    .expect("a working session ends the wait at once");
-    assert!(checkpoint_was_deferred(&deferred), "{deferred:#}");
-    assert!(
-        !checkpoint_barrier_needs_worker_restart(&deferred),
-        "a deferred copy must never restart the worker: {deferred:#}"
-    );
     assert_eq!(
         BarrierBusyPolicy::of(LatchExclusivity::Interrupt),
         BarrierBusyPolicy::InterruptWhileRunning
@@ -639,39 +625,13 @@ fn a_working_session_defers_but_close_waits_for_cancellation_before_recovery() {
     );
     assert!(!checkpoint_was_deferred(&interrupted), "{interrupted:#}");
 
-    // A foreground tool can outlive the execution flag: a restart or a stale
-    // projection can leave `execution` Idle while a tool is still running. The
-    // shared predicate still defers, so a routine copy never restarts the
-    // worker underneath the tool.
-    snapshot.operational.execution = RelayExecutionState::Idle;
-    snapshot.operational.tools_in_flight = vec![mj_core::activity::InFlightToolCall {
-        title: None,
-        tool_call_id: "bash-1".into(),
-        status: agent_client_protocol::v1::schema::ToolCallStatus::InProgress,
-        started_at_ms: 1,
-    }];
-    let tool_deferred = checkpoint_barrier_wait_ended(
-        &snapshot,
-        "checkpoint-1",
-        BarrierBusyPolicy::DeferWhileRunning,
-        HarnessKind::Codex,
-        true,
-        false,
-    )
-    .expect("a live foreground tool ends the wait at once");
-    assert!(checkpoint_was_deferred(&tool_deferred), "{tool_deferred:#}");
-    assert!(
-        !checkpoint_barrier_needs_worker_restart(&tool_deferred),
-        "a live foreground tool must never restart the worker: {tool_deferred:#}"
-    );
-    snapshot.operational.tools_in_flight.clear();
-
     // An idle session that never admits the barrier is the real wedge,
     // whatever the policy.
+    snapshot.operational.execution = RelayExecutionState::Idle;
     let wedged = checkpoint_barrier_wait_ended(
         &snapshot,
         "checkpoint-1",
-        BarrierBusyPolicy::DeferWhileRunning,
+        BarrierBusyPolicy::InterruptWhileRunning,
         HarnessKind::Codex,
         true,
         false,
@@ -2345,23 +2305,20 @@ async fn an_automatic_restart_stands_down_instead_of_cancelling_a_running_turn()
         return;
     }
     let _writer = crate::database::install_isolated_test_writer();
-    let (mut controller, channels, handle) =
+    let (controller, channels, handle) =
         close_cut_controller_with(SessionState::Running, true).await;
     wait_until_the_actor_serves_again(&handle).await;
-    let error = controller
-        .suspend_session_for_restart(
-            &crate::controller::test_support::session_admission(LATCH_RELAY_SESSION),
-            LATCH_RELAY_SESSION,
-            &SucceedingExecutor,
-            &channels.control,
-            None,
-            true,
-        )
-        .await
-        .expect_err("an automatic restart must not close over a running turn");
+    let reservation = IdleWorkspaceLease::acquire_for_replacement(
+        &crate::controller::test_support::session_admission(LATCH_RELAY_SESSION),
+        &handle,
+        controller.state.sessions[LATCH_RELAY_SESSION].harness_kind,
+        mj_core::activity::WorkerReplacement::Other,
+    )
+    .await
+    .unwrap();
     assert!(
-        crate::controller::checkpoint_was_deferred(&error),
-        "the stand-down is a deferral, not a failure: {error:#}"
+        reservation.is_none(),
+        "a working session must defer replacement"
     );
     handle.sync_now().await.unwrap();
     let snapshot = handle.view().snapshot.expect("live relay view");
@@ -2554,12 +2511,12 @@ async fn a_queued_container_upgrade_yields_handoff_and_cancels_without_interrupt
     channels.shutdown.shutdown().await.unwrap();
 }
 
-/// A worker that cannot serve final live sync keeps its target and queued mail.
+/// An unavailable replacement keeps its target, native files and queued mail.
 #[cfg(unix)]
 #[tokio::test]
-async fn restart_retains_an_error_session_when_live_sync_is_unavailable() {
+async fn restart_retains_an_error_session_when_worker_is_unavailable() {
     if !in_close_cut_child(
-        "restart_retains_an_error_session_when_live_sync_is_unavailable",
+        "restart_retains_an_error_session_when_worker_is_unavailable",
         LATE_HARNESS_NOTIFICATION,
     ) {
         return;
@@ -2581,13 +2538,6 @@ async fn restart_retains_an_error_session_when_live_sync_is_unavailable() {
     record.last_checkpoint_error = Some("worker process is gone".into());
     let target = record.target.clone().expect("retained target");
     let old_checkpoint = record.checkpoint.clone().expect("previous checkpoint");
-    crate::database::begin_session_restart(
-        LATCH_RELAY_SESSION,
-        "restart-recapture",
-        std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
-        false,
-    )
-    .unwrap();
     let worker_root = match &*target {
         TargetLocator::LocalBare { worker_root } => worker_root.clone(),
         other => panic!("expected the retained local target, got {other:?}"),
@@ -2629,9 +2579,7 @@ async fn restart_retains_an_error_session_when_live_sync_is_unavailable() {
         .unwrap();
     drop(previous_lease);
 
-    // The prior worker and its session actor are gone. The test publishes a
-    // checkpoint-only relay process only once Restart has durably entered its
-    // fresh-checkpoint phase, just as target recovery reconnects the journal.
+    // The session actor disappears before replacement can reserve the worker.
     channels.targets.send_replace(Vec::new());
     tokio::time::timeout(Duration::from_secs(5), async {
         while !previous_worker.is_stopped() {
@@ -2640,58 +2588,32 @@ async fn restart_retains_an_error_session_when_live_sync_is_unavailable() {
     })
     .await
     .expect("the dead worker actor did not retire");
-    let mut restored_target =
-        latch_relay_target(&relay_root, Some(&starts), ReleaseSupport::Supported, false);
-    // A current worker: it exports its notification stack and its mail.
-    restored_target.spec.env.insert(
-        LATCH_RELAY_MAX_PROTOCOL.into(),
-        mj_core::relay::RELAY_PROTOCOL_VERSION.to_string(),
-    );
-    let targets = channels.targets.clone();
-    let restore_actor = mj_core::runtime::spawn(async move {
-        tokio::time::timeout(Duration::from_secs(10), async move {
-            loop {
-                let state = crate::database::load_session_record(LATCH_RELAY_SESSION)
-                    .ok()
-                    .flatten()
-                    .map(|record| record.state);
-                if state == Some(SessionState::Closing) {
-                    targets.send_replace(vec![restored_target]);
-                    return;
-                }
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-        })
-        .await
-        .expect("Restart never persisted its closing checkpoint intent");
-    });
     let executor = RestartCheckpointExecutor {
         archive_directory,
         ..Default::default()
     };
-    let error = controller
-        .suspend_session_for_restart(
+    controller
+        .restart_session_worker(
             &admission,
             LATCH_RELAY_SESSION,
             &executor,
             &channels.control,
-            None,
             false,
+            || {},
         )
         .await
-        .unwrap_err();
-    assert!(format!("{error:#}").contains("live sync repository provider is unavailable"));
-    restore_actor.await.unwrap();
+        .expect_err("an unavailable worker must not be replaced");
     channels.shutdown.shutdown().await.unwrap();
 
     let sealed = &controller.state.sessions[LATCH_RELAY_SESSION];
     assert_eq!(sealed.state, SessionState::Error);
     assert_eq!(sealed.target, Some(target));
     assert_eq!(sealed.checkpoint.as_deref(), Some(old_checkpoint.as_ref()));
-    let intent = crate::database::load_session_restart(LATCH_RELAY_SESSION)
-        .unwrap()
-        .unwrap();
-    assert!(intent.handoff.is_none());
+    assert!(
+        crate::database::load_session_restart(LATCH_RELAY_SESSION)
+            .unwrap()
+            .is_none()
+    );
     assert_eq!(
         mj_worker::stand_in_relay::read_relay_snapshot(&relay_root)
             .unwrap()
@@ -2706,7 +2628,7 @@ async fn restart_retains_an_error_session_when_live_sync_is_unavailable() {
         std::fs::read(temporary_marker).unwrap(),
         b"temporary data survives"
     );
-    assert_eq!(std::fs::read_to_string(starts).unwrap().lines().count(), 1);
+    assert!(!starts.exists());
 
     let purposes = executor.purposes();
     assert!(
@@ -2717,7 +2639,7 @@ async fn restart_retains_an_error_session_when_live_sync_is_unavailable() {
                 && !purpose.contains("temporary volume")
                 && !purpose.contains("cleanup stopped target")
         }),
-        "Restart must seal the retained target without target cleanup: {purposes:?}"
+        "failed Restart must retain the target: {purposes:?}"
     );
 }
 
@@ -2753,7 +2675,6 @@ async fn a_refused_close_returns_the_session_to_running_and_releases_its_barrier
             &mj_core::suspend_consent::SuspendConsent::default(),
             None,
             crate::controller::lifecycle::SuspendSettlement::Suspend,
-            crate::controller::lifecycle::SourceTargetDisposition::Destroy,
         )
         .await;
 

@@ -201,7 +201,7 @@ impl RuntimeState {
                 let intent = admitted?;
                 state.bind_restart_intent(&session_id, &intent.operation_id)?;
                 accepted.send_replace(Some(Ok(())));
-                state.restart_admitted(&session_admission, session_id, control, Some(intent), false).await
+                state.restart_admitted(&session_admission, session_id, control, intent).await
             },
         ).await?;
         let runtime = self.clone();
