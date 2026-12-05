@@ -2689,11 +2689,12 @@ impl Controller {
             .err()
             .and_then(|error| error.downcast_ref::<SettledMoveCancellation>())
             .map(|settled| settled.message.clone());
-        let fail_closing_source = result.is_err()
-            && settled_cancellation.is_none()
-            && ((!operation.in_place && operation.holds_source_environment())
-                || (operation.in_place && !operation.queue_admission_started))
-            && self.state.sessions[&session_id].state == SessionState::Closing;
+        let fail_closing_source = mj_core::state::move_machine::outcome_fails_closing_source(
+            operation,
+            self.state.sessions[&session_id].state,
+            result.is_err(),
+            settled_cancellation.is_some(),
+        );
         let mut last_error = self
             .state
             .sessions

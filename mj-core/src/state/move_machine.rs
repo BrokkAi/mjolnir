@@ -396,3 +396,18 @@ pub fn completed_receipt_is_superseded(
 ) -> bool {
     !active_running && (fresh_request || !same_kind || !same_key || always_fresh)
 }
+
+/// Publish an error disposition with the Move result when its interrupted
+/// source would otherwise remain Closing without a lifecycle owner.
+pub fn outcome_fails_closing_source(
+    operation: &crate::state::MoveOperation,
+    session_state: SessionState,
+    failed: bool,
+    settled_cancellation: bool,
+) -> bool {
+    failed
+        && !settled_cancellation
+        && ((!operation.in_place && operation.holds_source_environment())
+            || (operation.in_place && !operation.queue_admission_started))
+        && session_state == SessionState::Closing
+}

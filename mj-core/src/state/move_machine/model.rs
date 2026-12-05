@@ -369,3 +369,88 @@ fn rollback_ignores_teardown_mutant() {
         checker.assert_any_discovery("one_harness_and_safe_rollback")
     );
 }
+
+#[derive(Clone, Debug, Hash, PartialEq, Eq)]
+struct ClosingState {
+    cancelled: bool,
+    crashed: bool,
+    settled: bool,
+    closing: bool,
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum ClosingAction {
+    Cancel,
+    Crash,
+    Settle,
+}
+struct ClosingModel {
+    mutant: bool,
+}
+impl Model for ClosingModel {
+    type State = ClosingState;
+    type Action = ClosingAction;
+    fn init_states(&self) -> Vec<Self::State> {
+        vec![ClosingState {
+            cancelled: false,
+            crashed: false,
+            settled: false,
+            closing: true,
+        }]
+    }
+    fn actions(&self, s: &Self::State, actions: &mut Vec<Self::Action>) {
+        if !s.cancelled {
+            actions.push(ClosingAction::Cancel);
+        }
+        if s.cancelled && !s.crashed && !s.settled {
+            actions.push(ClosingAction::Crash);
+        }
+        if s.cancelled && !s.settled {
+            actions.push(ClosingAction::Settle);
+        }
+    }
+    fn next_state(&self, s: &Self::State, action: Self::Action) -> Option<Self::State> {
+        let mut n = s.clone();
+        match action {
+            ClosingAction::Cancel => n.cancelled = true,
+            ClosingAction::Crash => n.crashed = true,
+            ClosingAction::Settle => {
+                let mut op = operation("original");
+                op.phase = crate::state::MovePhase::Capturing;
+                op.queue_admission_started = false;
+                op.in_place = !self.mutant;
+                if outcome_fails_closing_source(&op, SessionState::Closing, true, false) {
+                    n.closing = false;
+                }
+                step(&mut op, Event::Failed { cancelled: true });
+                n.settled = true;
+            }
+        }
+        Some(n)
+    }
+    fn properties(&self) -> Vec<Property<Self>> {
+        vec![Property::always(
+            "settled_cancel_not_closing",
+            |_, s: &ClosingState| !s.settled || !s.closing,
+        )]
+    }
+}
+#[test]
+fn cancelled_unfenced_move_settles_closing_model() {
+    let model = ClosingModel { mutant: false };
+    crate::model_check::assert_acyclic(&model);
+    let checker = model.checker().spawn_bfs().join();
+    println!(
+        "{} states ({} unique)",
+        checker.state_count(),
+        checker.unique_state_count()
+    );
+    checker.assert_properties();
+}
+#[test]
+fn cancelled_unfenced_move_left_closing_mutant() {
+    let checker = ClosingModel { mutant: true }.checker().spawn_bfs().join();
+    println!(
+        "{:?}",
+        checker.assert_any_discovery("settled_cancel_not_closing")
+    );
+}
