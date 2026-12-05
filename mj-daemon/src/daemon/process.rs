@@ -476,15 +476,7 @@ pub async fn run_daemon_process(launch_id: Option<&str>) -> Result<()> {
     record_daemon_cleanup(&mut outcome, "shut down database writer", writer_shutdown);
     if outcome.is_ok() && launch_id.is_some() {
         let sidecar = mj_core::config::DataLayout::current().daemon_launch_sidecar();
-        match std::fs::remove_file(&sidecar) {
-            Ok(()) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => record_daemon_cleanup(
-                &mut outcome,
-                "remove daemon launch identity",
-                Err(error.into()),
-            ),
-        }
+        maintain_daemon_launch_sidecar(&sidecar, None);
     }
     outcome
 }
@@ -2397,7 +2389,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn unusable_launch_sidecar_does_not_block_startup() {
+    fn unusable_launch_sidecar_does_not_block_startup_or_shutdown() {
         let directory = tempfile::tempdir().unwrap();
         let sidecar = directory.path().join("daemon-launch");
         std::fs::create_dir(&sidecar).unwrap();
@@ -2427,6 +2419,8 @@ mod tests {
             serde_json::from_slice(&std::fs::read(&sidecar).unwrap()).unwrap();
         assert_eq!(next.pid, std::process::id());
         assert_eq!(next.launch_id, next_id);
+        maintain_daemon_launch_sidecar(&sidecar, None);
+        assert!(!sidecar.exists());
     }
 
     // Hard-won: #1383: a service finishing on cancellation made clean daemon shutdown fail.
