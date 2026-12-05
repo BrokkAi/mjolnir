@@ -2387,6 +2387,7 @@ struct SequenceState {
     cross: CompositeState,
     inplace: InPlaceState,
     successor_requested: bool,
+    partition_spent: bool,
     successor_started: bool,
     stale_cancel_seen: bool,
     stale_cancel_affected_successor: bool,
@@ -2420,6 +2421,7 @@ impl Model for SequenceModel {
             .init_states()
             .remove(0),
             successor_requested: false,
+            partition_spent: false,
             successor_started: false,
             stale_cancel_seen: false,
             stale_cancel_affected_successor: false,
@@ -2441,9 +2443,22 @@ impl Model for SequenceModel {
             }
             .actions(&s.cross, &mut candidates);
             for candidate in candidates {
+                if s.partition_spent
+                    && matches!(
+                        candidate,
+                        CompositeAction::SourceUnreachable
+                            | CompositeAction::DestinationUnreachable
+                    )
+                {
+                    continue;
+                }
                 if matches!(
                     candidate,
-                    CompositeAction::Capture
+                    CompositeAction::SourceUnreachable
+                        | CompositeAction::SourceReachable
+                        | CompositeAction::DestinationUnreachable
+                        | CompositeAction::DestinationReachable
+                        | CompositeAction::Capture
                         | CompositeAction::Transfer
                         | CompositeAction::Ready
                         | CompositeAction::Commit
@@ -2467,9 +2482,14 @@ impl Model for SequenceModel {
                 if s.cross.crashed && candidate == InPlaceAction::Crash {
                     continue;
                 }
+                if s.partition_spent && candidate == InPlaceAction::Unreachable {
+                    continue;
+                }
                 if matches!(
                     candidate,
-                    InPlaceAction::Acquire
+                    InPlaceAction::Unreachable
+                        | InPlaceAction::Reachable
+                        | InPlaceAction::Acquire
                         | InPlaceAction::RecordHold
                         | InPlaceAction::ReloadWorker
                         | InPlaceAction::ReloadWorkerFailed
@@ -2497,6 +2517,10 @@ impl Model for SequenceModel {
         let mut n = s.clone();
         match action {
             SequenceAction::Cross(action) => {
+                n.partition_spent |= matches!(
+                    action,
+                    CompositeAction::SourceUnreachable | CompositeAction::DestinationUnreachable
+                );
                 n.cross = CompositeModel {
                     omit_queue_lock: false,
                     unlock_destination: false,
@@ -2515,6 +2539,7 @@ impl Model for SequenceModel {
             }
             SequenceAction::StartSuccessor => n.successor_started = true,
             SequenceAction::InPlace(action) => {
+                n.partition_spent |= action == InPlaceAction::Unreachable;
                 n.inplace = InPlaceModel {
                     promote_failed_reload: false,
                 }
@@ -2539,6 +2564,10 @@ impl Model for SequenceModel {
     }
     fn properties(&self) -> Vec<Property<Self>> {
         vec![
+            Property::always(
+                "successor_waits_for_previous_owner",
+                |_, s: &SequenceState| !s.successor_started || s.cross.stage == 7,
+            ),
             Property::always(
                 "stale_cancel_does_not_affect_successor",
                 |_, s: &SequenceState| !s.stale_cancel_affected_successor,
