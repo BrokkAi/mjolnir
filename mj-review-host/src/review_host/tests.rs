@@ -4414,7 +4414,7 @@ async fn old_git_push_delta_records_warning_and_clean_tree_without_reviewer() {
     let mut notices = Vec::new();
     let mut recorded = false;
     tokio::time::timeout(Duration::from_secs(5), async {
-        while host.view(&session).is_some() {
+        while host.view(&session).is_some() || notices.is_empty() {
             tokio::select! {
                 _ = tokio::task::yield_now() => {},
                 request = manager.next_non_review_open() => match request.unwrap() {
