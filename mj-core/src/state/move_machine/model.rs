@@ -98,6 +98,8 @@ struct CrossEvidence {
     recovery_missing: bool,
     recovery_adopted_wrong: bool,
     recovery_lost_ready: bool,
+    close_recovery_settled: bool,
+    close_owned_move_acted: bool,
     expected_no_origin: bool,
     unauthorized_capture: bool,
     unauthorized_after_crash: bool,
@@ -208,6 +210,7 @@ enum CrossMutant {
     SealedPolicy,
     IgnoreHandbackPreflight,
     RejectHandbackSettlement,
+    MoveActsOnCloseOwned,
     MissingRecovery,
     AdoptWrongDestination,
     DropStartingRecovery,
@@ -343,6 +346,8 @@ impl Model for CrossTargetModel {
                         recovery_missing: false,
                         recovery_adopted_wrong: false,
                         recovery_lost_ready: false,
+                        close_recovery_settled: false,
+                        close_owned_move_acted: false,
                         expected_no_origin,
                         unauthorized_capture: false,
                         unauthorized_after_crash: false,
@@ -422,6 +427,9 @@ impl Model for CrossTargetModel {
     }
     fn actions(&self, s: &Self::State, actions: &mut Vec<Self::Action>) {
         if s.evidence.seeded_recovery {
+            if s.evidence.close_recovery_settled {
+                return;
+            }
             if !s.evidence.recovery_checked {
                 actions.push(CrossTargetAction::Recover);
             } else {
@@ -1221,6 +1229,15 @@ impl Model for CrossTargetModel {
                         None
                     };
                     n.evidence.recovery_wrong_owner = plan.owner != Some(expected_owner);
+                    n.evidence.recovery_checked = true;
+                    n.world.recovering = false;
+                    let close_owned = plan.owner == Some(Some(MoveRecoveryOwner::Close));
+                    if close_owned && self.mutant != CrossMutant::MoveActsOnCloseOwned {
+                        n.evidence.close_recovery_settled = true;
+                        return Some(n);
+                    }
+                    n.evidence.close_owned_move_acted = close_owned;
+                    n.world.authorization_loaded = true;
                     let mut continuation = plan.continuation;
                     if self.mutant == CrossMutant::MissingRecovery && s.store.stage == 1 {
                         continuation = Some(RecoveryContinuation::ExplicitRetry);
@@ -1243,9 +1260,6 @@ impl Model for CrossTargetModel {
                         && s.store.session == StoredSession::DestinationRunning
                         && matches!(s.store.stage, 2 | 3)
                         && continuation != Some(RecoveryContinuation::AdoptReadyDestination);
-                    n.evidence.recovery_checked = true;
-                    n.world.recovering = false;
-                    n.world.authorization_loaded = true;
                     match continuation {
                         Some(RecoveryContinuation::AdoptReadyDestination) => {
                             step(&mut op, Event::DestinationReady);
@@ -1337,6 +1351,13 @@ impl Model for CrossTargetModel {
     }
     fn properties(&self) -> Vec<Property<Self>> {
         vec![
+            Property::always(
+                "close_owned_skips_move_continuation",
+                |_, s: &CrossTargetState| !s.evidence.close_owned_move_acted,
+            ),
+            Property::sometimes("close_owned_recovery_settles", |_, s: &CrossTargetState| {
+                s.evidence.close_recovery_settled
+            }),
             Property::always(
                 "recovery_owner_matches_durable_image",
                 |_, s: &CrossTargetState| !s.evidence.recovery_wrong_owner,
@@ -1471,6 +1492,7 @@ impl Model for CrossTargetModel {
             }),
             Property::always("terminal_is_settled", |model, s: &CrossTargetState| {
                 !crate::model_check::is_terminal(model, s)
+                    || s.evidence.close_recovery_settled
                     || (matches!(s.store.stage, 7..=9)
                         && (s.world.lifecycle_waiting.is_none() || s.world.lifecycle_done))
             }),
@@ -2294,6 +2316,10 @@ fn in_place_hold_reload_and_restart_composition() {
 #[derive(Clone, Debug, Hash, PartialEq, Eq)]
 struct SuccessorState {
     previous_completed: bool,
+    retained_receipt: bool,
+    replay_seen: bool,
+    replay_superseded: bool,
+    fresh_request_answered_by_prior_receipt: bool,
     cancelled: bool,
     close_id: u8,
     wrong_close_owner: bool,
@@ -2318,6 +2344,7 @@ enum SuccessorAction {
     ReleaseOrphanHold,
     Request,
     CompletePrevious,
+    Replay,
     Start,
     InPlace(InPlaceAction),
     StaleCancel,
@@ -2329,6 +2356,7 @@ enum SuccessorMutant {
     IgnoreCancelIdentity,
     CancelAsClose,
     IgnoreRepairGate,
+    ReuseCompletedReceipt,
 }
 struct SuccessorModel {
     mutant: SuccessorMutant,
@@ -2341,6 +2369,10 @@ impl Model for SuccessorModel {
     fn init_states(&self) -> Vec<Self::State> {
         vec![SuccessorState {
             previous_completed: false,
+            retained_receipt: false,
+            replay_seen: false,
+            replay_superseded: false,
+            fresh_request_answered_by_prior_receipt: false,
             cancelled: false,
             close_id: 0,
             wrong_close_owner: false,
@@ -2383,8 +2415,12 @@ impl Model for SuccessorModel {
         if !s.previous_completed {
             actions.push(SuccessorAction::CompletePrevious);
         }
+        if s.retained_receipt && !s.replay_seen {
+            actions.push(SuccessorAction::Replay);
+        }
         if s.successor_requested
             && s.previous_completed
+            && !s.fresh_request_answered_by_prior_receipt
             && !s.successor_started
             && (!s.repair_gate || self.mutant == SuccessorMutant::IgnoreRepairGate)
         {
@@ -2460,8 +2496,21 @@ impl Model for SuccessorModel {
                 op.phase = crate::state::MovePhase::QueueAdmitted;
                 step(&mut op, Event::Completed);
                 n.previous_completed = op.phase == crate::state::MovePhase::Completed;
+                n.retained_receipt = n.previous_completed;
+            }
+            SuccessorAction::Replay => {
+                n.replay_superseded =
+                    completed_receipt_is_superseded(false, false, true, true, false);
+                n.replay_seen = true;
             }
             SuccessorAction::Start => {
+                let superseded = completed_receipt_is_superseded(false, true, true, true, false)
+                    && self.mutant != SuccessorMutant::ReuseCompletedReceipt;
+                if s.retained_receipt && !superseded {
+                    n.fresh_request_answered_by_prior_receipt = true;
+                    return Some(n);
+                }
+                n.retained_receipt = false;
                 let close_id = match s.close_id {
                     1 => Some("original"),
                     2 => Some("prior"),
@@ -2516,6 +2565,17 @@ impl Model for SuccessorModel {
 
     fn properties(&self) -> Vec<Property<Self>> {
         vec![
+            Property::always(
+                "fresh_request_never_reuses_completed_receipt",
+                |_, s: &SuccessorState| !s.fresh_request_answered_by_prior_receipt,
+            ),
+            Property::always(
+                "same_key_replay_keeps_completed_receipt",
+                |_, s: &SuccessorState| !s.replay_superseded,
+            ),
+            Property::sometimes("same_key_replay_is_exercised", |_, s: &SuccessorState| {
+                s.replay_seen
+            }),
             Property::always("eligible_repair_acquires_gate", |_, s: &SuccessorState| {
                 !s.repair_gate_refused
             }),
@@ -2648,6 +2708,7 @@ macro_rules! successor_mutants {
 }
 
 cross_mutants! {
+    close_owned_move_continuation_mutant : MoveActsOnCloseOwned => ["close_owned_skips_move_continuation"];
     split_cross_cancel_closing_mutant : SplitCancellationDisposition => ["settled_cross_cancel_not_closing", "crash_never_observes_cross_settled_cancel_closing"];
     composed_missing_queue_lock_mutant : OmitQueueLock => ["locked_queue_unchanged"];
     composed_destination_changed_after_queue_start_mutant : UnlockDestination => ["locked_destination_unchanged", "queue_stays_on_one_store"];
@@ -2690,6 +2751,7 @@ inplace_mutants! {
 }
 
 successor_mutants! {
+    prior_completed_receipt_reused_mutant : ReuseCompletedReceipt => ["fresh_request_never_reuses_completed_receipt"];
     mismatched_cancel_identity_mutant : IgnoreCancelIdentity => ["stale_cancel_does_not_affect_successor"];
     cancellation_used_as_close_authority_mutant : CancelAsClose => ["cancel_is_not_close_authority"];
     hold_repair_without_lifecycle_gate_mutant : IgnoreRepairGate => ["hold_repair_respects_lifecycle_owner"];
