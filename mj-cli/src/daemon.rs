@@ -334,45 +334,51 @@ struct SharedStartGuard {
 
 type StartLock = mj_core::file_lock::FileLock;
 
-pub(crate) async fn acquire_start_guard(path: PathBuf) -> Result<DaemonStartGuard> {
-    acquire_start_lock(path, false, None)
-        .await
-        .map(|lock| DaemonStartGuard { _lock: lock })
+fn run_cancellable<'a, T: 'a>(
+    cancelled: Option<&'a AtomicBool>,
+    work: impl Future<Output = Result<T>> + 'a,
+) -> impl Future<Output = Result<T>> + 'a {
+    // Boxing before constructing the wrapper keeps nested startup futures off
+    // the task's stack, including their initial, unpolled state.
+    let work = Box::pin(work);
+    async move {
+        let Some(cancelled) = cancelled else {
+            return work.await;
+        };
+        ensure!(
+            !cancelled.load(Ordering::Relaxed),
+            "daemon restart cancelled"
+        );
+        tokio::select! {
+            biased;
+            () = async {
+                while !cancelled.load(Ordering::Relaxed) {
+                    tokio::time::sleep(RETRY_DELAY).await;
+                }
+            } => bail!("daemon restart cancelled"),
+            result = work => result,
+        }
+    }
 }
 
-async fn acquire_start_guard_cancellable(
-    path: PathBuf,
-    cancelled: &AtomicBool,
-) -> Result<DaemonStartGuard> {
-    acquire_start_lock(path, false, Some(cancelled))
+pub(crate) async fn acquire_start_guard(path: PathBuf) -> Result<DaemonStartGuard> {
+    acquire_start_lock(path, false)
         .await
         .map(|lock| DaemonStartGuard { _lock: lock })
 }
 
 async fn acquire_shared_start_guard(path: PathBuf) -> Result<SharedStartGuard> {
-    acquire_start_lock(path, true, None)
+    acquire_start_lock(path, true)
         .await
         .map(|lock| SharedStartGuard { _lock: lock })
 }
 
-async fn acquire_start_lock(
-    path: PathBuf,
-    shared: bool,
-    cancelled: Option<&AtomicBool>,
-) -> Result<StartLock> {
+async fn acquire_start_lock(path: PathBuf, shared: bool) -> Result<StartLock> {
     let asked = tokio::time::Instant::now();
     let prewarm_at = asked + START_NOTICE_DELAY.saturating_sub(BLOCKER_PREWARM_LEAD);
     let mut notice_at = asked + START_NOTICE_DELAY;
     let mut blockers = PendingBlockers::default();
-    let check_cancelled = || -> Result<()> {
-        ensure!(
-            !cancelled.is_some_and(|flag| flag.load(Ordering::Relaxed)),
-            "daemon restart cancelled"
-        );
-        Ok(())
-    };
     loop {
-        check_cancelled()?;
         let path = path.clone();
         let guard = mj_core::runtime::spawn_blocking(move || -> Result<Option<StartLock>> {
             if let Some(parent) = path.parent() {
@@ -401,7 +407,6 @@ async fn acquire_start_lock(
         })
         .await
         .context("daemon startup lock task failed")??;
-        check_cancelled()?;
         if let Some(guard) = guard {
             let waited = asked.elapsed();
             if waited >= LOGGED_PHASE {
@@ -422,9 +427,7 @@ async fn acquire_start_lock(
         } else if now >= prewarm_at {
             blockers.ensure_started(running_daemon_blockers);
         }
-        check_cancelled()?;
         tokio::time::sleep(RETRY_DELAY).await;
-        check_cancelled()?;
     }
 }
 
@@ -526,27 +529,21 @@ pub(crate) async fn connect_or_start_with_held_start_lock() -> Result<DaemonClie
 async fn connect_or_start_prepared(
     startup: &StartLockHeld<'_>,
     prepared: &mut PreparedDaemonLaunch,
-    cancelled: Option<&AtomicBool>,
+    mut cancelled: Option<&AtomicBool>,
 ) -> Result<DaemonClient> {
-    let check_cancelled = || -> Result<()> {
-        ensure!(
-            !cancelled.is_some_and(|flag| flag.load(Ordering::Relaxed)),
-            "daemon restart cancelled"
-        );
-        Ok(())
-    };
-    check_cancelled()?;
-    maybe_replace_stale_development_daemon(startup, prepared).await?;
-    let mut prior_unpublished = match prepare_existing_daemon(startup, prepared).await? {
-        PreparedDaemon::Ready(client) => return Ok(client),
-        PreparedDaemon::Launch { prior_unpublished } => prior_unpublished,
-    };
+    run_cancellable(cancelled, async { Ok(()) }).await?;
+    maybe_replace_stale_development_daemon(startup, prepared, &mut cancelled).await?;
+    let mut prior_unpublished =
+        match prepare_existing_daemon(startup, prepared, &mut cancelled).await? {
+            PreparedDaemon::Ready(client) => return Ok(client),
+            PreparedDaemon::Launch { prior_unpublished } => prior_unpublished,
+        };
 
     // Metadata disappears before shutdown releases the sole-writer lock.
     // Do not launch a child that can only fail to acquire that lock. A
     // container daemon owns a store in its volume, so the host guard is not
     // about it at all.
-    prepared.resolve(host_daemon_login_environment).await?;
+    run_cancellable(cancelled, prepared.resolve(host_daemon_login_environment)).await?;
     let host_launch = matches!(
         prepared.placement,
         Some((_, ConfiguredPlacement::Host { .. }))
@@ -555,12 +552,10 @@ async fn connect_or_start_prepared(
         // A fenced store must not get a daemon. The fence is read under the
         // start lock that `mj daemon fence` holds while it writes the row, so
         // a client that waited for the fence sees it here instead of spawning.
-        ensure_store_not_fenced().await?;
+        run_cancellable(cancelled, ensure_store_not_fenced()).await?;
         let deadline = Instant::now() + START_TIMEOUT;
-        check_cancelled()?;
         loop {
-            check_cancelled()?;
-            match prepare_existing_daemon(startup, prepared).await? {
+            match prepare_existing_daemon(startup, prepared, &mut cancelled).await? {
                 PreparedDaemon::Ready(client) => {
                     match mj_core::daemon_launch::launch_preflight(
                         mj_core::daemon_launch::PreflightObservation::Ready,
@@ -574,7 +569,7 @@ async fn connect_or_start_prepared(
                 } => prior_unpublished = prior,
             }
             cleanup_launch_files()?;
-            let observation = if fenced_store_is_free().await? {
+            let observation = if run_cancellable(cancelled, fenced_store_is_free()).await? {
                 mj_core::daemon_launch::PreflightObservation::StoreFree
             } else {
                 mj_core::daemon_launch::PreflightObservation::StoreBusy
@@ -594,22 +589,23 @@ async fn connect_or_start_prepared(
                     _ => unreachable!(),
                 }
             }
-            check_cancelled()?;
-            tokio::time::sleep(RETRY_DELAY).await;
-            check_cancelled()?;
+            run_cancellable(cancelled, async {
+                tokio::time::sleep(RETRY_DELAY).await;
+                Ok(())
+            })
+            .await?;
         }
     }
 
     // A timed-out launch can still be starting, as with ordinary daemon start;
     // releasing admission fences contenders that have not acquired the store yet.
-    check_cancelled()?;
+    run_cancellable(cancelled, async { Ok(()) }).await?;
     let admission = if host_launch {
         Some(LaunchAdmission::create()?)
     } else {
         None
     };
     let log_path = DataLayout::current().daemon_log();
-    check_cancelled()?;
     let launched = launch_daemon(
         &log_path,
         prior_unpublished.as_ref(),
@@ -2278,11 +2274,12 @@ enum PreparedDaemon {
 async fn prepare_existing_daemon(
     startup: &StartLockHeld<'_>,
     prepared: &mut PreparedDaemonLaunch,
+    cancelled: &mut Option<&AtomicBool>,
 ) -> Result<PreparedDaemon> {
     let asked = Instant::now();
     let mut notice_at = asked + START_NOTICE_DELAY;
     loop {
-        match decide_existing_daemon().await? {
+        match run_cancellable(*cancelled, decide_existing_daemon()).await? {
             ExistingDaemon::Absent => {
                 return Ok(PreparedDaemon::Launch {
                     prior_unpublished: None,
@@ -2292,7 +2289,7 @@ async fn prepare_existing_daemon(
             ExistingDaemon::ExitedContainer(metadata) => clear_exited_daemon(&metadata)?,
             ExistingDaemon::PendingContainer(record) => {
                 if matches!(
-                    adopt_container_daemon(&record).await?,
+                    run_cancellable(*cancelled, adopt_container_daemon(&record)).await?,
                     ContainerAdoption::Exited
                 ) {
                     return Ok(PreparedDaemon::Launch {
@@ -2315,6 +2312,8 @@ async fn prepare_existing_daemon(
                         "the daemon is an older protocol or release, or its store needs a migration; replacing it"
                     ),
                 }
+                run_cancellable(*cancelled, async { Ok(()) }).await?;
+                *cancelled = None;
                 replace_daemon(startup, &metadata, &placement, prepared).await?;
             }
             ExistingDaemon::Unanswered(metadata) => {
@@ -2333,7 +2332,11 @@ async fn prepare_existing_daemon(
                     ));
                     notice_at = Instant::now() + startup_notice_interval();
                 }
-                tokio::time::sleep(RETRY_DELAY).await;
+                run_cancellable(*cancelled, async {
+                    tokio::time::sleep(RETRY_DELAY).await;
+                    Ok(())
+                })
+                .await?;
             }
         }
     }
@@ -2817,37 +2820,30 @@ where
     // A daemon that cannot read its configuration exits at once. Find that out
     // while the old one still runs.
     ensure_config_loads(&mj_core::config::config_path(), "restarted")?;
-    ensure!(
-        !cancelled.load(Ordering::Relaxed),
-        "daemon restart cancelled"
-    );
-    let startup =
-        acquire_start_guard_cancellable(DataLayout::current().daemon_start_lock(), &cancelled)
-            .await?;
-    ensure!(
-        !cancelled.load(Ordering::Relaxed),
-        "daemon restart cancelled"
-    );
+    let startup = run_cancellable(
+        Some(&cancelled),
+        acquire_start_guard(DataLayout::current().daemon_start_lock()),
+    )
+    .await?;
     let held = StartLockHeld::from(&startup);
     let mut prepared = PreparedDaemonLaunch::default();
     for attempt in 1..=RESTART_ATTEMPTS {
         let mut stopped_existing = false;
-        ensure!(
-            !cancelled.load(Ordering::Relaxed),
-            "daemon restart cancelled"
-        );
-        prepared.resolve(discover.clone()).await?;
+        run_cancellable(Some(&cancelled), prepared.resolve(discover.clone())).await?;
         if let Err(error) = read_metadata_any()
             && daemon_not_running(&error).is_some()
             && let Some(record) = read_container_owner()?
         {
-            adopt_container_daemon(&record).await?;
+            run_cancellable(Some(&cancelled), adopt_container_daemon(&record)).await?;
         }
         if let Ok(metadata) = read_metadata_any() {
             // An explicit restart may replace a build it cannot order, but
             // never a newer one: that is a downgrade, which `mj daemon stop`
             // makes deliberate.
-            let identity = daemon_identity_or_legacy(&metadata).await;
+            let identity = run_cancellable(Some(&cancelled), async {
+                Ok(daemon_identity_or_legacy(&metadata).await)
+            })
+            .await?;
             ensure!(
                 !daemon_build(&metadata, &identity.placement)?.daemon_is_newer(),
                 "{}",
@@ -2858,11 +2854,12 @@ where
                      start this older build instead."
                 )
             );
-            ensure_container_owner_recorded(&held, &metadata, &identity.placement).await?;
-            ensure!(
-                !cancelled.load(Ordering::Relaxed),
-                "daemon restart cancelled"
-            );
+            run_cancellable(
+                Some(&cancelled),
+                ensure_container_owner_recorded(&held, &metadata, &identity.placement),
+            )
+            .await?;
+            run_cancellable(Some(&cancelled), async { Ok(()) }).await?;
             // Keep restart's ability to stop an unresponsive tracked daemon.
             // Clearing an untracked container record requires explicit stop --force.
             stop_daemon(
@@ -2873,12 +2870,6 @@ where
             )
             .await?;
             stopped_existing = true;
-        }
-        if !stopped_existing {
-            ensure!(
-                !cancelled.load(Ordering::Relaxed),
-                "daemon restart cancelled"
-            );
         }
         let mut client = connect_or_start_prepared(
             &held,
@@ -3313,6 +3304,7 @@ fn development_workers_changed_since(
 async fn maybe_replace_stale_development_daemon(
     _startup: &StartLockHeld<'_>,
     _prepared: &mut PreparedDaemonLaunch,
+    _cancelled: &mut Option<&AtomicBool>,
 ) -> Result<()> {
     if std::env::var_os(DEV_RESTART_STALE_DAEMON_ENV).is_none() {
         return Ok(());
@@ -3328,7 +3320,10 @@ async fn maybe_replace_stale_development_daemon(
             }
             // The variable makes this client authoritative over stale builds,
             // not over newer ones. Ordinary startup explains the kept daemon.
-            let identity = daemon_identity_or_legacy(&metadata).await;
+            let identity = run_cancellable(*_cancelled, async {
+                Ok(daemon_identity_or_legacy(&metadata).await)
+            })
+            .await?;
             if daemon_build(&metadata, &identity.placement)?.daemon_is_newer() {
                 return Ok(());
             }
@@ -3336,15 +3331,18 @@ async fn maybe_replace_stale_development_daemon(
                 .context("parse development daemon start time")?
                 .into();
             let placement = identity.placement.clone();
-            let stale = mj_core::runtime::spawn_blocking(move || -> Result<bool> {
-                Ok(daemon_runs_this_build(&identity)? == Some(false)
-                    || development_workers_changed_since(
-                        started,
-                        mj_controller::controller::worker_binary_prerequisite_for_arch,
-                    )?)
+            let stale = run_cancellable(*_cancelled, async {
+                mj_core::runtime::spawn_blocking(move || -> Result<bool> {
+                    Ok(daemon_runs_this_build(&identity)? == Some(false)
+                        || development_workers_changed_since(
+                            started,
+                            mj_controller::controller::worker_binary_prerequisite_for_arch,
+                        )?)
+                })
+                .await
+                .context("inspect development daemon task failed")?
             })
-            .await
-            .context("inspect development daemon task failed")??;
+            .await?;
             if !stale {
                 return Ok(());
             }
@@ -3352,6 +3350,8 @@ async fn maybe_replace_stale_development_daemon(
                 "Mjolnir daemon {} is using an older development build; restarting it.",
                 metadata.pid
             ));
+            run_cancellable(*_cancelled, async { Ok(()) }).await?;
+            *_cancelled = None;
             replace_daemon(_startup, &metadata, &placement, _prepared).await
         })
         .await?;
@@ -4382,7 +4382,7 @@ mod tests {
         let path = directory.path().join("daemon-start.lock");
         let held = acquire_start_guard(path.clone()).await.unwrap();
         let cancelled = AtomicBool::new(false);
-        let waiting = acquire_start_guard_cancellable(path.clone(), &cancelled);
+        let waiting = run_cancellable(Some(&cancelled), acquire_start_guard(path.clone()));
         tokio::pin!(waiting);
         assert!(
             tokio::time::timeout(Duration::from_millis(200), &mut waiting)
@@ -4492,6 +4492,56 @@ mod tests {
             .unwrap_err();
         assert!(format!("{error:#}").contains("daemon restart cancelled"));
         assert!(!layout.daemon_json().exists());
+        assert_eq!(
+            fs::read_dir(layout.daemon_launches_dir()).unwrap().count(),
+            0
+        );
+        drop(store);
+    }
+
+    #[tokio::test]
+    async fn restart_cancels_when_daemon_becomes_unanswered_during_preflight() {
+        const CHILD: &str = "MJ_TEST_CANCEL_UNANSWERED_PREFLIGHT";
+        const TEST: &str =
+            "daemon::tests::restart_cancels_when_daemon_becomes_unanswered_during_preflight";
+        if crate::test_support::rerun_in_isolated_child(CHILD, TEST) {
+            return;
+        }
+        fs::write(mj_core::config::config_path(), "version = 1\n").unwrap();
+        let store = ControllerStoreGuard::acquire().unwrap();
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let restart =
+            mj_core::runtime::spawn(restart_daemon_cancellable_with(cancelled.clone(), || {
+                Ok(None)
+            }));
+        let layout = DataLayout::current();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !layout.daemon_launches_dir().exists() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("restart did not enter store preflight");
+        let (listener, metadata) = fake_daemon(std::process::id()).await;
+        fs::write(metadata_path(), serde_json::to_vec(&metadata).unwrap()).unwrap();
+        // A second Ping proves the first unanswered observation completed and
+        // preflight returned to the discovery loop.
+        for _ in 0..2 {
+            let (mut stream, _) = tokio::time::timeout(Duration::from_secs(5), listener.accept())
+                .await
+                .expect("restart did not probe the unpublished daemon")
+                .unwrap();
+            let request: RequestEnvelope = read_frame(&mut stream).await.unwrap();
+            assert!(matches!(request.action, DaemonAction::Ping));
+        }
+        assert!(!restart.is_finished());
+        cancelled.store(true, Ordering::Relaxed);
+        let error = tokio::time::timeout(Duration::from_secs(2), restart)
+            .await
+            .expect("restart did not cancel its unanswered-daemon wait")
+            .unwrap()
+            .unwrap_err();
+        assert!(format!("{error:#}").contains("daemon restart cancelled"));
         assert_eq!(
             fs::read_dir(layout.daemon_launches_dir()).unwrap().count(),
             0
@@ -5482,7 +5532,7 @@ esac
         let (listener, metadata) = fake_daemon(std::process::id()).await;
         fs::write(metadata_path(), serde_json::to_vec(&metadata).unwrap()).unwrap();
         let (route, mut notices) = StartupNoticeRoute::open();
-        let waiting = mj_core::runtime::spawn(acquire_start_lock(path, false, None));
+        let waiting = mj_core::runtime::spawn(acquire_start_lock(path, false));
         let mut stream = tokio::time::timeout(START_NOTICE_DELAY + Duration::from_secs(1), async {
             let (mut stream, _) = listener.accept().await.unwrap();
             let request: RequestEnvelope = read_frame(&mut stream).await.unwrap();
@@ -6488,9 +6538,28 @@ esac
     #[test]
     fn oom_policy_support_requires_both_client_and_manager_versions() {
         use std::os::unix::fs::PermissionsExt;
+        const CHILD: &str = "MJ_TEST_SYSTEMD_OOM_VERSIONS";
+        const TEST: &str =
+            "daemon::tests::oom_policy_support_requires_both_client_and_manager_versions";
+        if crate::test_support::rerun_in_isolated_child(CHILD, TEST) {
+            return;
+        }
         let dir = tempfile::tempdir().unwrap();
         let ctl = dir.path().join("systemctl");
         let run = dir.path().join("systemd-run");
+        fs::write(
+            &ctl,
+            "#!/bin/sh\nprintf '%s\\n' \"$MJ_TEST_MANAGER_VERSION\"\n",
+        )
+        .unwrap();
+        fs::write(
+            &run,
+            "#!/bin/sh\nprintf '%s\\n' \"$MJ_TEST_CLIENT_VERSION\"\n",
+        )
+        .unwrap();
+        for file in [&ctl, &run] {
+            fs::set_permissions(file, fs::Permissions::from_mode(0o755)).unwrap();
+        }
         let mut env = ServiceEnvironment::new();
         env.insert("PATH".into(), dir.path().as_os_str().to_owned());
         for (manager, client, service, scope) in [
@@ -6508,14 +6577,12 @@ esac
             ("invalid", "systemd 253", false, false),
             ("253", "invalid", false, false),
         ] {
-            fs::write(&ctl, format!("#!/bin/sh\nprintf '%s\\n' '{manager}'\n")).unwrap();
-            fs::write(&run, format!("#!/bin/sh\nprintf '%s\\n' '{client}'\n")).unwrap();
-            for file in [&ctl, &run] {
-                fs::set_permissions(file, fs::Permissions::from_mode(0o755)).unwrap();
-            }
+            env.insert("MJ_TEST_MANAGER_VERSION".into(), manager.into());
+            env.insert("MJ_TEST_CLIENT_VERSION".into(), client.into());
             assert_eq!(
                 systemd_oom_support(&run, &env),
-                SystemdOomSupport { service, scope }
+                SystemdOomSupport { service, scope },
+                "manager={manager:?}, client={client:?}"
             );
         }
         fs::remove_file(&run).unwrap();

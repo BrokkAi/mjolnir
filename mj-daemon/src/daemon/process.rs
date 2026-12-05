@@ -362,6 +362,24 @@ fn check_launch_admission(
     }
 }
 
+fn update_daemon_launch_sidecar(sidecar: &std::path::Path, launch_id: Option<&str>) -> Result<()> {
+    if let Some(id) = launch_id {
+        let launch = mj_core::daemon_exit::DaemonLaunch {
+            pid: std::process::id(),
+            launch_id: id.to_owned(),
+        };
+        mj_core::config::atomic_write(sidecar, &serde_json::to_vec(&launch)?)
+            .context("write daemon launch identity")?;
+    } else {
+        match std::fs::remove_file(sidecar) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error).context("remove stale daemon launch identity"),
+        }
+    }
+    Ok(())
+}
+
 pub async fn run_daemon_process(launch_id: Option<&str>) -> Result<()> {
     if let Some(worker) = mj_core::daemon_ancestry::worker_ancestor(std::process::id()) {
         tracing::warn!(worker_root = %worker.root.display(), "{}", mj_core::daemon_ancestry::warning(&worker));
@@ -417,14 +435,7 @@ pub async fn run_daemon_process(launch_id: Option<&str>) -> Result<()> {
     };
     // Preserve the predecessor's identity until its crash has been reported.
     super::previous_daemon::report_unclean_previous_daemon(previous_launch.as_ref());
-    if let Some(id) = launch_id {
-        let launch = mj_core::daemon_exit::DaemonLaunch {
-            pid: std::process::id(),
-            launch_id: id.to_owned(),
-        };
-        mj_core::config::atomic_write(&sidecar, &serde_json::to_vec(&launch)?)
-            .context("write daemon launch identity")?;
-    }
+    update_daemon_launch_sidecar(&sidecar, launch_id)?;
     let database_writer = guard.start_database_writer()?;
     log_startup_phase("open the store", opening);
     let epilogue_started = AtomicBool::new(false);
@@ -2378,6 +2389,26 @@ pub(super) async fn refresh_runtime_controller(state: &RuntimeState) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn untracked_daemon_retires_predecessor_launch_sidecar() {
+        let directory = tempfile::tempdir().unwrap();
+        let sidecar = directory.path().join("daemon-launch");
+        let predecessor = mj_core::daemon_exit::DaemonLaunch {
+            pid: 42,
+            launch_id: "a".repeat(64),
+        };
+        std::fs::write(&sidecar, serde_json::to_vec(&predecessor).unwrap()).unwrap();
+        update_daemon_launch_sidecar(&sidecar, None).unwrap();
+        assert!(!sidecar.exists());
+        update_daemon_launch_sidecar(&sidecar, None).unwrap();
+        let next_id = "b".repeat(64);
+        update_daemon_launch_sidecar(&sidecar, Some(&next_id)).unwrap();
+        let next: mj_core::daemon_exit::DaemonLaunch =
+            serde_json::from_slice(&std::fs::read(&sidecar).unwrap()).unwrap();
+        assert_eq!(next.pid, std::process::id());
+        assert_eq!(next.launch_id, next_id);
+    }
 
     // Hard-won: #1383: a service finishing on cancellation made clean daemon shutdown fail.
     #[tokio::test]
