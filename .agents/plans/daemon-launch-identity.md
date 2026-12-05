@@ -25,7 +25,8 @@ To see it working, run the reliability lab and the `daemon_stop` and `daemon_sta
 - [x] (2026-12-04 23:45Z) Milestone 1: classify the outcome of starting the systemd waiter service as Accepted, Rejected or Unknown; systemd fixtures and prompt-failure regression pass.
 - [x] (2026-12-04 23:47Z) Milestone 2: per-launch waiter locks, PID-matched launch sidecar and scoped stop wait; stop, startup and unchanged exit-75 regressions pass.
 - [x] (2026-12-04 23:56Z) Milestone 3: launch-attributed exit records and reporting; previous-daemon, shared record and late-record integration regressions pass.
-- [ ] Validation, review, landing.
+- [x] (2026-12-05) Validation: stop (3), startup (6), exit-75 (1), previous-daemon (7), exit-record (3), ambiguous and rejected fallback (1 each), and web unit tests (7) passed; clippy passed for all three crates. Browser reliability seeds 700001 and 700002 passed with zero leaks and 30 deterministic layout tests each.
+- [ ] Parent review and landing.
 
 
 ## Surprises & Discoveries
@@ -66,7 +67,7 @@ To see it working, run the reliability lab and the `daemon_stop` and `daemon_sta
 
 ## Outcomes & Retrospective
 
-Nothing yet.
+The client now distinguishes rejected and ambiguous service launches, each launch owns its waiter lock and exit identity, and stop waits only for its daemon's waiter. Exit records preserve separate launches even when PIDs are reused. The browser reliability lab and targeted Rust and web checks pass; review and landing remain with the parent. The lab used a temporary explicit instance argument alongside its isolated config and data directories, restored afterward.
 
 
 ## Context and Orientation
