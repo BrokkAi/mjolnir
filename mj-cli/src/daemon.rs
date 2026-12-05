@@ -1113,8 +1113,11 @@ async fn launch_daemon(
                         if let WaiterServiceOutcome::Rejected { reason } = outcome {
                             tracing::debug!(%reason, "using detached launch after rejection");
                         }
+                        let scope = daemon_scope_launcher(login_environment.as_ref());
+                        let mut fallback =
+                            build_detached_fallback_command(login_environment, scope, &launch_id)?;
                         (
-                            mj_core::subprocess::spawn_detached(&mut command, &log_path)?,
+                            mj_core::subprocess::spawn_detached(&mut fallback, &log_path)?,
                             None,
                             false,
                         )
@@ -1147,6 +1150,28 @@ async fn launch_daemon(
     })
     .await
     .context("spawn daemon task failed")?
+}
+
+#[cfg(target_os = "linux")]
+fn build_detached_fallback_command(
+    login_environment: Option<mj_harness_install::login_environment::Environment>,
+    scope: Option<(PathBuf, PathBuf)>,
+    launch_id: &str,
+) -> Result<std::process::Command> {
+    let scope = scope_with_live_manager(login_environment.as_ref(), scope);
+    let oom_support = scope
+        .as_ref()
+        .map(|(run, runtime)| {
+            systemd_oom_support(
+                run,
+                &service_environment(login_environment.as_ref(), runtime),
+            )
+        })
+        .unwrap_or_default();
+    let mut command =
+        host_daemon_command_with_scope(login_environment, scope, oom_support, Some(launch_id))?;
+    strip_launcher_environment(&mut command);
+    Ok(command)
 }
 
 fn strip_launcher_environment(command: &mut std::process::Command) {
@@ -6883,6 +6908,67 @@ esac
         assert_eq!(
             systemd_oom_support(&run, &env),
             SystemdOomSupport::default()
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn rejected_service_fallback_rechecks_user_manager() {
+        use std::os::unix::fs::PermissionsExt;
+        const CHILD: &str = "MJ_TEST_FALLBACK_REPROBES_MANAGER";
+        const TEST: &str = "daemon::tests::rejected_service_fallback_rechecks_user_manager";
+        if crate::test_support::rerun_in_isolated_child(CHILD, TEST) {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let ctl = dir.path().join("systemctl");
+        let run = dir.path().join("systemd-run");
+        let live = dir.path().join("live");
+        fs::write(&ctl, "#!/bin/sh\nif [ \"$2\" = show-environment ]; then test -f \"$MJ_TEST_MANAGER\"; else echo 255; fi\n").unwrap();
+        fs::write(&run, "#!/bin/sh\necho 'systemd 255'\n").unwrap();
+        for path in [&ctl, &run] {
+            fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let mut environment = mj_harness_install::login_environment::Environment::new();
+        environment.insert("PATH".into(), dir.path().to_string_lossy().into_owned());
+        environment.insert(
+            "MJ_TEST_MANAGER".into(),
+            live.to_string_lossy().into_owned(),
+        );
+        environment.insert("MJ_DAEMON_TOKEN".into(), "discard me".into());
+        let scope = Some((run.clone(), dir.path().to_path_buf()));
+        let id = "a".repeat(64);
+        fs::write(&live, "").unwrap();
+        assert!(scope_with_live_manager(Some(&environment), scope.clone()).is_some());
+        fs::remove_file(&live).unwrap();
+        let direct =
+            build_detached_fallback_command(Some(environment.clone()), scope.clone(), &id).unwrap();
+        let args: Vec<_> = direct.get_args().collect();
+        assert!(!args.iter().any(|arg| *arg == "--scope"));
+        assert!(
+            args.windows(2)
+                .any(|pair| pair[0] == "--launch-id" && pair[1] == id.as_str())
+        );
+        assert!(args.last().is_some_and(|arg| *arg == "daemon-run"));
+        assert!(
+            !direct
+                .get_envs()
+                .any(|(name, value)| name == "MJ_DAEMON_TOKEN" && value.is_some())
+        );
+
+        fs::write(&live, "").unwrap();
+        let scoped = build_detached_fallback_command(Some(environment), scope, &id).unwrap();
+        let args: Vec<_> = scoped.get_args().collect();
+        assert!(args.iter().any(|arg| *arg == "--scope"));
+        assert!(args.iter().any(|arg| *arg == run.as_os_str()));
+        assert!(
+            args.windows(2)
+                .any(|pair| pair[0] == "--launch-id" && pair[1] == id.as_str())
+        );
+        assert!(
+            !scoped
+                .get_envs()
+                .any(|(name, value)| name == "MJ_DAEMON_TOKEN" && value.is_some())
         );
     }
 
