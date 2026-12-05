@@ -233,21 +233,20 @@ fn a_relay_proxy_refused_by_max_sessions_retries_without_a_warning() {
 /// A connection dropped before authentication can mean a master died, so its
 /// retry stays a warning, and it still names what ssh said.
 #[cfg(unix)]
-#[tokio::test]
-async fn a_relay_proxy_dropped_before_authentication_still_warns() {
+#[test]
+fn a_relay_proxy_dropped_before_authentication_still_warns() {
+    let Some(log) =
+        global_log_in_isolated_child("a_relay_proxy_dropped_before_authentication_still_warns")
+    else {
+        return;
+    };
     mj_core::targets::set_ssh_retry_backoff_for_test(Some(Duration::from_millis(5)));
     let directory = tempfile::tempdir().expect("temp dir");
     let spec = relay_proxy_refused_once(
         directory.path(),
         r"kex_exchange_identification: read: Connection reset by peer\n",
     );
-    let log = CapturedLog::default();
-    let connected = {
-        let _default = tracing::subscriber::set_default(log.clone());
-        RelayClient::connect_with_timeout(&spec, SESSION_ID, Duration::from_secs(10)).await
-    };
-    mj_core::targets::set_ssh_retry_backoff_for_test(None);
-    connected.expect("the dropped connection is retried");
+    connect_and_let_reapers_report(&spec).expect("the dropped connection is retried");
 
     let warnings = log.at_or_above(tracing::Level::WARN);
     assert_eq!(warnings.len(), 1, "{warnings:#?}");
@@ -424,15 +423,16 @@ fn a_worker_socket_that_appears_within_the_retry_budget_is_not_a_warning() {
 /// A socket still missing after the retry budget returns the dead-transport
 /// error to the caller that owns recovery and reachability warnings.
 #[cfg(unix)]
-#[tokio::test]
-async fn a_worker_socket_still_missing_returns_the_failure_to_its_owner() {
+#[test]
+fn a_worker_socket_still_missing_returns_the_failure_to_its_owner() {
+    let Some(log) = global_log_in_isolated_child(
+        "a_worker_socket_still_missing_returns_the_failure_to_its_owner",
+    ) else {
+        return;
+    };
     let directory = tempfile::tempdir().expect("temp dir");
     let spec = relay_proxy_before_the_worker_binds(directory.path(), None);
-    let log = CapturedLog::default();
-    let connected = {
-        let _default = tracing::subscriber::set_default(log.clone());
-        RelayClient::connect_with_timeout(&spec, SESSION_ID, Duration::from_secs(10)).await
-    };
+    let connected = connect_and_let_reapers_report(&spec);
     let Err(error) = connected else {
         panic!("a worker that never binds its socket cannot be reached");
     };
