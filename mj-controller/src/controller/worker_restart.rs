@@ -792,10 +792,14 @@ impl Controller {
                 if let Some(intent) = crate::database::load_worker_restart(session_id)? {
                     // The checkpoint-only fallback may retry after a proved dead
                     // boot. Never stop or overwrite a still-live replacement.
-                    if intent.operation_id != owner.operation_id()
-                        || crate::database::worker_restart_phase(session_id)?
-                            == Some(crate::database::WorkerRestartPhase::AwaitingReadiness)
-                    {
+                    if mj_core::state::worker_restart_machine::requires_dead_probe(
+                        intent.operation_id == owner.operation_id(),
+                        if intent.operation_id == owner.operation_id() {
+                            crate::database::worker_restart_phase(session_id)?
+                        } else {
+                            None
+                        },
+                    ) {
                         let output = super::worker_binary::probe_worker_liveness(
                             executor,
                             backend,

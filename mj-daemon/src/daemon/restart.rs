@@ -58,9 +58,10 @@ impl RuntimeState {
                     let result = async {
                         let controller = blocking(Controller::load).await?;
                         ensure!(
-                            !mj_controller::database::load_move_operation(&session_id)?
+                            mj_core::state::worker_restart_machine::admit_restart(
+                                mj_controller::database::load_move_operation(&session_id)?
                                 .as_ref()
-                                .is_some_and(mj_core::state::MoveOperation::holds_source_environment),
+                                .is_some_and(mj_core::state::MoveOperation::holds_source_environment)),
                             "a Move still owns this environment; retry Move on its recorded destination"
                         );
                         let executor = DaemonStageReportingExecutor::new(

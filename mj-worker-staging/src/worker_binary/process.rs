@@ -501,7 +501,10 @@ pub fn start_worker_durably_with_aws_profile(
     owner.verify_target(target)?;
     let id = owner.session_id();
     if let Some(intent) = crate::database::load_worker_restart(id)?
-        && intent.operation_id != owner.operation_id()
+        && mj_core::state::worker_restart_machine::requires_dead_probe(
+            intent.operation_id == owner.operation_id(),
+            None,
+        )
     {
         let output = probe_worker_liveness(executor, locator, id, worker_root)?;
         ensure!(

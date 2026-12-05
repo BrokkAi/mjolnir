@@ -59,7 +59,11 @@ pub fn restored_native_session_accepted(
     opened: &str,
     replaced_unused: Option<&str>,
 ) -> bool {
-    opened == previous || replaced_unused == Some(previous)
+    mj_core::state::worker_restart_machine::native_session_accepted(
+        previous,
+        opened,
+        replaced_unused,
+    )
 }
 
 pub fn adopt_replacement_native_session(
@@ -94,45 +98,39 @@ pub fn observe_worker_restart_outcome(
         let Some(intent) = crate::database::load_worker_restart(session_id)? else {
             return Ok(());
         };
-        if &intent.target != target {
-            return Ok(());
-        }
+        use mj_core::state::worker_restart_machine::{step, Outcome};
         let failed = snapshot.operational.harness_preparation_failed();
         let ready = snapshot.operational.native_session_is_ready()
             || snapshot.operational.checkpoint_only
             || snapshot.operational.execution == mj_core::relay::RelayExecutionState::Closed;
-        if !ready && !failed {
+        // Preserve the early return: a foreign or incomplete snapshot must not
+        // trigger a phase read or settle another target's intent.
+        if step(
+            &intent.target == target, ready, failed,
+            Some(crate::database::WorkerRestartPhase::Prepared),
+            &intent.desired_build, snapshot.worker_build.as_deref(),
+        ) == Outcome::Wait {
             return Ok(());
         }
         if failed {
-            tracing::warn!(
-                session_id,
-                preparation = ?snapshot.operational.harness_preparation,
-                "replacement worker failed harness preparation; releasing failed intent"
-            );
+            tracing::warn!(session_id, preparation = ?snapshot.operational.harness_preparation,
+                "replacement worker failed harness preparation; releasing failed intent");
         }
-        let prepared = crate::database::worker_restart_phase(session_id)?
-            == Some(crate::database::WorkerRestartPhase::Prepared);
-        if !failed && !prepared && !intent.desired_build.is_empty()
-            && snapshot.worker_build.as_ref() != Some(&intent.desired_build) {
-            // Handoff can interrupt a swap before the old process stops. A
-            // ready old worker is an aborted swap, not a pending boot to kill.
+        let phase = crate::database::worker_restart_phase(session_id)?;
+        let outcome = step(true, ready, failed, phase, &intent.desired_build, snapshot.worker_build.as_deref());
+        if outcome == Outcome::Retire && !failed && phase != Some(crate::database::WorkerRestartPhase::Prepared) {
             tracing::warn!(session_id, expected = %intent.desired_build,
                 actual = ?snapshot.worker_build, "ready worker did not reach replacement build; releasing failed intent");
         }
-        if !failed && !prepared
-            && (intent.desired_build.is_empty() || snapshot.worker_build.as_ref() == Some(&intent.desired_build))
-        {
-            if let Some(opened) = snapshot.operational.native_session_id.as_deref() {
-                adopt_replacement_native_session(
-                    session_id,
-                    opened,
-                    snapshot.operational.replaced_unused_native_session_id.as_deref(),
-                )?;
+        match outcome {
+            Outcome::Wait => {},
+            Outcome::Activate => {
+                if let Some(opened) = snapshot.operational.native_session_id.as_deref() {
+                    adopt_replacement_native_session(session_id, opened, snapshot.operational.replaced_unused_native_session_id.as_deref())?;
+                }
+                crate::database::activate_worker_restart(session_id, &intent.operation_id)?;
             }
-            crate::database::activate_worker_restart(session_id, &intent.operation_id)?;
-        } else {
-            crate::database::finish_worker_restart(session_id, &intent.operation_id)?;
+            Outcome::Retire => crate::database::finish_worker_restart(session_id, &intent.operation_id)?,
         }
         Ok(())
     })
