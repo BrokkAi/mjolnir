@@ -1548,6 +1548,11 @@ struct CompositeState {
     destination_owned: bool,
     queue_started: bool,
     queue_admitted: bool,
+    queue_store_mask: u8,
+    queue_ack_lost: bool,
+    destination_store: u8,
+    target_retry_seen: bool,
+    changed_destination: bool,
     changed_queue: bool,
     cancel_requested: bool,
     teardown_confirmed: bool,
@@ -1569,6 +1574,8 @@ enum CompositeAction {
     Commit,
     Retire,
     Queue,
+    QueueAckLost,
+    RetryDifferentTarget,
     Complete,
     Cancel,
     CleanupOk,
@@ -1581,6 +1588,7 @@ enum CompositeAction {
 }
 struct CompositeModel {
     omit_queue_lock: bool,
+    unlock_destination: bool,
 }
 impl CompositeModel {
     fn stage(phase: crate::state::MovePhase) -> u8 {
@@ -1631,6 +1639,11 @@ impl Model for CompositeModel {
             destination_owned: false,
             queue_started: false,
             queue_admitted: false,
+            queue_store_mask: 0,
+            queue_ack_lost: false,
+            destination_store: 1,
+            target_retry_seen: false,
+            changed_destination: false,
             changed_queue: false,
             cancel_requested: false,
             teardown_confirmed: false,
@@ -1661,6 +1674,9 @@ impl Model for CompositeModel {
         if !s.cancel_requested && s.stage < 4 {
             actions.push(CompositeAction::Cancel);
         }
+        if s.queue_started && !s.target_retry_seen && (s.stage <= 6 || s.stage == 9) {
+            actions.push(CompositeAction::RetryDifferentTarget);
+        }
         if s.suspend_waiting && !s.suspend_done && s.stage >= 7 {
             actions.push(CompositeAction::FinishSuspend);
         }
@@ -1680,7 +1696,12 @@ impl Model for CompositeModel {
             2 => actions.push(CompositeAction::Ready),
             3 => actions.push(CompositeAction::Commit),
             4 => actions.push(CompositeAction::Retire),
-            5 => actions.push(CompositeAction::Queue),
+            5 => {
+                actions.push(CompositeAction::Queue);
+                if !s.queue_ack_lost {
+                    actions.push(CompositeAction::QueueAckLost);
+                }
+            }
             6 => actions.push(CompositeAction::Complete),
             _ => {}
         }
@@ -1717,8 +1738,28 @@ impl Model for CompositeModel {
                 let (queue, _) = retry_queue(None, Some(&op));
                 n.changed_queue = queue != op.queue;
                 n.queue_admitted = true;
+                n.queue_store_mask |= 1 << (s.destination_store - 1);
                 step(&mut op, Event::QueueAdmitted);
                 n.stage = Self::stage(op.phase);
+            }
+            CompositeAction::QueueAckLost => {
+                n.queue_admitted = true;
+                n.queue_store_mask |= 1 << (s.destination_store - 1);
+                n.queue_ack_lost = true;
+            }
+            CompositeAction::RetryDifferentTarget => {
+                let mut requested = op.selection.clone();
+                requested.target_template_id = Some("other".into());
+                let accepted = if self.unlock_destination {
+                    matches_move_retry_selection(&op, &op.selection)
+                } else {
+                    matches_move_retry_selection(&op, &requested)
+                };
+                n.target_retry_seen = true;
+                if accepted {
+                    n.destination_store = 2;
+                    n.changed_destination = true;
+                }
             }
             CompositeAction::Complete => {
                 step(&mut op, Event::Completed);
@@ -1794,6 +1835,15 @@ impl Model for CompositeModel {
             Property::always("safe_rollback", |_, s: &CompositeState| {
                 !s.restarted_without_teardown
             }),
+            Property::always("locked_destination_unchanged", |_, s: &CompositeState| {
+                !s.changed_destination
+            }),
+            Property::always("queue_stays_on_one_store", |_, s: &CompositeState| {
+                s.queue_store_mask.count_ones() <= 1
+            }),
+            Property::always("completed_queue_has_one_store", |_, s: &CompositeState| {
+                s.stage != 7 || s.queue_store_mask.count_ones() == 1
+            }),
             Property::always("locked_queue_unchanged", |_, s: &CompositeState| {
                 !s.changed_queue
             }),
@@ -1808,6 +1858,7 @@ impl Model for CompositeModel {
 fn cross_target_recovery_and_lifecycle_composition() {
     let model = CompositeModel {
         omit_queue_lock: false,
+        unlock_destination: false,
     };
     crate::model_check::assert_acyclic(&model);
     let checker = model.checker().spawn_bfs().join();
@@ -1823,6 +1874,7 @@ fn cross_target_recovery_and_lifecycle_composition() {
 fn composed_missing_queue_lock_mutant() {
     let checker = CompositeModel {
         omit_queue_lock: true,
+        unlock_destination: false,
     }
     .checker()
     .spawn_bfs()
@@ -1830,5 +1882,24 @@ fn composed_missing_queue_lock_mutant() {
     println!(
         "{:?}",
         checker.assert_any_discovery("locked_queue_unchanged")
+    );
+}
+
+#[test]
+fn composed_destination_changed_after_queue_start_mutant() {
+    let checker = CompositeModel {
+        omit_queue_lock: false,
+        unlock_destination: true,
+    }
+    .checker()
+    .spawn_bfs()
+    .join();
+    println!(
+        "{:?}",
+        checker.assert_any_discovery("locked_destination_unchanged")
+    );
+    println!(
+        "{:?}",
+        checker.assert_any_discovery("queue_stays_on_one_store")
     );
 }
