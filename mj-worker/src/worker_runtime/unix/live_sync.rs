@@ -157,23 +157,45 @@ pub(super) fn prepare(
                 checkout_path,
             )
             .and_then(|(checkout, subdirectory)| {
-                if repository.cutoff.is_none()
-                    && repository.origin_override.is_none()
-                    && !mj_checkpoint::snapshot::live_checkout_has_origin(
+                use mj_core::relay::protocol::AcceptedOrigin;
+                let has_origin = || {
+                    mj_checkpoint::snapshot::live_checkout_has_origin(
                         &mj_checkpoint::archive::SystemGit,
                         &checkout,
-                    )?
-                {
-                    return Ok((None, subdirectory, checkout));
-                }
+                    )
+                };
+                let (origin_override, required) = match repository.accepted_origin {
+                    AcceptedOrigin::NotAccepted => {
+                        if repository.cutoff.is_none()
+                            && repository.origin_override.is_none()
+                            && !has_origin()?
+                        {
+                            return Ok((None, subdirectory, checkout));
+                        }
+                        (repository.origin_override, false)
+                    }
+                    AcceptedOrigin::Url(origin) => (Some(origin), true),
+                    AcceptedOrigin::NoOrigin if repository.cutoff.is_none() => {
+                        return Ok((None, subdirectory, checkout));
+                    }
+                    AcceptedOrigin::NoOrigin => (None, false),
+                    AcceptedOrigin::PresentUrlUnknown => {
+                        anyhow::ensure!(
+                            has_origin()?,
+                            "the origin observed at acceptance is no longer configured"
+                        );
+                        (None, true)
+                    }
+                };
                 let snapshot =
                     mj_checkpoint::snapshot::capture_live_workspace_snapshot_with_cutoff(
                         &mj_checkpoint::archive::SystemGit,
                         &checkout,
                         &pack,
-                        repository.origin_override,
+                        origin_override,
                         Some(&launch.session_id),
                         repository.cutoff,
+                        required,
                     )?;
                 Ok((Some(snapshot), subdirectory, checkout))
             }) {
@@ -396,6 +418,7 @@ mod tests {
                 checkout: repo.clone(),
                 primary: true,
                 origin_override: None,
+                accepted_origin: Default::default(),
                 cutoff: None,
             },
             SyncRepository {
@@ -403,6 +426,7 @@ mod tests {
                 checkout: second_repo,
                 primary: false,
                 origin_override: None,
+                accepted_origin: Default::default(),
                 cutoff: None,
             },
         ];
@@ -631,10 +655,13 @@ mod tests {
             lock.clone().lock_owned().await,
         )
         .unwrap();
-        let RelayResponsePayload::SyncPrepared { git, .. } = reply else {
+        let RelayResponsePayload::SyncPrepared {
+            git: retained_git, ..
+        } = reply
+        else {
             panic!()
         };
-        assert!(git.iter().any(|entry| entry.id == "second"
+        assert!(retained_git.iter().any(|entry| entry.id == "second"
             && entry.capture
                 == GitCapture::Retained {
                     checkout: repositories[1].checkout.clone()
@@ -646,6 +673,76 @@ mod tests {
                 .any(|path| path.starts_with("git/second/"))
         );
         drop(retained);
+        let mut accepted = repositories.clone();
+        accepted[1].accepted_origin =
+            mj_core::relay::protocol::AcceptedOrigin::Url(origin.to_string_lossy().into_owned());
+        let (with_origin, reply) = prepare(
+            &root,
+            vec![],
+            accepted.clone(),
+            None,
+            fields.clone(),
+            Some(id.into()),
+            lock.clone().lock_owned().await,
+        )
+        .unwrap();
+        assert!(
+            matches!(reply, RelayResponsePayload::SyncPrepared { ref git, .. } if git.iter().any(|entry| entry.id == "second" && entry.capture == GitCapture::Captured))
+        );
+        drop(with_origin);
+        git(
+            &repositories[1].checkout,
+            &["remote", "add", "origin", origin.to_str().unwrap()],
+        );
+        accepted[1].accepted_origin = mj_core::relay::protocol::AcceptedOrigin::NoOrigin;
+        let (without_origin, reply) = prepare(
+            &root,
+            vec![],
+            accepted,
+            None,
+            fields.clone(),
+            Some(id.into()),
+            lock.clone().lock_owned().await,
+        )
+        .unwrap();
+        assert!(
+            matches!(reply, RelayResponsePayload::SyncPrepared { ref git, .. } if git.iter().any(|entry| entry.id == "second" && matches!(entry.capture, GitCapture::Retained { .. })))
+        );
+        drop(without_origin);
+        let mut cutoff = repositories.clone();
+        cutoff[1].accepted_origin = mj_core::relay::protocol::AcceptedOrigin::NoOrigin;
+        cutoff[1].cutoff = Some(Vec::new());
+        let (cutoff_sync, reply) = prepare(
+            &root,
+            vec![],
+            cutoff,
+            None,
+            fields.clone(),
+            Some(id.into()),
+            lock.clone().lock_owned().await,
+        )
+        .unwrap();
+        assert!(
+            matches!(reply, RelayResponsePayload::SyncPrepared { ref git, .. } if git.iter().any(|entry| entry.id == "second" && entry.capture == GitCapture::Captured))
+        );
+        drop(cutoff_sync);
+        git(&repositories[1].checkout, &["remote", "remove", "origin"]);
+        let mut unknown = repositories.clone();
+        unknown[1].accepted_origin = mj_core::relay::protocol::AcceptedOrigin::PresentUrlUnknown;
+        let (failed, reply) = prepare(
+            &root,
+            vec![],
+            unknown,
+            None,
+            fields.clone(),
+            Some(id.into()),
+            lock.clone().lock_owned().await,
+        )
+        .unwrap();
+        assert!(
+            matches!(reply, RelayResponsePayload::SyncPrepared { ref git, .. } if git.iter().any(|entry| entry.id == "second" && matches!(entry.capture, GitCapture::Failed { .. })))
+        );
+        drop(failed);
         let mut borrowed = launch;
         borrowed["environment"][mj_core::worker_launch::SESSION_MANAGED_SUBAGENT_ENV] = "1".into();
         borrowed["handback_tool"] = true.into();

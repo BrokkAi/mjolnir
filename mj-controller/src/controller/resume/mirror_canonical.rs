@@ -11,7 +11,6 @@ use mj_core::state::{MaterializedExecutionState, TranscriptBody};
 pub struct MirrorCanonical {
     pub canonical: CanonicalSessionSnapshot,
     pub settled_interrupted_turn: bool,
-    pub settled_sealed_cut: bool,
     pub evidence_downgraded: bool,
     pub seed_mailbox: CanonicalMailbox,
     pub dropped_mailbox_keys: Vec<String>,
@@ -71,13 +70,12 @@ pub fn prepare_mirror_canonical(
     manifest: &mj_checkpoint::mirror::Manifest,
 ) -> Result<MirrorCanonical> {
     let fields = read_mirror_worker_fields(session_dir, manifest)?;
-    prepare_mirror_canonical_with_fields(session_id, fields, None)
+    prepare_mirror_canonical_with_fields(session_id, fields)
 }
 
 pub(in crate::controller) fn prepare_mirror_canonical_with_fields(
     session_id: &str,
     fields: SyncWorkerFields,
-    verified_generation: Option<i64>,
 ) -> Result<MirrorCanonical> {
     let mut projection = crate::database::load_materialized_session(session_id)?
         .context("mirror session projection is missing")?;
@@ -99,13 +97,6 @@ pub(in crate::controller) fn prepare_mirror_canonical_with_fields(
         }
         _ => false,
     });
-    // Restart's cut-checked Close proves no work started since the held cut.
-    // Settle it only for the verified generation owned by this lifecycle.
-    let sealed_cut = matches!(projection.execution, MaterializedExecutionState::Closed)
-        && !interrupted
-        && !orphaned
-        && matches!(crate::database::load_suspend_generation(session_id)?,
-            Some(crate::database::SuspendGeneration::Published { generation, .. }) if Some(generation) == verified_generation);
     let observation = if let Some(turn) = active {
         Some(RelayObservation::CommandInterrupted {
             command_id: turn
@@ -161,9 +152,6 @@ pub(in crate::controller) fn prepare_mirror_canonical_with_fields(
     }
     let mut canonical =
         mj_transcript::projection::canonical_session_from_materialized_owned(projection)?;
-    if sealed_cut {
-        canonical.session.execution = mj_core::archive::CanonicalExecutionState::Idle;
-    }
     canonical.assessment_state = fields.assessment_state;
     canonical.notification_stack = fields.notification_stack;
     canonical.native_use_evidence = fields.native_use_evidence;
@@ -200,7 +188,6 @@ pub(in crate::controller) fn prepare_mirror_canonical_with_fields(
     Ok(MirrorCanonical {
         canonical,
         settled_interrupted_turn: interrupted,
-        settled_sealed_cut: sealed_cut,
         evidence_downgraded,
         seed_mailbox,
         dropped_mailbox_keys,
@@ -476,35 +463,5 @@ mod tests {
             retry.canonical.validate().unwrap();
             assert_eq!(retry.canonical.event_frontier, saved.applied_event_ordinal);
         }
-        let id = "sealed-restart";
-        let mut session = crate::controller::test_support::checkpoint_test_session(id);
-        session.state = mj_core::state::SessionState::Closing;
-        let mut state = State::default();
-        state.sessions.insert(id.into(), session);
-        crate::database::save_state(&state).unwrap();
-        let mut projection = MaterializedSession::empty(id);
-        projection.execution = MaterializedExecutionState::Closed;
-        crate::database::save_materialized_session(&projection).unwrap();
-        crate::database::publish_generation(id, 1, 0, "cut", "{}", false).unwrap();
-        crate::database::record_suspend_generation(id, 1, false).unwrap();
-        let fields = SyncWorkerFields {
-            ordinal: 0,
-            assessment_state: None,
-            notification_stack: None,
-            mailbox: mj_core::relay::CheckpointMailboxRead {
-                mailbox: Default::default(),
-                wake_prompts: Default::default(),
-            },
-            native_use_evidence: None,
-            pending_prompt_context: None,
-        };
-        let wrong = prepare_mirror_canonical_with_fields(id, fields.clone(), Some(2)).unwrap();
-        assert!(wrong.canonical.validate().is_err());
-        let sealed = prepare_mirror_canonical_with_fields(id, fields, Some(1)).unwrap();
-        sealed.canonical.validate().unwrap();
-        assert_eq!(
-            sealed.canonical.session.execution,
-            mj_core::archive::CanonicalExecutionState::Idle
-        );
     }
 }

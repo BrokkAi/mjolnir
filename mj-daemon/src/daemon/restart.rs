@@ -54,16 +54,27 @@ impl RuntimeState {
                 Some(acceptance),
                 move |state, session_id, control, session_admission| async move {
                     let _workspace_admission = _workspace_admission;
-                    state
-                        .restart_admitted_with_acceptance(
-                            &session_admission,
-                            session_id,
-                            control,
-                            None,
-                            acknowledge_container_recreation,
-                            Some(accepted),
-                        )
-                        .await
+                    state.request_close(&session_id);
+                    let result = async {
+                        let controller = blocking(Controller::load).await?;
+                        ensure!(
+                            !mj_controller::database::load_move_operation(&session_id)?
+                                .as_ref()
+                                .is_some_and(mj_core::state::MoveOperation::holds_source_environment),
+                            "a Move still owns this environment; retry Move on its recorded destination"
+                        );
+                        let executor = DaemonStageReportingExecutor::new(
+                            control.executor(), state.clone(), session_id.clone(),
+                        );
+                        controller.restart_session_worker(
+                            &session_admission, &session_id, &executor, &state.session_manager,
+                            true, || { accepted.send_replace(Some(Ok(()))); },
+                        ).await?;
+                        state.reload_controller().await?;
+                        Ok(DaemonLifecycleResult::Done)
+                    }.await;
+                    state.clear_close_request(&session_id);
+                    result
                 },
             )
             .await?;
@@ -145,13 +156,7 @@ impl RuntimeState {
                         // A recovered intent keeps the rules it was started with,
                         // including an automatic one's refusal to interrupt work.
                         state
-                            .restart_admitted(
-                                &session_admission,
-                                session_id,
-                                control,
-                                Some(intent),
-                                false,
-                            )
+                            .restart_admitted(&session_admission, session_id, control, intent)
                             .await
                     },
                 )
@@ -186,44 +191,14 @@ impl RuntimeState {
         session_admission: &mj_controller::recovery_gate::SessionAdmission,
         session_id: String,
         control: LifecycleControl,
-        recovered: Option<mj_controller::database::SessionRestartIntent>,
-        acknowledge_container_recreation: bool,
+        intent: mj_controller::database::SessionRestartIntent,
     ) -> Result<DaemonLifecycleResult> {
-        self.restart_admitted_with_acceptance(
-            session_admission,
-            session_id,
-            control,
-            recovered,
-            acknowledge_container_recreation,
-            None,
-        )
-        .await
-    }
-
-    async fn restart_admitted_with_acceptance(
-        self: &Arc<Self>,
-        session_admission: &mj_controller::recovery_gate::SessionAdmission,
-        session_id: String,
-        control: LifecycleControl,
-        recovered: Option<mj_controller::database::SessionRestartIntent>,
-        acknowledge_container_recreation: bool,
-        acceptance: Option<LifecycleAcceptanceSender>,
-    ) -> Result<DaemonLifecycleResult> {
-        if recovered
-            .as_ref()
-            .is_none_or(|intent| intent.container_upgrade.is_none())
-        {
+        if intent.container_upgrade.is_none() {
             self.request_close(&session_id);
         }
-        let result = Box::pin(self.restart_admitted_inner(
-            session_admission,
-            &session_id,
-            control,
-            recovered,
-            acknowledge_container_recreation,
-            acceptance,
-        ))
-        .await;
+        let result =
+            Box::pin(self.restart_admitted_inner(session_admission, &session_id, control, intent))
+                .await;
         self.clear_close_request(&session_id);
         result
     }
@@ -233,9 +208,7 @@ impl RuntimeState {
         session_admission: &mj_controller::recovery_gate::SessionAdmission,
         session_id: &str,
         control: LifecycleControl,
-        recovered: Option<mj_controller::database::SessionRestartIntent>,
-        acknowledge_container_recreation: bool,
-        acceptance: Option<LifecycleAcceptanceSender>,
+        mut intent: mj_controller::database::SessionRestartIntent,
     ) -> Result<DaemonLifecycleResult> {
         let cancelled = control.cancelled.clone();
         let move_operation = mj_controller::database::load_move_operation(session_id)?;
@@ -246,33 +219,11 @@ impl RuntimeState {
             "a Move still owns this environment; retry Move on its recorded destination"
         );
 
-        let mut intent = match recovered {
-            Some(intent) => intent,
-            None => {
-                let operation_id = new_command_id("restart")?;
-                blocking({
-                    let session_id = session_id.to_owned();
-                    let cancelled = cancelled.clone();
-                    move || {
-                        mj_controller::database::begin_session_restart(
-                            &session_id,
-                            &operation_id,
-                            cancelled,
-                            acknowledge_container_recreation,
-                        )
-                    }
-                })
-                .await?
-            }
-        };
         ensure!(
             intent.session_id == session_id,
             "Restart intent belongs to another session"
         );
         self.bind_restart_intent(session_id, &intent.operation_id)?;
-        if let Some(acceptance) = acceptance {
-            acceptance.send_replace(Some(Ok(())));
-        }
         // Admission and settings edits serialize in the database writer. Read
         // only after admission, so no accepted edit can be missed or race this plan.
         let mut controller = mj_core::runtime::spawn_blocking(Controller::load)
@@ -383,166 +334,51 @@ impl RuntimeState {
             return Ok(DaemonLifecycleResult::Done);
         }
 
-        let mut record = controller
+        let record = controller
             .state
             .sessions
             .get(session_id)
             .with_context(|| format!("unknown session {session_id}"))?
             .clone();
 
-        let mut mirror_ready = false;
-        if intent.handoff.is_none()
+        // Older daemons recorded a handoff before closing the relay. Without
+        // that record an interrupted Stopping intent still has a live worker.
+        if intent.phase == mj_controller::database::SessionRestartPhase::Stopping
+            && intent.handoff.is_none()
             && intent.checkpoint_sha256.is_none()
-            && mj_controller::database::load_suspend_generation(session_id)?.is_some()
         {
             if record.state == SessionState::Closing {
-                Box::pin(controller.recover_interrupted_close_managed(
-                    session_admission, session_id, &executor, &self.session_manager,
-                    &mj_core::suspend_consent::SuspendConsent::default(), None,
-                    mj_controller::controller::lifecycle::SuspendSettlement::TemporaryStop,
-                    mj_controller::controller::lifecycle::SourceTargetDisposition::RetainForInPlaceSwap,
-                )).await?;
-                record = controller
+                let current = controller
                     .state
                     .sessions
-                    .get(session_id)
-                    .with_context(|| format!("unknown session {session_id}"))?
-                    .clone();
-            } else {
-                ensure!(
-                    intent.phase == mj_controller::database::SessionRestartPhase::RestoringInPlace,
-                    "Restart generation exists without a sealed source or an in-place restore"
-                );
+                    .get_mut(session_id)
+                    .context("session disappeared")?;
+                current.state = SessionState::Running;
+                current.updated_at = chrono::Utc::now().to_rfc3339();
+                mj_controller::database::save_lifecycle_session(current)?;
+                self.reload_controller().await?;
             }
-            mirror_ready = mj_controller::database::load_suspend_generation(session_id)?.is_some();
-        }
-
-        if !mirror_ready && !restart_checkpoint_matches(&record, &intent) {
-            let target = restart_target_availability(&controller, session_id, &executor)?;
-            if fallback_is_safe(target) {
-                ensure!(
-                    record.target.as_ref().is_none_or(|target| matches!(
-                        &**target,
-                        mj_core::state::TargetLocator::LocalBare { .. }
-                            | mj_core::state::TargetLocator::SshBare { .. }
-                            | mj_core::state::TargetLocator::SshHostBare { .. }
-                            | mj_core::state::TargetLocator::AwsEc2 { .. }
-                    )),
-                    "Restart cannot replace a missing or unreachable container; the retained filesystem was not changed. Recover the original container or explicitly resume its checkpoint."
-                );
-                ensure!(
-                    !intent.checkpoint_started,
-                    "Restart target became unavailable after checkpointing began; retaining the target and refusing destructive fallback"
-                );
-                advance_restart_phase(
-                    session_id,
-                    &intent.operation_id,
-                    mj_controller::database::SessionRestartPhase::Fallback,
-                )
-                .await?;
-                tracing::info!(
-                    %session_id,
-                    ?target,
-                    "Restart selected suspend-and-resume because the target was unavailable before checkpointing"
-                );
-                self.restart_fallback(
+            controller
+                .restart_session_worker(
                     session_admission,
                     session_id,
-                    &intent.operation_id,
-                    &mut controller,
                     &executor,
-                    &cancelled,
+                    &self.session_manager,
+                    !intent.automatic,
+                    || {},
                 )
                 .await?;
-                self.release_restart_intent(session_id, &intent.operation_id)
-                    .await?;
-                return Ok(DaemonLifecycleResult::Done);
-            }
-
-            ensure!(
-                !cancelled.load(Ordering::Acquire),
-                "Restart cancelled; environment retained"
-            );
-            blocking({
-                let session_id = session_id.to_owned();
-                let operation_id = intent.operation_id.clone();
-                move || {
-                    mj_controller::database::mark_session_restart_checkpoint_started(
-                        &session_id,
-                        &operation_id,
-                    )
-                }
-            })
-            .await?;
-            tracing::info!(%session_id, "Restart selected in-place checkpoint and restore");
-            let suspended = Box::pin(controller.suspend_session_for_restart(
-                session_admission,
-                session_id,
-                &executor,
-                &self.session_manager,
-                // A Restart that sealed its checkpoint can still be
-                // cancelled before the worker reset; it keeps the target.
-                Some(if intent.automatic {
-                    self.keep_subagents_before_close(session_id)
-                } else {
-                    self.stop_subagents_before_close(session_id, None, false)
-                }),
-                intent.automatic,
-            ))
-            .await;
-            if let Err(error) = suspended {
-                let error = error.context("checkpoint and seal session for Restart");
-                return Err(error);
-            }
-            controller = mj_core::runtime::spawn_blocking(Controller::load)
-                .await
-                .context("reload controller after Restart checkpoint")??;
-            record = controller
-                .state
-                .sessions
-                .get(session_id)
-                .with_context(|| format!("unknown session {session_id}"))?
-                .clone();
-            intent = mj_controller::database::load_session_restart(session_id)?
-                .context("Restart intent disappeared after sealing")?;
-            mirror_ready = mj_controller::database::load_suspend_generation(session_id)?.is_some();
-            if !mirror_ready {
-                let checkpoint_sha256 = intent
-                    .handoff
-                    .as_ref()
-                    .or(record.checkpoint.as_deref())
-                    .context("Restart checkpoint completed without a checkpoint")?
-                    .sha256
-                    .clone();
-                let checkpoint_sha256_for_record = checkpoint_sha256.clone();
-                blocking({
-                    let session_id = session_id.to_owned();
-                    let operation_id = intent.operation_id.clone();
-                    move || {
-                        mj_controller::database::record_session_restart_checkpoint(
-                            &session_id,
-                            &operation_id,
-                            &checkpoint_sha256_for_record,
-                        )
-                    }
-                })
+            self.release_restart_intent(session_id, &intent.operation_id)
                 .await?;
-                intent.checkpoint_sha256 = Some(checkpoint_sha256);
-            }
+            self.reload_controller().await?;
+            return Ok(DaemonLifecycleResult::Done);
         }
 
-        record = controller
-            .state
-            .sessions
-            .get(session_id)
-            .with_context(|| format!("unknown session {session_id}"))?
-            .clone();
         ensure!(
-            mirror_ready || restart_checkpoint_matches(&record, &intent),
+            restart_checkpoint_matches(&record, &intent),
             "Restart checkpoint identity is absent or no longer matches the sealed session checkpoint; retaining the target"
         );
-        if !mirror_ready
-            && intent.phase == mj_controller::database::SessionRestartPhase::RestoringInPlace
+        if intent.phase == mj_controller::database::SessionRestartPhase::RestoringInPlace
             && controller
                 .reconnect_legacy_restart(session_id, &executor)
                 .await?

@@ -2300,7 +2300,14 @@ impl Controller {
             match self
                 .move_keep_selection(source, &selection, executor)
                 .and_then(|keep| {
-                    self.checkpoint_preflight(&source.id, true, false, false, Some(&keep), executor)
+                    self.checkpoint_preflight(
+                        &source.id,
+                        true,
+                        false,
+                        false,
+                        (Some(&keep), None),
+                        executor,
+                    )
                 }) {
                 Ok((preflight, skip_keep_sizes)) => (Some(Box::new(preflight)), skip_keep_sizes),
                 Err(err) => {
@@ -2457,6 +2464,14 @@ impl Controller {
         }
         checked.stops_subagents = prepared.stops_subagents;
         let source = self.state.sessions[&id].clone();
+        if !checked.in_place && !checked.source_unavailable && source.target.is_some()
+            && matches!(source.state, SessionState::Running | SessionState::Disconnected)
+        {
+            ensure!(checked.suspend_preflight.is_some(), "Move could not inventory the source checkout; restore access and prepare Move again");
+            if let Some(preflight) = &checked.suspend_preflight && preflight.has_blockers() {
+                anyhow::bail!("{}", mj_core::suspend_consent::format_suspend_blockers(&preflight.blockers));
+            }
+        }
         let retry = crate::database::load_move_operation(&id)?
             .filter(|op| retry_move_operation(op, &source, &checked.selection));
         let locked_queue = retry
@@ -2524,6 +2539,7 @@ impl Controller {
                     .map(|prev| prev.granted_keys)
                     .unwrap_or_default();
                 MoveOperation {
+                    accepted_origins: checked.suspend_preflight.as_ref().map(|preflight| preflight.accepted_origins.as_ref().clone()).unwrap_or_default(),
                 quota_stop_reason: None,
                 quota_continuation: None,
                 prepared_destination: None,
@@ -4066,7 +4082,6 @@ impl Controller {
             &mj_core::suspend_consent::SuspendConsent::default(),
             None,
             super::lifecycle::SuspendSettlement::TemporaryStop,
-            crate::controller::lifecycle::SourceTargetDisposition::Destroy,
         )
         .await?;
         Ok(())
@@ -6236,6 +6251,7 @@ fn legacy_shim_move_operation(
     session: Option<&mj_core::state::SessionRecord>,
 ) -> MoveOperation {
     MoveOperation {
+        accepted_origins: Default::default(),
         quota_stop_reason: legacy.quota_stop_reason.clone(),
         quota_continuation: legacy.quota_continuation,
         prepared_destination: legacy.prepared_destination.clone(),

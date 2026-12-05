@@ -368,6 +368,7 @@ fn bare_preflight_config() -> Config {
 
 fn move_recovery_fixture() -> mj_core::state::MoveOperation {
     mj_core::state::MoveOperation {
+        accepted_origins: Default::default(),
         quota_stop_reason: None,
         quota_continuation: None,
         prepared_destination: None,

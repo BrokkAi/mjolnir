@@ -341,6 +341,8 @@ pub struct WorkerPreflightRepo {
     pub keep_dir: Option<PathBuf>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub origin_override: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub accepted_origin_override: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -350,11 +352,15 @@ pub struct WorkerSuspendPreflightSpec {
     pub repositories: Vec<WorkerPreflightRepo>,
     #[serde(default)]
     pub dry_run: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub include_origins: bool,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct WorkerSuspendPreflightResult {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub accepted_origins: Option<std::collections::BTreeMap<String, Option<String>>>,
     #[serde(default)]
     pub untracked: Vec<UntrackedPath>,
     #[serde(default)]
@@ -378,6 +384,9 @@ pub struct WorkerSuspendPreflightResult {
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct SuspendPreflight {
+    #[serde(skip)]
+    pub accepted_origins:
+        Box<std::collections::BTreeMap<String, crate::relay::protocol::AcceptedOrigin>>,
     pub session_id: String,
     #[serde(default)]
     pub untracked: Vec<UntrackedPath>,

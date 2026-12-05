@@ -10,7 +10,6 @@ pub(in crate::controller) struct PreparedMirrorArchive {
     pub mailbox: mj_core::archive::CanonicalMailbox,
     pub worker_fields_ordinal: u64,
     pub frontier: u64,
-    pub settled_sealed_cut: bool,
 }
 
 impl Controller {
@@ -130,7 +129,6 @@ impl Controller {
                     .mirror_fields
                     .clone()
                     .context("selected mirror fields were not verified")?,
-                Some(generation.generation),
             )?;
         let (primary, mut repositories) =
             self.mirror_repository_templates(record, manifest, &selection.missing_repositories)?;
@@ -204,7 +202,6 @@ impl Controller {
             mailbox: prepared.seed_mailbox,
             worker_fields_ordinal: manifest.worker_fields_ordinal,
             frontier,
-            settled_sealed_cut: prepared.settled_sealed_cut,
         })
     }
 }

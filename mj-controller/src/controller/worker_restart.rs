@@ -418,7 +418,12 @@ impl Controller {
                     }
                 };
                 connection.set_project_memory_target(project_memory);
-                wait_for_native_session(&mut connection, executor, harness).await?;
+                let opened = wait_for_native_session(&mut connection, executor, harness).await?;
+                crate::worker_lifecycle::adopt_replacement_native_session(
+                    session_id,
+                    &opened,
+                    connection.operational().replaced_unused_native_session_id.as_deref(),
+                )?;
                 crate::database::finish_worker_restart(session_id, &operation_id)?;
                 lease.finish_replacement(connection);
                 Ok(WorkerUpgradeOutcome::Upgraded { build: installed })
@@ -436,6 +441,7 @@ impl Controller {
         executor: &'a (impl CommandExecutor + Sync),
         manager: &'a SessionManagerControl,
         interrupt: bool,
+        on_accepted: impl FnOnce() + Send + 'a,
     ) -> std::pin::Pin<Box<impl Future<Output = Result<()>> + 'a>> {
         // Construct the upgrade future here: embedding it in checkpoint capture
         // exhausted the daemon's debug thread stack during suspend.
@@ -563,6 +569,7 @@ impl Controller {
             };
             {
                 crate::database::begin_worker_restart(session_id, &intent)?;
+                on_accepted();
                 let pre_stop = (|| -> Result<()> {
                     install_staged_worker_binary(&owner, &staging, executor, &backend, session_id)
                         .context("install the prepared worker under its idle reservation")?;
@@ -648,13 +655,46 @@ impl Controller {
                 }
             };
             connection.set_project_memory_target(project_memory);
-            crate::database::finish_worker_restart(session_id, &operation_id)?;
-            wait_for_native_session(&mut connection, executor, harness)
+            let opened = wait_for_native_session(&mut connection, executor, harness)
                 .await
                 .map_err(|error| error.context(WorkerRestartLeftNoWorker))?;
+            crate::worker_lifecycle::adopt_replacement_native_session(
+                session_id,
+                &opened,
+                connection
+                    .operational()
+                    .replaced_unused_native_session_id
+                    .as_deref(),
+            )?;
+            crate::database::finish_worker_restart(session_id, &operation_id)?;
             lease.finish_replacement(connection);
             Ok(())
         })
+    }
+
+    /// Replace the worker in its existing environment and retain its journal.
+    pub async fn restart_session_worker(
+        &self,
+        admission: &crate::recovery_gate::SessionAdmission,
+        session_id: &str,
+        executor: &(impl CommandExecutor + Sync),
+        manager: &SessionManagerControl,
+        interrupt: bool,
+        on_accepted: impl FnOnce() + Send,
+    ) -> Result<()> {
+        crate::worker_lifecycle::run_admitted(
+            admission,
+            session_id,
+            self.upgrade_session_worker_for_suspend(
+                admission,
+                session_id,
+                executor,
+                manager,
+                interrupt,
+                on_accepted,
+            ),
+        )
+        .await
     }
 
     /// Stop the worker, install the binary this controller would provision,

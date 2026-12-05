@@ -65,12 +65,6 @@ pub(in crate::controller) async fn adopt_restarted_checkpoint_relay(
 /// What waiting for a barrier does while the session is working.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(in crate::controller) enum BarrierBusyPolicy {
-    /// Give up as soon as the session is seen working. A checkpoint that can
-    /// run again later has nothing to gain from holding a barrier behind a
-    /// prompt or a turn the harness started on its own: the wait would only
-    /// end at the deadline, and the deadline means "wedged", which restarts
-    /// the worker and kills the work in flight.
-    DeferWhileRunning,
     DeferQuotaMove,
     /// Request non-steering cancellation and wait for the turn to settle.
     /// Close may interrupt work, but only an unresponsive or incompatible
@@ -81,7 +75,6 @@ pub(in crate::controller) enum BarrierBusyPolicy {
 impl BarrierBusyPolicy {
     pub(super) fn of(exclusivity: LatchExclusivity) -> Self {
         match exclusivity {
-            LatchExclusivity::Idle => Self::DeferWhileRunning,
             LatchExclusivity::Quota => Self::DeferQuotaMove,
             LatchExclusivity::Interrupt => Self::InterruptWhileRunning,
         }
@@ -236,16 +229,6 @@ pub(in crate::controller) async fn wait_for_checkpoint_barrier(
                 return Err(CheckpointDeferred::harness_busy().into());
             }
         }
-        if busy == BarrierBusyPolicy::DeferWhileRunning
-            && let Some(wait) = snapshot.operational.routine_checkpoint_wait(harness)
-        {
-            // Provider-owned work, a foreground tool, a turn the execution
-            // flag has not caught up with, or queued work can all appear
-            // after the initial sync and before the queued BeginCheckpoint is
-            // processed. Defer rather than let the deadline classify the
-            // worker as wedged and restart it underneath that work.
-            return Err(CheckpointDeferred::from(wait).into());
-        }
         if checkpoint_barrier_is_ready(&snapshot, command_id) {
             if let Some(started_at) = cancel_started_at {
                 tracing::info!(
@@ -345,15 +328,10 @@ pub(super) fn checkpoint_barrier_wait_ended(
     if snapshot.operational.execution == RelayExecutionState::Closed {
         return Some(CheckpointBarrierUnreachable::runtime_stopped().into());
     }
-    if busy != BarrierBusyPolicy::InterruptWhileRunning {
-        let working = if busy == BarrierBusyPolicy::DeferQuotaMove {
-            let mut operational = snapshot.operational.clone();
-            operational.checkpoint_barrier = None;
-            !operational.safe_to_move(harness, mj_core::activity::MovePurpose::QuotaRetry)
-        } else {
-            snapshot.operational.has_work_in_flight()
-        };
-        if working {
+    if busy == BarrierBusyPolicy::DeferQuotaMove {
+        let mut operational = snapshot.operational.clone();
+        operational.checkpoint_barrier = None;
+        if !operational.safe_to_move(harness, mj_core::activity::MovePurpose::QuotaRetry) {
             return Some(CheckpointDeferred::harness_busy().into());
         }
         return out_of_time.then(|| CheckpointBarrierUnreachable::not_admitted(command_id).into());

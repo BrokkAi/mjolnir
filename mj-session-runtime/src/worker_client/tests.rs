@@ -7226,6 +7226,7 @@ while True:
             checkout: repo.clone(),
             primary: true,
             origin_override: None,
+            accepted_origin: Default::default(),
             cutoff: None,
         },
         mj_core::relay::SyncRepository {
@@ -7233,6 +7234,7 @@ while True:
             checkout: second_repo,
             primary: false,
             origin_override: None,
+            accepted_origin: Default::default(),
             cutoff: None,
         },
     ];
@@ -7595,6 +7597,7 @@ while True:
                             checkout: repo.clone(),
                             primary: true,
                             origin_override: None,
+                            accepted_origin: Default::default(),
                             cutoff: None,
                         }]
                     })
@@ -8320,6 +8323,7 @@ async fn final_live_sync_failed_repository_does_not_publish() {
             checkout: id.into(),
             primary: id == "primary",
             origin_override: None,
+            accepted_origin: Default::default(),
             cutoff: None,
         })
         .collect();

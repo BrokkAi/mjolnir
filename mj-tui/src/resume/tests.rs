@@ -216,6 +216,7 @@ fn state_with(sessions: Vec<SessionRecord>) -> State {
 
 fn incomplete_move() -> MoveOperation {
     MoveOperation {
+        accepted_origins: Default::default(),
         quota_stop_reason: None,
         quota_continuation: None,
         prepared_destination: None,

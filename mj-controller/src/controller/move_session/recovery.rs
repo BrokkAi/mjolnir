@@ -415,6 +415,7 @@ mod tests {
 
     fn sample_current_op(phase: MovePhase) -> MoveOperation {
         MoveOperation {
+            accepted_origins: Default::default(),
             quota_stop_reason: None,
             quota_continuation: None,
             prepared_destination: None,

@@ -138,11 +138,6 @@ pub(in crate::controller) enum LatchExclusivity {
     /// Close seals the relay at the exact latched cursor, so nothing else may
     /// reach the relay between the barrier and its Close command.
     Interrupt,
-    /// A close nobody asked for, such as recreating a container after an
-    /// upgrade. It holds the relay through Close like [`Self::Interrupt`],
-    /// but only on a session with nothing to lose: it defers instead of
-    /// interrupting work, and it never restarts the worker.
-    Idle,
     /// A quota Move preserves the active goal but defers for all new work.
     Quota,
 }
@@ -150,7 +145,6 @@ pub(in crate::controller) enum LatchExclusivity {
 impl LatchExclusivity {
     pub(in crate::controller) fn close_purpose(self) -> Option<mj_core::activity::MovePurpose> {
         match self {
-            Self::Idle => Some(mj_core::activity::MovePurpose::Manual),
             Self::Quota => Some(mj_core::activity::MovePurpose::QuotaRetry),
             _ => None,
         }
@@ -160,8 +154,6 @@ impl LatchExclusivity {
 /// Whether a latched checkpoint must export a fresh archive.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(in crate::controller) enum CheckpointExportPolicy {
-    /// Always export, transfer, and install a new archive.
-    Always,
     /// Save conversation and repository identity without workspace Git state.
     HistoryOnly,
     /// Explicit suspend of an independent managed clone.

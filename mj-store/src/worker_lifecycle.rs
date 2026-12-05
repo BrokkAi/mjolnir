@@ -52,6 +52,36 @@ pub fn require(session_id: &str) -> Result<WorkerPermit> {
         .with_context(|| format!("worker mutation for {session_id} has no lifecycle owner"))
 }
 
+/// A replacement may open a different native session only when it identifies
+/// the previous one as unused and therefore safely replaceable.
+pub fn restored_native_session_accepted(
+    previous: &str,
+    opened: &str,
+    replaced_unused: Option<&str>,
+) -> bool {
+    opened == previous || replaced_unused == Some(previous)
+}
+
+pub fn adopt_replacement_native_session(
+    session_id: &str,
+    opened: &str,
+    replaced_unused: Option<&str>,
+) -> Result<()> {
+    let _owner = require(session_id)?;
+    let session = crate::database::read_durable_session_record(session_id)?
+        .context("worker replacement session disappeared")?;
+    if let Some(previous) = session.native_session_id.as_deref() {
+        ensure!(
+            restored_native_session_accepted(previous, opened, replaced_unused),
+            "replacement worker opened native session {opened}, expected {previous}"
+        );
+    }
+    if session.native_session_id.as_deref() != Some(opened) {
+        crate::database::adopt_native_session_id(session_id, opened)?;
+    }
+    Ok(())
+}
+
 /// Observe a completed boot while holding ownership through the snapshot read.
 /// A live swap retains its owner; an abandoned failed boot can be retried.
 pub fn observe_worker_restart_outcome(
@@ -93,6 +123,13 @@ pub fn observe_worker_restart_outcome(
         if !failed && !prepared
             && (intent.desired_build.is_empty() || snapshot.worker_build.as_ref() == Some(&intent.desired_build))
         {
+            if let Some(opened) = snapshot.operational.native_session_id.as_deref() {
+                adopt_replacement_native_session(
+                    session_id,
+                    opened,
+                    snapshot.operational.replaced_unused_native_session_id.as_deref(),
+                )?;
+            }
             crate::database::activate_worker_restart(session_id, &intent.operation_id)?;
         } else {
             crate::database::finish_worker_restart(session_id, &intent.operation_id)?;

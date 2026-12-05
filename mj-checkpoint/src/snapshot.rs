@@ -491,6 +491,9 @@ pub struct WorkspaceInventory {
     pub blockers: Vec<InventoryBlocker>,
     pub in_place_only: bool,
     pub origin_missing: bool,
+    /// Origin resolved by the same inventory used for acceptance.
+    #[serde(skip)]
+    pub observed_origin: Option<String>,
     pub hidden_tracked_edits: Vec<Scoped<PathBuf>>,
     pub intent_to_add: Vec<Scoped<PathBuf>>,
     pub initialized_submodules: Vec<Scoped<SnapshotSubmodule>>,
@@ -2235,6 +2238,7 @@ fn estimate_delta_with_source(
         &CheckoutKey::default(),
         inventory_origin.as_deref(),
         history_cutoff,
+        false,
     )?;
     let cut = pin_workspace_cut(runner, checkout, ownership)?;
     let refs = selected_refs(runner, checkout, &cut, ownership)?;
@@ -2376,6 +2380,7 @@ fn in_place_only_inventory(
         checkout: key.clone(),
         in_place_only: true,
         origin_missing: true,
+        observed_origin: None,
         operation: operation_record(runner, checkout, key)?,
         raw: true,
         hidden_tracked_edits: crate::archive::git::hidden_tracked_paths(runner, checkout)?
@@ -2437,7 +2442,7 @@ pub fn capture_session_snapshot(
             CaptureMode::InPlaceOnly
         } else {
             CaptureMode::Transfer(Box::new(
-                repository_inventory(runner, repository)
+                repository_inventory(runner, repository, false)
                     .map_err(|error| session_error(&repository.id, error))?,
             ))
         };
@@ -2520,7 +2525,7 @@ pub fn capture_session_snapshot(
                 .get_mut(&repository.id)
                 .context("missing capture inventory")?
             {
-                let mut current = repository_inventory(runner, repository)
+                let mut current = repository_inventory(runner, repository, false)
                     .map_err(|error| session_error(&repository.id, error))?;
                 if !matches!(repository.exclusions, ExclusionSource::Commits(_)) {
                     inventory_origin_dependencies(
@@ -2619,6 +2624,7 @@ pub fn capture_live_workspace_snapshot(
         origin_override,
         session_id,
         None,
+        false,
     )
 }
 
@@ -2630,6 +2636,7 @@ pub fn capture_live_workspace_snapshot_with_cutoff(
     origin_override: Option<String>,
     session_id: Option<&str>,
     cutoff: Option<Vec<String>>,
+    accepted_origin: bool,
 ) -> Result<WorkspaceSnapshot> {
     let capture = CaptureGit::new(runner);
     let runner: &dyn GitCommandRunner = &capture;
@@ -2646,14 +2653,27 @@ pub fn capture_live_workspace_snapshot_with_cutoff(
         None
     } else {
         Some(
-            configured
-                .clone()
-                .or(origin_override)
-                .context("live capture requires an origin")?,
+            (if accepted_origin {
+                origin_override.clone().or(configured.clone())
+            } else {
+                configured.clone().or(origin_override.clone())
+            })
+            .context("live capture requires an origin")?,
         )
     };
+    let configured_matches = match (&configured, &origin) {
+        (Some(current), Some(origin)) => {
+            absolute_config_url(checkout, current)? == absolute_config_url(checkout, origin)?
+        }
+        _ => false,
+    };
     let remote = match &origin {
-        Some(_) if configured.is_some() => "origin".to_owned(),
+        Some(_)
+            if configured.is_some()
+                && (!accepted_origin || origin_override.is_none() || configured_matches) =>
+        {
+            "origin".to_owned()
+        }
         Some(origin) => absolute_config_url(checkout, origin)?,
         None => String::new(),
     };
@@ -2674,12 +2694,24 @@ pub fn capture_live_workspace_snapshot_with_cutoff(
         )?
     } else {
         let skip = shared_source_skip_refs(runner, checkout, &remote, &refs)?;
-        origin_exclusions(runner, checkout, &remote, &cut.refs, &skip, false)?
+        if accepted_origin && remote != "origin" {
+            // Tracking refs can belong to a repointed origin. An unreachable
+            // accepted URL needs a self-contained pack, not those stale refs.
+            remote_objects(runner, checkout, &remote, &[], &skip, false)?
+        } else {
+            origin_exclusions(runner, checkout, &remote, &cut.refs, &skip, false)?
+        }
     };
     let mut notices: Vec<String> = exclusions.notice.clone().into_iter().collect();
     if exclusions.stale {
-        notices
-            .push("Origin was unreachable; exclusions use stale origin tracking refs.".to_owned());
+        notices.push(
+            if accepted_origin && remote != "origin" {
+                "Accepted origin was unreachable; the snapshot carries full history."
+            } else {
+                "Origin was unreachable; exclusions use stale origin tracking refs."
+            }
+            .to_owned(),
+        );
     }
     let root = fs::canonicalize(checkout)?;
     for path in crate::archive::git::registered_worktree_paths(runner, checkout)? {
@@ -3200,6 +3232,7 @@ fn strip_keep_paths_from_untracked(inventory: &mut WorkspaceInventory, keep: &Pa
 fn repository_inventory(
     runner: &dyn GitCommandRunner,
     repository: &RepositoryInput,
+    prefer_override: bool,
 ) -> Result<WorkspaceInventory> {
     let history_cutoff = matches!(repository.exclusions, ExclusionSource::Commits(_));
     let mut inventory = workspace_inventory_scoped(
@@ -3213,6 +3246,7 @@ fn repository_inventory(
             repository.origin_override.as_deref()
         },
         history_cutoff,
+        prefer_override,
     )?;
     if inventory.in_place_only {
         return Ok(inventory);
@@ -3279,6 +3313,7 @@ pub fn workspace_inventory(
         ownership,
         &CheckoutKey::default(),
         None,
+        false,
         false,
     )
 }
@@ -3483,6 +3518,14 @@ pub fn session_inventory(
     runner: &dyn GitCommandRunner,
     repositories: &[RepositoryInput],
 ) -> Result<BTreeMap<String, WorkspaceInventory>> {
+    session_inventory_with_accepted_origin(runner, repositories, false)
+}
+
+pub fn session_inventory_with_accepted_origin(
+    runner: &dyn GitCommandRunner,
+    repositories: &[RepositoryInput],
+    prefer_override: bool,
+) -> Result<BTreeMap<String, WorkspaceInventory>> {
     let capture = CaptureGit::new(runner);
     let runner: &dyn GitCommandRunner = &capture;
     let mut result = BTreeMap::new();
@@ -3492,7 +3535,7 @@ pub fn session_inventory(
             "duplicate snapshot repository ID {}",
             repository.id
         );
-        let mut inventory = repository_inventory(runner, repository)?;
+        let mut inventory = repository_inventory(runner, repository, prefer_override)?;
         if inventory.in_place_only {
             inventory.untracked =
                 crate::checkpoint::untracked_paths_with_submodules(runner, &repository.checkout)?
@@ -3971,6 +4014,7 @@ fn workspace_inventory_scoped(
     key: &CheckoutKey,
     origin_override: Option<&str>,
     history_cutoff: bool,
+    prefer_override: bool,
 ) -> Result<WorkspaceInventory> {
     if !history_cutoff && in_place_only_mode(runner, checkout, ownership, origin_override)? {
         return in_place_only_inventory(runner, checkout, key);
@@ -4115,6 +4159,9 @@ fn workspace_inventory_scoped(
             origin_missing: !history_cutoff
                 && origin_override.is_none()
                 && run_git(runner, checkout, ["remote", "get-url", "origin"], &[])?.status != 0,
+            observed_origin: origin_override
+                .map(|origin| recorded_origin(checkout, origin))
+                .transpose()?,
             intent_to_add: intent,
             hidden_tracked_edits: hidden.into_iter().map(|path| scoped(key, path)).collect(),
             operation: operation_record(runner, checkout, key)?,
@@ -4129,12 +4176,16 @@ fn workspace_inventory_scoped(
         None
     } else {
         let primary_origin = config_values(runner, checkout, "remote.origin.url")?;
-        primary_origin
-            .last()
-            .map(String::as_str)
-            .or(origin_override)
-            .map(|origin| absolute_config_url(checkout, origin))
-            .transpose()?
+        (if prefer_override {
+            origin_override.or_else(|| primary_origin.last().map(String::as_str))
+        } else {
+            primary_origin
+                .last()
+                .map(String::as_str)
+                .or(origin_override)
+        })
+        .map(|origin| absolute_config_url(checkout, origin))
+        .transpose()?
     };
     let origin_override = restore_origin.as_deref();
     let nested = discover_linked_worktrees(runner, checkout)?;
@@ -5489,6 +5540,118 @@ mod tests {
         fs::rename(&r.checkout, r.temp.path().join("retired")).unwrap();
         let restored = r.provision("relative-restored");
         restore_workspace_snapshot(&FileGit, &snap, &restored).unwrap();
+    }
+    #[test]
+    fn live_capture_uses_accepted_origin_after_remote_is_removed() {
+        let r = Repo::new();
+        r.commit("upstream");
+        git(&r.checkout, &["push", "origin", "main"]);
+        r.commit("local work");
+        let head = git(&r.checkout, &["rev-parse", "HEAD"]);
+        let input = crate::checkpoint::managed_clone_snapshot_input(
+            "project",
+            &r.checkout,
+            None,
+            PathBuf::new(),
+            Some("/fallback-origin".into()),
+        )
+        .unwrap();
+        let inventory = session_inventory(&FileGit, &[input]).unwrap();
+        let accepted = inventory["project"].observed_origin.clone().unwrap();
+        assert_eq!(accepted, r.origin.to_string_lossy());
+        git(&r.checkout, &["remote", "remove", "origin"]);
+        let snapshot = capture_live_workspace_snapshot_with_cutoff(
+            &FileGit,
+            &r.checkout,
+            &r.temp.path().join("accepted-origin.pack"),
+            Some(accepted.clone()),
+            None,
+            None,
+            true,
+        )
+        .unwrap();
+        let restored = r.provision("accepted-origin-restored");
+        restore_workspace_snapshot(&FileGit, &snapshot, &restored).unwrap();
+        assert_eq!(git(&restored, &["rev-parse", "HEAD"]), head);
+        git(
+            &r.checkout,
+            &["remote", "add", "origin", "/incorrect-origin"],
+        );
+        let pinned_input = crate::checkpoint::managed_clone_snapshot_input(
+            "project",
+            &r.checkout,
+            None,
+            PathBuf::new(),
+            Some(accepted.clone()),
+        )
+        .unwrap();
+        let pinned =
+            session_inventory_with_accepted_origin(&FileGit, &[pinned_input], true).unwrap();
+        assert_eq!(
+            pinned["project"].observed_origin.as_deref(),
+            Some(accepted.as_str())
+        );
+        let changed = capture_live_workspace_snapshot_with_cutoff(
+            &FileGit,
+            &r.checkout,
+            &r.temp.path().join("changed-origin.pack"),
+            Some(r.origin.to_string_lossy().into_owned()),
+            None,
+            None,
+            true,
+        )
+        .unwrap();
+        assert_eq!(changed.origin_url.as_deref(), r.origin.to_str());
+    }
+    #[test]
+    fn live_capture_accepted_origin_handles_offline_repoint_and_unfetched_tips() {
+        let r = Repo::new();
+        r.commit("published work");
+        git(&r.checkout, &["push", "origin", "main"]);
+        let accepted = r.origin.to_string_lossy().into_owned();
+        let upstream = r.temp.path().join("upstream");
+        git(
+            r.temp.path(),
+            &["clone", &accepted, upstream.to_str().unwrap()],
+        );
+        git(&upstream, &["config", "user.name", "Test"]);
+        git(&upstream, &["config", "user.email", "test@example.invalid"]);
+        fs::write(upstream.join("upstream-only"), "new").unwrap();
+        git(&upstream, &["add", "upstream-only"]);
+        git(&upstream, &["commit", "-m", "unfetched"]);
+        git(&upstream, &["push", "origin", "main"]);
+        capture_live_workspace_snapshot_with_cutoff(
+            &FileGit,
+            &r.checkout,
+            &r.temp.path().join("unfetched.pack"),
+            Some(accepted.clone()),
+            None,
+            None,
+            true,
+        )
+        .unwrap();
+
+        let head = git(&r.checkout, &["rev-parse", "HEAD"]);
+        git(
+            &r.checkout,
+            &["remote", "set-url", "origin", "/unrelated-origin"],
+        );
+        fs::rename(&r.origin, r.temp.path().join("offline-origin")).unwrap();
+        let snapshot = capture_live_workspace_snapshot_with_cutoff(
+            &FileGit,
+            &r.checkout,
+            &r.temp.path().join("offline-accepted.pack"),
+            Some(accepted),
+            None,
+            None,
+            true,
+        )
+        .unwrap();
+        assert!(snapshot.prerequisites.is_empty());
+        let restored = r.temp.path().join("offline-restored");
+        git(r.temp.path(), &["init", restored.to_str().unwrap()]);
+        restore_workspace_snapshot(&FileGit, &snapshot, &restored).unwrap();
+        assert_eq!(git(&restored, &["rev-parse", "HEAD"]), head);
     }
     #[test]
     fn live_capture_writer_keeps_pinned_refs() {
@@ -8521,6 +8684,7 @@ mod tests {
             Some(origin_url),
             None,
             Some(vec![cutoff.clone()]),
+            false,
         )
         .unwrap();
         assert!(live.metadata.history_cutoff);
