@@ -611,6 +611,7 @@ struct BridgeSessionOpen<'a> {
     replace_unused_codex_thread: bool,
     first_replaced_unused_native_session_id: &'a mut Option<String>,
     pending_reload_ack: &'a mut Option<oneshot::Sender<ReloadResolution>>,
+    mcode_stale_turn_restarted: &'a mut bool,
 }
 
 async fn run_inner(
@@ -625,6 +626,7 @@ async fn run_inner(
     let mut rapid_deaths = 0_u32;
     let mut replacing_previous_bridge = false;
     let mut restart_notice = None;
+    let mut mcode_stale_turn_restarted = false;
     // A new worker starts from the relay journal's latest native session ID.
     // Within this worker, restore readiness can first see any replacement.
     let mut first_replaced_unused_native_session_id = None;
@@ -736,6 +738,7 @@ async fn run_inner(
                 first_replaced_unused_native_session_id:
                     &mut first_replaced_unused_native_session_id,
                 pending_reload_ack: &mut pending_reload_ack,
+                mcode_stale_turn_restarted: &mut mcode_stale_turn_restarted,
             },
             &shutdown,
             guardian_endpoint.clone(),
