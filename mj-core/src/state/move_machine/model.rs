@@ -2325,6 +2325,8 @@ struct SuccessorState {
     wrong_close_owner: bool,
     missed_close_owner: bool,
     repair_gate: bool,
+    observe_blocked_by_move: bool,
+    start_blocked_by_repair: bool,
     repair_done: bool,
     repair_released_during_successor: bool,
     repair_gate_refused: bool,
@@ -2356,10 +2358,37 @@ enum SuccessorMutant {
     IgnoreCancelIdentity,
     CancelAsClose,
     IgnoreRepairGate,
+    ObserveIgnoresMoveGate,
     ReuseCompletedReceipt,
 }
 struct SuccessorModel {
     mutant: SuccessorMutant,
+}
+
+impl SuccessorModel {
+    fn successor_active(s: &SuccessorState) -> bool {
+        s.successor_started && !matches!(s.inplace.store.stage, 5..=7)
+    }
+
+    fn gate(
+        s: &SuccessorState,
+    ) -> (
+        std::sync::Arc<crate::recovery_gate::RecoveryGate>,
+        Option<crate::recovery_gate::RecoveryAttempt>,
+        Option<crate::recovery_gate::ForegroundAdmission>,
+    ) {
+        use crate::recovery_gate::{BackgroundWork, LifecycleOrigin, RecoveryGate};
+        let gate = std::sync::Arc::new(RecoveryGate::default());
+        let observation = s.repair_gate.then(|| {
+            gate.try_start("session", BackgroundWork::WorkerObservation)
+                .expect("install observation holder")
+        });
+        let foreground = Self::successor_active(s).then(|| {
+            gate.try_enter_foreground("session", "move", LifecycleOrigin::Person)
+                .expect("install Move holder")
+        });
+        (gate, observation, foreground)
+    }
 }
 
 impl Model for SuccessorModel {
@@ -2378,6 +2407,8 @@ impl Model for SuccessorModel {
             wrong_close_owner: false,
             missed_close_owner: false,
             repair_gate: false,
+            observe_blocked_by_move: false,
+            start_blocked_by_repair: false,
             repair_done: false,
             repair_released_during_successor: false,
             repair_gate_refused: false,
@@ -2402,8 +2433,16 @@ impl Model for SuccessorModel {
             actions.push(SuccessorAction::RequestClose);
             actions.push(SuccessorAction::StaleClose);
         }
-        let successor_active = s.successor_started && !matches!(s.inplace.store.stage, 5..=7);
-        if s.previous_completed && !s.repair_done && !s.repair_gate && !successor_active {
+        let successor_active = Self::successor_active(s);
+        if s.repair_gate && successor_active {
+            actions.push(SuccessorAction::ReleaseOrphanHold);
+            return;
+        }
+        if s.previous_completed
+            && !s.repair_done
+            && !s.repair_gate
+            && !(successor_active && s.observe_blocked_by_move)
+        {
             actions.push(SuccessorAction::ObserveRepair);
         }
         if s.repair_gate {
@@ -2422,7 +2461,7 @@ impl Model for SuccessorModel {
             && s.previous_completed
             && !s.fresh_request_answered_by_prior_receipt
             && !s.successor_started
-            && (!s.repair_gate || self.mutant == SuccessorMutant::IgnoreRepairGate)
+            && !(s.repair_gate && s.start_blocked_by_repair)
         {
             actions.push(SuccessorAction::Start);
         }
@@ -2452,8 +2491,19 @@ impl Model for SuccessorModel {
             SuccessorAction::StaleClose => n.close_id = 2,
             SuccessorAction::ObserveRepair => {
                 let decision = hold_repair_admission(false, false);
-                n.repair_gate = decision == HoldRepairAdmission::AcquireObservation;
-                n.repair_gate_refused = !n.repair_gate;
+                n.repair_gate_refused = decision != HoldRepairAdmission::AcquireObservation;
+                let (gate, _observation, _foreground) = Self::gate(s);
+                let admitted = gate
+                    .try_start(
+                        "session",
+                        crate::recovery_gate::BackgroundWork::WorkerObservation,
+                    )
+                    .is_ok();
+                if !admitted && self.mutant != SuccessorMutant::ObserveIgnoresMoveGate {
+                    n.observe_blocked_by_move = true;
+                    return Some(n);
+                }
+                n.repair_gate = true;
                 let mut orphan = operation("orphan");
                 orphan.phase = crate::state::MovePhase::Failed;
                 orphan.in_place_state = crate::state::InPlaceMoveState::Unfenced;
@@ -2504,6 +2554,18 @@ impl Model for SuccessorModel {
                 n.replay_seen = true;
             }
             SuccessorAction::Start => {
+                let (gate, _observation, _foreground) = Self::gate(s);
+                let admitted = gate
+                    .try_enter_foreground(
+                        "session",
+                        "move",
+                        crate::recovery_gate::LifecycleOrigin::Person,
+                    )
+                    .is_ok();
+                if !admitted && self.mutant != SuccessorMutant::IgnoreRepairGate {
+                    n.start_blocked_by_repair = true;
+                    return Some(n);
+                }
                 let superseded = completed_receipt_is_superseded(false, true, true, true, false)
                     && self.mutant != SuccessorMutant::ReuseCompletedReceipt;
                 if s.retained_receipt && !superseded {
@@ -2565,6 +2627,17 @@ impl Model for SuccessorModel {
 
     fn properties(&self) -> Vec<Property<Self>> {
         vec![
+            Property::always("move_and_repair_never_overlap", |_, s: &SuccessorState| {
+                !(s.repair_gate && Self::successor_active(s))
+            }),
+            Property::sometimes(
+                "observation_refused_during_move",
+                |_, s: &SuccessorState| s.observe_blocked_by_move,
+            ),
+            Property::sometimes(
+                "move_refused_during_observation",
+                |_, s: &SuccessorState| s.start_blocked_by_repair,
+            ),
             Property::always(
                 "fresh_request_never_reuses_completed_receipt",
                 |_, s: &SuccessorState| !s.fresh_request_answered_by_prior_receipt,
@@ -2751,6 +2824,7 @@ inplace_mutants! {
 }
 
 successor_mutants! {
+    worker_observation_during_move_mutant : ObserveIgnoresMoveGate => ["move_and_repair_never_overlap"];
     prior_completed_receipt_reused_mutant : ReuseCompletedReceipt => ["fresh_request_never_reuses_completed_receipt"];
     mismatched_cancel_identity_mutant : IgnoreCancelIdentity => ["stale_cancel_does_not_affect_successor"];
     cancellation_used_as_close_authority_mutant : CancelAsClose => ["cancel_is_not_close_authority"];
