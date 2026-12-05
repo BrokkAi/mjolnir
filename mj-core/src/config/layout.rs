@@ -69,6 +69,7 @@ const VIEWER: &str = "viewer";
 const SSH: &str = "ssh";
 const CONTROLLER_LOCK: &str = "controller.lock";
 const DAEMON_START_LOCK: &str = "daemon-start.lock";
+const DAEMON_STORE_FENCE_LOCK: &str = "daemon-store-fence.lock";
 const DAEMON_WAITER_LOCK: &str = "daemon-waiter.lock";
 const DAEMON_LAUNCH_SIDECAR: &str = "daemon-launch";
 const DAEMON_LAUNCHES: &str = "daemon-launches";
@@ -135,6 +136,7 @@ const DATA_ENTRIES: &[(&str, MigrateAction)] = &[
     (SSH, MigrateAction::Recreate),
     (CONTROLLER_LOCK, MigrateAction::Skip),
     (DAEMON_START_LOCK, MigrateAction::Skip),
+    (DAEMON_STORE_FENCE_LOCK, MigrateAction::Skip),
     (DAEMON_WAITER_LOCK, MigrateAction::Skip),
     (DAEMON_LAUNCH_SIDECAR, MigrateAction::Skip),
     (DAEMON_LAUNCHES, MigrateAction::Skip),
@@ -417,6 +419,9 @@ impl DataLayout {
     }
     pub fn daemon_start_lock(&self) -> PathBuf {
         self.entry(DAEMON_START_LOCK)
+    }
+    pub fn daemon_store_fence_lock(&self) -> PathBuf {
+        self.entry(DAEMON_STORE_FENCE_LOCK)
     }
     pub fn daemon_launches_dir(&self) -> PathBuf {
         self.entry(DAEMON_LAUNCHES)

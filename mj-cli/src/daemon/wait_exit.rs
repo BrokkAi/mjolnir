@@ -7,10 +7,8 @@ use std::process::Command;
 
 use anyhow::{Context, Result};
 use chrono::{SecondsFormat, Utc};
-use mj_core::daemon_exit::{
-    DAEMON_EXIT_SCHEMA, DaemonExitRecord, STORE_OWNED_EXIT_CODE, SUPERSEDED_LAUNCH_EXIT_CODE,
-    write_daemon_exit_record,
-};
+use mj_core::daemon_exit::{DAEMON_EXIT_SCHEMA, DaemonExitRecord, write_daemon_exit_record};
+use mj_core::daemon_launch::{WaiterDecision, WaiterStart, waiter_at_exit, waiter_at_start};
 
 #[derive(Debug, clap::Args)]
 pub(crate) struct DaemonWaitExitArgs {
@@ -46,26 +44,26 @@ pub(crate) fn run(args: DaemonWaitExitArgs) -> Result<()> {
             .write(true)
             .open(&path)
         {
-            Ok(file) => file,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                eprintln!("daemon launch waiter was cleaned up; not starting its daemon");
-                return Ok(());
-            }
+            Ok(file) => Some(file),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
             Err(error) => return Err(error).context("open daemon launch waiter lock"),
         };
-        // Only an Unknown, manager-unreachable launch has a fallback. It may
-        // wait for the service waiter for the daemon's lifetime, then the
-        // store-lock admission check rejects it if the launch has ended.
-        match file.try_lock() {
-            Ok(()) => {}
-            Err(std::fs::TryLockError::WouldBlock) => {
-                eprintln!("waiting for another waiter of this daemon launch");
-                file.lock().context("wait for daemon launch waiter")?;
-            }
-            Err(std::fs::TryLockError::Error(error)) => {
-                return Err(error).context("lock daemon launch waiter");
-            }
+        let observation = match &file {
+            None => WaiterStart::Missing,
+            Some(file) => match file.try_lock() {
+                Ok(()) => WaiterStart::Acquired,
+                Err(std::fs::TryLockError::WouldBlock) => WaiterStart::Occupied,
+                Err(std::fs::TryLockError::Error(error)) => {
+                    return Err(error).context("lock daemon launch waiter");
+                }
+            },
+        };
+        match waiter_at_start(observation) {
+            WaiterDecision::Exit => return Ok(()),
+            WaiterDecision::Spawn => {}
+            WaiterDecision::RecordExit => unreachable!("waiter has not spawned"),
         }
+        let file = file.expect("acquired waiter file");
         let lock = mj_core::file_lock::FileLock::new(file);
         lock.file()
             .set_len(0)
@@ -156,11 +154,10 @@ pub(crate) fn run(args: DaemonWaitExitArgs) -> Result<()> {
         .with_context(|| format!("spawn daemon program {program:?}"))?;
     let child_pid = child.id();
     let status = child.wait().context("wait for daemon process")?;
-    if matches!(
-        status.code(),
-        Some(0 | STORE_OWNED_EXIT_CODE | SUPERSEDED_LAUNCH_EXIT_CODE)
-    ) {
-        return Ok(());
+    match waiter_at_exit(status.code()) {
+        WaiterDecision::Exit => return Ok(()),
+        WaiterDecision::RecordExit => {}
+        WaiterDecision::Spawn => unreachable!("daemon has exited"),
     }
 
     #[cfg(unix)]

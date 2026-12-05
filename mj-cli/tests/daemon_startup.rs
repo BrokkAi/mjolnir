@@ -941,7 +941,7 @@ fn daemon_stop_ignores_a_predecessors_sidecar_for_a_manual_daemon() {
     );
     assert!(status.success(), "{output}");
     let old = mj_core::daemon_exit::DaemonLaunch {
-        pid: metadata.pid + 1,
+        pid: metadata.pid,
         launch_id: id,
     };
     mj_core::config::atomic_write(
@@ -1056,6 +1056,60 @@ fn daemon_startup_rejects_launch_after_client_is_killed() {
 
 #[cfg(unix)]
 #[test]
+fn daemon_stop_force_reports_hung_process_without_waiting_for_waiter() {
+    struct KillDaemon(libc::pid_t);
+    impl Drop for KillDaemon {
+        fn drop(&mut self) {
+            // SAFETY: the PID belongs to this fixture's stopped daemon.
+            unsafe { libc::kill(self.0, libc::SIGKILL) };
+        }
+    }
+    let storage = upgrade_storage();
+    let daemon = start_host_daemon(&storage);
+    let pid = daemon.pid as libc::pid_t;
+    let cleanup = KillDaemon(pid);
+    // SAFETY: the daemon belongs to this isolated fixture.
+    assert_eq!(unsafe { libc::kill(pid, libc::SIGSTOP) }, 0);
+    let (status, output) = run_client_with_deadline(
+        upgrade_command(&storage).args(["daemon", "stop", "--force"]),
+        &storage.path().join("hung-stop.log"),
+    );
+    drop(cleanup);
+    assert!(!status.success(), "{output}");
+    assert!(output.contains(&daemon.pid.to_string()), "{output}");
+    assert!(output.contains("still running"), "{output}");
+    assert!(
+        !output.contains("waiting for the daemon exit waiter"),
+        "{output}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn daemon_stop_absent_revokes_launch_before_late_daemon() {
+    let storage = upgrade_storage();
+    let data = storage.path().join("data");
+    let layout = mj_core::config::DataLayout::at(&data);
+    fs::create_dir_all(layout.daemon_launches_dir()).unwrap();
+    let id = "d".repeat(64);
+    let admission = fs::File::create(layout.daemon_launch_lock(&id)).unwrap();
+    admission.lock().unwrap();
+    let (status, output) = run_client_with_deadline(
+        upgrade_command(&storage).args(["daemon", "stop"]),
+        &storage.path().join("absent-stop.log"),
+    );
+    assert!(status.success(), "{output}");
+    assert!(!layout.daemon_launch_lock(&id).exists());
+    let (status, output) = run_client_with_deadline(
+        upgrade_command(&storage).args(["daemon-run", "--launch-id", &id]),
+        &storage.path().join("late-daemon.log"),
+    );
+    assert_eq!(status.code(), Some(76), "{output}");
+    assert!(!layout.daemon_json().exists());
+}
+
+#[cfg(unix)]
+#[test]
 fn daemon_stop_with_corrupt_launch_sidecar_still_stops() {
     let storage = upgrade_storage();
     let daemon = start_host_daemon(&storage);
@@ -1067,7 +1121,7 @@ fn daemon_stop_with_corrupt_launch_sidecar_still_stops() {
     );
     assert!(status.success(), "{output}");
     assert!(
-        output.contains("could not identify the daemon exit waiter"),
+        !output.contains("could not identify the daemon exit waiter"),
         "{output}"
     );
     assert!(!mj_client::daemon::process_is_alive(daemon.pid));
@@ -1075,7 +1129,7 @@ fn daemon_stop_with_corrupt_launch_sidecar_still_stops() {
 
 #[cfg(unix)]
 #[test]
-fn daemon_startup_fallback_takes_over_after_service_waiter_dies() {
+fn daemon_startup_duplicate_waiter_exits_without_queueing() {
     use std::process::Stdio;
     const FIXTURE: &str = "MJ_TEST_SERVICE_WAITER_LOCK";
     let id = "c".repeat(64);
@@ -1103,7 +1157,7 @@ fn daemon_startup_fallback_takes_over_after_service_waiter_dies() {
     let mut service = Command::new(std::env::current_exe().unwrap())
         .args([
             "--exact",
-            "daemon_startup_fallback_takes_over_after_service_waiter_dies",
+            "daemon_startup_duplicate_waiter_exits_without_queueing",
         ])
         .env(FIXTURE, storage.path())
         .stdout(Stdio::null())
@@ -1127,27 +1181,13 @@ fn daemon_startup_fallback_takes_over_after_service_waiter_dies() {
         .spawn()
         .unwrap();
     wait_for_daemon_exit_test(
-        || {
-            fs::read_to_string(&log_path)
-                .unwrap()
-                .contains("waiting for another waiter")
-        },
-        "fallback did not wait",
+        || fallback.try_wait().unwrap().is_some(),
+        "duplicate waiter did not exit",
     );
-    assert!(fallback.try_wait().unwrap().is_none());
     service.kill().unwrap();
     service.wait().unwrap();
-    wait_for_daemon_exit_test(
-        || data.join("daemon.json").exists(),
-        "fallback did not start daemon",
-    );
+    assert!(!data.join("daemon.json").exists());
     admission.unlock().unwrap();
-    let (status, output) = run_client_with_deadline(
-        upgrade_command(&storage).args(["daemon", "stop"]),
-        &storage.path().join("fallback-stop.log"),
-    );
-    assert!(status.success(), "{output}");
-    assert!(fallback.wait().unwrap().success());
 }
 
 #[cfg(unix)]
@@ -1228,10 +1268,7 @@ fn daemon_stop_rejects_stale_waiters() {
     );
     let (status, output) = run_waiter("cleaned-waiter.log");
     assert!(status.success(), "{output}");
-    assert!(
-        output.contains("daemon launch waiter was cleaned up"),
-        "{output}"
-    );
+
     assert!(!marker.exists());
     let (status, output) = run_client_with_deadline(
         upgrade_command(&storage).args(["daemon", "stop"]),

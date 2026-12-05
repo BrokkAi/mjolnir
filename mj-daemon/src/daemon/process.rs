@@ -323,6 +323,45 @@ fn parse_api_listen_address(
     Ok(address)
 }
 
+fn check_launch_admission(
+    layout: &mj_core::config::DataLayout,
+    launch_id: Option<&str>,
+) -> Result<()> {
+    let Some(id) = launch_id else {
+        return Ok(());
+    };
+    let live = if mj_core::daemon_exit::valid_launch_id(id) {
+        match std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(layout.daemon_launch_lock(id))
+        {
+            Ok(file) => match file.try_lock() {
+                Ok(()) => {
+                    mj_core::file_lock::FileLock::new(file).release()?;
+                    false
+                }
+                Err(std::fs::TryLockError::WouldBlock) => true,
+                Err(std::fs::TryLockError::Error(error)) => {
+                    return Err(error).context("check daemon launch lock");
+                }
+            },
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+            Err(error) => return Err(error).context("open daemon launch lock"),
+        }
+    } else {
+        false
+    };
+    use mj_core::daemon_launch::{DaemonDecision, DaemonFence, daemon_at_fence};
+    if live {
+        return Ok(());
+    }
+    match daemon_at_fence(DaemonFence::LaunchEnded) {
+        DaemonDecision::ExitSuperseded => Err(mj_core::daemon_exit::SupersededDaemonLaunch.into()),
+        _ => unreachable!("ended launch decision"),
+    }
+}
+
 pub async fn run_daemon_process(launch_id: Option<&str>) -> Result<()> {
     if let Some(worker) = mj_core::daemon_ancestry::worker_ancestor(std::process::id()) {
         tracing::warn!(worker_root = %worker.root.display(), "{}", mj_core::daemon_ancestry::warning(&worker));
@@ -332,38 +371,35 @@ pub async fn run_daemon_process(launch_id: Option<&str>) -> Result<()> {
     let owner_pid = owner_pid_to_watch()?;
     let cancellation = mj_controller::termination::Coordinator::install().token();
     let opening = Instant::now();
-    let guard = ControllerStoreGuard::acquire()?;
-    if let Some(id) = launch_id {
-        if !mj_core::daemon_exit::valid_launch_id(id) {
-            return Err(mj_core::daemon_exit::SupersededDaemonLaunch.into());
-        }
-        let path = mj_core::config::DataLayout::current().daemon_launch_lock(id);
-        let file = match std::fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .open(&path)
-        {
-            Ok(file) => file,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                return Err(mj_core::daemon_exit::SupersededDaemonLaunch.into());
-            }
-            Err(error) => return Err(error).context("open daemon launch lock"),
-        };
-        // This unique lock belongs only to the launch client. If it exits,
-        // including by SIGKILL, the OS releases the lock; no other client can
-        // make this launch appear live. The store lock serializes this check
-        // with all other daemons before any database work or requests are served.
-        match file.try_lock() {
-            Ok(()) => {
-                mj_core::file_lock::FileLock::new(file).release()?;
-                return Err(mj_core::daemon_exit::SupersededDaemonLaunch.into());
-            }
-            Err(std::fs::TryLockError::WouldBlock) => {}
-            Err(std::fs::TryLockError::Error(error)) => {
-                return Err(error).context("check daemon launch lock");
+    let layout = mj_core::config::DataLayout::current();
+    mj_core::config::create_owner_only_directory(layout.root())?;
+    let fence = mj_core::file_lock::FileLock::acquire_blocking(&layout.daemon_store_fence_lock())
+        .context("acquire daemon store fence")?;
+    check_launch_admission(&layout, launch_id)?;
+    let guard = match ControllerStoreGuard::acquire() {
+        Ok(guard) => guard,
+        Err(error) if error.is::<mj_controller::controller::StoreAlreadyOwnedError>() => {
+            match mj_core::daemon_launch::daemon_at_fence(
+                mj_core::daemon_launch::DaemonFence::StoreBusy,
+            ) {
+                mj_core::daemon_launch::DaemonDecision::ExitStoreOwned => return Err(error),
+                _ => unreachable!("store-busy decision"),
             }
         }
+        Err(error) => return Err(error),
+    };
+    // Reopen by path: unlinking admission while the store was being acquired
+    // must supersede this launch before it can serve.
+    if let Err(error) = check_launch_admission(&layout, launch_id) {
+        drop(guard);
+        drop(fence);
+        return Err(error);
     }
+    match mj_core::daemon_launch::daemon_at_fence(mj_core::daemon_launch::DaemonFence::Admitted) {
+        mj_core::daemon_launch::DaemonDecision::Start => {}
+        _ => unreachable!("admitted launch decision"),
+    }
+    drop(fence);
     let sidecar = mj_core::config::DataLayout::current().daemon_launch_sidecar();
     let previous_launch = match std::fs::read(&sidecar) {
         Ok(bytes) => match serde_json::from_slice::<mj_core::daemon_exit::DaemonLaunch>(&bytes) {
@@ -391,7 +427,13 @@ pub async fn run_daemon_process(launch_id: Option<&str>) -> Result<()> {
     let database_writer = guard.start_database_writer()?;
     log_startup_phase("open the store", opening);
     let epilogue_started = AtomicBool::new(false);
-    let mut outcome = run_daemon_runtime(&epilogue_started, owner_pid, cancellation.clone()).await;
+    let mut outcome = run_daemon_runtime(
+        &epilogue_started,
+        owner_pid,
+        cancellation.clone(),
+        launch_id,
+    )
+    .await;
     cancellation.cancel();
     if !epilogue_started.load(Ordering::Acquire) {
         // Initialization failed before the runtime-owned epilogue existed.
@@ -433,6 +475,7 @@ pub(super) async fn run_daemon_runtime(
     epilogue_started: &AtomicBool,
     owner_pid: Option<u32>,
     cancellation: CancellationToken,
+    launch_id: Option<&str>,
 ) -> Result<()> {
     let uploads = mj_core::config::DataLayout::current().uploads_dir();
     if tokio::fs::try_exists(&uploads).await? {
@@ -568,7 +611,7 @@ pub(super) async fn run_daemon_runtime(
         manager_control.clone(),
         &session_gate,
     );
-    let state = Arc::new(RuntimeState::new(
+    let mut state = RuntimeState::new(
         manager_control.clone(),
         Controller {
             config: controller.config.clone(),
@@ -577,7 +620,9 @@ pub(super) async fn run_daemon_runtime(
         session_gate.clone(),
         worker_upgrades.observer(),
         workspaces,
-    ));
+    );
+    state.launch_id = launch_id.map(str::to_owned);
+    let state = Arc::new(state);
     state.owner().seed_materialized(materialized_seed);
     let sync_runtime = Arc::downgrade(&state);
     manager_control.install_sync_repository_provider(Arc::new(move |id| {
