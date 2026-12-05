@@ -188,6 +188,9 @@ pub enum Event {
     QueueAdmitted,
     Completed,
     SettledCancellation,
+    ReloadCommitted,
+    HandoffInstalled,
+    DispatchReleaseStarted,
     Failed { cancelled: bool },
 }
 
@@ -209,6 +212,12 @@ pub fn step(operation: &mut crate::state::MoveOperation, event: Event) {
             operation.cancellation_requested = true;
             operation.phase = MovePhase::Cancelled;
             operation.error = None;
+        }
+        Event::ReloadCommitted => operation.in_place_state.mark_destination_committed(),
+        Event::HandoffInstalled => operation.in_place_state.mark_handoff_complete(),
+        Event::DispatchReleaseStarted => {
+            operation.phase = MovePhase::DispatchReleased;
+            operation.queue_admission_started = true;
         }
         Event::Failed { cancelled } => {
             if !(operation.in_place && operation.phase == MovePhase::DispatchReleased) {

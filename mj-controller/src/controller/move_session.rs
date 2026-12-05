@@ -3373,7 +3373,10 @@ impl Controller {
             if !native_continuity && !operation.in_place_state.destination_committed() {
                 // The destination launch is applied; persist that fact before
                 // installing the cross-harness handoff so a crash cannot lose it.
-                operation.in_place_state.mark_destination_committed();
+                mj_core::state::move_machine::step(
+                    operation,
+                    mj_core::state::move_machine::Event::ReloadCommitted,
+                );
                 operation.updated_at = now();
                 crate::database::save_move_operation(operation)?;
             }
@@ -3390,7 +3393,10 @@ impl Controller {
                 let handoff = crate::compaction::render_recent_snapshot(&snapshot, budget);
                 conn.client.install_prompt_context(handoff).await?;
             }
-            operation.in_place_state.mark_handoff_complete();
+            mj_core::state::move_machine::step(
+                operation,
+                mj_core::state::move_machine::Event::HandoffInstalled,
+            );
             operation.updated_at = now();
             crate::database::save_move_operation(operation)?;
         }
@@ -4069,7 +4075,10 @@ impl Controller {
         let id = operation.selection.session_id.clone();
         self.settle_pending_parked_move_boot(admission, &id, executor)
             .await?;
-        operation.in_place_state.mark_handoff_complete();
+        mj_core::state::move_machine::step(
+            operation,
+            mj_core::state::move_machine::Event::HandoffInstalled,
+        );
         operation.phase = MovePhase::Completed;
         operation.queue_admission_finished = true;
         operation.updated_at = now();
@@ -4718,7 +4727,7 @@ impl Controller {
                             // The restart committed on disk; persist that
                             // before the cross-harness handoff so a crash
                             // cannot lose it.
-                            operation.in_place_state.mark_destination_committed();
+                            mj_core::state::move_machine::step(operation, mj_core::state::move_machine::Event::ReloadCommitted);
                             operation.updated_at = now();
                             crate::database::save_move_operation(operation)?;
                         }
@@ -4730,7 +4739,7 @@ impl Controller {
                         if let Some(handoff) = utility_handoff {
                             conn.client.install_prompt_context(handoff).await?;
                         }
-                        operation.in_place_state.mark_handoff_complete();
+                        mj_core::state::move_machine::step(operation, mj_core::state::move_machine::Event::HandoffInstalled);
                         operation.updated_at = now();
                         crate::database::save_move_operation(operation)?;
                     }
@@ -4766,8 +4775,7 @@ impl Controller {
                             }
                         }
                     }
-                    operation.phase = MovePhase::DispatchReleased;
-                    operation.queue_admission_started = true;
+                    mj_core::state::move_machine::step(operation, mj_core::state::move_machine::Event::DispatchReleaseStarted);
                     operation.updated_at = now();
                     crate::database::commit_in_place_dispatch_released(operation)?;
                     conn.client
