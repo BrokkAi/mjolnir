@@ -211,6 +211,7 @@ fn kimi_agent_description(
 pub(crate) enum ReserveIdleAntigravityCheck {
     ProceedDirectly,
     RejectNow,
+    RefuseSuspend(mj_core::relay::SuspendBusyReason),
     RefreshFirst,
 }
 
@@ -255,7 +256,7 @@ impl DurableRelay {
                 Some(mj_core::relay::SuspendBusyReason::UnknownBackgroundWork) | None => {
                     ReserveIdleAntigravityCheck::RefreshFirst
                 }
-                Some(_) => ReserveIdleAntigravityCheck::ProceedDirectly,
+                Some(reason) => ReserveIdleAntigravityCheck::RefuseSuspend(reason),
             }
         } else if !self.active_monitors.is_empty()
             || !self.reviewer_admissions.is_empty()
@@ -1421,6 +1422,10 @@ impl DurableRelay {
 
 #[cfg(test)]
 impl DurableRelay {
+    pub(crate) fn test_note_task_settled(&mut self) {
+        self.note_task_settled();
+    }
+
     pub(crate) fn apply_claude_task_fixture(
         &mut self,
         task_id: String,

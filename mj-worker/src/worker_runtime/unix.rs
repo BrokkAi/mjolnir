@@ -5256,6 +5256,11 @@ pub(super) async fn serve_client_with_shared_credentials(
                     } else { match state.reserve_idle_antigravity_check(&command_id, matches!(request.request, RelayRequest::ReserveSuspendIdle { .. }), reservation_preparation.as_ref()) {
                         ReserveIdleAntigravityCheck::ProceedDirectly => Some(state.handle_with_preparation(request, None, reservation_preparation)),
                         ReserveIdleAntigravityCheck::RejectNow => Some(state.reserve_idle_after_antigravity_refresh(request, None, reservation_preparation)),
+                        ReserveIdleAntigravityCheck::RefuseSuspend(reason) => Some(RelayResponseEnvelope {
+                            request_id: request.request_id,
+                            protocol_version: request.protocol_version,
+                            body: RelayResponseBody::Ok { payload: RelayResponsePayload::SuspendReservation { ordinal: None, refused: Some(reason) } },
+                        }),
                         ReserveIdleAntigravityCheck::RefreshFirst => None,
                     } }
                 }).await;

@@ -87,6 +87,13 @@ impl Controller {
             .filter(|repository| repository.capture != CheckpointRepositoryCapture::PlainDirectory)
             .map(|repository| {
                 let primary = repository.id == layout.primary_repository;
+                let managed = matches!(
+                    &repository.capture,
+                    CheckpointRepositoryCapture::ManagedClone { .. }
+                        | CheckpointRepositoryCapture::OriginDelta
+                        | CheckpointRepositoryCapture::OriginDeltaCutoff { .. }
+                        | CheckpointRepositoryCapture::RemoteWorkspace
+                );
                 let cutoff = match repository.capture {
                     CheckpointRepositoryCapture::OriginDeltaCutoff { exclude_commits } => {
                         Some(exclude_commits)
@@ -100,6 +107,7 @@ impl Controller {
                         &repository.relative_destination,
                     ),
                     primary,
+                    managed,
                     origin_override: repository
                         .origin_override
                         .or_else(|| primary.then(|| managed_origin.clone()).flatten()),

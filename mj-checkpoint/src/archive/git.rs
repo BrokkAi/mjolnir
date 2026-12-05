@@ -1870,9 +1870,10 @@ pub(crate) fn unquote_git_path(path: &[u8]) -> Result<PathBuf> {
 
 /// Read registered checkout paths without pruning them. Old-Git path checks
 /// apply only inside the requested checkout.
-pub(crate) fn registered_worktree_paths(
+pub(crate) fn registered_worktree_paths_scoped(
     runner: &dyn GitCommandRunner,
     repository: &Path,
+    scope: WorktreeScope,
 ) -> Result<Vec<PathBuf>> {
     let top_level = fs::canonicalize(repository)
         .with_context(|| format!("resolve {}", repository.display()))?;
@@ -1904,9 +1905,15 @@ pub(crate) fn registered_worktree_paths(
                         };
                         let path = path.strip_suffix(b"\n").unwrap_or(&path);
                         let registered = mj_core::path_input::from_git_bytes(path)?;
-                        registered
+                        let checkout = registered
                             .parent()
                             .context("worktree registration has no checkout")?;
+                        if scope == WorktreeScope::InCloneOnly
+                            && !checkout.starts_with(repository)
+                            && !checkout.starts_with(&top_level)
+                        {
+                            continue;
+                        }
                         ensure!(
                             !path.contains(&b'\n'),
                             "Git cannot list newline worktree paths; upgrade Git to 2.36 or newer"
@@ -1965,7 +1972,7 @@ pub(crate) fn discover_linked_worktrees_scoped(
     let (_, common_directory) = git_directories(runner, repository)?;
     let mut found = Vec::new();
     let mut external = Vec::new();
-    for path in registered_worktree_paths(runner, repository)? {
+    for path in registered_worktree_paths_scoped(runner, repository, scope)? {
         if scope == WorktreeScope::InCloneOnly
             && !path.starts_with(repository)
             && !path.starts_with(&top_level)

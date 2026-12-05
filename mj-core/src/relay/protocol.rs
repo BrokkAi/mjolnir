@@ -94,6 +94,8 @@ pub struct SyncRepository {
     pub id: String,
     pub checkout: std::path::PathBuf,
     pub primary: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub managed: bool,
     pub origin_override: Option<String>,
     #[serde(default, skip_serializing_if = "AcceptedOrigin::is_not_accepted")]
     pub accepted_origin: AcceptedOrigin,
@@ -1751,12 +1753,38 @@ mod project_memory_wire_tests {
             }
         ));
         assert_eq!(serde_json::to_value(&decoded).unwrap(), old);
+        let unmanaged = SyncRepository {
+            id: "raw".into(),
+            checkout: "/raw".into(),
+            primary: false,
+            managed: false,
+            origin_override: None,
+            accepted_origin: Default::default(),
+            cutoff: None,
+        };
+        let wire = serde_json::to_value(&unmanaged).unwrap();
+        assert!(wire.get("managed").is_none());
+        assert_eq!(
+            serde_json::from_value::<SyncRepository>(wire).unwrap(),
+            unmanaged
+        );
+        let managed = SyncRepository {
+            managed: true,
+            ..unmanaged
+        };
+        let wire = serde_json::to_value(&managed).unwrap();
+        assert_eq!(wire["managed"], true);
+        assert_eq!(
+            serde_json::from_value::<SyncRepository>(wire).unwrap(),
+            managed
+        );
         let current = RelayRequest::PrepareSync {
             known: vec![],
             repositories: vec![SyncRepository {
                 id: "repo".into(),
                 checkout: "/repo".into(),
                 primary: true,
+                managed: false,
                 origin_override: None,
                 accepted_origin: AcceptedOrigin::NoOrigin,
                 cutoff: None,
@@ -1797,6 +1825,7 @@ mod project_memory_wire_tests {
                     id: "secondary".into(),
                     checkout: "/workspace/secondary".into(),
                     primary: false,
+                    managed: false,
                     origin_override: Some("https://example.test/repo".into()),
                     accepted_origin: Default::default(),
                     cutoff: Some(vec!["abc".into()]),

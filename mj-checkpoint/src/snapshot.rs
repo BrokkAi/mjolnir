@@ -2053,20 +2053,19 @@ fn branch_tracking(
             continue;
         };
         let is_head = |head: &SnapshotHead| matches!(head, SnapshotHead::Branch { name, .. } if name == reference);
-        let path = if is_head(&cut.head) {
-            Path::new("")
+        let owner = if is_head(&cut.head) {
+            checkout
         } else {
             cut.worktrees
                 .iter()
                 .find(|tree| is_head(&tree.head))
-                .map(|tree| tree.relative_path.as_path())
-                .unwrap_or_else(|| Path::new(""))
+                .map(|tree| tree.source_directory.as_path())
+                .unwrap_or(checkout)
         };
-        let owner = checkout.join(path);
-        let remote = config_values(runner, &owner, &format!("branch.{name}.remote"))?
+        let remote = config_values(runner, owner, &format!("branch.{name}.remote"))?
             .into_iter()
             .last();
-        let merge = config_values(runner, &owner, &format!("branch.{name}.merge"))?;
+        let merge = config_values(runner, owner, &format!("branch.{name}.merge"))?;
         if remote.as_deref() == Some("origin") {
             tracking.insert(name.to_owned(), BranchTracking { remote, merge });
         }
@@ -2653,10 +2652,15 @@ pub fn capture_live_workspace_snapshot(
         session_id,
         None,
         false,
+        false,
     )
 }
 
 /// Capture a live checkout with the same history boundary used by suspend.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "live capture retains its existing inputs and needs explicit checkout ownership"
+)]
 pub fn capture_live_workspace_snapshot_with_cutoff(
     runner: &dyn GitCommandRunner,
     checkout: &Path,
@@ -2665,6 +2669,7 @@ pub fn capture_live_workspace_snapshot_with_cutoff(
     session_id: Option<&str>,
     cutoff: Option<Vec<String>>,
     accepted_origin: bool,
+    managed: bool,
 ) -> Result<WorkspaceSnapshot> {
     let capture = CaptureGit::new(runner);
     let runner: &dyn GitCommandRunner = &capture;
@@ -2672,7 +2677,6 @@ pub fn capture_live_workspace_snapshot_with_cutoff(
         .map(|id| LaunchRecord::read(runner, checkout, id))
         .transpose()?
         .flatten();
-    let include_external = launch.is_none();
     let ownership = CheckoutOwnership::Raw { launch };
     let configured = config_values(runner, checkout, "remote.origin.url")?
         .into_iter()
@@ -2706,7 +2710,7 @@ pub fn capture_live_workspace_snapshot_with_cutoff(
         Some(origin) => absolute_config_url(checkout, origin)?,
         None => String::new(),
     };
-    let scope = if include_external {
+    let scope = if managed {
         WorktreeScope::IncludeExternalRoot
     } else {
         WorktreeScope::InCloneOnly
@@ -2753,7 +2757,7 @@ pub fn capture_live_workspace_snapshot_with_cutoff(
         }
     }
     let root = fs::canonicalize(checkout)?;
-    for path in crate::archive::git::registered_worktree_paths(runner, checkout)? {
+    for path in crate::archive::git::registered_worktree_paths_scoped(runner, checkout, scope)? {
         let resolved = fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
         if !path.starts_with(checkout)
             && !resolved.starts_with(&root)
@@ -5508,12 +5512,15 @@ mod tests {
         .unwrap();
         assert_ne!(first[0].relative, second[0].relative);
         assert!(second[0].relative.to_string_lossy().ends_with("-2"));
-        let live = capture_live_workspace_snapshot(
+        let live = capture_live_workspace_snapshot_with_cutoff(
             &FileGit,
             &root.checkout,
             &root.temp.path().join("live"),
             None,
             None,
+            None,
+            false,
+            true,
         )
         .unwrap();
         assert_eq!(live.worktrees[0].relative_path, second[0].relative);
@@ -5669,12 +5676,15 @@ mod tests {
         }
         let alias = root.temp.path().join("alias");
         std::os::unix::fs::symlink(&root.checkout, &alias).unwrap();
-        let snapshot = capture_live_workspace_snapshot(
+        let snapshot = capture_live_workspace_snapshot_with_cutoff(
             &FileGit,
             &alias,
             &root.temp.path().join("live"),
             None,
             None,
+            None,
+            false,
+            true,
         )
         .unwrap();
         assert_eq!(snapshot.worktrees.len(), 2);
@@ -5748,6 +5758,133 @@ mod tests {
                 .all(|path| restored.join(path).join("file").exists())
         );
         assert!(parent.exists() && child.exists());
+    }
+
+    #[test]
+    fn external_named_branch_tracking_is_captured_from_physical_checkout() {
+        let root = Repo::new();
+        let path = root.temp.path().join("outside-branch");
+        git(
+            &root.checkout,
+            &[
+                "worktree",
+                "add",
+                "-b",
+                "topic",
+                path.to_str().unwrap(),
+                "HEAD",
+            ],
+        );
+        git(&root.checkout, &["config", "branch.topic.remote", "origin"]);
+        git(
+            &root.checkout,
+            &["config", "branch.topic.merge", "refs/heads/topic"],
+        );
+        let snapshot = root.capture(&CheckoutOwnership::Managed);
+        let tracking = &snapshot.branch_tracking["topic"];
+        assert_eq!(tracking.remote.as_deref(), Some("origin"));
+        assert_eq!(tracking.merge, ["refs/heads/topic"]);
+        let relative = snapshot.worktrees[0].relative_path.clone();
+        let restored = root.restore(&snapshot, None);
+        assert_eq!(
+            git(&restored.join(relative), &["branch", "--show-current"]),
+            "topic"
+        );
+        assert_eq!(
+            git(&restored, &["config", "branch.topic.merge"]),
+            "refs/heads/topic"
+        );
+    }
+
+    #[test]
+    fn live_capture_raw_without_launch_excludes_external_worktree() {
+        let root = Repo::new();
+        let outside = root.temp.path().join("outside-raw");
+        git(
+            &root.checkout,
+            &[
+                "worktree",
+                "add",
+                "--detach",
+                outside.to_str().unwrap(),
+                "HEAD",
+            ],
+        );
+        let snapshot = capture_live_workspace_snapshot_with_cutoff(
+            &FileGit,
+            &root.checkout,
+            &root.temp.path().join("raw-live"),
+            None,
+            None,
+            None,
+            false,
+            false,
+        )
+        .unwrap();
+        assert!(snapshot.worktrees.is_empty());
+        assert!(
+            snapshot
+                .notices
+                .iter()
+                .any(|notice| notice.contains("were omitted"))
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn legacy_git_ignores_external_newline_registration_only_for_in_clone_scope() {
+        struct LegacyGit;
+        impl GitCommandRunner for LegacyGit {
+            fn run(&self, path: &Path, command: &GitCommand) -> Result<crate::archive::GitOutput> {
+                if command.arguments == ["worktree", "list", "--porcelain", "-z"] {
+                    return Ok(crate::archive::GitOutput {
+                        status: 129,
+                        stdout: Vec::new(),
+                        stderr: Vec::new(),
+                    });
+                }
+                FileGit.run(path, command)
+            }
+        }
+        let root = Repo::new();
+        let outside = root.temp.path().join("line\nbreak");
+        let output = FileGit
+            .run(
+                &root.checkout,
+                &GitCommand {
+                    arguments: vec![
+                        "worktree".into(),
+                        "add".into(),
+                        "--detach".into(),
+                        outside.as_os_str().into(),
+                        "HEAD".into(),
+                    ],
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(output.status, 0);
+        assert!(
+            discover_linked_worktrees_scoped(
+                &LegacyGit,
+                &root.checkout,
+                WorktreeScope::InCloneOnly
+            )
+            .unwrap()
+            .is_empty()
+        );
+        let error = discover_linked_worktrees_scoped(
+            &LegacyGit,
+            &root.checkout,
+            WorktreeScope::IncludeExternalRoot,
+        )
+        .err()
+        .unwrap();
+        assert!(
+            error
+                .to_string()
+                .contains("Git cannot list newline worktree paths")
+        );
     }
 
     #[test]
@@ -5928,6 +6065,7 @@ mod tests {
             None,
             None,
             true,
+            false,
         )
         .unwrap();
         let restored = r.provision("accepted-origin-restored");
@@ -5959,6 +6097,7 @@ mod tests {
             None,
             None,
             true,
+            false,
         )
         .unwrap();
         assert_eq!(changed.origin_url.as_deref(), r.origin.to_str());
@@ -5988,6 +6127,7 @@ mod tests {
             None,
             None,
             true,
+            false,
         )
         .unwrap();
 
@@ -6005,6 +6145,7 @@ mod tests {
             None,
             None,
             true,
+            false,
         )
         .unwrap();
         assert!(snapshot.prerequisites.is_empty());
@@ -9044,6 +9185,7 @@ mod tests {
             Some(origin_url),
             None,
             Some(vec![cutoff.clone()]),
+            false,
             false,
         )
         .unwrap();

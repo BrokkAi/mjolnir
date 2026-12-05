@@ -1579,6 +1579,41 @@ async fn antigravity_reserve_idle_rejects_ineligible_and_stale_epoch_decisions()
 }
 
 #[tokio::test]
+async fn antigravity_reserve_suspend_preserves_transient_busy_decision() {
+    use crate::relay::ReserveIdleAntigravityCheck;
+    use mj_core::relay::SuspendBusyReason;
+    let temp = tempfile::tempdir().unwrap();
+    let _databases = Databases::create(temp.path());
+    let relay = antigravity_relay(&temp.path().join("relay"));
+    let mut monitor = attach_monitor(temp.path(), &relay).await;
+    relay
+        .write(|state| {
+            state.antigravity_tasks_unavailable().unwrap();
+            assert!(matches!(
+                state.reserve_idle_antigravity_check("suspend-command", true, None),
+                ReserveIdleAntigravityCheck::RefreshFirst
+            ))
+        })
+        .await;
+    monitor.refresh(&relay, true).await.unwrap();
+    relay
+        .write(|state| {
+            assert!(matches!(
+                state.reserve_idle_antigravity_check("suspend-command", true, None),
+                ReserveIdleAntigravityCheck::RefreshFirst
+            ));
+            state.test_note_task_settled();
+            assert!(matches!(
+                state.reserve_idle_antigravity_check("suspend-command", true, None),
+                ReserveIdleAntigravityCheck::RefuseSuspend(
+                    SuspendBusyReason::RunningOrStartingTurn
+                )
+            ));
+        })
+        .await;
+}
+
+#[tokio::test]
 async fn antigravity_blocked_scan_keeps_coordinator_events_responsive_and_coalesces_waiters() {
     let temp = tempfile::tempdir().unwrap();
     let databases = Databases::create(temp.path());

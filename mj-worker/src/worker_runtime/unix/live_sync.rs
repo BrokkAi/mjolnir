@@ -196,6 +196,7 @@ pub(super) fn prepare(
                         Some(&launch.session_id),
                         repository.cutoff,
                         required,
+                        repository.managed,
                     )?;
                 Ok((Some(snapshot), subdirectory, checkout))
             }) {
@@ -417,6 +418,7 @@ mod tests {
                 id: "primary".into(),
                 checkout: repo.clone(),
                 primary: true,
+                managed: false,
                 origin_override: None,
                 accepted_origin: Default::default(),
                 cutoff: None,
@@ -425,6 +427,7 @@ mod tests {
                 id: "second".into(),
                 checkout: second_repo,
                 primary: false,
+                managed: false,
                 origin_override: None,
                 accepted_origin: Default::default(),
                 cutoff: None,
