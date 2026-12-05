@@ -63,8 +63,14 @@ A developer sees it working by running `cargo test -p brokk-mj-core relay::dispa
   - Peer catch-up records the peer attempt in the revision-179 sidecar in the same transaction as the outbox insert, and applies the uncertainty rule there too. No schema or wire changes.
   - Mutants caught: an in-flight peer claim race (`2885ca996`), a request-ID rebind (`5a652651b`), and a catch-up that drops its peer attempt (the peer-route form of the "delivery failed for accepted mail" defect).
   - Results: core model 28; store mailbox 25; daemon mailbox 14; send_message 14; subagent_input 3; peer lost-acknowledgement cleanup integration 1; worker peer 45; claim 16.
-  M2 is held for M2b.
-- [ ] Milestone M2b (reduced on 2026-12-05): an admission fix for peer-refused requests, a definition of "uncertain" pinned by a test, and a display fix. M2 lands together with M2b. Settle-by-key was dropped; see the Decision Log.
+  M2 was held, then landed with M2b, as described below.
+- [x] (2026-12-05 07:00Z) M2 and M2b landed **without reconciling peer catch-ups** (the user chose option 1 on 2026-12-05). Landing commit `32c321c06`, on top of the M2 line and an M2b cherry-pick.
+  - Kept: route ownership with the claim-race fix (`2885ca996` mutant), request-ID binding (`5a652651b` mutant), pruning through `apply_row`, the display fix (no Accepted without an accepted ordinal), the definition of uncertain, and the attempt and cleanup rules for the daemon route.
+  - Removed: attempts recorded at peer catch-up, settlement at catch-up, and the protocol-106 `peer_may_have_delivered_request_ids` field with its plumbing, so the landing makes no relay protocol change.
+  - Peer-route admission matches master's behaviour.
+  - The peer-route "delivery failed for accepted mail" case is a known-defect model test (`[Cleanup, SenderRead]`) referencing #1752, which also tracks the admission case after a peer refusal. `sender_never_told_failed_after_acceptance` is guaranteed for the daemon route only.
+  - Results: model 27; store mailbox 24; daemon mailbox 14; `subagent_input` 3; stopped admission 1; worker peer 22; worker claim 16; clippy and fmt passed.
+  Stream M's milestones are complete.
 - [ ] Parent integration: review, merge each milestone into `master`, request review, push, check CI.
 
 
@@ -176,6 +182,10 @@ A developer sees it working by running `cargo test -p brokk-mj-core relay::dispa
 
 - Decision: land the relay track (R1b with its review fix, and R2) without M2, from a clean worktree based on origin/master, and redesign M2's peer route as M2b before landing it.
   Rationale: after three review rounds in a row with findings, all on master were in M2's reconciliation of the peer route, which had two owners for "possibly delivered". The relay track drew no new findings. The user chose this option on 2026-12-05.
+  Date/Author: 2026-12-05, user and parent agent.
+
+- Decision (2026-12-05): land M2's core without reconciling peer catch-ups. Defer the peer-route reconciliation to #1752.
+  Rationale: two review rounds on the M2 landing, after three on master, kept finding orderings in peer catch-up. A correct design turned out to need two things the mailbox does not own: a lifecycle distinction between "suspended" and "closed for good" (both are `state='stopped'` plus a shared in-memory close set today), and an atomic submission fence at the session actor, whose current check maps an uncertain row to Pending. Both are in code the live-checkpoints switchover is changing. A ruling in between, that a catch-up records a past send and is settled by one shared function used by every transition, is recorded in #1752 as the intended design. The user chose option 1 of three on 2026-12-05.
   Date/Author: 2026-12-05, user and parent agent.
 
 - Decision (2026-12-05, supersedes the M2b design "the recipient's journal is the single authority on acceptance"): drop settle-by-key. Uncertain means "unconfirmed when settled" and is final. M2b is reduced to the admission fix, the definition pinned by a test, and the display fix.
@@ -540,3 +550,5 @@ Later work, which needs a revision of this plan or a new plan:
 2026-12-05, M2b reduced. Settle-by-key was dropped: it depended on projection fencing that does not exist, and it would have added a second writer of acceptance. Uncertain is defined as "unconfirmed when settled". M2b keeps the admission fix and the display fix. Projection fencing goes to the restore owner as later work.
 
 2026-12-05, R1b dropped. Three review rounds in a row found worker lifecycle handshakes that its fatal exit had to complete, and the user chose to drop it. R2 lands alone by cherry-pick. M2 and M2b land separately on a base without R1b.
+
+2026-12-05, M2 landed without reconciling peer catch-ups. Peer-route reconciliation is deferred to #1752, together with its prerequisites (a suspended-versus-closed lifecycle distinction and a submission fence at the actor). The protocol-106 evidence field was removed, so the landing has no relay protocol change. Follow-ups are tracked in #1752, #1753, #1754, #1755 and #1756.
