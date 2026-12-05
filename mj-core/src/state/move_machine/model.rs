@@ -1903,3 +1903,279 @@ fn composed_destination_changed_after_queue_start_mutant() {
         checker.assert_any_discovery("queue_stays_on_one_store")
     );
 }
+
+// In-place reload with a worker-owned hold, a controller fence, a changed
+// relay store after worker recreation, and lost hold/release replies.
+#[derive(Clone, Debug, Hash, PartialEq, Eq)]
+struct InPlaceState {
+    stage: u8, // unfenced, held, committed, handoff, releasing, completed, retry
+    hold: bool,
+    worker_reloaded: bool,
+    new_store: bool,
+    fence_new: bool,
+    hold_ack_lost: bool,
+    release_ack_lost: bool,
+    recovering: bool,
+    crashed: bool,
+    cancelled: bool,
+    child_admission_closed: bool,
+    restart_waiting: bool,
+    restart_seen: bool,
+    restart_done: bool,
+    settled_with_own_hold: bool,
+    lost_committed_outcome: bool,
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum InPlaceAction {
+    Acquire,
+    AcquireAckLost,
+    RecordHold,
+    ReloadWorker,
+    RecordReload,
+    Handoff,
+    BeginRelease,
+    Release,
+    ReleaseAckLost,
+    Crash,
+    RecreateStore,
+    Recover,
+    Cancel,
+    Restart,
+    FinishRestart,
+}
+struct InPlaceModel;
+impl InPlaceModel {
+    fn operation(s: &InPlaceState) -> crate::state::MoveOperation {
+        use crate::state::{InPlaceMoveState, MovePhase};
+        let mut op = operation("original");
+        op.in_place = true;
+        op.in_place_state = InPlaceMoveState::Unfenced;
+        if (1..=4).contains(&s.stage) {
+            op.in_place_state
+                .fence_dispatch(if s.fence_new { "new" } else { "old" }.into());
+        }
+        if (2..=4).contains(&s.stage) {
+            step(&mut op, Event::ReloadCommitted);
+        }
+        if (3..=4).contains(&s.stage) {
+            step(&mut op, Event::HandoffInstalled);
+        }
+        op.phase = if s.stage == 4 {
+            MovePhase::DispatchReleased
+        } else if s.stage == 5 {
+            MovePhase::Completed
+        } else {
+            MovePhase::Capturing
+        };
+        op.cancellation_requested = s.cancelled;
+        op
+    }
+    fn hold(s: &InPlaceState) -> Option<crate::relay::InPlaceMoveHold> {
+        s.hold.then(|| crate::relay::InPlaceMoveHold {
+            operation_id: "original".into(),
+            captured_pending_command_ids: vec!["queued".into()],
+            harness_restarted: s.worker_reloaded,
+            reload_phase: s
+                .worker_reloaded
+                .then_some(crate::relay::InPlaceReloadPhase::Started),
+        })
+    }
+}
+impl Model for InPlaceModel {
+    type State = InPlaceState;
+    type Action = InPlaceAction;
+    fn init_states(&self) -> Vec<Self::State> {
+        vec![InPlaceState {
+            stage: 0,
+            hold: false,
+            worker_reloaded: false,
+            new_store: false,
+            fence_new: false,
+            hold_ack_lost: false,
+            release_ack_lost: false,
+            recovering: false,
+            crashed: false,
+            cancelled: false,
+            child_admission_closed: false,
+            restart_waiting: false,
+            restart_seen: false,
+            restart_done: false,
+            settled_with_own_hold: false,
+            lost_committed_outcome: false,
+        }]
+    }
+    fn actions(&self, s: &Self::State, actions: &mut Vec<Self::Action>) {
+        if s.recovering {
+            actions.push(InPlaceAction::Recover);
+            if !s.new_store {
+                actions.push(InPlaceAction::RecreateStore);
+            }
+            return;
+        }
+        if !s.crashed && s.stage < 5 {
+            actions.push(InPlaceAction::Crash);
+        }
+        if !s.restart_seen && s.stage < 5 {
+            actions.push(InPlaceAction::Restart);
+        }
+        if s.stage == 4 && !s.cancelled {
+            actions.push(InPlaceAction::Cancel);
+        }
+        if s.restart_waiting && !s.restart_done && s.stage >= 5 {
+            actions.push(InPlaceAction::FinishRestart);
+        }
+        match s.stage {
+            0 if !s.hold => {
+                actions.push(InPlaceAction::Acquire);
+                actions.push(InPlaceAction::AcquireAckLost);
+            }
+            0 => actions.push(InPlaceAction::RecordHold),
+            1 if !s.worker_reloaded => actions.push(InPlaceAction::ReloadWorker),
+            1 => actions.push(InPlaceAction::RecordReload),
+            2 => actions.push(InPlaceAction::Handoff),
+            3 => actions.push(InPlaceAction::BeginRelease),
+            4 => {
+                actions.push(InPlaceAction::Release);
+                if !s.release_ack_lost && s.hold {
+                    actions.push(InPlaceAction::ReleaseAckLost);
+                }
+            }
+            _ => {}
+        }
+    }
+    fn next_state(&self, s: &Self::State, action: Self::Action) -> Option<Self::State> {
+        let mut n = s.clone();
+        let mut op = Self::operation(s);
+        match action {
+            InPlaceAction::Acquire | InPlaceAction::AcquireAckLost => {
+                n.hold = true;
+                n.child_admission_closed = true;
+                n.hold_ack_lost = action == InPlaceAction::AcquireAckLost;
+            }
+            InPlaceAction::RecordHold => {
+                op.in_place_state
+                    .fence_dispatch(if s.new_store { "new" } else { "old" }.into());
+                n.fence_new = s.new_store;
+                n.stage = u8::from(op.in_place_state.is_fenced());
+            }
+            InPlaceAction::ReloadWorker => n.worker_reloaded = true,
+            InPlaceAction::RecordReload => {
+                let hold = Self::hold(s);
+                if reload_reconciliation(&op, hold.as_ref()) == ReloadReconciliation::Started {
+                    step(&mut op, Event::ReloadCommitted);
+                    n.stage = if op.in_place_state.destination_committed() {
+                        2
+                    } else {
+                        7
+                    };
+                } else {
+                    n.stage = 6;
+                }
+            }
+            InPlaceAction::Handoff => {
+                step(&mut op, Event::HandoffInstalled);
+                n.stage = if op.in_place_state.handoff_complete() {
+                    3
+                } else {
+                    7
+                };
+            }
+            InPlaceAction::BeginRelease => {
+                step(&mut op, Event::DispatchReleaseStarted);
+                n.stage = if op.phase == crate::state::MovePhase::DispatchReleased {
+                    4
+                } else {
+                    7
+                };
+            }
+            InPlaceAction::Release | InPlaceAction::ReleaseAckLost => {
+                let hold = Self::hold(s);
+                let store = if s.new_store { "new" } else { "old" };
+                let release = dispatch_release_store(
+                    op.in_place_state.expected_store_id(),
+                    Some(store),
+                    hold.as_ref(),
+                    &op.operation_id,
+                );
+                if release.is_some() {
+                    n.hold = false;
+                }
+                if action == InPlaceAction::ReleaseAckLost {
+                    n.release_ack_lost = true;
+                } else {
+                    step(&mut op, Event::DispatchReleaseCompleted);
+                    n.stage = if op.phase == crate::state::MovePhase::Completed
+                        && op.queue_admission_finished
+                        && op.in_place_state == crate::state::InPlaceMoveState::SettledOnDestination
+                    {
+                        5
+                    } else {
+                        7
+                    };
+                    n.child_admission_closed = false;
+                    n.settled_with_own_hold = n.hold;
+                }
+            }
+            InPlaceAction::Crash => {
+                n.crashed = true;
+                n.recovering = true;
+            }
+            InPlaceAction::RecreateStore => {
+                n.new_store = true;
+                n.hold = false;
+            }
+            InPlaceAction::Recover => {
+                if s.new_store && !s.fence_new && (1..4).contains(&s.stage) {
+                    n.stage = 6;
+                } else if s.stage == 4 {
+                    assert_eq!(in_place_recovery(&op), InPlaceRecovery::ReleaseDispatch);
+                } else if s.stage == 0 && s.hold {
+                    assert_eq!(
+                        classify_orphaned_in_place_move_hold(&Self::hold(s).unwrap(), Some(&op)),
+                        OrphanedInPlaceMoveHoldAction::OwnedByActiveMove
+                    );
+                }
+                n.recovering = false;
+            }
+            InPlaceAction::Cancel => n.cancelled = true,
+            InPlaceAction::Restart => {
+                n.restart_seen = true;
+                n.restart_waiting = admit_contended(false, true, true, false, false, true)
+                    == ContendedAdmission::Wait;
+            }
+            InPlaceAction::FinishRestart => n.restart_done = true,
+        }
+        n.lost_committed_outcome |= s.worker_reloaded && n.stage == 0 && !n.new_store;
+        Some(n)
+    }
+    fn properties(&self) -> Vec<Property<Self>> {
+        vec![
+            Property::always(
+                "own_hold_not_left_after_completion",
+                |_, s: &InPlaceState| !s.settled_with_own_hold,
+            ),
+            Property::always("committed_reload_not_reverted", |_, s: &InPlaceState| {
+                !s.lost_committed_outcome
+            }),
+            Property::always("child_admission_not_left_closed", |_, s: &InPlaceState| {
+                s.stage != 5 || !s.child_admission_closed
+            }),
+            Property::always("terminal_is_settled", |model, s: &InPlaceState| {
+                !crate::model_check::is_terminal(model, s)
+                    || (matches!(s.stage, 5 | 6) && (!s.restart_waiting || s.restart_done))
+            }),
+        ]
+    }
+}
+#[test]
+fn in_place_hold_reload_and_restart_composition() {
+    let model = InPlaceModel;
+    crate::model_check::assert_acyclic(&model);
+    let checker = model.checker().spawn_bfs().join();
+    println!(
+        "{} states ({} unique)",
+        checker.state_count(),
+        checker.unique_state_count()
+    );
+    checker.assert_properties();
+}

@@ -191,6 +191,7 @@ pub enum Event {
     ReloadCommitted,
     HandoffInstalled,
     DispatchReleaseStarted,
+    DispatchReleaseCompleted,
     Failed { cancelled: bool },
 }
 
@@ -218,6 +219,11 @@ pub fn step(operation: &mut crate::state::MoveOperation, event: Event) {
         Event::DispatchReleaseStarted => {
             operation.phase = MovePhase::DispatchReleased;
             operation.queue_admission_started = true;
+        }
+        Event::DispatchReleaseCompleted => {
+            operation.phase = MovePhase::Completed;
+            operation.in_place_state.release_fence();
+            operation.queue_admission_finished = true;
         }
         Event::Failed { cancelled } => {
             if !(operation.in_place && operation.phase == MovePhase::DispatchReleased) {
@@ -606,4 +612,56 @@ pub fn hold_repair_admission(worker_failed: bool, has_owner: bool) -> HoldRepair
 /// more queued commands.
 pub fn destination_queue_may_continue(operation: &crate::state::MoveOperation) -> bool {
     !operation.cancellation_requested
+}
+
+/// Determine which live store may receive an idempotent dispatch release.
+pub fn dispatch_release_store(
+    expected_store_id: Option<&str>,
+    live_store_id: Option<&str>,
+    hold: Option<&crate::relay::InPlaceMoveHold>,
+    operation_id: &str,
+) -> Option<String> {
+    match (expected_store_id, live_store_id) {
+        (Some(expected), Some(live)) if expected == live => Some(live.to_owned()),
+        _ if hold.is_some_and(|hold| hold.operation_id == operation_id) => {
+            live_store_id.map(str::to_owned)
+        }
+        _ => None,
+    }
+}
+
+/// Reconcile the controller fence with the worker's durable reload outcome.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ReloadReconciliation {
+    FailedAfterCommit(String),
+    Starting,
+    Started,
+    InspectLaunch,
+    NotStarted,
+}
+
+pub fn reload_reconciliation(
+    operation: &crate::state::MoveOperation,
+    hold: Option<&crate::relay::InPlaceMoveHold>,
+) -> ReloadReconciliation {
+    use crate::relay::InPlaceReloadPhase;
+    if let Some(InPlaceReloadPhase::FailedAfterCommit { message }) =
+        hold.and_then(|hold| hold.reload_phase.as_ref())
+    {
+        ReloadReconciliation::FailedAfterCommit(message.clone())
+    } else if hold
+        .is_some_and(|hold| matches!(hold.reload_phase, Some(InPlaceReloadPhase::Committed)))
+    {
+        ReloadReconciliation::Starting
+    } else if operation.in_place_state.destination_committed()
+        || hold.is_some_and(|hold| {
+            hold.harness_restarted || matches!(hold.reload_phase, Some(InPlaceReloadPhase::Started))
+        })
+    {
+        ReloadReconciliation::Started
+    } else if hold.is_none() {
+        ReloadReconciliation::InspectLaunch
+    } else {
+        ReloadReconciliation::NotStarted
+    }
 }

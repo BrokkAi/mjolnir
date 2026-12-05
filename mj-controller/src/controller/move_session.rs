@@ -3102,19 +3102,12 @@ impl Controller {
     ) -> Result<()> {
         let id = operation.selection.session_id.clone();
         let status = conn.client.status().await?;
-        let live_store_id = status.store_id.clone();
-        let hold_names_this_operation = status
-            .in_place_move_hold
-            .as_ref()
-            .is_some_and(|hold| hold.operation_id == operation.operation_id);
-        let release_store_id = match (
+        let release_store_id = mj_core::state::move_machine::dispatch_release_store(
             operation.in_place_state.expected_store_id(),
-            live_store_id.as_deref(),
-        ) {
-            (Some(expected), Some(live)) if expected == live => Some(live.to_owned()),
-            _ if hold_names_this_operation => live_store_id.clone(),
-            _ => None,
-        };
+            status.store_id.as_deref(),
+            status.in_place_move_hold.as_ref(),
+            &operation.operation_id,
+        );
         if let Some(store_id) = release_store_id.as_deref() {
             conn.client
                 .release_in_place_move_dispatch(&operation.operation_id, store_id)
@@ -3147,9 +3140,10 @@ impl Controller {
         {
             tracing::warn!(session_id = %id, %error, "Move retired login adoption will retry during credential sync");
         }
-        operation.phase = MovePhase::Completed;
-        operation.in_place_state.release_fence();
-        operation.queue_admission_finished = true;
+        mj_core::state::move_machine::step(
+            operation,
+            mj_core::state::move_machine::Event::DispatchReleaseCompleted,
+        );
         operation.updated_at = now();
         crate::database::save_move_operation(operation)?;
         restore_move_queue_hold(operation);
@@ -3270,7 +3264,6 @@ impl Controller {
         executor: &(impl CommandExecutor + Sync),
         terminal_phase: MovePhase,
     ) -> Result<InPlaceMoveReconciliation> {
-        use mj_core::relay::InPlaceReloadPhase;
         let id = operation.selection.session_id.clone();
         let expected_store_id = operation
             .in_place_state
@@ -3292,11 +3285,9 @@ impl Controller {
             HoldReleaseStore::Store(store_id) => store_id,
         };
         let hold = status.in_place_move_hold;
-        let failed_after_commit = hold.as_ref().and_then(|hold| match &hold.reload_phase {
-            Some(InPlaceReloadPhase::FailedAfterCommit { message }) => Some(message.clone()),
-            _ => None,
-        });
-        if let Some(message) = failed_after_commit {
+        use mj_core::state::move_machine::{ReloadReconciliation, reload_reconciliation};
+        let reconciliation = reload_reconciliation(operation, hold.as_ref());
+        if let ReloadReconciliation::FailedAfterCommit(message) = &reconciliation {
             let aws_profile = self
                 .committed_in_place_launch(operation, executor)?
                 .and_then(|launch| launch.environment.get("AWS_PROFILE").cloned());
@@ -3316,23 +3307,21 @@ impl Controller {
             if self.source_has_request_queue(&id) && !status.checkpoint_only {
                 reopen_subagent_admission_tolerating_legacy(conn).await?;
             }
-            return Ok(InPlaceMoveReconciliation::FailedAfterCommit { message });
+            return Ok(InPlaceMoveReconciliation::FailedAfterCommit {
+                message: message.clone(),
+            });
         }
-        if hold
-            .as_ref()
-            .is_some_and(|hold| matches!(hold.reload_phase, Some(InPlaceReloadPhase::Committed)))
-        {
-            bail!("in-place harness reload is still starting; retry to reconnect");
-        }
-        let started = operation.in_place_state.destination_committed()
-            || hold.as_ref().is_some_and(|hold| {
-                hold.harness_restarted
-                    || matches!(hold.reload_phase, Some(InPlaceReloadPhase::Started))
-            })
-            || (hold.is_none()
-                && self
-                    .committed_in_place_launch(operation, executor)?
-                    .is_some());
+        let started = match reconciliation {
+            ReloadReconciliation::Starting => {
+                bail!("in-place harness reload is still starting; retry to reconnect")
+            }
+            ReloadReconciliation::Started => true,
+            ReloadReconciliation::InspectLaunch => self
+                .committed_in_place_launch(operation, executor)?
+                .is_some(),
+            ReloadReconciliation::NotStarted => false,
+            ReloadReconciliation::FailedAfterCommit(_) => unreachable!(),
+        };
         let reopen_admission = self.source_has_request_queue(&id) && !status.checkpoint_only;
         if started {
             let destination_id = operation
@@ -4816,9 +4805,7 @@ impl Controller {
                 ).await.1 {
                     tracing::warn!(session_id = %id, %error, "Move retired login adoption will retry during credential sync");
                 }
-                operation.in_place_state.release_fence();
-                operation.phase = MovePhase::Completed;
-                operation.queue_admission_finished = true;
+                mj_core::state::move_machine::step(operation, mj_core::state::move_machine::Event::DispatchReleaseCompleted);
                 operation.updated_at = now();
                 crate::database::save_move_operation(operation)?;
                 for change in &operation.deferred_environment_changes {
