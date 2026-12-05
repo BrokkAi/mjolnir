@@ -3261,6 +3261,17 @@ fn launch_diagnostics(
             };
             return Ok((log, Some(record)));
         }
+        let sidecar = DataLayout::at(directory).daemon_launch_sidecar();
+        if let Ok(bytes) = fs::read(sidecar)
+            && let Ok(launch) = serde_json::from_slice::<mj_core::daemon_exit::DaemonLaunch>(&bytes)
+            && launch.launch_id == id
+        {
+            let log = match launch.log_file.as_deref() {
+                Some(name) => mj_client::logging::named_daemon_log(directory, name),
+                None => daemon_log_path(directory, launch.pid)?,
+            };
+            return Ok((log, None));
+        }
     }
     if pid == 0 {
         return Ok((None, None));
@@ -7867,6 +7878,101 @@ esac
                 && output.contains("exited with status 3")
         );
         assert!(!output.contains("unrelated old daemon"));
+    }
+
+    #[tokio::test]
+    async fn unknown_waiter_pid_uses_only_matching_launch_sidecar_log() {
+        let directory = tempfile::tempdir().unwrap();
+        let layout = DataLayout::at(directory.path());
+        fs::create_dir(layout.logs_dir()).unwrap();
+        let stderr = directory.path().join("daemon.log");
+        fs::write(&stderr, "detached stderr").unwrap();
+        let named = layout
+            .logs_dir()
+            .join("mj-daemon-20260930T000000.000Z-42.log");
+        fs::write(&named, "matching daemon trace").unwrap();
+        fs::write(
+            layout
+                .logs_dir()
+                .join("mj-daemon-20260930T000001.000Z-43.log"),
+            "unrelated trace",
+        )
+        .unwrap();
+        let id = "a".repeat(64);
+        let mut sidecar = mj_core::daemon_exit::DaemonLaunch {
+            pid: 42,
+            launch_id: id.clone(),
+            log_file: Some(named.file_name().unwrap().to_str().unwrap().to_owned()),
+        };
+        fs::write(
+            layout.daemon_launch_sidecar(),
+            serde_json::to_vec(&sidecar).unwrap(),
+        )
+        .unwrap();
+        let launched = LaunchedDaemon {
+            pid: 0,
+            log_offset: 0,
+            container: None,
+            service_unit: None,
+            service_pid_unknown: true,
+            launch_id: Some(id.clone()),
+            started_at: None,
+            prior_daemon_logs: HashSet::new(),
+        };
+        let (path, output) = launched.output_since_launch(&stderr).await;
+        assert_eq!(path, named);
+        assert!(output.contains("matching daemon trace") && output.contains("detached stderr"));
+        assert!(!output.contains("unrelated trace"));
+
+        sidecar.launch_id = "b".repeat(64);
+        fs::write(
+            layout.daemon_launch_sidecar(),
+            serde_json::to_vec(&sidecar).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            launch_diagnostics(directory.path(), Some(&id), 0, None, &HashSet::new()).unwrap(),
+            (None, None)
+        );
+
+        sidecar.launch_id = id.clone();
+        sidecar.log_file = Some("mj-daemon-20260930T000002.000Z-42.log".into());
+        fs::write(
+            layout.daemon_launch_sidecar(),
+            serde_json::to_vec(&sidecar).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            launch_diagnostics(directory.path(), Some(&id), 0, None, &HashSet::new()).unwrap(),
+            (None, None)
+        );
+
+        sidecar.log_file = None;
+        fs::write(
+            layout.daemon_launch_sidecar(),
+            serde_json::to_vec(&sidecar).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            launch_diagnostics(directory.path(), Some(&id), 0, None, &HashSet::new()).unwrap(),
+            (Some(named), None)
+        );
+        let exit = DaemonExitRecord {
+            schema: mj_core::daemon_exit::DAEMON_EXIT_SCHEMA,
+            pid: 42,
+            waiter_pid: None,
+            launch_id: Some(id.clone()),
+            log_file: None,
+            exited_at: String::new(),
+            exit_code: Some(3),
+            signal: None,
+            signal_name: None,
+            core_dumped: None,
+        };
+        mj_core::daemon_exit::write_daemon_exit_record(&layout.daemon_exits_dir(), &exit).unwrap();
+        let (_, recorded) =
+            launch_diagnostics(directory.path(), Some(&id), 0, None, &HashSet::new()).unwrap();
+        assert_eq!(recorded, Some(exit));
     }
 
     #[tokio::test]
