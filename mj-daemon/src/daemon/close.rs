@@ -842,6 +842,7 @@ impl RuntimeState {
                 let state = self.clone();
                 async move {
                     let consent = mj_core::suspend_consent::SuspendConsent {
+                        interrupt: true,
                         discard_untracked: mj_core::suspend_consent::UntrackedConsent::Any,
                         ..Default::default()
                     };
@@ -1069,6 +1070,7 @@ impl RuntimeState {
         })
         .await?;
         let consent = mj_core::suspend_consent::SuspendConsent {
+            interrupt: true,
             discard_untracked: mj_core::suspend_consent::UntrackedConsent::Any,
             ..Default::default()
         };

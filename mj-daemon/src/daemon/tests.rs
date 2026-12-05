@@ -12074,6 +12074,7 @@ async fn discarding_changes_since_a_checkpoint_stops_the_sub_agents() {
     let rejected = parent
         .state
         .start_session_lifecycle(SessionLifecycleRequest::Suspend {
+            interrupt: false,
             session_id: LATCH_RELAY_SESSION.into(),
             discard_untracked: mj_core::suspend_consent::UntrackedConsent::None,
             abort_operations: mj_core::suspend_consent::OperationConsent::None,
@@ -12109,6 +12110,7 @@ async fn discarding_changes_since_a_checkpoint_stops_the_sub_agents() {
         parent
             .state
             .start_session_lifecycle(SessionLifecycleRequest::Suspend {
+                interrupt: false,
                 session_id: LATCH_RELAY_SESSION.into(),
                 discard_untracked: mj_core::suspend_consent::UntrackedConsent::None,
                 abort_operations: mj_core::suspend_consent::OperationConsent::None,
@@ -12231,6 +12233,7 @@ async fn accepted_suspend_failure_is_published_without_an_observer() {
     let mut started = parent
         .state
         .admit_session_lifecycle(SessionLifecycleRequest::Suspend {
+            interrupt: false,
             session_id: LATCH_RELAY_SESSION.into(),
             discard_untracked: mj_core::suspend_consent::UntrackedConsent::None,
             abort_operations: mj_core::suspend_consent::OperationConsent::None,

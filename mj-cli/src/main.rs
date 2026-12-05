@@ -1561,6 +1561,7 @@ async fn move_session(args: MoveArgs) -> Result<()> {
         oracle: oracle_enabled,
         oracle_choice,
         consent: mj_core::suspend_consent::SuspendConsent {
+            interrupt: false,
             discard_untracked: if args.discard_untracked {
                 mj_core::suspend_consent::UntrackedConsent::Any
             } else {

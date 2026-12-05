@@ -2264,6 +2264,7 @@ mod tests {
                     let receipt = admission
                         .submit_receipt(http.start_session_lifecycle(
                             daemon::SessionLifecycleRequest::Suspend {
+                                interrupt: false,
                                 session_id,
                                 discard_untracked: mj_core::suspend_consent::UntrackedConsent::Any,
                                 abort_operations: mj_core::suspend_consent::OperationConsent::None,

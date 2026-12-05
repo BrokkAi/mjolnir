@@ -540,6 +540,7 @@ pub(crate) async fn start_api(
                                     }
                                     ControllerAction::Suspend {
                                         session_id,
+                                        interrupt,
                                         discard_untracked,
                                         abort_operations,
                                         without_checkpoint,
@@ -548,6 +549,7 @@ pub(crate) async fn start_api(
                                     } => Some(mj_core::runtime::block_on(daemon_runtime.start_suspend_session_controlled(
                                         session_id.clone(),
                                         mj_core::suspend_consent::SuspendConsent {
+            interrupt: *interrupt,
                                             discard_untracked: discard_untracked.clone(),
                                             abort_operations: abort_operations.clone(),
                                             without_checkpoint: *without_checkpoint,

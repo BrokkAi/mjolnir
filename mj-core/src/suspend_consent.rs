@@ -150,6 +150,8 @@ pub struct CaptureConsent {
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct SuspendConsent {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub interrupt: bool,
     #[serde(default)]
     pub discard_untracked: UntrackedConsent,
     #[serde(default)]
@@ -504,6 +506,7 @@ impl SuspendPreflight {
 
     pub fn shown_consent(&self) -> SuspendConsent {
         SuspendConsent {
+            interrupt: false,
             discard_untracked: self.shown_untracked_consent(),
             abort_operations: self.shown_operation_consent(),
             without_checkpoint: false,
@@ -626,6 +629,21 @@ impl ResolveSuspendBlockersResponse {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn suspend_consent_interrupt_wire_compatibility() {
+        let default = super::SuspendConsent::default();
+        let json = serde_json::to_value(&default).unwrap();
+        assert!(json.get("interrupt").is_none());
+        let enabled = super::SuspendConsent {
+            interrupt: true,
+            ..default
+        };
+        let json = serde_json::to_string(&enabled).unwrap();
+        assert_eq!(
+            serde_json::from_str::<super::SuspendConsent>(&json).unwrap(),
+            enabled
+        );
+    }
     use super::*;
 
     #[test]

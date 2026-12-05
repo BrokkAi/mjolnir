@@ -1499,6 +1499,7 @@ type FakeToolDetails =
 
 #[derive(Default)]
 struct FakeBackend {
+    cancelled_starts: Mutex<Vec<String>>,
     live_checkpoint_published_at: Option<String>,
     profile_backend: bool,
     preferred_profiles: terminal_operations::test_profile_backend::RecordedPreferredProfiles,
@@ -1596,6 +1597,10 @@ impl FakeBackend {
 }
 
 impl SubagentBackend for FakeBackend {
+    fn cancel_start(&self, session_id: String) -> BoxFuture<'_, AnyResult<()>> {
+        self.cancelled_starts.lock().unwrap().push(session_id);
+        Box::pin(async { Ok(()) })
+    }
     fn live_checkpoint_published_at(
         &self,
         _session_id: String,
@@ -4683,6 +4688,42 @@ async fn a_session_with_no_projection_row_has_no_transcript() {
 }
 
 #[tokio::test]
+async fn suspend_interrupt_controls_start_cancellation_and_is_forwarded() {
+    for (body, interrupt) in [
+        (r#"{}"#, false),
+        (r#"{"interrupt":true}"#, true),
+        (r#"{"suspend_consent":{"interrupt":true}}"#, true),
+    ] {
+        let backend = Arc::new(FakeBackend::default());
+        let (app, mut actions, _snapshot_tx, _bundles) = api_app(backend.clone(), |_| {});
+        let response = mj_core::runtime::spawn(
+            app.oneshot(
+                bearer(Request::post("/api/v1/sessions/session-1/suspend"))
+                    .header(CONTENT_TYPE, "application/json")
+                    .body(Body::from(body))
+                    .unwrap(),
+            ),
+        );
+        let request = actions.recv().await.unwrap();
+        assert!(
+            matches!(request.action, ControllerAction::Suspend { interrupt: value, .. } if value == interrupt)
+        );
+        assert_eq!(
+            backend.cancelled_starts.lock().unwrap().len(),
+            usize::from(interrupt)
+        );
+        request
+            .reply
+            .send(super::super::ActionOutcome::accepted())
+            .unwrap();
+        assert_eq!(
+            response.await.unwrap().unwrap().status(),
+            StatusCode::ACCEPTED
+        );
+    }
+}
+
+#[tokio::test]
 async fn suspend_forwards_typed_consent_without_publication_409() {
     let (app, mut actions, _snapshot_tx, _bundles) =
         api_app(Arc::new(FakeBackend::default()), |snapshot| {
@@ -4702,6 +4743,7 @@ async fn suspend_forwards_typed_consent_without_publication_409() {
     assert_eq!(
         request.action,
         ControllerAction::Suspend {
+            interrupt: false,
             session_id: "session-1".into(),
             discard_untracked: mj_core::suspend_consent::UntrackedConsent::Any,
             abort_operations: mj_core::suspend_consent::OperationConsent::None,
@@ -4734,6 +4776,7 @@ async fn suspend_forwards_typed_consent_without_publication_409() {
     assert_eq!(
         request.action,
         ControllerAction::Suspend {
+            interrupt: false,
             session_id: "session-1".into(),
             discard_untracked: mj_core::suspend_consent::UntrackedConsent::None,
             abort_operations: mj_core::suspend_consent::OperationConsent::None,

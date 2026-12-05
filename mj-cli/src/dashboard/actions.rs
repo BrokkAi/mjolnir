@@ -96,6 +96,7 @@ pub(super) fn start_suspension(
                         &mut client,
                         daemon::SessionLifecycleRequest::Suspend {
                             session_id,
+                            interrupt: consent.interrupt,
                             discard_untracked: consent.discard_untracked,
                             abort_operations: consent.abort_operations,
                             without_checkpoint: consent.without_checkpoint,

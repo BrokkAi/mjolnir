@@ -3390,6 +3390,7 @@ async fn action_validation_accepts_cross_harness_resume_and_rejects_unknown() {
 
     let error = validate_action(
         &ControllerAction::Suspend {
+            interrupt: false,
             session_id: "not-managed".into(),
             discard_untracked: mj_core::suspend_consent::UntrackedConsent::None,
             abort_operations: mj_core::suspend_consent::OperationConsent::None,
