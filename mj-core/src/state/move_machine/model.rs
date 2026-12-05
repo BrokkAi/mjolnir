@@ -1266,3 +1266,90 @@ fn unfenced_cancel_leaves_child_admission_closed_mutant() {
         checker.assert_any_discovery("settled_cancel_reopens_child_admission")
     );
 }
+
+#[derive(Clone, Debug, Hash, PartialEq, Eq)]
+struct HandbackState {
+    handed_back: bool,
+    submitted: bool,
+    settled: bool,
+    lost_handback: bool,
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum HandbackAction {
+    Handback,
+    Submit,
+}
+struct HandbackModel {
+    mutant: bool,
+}
+impl Model for HandbackModel {
+    type State = HandbackState;
+    type Action = HandbackAction;
+    fn init_states(&self) -> Vec<Self::State> {
+        vec![HandbackState {
+            handed_back: false,
+            submitted: false,
+            settled: false,
+            lost_handback: false,
+        }]
+    }
+    fn actions(&self, s: &Self::State, actions: &mut Vec<Self::Action>) {
+        if !s.handed_back && !s.settled {
+            actions.push(HandbackAction::Handback);
+        }
+        if !s.submitted {
+            actions.push(HandbackAction::Submit);
+        }
+    }
+    fn next_state(&self, s: &Self::State, action: Self::Action) -> Option<Self::State> {
+        let mut n = s.clone();
+        match action {
+            HandbackAction::Handback => n.handed_back = true,
+            HandbackAction::Submit => {
+                n.submitted = true;
+                if s.handed_back {
+                    let settled = child_handback_superseded_continuation(
+                        !self.mutant,
+                        Some(crate::relay::RelayErrorCode::InvalidRequest),
+                    );
+                    n.lost_handback = !settled;
+                    n.settled = settled;
+                } else {
+                    n.settled = true;
+                }
+            }
+        }
+        Some(n)
+    }
+    fn properties(&self) -> Vec<Property<Self>> {
+        vec![
+            Property::always(
+                "handback_can_supersede_child_continuation",
+                |_, s: &HandbackState| !s.lost_handback,
+            ),
+            Property::always("terminal_is_settled", |model, s: &HandbackState| {
+                !crate::model_check::is_terminal(model, s) || s.settled
+            }),
+        ]
+    }
+}
+#[test]
+fn child_handback_supersedes_quota_continuation_model() {
+    let model = HandbackModel { mutant: false };
+    crate::model_check::assert_acyclic(&model);
+    let checker = model.checker().spawn_bfs().join();
+    println!(
+        "{} states ({} unique)",
+        checker.state_count(),
+        checker.unique_state_count()
+    );
+    checker.assert_properties();
+}
+#[test]
+fn child_handback_rejection_fails_move_mutant() {
+    let checker = HandbackModel { mutant: true }.checker().spawn_bfs().join();
+    println!(
+        "{:?}",
+        checker.assert_any_discovery("handback_can_supersede_child_continuation")
+    );
+}

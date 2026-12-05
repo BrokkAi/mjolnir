@@ -551,3 +551,12 @@ pub fn unfenced_cancel_reopen_state(
         .filter(|session| has_request_queue && session.target.is_some())
         .map(|session| session.state)
 }
+
+/// A child that handed back can reject a quota continuation as superseded;
+/// the Move can settle without replaying that continuation.
+pub fn child_handback_superseded_continuation(
+    child: bool,
+    rejection: Option<crate::relay::RelayErrorCode>,
+) -> bool {
+    child && rejection == Some(crate::relay::RelayErrorCode::InvalidRequest)
+}

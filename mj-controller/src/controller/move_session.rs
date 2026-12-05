@@ -6326,12 +6326,12 @@ fn quota_move_continuation_command(
 }
 
 fn is_superseded_child_quota_continuation(child: bool, error: &anyhow::Error) -> bool {
-    child
-        && error
+    mj_core::state::move_machine::child_handback_superseded_continuation(
+        child,
+        error
             .downcast_ref::<crate::worker_client::RelayRejected>()
-            .is_some_and(|rejection| {
-                rejection.0.code == mj_core::relay::RelayErrorCode::InvalidRequest
-            })
+            .map(|rejection| rejection.0.code),
+    )
 }
 
 fn move_destination_has_parent_role(
