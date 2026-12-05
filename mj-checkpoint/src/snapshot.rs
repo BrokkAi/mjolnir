@@ -3250,11 +3250,21 @@ fn nested_repository_inventory(root: &Path) -> Result<(u64, FileIdentity)> {
     let mut bytes = 0_u64;
     let mut unreadable = false;
     while let Some((path, relative)) = pending.pop() {
-        let metadata = fs::symlink_metadata(&path)
-            .with_context(|| format!("inspect nested repository {}", path.display()))?;
         let encoded = relative.as_os_str().as_encoded_bytes();
         identity.update(&(encoded.len() as u64).to_be_bytes());
         identity.update(encoded);
+        let metadata = match fs::symlink_metadata(&path) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
+                unreadable = true;
+                identity.update(b"unreadable-entry\0");
+                continue;
+            }
+            Err(error) => {
+                return Err(error)
+                    .with_context(|| format!("inspect nested repository {}", path.display()));
+            }
+        };
         let entry_identity = if metadata.is_dir() {
             file_identity(&metadata)?
         } else {
@@ -3265,9 +3275,32 @@ fn nested_repository_inventory(root: &Path) -> Result<(u64, FileIdentity)> {
             .starts_with(UNREADABLE_IDENTITY_PREFIX);
         identity.update(entry_identity.as_str().as_bytes());
         if metadata.is_dir() {
-            let mut children = fs::read_dir(&path)?
-                .map(|entry| entry.map(|entry| entry.path()))
-                .collect::<std::io::Result<Vec<_>>>()?;
+            let mut children = match fs::read_dir(&path) {
+                Ok(entries) => match entries
+                    .map(|entry| entry.map(|entry| entry.path()))
+                    .collect::<std::io::Result<Vec<_>>>()
+                {
+                    Ok(children) => children,
+                    Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
+                        unreadable = true;
+                        identity.update(b"unreadable-dir\0");
+                        continue;
+                    }
+                    Err(error) => {
+                        return Err(error)
+                            .with_context(|| format!("read nested repository {}", path.display()));
+                    }
+                },
+                Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
+                    unreadable = true;
+                    identity.update(b"unreadable-dir\0");
+                    continue;
+                }
+                Err(error) => {
+                    return Err(error)
+                        .with_context(|| format!("read nested repository {}", path.display()));
+                }
+            };
             children.sort();
             for child in children.into_iter().rev() {
                 let name = child.file_name().context("nested path has no name")?;
@@ -6085,6 +6118,81 @@ mod tests {
             }
             capture(UntrackedConsent::Any).unwrap();
             fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn untracked_nested_repository_unreadable_directory_requires_discard_all() {
+        use std::os::unix::fs::PermissionsExt;
+        struct RestoreMode(PathBuf);
+        impl Drop for RestoreMode {
+            fn drop(&mut self) {
+                let _ = fs::set_permissions(&self.0, fs::Permissions::from_mode(0o700));
+            }
+        }
+        for mode in [0o000, 0o444] {
+            let root = Repo::new();
+            let nested = root.checkout.join("nested");
+            fs::create_dir(&nested).unwrap();
+            git(&nested, &["init"]);
+            let locked = nested.join("locked");
+            fs::create_dir(&locked).unwrap();
+            let inner = locked.join("secret.txt");
+            fs::write(&inner, "secret").unwrap();
+            let _restore = RestoreMode(locked.clone());
+            fs::set_permissions(&locked, fs::Permissions::from_mode(mode)).unwrap();
+            let enforced = if mode == 0o000 {
+                fs::read_dir(&locked).is_err()
+            } else {
+                fs::symlink_metadata(&inner).is_err()
+            };
+            if !enforced {
+                return;
+            }
+            let inventory =
+                workspace_inventory(&FileGit, &root.checkout, &CheckoutOwnership::Managed).unwrap();
+            let items: Vec<_> = inventory
+                .untracked
+                .iter()
+                .map(|item| UntrackedItem::Path {
+                    checkout: item.checkout.clone(),
+                    path: item.path.clone(),
+                    identity: item.identity.clone(),
+                })
+                .chain(inventory.nested_repositories.iter().map(|item| {
+                    UntrackedItem::NestedRepository {
+                        checkout: item.checkout.clone(),
+                        path: item.path.clone(),
+                        identity: item.identity.clone(),
+                    }
+                }))
+                .collect();
+            assert!(!items.is_empty());
+            assert!(items.iter().any(UntrackedItem::has_unreadable_identity));
+            let capture = |untracked| {
+                capture_workspace_snapshot(
+                    &FileGit,
+                    &root.checkout,
+                    &CheckoutOwnership::Managed,
+                    &root.temp.path().join("unreadable-dir-pack"),
+                    &CaptureConsent {
+                        untracked,
+                        operations: OperationConsent::None,
+                        move_keep: None,
+                    },
+                    None,
+                )
+            };
+            for consent in [UntrackedConsent::None, UntrackedConsent::Shown(items)] {
+                assert!(matches!(
+                    capture(consent)
+                        .unwrap_err()
+                        .downcast_ref::<SnapshotRefused>(),
+                    Some(SnapshotRefused::Untracked(_))
+                ));
+            }
+            capture(UntrackedConsent::Any).unwrap();
         }
     }
 
