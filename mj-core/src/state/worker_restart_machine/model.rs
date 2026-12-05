@@ -12,6 +12,9 @@ enum Mutant {
     Move,
     SkipProbe,
     PreFailure,
+    SameOpControllerSkipProbe,
+    SameOpStagingDoubleStart,
+    ForeignTarget,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Worker {
@@ -35,6 +38,7 @@ struct State {
     recovering: bool,
     attempted_other: bool,
     other_attempted: bool,
+    same_retry_used: bool,
     probe_return: Effect,
     mismatch: bool,
     mismatch_persist: bool,
@@ -49,6 +53,8 @@ struct State {
     adopted: bool,
     unsafe_effect: bool,
     wrong_activation: bool,
+    wrong_target_effect: bool,
+    wrong_target_retirement: bool,
     mismatch_retired: bool,
     pre_failure_pending: bool,
 }
@@ -58,6 +64,8 @@ enum Action {
     Crash,
     Recover,
     OtherCaller,
+    SameOpControllerRetry,
+    SameOpStagingRetry,
     Observe,
     Die,
     PreFailure,
@@ -90,6 +98,7 @@ impl Model for Restart {
                     recovering: false,
                     attempted_other: false,
                     other_attempted: false,
+                    same_retry_used: false,
                     probe_return: Effect::Wait,
                     mismatch: false,
                     mismatch_persist: false,
@@ -104,6 +113,8 @@ impl Model for Restart {
                     adopted: false,
                     unsafe_effect: false,
                     wrong_activation: false,
+                    wrong_target_effect: false,
+                    wrong_target_retirement: false,
                     mismatch_retired: false,
                     pre_failure_pending: false,
                 }
@@ -143,10 +154,18 @@ impl Model for Restart {
         }
         if s.phase.is_some()
             && !s.other_attempted
+            && s.effect != Effect::ProbeDeadAndSettle
             && (s.crash_used
                 || (s.phase == Some(Phase::AwaitingReadiness) && s.effect == Effect::Wait))
         {
             a.push(Action::OtherCaller);
+        }
+        if s.phase == Some(Phase::AwaitingReadiness)
+            && s.effect == Effect::Wait
+            && !s.same_retry_used
+        {
+            a.push(Action::SameOpControllerRetry);
+            a.push(Action::SameOpStagingRetry);
         }
         if s.phase == Some(Phase::Prepared) && !s.pre_failure {
             a.push(Action::PreFailure);
@@ -260,6 +279,28 @@ impl Model for Restart {
                     launch(s.phase, false, true)
                 };
             }
+            Action::SameOpControllerRetry => {
+                n.same_retry_used = true;
+                n.attempted_other = true;
+                n.probe_return = s.effect;
+                n.effect = if self.0 == Mutant::SameOpControllerSkipProbe {
+                    Effect::StopWorker
+                } else {
+                    launch(s.phase, true, true)
+                };
+            }
+            Action::SameOpStagingRetry => {
+                n.same_retry_used = true;
+                let decision = if self.0 == Mutant::SameOpStagingDoubleStart {
+                    Effect::StartWorker
+                } else {
+                    launch(s.phase, true, false)
+                };
+                // Refusal returns to the existing worker without settling it.
+                if decision != Effect::Refuse {
+                    n.effect = decision;
+                }
+            }
             Action::PreFailure => {
                 n.pre_failure = true;
                 n.pre_failure_pending = true;
@@ -309,7 +350,7 @@ impl Model for Restart {
                     "new"
                 };
                 let out = step(
-                    !s.wrong_target,
+                    !s.wrong_target || self.0 == Mutant::ForeignTarget,
                     true,
                     s.failure,
                     if self.0 == Mutant::Prepared && s.phase == Some(Phase::Prepared) {
@@ -324,6 +365,11 @@ impl Model for Restart {
                         observed
                     }),
                 );
+                n.wrong_target_effect |=
+                    s.wrong_target && matches!(out, Effect::ActivateIntent | Effect::RetireIntent);
+                n.wrong_target_retirement |= s.wrong_target
+                    && out == Effect::RetireIntent
+                    && (s.failure || (!s.empty_build && observed != "new"));
                 match out {
                     Effect::Wait => {
                         n.wrong_target = false;
@@ -373,6 +419,10 @@ impl Model for Restart {
         vec![
             Property::always("safe effects", |_, s: &State| !s.unsafe_effect),
             Property::always("build", |_, s: &State| !s.wrong_activation),
+            Property::always("foreign target", |_, s: &State| !s.wrong_target_effect),
+            Property::always("foreign target retirement", |_, s: &State| {
+                !s.wrong_target_retirement
+            }),
             Property::always("prepared", |_, s: &State| !s.activated_from_prepared),
             Property::always("identity", |_, s: &State| {
                 !s.adopted || !s.identity_differs || s.unused
@@ -406,8 +456,17 @@ fn worker_restart_machine_mutants() {
         (Mutant::Move, "safe effects"),
         (Mutant::SkipProbe, "safe effects"),
         (Mutant::PreFailure, "pre failure"),
+        (Mutant::SameOpControllerSkipProbe, "safe effects"),
+        (Mutant::SameOpStagingDoubleStart, "safe effects"),
+        (Mutant::ForeignTarget, "foreign target"),
     ] {
         let checker = Restart(mutant).checker().spawn_bfs().join();
         println!("{mutant:?}: {:?}", checker.assert_any_discovery(property));
+        if mutant == Mutant::ForeignTarget {
+            println!(
+                "foreign target retirement: {:?}",
+                checker.assert_any_discovery("foreign target retirement")
+            );
+        }
     }
 }
