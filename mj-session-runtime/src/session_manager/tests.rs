@@ -5769,28 +5769,6 @@ fn durable_worker_restart_never_kills_a_live_replacement_and_fences_old_completi
         .unwrap();
     snapshot.operational.native_session_id = Some("replacement-native".into());
     snapshot.operational.replaced_unused_native_session_id = Some("unrelated-native".into());
-    assert!(
-        crate::worker_lifecycle::observe_worker_restart_outcome(
-            &observer,
-            &record.target.clone().unwrap(),
-            &snapshot,
-        )
-        .is_err()
-    );
-    assert!(
-        crate::database::load_worker_restart(&record.id)
-            .unwrap()
-            .is_some()
-    );
-    assert_eq!(
-        crate::database::load_session_record(&record.id)
-            .unwrap()
-            .unwrap()
-            .native_session_id
-            .as_deref(),
-        Some("prior-native")
-    );
-    snapshot.operational.replaced_unused_native_session_id = Some("prior-native".into());
     crate::worker_lifecycle::observe_worker_restart_outcome(
         &observer,
         &record.target.clone().unwrap(),
@@ -5810,6 +5788,110 @@ fn durable_worker_restart_never_kills_a_live_replacement_and_fences_old_completi
             .as_deref(),
         Some("replacement-native")
     );
+}
+
+// Hard-won: #1767: reconnect rejected the journal's newer conversation after a context clear.
+#[cfg(unix)]
+#[tokio::test]
+async fn reconnect_finishes_restart_with_journal_identity_after_context_change() {
+    const CHILD: &str = "MJ_RESTART_IDENTITY_RECONNECT_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        run_in_isolated_child(
+            CHILD,
+            "reconnect_finishes_restart_with_journal_identity_after_context_change",
+        );
+        return;
+    }
+    let _writer = crate::database::install_isolated_test_writer();
+    register_leased_relay_session();
+    let mut record = crate::database::load_session_record(LEASED_RELAY_SESSION)
+        .unwrap()
+        .unwrap();
+    record.target = Some(Box::new(recovery_source_target()));
+    record.native_session_id = Some("old-native".into());
+    crate::database::save_session(&record).unwrap();
+    let directory = tempfile::tempdir().unwrap();
+    std::fs::write(directory.path().join("report-acp-ready"), b"").unwrap();
+    mj_worker::stand_in_relay::seed_context_clear(directory.path(), "old-native", "new-native");
+    let intent = crate::database::WorkerRestartIntent {
+        operation_id: "replacement".into(),
+        target: recovery_source_target(),
+        desired_build: String::new(),
+    };
+    crate::database::test_fixtures::worker_test_run_blocking(
+        &record.id,
+        "test intent",
+        &crate::targets::ProcessExecutor,
+        || {
+            crate::database::begin_worker_restart(&record.id, &intent)?;
+            crate::database::advance_worker_restart(
+                &record.id,
+                &intent.operation_id,
+                crate::database::WorkerRestartPhase::Swapping,
+            )?;
+            crate::database::advance_worker_restart(
+                &record.id,
+                &intent.operation_id,
+                crate::database::WorkerRestartPhase::AwaitingReadiness,
+            )
+        },
+    )
+    .unwrap();
+    let mut target = leased_relay_target(directory.path());
+    target.worker_recovery = Some(WorkerRecoveryPlan {
+        source_target: recovery_source_target(),
+        target: None,
+        workspace: None,
+        exit_record: None,
+        liveness_probe: CommandSpec::new("printf", ["alive\n"]).into(),
+        binary_refresh: None,
+        launch_refresh: None,
+        restart: CommandPlan {
+            description: "unexpected restart".into(),
+            commands: vec![CommandSpec::new("false", std::iter::empty::<&str>())],
+        }
+        .into(),
+    });
+    let SessionManagerChannels {
+        targets,
+        control,
+        shutdown,
+        ..
+    } = spawn_session_manager().unwrap();
+    targets.send_replace(vec![target]);
+    let session = control
+        .wait_for_session(LEASED_RELAY_SESSION, Duration::from_secs(5))
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if session.view().connected
+                && crate::database::load_worker_restart(&record.id)
+                    .unwrap()
+                    .is_none()
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|error| {
+        panic!(
+            "{error}: view={:?}; intent={:?}",
+            session.view(),
+            crate::database::load_worker_restart(&record.id)
+        )
+    });
+    assert_eq!(
+        crate::database::load_session_record(&record.id)
+            .unwrap()
+            .unwrap()
+            .native_session_id
+            .as_deref(),
+        Some("new-native")
+    );
+    shutdown.shutdown().await.unwrap();
 }
 
 /// #1186: a park can hand back its lease after stopping the worker, before

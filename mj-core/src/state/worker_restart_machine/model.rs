@@ -7,8 +7,6 @@ enum Mutant {
     None,
     Build,
     Prepared,
-    Identity,
-    RetireMismatch,
     Move,
     SkipProbe,
     PreFailure,
@@ -36,8 +34,6 @@ struct State {
     wrong_build: bool,
     wrong_target: bool,
     failure: bool,
-    identity_differs: bool,
-    unused: bool,
     empty_build: bool,
     crash_used: bool,
     recovering: bool,
@@ -45,8 +41,6 @@ struct State {
     other_attempted: bool,
     same_retry_used: bool,
     probe_return: Effect,
-    mismatch: bool,
-    mismatch_persist: bool,
     write_failed: bool,
     pre_failure: bool,
     failed_start: bool,
@@ -57,12 +51,10 @@ struct State {
     activated: bool,
     activated_from_prepared: bool,
     stop_after_pre_failure: bool,
-    adopted: bool,
     unsafe_effect: bool,
     wrong_activation: bool,
     wrong_target_effect: bool,
     wrong_target_retirement: bool,
-    mismatch_retired: bool,
     pre_failure_pending: bool,
 }
 #[derive(Clone, Debug, PartialEq)]
@@ -81,8 +73,6 @@ enum Action {
     StartFailure,
     AmbiguousStartFailure,
     WriteFailure,
-    PersistMismatch,
-    Reconnect,
 }
 struct Restart(Mutant);
 
@@ -102,14 +92,9 @@ impl Model for Restart {
     type State = State;
     type Action = Action;
     fn init_states(&self) -> Vec<State> {
-        (0..128)
-            // Move refusal has no other inputs. Unused identity matters only
-            // when it changed; a failed boot refuses regardless of build or ID.
-            .filter(|bits| {
-                (bits & 1 == 0 || *bits == 1)
-                    && !(bits & 16 == 0 && bits & 32 != 0)
-                    && !(bits & 8 != 0 && bits & (2 | 16 | 32 | 64) != 0)
-            })
+        (0..32)
+            // Move refusal has no other inputs; failure ignores the build.
+            .filter(|bits| (bits & 1 == 0 || *bits == 1) && !(bits & 8 != 0 && bits & 2 != 0))
             .map(|bits| {
                 let move_owns = bits & 1 != 0;
                 State {
@@ -123,17 +108,13 @@ impl Model for Restart {
                     wrong_build: bits & 2 != 0,
                     wrong_target: bits & 4 != 0,
                     failure: bits & 8 != 0,
-                    identity_differs: bits & 16 != 0,
-                    unused: bits & 32 != 0,
-                    empty_build: bits & 64 != 0,
+                    empty_build: bits & 16 != 0,
                     crash_used: false,
                     recovering: false,
                     attempted_other: false,
                     other_attempted: false,
                     same_retry_used: false,
                     probe_return: Effect::Wait,
-                    mismatch: false,
-                    mismatch_persist: false,
                     write_failed: false,
                     pre_failure: false,
                     failed_start: false,
@@ -144,12 +125,10 @@ impl Model for Restart {
                     activated: false,
                     activated_from_prepared: false,
                     stop_after_pre_failure: false,
-                    adopted: false,
                     unsafe_effect: false,
                     wrong_activation: false,
                     wrong_target_effect: false,
                     wrong_target_retirement: false,
-                    mismatch_retired: false,
                     pre_failure_pending: false,
                 }
             })
@@ -157,24 +136,13 @@ impl Model for Restart {
     }
     fn actions(&self, s: &State, a: &mut Vec<Action>) {
         if s.settled {
-            if s.mismatch_retired {
-                a.push(Action::Reconnect);
-            } else if s.worker == Worker::New && !s.failed_start {
+            if s.worker == Worker::New && !s.failed_start {
                 a.push(Action::Die);
             }
             return;
         }
         if s.recovering {
             a.push(Action::Recover);
-            return;
-        }
-        if s.mismatch {
-            if !s.mismatch_persist {
-                a.push(Action::PersistMismatch);
-                if !s.failed_start {
-                    a.push(Action::Die);
-                }
-            }
             return;
         }
         if s.phase.is_some() && !s.crash_used {
@@ -376,7 +344,6 @@ impl Model for Restart {
                     n.effect = Effect::Wait;
                 }
             }
-            Action::PersistMismatch => n.mismatch_persist = true,
             Action::AmbiguousStartFailure => {
                 n.failed_start = true;
                 n.ambiguous_start = true;
@@ -399,7 +366,6 @@ impl Model for Restart {
                 n.worker = Worker::Dead;
                 n.ambiguous_start = false;
                 n.ready = false;
-                n.mismatch = false;
                 n.failed_start = true;
                 n.recovering = true;
             }
@@ -445,39 +411,10 @@ impl Model for Restart {
                     Effect::ActivateIntent => {
                         n.wrong_activation |=
                             s.failure || s.wrong_target || (!s.empty_build && observed != "new");
-                        let native = if !s.identity_differs {
-                            Effect::Wait
-                        } else if self.0 == Mutant::Identity {
-                            Effect::AdoptNativeSession
-                        } else {
-                            native_identity(
-                                Some("prior"),
-                                "new",
-                                if s.unused { Some("prior") } else { None },
-                            )
-                        };
-                        match native {
-                            Effect::RejectIdentityMismatch if self.0 == Mutant::RetireMismatch => {
-                                n.mismatch_retired = true;
-                                n.effect = Effect::RetireIntent;
-                            }
-                            Effect::RejectIdentityMismatch => {
-                                n.mismatch = true;
-                            }
-                            Effect::AdoptNativeSession => {
-                                n.adopted = true;
-                                n.effect = Effect::ActivateIntent;
-                            }
-                            Effect::Wait => n.effect = Effect::ActivateIntent,
-                            _ => unreachable!(),
-                        }
+                        n.effect = Effect::ActivateIntent;
                     }
                     _ => unreachable!("observation returned an unrelated effect"),
                 }
-            }
-            Action::Reconnect => {
-                n.adopted = true;
-                n.mismatch_retired = false;
             }
         }
         Some(n)
@@ -497,19 +434,15 @@ impl Model for Restart {
                 !s.wrong_target_retirement
             }),
             Property::always("prepared", |_, s: &State| !s.activated_from_prepared),
-            Property::always("identity", |_, s: &State| {
-                !s.adopted || !s.identity_differs || s.unused
-            }),
             Property::always("pre failure", |_, s: &State| !s.stop_after_pre_failure),
             Property::always("settles", |m, s: &State| {
-                !crate::model_check::is_terminal(m, s) || s.settled || s.mismatch
+                !crate::model_check::is_terminal(m, s) || s.settled
             }),
         ];
         let wanted: &[&str] = match self.0 {
             Mutant::None => return properties,
             Mutant::Build => &["build"],
             Mutant::Prepared => &["prepared"],
-            Mutant::Identity | Mutant::RetireMismatch => &["identity"],
             Mutant::Move
             | Mutant::SkipProbe
             | Mutant::SameOpControllerSkipProbe
@@ -542,8 +475,6 @@ fn worker_restart_machine_mutants() {
     for (mutant, property) in [
         (Mutant::Build, "build"),
         (Mutant::Prepared, "prepared"),
-        (Mutant::Identity, "identity"),
-        (Mutant::RetireMismatch, "identity"),
         (Mutant::Move, "safe effects"),
         (Mutant::SkipProbe, "safe effects"),
         (Mutant::PreFailure, "pre failure"),

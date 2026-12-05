@@ -31,7 +31,7 @@ pub fn is_observable(target_matches: bool, ready: bool, failed: bool) -> bool {
     target_matches && (ready || failed)
 }
 
-/// The caller verifies identity before performing `Activate`.
+/// The caller adopts the worker identity before performing `Activate`.
 pub fn step(
     target_matches: bool,
     ready: bool,
@@ -69,10 +69,8 @@ pub enum Effect {
     AdvancePhase(Phase),
     StopWorker,
     StartWorker,
-    AdoptNativeSession,
     ActivateIntent,
     RetireIntent,
-    RejectIdentityMismatch,
     Wait,
 }
 
@@ -110,20 +108,6 @@ pub fn pre_stop(prepared: bool) -> Effect {
         Effect::StopWorker
     } else {
         Effect::RetireIntent
-    }
-}
-
-pub fn native_identity(
-    previous: Option<&str>,
-    opened: &str,
-    replaced_unused: Option<&str>,
-) -> Effect {
-    match previous {
-        Some(id) if !native_session_accepted(id, opened, replaced_unused) => {
-            Effect::RejectIdentityMismatch
-        }
-        Some(id) if id == opened => Effect::Wait,
-        _ => Effect::AdoptNativeSession,
     }
 }
 

@@ -472,7 +472,6 @@ impl Controller {
                 crate::worker_lifecycle::adopt_replacement_native_session(
                     session_id,
                     &opened,
-                    connection.operational().replaced_unused_native_session_id.as_deref(),
                 )?;
                 crate::database::finish_worker_restart(session_id, &operation_id)?;
                 lease.finish_replacement(connection);
@@ -718,14 +717,7 @@ impl Controller {
                 .map_err(|error| error.context(WorkerRestartLeftNoWorker))?;
             ensure_worker_restart_ready(session_id, &connection, &installed)
                 .map_err(|error| error.context(WorkerRestartLeftNoWorker))?;
-            crate::worker_lifecycle::adopt_replacement_native_session(
-                session_id,
-                &opened,
-                connection
-                    .operational()
-                    .replaced_unused_native_session_id
-                    .as_deref(),
-            )?;
+            crate::worker_lifecycle::adopt_replacement_native_session(session_id, &opened)?;
             crate::database::finish_worker_restart(session_id, &operation_id)?;
             lease.finish_replacement(connection);
             Ok(())
