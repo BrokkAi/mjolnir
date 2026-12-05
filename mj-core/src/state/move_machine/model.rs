@@ -2781,11 +2781,28 @@ impl Model for SequenceModel {
             Property::always("cross_target_one_side", |_, s: &SequenceState| {
                 !(s.cross.source_running && s.cross.destination_running)
             }),
+            Property::always("post_commit_source_stopped", |_, s: &SequenceState| {
+                !s.cross.destination_owned || !s.cross.source_running
+            }),
+            Property::always("rollback_waits_for_teardown", |_, s: &SequenceState| {
+                !s.cross.restarted_without_teardown
+            }),
+            Property::always(
+                "locked_destination_and_queue_unchanged",
+                |_, s: &SequenceState| !s.cross.changed_destination && !s.cross.changed_queue,
+            ),
+            Property::always("failed_reload_outcome_preserved", |_, s: &SequenceState| {
+                !s.inplace.failed_reload_accepted && !s.inplace.lost_committed_outcome
+            }),
+            Property::always("completed_child_admission_open", |_, s: &SequenceState| {
+                s.inplace.stage != 5 || !s.inplace.child_admission_closed
+            }),
             Property::always("child_handback_preserved", |_, s: &SequenceState| {
                 !s.cross.handback_lost
             }),
             Property::always("cross_target_queue_one_store", |_, s: &SequenceState| {
                 s.cross.queue_store_mask.count_ones() <= 1
+                    && (s.cross.stage != 7 || s.cross.queue_store_mask.count_ones() == 1)
             }),
             Property::always("successor_hold_released", |_, s: &SequenceState| {
                 !s.inplace.settled_with_own_hold
