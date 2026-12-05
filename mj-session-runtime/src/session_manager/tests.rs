@@ -559,6 +559,15 @@ fn only_dead_worker_connection_failures_request_a_restart() {
 #[cfg(unix)]
 #[tokio::test]
 async fn a_proxy_that_dies_before_hello_requests_a_worker_restart() {
+    const CHILD: &str = "MJ_TEST_A_PROXY_THAT_DIES_BEFORE_HELLO_REQUESTS_A_WORKER_RESTART";
+    if std::env::var_os(CHILD).is_none() {
+        run_in_isolated_child(
+            CHILD,
+            "a_proxy_that_dies_before_hello_requests_a_worker_restart",
+        );
+        return;
+    }
+    let _writer = crate::database::install_isolated_test_writer();
     let mut dead = target("sh");
     dead.spec = CommandSpec::new("sh", ["-c", "exit 1"]).purpose("dead relay proxy fixture");
 
@@ -577,6 +586,15 @@ async fn a_proxy_that_dies_before_hello_requests_a_worker_restart() {
 #[cfg(unix)]
 #[tokio::test]
 async fn a_failed_lease_keeps_the_cause_that_decides_a_worker_restart() {
+    const CHILD: &str = "MJ_TEST_A_FAILED_LEASE_KEEPS_THE_CAUSE_THAT_DECIDES_A_WORKER_RESTART";
+    if std::env::var_os(CHILD).is_none() {
+        run_in_isolated_child(
+            CHILD,
+            "a_failed_lease_keeps_the_cause_that_decides_a_worker_restart",
+        );
+        return;
+    }
+    let _writer = crate::database::install_isolated_test_writer();
     let (commands_tx, commands_rx) = mpsc::channel(4);
     let (_releases_tx, releases_rx) = mpsc::unbounded_channel();
     let (_retirement_tx, retirement_rx) = watch::channel(false);
@@ -1843,49 +1861,34 @@ const UNREADABLE_PROJECTION_TEST_CHILD: &str = "MJ_TEST_UNREADABLE_PROJECTION_CH
 // Hard-won: 91163d55: A failed reconnect must not load a large projection before the cheap connection check.
 #[tokio::test]
 async fn connecting_to_an_absent_worker_never_reads_the_projection() {
-    // MJ_DATA_DIR is process-global, so run the database-backed half in
-    // an exact child test instead of racing unrelated tests in this
-    // process.
     if std::env::var_os(UNREADABLE_PROJECTION_TEST_CHILD).is_none() {
-        let directory = tempfile::tempdir().unwrap();
-        // A directory where the database file belongs makes every
-        // projection read fail, so a read that happens at all shows up in
-        // the reported error.
-        std::fs::create_dir(directory.path().join("mj.sqlite3")).unwrap();
-        let output = IsolatedTest::new(exact_test_name(
+        run_in_isolated_child(
+            UNREADABLE_PROJECTION_TEST_CHILD,
             "connecting_to_an_absent_worker_never_reads_the_projection",
-        ))
-        .env(UNREADABLE_PROJECTION_TEST_CHILD, "1")
-        .env("MJ_DATA_DIR", directory.path())
-        .env("MJ_CONFIG_DIR", directory.path().join("config"))
-        .output();
-        assert!(
-            output.status.success(),
-            "isolated projection ordering test failed\nstdout:\n{}\nstderr:\n{}",
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
         );
         return;
     }
-
+    let _writer = crate::database::install_isolated_test_writer();
+    register_leased_relay_session();
+    crate::database::save_materialized_session(&MaterializedSession::empty(LEASED_RELAY_SESSION))
+        .unwrap();
+    let connection = rusqlite::Connection::open(crate::database::database_path()).unwrap();
+    connection
+        .execute("DROP TABLE materialized_transcript_items", [])
+        .unwrap();
     assert!(
-        crate::database::load_materialized_session("session-1").is_err(),
-        "this store must fail every projection read for the test to mean anything"
+        crate::database::load_materialized_actor_projection_with_generation(LEASED_RELAY_SESSION)
+            .is_err()
     );
-    let connected =
-        StandaloneSession::connect(&target("hel-relay-program-that-does-not-exist")).await;
-    let error = match connected {
+    let mut target = target("hel-relay-program-that-does-not-exist");
+    target.session_id = LEASED_RELAY_SESSION.into();
+    let error = match StandaloneSession::connect(&target).await {
         Ok(_) => panic!("a relay program that does not exist cannot connect"),
         Err(error) => error,
     };
-    let detail = format!("{error:#}");
     assert!(
-        detail.contains("session relay proxy"),
-        "unexpected error: {detail}"
-    );
-    assert!(
-        !detail.contains("Mjolnir database"),
-        "connect read the projection before it reached the relay: {detail}"
+        format!("{error:#}").contains("session relay proxy"),
+        "{error:#}"
     );
 }
 
@@ -3297,6 +3300,65 @@ fn relay_recording_peer(
         attachments
     });
     (duplex_relay_client(controller, LEASED_RELAY_SESSION), peer)
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn connection_rejects_generation_advanced_during_status() {
+    use crate::worker_client::test_fixtures::duplex_relay_client;
+    use mj_core::relay::{RelayRequestEnvelope, RelayResponseEnvelope};
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    const CHILD: &str = "MJ_TEST_CONNECT_GENERATION_RACE_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        run_in_isolated_child(
+            CHILD,
+            "connection_rejects_generation_advanced_during_status",
+        );
+        return;
+    }
+    let _writer = crate::database::install_isolated_test_writer();
+    register_leased_relay_session();
+    crate::database::save_materialized_session(&MaterializedSession::empty(LEASED_RELAY_SESSION))
+        .unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let mut relay =
+        mj_worker::relay::DurableRelay::open(root.path(), LEASED_RELAY_SESSION, "test").unwrap();
+    let target = leased_relay_target(root.path());
+    let (controller, worker) = tokio::io::duplex(4096);
+    let client = duplex_relay_client(controller, LEASED_RELAY_SESSION);
+    let (waiting, ready) = oneshot::channel();
+    let (release, proceed) = oneshot::channel();
+    let peer = mj_core::runtime::spawn(async move {
+        let (reader, mut writer) = tokio::io::split(worker);
+        let mut lines = BufReader::new(reader).lines();
+        let request: RelayRequestEnvelope =
+            serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap();
+        let response: RelayResponseEnvelope = relay.handle(request);
+        waiting.send(()).unwrap();
+        proceed.await.unwrap();
+        let mut frame = serde_json::to_vec(&response).unwrap();
+        frame.push(b'\n');
+        writer.write_all(&frame).await.unwrap();
+        assert!(
+            lines.next_line().await.unwrap().is_none(),
+            "superseded connection requested an event page"
+        );
+    });
+    let connection = mj_core::runtime::spawn(async move {
+        StandaloneSession::connect_inner(&target, Some(client), None).await
+    });
+    ready.await.unwrap();
+    let projection = crate::database::load_materialized_session(LEASED_RELAY_SESSION)
+        .unwrap()
+        .unwrap();
+    crate::database::save_materialized_session(&projection).unwrap();
+    release.send(()).unwrap();
+    let error = match connection.await.unwrap() {
+        Ok(_) => panic!("connection was accepted"),
+        Err(error) => error,
+    };
+    assert!(error.is::<crate::database::ProjectionSupersededError>());
+    peer.await.unwrap();
 }
 
 #[cfg(unix)]

@@ -3416,6 +3416,80 @@ fn agent_message_mutation(ordinal: u64) -> MaterializedSessionMutation {
 }
 
 #[test]
+fn generation_advance_checks_frontier_before_mutating() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("store.sqlite");
+    save_session_to(&path, &session("session-1", "project-1")).unwrap();
+    let mut cut = MaterializedSession::empty("session-1");
+    cut.applied_event_ordinal = 2;
+    cut.applied_event_digest = event_digest(2);
+    cut.queued_prompts.push(MaterializedQueuedPrompt {
+        accepted_ordinal: None,
+        command_id: "queued".into(),
+        kind: QueuedCommandKind::SetConfig {
+            key: "model".into(),
+            value: "test".into(),
+        },
+        content: vec![],
+        queued_at_ms: 1,
+    });
+    save_materialized_session_to(&path, &cut).unwrap();
+    let mut conn = open(&path).unwrap();
+    let initial = materialized::generation_with(&conn, "session-1").unwrap();
+    let tx = conn
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .unwrap();
+    assert!(
+        materialized::advance_projection_generation_if_frontier_with(
+            &tx,
+            "session-1",
+            2,
+            &event_digest(2),
+            Some(&[]),
+        )
+        .unwrap()
+    );
+    tx.commit().unwrap();
+    assert_eq!(
+        materialized::generation_with(&conn, "session-1").unwrap(),
+        initial + 1
+    );
+    assert!(
+        load_materialized_session_from(&path, "session-1")
+            .unwrap()
+            .unwrap()
+            .queued_prompts
+            .is_empty()
+    );
+    save_materialized_session_to(&path, &cut).unwrap();
+    let initial = materialized::generation_with(&conn, "session-1").unwrap() - 1;
+    conn.execute("UPDATE materialized_sessions SET applied_event_ordinal=3, applied_event_digest=?1 WHERE session_id='session-1'", [event_digest(3)]).unwrap();
+    let before = load_materialized_session_from(&path, "session-1").unwrap();
+    let tx = conn
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .unwrap();
+    assert!(
+        !materialized::advance_projection_generation_if_frontier_with(
+            &tx,
+            "session-1",
+            2,
+            &event_digest(2),
+            Some(&[]),
+        )
+        .unwrap()
+    );
+    tx.commit().unwrap();
+    assert_eq!(
+        materialized::generation_with(&conn, "session-1").unwrap(),
+        initial + 1
+    );
+    assert_eq!(
+        load_materialized_session_from(&path, "session-1").unwrap(),
+        before
+    );
+}
+
+#[test]
 fn superseded_projection_page_cannot_mutate_a_restored_cut() {
     use mj_core::storage::MaterializedMailboxDeliveryEvent as Delivery;
     for mode in 0..3 {
@@ -3439,7 +3513,16 @@ fn superseded_projection_page_cannot_mutate_a_restored_cut() {
                 let tx = conn
                     .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
                     .unwrap();
-                materialized::advance_generation_with(&tx, "session-1").unwrap();
+                assert!(
+                    materialized::advance_projection_generation_if_frontier_with(
+                        &tx,
+                        "session-1",
+                        2,
+                        &event_digest(2),
+                        None,
+                    )
+                    .unwrap()
+                );
                 tx.commit().unwrap();
             }
         }

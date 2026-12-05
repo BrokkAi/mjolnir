@@ -4046,7 +4046,61 @@ exit 0
         .enable_all()
         .build()
         .unwrap();
-    let pre_restore_generation = crate::database::read_projection_generation(session_id).unwrap();
+    let mut pre_restore_generation =
+        crate::database::read_projection_generation(session_id).unwrap();
+    // The pre-provisioning decision chose no build at the archive frontier.
+    // Model an old relay committing one more page before restore takes ownership.
+    if std::env::var_os("MJ_TEST_RESTORE_GENERATION").is_some_and(|v| v == "matching") {
+        let ordinal = archived_projection.applied_event_ordinal + 1;
+        let previous = archived_projection.applied_event_digest.clone();
+        crate::database::apply_projection_page(session_id, pre_restore_generation, move |page| {
+            page.apply(
+                ordinal,
+                &previous,
+                &"f".repeat(64),
+                &mj_core::storage::MaterializedSessionMutation::default(),
+            )
+        })
+        .unwrap();
+    }
+    if std::env::var_os("MJ_TEST_RESTORE_GENERATION").is_some_and(|v| v == "matching") {
+        runtime
+            .block_on(restore_archive_projection(
+                session_id,
+                &verified.canonical_session,
+                None,
+                false,
+                false,
+            ))
+            .unwrap();
+        let rebuilt = crate::database::load_materialized_session(session_id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            rebuilt.applied_event_ordinal,
+            verified.canonical_session.event_frontier
+        );
+        assert_eq!(
+            rebuilt.applied_event_digest,
+            verified.canonical_session.event_frontier_digest
+        );
+        assert_eq!(
+            crate::database::read_projection_generation(session_id).unwrap(),
+            pre_restore_generation + 1
+        );
+        pre_restore_generation += 1;
+        let ordinal = rebuilt.applied_event_ordinal + 1;
+        let previous = rebuilt.applied_event_digest;
+        crate::database::apply_projection_page(session_id, pre_restore_generation, move |page| {
+            page.apply(
+                ordinal,
+                &previous,
+                &"f".repeat(64),
+                &mj_core::storage::MaterializedSessionMutation::default(),
+            )
+        })
+        .unwrap();
+    }
     let restored = runtime.block_on(crate::controller::test_support::worker_test_scope_async(
         session_id,
         async {

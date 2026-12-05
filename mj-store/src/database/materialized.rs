@@ -85,39 +85,51 @@ pub fn load_materialized_session_with_generation(
     Ok(Some((projection, generation_with(&tx, session_id)?)))
 }
 
-pub fn advance_projection_generation(session_id: &str) -> Result<()> {
-    let session_id = session_id.to_owned();
-    submit_database_write("advance projection generation", move |connection| {
-        let tx = connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        advance_generation_with(&tx, &session_id)?;
-        tx.commit()?;
-        Ok(())
-    })
-}
-
-pub(super) fn advance_generation_with(tx: &Transaction<'_>, session_id: &str) -> Result<()> {
-    let changed = tx.execute("UPDATE materialized_sessions SET projection_generation = projection_generation + 1 WHERE session_id=?1", [session_id])?;
-    ensure!(changed == 1, "missing projection for {session_id}");
-    Ok(())
-}
-
-pub fn replace_materialized_queued_prompts_advancing_generation(
+pub fn advance_projection_generation_if_frontier(
     session_id: &str,
-    queued: &[MaterializedQueuedPrompt],
-) -> Result<()> {
+    expected_ordinal: u64,
+    expected_digest: &str,
+    replace_queue: Option<&[MaterializedQueuedPrompt]>,
+) -> Result<bool> {
     let session_id = session_id.to_owned();
-    let queued = queued.to_vec();
+    let expected_digest = expected_digest.to_owned();
+    let replace_queue = replace_queue.map(<[_]>::to_vec);
     submit_database_write(
-        "replace queue and advance projection generation",
+        "advance projection generation if frontier matches",
         move |connection| {
             let tx =
                 connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-            advance_generation_with(&tx, &session_id)?;
-            replace_materialized_queue(&tx, &session_id, &queued)?;
+            let matched = advance_projection_generation_if_frontier_with(
+                &tx,
+                &session_id,
+                expected_ordinal,
+                &expected_digest,
+                replace_queue.as_deref(),
+            )?;
             tx.commit()?;
-            Ok(())
+            Ok(matched)
         },
     )
+}
+
+pub(super) fn advance_projection_generation_if_frontier_with(
+    tx: &Transaction<'_>,
+    session_id: &str,
+    expected_ordinal: u64,
+    expected_digest: &str,
+    replace_queue: Option<&[MaterializedQueuedPrompt]>,
+) -> Result<bool> {
+    let changed = tx.execute(
+        "UPDATE materialized_sessions SET projection_generation = projection_generation + 1 WHERE session_id=?1 AND applied_event_ordinal=?2 AND applied_event_digest=?3",
+        rusqlite::params![session_id, expected_ordinal, expected_digest],
+    )?;
+    if changed == 0 {
+        return Ok(false);
+    }
+    if let Some(queued) = replace_queue {
+        replace_materialized_queue(tx, session_id, queued)?;
+    }
+    Ok(true)
 }
 
 /// The worker-reported steering state at the projection frontier. Present only

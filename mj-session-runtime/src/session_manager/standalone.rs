@@ -151,6 +151,12 @@ impl StandaloneSession {
         prepared: Option<RelayClient>,
         baseline: Option<mj_core::relay::LiveSessionBaseline>,
     ) -> Result<Self> {
+        let session = target.session_id.clone();
+        let expected_generation = mj_core::runtime::spawn_blocking(move || {
+            crate::database::read_projection_generation_if_present(&session)
+        })
+        .await??
+        .unwrap_or(0);
         // Reach the worker before reading the projection. A stored session can
         // be tens of megabytes, and the reconnect loop would otherwise pay that
         // whole synchronous read on every attempt against a worker that is down.
@@ -158,6 +164,17 @@ impl StandaloneSession {
             Some(client) => client,
             None => RelayClient::connect(&target.spec, &target.session_id).await?,
         };
+        let operational = client.status().await?;
+        let (materialized, window, projection_generation) =
+            load_projection(&target.session_id).await?;
+        if projection_generation != expected_generation {
+            return Err(crate::database::ProjectionSupersededError {
+                session_id: target.session_id.clone(),
+                expected_generation,
+                durable_generation: projection_generation,
+            }
+            .into());
+        }
         let session = target.session_id.clone();
         let protocol = client.protocol_version();
         mj_core::runtime::spawn_blocking(move || {
@@ -165,9 +182,6 @@ impl StandaloneSession {
         })
         .await
         .context("record negotiated worker protocol")??;
-        let operational = client.status().await?;
-        let (materialized, window, projection_generation) =
-            load_projection(&target.session_id).await?;
         let mut connection = Self {
             last_ack_sent: None,
             connection_generation: next_connection_generation(),

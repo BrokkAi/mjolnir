@@ -1990,6 +1990,50 @@ pub(super) fn deferred_mail_commands_from_mailbox(
         .collect()
 }
 
+async fn restore_archive_projection(
+    session_id: &str,
+    canonical_session: &Arc<CanonicalSessionSnapshot>,
+    projection_build: Option<tokio::task::JoinHandle<Result<MaterializedSession>>>,
+    discard_queued_prompts: bool,
+    preserve_move_queue: bool,
+) -> Result<()> {
+    let build = match projection_build {
+        Some(build) => Some(build),
+        None => {
+            let queue = (discard_queued_prompts && !preserve_move_queue).then_some(&[][..]);
+            if crate::database::advance_projection_generation_if_frontier(
+                session_id,
+                canonical_session.event_frontier,
+                &canonical_session.event_frontier_digest,
+                queue,
+            )? {
+                None
+            } else {
+                let canonical = Arc::clone(canonical_session);
+                let session_id = session_id.to_owned();
+                Some(mj_core::runtime::spawn_blocking(move || {
+                    materialized_session_from_canonical(session_id, &canonical)
+                }))
+            }
+        }
+    };
+    if let Some(build) = build {
+        let mut restored_projection = build
+            .await
+            .context("rebuild the restored projection")?
+            .context("rebuild the restored projection")?;
+        if discard_queued_prompts && !preserve_move_queue {
+            restored_projection.queued_prompts.clear();
+        }
+        if preserve_move_queue {
+            crate::database::save_move_materialized_session(&restored_projection)?;
+        } else {
+            crate::database::save_materialized_session(&restored_projection)?;
+        }
+    }
+    Ok(())
+}
+
 impl Controller {
     /// Prepare the destination worker, seed its relay, start the harness, and
     /// report the projection the destination answers with.
@@ -2482,31 +2526,14 @@ impl Controller {
                 }
                 staged_aws_profile
             };
-            match projection_build {
-                Some(build) => {
-                    let mut restored_projection = build
-                        .await
-                        .context("rebuild the restored projection")?
-                        .context("rebuild the restored projection")?;
-                    if discard_queued_prompts && suppress_move_queue.is_none() {
-                        restored_projection.queued_prompts.clear();
-                    }
-                    if suppress_move_queue.is_some() {
-                        crate::database::save_move_materialized_session(&restored_projection)?;
-                    } else {
-                        crate::database::save_materialized_session(&restored_projection)?;
-                    }
-                }
-                // The stored projection already is the archived one. Only the
-                // queue can still need changing.
-                None if discard_queued_prompts && suppress_move_queue.is_none() => {
-                    crate::database::replace_materialized_queued_prompts_advancing_generation(
-                        session_id,
-                        &[],
-                    )?;
-                }
-                None => crate::database::advance_projection_generation(session_id)?,
-            }
+            restore_archive_projection(
+                session_id,
+                canonical_session,
+                projection_build,
+                discard_queued_prompts,
+                suppress_move_queue.is_some(),
+            )
+            .await?;
             // Restore imports only the archived delta; its origin configuration
             // is removed and the cutoff checked before any worker can run.
             self.verify_history_cutoff_workspace(session_id, &backend, executor)?;
