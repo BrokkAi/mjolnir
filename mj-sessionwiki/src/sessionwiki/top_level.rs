@@ -50,8 +50,13 @@ impl Snapshot {
     /// conversation log holds it). A record's `native_session_id` names the
     /// identity as of the last lifecycle handoff, so a session that ran
     /// `/clear` and has been handed off since owns two conversations, and both
-    /// belong to it. A running session's current post-clear conversation is
-    /// recognized from its next handoff, which writes the row.
+    /// belong to it: a clear starts the agent over, it does not give the
+    /// conversation away. A running session's current post-clear conversation
+    /// is recognized from its next handoff, which writes the row.
+    ///
+    /// Every native id has exactly one owner here, and each map below is
+    /// derived from that one decision, so the maps cannot disagree about who
+    /// owns a conversation.
     pub(super) fn from_state(state: &State, logged: &NativeConversations) -> Self {
         let child_session_ids: BTreeSet<String> = state
             .subagents
@@ -64,39 +69,82 @@ impl Snapshot {
             )
             .cloned()
             .collect();
-        let child_native_ids = child_session_ids
-            .iter()
-            .filter_map(|id| state.sessions.get(id))
-            .flat_map(|record| owned_native_ids(record, logged))
-            .map(str::to_ascii_lowercase)
-            .collect();
         let top_level_session_ids: BTreeSet<String> = state
             .sessions
             .keys()
             .filter(|id| !child_session_ids.contains(*id))
             .cloned()
             .collect();
-        let mut child_pointers = BTreeMap::new();
-        for (id, metadata) in state.subagents.iter() {
-            let pointer = ChildPointer {
-                child_session_id: id.clone(),
-                parent_session_id: metadata.parent_session_id.clone(),
+
+        // One owner per native id, lowercased. The identity a record names now
+        // beats any identity another session only logged, so a conversation a
+        // session imported after another cleared away from it resolves to the
+        // session that holds it. Among logged-only claims the lowest Mjolnir
+        // session id wins, which is the order the log's map already iterates
+        // in. Nothing in the store keeps two rows from naming the same
+        // identity, so current claims resolve the same way rather than by
+        // whichever record the state map happens to yield last.
+        let mut owners: BTreeMap<String, String> = BTreeMap::new();
+        for (session_id, conversations) in logged {
+            if !state.sessions.contains_key(session_id) {
+                continue;
+            }
+            for (_, native_session_id) in conversations {
+                owners
+                    .entry(native_session_id.to_ascii_lowercase())
+                    .or_insert_with(|| session_id.clone());
+            }
+        }
+        let mut current: BTreeMap<String, &str> = BTreeMap::new();
+        for (session_id, record) in state.sessions.iter() {
+            let Some(native_session_id) = record.native_session_id.as_deref() else {
+                continue;
             };
-            if let Some(record) = state.sessions.get(id) {
-                for native in owned_native_ids(record, logged) {
-                    child_pointers.insert(native.to_ascii_lowercase(), pointer.clone());
+            let native_session_id = native_session_id.to_ascii_lowercase();
+            match current.entry(native_session_id) {
+                std::collections::btree_map::Entry::Vacant(slot) => {
+                    slot.insert(session_id.as_str());
+                }
+                std::collections::btree_map::Entry::Occupied(mut slot) => {
+                    if session_id.as_str() < *slot.get() {
+                        slot.insert(session_id.as_str());
+                    }
                 }
             }
-            child_pointers.insert(id.clone(), pointer);
         }
-        let native_to_session = top_level_session_ids
-            .iter()
-            .filter_map(|id| state.sessions.get(id))
-            .flat_map(|record| {
-                owned_native_ids(record, logged)
-                    .map(|native| (native.to_ascii_lowercase(), record.id.clone()))
-            })
-            .collect();
+        for (native_session_id, session_id) in current {
+            owners.insert(native_session_id, session_id.to_owned());
+        }
+
+        let mut child_native_ids = BTreeSet::new();
+        let mut child_pointers = BTreeMap::new();
+        let mut native_to_session = BTreeMap::new();
+        for (native_session_id, owner) in &owners {
+            if child_session_ids.contains(owner) {
+                child_native_ids.insert(native_session_id.clone());
+                if let Some(metadata) = state.subagents.get(owner) {
+                    child_pointers.insert(
+                        native_session_id.clone(),
+                        ChildPointer {
+                            child_session_id: owner.clone(),
+                            parent_session_id: metadata.parent_session_id.clone(),
+                        },
+                    );
+                }
+            } else if top_level_session_ids.contains(owner) {
+                native_to_session.insert(native_session_id.clone(), owner.clone());
+            }
+        }
+        // A sub-agent relation is also found by the child's Mjolnir id.
+        for (id, metadata) in state.subagents.iter() {
+            child_pointers.insert(
+                id.clone(),
+                ChildPointer {
+                    child_session_id: id.clone(),
+                    parent_session_id: metadata.parent_session_id.clone(),
+                },
+            );
+        }
         Self {
             child_session_ids,
             child_native_ids,
@@ -251,23 +299,6 @@ pub(super) fn current_snapshot() -> Result<Snapshot> {
     let logged = crate::database::session_native_conversations()
         .context("load the native conversation log for SessionWiki")?;
     Ok(Snapshot::from_state(&state, &logged))
-}
-
-/// The native conversations a session owns: the one its record names and
-/// every one its row has been overwritten from. A `/clear` starts a
-/// conversation the record does not carry until the next lifecycle handoff, so
-/// both belong to the session.
-fn owned_native_ids<'a>(
-    record: &'a mj_core::state::SessionRecord,
-    logged: &'a NativeConversations,
-) -> impl Iterator<Item = &'a str> {
-    record.native_session_id.as_deref().into_iter().chain(
-        logged
-            .get(&record.id)
-            .into_iter()
-            .flatten()
-            .map(|(_, native_session_id)| native_session_id.as_str()),
-    )
 }
 
 /// Whether a native Claude or Codex transcript is a child, using the same

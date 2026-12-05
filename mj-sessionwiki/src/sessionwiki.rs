@@ -5861,6 +5861,75 @@ mod tests {
         );
         // The union keeps the conversation the record names.
         assert!(by_id_with(&cleared, "00000000-0000-4000-8000-000000000003").is_empty());
+
+        // One native id has one owner. The child logged this conversation and
+        // cleared away from it, and a top-level session has since imported it,
+        // so its row names it now: the lookup resolves to the session that
+        // holds it, and the transcript is not hidden as the child's.
+        let mut importing_state = state.clone();
+        let mut importing_record =
+            crate::database::test_session("mj-importing-session", "test-project");
+        importing_record.native_session_id = Some(cleared_native_id.to_owned());
+        importing_state
+            .sessions
+            .insert(importing_record.id.clone(), importing_record);
+        let imported = top_level::Snapshot::from_state(
+            &importing_state,
+            &crate::database::NativeConversations::from([(
+                mj_child_id.to_owned(),
+                BTreeSet::from([(
+                    mj_core::config::HarnessKind::Claude,
+                    cleared_native_id.to_owned(),
+                )]),
+            )]),
+        );
+        assert_eq!(
+            imported.exact_native_session_id(cleared_native_id),
+            Some("mj-importing-session"),
+            "a row that names the conversation now beats another session's logged claim"
+        );
+        assert!(
+            !imported.owns_indexed_child(
+                cleared_native_id,
+                &cleared_path.to_string_lossy(),
+                "claude",
+                "main",
+            ),
+            "the imported conversation is no longer the child's"
+        );
+        assert_eq!(
+            by_id_with(&imported, cleared_native_id).len(),
+            1,
+            "the imported conversation is listed as a top-level session's own"
+        );
+        // A clear starts the agent over; it does not give the conversation
+        // away. An identity only the log names still resolves to the session
+        // that was in it.
+        let logged_only = "00000000-0000-4000-8000-000000000006";
+        let kept = top_level::Snapshot::from_state(
+            &importing_state,
+            &crate::database::NativeConversations::from([
+                (
+                    mj_child_id.to_owned(),
+                    BTreeSet::from([(
+                        mj_core::config::HarnessKind::Claude,
+                        cleared_native_id.to_owned(),
+                    )]),
+                ),
+                (
+                    "mj-importing-session".to_owned(),
+                    BTreeSet::from([(
+                        mj_core::config::HarnessKind::Claude,
+                        logged_only.to_owned(),
+                    )]),
+                ),
+            ]),
+        );
+        assert_eq!(
+            kept.exact_native_session_id(logged_only),
+            Some("mj-importing-session"),
+            "an identity only the log names still belongs to the session that was in it"
+        );
     }
 
     #[test]
