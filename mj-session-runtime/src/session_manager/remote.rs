@@ -201,12 +201,6 @@ async fn run_remote_session_actor_inner(
                 ));
                 continue;
             }
-            ActorCommand::SealSuspendLease { reply, .. } => {
-                let _ = reply.send(Err(anyhow::anyhow!(
-                    "relay connection leases are available only inside the controller daemon"
-                )));
-                continue;
-            }
             ActorCommand::Lease { reply, .. } => {
                 let _ = reply.send(Err(anyhow::anyhow!(
                     "relay connection leases are available only inside the controller daemon"

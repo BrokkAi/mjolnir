@@ -17,34 +17,6 @@ pub struct SuspendRelayReservation {
 }
 
 impl SuspendRelayReservation {
-    pub async fn check_actor_idle(&mut self) -> Result<()> {
-        if let ControllerRelayLease::Managed {
-            handle,
-            lease: Some(lease),
-        } = &mut self.lease
-        {
-            let lease_id = lease
-                .lease_id
-                .context("suspend lease is no longer active")?;
-            handle.check_suspend_lease_idle(lease_id).await?;
-        }
-        Ok(())
-    }
-
-    pub async fn commit_actor_closing(&mut self) -> Result<()> {
-        if let ControllerRelayLease::Managed {
-            handle,
-            lease: Some(lease),
-        } = &mut self.lease
-        {
-            let lease_id = lease
-                .lease_id
-                .context("suspend lease is no longer active")?;
-            handle.commit_suspend_lease_closing(lease_id).await?;
-        }
-        Ok(())
-    }
-
     pub async fn cancel(
         mut self,
         admission: &crate::recovery_gate::SessionAdmission,
