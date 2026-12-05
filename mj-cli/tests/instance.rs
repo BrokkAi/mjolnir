@@ -98,7 +98,8 @@ fn ssh_status_reports_closed_port_once() {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
     drop(listener);
-    let config = root.path().join("config/mjolnir/instances/closed");
+    // `dirs` ignores XDG_CONFIG_HOME on macOS, so name the directories directly.
+    let config = root.path().join("ssh-config");
     std::fs::create_dir_all(&config).unwrap();
     std::fs::write(
         config.join("config.toml"),
@@ -106,7 +107,10 @@ fn ssh_status_reports_closed_port_once() {
     )
     .unwrap();
     let output = mj_core::subprocess::run_with_input(
-        isolated_command(root.path()).args(["--instance", "closed", "daemon", "status"]),
+        isolated_command(root.path())
+            .env("MJ_CONFIG_DIR", &config)
+            .env("MJ_DATA_DIR", root.path().join("ssh-data"))
+            .args(["daemon", "status"]),
         &[],
     )
     .unwrap();
