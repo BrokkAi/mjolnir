@@ -5,14 +5,14 @@ use std::sync::{Barrier, Mutex};
 
 use anyhow::Result;
 
-#[cfg(unix)]
-use crate::controller::test_support::test_git;
 use crate::controller::test_support::{
-    FIXTURE_FETCH_URL, FixtureRemoteExecutor, IsolatedTest, RefusingExecutor,
-    checkout_with_network_remote, checkpoint_test_session, committed_repository, local_bundle,
-    managed_worktree_session, network_remote_for, raw_session_on, resume_compatibility_config,
-    test_name, write_checkpoint_archive_with_native_state, write_checkpoint_gate_archive,
+    FIXTURE_FETCH_URL, IsolatedTest, RefusingExecutor, checkout_with_network_remote,
+    checkpoint_test_session, committed_repository, local_bundle, managed_worktree_session,
+    network_remote_for, raw_session_on, resume_compatibility_config, test_name,
+    write_checkpoint_archive_with_native_state, write_checkpoint_gate_archive,
 };
+#[cfg(unix)]
+use crate::controller::test_support::{FixtureRemoteExecutor, test_git};
 use crate::controller::{Controller, SessionResumeOptions};
 use mj_checkpoint::archive::{GitCommandRunner, verify_archive_streaming};
 use mj_core::config::{
@@ -1531,64 +1531,72 @@ async fn a_local_checkout_resuming_into_a_container_preflights_its_conversion() 
                 .unwrap(),
                 bytes
             );
-            struct StopAtProvisioning;
-            impl CommandExecutor for StopAtProvisioning {
-                fn execute(&self, command: &CommandSpec) -> Result<CommandOutput> {
-                    assert_eq!(command.program, "podman");
-                    anyhow::bail!("reached destination provisioning")
-                }
-                fn execute_without_deadline(&self, command: &CommandSpec) -> Result<CommandOutput> {
-                    self.execute(command)
-                }
-                fn execute_with_stdin_without_deadline(
-                    &self,
-                    command: &CommandSpec,
-                    _: &mut (dyn std::io::Read + Send),
-                ) -> Result<CommandOutput> {
-                    self.execute(command)
-                }
-                fn cancellation_requested_without_deadline(&self) -> bool {
-                    false
-                }
-                fn pause_deadline(&self) -> mj_core::targets::DeadlinePause {
-                    mj_core::targets::DeadlinePause::none()
-                }
-            }
-            let accepted = std::sync::atomic::AtomicBool::new(false);
-            let loss = match super::super::environment::classify_target_loss(
-                &controller,
-                &session_id,
-                &RefusingExecutor("unexpected source probe"),
-            )
-            .unwrap()
+            // Local Podman provisioning is supported only on Linux; the conversion
+            // preflight and archive assertions above still run on other Unix hosts.
+            #[cfg(target_os = "linux")]
             {
-                super::super::environment::TargetLossClassification::Lost(loss) => *loss,
-                other => panic!("expected lost host: {other:?}"),
-            };
-            let outcome = crate::controller::test_support::worker_test_scope_async(
-                &session_id,
-                controller.resume_session_with_confirmed_loss(
+                struct StopAtProvisioning;
+                impl CommandExecutor for StopAtProvisioning {
+                    fn execute(&self, command: &CommandSpec) -> Result<CommandOutput> {
+                        assert_eq!(command.program, "podman");
+                        anyhow::bail!("reached destination provisioning")
+                    }
+                    fn execute_without_deadline(
+                        &self,
+                        command: &CommandSpec,
+                    ) -> Result<CommandOutput> {
+                        self.execute(command)
+                    }
+                    fn execute_with_stdin_without_deadline(
+                        &self,
+                        command: &CommandSpec,
+                        _: &mut (dyn std::io::Read + Send),
+                    ) -> Result<CommandOutput> {
+                        self.execute(command)
+                    }
+                    fn cancellation_requested_without_deadline(&self) -> bool {
+                        false
+                    }
+                    fn pause_deadline(&self) -> mj_core::targets::DeadlinePause {
+                        mj_core::targets::DeadlinePause::none()
+                    }
+                }
+                let accepted = std::sync::atomic::AtomicBool::new(false);
+                let loss = match super::super::environment::classify_target_loss(
+                    &controller,
                     &session_id,
-                    "codex",
-                    "podman",
-                    SessionResumeOptions {
-                        additional_mounts: None,
-                        resource_allocation: None,
-                        discard_queue: false,
-                    },
-                    None,
-                    Some(loss),
-                    &StopAtProvisioning,
-                    || accepted.store(true, std::sync::atomic::Ordering::SeqCst),
-                ),
-            )
-            .await;
-            assert!(accepted.load(std::sync::atomic::Ordering::SeqCst));
-            let error = outcome.unwrap_err();
-            assert!(
-                format!("{error:#}").contains("reached destination provisioning"),
-                "{error:#}"
-            );
+                    &RefusingExecutor("unexpected source probe"),
+                )
+                .unwrap()
+                {
+                    super::super::environment::TargetLossClassification::Lost(loss) => *loss,
+                    other => panic!("expected lost host: {other:?}"),
+                };
+                let outcome = crate::controller::test_support::worker_test_scope_async(
+                    &session_id,
+                    controller.resume_session_with_confirmed_loss(
+                        &session_id,
+                        "codex",
+                        "podman",
+                        SessionResumeOptions {
+                            additional_mounts: None,
+                            resource_allocation: None,
+                            discard_queue: false,
+                        },
+                        None,
+                        Some(loss),
+                        &StopAtProvisioning,
+                        || accepted.store(true, std::sync::atomic::Ordering::SeqCst),
+                    ),
+                )
+                .await;
+                assert!(accepted.load(std::sync::atomic::Ordering::SeqCst));
+                let error = outcome.unwrap_err();
+                assert!(
+                    format!("{error:#}").contains("reached destination provisioning"),
+                    "{error:#}"
+                );
+            }
         }
     }
 }
