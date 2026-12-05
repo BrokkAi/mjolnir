@@ -1535,15 +1535,18 @@ impl RuntimeState {
         let Some(operation) = operation else {
             return Ok(CancelLifecycleOutcome::NotRunning);
         };
-        if let Some(target) = target_operation_id.as_deref()
-            && operation.operation_id != target
-        {
+        use mj_core::state::move_machine::{CancelRecovery, cancel_recovery};
+        let recovery = cancel_recovery(target_operation_id.as_deref(), &operation);
+        if recovery == CancelRecovery::Stale {
+            let target = target_operation_id
+                .as_deref()
+                .expect("stale recovery has a target");
             bail!("Move {target} is no longer current for session {session_id}");
         }
-        if operation.is_resolved() {
+        if recovery == CancelRecovery::NotRunning {
             return Ok(CancelLifecycleOutcome::NotRunning);
         }
-        if operation.in_place && operation.phase == MovePhase::DispatchReleased {
+        if recovery == CancelRecovery::CompleteDispatchRelease {
             self.clear_fenced_move_recovery_for(session_id, Some(&operation.operation_id));
             if !self
                 .maybe_recover_fenced_in_place_move(
@@ -1562,7 +1565,7 @@ impl RuntimeState {
             );
             return Ok(CancelLifecycleOutcome::CompletingDispatchReleased);
         }
-        if operation.awaits_worker_reload() {
+        if recovery == CancelRecovery::SettleWorkerReload {
             self.clear_fenced_move_recovery_for(session_id, Some(&operation.operation_id));
             if !self
                 .maybe_recover_fenced_in_place_move(

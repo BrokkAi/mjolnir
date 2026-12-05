@@ -285,3 +285,32 @@ pub fn select_cancel_target<'a>(
         CancelTarget::NotRunning
     }
 }
+
+/// What a scoped cancellation may do after reloading the durable Move.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CancelRecovery {
+    Stale,
+    NotRunning,
+    CompleteDispatchRelease,
+    SettleWorkerReload,
+}
+
+pub fn cancel_recovery(
+    target: Option<&str>,
+    operation: &crate::state::MoveOperation,
+) -> CancelRecovery {
+    if target.is_some_and(|target| operation.operation_id != target) {
+        CancelRecovery::Stale
+    } else if operation.is_resolved() {
+        CancelRecovery::NotRunning
+    } else if operation.in_place && operation.phase == crate::state::MovePhase::DispatchReleased {
+        CancelRecovery::CompleteDispatchRelease
+    } else if operation.awaits_worker_reload() {
+        CancelRecovery::SettleWorkerReload
+    } else {
+        CancelRecovery::NotRunning
+    }
+}
+
+#[cfg(test)]
+mod model;
