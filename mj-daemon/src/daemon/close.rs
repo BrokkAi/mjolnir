@@ -510,23 +510,13 @@ impl RuntimeState {
                             .get(&session_id)
                             .context("unknown session")?;
                         let borrowed_child = !owns_environment && controller.state.subagents.contains_key(&session_id);
-                        let id = session_id.clone();
-                        let unsealed_move = blocking(move || mj_controller::database::load_move_operation(&id)).await?
-                            .as_ref().is_some_and(|op| op.phase == mj_core::state::MovePhase::Cancelled && !op.is_resolved() && !op.queue_admission_started);
-                        let recovery_past_admission = if invocation == SuspendInvocation::Recovery || (invocation == SuspendInvocation::Standalone && record.state == SessionState::Closing) {
-                            let id = session_id.clone();
-                            if (invocation == SuspendInvocation::Recovery && record.target.is_none()) || blocking(move || mj_controller::database::load_suspend_generation(&id)).await?.is_some() {
-                                true
-                            } else if !unsealed_move && record.target.is_some() {
-                                let executor = DaemonStageReportingExecutor::new(control.executor(), state.clone(), session_id.clone());
-                                executor.begin_resumable_work()?;
-                                let result = mj_core::runtime::off_async_worker(|| controller.suspend_recovery_worker_stopped(&session_id, &executor));
-                                executor.end_resumable_work("check suspend recovery worker state")?;
-                                result?
-                            } else { false }
-                        } else { false };
+                        // Closing durably records admission; recovery finishes teardown without
+                        // re-running fresh idle admission.
+                        let fresh_admission = !consent.interrupt
+                            && invocation != SuspendInvocation::Recovery
+                            && !matches!(record.state, SessionState::Closing | SessionState::Stopped);
                         let mut held_reservation = None;
-                        if !consent.interrupt && !recovery_past_admission && !matches!(record.state, SessionState::Stopped) {
+                        if fresh_admission {
                             if state.has_pending_startup_work(&session_id).await? {
                                 return Err(mj_core::refusal::Refusal::precondition("cannot suspend: session has queued startup prompts; retry later or pass --interrupt").into());
                             }
@@ -534,19 +524,23 @@ impl RuntimeState {
                             if blocking(move || mj_controller::database::session_has_undelivered_mailbox_events(&id)).await? {
                                 return Err(mj_core::refusal::Refusal::precondition("cannot suspend: session has undelivered mailbox events; retry later or pass --interrupt").into());
                             }
-                            let needs_worker = !unsealed_move && record.target.is_some() && (matches!(record.state, SessionState::Running | SessionState::Disconnected | SessionState::Checkpointing | SessionState::Closing) || (borrowed_child && record.state == SessionState::Error));
+                            let needs_worker = record.target.is_some() && (matches!(record.state, SessionState::Running | SessionState::Disconnected | SessionState::Checkpointing) || (borrowed_child && record.state == SessionState::Error));
                             if needs_worker {
                                 match mj_controller::controller::checkpoint::reserve_suspend_idle(&session_admission, &state.session_manager, &session_id).await {
                                     Ok(reservation) => held_reservation = Some(reservation),
                                     Err(error) => {
-                                        let stopped = if (invocation == SuspendInvocation::Recovery || record.state == SessionState::Closing || (borrowed_child && record.state == SessionState::Error)) && mj_controller::session_manager::worker_connect_needs_restart(&error) {
+                                        let confirmed_dead = if mj_controller::session_manager::worker_connect_needs_restart(&error) {
                                             let executor = DaemonStageReportingExecutor::new(control.executor(), state.clone(), session_id.clone());
                                             executor.begin_resumable_work()?;
-                                            let result = mj_core::runtime::off_async_worker(|| controller.suspend_recovery_worker_stopped(&session_id, &executor));
-                                            executor.end_resumable_work("check suspend recovery worker state")?;
-                                            result?
+                                            let result = mj_core::runtime::off_async_worker(|| controller.suspend_worker_confirmed_dead(&session_id, &executor));
+                                            executor.end_resumable_work("check suspend worker liveness")?;
+                                            match result {
+                                                Ok(dead) => dead,
+                                                Err(_) if !executor.cancellation_requested() => false,
+                                                Err(probe_error) => return Err(probe_error),
+                                            }
                                         } else { false };
-                                        if !stopped { return Err(error); }
+                                        if !confirmed_dead { return Err(error); }
                                     }
                                 }
                             }
@@ -630,7 +624,7 @@ impl RuntimeState {
                         #[cfg(all(test, unix))]
                         super::tests::suspend_before_enqueue_test_hook().await;
                         let _startup_enqueue = state.startup_enqueue.lock().await;
-                        if !consent.interrupt && !recovery_past_admission && !matches!(record.state, SessionState::Stopped)
+                        if fresh_admission
                             && state.has_pending_startup_work(&session_id).await? {
                             return Err(mj_core::refusal::Refusal::precondition("cannot suspend: session has queued startup prompts; retry later or pass --interrupt").into());
                         }
@@ -645,7 +639,7 @@ impl RuntimeState {
                             .await?;
                         }
                         let accepted_record = match state
-                            .persist_suspension_intent(&session_id, Some(&consent), accepted_origins, !consent.interrupt && !recovery_past_admission && !matches!(record.state, SessionState::Stopped))
+                            .persist_suspension_intent(&session_id, Some(&consent), accepted_origins, fresh_admission)
                             .await
                         {
                             Ok(previous) => { state.request_close(&session_id); previous },

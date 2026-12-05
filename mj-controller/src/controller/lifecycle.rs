@@ -1908,33 +1908,20 @@ impl Controller {
         Ok(reason.to_owned())
     }
 
-    /// Determine whether interrupted suspend recovery already stopped the worker.
-    pub fn suspend_recovery_worker_stopped(
+    /// Return whether the session's target worker is confirmed dead.
+    pub fn suspend_worker_confirmed_dead(
         &self,
         session_id: &str,
         executor: &(impl CommandExecutor + Sync),
     ) -> Result<bool> {
-        match self.state.checkout(session_id)? {
-            mj_core::state::Checkout::ManagedWorktree { .. }
-            | mj_core::state::Checkout::ManagedWorkspace
-            | mj_core::state::Checkout::Attached { .. } => {
-                let attempt = OriginDeltaSuspend::load(self, session_id, executor)?;
-                Ok(attempt.already_quiescent()
-                    || attempt.request_recorded()
-                    || attempt.live_worker_mode(executor)?.is_none())
-            }
-            mj_core::state::Checkout::Borrowed { .. } => {
-                let (backend, worker_root) = self.worker_placement(session_id)?;
-                let liveness = super::worker_binary::probe_worker_liveness(
-                    executor,
-                    &backend,
-                    session_id,
-                    &worker_root,
-                )?;
-                Ok(liveness.status == 0
-                    && String::from_utf8_lossy(&liveness.stdout).trim() == "dead")
-            }
-        }
+        let (backend, worker_root) = self.worker_placement(session_id)?;
+        let liveness = super::worker_binary::probe_worker_liveness(
+            executor,
+            &backend,
+            session_id,
+            &worker_root,
+        )?;
+        Ok(liveness.status == 0 && String::from_utf8_lossy(&liveness.stdout).trim() == "dead")
     }
 
     #[allow(clippy::too_many_arguments)] // Session ownership is an explicit capability.

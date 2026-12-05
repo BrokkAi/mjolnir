@@ -44,6 +44,9 @@ After this change, `mj suspend` (without an explicit `--interrupt` option) refus
 
 ## Decision Log
 
+- Decision: Option A1 uses `Closing` and recovery invocation as the boundary after fresh admission; retries finish through controller recovery without repeating idle or queue admission. Accept the rare daemon-crash window between target `ACCEPTED` and worker stop: `resume_origin` finishes recovery without reacquiring fresh admission, and final snapshot capture still enforces content-backed `SnapshotRefused::Untracked` before workspace retirement.
+  Date/Author: 2026-12-05 / user-approved.
+
 - Decision: Track live and finishing `mj-util` monitors inside `DurableRelay`'s process-local runtime state (alongside `reviewer_admissions`), and retire a finished monitor while recording its final wake in one serialized relay mutation.
   Rationale: Monitors never outlive a worker process, so keeping their active set in process-local relay state requires no relay snapshot schema migration while making it structurally impossible for a monitor exit to leave a zero-monitor, zero-wake window against idle admission. It also automatically protects idle worker upgrades (`ReserveIdle`) from killing active monitors.
   Date/Author: 2026-12-05 / parent agent.

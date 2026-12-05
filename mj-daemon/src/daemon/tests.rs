@@ -20531,7 +20531,11 @@ async fn dead_borrower_suspend_case(name: &str, initial: SessionState, recovery:
     mj_core::test_hooks::install_script_only_fake(
         &worker_root,
         "hel",
-        "#!/bin/sh\nprintf 'dead\\n'\n",
+        if name == "suspend_disconnected_alive_borrower" {
+            "#!/bin/sh\nprintf 'alive\\n'\n"
+        } else {
+            "#!/bin/sh\nprintf 'dead\\n'\n"
+        },
     );
     let workspace = mj_controller::database::create_workspace("Dead borrower").unwrap();
     let parent_id = "11111111111111111111111111111111";
@@ -20582,11 +20586,43 @@ async fn dead_borrower_suspend_case(name: &str, initial: SessionState, recovery:
     })
     .await
     .expect("dead borrower suspend must finish");
-    result.unwrap();
-    assert_eq!(
-        mj_controller::database::load_session_state(id).unwrap(),
-        Some(SessionState::Stopped)
-    );
+    if name == "suspend_disconnected_alive_borrower" {
+        assert!(result.is_err());
+        assert_eq!(
+            mj_controller::database::load_session_state(id).unwrap(),
+            Some(SessionState::Disconnected)
+        );
+    } else {
+        result.unwrap();
+        assert_eq!(
+            mj_controller::database::load_session_state(id).unwrap(),
+            Some(SessionState::Stopped)
+        );
+    }
+}
+
+// Hard-won: #1765: fresh disconnected suspend proceeds only when the worker is confirmed dead.
+#[cfg(unix)]
+#[tokio::test]
+async fn suspend_disconnected_dead_borrower() {
+    dead_borrower_suspend_case(
+        "suspend_disconnected_dead_borrower",
+        SessionState::Disconnected,
+        false,
+    )
+    .await;
+}
+
+// Hard-won: #1765: fresh disconnected suspend must not guess that an alive worker is dead.
+#[cfg(unix)]
+#[tokio::test]
+async fn suspend_disconnected_alive_borrower() {
+    dead_borrower_suspend_case(
+        "suspend_disconnected_alive_borrower",
+        SessionState::Disconnected,
+        false,
+    )
+    .await;
 }
 
 // Hard-won: #1765: interrupted borrower Closing must recover a dead worker.
@@ -22057,6 +22093,15 @@ async fn atomic_suspend_stand_in_case(name: &'static str, scenario: &str) {
             config_options: Vec::new(),
         })
         .unwrap();
+    if scenario == "borrow-sealed" {
+        relay
+            .record_observation(mj_core::relay::RelayObservation::Closed)
+            .unwrap();
+        assert_eq!(
+            relay.operational_state().execution,
+            mj_core::relay::RelayExecutionState::Closed
+        );
+    }
     let relay = Arc::new(std::sync::Mutex::new(relay));
     let held = Arc::new(AtomicBool::new(false));
     let reserves = Arc::new(std::sync::atomic::AtomicUsize::new(0));
@@ -22213,7 +22258,7 @@ async fn atomic_suspend_stand_in_case(name: &'static str, scenario: &str) {
         target: mj_core::state::ManagedWorktreeTarget::Local,
     }));
     record.no_project_memory = true;
-    if scenario == "borrow-monitor" {
+    if scenario == "borrow-monitor" || scenario == "borrow-sealed" {
         let mut parent = record.clone();
         parent.id = "borrow-parent".into();
         parent.target = Some(Box::new(mj_core::state::TargetLocator::LocalBare {
@@ -22222,7 +22267,11 @@ async fn atomic_suspend_stand_in_case(name: &'static str, scenario: &str) {
         parent.managed_worktree = None;
         mj_controller::database::save_session(&parent).unwrap();
         record.managed_worktree = None;
-        record.state = SessionState::Error;
+        record.state = if scenario == "borrow-sealed" {
+            SessionState::Closing
+        } else {
+            SessionState::Error
+        };
         let relation = runtime_test_subagent(ID, &parent.id);
         mj_controller::database::save_subagent_session(&record, &relation).unwrap();
     } else {
@@ -22277,6 +22326,18 @@ async fn atomic_suspend_stand_in_case(name: &'static str, scenario: &str) {
         Vec::new(),
         Controller::load,
     ));
+    if scenario == "borrow-sealed" {
+        state.recover_suspension(ID.into()).await.unwrap();
+        assert_eq!(
+            mj_controller::database::load_session_state(ID).unwrap(),
+            Some(SessionState::Stopped)
+        );
+        assert_eq!(reserves.load(Ordering::SeqCst), 0);
+        channels.shutdown.shutdown().await.unwrap();
+        server.abort();
+        let _ = server.await;
+        return;
+    }
     let reached = Arc::new(tokio::sync::Notify::new());
     let resume = Arc::new(tokio::sync::Notify::new());
     if scenario == "mail" {
@@ -22503,6 +22564,13 @@ async fn atomic_suspend_stand_in_case(name: &'static str, scenario: &str) {
     server.abort();
     let _ = server.await;
     drop(remote_parent);
+}
+
+// Hard-won: #1765: a sealed borrower relay must not be reserved again during recovery.
+#[cfg(unix)]
+#[tokio::test]
+async fn suspend_sealed_borrower_close_recovery() {
+    atomic_suspend_stand_in_case("suspend_sealed_borrower_close_recovery", "borrow-sealed").await;
 }
 
 // Hard-won: #1765: Closing rejects startup work before teardown.
