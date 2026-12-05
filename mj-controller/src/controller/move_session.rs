@@ -501,9 +501,10 @@ pub fn record_finished_move_recovery(
 
 /// Before a destination owns any work, its delegation policy can be changed
 /// independently of the captured files and the agreed placement.
-use mj_core::state::move_machine::{failed_move_has_only_its_source, retry_move_operation};
-#[cfg(test)]
-use mj_core::state::move_machine::{matches_move_retry_selection, move_needs_fresh_capture};
+use mj_core::state::move_machine::{
+    failed_move_has_only_its_source, matches_move_retry_selection, move_needs_fresh_capture,
+    retry_move_operation,
+};
 
 fn move_checkpoint_retained(operation: &MoveOperation) -> Result<bool> {
     Ok(operation.checkpoint_retained()

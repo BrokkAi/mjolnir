@@ -384,3 +384,15 @@ pub fn move_needs_fresh_capture(
             .zip(operation.source_target.as_ref())
             .is_some_and(|(current, original)| current.same_resource(original))
 }
+
+/// A completed lifecycle receipt answers only the same replay; a new request
+/// must not inherit the old operation's ownership.
+pub fn completed_receipt_is_superseded(
+    active_running: bool,
+    fresh_request: bool,
+    same_kind: bool,
+    same_key: bool,
+    always_fresh: bool,
+) -> bool {
+    !active_running && (fresh_request || !same_kind || !same_key || always_fresh)
+}

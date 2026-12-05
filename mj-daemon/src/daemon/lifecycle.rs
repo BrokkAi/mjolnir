@@ -570,14 +570,16 @@ impl RuntimeState {
             // An Unpark has no replay key. A later wake of a parked child
             // retries even when the previous caller dropped its result.
             let completed_other_request = lifecycle.get(&session_id).is_some_and(|active| {
-                !active.is_running()
-                    && (mode == AdmissionMode::FreshRequest
-                        || active.kind != kind
-                        || active.request_key != request_key
-                        || matches!(
-                            kind,
-                            LifecycleKind::Unpark | LifecycleKind::UpgradeContainer
-                        ))
+                mj_core::state::move_machine::completed_receipt_is_superseded(
+                    active.is_running(),
+                    mode == AdmissionMode::FreshRequest,
+                    active.kind == kind,
+                    active.request_key == request_key,
+                    matches!(
+                        kind,
+                        LifecycleKind::Unpark | LifecycleKind::UpgradeContainer
+                    ),
+                )
             });
             if completed_other_request {
                 ensure!(
