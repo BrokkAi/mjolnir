@@ -612,10 +612,40 @@ impl RuntimeState {
                             && matches!(accepted_record.state, SessionState::Running | SessionState::Disconnected | SessionState::Checkpointing | SessionState::Parked)
                         {
                             let executor = DaemonStageReportingExecutor::new(control.executor(), state.clone(), session_id.clone());
-                            executor.begin_resumable_work()?;
-                            let recorded = mj_core::runtime::off_async_worker(|| controller.record_origin_delta_suspend_acceptance(&session_id, &executor.shutdown_only()));
-                            executor.end_resumable_work("record managed clone suspend acceptance")?;
-                            recorded?;
+                            // The accepted origins must survive a crash after the
+                            // target records ACCEPTED, so the durable row comes first.
+                            let recorded = match executor.begin_resumable_work() {
+                                Err(error) => Err(error),
+                                Ok(()) => {
+                                    let recorded = mj_core::runtime::off_async_worker(|| controller.record_origin_delta_suspend_acceptance(&session_id, &executor.shutdown_only()));
+                                    executor.end_resumable_work("record managed clone suspend acceptance").and(recorded)
+                                }
+                            };
+                            if let Err(error) = recorded {
+                                if !executor.shutdown_interrupted() {
+                                    let cleared = match executor.begin_resumable_work() {
+                                        Err(error) => Err(error),
+                                        Ok(()) => {
+                                            let cleared = mj_core::runtime::off_async_worker(|| controller.clear_origin_delta_suspend_acceptance(&session_id, &executor.shutdown_only()));
+                                            executor.end_resumable_work("clear failed suspend acceptance").and(cleared)
+                                        }
+                                    };
+                                    if let Err(cleanup) = cleared {
+                                        return Err(error.context(format!("failed to clear target Suspend acceptance; session remains Closing: {cleanup:#}")));
+                                    }
+                                    if executor.shutdown_interrupted() {
+                                        return Err(error);
+                                    }
+                                    let previous = accepted_record.clone();
+                                    let rollback = blocking(move || mj_controller::database::rollback_suspension_acceptance(&previous, invocation == SuspendInvocation::Parent)).await;
+                                    if let Err(rollback) = rollback {
+                                        return Err(error.context(format!("failed to restore session after Suspend acceptance failed: {rollback:#}")));
+                                    }
+                                    state.reload_controller().await?;
+                                    state.publish_revision();
+                                }
+                                return Err(error);
+                            }
                         }
                         accepted.send_replace(Some(Ok(())));
                         let outcome = Box::pin(state.suspend_admitted(

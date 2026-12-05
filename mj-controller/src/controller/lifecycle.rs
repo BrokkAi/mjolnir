@@ -2017,6 +2017,15 @@ impl Controller {
         Ok(())
     }
 
+    pub fn clear_origin_delta_suspend_acceptance(
+        &self,
+        session_id: &str,
+        executor: &(impl CommandExecutor + Sync),
+    ) -> Result<()> {
+        let (backend, _) = self.worker_placement(session_id)?;
+        origin_delta::clear_suspend_records_at_target(&backend, session_id, executor)
+    }
+
     /// Checkpoint, ask the harness to close, and only then tear down the exact
     /// provisioned target. Checkpoint failure is deliberately non-destructive,
     /// except when the checkpoint's worker restart left no live worker: that
@@ -2416,11 +2425,16 @@ impl Controller {
                     && (!attempt.accepted()
                         || (before_close.is_none() && !attempt.request_recorded()))
                 {
+                    let accepted_origins = if let Some((operation, _)) = move_intent.as_ref() {
+                        operation.accepted_origins.clone()
+                    } else {
+                        crate::database::load_closing_accepted_origins(session_id)?
+                    };
                     self.check_origin_delta_preflight(
                         session_id,
                         consent,
                         capture_consent.move_keep.as_ref(),
-                        None,
+                        (!accepted_origins.is_empty()).then_some(&accepted_origins),
                         executor,
                     )?;
                 }

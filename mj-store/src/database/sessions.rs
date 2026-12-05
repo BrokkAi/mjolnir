@@ -1718,6 +1718,34 @@ pub fn load_closing_accepted_origins(
         .unwrap_or_default())
 }
 
+/// Undo acceptance that failed before the target stop was accepted.
+pub fn rollback_suspension_acceptance(previous: &SessionRecord, parent: bool) -> Result<()> {
+    let previous = previous.clone();
+    submit_database_write("rollback suspension acceptance", move |connection| {
+        validate_session_record(&previous)?;
+        let tx = connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let state: String = tx.query_row(
+            "SELECT state FROM sessions WHERE session_id=?1",
+            [&previous.id],
+            |row| row.get(0),
+        )?;
+        ensure!(state == "closing", "suspension no longer owns the session");
+        update_lifecycle_fields(&tx, &previous)?;
+        tx.execute(
+            "UPDATE session_moves SET close_requested_operation_id=NULL WHERE session_id=?1",
+            [&previous.id],
+        )?;
+        if parent {
+            ensure!(tx.execute(
+                "UPDATE subagent_sessions SET record_json=json_remove(record_json, '$.resume_with_parent') WHERE child_session_id=?1",
+                [&previous.id],
+            )? == 1, "unknown sub-agent session {}", previous.id);
+        }
+        tx.commit()?;
+        Ok(())
+    })
+}
+
 pub fn save_failed_close(
     session: &SessionRecord,
     preserve_close_intent: bool,

@@ -1040,7 +1040,8 @@ pub(in crate::database) mod tests {
             return;
         }
         let _writer = install_isolated_test_writer();
-        let session = super::super::tests::session("scoped-move", "project");
+        let mut session = super::super::tests::session("scoped-move", "project");
+        session.state = SessionState::Running;
         crate::database::save_session(&session).unwrap();
         let mut first = operation(&session);
         first.operation_id = "move-first".into();
@@ -1076,6 +1077,36 @@ pub(in crate::database) mod tests {
         request_move_cancellation_for_operation(&session.id, "move-second").unwrap();
         let saved = load_move_operation(&session.id).unwrap().unwrap();
         assert!(saved.cancellation_requested);
+
+        let mut closing = session.clone();
+        closing.state = SessionState::Closing;
+        crate::database::save_suspension_intent_with_origins(
+            &closing,
+            None,
+            Some(&Default::default()),
+            [(
+                "repo".into(),
+                mj_core::relay::protocol::AcceptedOrigin::NoOrigin,
+            )]
+            .into_iter()
+            .collect(),
+        )
+        .unwrap();
+        assert!(move_has_close_request(&session.id, "move-second").unwrap());
+        crate::database::rollback_suspension_acceptance(&session, false).unwrap();
+        assert_eq!(
+            crate::database::load_session_record(&session.id)
+                .unwrap()
+                .unwrap()
+                .state,
+            SessionState::Running
+        );
+        assert!(
+            crate::database::load_closing_consent(&session.id)
+                .unwrap()
+                .is_none()
+        );
+        assert!(!move_has_close_request(&session.id, "move-second").unwrap());
     }
 
     #[test]
