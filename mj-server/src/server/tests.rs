@@ -3909,6 +3909,33 @@ async fn conversation_endpoint_rejects_cached_transcript_during_transition() {
 }
 
 #[tokio::test]
+async fn viewer_suspend_dispatches_interrupt_and_discard_all() {
+    let (app, mut actions, _, _) = app();
+    let cookie = login_cookie(&app).await;
+    let response = mj_core::runtime::spawn(app.oneshot(
+        Request::post("/api/v1/actions")
+            .header(COOKIE, cookie)
+            .header(CONTENT_TYPE, "application/json")
+            .body(Body::from(r#"{"action":"suspend","session_id":"session-1","interrupt":true,"discard_untracked":"Any"}"#))
+            .unwrap(),
+    ));
+    let request = actions.recv().await.unwrap();
+    assert!(matches!(
+        request.action,
+        ControllerAction::Suspend {
+            interrupt: true,
+            discard_untracked: mj_core::suspend_consent::UntrackedConsent::Any,
+            ..
+        }
+    ));
+    request.reply.send(ActionOutcome::accepted()).unwrap();
+    assert_eq!(
+        response.await.unwrap().unwrap().status(),
+        StatusCode::ACCEPTED
+    );
+}
+
+#[tokio::test]
 async fn viewer_turn_control_preserves_an_exact_restart_target() {
     let (app, mut actions, _, _) = app();
     let cookie = login_cookie(&app).await;
