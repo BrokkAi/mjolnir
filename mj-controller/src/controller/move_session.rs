@@ -3792,8 +3792,7 @@ impl Controller {
                         "ready destination does not match the move intent");
                     operation.destination_target = session.target.clone().map(|v| *v);
                     operation.destination_native_session_id = session.native_session_id.clone();
-                    operation.queue_admission_started = true;
-                    operation.phase = MovePhase::DestinationOwns;
+                    mj_core::state::move_machine::step(&mut operation, mj_core::state::move_machine::Event::DestinationReady);
                     crate::database::commit_move_destination_owns(&operation, &session)?;
                     self.retire_move_source_if_needed(&mut operation, executor)?;
                     restore_move_queue_hold(&operation);
@@ -4967,7 +4966,7 @@ impl Controller {
                 !executor.cancellation_requested(),
                 "move cancelled after source capture; snapshot and source environment retained"
             );
-            operation.phase = MovePhase::Transferring;
+            mj_core::state::move_machine::step(operation, mj_core::state::move_machine::Event::CapturePublished);
             operation.updated_at = now();
             crate::database::save_move_operation(operation)?;
             executor.reserve_move_destination();
@@ -5073,8 +5072,7 @@ impl Controller {
             operation.destination_target = destination.target.clone().map(|v| *v);
             operation.destination_native_session_id = destination.native_session_id.clone();
             // Single-transaction commit point: DestinationOwns + session placement.
-            operation.phase = MovePhase::DestinationOwns;
-            operation.queue_admission_started = true;
+            mj_core::state::move_machine::step(operation, mj_core::state::move_machine::Event::DestinationReady);
             operation.updated_at = now();
             crate::database::commit_move_destination_owns(operation, &destination)?;
 
@@ -5083,7 +5081,7 @@ impl Controller {
         }
         restore_move_queue_hold(operation);
         self.admit_move_queue(operation, executor).await?;
-        operation.phase = MovePhase::QueueAdmitted;
+        mj_core::state::move_machine::step(operation, mj_core::state::move_machine::Event::QueueAdmitted);
         operation.updated_at = now();
         crate::database::save_move_operation(operation)?;
         Ok(())
@@ -5120,7 +5118,10 @@ impl Controller {
             executor.end_resumable_work("record Move source retirement")?;
             retired?;
         }
-        operation.phase = MovePhase::SourceRetired;
+        mj_core::state::move_machine::step(
+            operation,
+            mj_core::state::move_machine::Event::SourceRetired,
+        );
         operation.updated_at = now();
         crate::database::commit_move_source_retired(operation)?;
         Ok(())

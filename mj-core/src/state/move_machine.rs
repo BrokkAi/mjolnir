@@ -177,3 +177,26 @@ pub fn recovery_needs_final_capture_probe(
         && operation.phase == crate::state::MovePhase::Capturing
         && session == SessionState::Closing
 }
+
+/// Cross-target transitions after the corresponding effect succeeds. The
+/// caller persists the returned operation together with any coupled record.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Event {
+    CapturePublished,
+    DestinationReady,
+    SourceRetired,
+    QueueAdmitted,
+}
+
+pub fn step(operation: &mut crate::state::MoveOperation, event: Event) {
+    use crate::state::MovePhase;
+    match event {
+        Event::CapturePublished => operation.phase = MovePhase::Transferring,
+        Event::DestinationReady => {
+            operation.phase = MovePhase::DestinationOwns;
+            operation.queue_admission_started = true;
+        }
+        Event::SourceRetired => operation.phase = MovePhase::SourceRetired,
+        Event::QueueAdmitted => operation.phase = MovePhase::QueueAdmitted,
+    }
+}
