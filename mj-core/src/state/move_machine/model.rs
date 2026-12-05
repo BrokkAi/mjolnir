@@ -989,3 +989,100 @@ fn suspend_supersedes_booting_destination_mutant() {
         checker.assert_any_discovery("booting_destination_not_superseded")
     );
 }
+
+#[derive(Clone, Debug, Hash, PartialEq, Eq)]
+struct FailedHoldState {
+    restart: bool,
+    repaired: bool,
+    hold_present: bool,
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum FailedHoldAction {
+    Restart,
+    Repair,
+}
+struct FailedHoldModel {
+    mutant: bool,
+}
+impl Model for FailedHoldModel {
+    type State = FailedHoldState;
+    type Action = FailedHoldAction;
+    fn init_states(&self) -> Vec<Self::State> {
+        vec![FailedHoldState {
+            restart: false,
+            repaired: false,
+            hold_present: true,
+        }]
+    }
+    fn actions(&self, s: &Self::State, actions: &mut Vec<Self::Action>) {
+        if !s.restart {
+            actions.push(FailedHoldAction::Restart);
+        }
+        if !s.repaired {
+            actions.push(FailedHoldAction::Repair);
+        }
+    }
+    fn next_state(&self, s: &Self::State, action: Self::Action) -> Option<Self::State> {
+        let mut n = s.clone();
+        match action {
+            FailedHoldAction::Restart => n.restart = true,
+            FailedHoldAction::Repair => {
+                let mut op = operation("original");
+                op.phase = crate::state::MovePhase::Failed;
+                op.in_place_state = crate::state::InPlaceMoveState::Unfenced;
+                let hold = crate::relay::InPlaceMoveHold {
+                    operation_id: "original".into(),
+                    captured_pending_command_ids: vec![],
+                    harness_restarted: true,
+                    reload_phase: Some(crate::relay::InPlaceReloadPhase::FailedAfterCommit {
+                        message: "failed".into(),
+                    }),
+                };
+                let decision = if self.mutant {
+                    OrphanedInPlaceMoveHoldAction::KeepUnsettled {
+                        operation_id: "original".into(),
+                    }
+                } else {
+                    classify_orphaned_in_place_move_hold(&hold, Some(&op))
+                };
+                n.hold_present = !matches!(decision, OrphanedInPlaceMoveHoldAction::Release { .. });
+                n.repaired = true;
+            }
+        }
+        Some(n)
+    }
+    fn properties(&self) -> Vec<Property<Self>> {
+        vec![
+            Property::always("failed_reload_hold_settles", |_, s: &FailedHoldState| {
+                !s.repaired || !s.hold_present
+            }),
+            Property::always("terminal_is_settled", |model, s: &FailedHoldState| {
+                !crate::model_check::is_terminal(model, s)
+                    || (s.restart && s.repaired && !s.hold_present)
+            }),
+        ]
+    }
+}
+#[test]
+fn failed_reload_hold_repair_and_restart_model() {
+    let model = FailedHoldModel { mutant: false };
+    crate::model_check::assert_acyclic(&model);
+    let checker = model.checker().spawn_bfs().join();
+    println!(
+        "{} states ({} unique)",
+        checker.state_count(),
+        checker.unique_state_count()
+    );
+    checker.assert_properties();
+}
+#[test]
+fn failed_reload_hold_outlives_settlement_mutant() {
+    let checker = FailedHoldModel { mutant: true }
+        .checker()
+        .spawn_bfs()
+        .join();
+    println!(
+        "{:?}",
+        checker.assert_any_discovery("failed_reload_hold_settles")
+    );
+}
