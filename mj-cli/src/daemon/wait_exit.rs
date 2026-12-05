@@ -71,7 +71,7 @@ fn waiter_start_observation(file: &std::fs::File, path: &Path) -> Result<WaiterS
 
 pub(crate) fn run(args: DaemonWaitExitArgs) -> Result<()> {
     // Legacy direct waiters have no ID and retain their prior behavior.
-    let _lock = if let Some(id) = args.launch_id.as_deref() {
+    if let Some(id) = args.launch_id.as_deref() {
         anyhow::ensure!(
             mj_core::daemon_exit::valid_launch_id(id),
             "invalid daemon launch ID"
@@ -99,14 +99,16 @@ pub(crate) fn run(args: DaemonWaitExitArgs) -> Result<()> {
             WaiterDecision::Spawn => {}
             WaiterDecision::RecordExit => unreachable!("waiter has not spawned"),
         }
-        let file = file.expect("acquired waiter file");
-        let lock = mj_core::file_lock::FileLock::new(file);
-        writeln!(&mut lock.file(), "{}", std::process::id())
-            .context("write daemon exit waiter pid")?;
-        Some(lock)
-    } else {
-        None
-    };
+        let mut file = file.expect("acquired waiter file");
+        let written = writeln!(file, "{}", std::process::id())
+            .and_then(|()| file.flush())
+            .context("write daemon exit waiter pid");
+        // This subcommand exits when run returns. File handles are non-inheritable
+        // across exec, so leaking this one holds the lock until process exit
+        // without leaving it in the daemon or its children.
+        std::mem::forget(file);
+        written?;
+    }
 
     let (program, child_args) = args
         .command
@@ -227,6 +229,114 @@ pub(crate) fn run(args: DaemonWaitExitArgs) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn waiter_lock_lives_until_exit_and_is_not_inherited_by_child() {
+        use std::process::Stdio;
+        use std::time::{Duration, Instant};
+
+        const CHILD: &str = "MJ_TEST_WAITER_LOCK_LIFETIME";
+        const TEST: &str =
+            "daemon::wait_exit::tests::waiter_lock_lives_until_exit_and_is_not_inherited_by_child";
+        let id = "c".repeat(64);
+        if let Some(root) = std::env::var_os(CHILD) {
+            let root = PathBuf::from(root);
+            run(DaemonWaitExitArgs {
+                exit_dir: root.join("daemon-exits"),
+                launch_id: Some(id),
+                clean_environment: false,
+                keep_env: Vec::new(),
+                command: vec![
+                    "/bin/sh".into(),
+                    "-c".into(),
+                    "/bin/sh -c 'echo $$ > \"$MJ_TEST_WAITER_LOCK_LIFETIME/grandchild.pid\"; exec /bin/sleep 60' </dev/null >/dev/null 2>&1 & exit 0".into(),
+                ],
+            })
+            .unwrap();
+            std::fs::write(root.join("run-returned"), b"ready").unwrap();
+            loop {
+                std::thread::park();
+            }
+        }
+
+        struct Fixture {
+            waiter: std::process::Child,
+            grandchild_pid: PathBuf,
+        }
+        impl Drop for Fixture {
+            fn drop(&mut self) {
+                let _ = self.waiter.kill();
+                let _ = self.waiter.wait();
+                if let Ok(pid) = std::fs::read_to_string(&self.grandchild_pid)
+                    && let Ok(pid) = pid.trim().parse::<libc::pid_t>()
+                    && pid > 0
+                {
+                    // SAFETY: the PID belongs to this test's sleeping child.
+                    unsafe { libc::kill(pid, libc::SIGKILL) };
+                    for _ in 0..200 {
+                        if !mj_client::daemon::process_is_alive(pid as u32) {
+                            break;
+                        }
+                        std::thread::sleep(Duration::from_millis(10));
+                    }
+                }
+            }
+        }
+
+        let directory = tempfile::tempdir().unwrap();
+        let layout = mj_core::config::DataLayout::at(directory.path());
+        std::fs::create_dir_all(layout.daemon_launches_dir()).unwrap();
+        let path = layout.daemon_launch_waiter_lock(&id);
+        std::fs::File::create(&path).unwrap();
+        let mut command = Command::new(std::env::current_exe().unwrap());
+        command
+            .args(["--exact", TEST])
+            .env(CHILD, directory.path())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        let mut fixture = Fixture {
+            waiter: mj_core::subprocess::spawn_child(&mut command).unwrap(),
+            grandchild_pid: directory.path().join("grandchild.pid"),
+        };
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !directory.path().join("run-returned").exists()
+            || !std::fs::read_to_string(&fixture.grandchild_pid)
+                .is_ok_and(|pid| pid.trim().parse::<u32>().is_ok())
+        {
+            assert!(
+                fixture.waiter.try_wait().unwrap().is_none(),
+                "waiter exited early"
+            );
+            assert!(
+                Instant::now() < deadline,
+                "waiter fixture did not become ready"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let grandchild: u32 = std::fs::read_to_string(&fixture.grandchild_pid)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        assert!(mj_client::daemon::process_is_alive(grandchild));
+        let probe = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&path)
+            .unwrap();
+        assert!(matches!(
+            probe.try_lock(),
+            Err(std::fs::TryLockError::WouldBlock)
+        ));
+        fixture.waiter.kill().unwrap();
+        fixture.waiter.wait().unwrap();
+        assert!(mj_client::daemon::process_is_alive(grandchild));
+        probe
+            .try_lock()
+            .expect("daemon child retained the waiter lock");
+        probe.unlock().unwrap();
+    }
 
     #[cfg(unix)]
     #[test]
