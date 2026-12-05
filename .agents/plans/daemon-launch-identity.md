@@ -170,7 +170,15 @@ Properties:
 - Late waiters are harmless: a waiter of an ended launch never leads to a serving daemon. No design can stop the systemd manager from starting an accepted unit after stop has returned; this property is the guarantee that remains.
 - No livelock: `model_check::assert_acyclic`.
 - Everyone settles: in every terminal state, a started stop has returned, a live client has reported ready or failed, and no waiter is blocked. Use `always(!is_terminal || settled)`. The readiness deadline is enabled only while the outcome is truly unknowable, meaning the manager is unreachable and the client has no waiter it can observe directly. Any other wait the client cannot leave is then reported as unsettled.
-- Launch succeeds: in a terminal state where no fault hit the client or a waiter it spawned itself, the client reports ready.
+- Launch succeeds: in every terminal state, a live client has reported ready, unless a fault hit a process that the client knowingly relies on. Those processes are:
+  - the client itself;
+  - a waiter the client spawned itself;
+  - a systemd waiter whose acceptance systemd confirmed to the client (an Accepted outcome);
+  - a daemon started by one of those waiters.
+
+  Faults anywhere else must not prevent success: a lost systemd reply, an unreachable manager, a late systemd start, and any fault on a systemd waiter whose acceptance the client never learned, or on that waiter's daemon. A daemon that a fenced or late launch starts, and that holds the store lock briefly, is such a fault source too. If it makes the client's own daemon exit 75, that is a violation.
+
+  A policy can fail this property by design. For example, Ask again fails it when the manager never answers and systemd had not in fact accepted the unit. Report such a failure with its trace as a result for that policy; it is not a reason to stop.
 
 Candidate policies for an Unknown outcome with an unreachable manager, compared in the model:
 
@@ -249,3 +257,4 @@ No new crates. Uses `mj_core::file_lock::FileLock`. Milestone 4 adds the module 
 ## Revision notes
 
 - 2026-12-05: added Milestone 4 after review round 7, at the user's request for a structural fix instead of three separate patches. It also adds two decisions, two discoveries (`DaemonIdentity` rejects unknown fields; the store lock is non-blocking), new progress entries and the model's acceptance check. The earlier decision that a same-launch fallback queues is now under test as a mutant and will be replaced if the model confirms the one-waiter design.
+- 2026-12-05: redefined "Launch succeeds". As first written, a crash of the client's own daemon violated it (found by the Part A implementer before any code was written). It now names the processes the client relies on, and states that a policy failing it by design is a result to report. The worktree now merges origin/master, so the relay steering model referenced above is present.
