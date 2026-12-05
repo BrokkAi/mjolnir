@@ -426,6 +426,15 @@ pub struct AdmissionInput {
     pub active_committed: bool,
 }
 
+/// A destroy waits for committed or teardown work instead of cancelling it.
+pub fn preemption_cancels_owner(
+    is_teardown: bool,
+    retiring_container: bool,
+    committed: bool,
+) -> bool {
+    !is_teardown && !retiring_container && !committed
+}
+
 pub fn lifecycle_preempts(person: bool, request: LifecycleRequest) -> bool {
     person
         && matches!(

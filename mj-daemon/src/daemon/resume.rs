@@ -1348,9 +1348,11 @@ impl LifecyclePreemption {
         let restart_intent = active.restart_intent.clone();
         // A committed close is a teardown too: its checkpoint is sealed or
         // about to be, and cancelling it only strands the target (#1218).
-        let tearing_down = active.kind.is_teardown()
-            || matches!(active.phase, LifecyclePhase::RetiringContainer)
-            || active.control.is_committed();
+        let tearing_down = !mj_core::state::move_machine::preemption_cancels_owner(
+            active.kind.is_teardown(),
+            matches!(active.phase, LifecyclePhase::RetiringContainer),
+            active.control.is_committed(),
+        );
         // A teardown already under way is the fact this destroy wants, so
         // it is waited for, not cancelled half way: cancelling it is what
         // left a sub-agent's destroy "cancelled before its parent" when

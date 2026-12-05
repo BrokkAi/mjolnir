@@ -1559,6 +1559,9 @@ struct CompositeState {
     destination_running: bool,
     destination_owned: bool,
     wrong_ready_identity: bool,
+    recovered_starting_before_ready: bool,
+    preempted_committed: bool,
+    missed_uncommitted_preemption: bool,
     queue_started: bool,
     queue_finished: bool,
     queue_store_mask: u8,
@@ -1591,6 +1594,7 @@ enum CompositeAction {
     Capture,
     CaptureFails,
     Transfer,
+    StartDestination,
     Ready,
     Commit,
     Retire,
@@ -1625,6 +1629,7 @@ struct CompositeModel {
     ignore_queue_refusal: bool,
     allow_pending_lifecycle: bool,
     teardown_mutant: u8,
+    cancel_committed_preemption: bool,
 }
 impl CompositeModel {
     fn stage(phase: crate::state::MovePhase) -> u8 {
@@ -1687,6 +1692,9 @@ impl Model for CompositeModel {
                 destination_running: false,
                 destination_owned: false,
                 wrong_ready_identity: false,
+                recovered_starting_before_ready: false,
+                preempted_committed: false,
+                missed_uncommitted_preemption: false,
                 queue_started: false,
                 queue_finished: false,
                 queue_store_mask: 0,
@@ -1718,7 +1726,7 @@ impl Model for CompositeModel {
             actions.push(CompositeAction::DestinationReachable);
         }
         if s.recovering {
-            if s.stage == 3 && !s.wrong_ready_identity {
+            if s.stage == 3 && s.destination_running && !s.wrong_ready_identity {
                 actions.push(CompositeAction::WrongReadyIdentity);
             }
             if s.source_reachable && s.destination_reachable {
@@ -1792,7 +1800,10 @@ impl Model for CompositeModel {
             1 if s.source_reachable && s.destination_reachable => {
                 actions.push(CompositeAction::Transfer)
             }
-            2 if s.destination_reachable => actions.push(CompositeAction::Ready),
+            2 if s.destination_reachable => actions.push(CompositeAction::StartDestination),
+            3 if s.destination_reachable && !s.destination_running => {
+                actions.push(CompositeAction::Ready)
+            }
             3 if s.destination_reachable => actions.push(CompositeAction::Commit),
             4 if s.source_reachable => actions.push(CompositeAction::Retire),
             5 if s.destination_reachable => {
@@ -1846,11 +1857,11 @@ impl Model for CompositeModel {
                 step(&mut op, Event::RestoreStarted);
                 n.stage = Self::stage(op.phase);
             }
-            CompositeAction::Ready => {
+            CompositeAction::StartDestination => {
                 step(&mut op, Event::DestinationStarting);
-                n.destination_running = true;
                 n.stage = Self::stage(op.phase);
             }
+            CompositeAction::Ready => n.destination_running = true,
             CompositeAction::Commit => {
                 step(&mut op, Event::DestinationReady);
                 n.queue_started = op.queue_admission_started && !self.omit_queue_lock;
@@ -2025,7 +2036,7 @@ impl Model for CompositeModel {
                         person: request != LifecycleRequest::ChildHandback,
                         first: true,
                         active_automatic: false,
-                        active_committed: false,
+                        active_committed: s.destination_owned,
                     });
                     n.lifecycle_waiting = matches!(
                         admission,
@@ -2036,7 +2047,16 @@ impl Model for CompositeModel {
                     .then_some(request);
                     n.lifecycle_done = admission == ContendedAdmission::Refuse;
                     if admission == ContendedAdmission::Preempt {
-                        n.cancel_requested = true;
+                        let cancel = preemption_cancels_owner(
+                            false,
+                            false,
+                            s.destination_owned && !self.cancel_committed_preemption,
+                        );
+                        n.missed_uncommitted_preemption = !s.destination_owned && !cancel;
+                        if cancel {
+                            n.cancel_requested = true;
+                            n.preempted_committed = s.destination_owned;
+                        }
                     }
                 }
             }
@@ -2072,7 +2092,7 @@ impl Model for CompositeModel {
             CompositeAction::WrongReadyIdentity => n.wrong_ready_identity = true,
             CompositeAction::Recover => {
                 let mut session = retained_source();
-                session.state = if s.stage == 3 {
+                session.state = if s.destination_running {
                     SessionState::Running
                 } else {
                     SessionState::Stopped
@@ -2088,7 +2108,7 @@ impl Model for CompositeModel {
                 if s.destination_owned {
                     assert_eq!(plan.entry, Some(RecoveryEntry::DestinationOwned));
                 }
-                if s.stage == 3 {
+                if s.stage == 3 && s.destination_running {
                     if s.wrong_ready_identity {
                         assert_eq!(
                             plan.continuation,
@@ -2109,11 +2129,12 @@ impl Model for CompositeModel {
                             9
                         };
                     }
-                } else if s.stage == 2 {
+                } else if matches!(s.stage, 2 | 3) && !s.destination_running {
                     assert_eq!(
                         plan.continuation,
                         Some(RecoveryContinuation::RollBackDestination)
                     );
+                    n.recovered_starting_before_ready = s.stage == 3;
                     n.stage = 1;
                 }
                 n.recovering = false;
@@ -2123,6 +2144,18 @@ impl Model for CompositeModel {
     }
     fn properties(&self) -> Vec<Property<Self>> {
         vec![
+            Property::sometimes(
+                "recovered_starting_before_ready",
+                |_, s: &CompositeState| s.recovered_starting_before_ready,
+            ),
+            Property::always(
+                "destroy_never_cancels_committed_move",
+                |_, s: &CompositeState| !s.preempted_committed,
+            ),
+            Property::always(
+                "destroy_cancels_uncommitted_move",
+                |_, s: &CompositeState| !s.missed_uncommitted_preemption,
+            ),
             Property::always("child_handback_is_preserved", |_, s: &CompositeState| {
                 !s.handback_lost
             }),
@@ -2176,6 +2209,7 @@ fn cross_target_recovery_and_lifecycle_composition() {
         ignore_queue_refusal: false,
         allow_pending_lifecycle: false,
         teardown_mutant: 0,
+        cancel_committed_preemption: false,
     };
     crate::model_check::assert_acyclic(&model);
     let checker = model.checker().spawn_bfs().join();
@@ -2195,6 +2229,7 @@ fn composed_missing_queue_lock_mutant() {
         ignore_queue_refusal: false,
         allow_pending_lifecycle: false,
         teardown_mutant: 0,
+        cancel_committed_preemption: false,
     }
     .checker()
     .spawn_bfs()
@@ -2213,6 +2248,7 @@ fn composed_destination_changed_after_queue_start_mutant() {
         ignore_queue_refusal: false,
         allow_pending_lifecycle: false,
         teardown_mutant: 0,
+        cancel_committed_preemption: false,
     }
     .checker()
     .spawn_bfs()
@@ -2717,6 +2753,7 @@ impl Model for SequenceModel {
             ignore_queue_refusal: false,
             allow_pending_lifecycle: false,
             teardown_mutant: 0,
+            cancel_committed_preemption: false,
         }
         .init_states()
         .into_iter()
@@ -2764,6 +2801,7 @@ impl Model for SequenceModel {
                 ignore_queue_refusal: false,
                 allow_pending_lifecycle: false,
                 teardown_mutant: 0,
+                cancel_committed_preemption: false,
             }
             .actions(&s.cross, &mut candidates);
             for candidate in candidates {
@@ -2817,6 +2855,7 @@ impl Model for SequenceModel {
                         | CompositeAction::Capture
                         | CompositeAction::CaptureFails
                         | CompositeAction::Transfer
+                        | CompositeAction::StartDestination
                         | CompositeAction::Ready
                         | CompositeAction::Commit
                         | CompositeAction::Retire
@@ -2937,6 +2976,7 @@ impl Model for SequenceModel {
                     ignore_queue_refusal: false,
                     allow_pending_lifecycle: false,
                     teardown_mutant: 0,
+                    cancel_committed_preemption: false,
                 }
                 .next_state(&s.cross, action)?
             }
@@ -3004,6 +3044,14 @@ impl Model for SequenceModel {
                             .lifecycle_waiting
                             .is_some_and(lifecycle_allowed_with_pending_move_queue)
                 },
+            ),
+            Property::always(
+                "destroy_never_cancels_committed_move",
+                |_, s: &SequenceState| !s.cross.preempted_committed,
+            ),
+            Property::always(
+                "destroy_cancels_uncommitted_move",
+                |_, s: &SequenceState| !s.cross.missed_uncommitted_preemption,
             ),
             Property::always("one_lifecycle_owner", |_, s: &SequenceState| {
                 !s.cross.lifecycle_running || (!s.successor_started && s.cross.stage >= 7)
@@ -3096,6 +3144,7 @@ fn composed_explicit_queue_change_mutant() {
         ignore_queue_refusal: true,
         allow_pending_lifecycle: false,
         teardown_mutant: 0,
+        cancel_committed_preemption: false,
     }
     .checker()
     .spawn_bfs()
@@ -3625,6 +3674,7 @@ fn pending_queue_admits_disallowed_lifecycle_mutant() {
         ignore_queue_refusal: false,
         allow_pending_lifecycle: true,
         teardown_mutant: 0,
+        cancel_committed_preemption: false,
     }
     .checker()
     .spawn_bfs()
@@ -3643,6 +3693,7 @@ fn composed_unconfirmed_teardown_restart_mutant() {
         ignore_queue_refusal: false,
         allow_pending_lifecycle: false,
         teardown_mutant: 1,
+        cancel_committed_preemption: false,
     }
     .checker()
     .spawn_bfs()
@@ -3674,6 +3725,7 @@ fn composed_mismatched_target_teardown_mutant() {
         ignore_queue_refusal: false,
         allow_pending_lifecycle: false,
         teardown_mutant: 2,
+        cancel_committed_preemption: false,
     }
     .checker()
     .spawn_bfs()
@@ -3688,9 +3740,29 @@ fn composed_error_state_teardown_mutant() {
         ignore_queue_refusal: false,
         allow_pending_lifecycle: false,
         teardown_mutant: 3,
+        cancel_committed_preemption: false,
     }
     .checker()
     .spawn_bfs()
     .join();
     println!("{:?}", checker.assert_any_discovery("safe_rollback"));
+}
+
+#[test]
+fn destroy_preempts_committed_move_mutant() {
+    let checker = CompositeModel {
+        omit_queue_lock: false,
+        unlock_destination: false,
+        ignore_queue_refusal: false,
+        allow_pending_lifecycle: false,
+        teardown_mutant: 0,
+        cancel_committed_preemption: true,
+    }
+    .checker()
+    .spawn_bfs()
+    .join();
+    println!(
+        "{:?}",
+        checker.assert_any_discovery("destroy_never_cancels_committed_move")
+    );
 }
