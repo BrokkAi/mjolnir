@@ -28,8 +28,8 @@ To see it working, run the reliability lab and the `daemon_stop` and `daemon_sta
 - [x] (2026-12-05) Validation: stop (3), startup (6), exit-75 (1), previous-daemon (7), exit-record (3), ambiguous and rejected fallback (1 each), and web unit tests (7) passed; clippy passed for all three crates. Browser reliability seeds 700001 and 700002 passed with zero leaks and 30 deterministic layout tests each.
 - [x] (2026-12-05) Round-six fixes: fallback takeover, corrupt-sidecar stop and PID-reuse matching; stop (4), startup (7), exit-75 (1), previous-daemon (7), daemon-exit (3), clippy and browser seed 700001 passed.
 - [x] (2026-12-05) Review round 7 found three defects: forced stop hangs on a hung daemon, stop follows a stale sidecar through a reused PID, and a queued same-launch fallback outlives stop. The user chose a structural fix through a checked model over fixing the findings one at a time (Milestone 4).
-- [ ] Milestone 4, part A: per-role decision functions and the Stateright model, with mutants; parent chooses the fallback policy from the results.
-- [ ] Milestone 4, part B: production calls the decision functions; stop and waiter changes follow the chosen design.
+- [x] (2026-12-05) Milestone 4, part A: per-role decision functions and Stateright model committed at `c571baf9e` (21 tests, 9 mutants, 19.32s; no-fallback `Unknown` + ordered `unlink -> store_fence` barrier chosen and verified).
+- [ ] Milestone 4, part B: production calls the decision functions; stop asks daemon via `DaemonAction::LaunchIdentity`, deletes `racing_owner` and waiter-lock queueing, wires ordered `unlink -> store_fence` barriers in daemon/client/stop.
 - [ ] Parent review and landing.
 
 
@@ -214,7 +214,14 @@ Part A ends with a report covering:
 
 The parent then chooses the design and records the choice here.
 
-Part B: production calls the decision functions in the client (`launch_daemon`, `wait_for_ready_daemon`), the waiter (`wait_exit.rs`), the daemon fence (`run_daemon_process`) and stop (`stop_daemon`). Stop stops reading the sidecar, and the waiter-lock queue is removed. The parent details this part after Part A. The existing stop, startup, exit-75, previous-daemon and reliability-lab tests are its acceptance.
+Part B: production calls the decision functions in `mj_core::daemon_launch` across the client (`launch_daemon`, `wait_for_ready_daemon`), the waiter (`wait_exit.rs`), the daemon fence (`run_daemon_process`), and stop (`stop_daemon`). Concrete wiring chosen after Part A (`c571baf9e`):
+
+- **Dedicated launch-ID query:** add `DaemonAction::LaunchIdentity` -> `DaemonReply::LaunchIdentity(Option<String>)` in `mj-client` and `mj-daemon` (leaving `DaemonIdentity` untouched for older clients). Stop asks the daemon directly before stopping and never reads the `daemon-launch` sidecar (the sidecar remains only for `previous_daemon` crash attribution).
+- **No racing fallback on `Unknown`:** collapse `WaiterServiceOutcome::Unknown` to one variant without `manager_reachable`; delete `racing_owner`, same-launch detached fallback on `Unknown`, and waiter-lock blocking/queueing (`wait_exit.rs` uses non-blocking `try_lock` via `waiter_at_start`).
+- **Ordered two-step barrier with `store_fence`:** add `DataLayout::daemon_store_fence_lock()` (alongside `daemon_startup_lock`). Under `store_fence`, `run_daemon_process` opens `launch-<id>.lock` by path and checks admission before `ControllerStoreGuard::acquire()`, then reopens by path and rechecks after acquiring `store_lock` (releasing `store_lock` before `store_fence` on exit 76). Under `startup_lock`, both client preflight and stop unlink stale `launch-*.lock` admission files first (without locking them and without touching `*.waiter.lock`), then probe `store_lock` under `store_fence` (releasing `store_lock` before `store_fence`).
+- **Truthful stop:** wait for the daemon process itself to exit before waiting on its launch's waiter lock; on `StillRunning` after a forced signal (or when absent-stop's bounded wait expires with `store_lock` still held without `daemon.json`), report still running and never wait on a waiter; when the daemon exited without answering `LaunchIdentity`, report stopped with the unconfirmed-waiter notice (whereas `LaunchIdentity(None)` is a manual daemon with no waiter); if `DaemonRelease::Replaced` happens during `stop`, loop back to stop the replacement daemon instead of returning success.
+
+The existing stop, startup, exit-75, previous-daemon, `daemon_launch` model, and browser reliability lab tests (seeds 700001 and 700002) are Part B's acceptance.
 
 
 ## Concrete Steps
