@@ -1273,17 +1273,8 @@ fn daemon_stop_rejects_stale_waiters() {
     );
     assert!(status.success(), "{output}");
     assert!(!mj_client::daemon::process_is_alive(daemon.pid));
-    let (status, output) = run_client_with_deadline(
-        upgrade_command(&storage)
-            .args(["daemon-wait-exit", "--exit-dir"])
-            .arg(data.join("daemon-exits"))
-            .args(["--launch-id", &token, "--"])
-            .arg(env!("CARGO_BIN_EXE_mj"))
-            .arg("daemon-run"),
-        &storage.path().join("stale-waiter.log"),
-    );
+    let (status, output) = run_waiter("stale-waiter.log");
     assert!(status.success(), "{output}");
-    assert!(output.contains("daemon launch was superseded"), "{output}");
     assert!(!data.join("daemon.json").exists());
     assert!(!data.join("daemon-exits").exists());
     assert!(!marker.exists());

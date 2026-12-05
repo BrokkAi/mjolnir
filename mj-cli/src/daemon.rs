@@ -1645,6 +1645,10 @@ fn launch_waiter_service_with_timeouts(
             timeout = ?start_timeout,
             "daemon waiter service start timed out"
         );
+        return Ok(WaiterServiceOutcome::Unknown {
+            unit,
+            environment: service_control_environment(&environment),
+        });
     }
     if !result.status.is_some_and(|status| status.success()) {
         let state = query_service_state_with_timeout(&environment, &unit, query_timeout);
@@ -1662,7 +1666,7 @@ fn launch_waiter_service_with_timeouts(
             tracing::warn!(%reason, "daemon waiter service was not accepted; trying detached launch");
             return Ok(WaiterServiceOutcome::Rejected { reason });
         }
-        // A failed, timed-out, or ambiguous acknowledgement cannot prove that
+        // A failed or ambiguous acknowledgement cannot prove that
         // systemd did not accept the launch. Keep waiting without racing an
         // adopted waiter.
         tracing::warn!(stderr = %String::from_utf8_lossy(&result.stderr), "daemon waiter service start was ambiguous; waiting for the instance owner");
@@ -2769,10 +2773,22 @@ pub(crate) async fn restart_daemon_cancellable(
     // A daemon that cannot read its configuration exits at once. Find that out
     // while the old one still runs.
     ensure_config_loads(&mj_core::config::config_path(), "restarted")?;
+    ensure!(
+        !cancelled.load(Ordering::Relaxed),
+        "daemon restart cancelled"
+    );
     let startup = acquire_start_guard(DataLayout::current().daemon_start_lock()).await?;
+    ensure!(
+        !cancelled.load(Ordering::Relaxed),
+        "daemon restart cancelled"
+    );
     let held = StartLockHeld::from(&startup);
     let mut prepared = PreparedDaemonLaunch::default();
     for attempt in 1..=RESTART_ATTEMPTS {
+        ensure!(
+            !cancelled.load(Ordering::Relaxed),
+            "daemon restart cancelled"
+        );
         prepared.resolve(host_daemon_login_environment).await?;
         if let Err(error) = read_metadata_any()
             && daemon_not_running(&error).is_some()
@@ -2796,6 +2812,10 @@ pub(crate) async fn restart_daemon_cancellable(
                 )
             );
             ensure_container_owner_recorded(&held, &metadata, &identity.placement).await?;
+            ensure!(
+                !cancelled.load(Ordering::Relaxed),
+                "daemon restart cancelled"
+            );
             // Keep restart's ability to stop an unresponsive tracked daemon.
             // Clearing an untracked container record requires explicit stop --force.
             stop_daemon(
@@ -2806,10 +2826,6 @@ pub(crate) async fn restart_daemon_cancellable(
             )
             .await?;
         }
-        ensure!(
-            !cancelled.load(Ordering::Relaxed),
-            "daemon restart cancelled"
-        );
         let mut client = connect_or_start_prepared(&held, &mut prepared).await?;
         let status = client.status().await?;
         let identity = client.identity().await?;
@@ -4284,6 +4300,28 @@ mod tests {
             .expect("waiter did not observe cancellation");
         assert!(result.is_err());
         drop(waiter);
+    }
+
+    #[tokio::test]
+    async fn cancelled_restart_does_not_contact_or_lock_the_daemon() {
+        const CHILD: &str = "MJ_TEST_CANCELLED_DAEMON_RESTART";
+        const TEST: &str = "daemon::tests::cancelled_restart_does_not_contact_or_lock_the_daemon";
+        if crate::test_support::rerun_in_isolated_child(CHILD, TEST) {
+            return;
+        }
+        fs::write(mj_core::config::config_path(), "version = 1\n").unwrap();
+        let (listener, metadata) = fake_daemon(u32::MAX).await;
+        fs::write(metadata_path(), serde_json::to_vec(&metadata).unwrap()).unwrap();
+        let error = restart_daemon_cancellable(Arc::new(AtomicBool::new(true)))
+            .await
+            .unwrap_err();
+        assert!(format!("{error:#}").contains("daemon restart cancelled"));
+        assert!(!DataLayout::current().daemon_start_lock().exists());
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), listener.accept())
+                .await
+                .is_err()
+        );
     }
 
     #[cfg(unix)]
@@ -6374,9 +6412,8 @@ esac
         assert!(!process_is_alive(pid), "stalled systemd client survived");
     }
 
-    // A timed-out systemd acknowledgement is ambiguous: unless systemd proves
-    // the unit is absent, launch waits for the instance owner instead of
-    // starting a second detached waiter.
+    // A timed-out systemd acknowledgement remains ambiguous even if the unit
+    // is not yet visible to a query.
     #[cfg(target_os = "linux")]
     #[test]
     fn timed_out_systemd_queries_keep_the_start_ambiguous() {
@@ -6416,6 +6453,23 @@ esac
         .unwrap();
         assert!(matches!(outcome, WaiterServiceOutcome::Unknown { .. }));
         assert!(started.elapsed() < Duration::from_secs(5));
+
+        fs::write(
+            &ctl,
+            "#!/bin/sh\nprintf 'LoadState=not-found\\nActiveState=inactive\\nJob=\\n'\n",
+        )
+        .unwrap();
+        let outcome = launch_waiter_service_with_timeouts(
+            &waiter,
+            Some(&environment),
+            &run,
+            dir.path(),
+            &dir.path().join("log"),
+            false,
+            (timeout, timeout),
+        )
+        .unwrap();
+        assert!(matches!(outcome, WaiterServiceOutcome::Unknown { .. }));
 
         // A successful start whose MainPID query stalls has an unknown PID,
         // not a dead unit.

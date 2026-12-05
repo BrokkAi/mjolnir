@@ -53,7 +53,16 @@ fn lock_file_matches_path(file: &std::fs::File, path: &Path) -> Result<bool> {
 
 fn waiter_start_observation(file: &std::fs::File, path: &Path) -> Result<WaiterStart> {
     match file.try_lock() {
-        Ok(()) if lock_file_matches_path(file, path)? => Ok(WaiterStart::Acquired),
+        Ok(()) if lock_file_matches_path(file, path)? => {
+            let metadata = file
+                .metadata()
+                .context("inspect daemon launch waiter file")?;
+            Ok(if metadata.len() == 0 {
+                WaiterStart::Acquired
+            } else {
+                WaiterStart::Occupied
+            })
+        }
         Ok(()) => Ok(WaiterStart::Missing),
         Err(std::fs::TryLockError::WouldBlock) => Ok(WaiterStart::Occupied),
         Err(std::fs::TryLockError::Error(error)) => Err(error).context("lock daemon launch waiter"),
@@ -92,9 +101,6 @@ pub(crate) fn run(args: DaemonWaitExitArgs) -> Result<()> {
         }
         let file = file.expect("acquired waiter file");
         let lock = mj_core::file_lock::FileLock::new(file);
-        lock.file()
-            .set_len(0)
-            .context("clear daemon exit waiter pid")?;
         writeln!(&mut lock.file(), "{}", std::process::id())
             .context("write daemon exit waiter pid")?;
         Some(lock)
@@ -218,7 +224,7 @@ pub(crate) fn run(args: DaemonWaitExitArgs) -> Result<()> {
     Ok(())
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -250,6 +256,7 @@ mod tests {
         file.unlock().unwrap();
     }
 
+    #[cfg(unix)]
     #[test]
     fn service_waiter_drops_manager_environment_not_in_launch() {
         const CHILD: &str = "MJ_TEST_WAITER_CLEAN_ENV";
@@ -291,8 +298,36 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     fn root_has_exit_record(root: &std::ffi::OsStr) -> bool {
         std::fs::read_dir(PathBuf::from(root).join("daemon-exits"))
             .is_ok_and(|mut entries| entries.next().is_some())
+    }
+
+    #[test]
+    fn sequential_waiter_does_not_reuse_a_claimed_lock_file() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("waiter.lock");
+        let mut first = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .open(&path)
+            .unwrap();
+        assert_eq!(
+            waiter_start_observation(&first, &path).unwrap(),
+            WaiterStart::Acquired
+        );
+        writeln!(&mut first, "{}", std::process::id()).unwrap();
+        first.unlock().unwrap();
+        let second = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&path)
+            .unwrap();
+        let observation = waiter_start_observation(&second, &path).unwrap();
+        assert_eq!(observation, WaiterStart::Occupied);
+        assert_eq!(waiter_at_start(observation), WaiterDecision::Exit);
+        second.unlock().unwrap();
     }
 }
