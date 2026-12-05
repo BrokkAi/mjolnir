@@ -268,3 +268,104 @@ fn sealed_source_policy_mutant() {
         checker.assert_any_discovery("sealed_source_allows_policy_change")
     );
 }
+
+#[derive(Clone, Debug, Hash, PartialEq, Eq)]
+struct RollbackState {
+    source_running: bool,
+    destination_running: bool,
+    stage: u8,
+    cleaned: bool,
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum RollbackAction {
+    StopSource,
+    StartDestination,
+    CleanupOk,
+    CleanupUncertain,
+    Recover,
+}
+struct RollbackModel {
+    mutant: bool,
+}
+impl Model for RollbackModel {
+    type State = RollbackState;
+    type Action = RollbackAction;
+    fn init_states(&self) -> Vec<Self::State> {
+        vec![RollbackState {
+            source_running: true,
+            destination_running: false,
+            stage: 0,
+            cleaned: false,
+        }]
+    }
+    fn actions(&self, s: &Self::State, actions: &mut Vec<Self::Action>) {
+        match s.stage {
+            0 => actions.push(RollbackAction::StopSource),
+            1 => actions.push(RollbackAction::StartDestination),
+            2 => {
+                actions.push(RollbackAction::CleanupOk);
+                actions.push(RollbackAction::CleanupUncertain);
+            }
+            3 => actions.push(RollbackAction::Recover),
+            _ => {}
+        }
+    }
+    fn next_state(&self, s: &Self::State, action: Self::Action) -> Option<Self::State> {
+        let mut n = s.clone();
+        match action {
+            RollbackAction::StopSource => {
+                n.source_running = false;
+                n.stage = 1;
+            }
+            RollbackAction::StartDestination => {
+                n.destination_running = true;
+                n.stage = 2;
+            }
+            RollbackAction::CleanupOk => {
+                n.destination_running = false;
+                n.cleaned = true;
+                n.stage = 3;
+            }
+            RollbackAction::CleanupUncertain => {
+                n.stage = 3;
+            }
+            RollbackAction::Recover => {
+                let record = retained_source();
+                let teardown = destination_teardown_confirmed(
+                    self.mutant || s.cleaned,
+                    Some(&record),
+                    &record,
+                );
+                n.source_running = teardown;
+                n.stage = 4;
+            }
+        }
+        Some(n)
+    }
+    fn properties(&self) -> Vec<Property<Self>> {
+        vec![Property::always(
+            "one_harness_and_safe_rollback",
+            |_, s: &RollbackState| !(s.source_running && s.destination_running),
+        )]
+    }
+}
+#[test]
+fn rollback_requires_teardown_model() {
+    let model = RollbackModel { mutant: false };
+    crate::model_check::assert_acyclic(&model);
+    let checker = model.checker().spawn_bfs().join();
+    println!(
+        "{} states ({} unique)",
+        checker.state_count(),
+        checker.unique_state_count()
+    );
+    checker.assert_properties();
+}
+#[test]
+fn rollback_ignores_teardown_mutant() {
+    let checker = RollbackModel { mutant: true }.checker().spawn_bfs().join();
+    println!(
+        "{:?}",
+        checker.assert_any_discovery("one_harness_and_safe_rollback")
+    );
+}
