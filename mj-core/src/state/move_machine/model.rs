@@ -184,3 +184,87 @@ fn retry_default_queue_mutant() {
         checker.assert_any_discovery("locked_queue_is_unchanged")
     );
 }
+
+fn retained_source() -> crate::state::SessionRecord {
+    serde_json::from_str(r#"{"id":"s","title":"session","harness_kind":"codex","last_profile":"p","bundle_id":"b","target_template_id":"t","state":"stopped","created_at":"now","updated_at":"now"}"#).unwrap()
+}
+#[derive(Clone, Debug, Hash, PartialEq, Eq)]
+struct PolicyState {
+    changed: bool,
+    retried: bool,
+    refused: bool,
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum PolicyAction {
+    ChangePolicy,
+    Retry,
+}
+struct PolicyModel {
+    mutant: bool,
+}
+impl Model for PolicyModel {
+    type State = PolicyState;
+    type Action = PolicyAction;
+    fn init_states(&self) -> Vec<Self::State> {
+        vec![PolicyState {
+            changed: false,
+            retried: false,
+            refused: false,
+        }]
+    }
+    fn actions(&self, s: &Self::State, actions: &mut Vec<Self::Action>) {
+        if !s.changed && !s.retried {
+            actions.push(PolicyAction::ChangePolicy);
+        }
+        if !s.retried {
+            actions.push(PolicyAction::Retry);
+        }
+    }
+    fn next_state(&self, s: &Self::State, action: Self::Action) -> Option<Self::State> {
+        let mut n = s.clone();
+        match action {
+            PolicyAction::ChangePolicy => n.changed = true,
+            PolicyAction::Retry => {
+                let mut op = operation("original");
+                op.in_place = false;
+                op.phase = crate::state::MovePhase::Failed;
+                op.queue_admission_started = false;
+                op.recovery_session = Some(retained_source());
+                let mut requested = op.selection.clone();
+                if s.changed {
+                    requested.subagents = Some(crate::subagent::SubagentPolicy::None);
+                }
+                let compatible = matches_move_retry_selection(&op, &requested);
+                n.refused = !compatible || (self.mutant && op.selection != requested);
+                n.retried = true;
+            }
+        }
+        Some(n)
+    }
+    fn properties(&self) -> Vec<Property<Self>> {
+        vec![Property::always(
+            "sealed_source_allows_policy_change",
+            |_, s: &PolicyState| !s.refused,
+        )]
+    }
+}
+#[test]
+fn sealed_source_policy_retry_model() {
+    let model = PolicyModel { mutant: false };
+    crate::model_check::assert_acyclic(&model);
+    let checker = model.checker().spawn_bfs().join();
+    println!(
+        "{} states ({} unique)",
+        checker.state_count(),
+        checker.unique_state_count()
+    );
+    checker.assert_properties();
+}
+#[test]
+fn sealed_source_policy_mutant() {
+    let checker = PolicyModel { mutant: true }.checker().spawn_bfs().join();
+    println!(
+        "{:?}",
+        checker.assert_any_discovery("sealed_source_allows_policy_change")
+    );
+}
