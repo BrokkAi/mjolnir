@@ -231,3 +231,35 @@ pub fn admit_contended(
         ContendedAdmission::Wait
     }
 }
+
+/// The identity selected for a Move cancellation remains fixed through all
+/// later store writes and lifecycle control requests.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CancelTarget<'a> {
+    Stale,
+    NotRunning,
+    RunningWithoutId,
+    Operation(&'a str),
+}
+
+pub fn select_cancel_target<'a>(
+    expected: Option<&'a str>,
+    running: Option<Option<&'a str>>,
+    durable: Option<&'a str>,
+) -> CancelTarget<'a> {
+    if let Some(expected) = expected {
+        if running.is_none() && durable != Some(expected) {
+            CancelTarget::Stale
+        } else {
+            CancelTarget::Operation(expected)
+        }
+    } else if let Some(Some(id)) = running {
+        CancelTarget::Operation(id)
+    } else if let Some(id) = durable {
+        CancelTarget::Operation(id)
+    } else if running.is_some() {
+        CancelTarget::RunningWithoutId
+    } else {
+        CancelTarget::NotRunning
+    }
+}
