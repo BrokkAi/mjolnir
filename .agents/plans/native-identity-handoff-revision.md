@@ -25,7 +25,8 @@ Repair after `/clear` with lost harness files is out of scope; see the Decision 
 - [x] (2026-12-05 20:30Z) The identity-revision milestones (side table and trigger, manifest revision, repair) were dropped after review found the design unsound; see the Decision Log. The uncommitted milestone 1 store diff was discarded.
 - [x] (2026-12-05 21:30Z) First cut: park records the worker's ID; dedup and the wiki used the union of the row and the live worker's ID (f2c6f3e28). Review found the union loses the pre-clear conversation once park rewrites the row.
 - [x] (2026-12-05 22:30Z) Replaced the live-ID union with a log of native conversations (`session_native_conversations`), first written by the daemon as it observed projections and by a trigger on row overwrites (72c8f41eb, 5a84c78c1).
-- [ ] After review round 3, the operator chose the trigger as the log's only writer; the daemon-side observation is removed.
+- [x] (2026-12-05) After review round 3, the operator chose the trigger as the log's only writer; the daemon-side observation was removed (b20db6144).
+- [x] (2026-12-05) Rounds 4-8: resume candidates read the records before one statement over the rows and the log (cfe4b5ad0); the trigger fires on harness or ID changes (3cfa9ca20); the wiki resolves one owner per native ID, current holder first (953d3869a), then the latest former holder by `released_seq` (0bc908309). Pushed to master as 706af9f11.
 
 ## Surprises & Discoveries
 
@@ -59,7 +60,20 @@ Repair after `/clear` with lost harness files is out of scope; see the Decision 
 
 ## Outcomes & Retrospective
 
-Nothing yet beyond the first fix. Lesson so far: ordering facts produced by two processes needs a fence token issued at the handoff; neither the daemon's write order nor the worker's local open events can stand in for one.
+Delivered: 6d2c692 (restart and checkpoint adopt the worker's identity), plus milestone 4 (706af9f11). Park records the worker's ID. Migration 183 adds `session_native_conversations`, whose only writer is a SQLite trigger that logs every identity a row is overwritten from, ordered by `released_seq`. Candidate dedup and the session wiki treat a conversation as the session's when it is the row's ID or a logged one, so a `/clear` removes nothing from the index. Repair after `/clear` was dropped by operator decision.
+
+Declined in review, with reasons recorded in the review log:
+- an intermediate conversation lost between two clears before any handoff;
+- a brief window in which a wiki read misses an identity a park has just committed;
+- lookup by an earlier native ID opening the session's Mjolnir history;
+- native-ID lookups lost when a session is archived. These last two match how lookup already treats a session's current ID.
+
+Stated limitation: a running session's current post-clear conversation is recognized from its next lifecycle handoff.
+
+Lessons:
+- Ordering facts produced by two processes needs a fence token issued at the handoff; neither the daemon's write order nor the worker's local open events can stand in for one.
+- A best-effort observer feeding a durable fact attracted a stream of loss and timing findings. A single writer inside the same transaction as the source change removed that whole class.
+- Readers that mix current and historical claims need one place that resolves ownership.
 
 ## Context and Orientation
 
