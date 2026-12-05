@@ -371,6 +371,26 @@ fn compatible_migration_preserves_new_data_through_existing_session_writes() {
         ]),
         "an upsert that leaves the identity alone logs nothing new"
     );
+
+    // The real resume writer sets the harness in one statement and the
+    // identity in another, so a cross-harness in-place Move has to be logged
+    // from the first of them: a trigger that watched only the identity would
+    // see the destination harness already in place and log the source
+    // conversation under it, leaving the source conversation with no owner.
+    record.harness_kind = HarnessKind::Codex;
+    record.native_session_id = None;
+    save_resumed_session_to(&database, &record, None).unwrap();
+    assert_eq!(
+        logged(),
+        BTreeSet::from([
+            (HarnessKind::Codex, "native-1".to_owned()),
+            (HarnessKind::Codex, "native-2".to_owned()),
+            (HarnessKind::Claude, "native-3".to_owned()),
+            (HarnessKind::Codex, "native-3".to_owned()),
+        ]),
+        "the source pair is logged under the source harness; the pair the second \
+         statement adds names an identity no other harness owns"
+    );
     assert_eq!(
         raw.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))
             .unwrap(),

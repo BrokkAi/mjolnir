@@ -4254,6 +4254,14 @@ PRAGMA user_version=171;"#)?;
     // guards the insert with NOT EXISTS rather than a conflict clause because
     // an upsert's ABORT policy overrides OR IGNORE inside a trigger: an upsert
     // that replaced an already-logged value would fail with UNIQUE.
+    // It fires on either column, so the old pair is logged the moment either
+    // one changes, whatever order a writer uses: the resume writer sets the
+    // harness in one statement and the identity in another, and a trigger that
+    // watched only the identity would see the destination harness already in
+    // place and log the source conversation under it. The second statement
+    // then adds (destination harness, old identity) as well, which is harmless
+    // because native IDs are unique across harnesses: no other harness owns
+    // that conversation.
     if version < NATIVE_CONVERSATION_LOG_REVISION {
         let transaction =
             Transaction::new_unchecked(connection, rusqlite::TransactionBehavior::Immediate)?;
@@ -4266,8 +4274,10 @@ PRAGMA user_version=171;"#)?;
             INSERT OR IGNORE INTO session_native_conversations(session_id, harness_kind, native_session_id)
                 SELECT session_id, harness_kind, native_session_id FROM sessions WHERE native_session_id IS NOT NULL;
             CREATE TRIGGER IF NOT EXISTS sessions_log_replaced_native_conversation
-            AFTER UPDATE OF native_session_id ON sessions
-            WHEN OLD.native_session_id IS NOT NULL AND OLD.native_session_id IS NOT NEW.native_session_id
+            AFTER UPDATE OF native_session_id, harness_kind ON sessions
+            WHEN OLD.native_session_id IS NOT NULL
+              AND (OLD.native_session_id IS NOT NEW.native_session_id
+                   OR OLD.harness_kind IS NOT NEW.harness_kind)
             BEGIN
                 INSERT INTO session_native_conversations(session_id, harness_kind, native_session_id)
                     SELECT OLD.session_id, OLD.harness_kind, OLD.native_session_id
