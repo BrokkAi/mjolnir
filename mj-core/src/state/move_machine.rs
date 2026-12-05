@@ -72,3 +72,108 @@ pub fn classify_orphaned_in_place_move_hold(
         }
     }
 }
+
+/// The first recovery decision uses the durable Move before consulting any
+/// external resource. In-place recovery must precede queue recovery because
+/// DispatchReleased also marks queue admission as started.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RecoveryEntry {
+    InPlace,
+    DestinationOwned,
+    SourceOwned,
+}
+
+pub fn recovery_entry(operation: &crate::state::MoveOperation) -> RecoveryEntry {
+    if operation.in_place {
+        RecoveryEntry::InPlace
+    } else if operation.queue_admission_started || operation.phase.destination_owns() {
+        RecoveryEntry::DestinationOwned
+    } else {
+        RecoveryEntry::SourceOwned
+    }
+}
+
+/// A retry without a queue option inherits the durable choice after queue
+/// admission starts. Before that boundary it uses the usual discard default.
+pub fn retry_queue(
+    requested: Option<crate::state::ResumeQueueDisposition>,
+    retry: Option<&crate::state::MoveOperation>,
+) -> (crate::state::ResumeQueueDisposition, bool) {
+    use crate::state::ResumeQueueDisposition;
+    let locked = retry
+        .filter(|op| op.queue_admission_started)
+        .map(|op| op.queue);
+    (
+        requested
+            .or(locked)
+            .unwrap_or(ResumeQueueDisposition::Discard),
+        locked.is_some(),
+    )
+}
+
+/// After an interrupted restore a running destination is adopted only in the
+/// phases where restore could have started it. Callers still verify that its
+/// profile and target match the accepted selection before committing ownership.
+pub fn recovery_has_ready_destination(phase: crate::state::MovePhase, state: SessionState) -> bool {
+    matches!(
+        phase,
+        crate::state::MovePhase::Restoring | crate::state::MovePhase::DestinationStarting
+    ) && state == SessionState::Running
+}
+
+/// Result of joining a lifecycle request to the existing owner.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum JoinDecision {
+    Join,
+    DifferentRequest,
+    DifferentOperation,
+    DifferentWorkspace,
+}
+
+pub fn admit_join(
+    child_close: bool,
+    same_request: bool,
+    same_operation: bool,
+    same_workspace: bool,
+) -> JoinDecision {
+    if !child_close && !same_request {
+        JoinDecision::DifferentRequest
+    } else if !same_operation {
+        JoinDecision::DifferentOperation
+    } else if !same_workspace {
+        JoinDecision::DifferentWorkspace
+    } else {
+        JoinDecision::Join
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CancelDecision {
+    Refuse,
+    Cancel,
+    CancelDestination,
+}
+
+pub fn admit_cancellation(
+    pending_upgrade_failed: bool,
+    executing: bool,
+    moving_destination: bool,
+) -> CancelDecision {
+    if !pending_upgrade_failed && !executing && !moving_destination {
+        CancelDecision::Refuse
+    } else if moving_destination {
+        CancelDecision::CancelDestination
+    } else {
+        CancelDecision::Cancel
+    }
+}
+
+/// A pinned final capture is recovered before any interrupted source stop.
+pub fn recovery_needs_final_capture_probe(
+    operation: &crate::state::MoveOperation,
+    session: SessionState,
+) -> bool {
+    !operation.in_place
+        && operation.phase == crate::state::MovePhase::Capturing
+        && session == SessionState::Closing
+}

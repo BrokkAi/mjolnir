@@ -2474,14 +2474,8 @@ impl Controller {
         }
         let retry = crate::database::load_move_operation(&id)?
             .filter(|op| retry_move_operation(op, &source, &checked.selection));
-        let locked_queue = retry
-            .as_ref()
-            .filter(|op| op.queue_admission_started)
-            .map(|op| op.queue);
-        let queue = request
-            .queue
-            .or(locked_queue)
-            .unwrap_or(ResumeQueueDisposition::Discard);
+        let (queue, locked_queue) =
+            mj_core::state::move_machine::retry_queue(request.queue, retry.as_ref());
         let updates_retry_policy = retry
             .as_ref()
             .is_some_and(|op| op.selection.subagents != checked.selection.subagents);
@@ -2505,7 +2499,7 @@ impl Controller {
             "active work will be interrupted; confirm Move again with interruption acknowledgement"
         );
         ensure!(
-            checked.queued_commands.is_empty() || request.queue.is_some() || locked_queue.is_some(),
+            checked.queued_commands.is_empty() || request.queue.is_some() || locked_queue,
             "pending work requires an explicit queue choice: discard or start"
         );
         let timestamp = now();
@@ -3516,7 +3510,8 @@ impl Controller {
             // (which also sets `queue_admission_started`) routes to the
             // idempotent release handler rather than cross-target
             // `admit_move_queue`.
-            if operation.in_place {
+            let recovery_entry = mj_core::state::move_machine::recovery_entry(&operation);
+            if recovery_entry == mj_core::state::move_machine::RecoveryEntry::InPlace {
                 let session = self.state.sessions[&id].clone();
                 if session.state == SessionState::Parked {
                     ensure!(!operation.cancellation_requested, "Move cancelled");
@@ -3635,14 +3630,12 @@ impl Controller {
                 ))
                 .await;
             }
-            if operation.queue_admission_started || operation.phase.destination_owns() {
+            if recovery_entry == mj_core::state::move_machine::RecoveryEntry::DestinationOwned {
                 ensure!(!operation.cancellation_requested, "Move was cancelled; destination retained without further queue admission");
                 self.retire_move_source_if_needed(&mut operation, executor)?;
                 return self.admit_move_queue(&mut operation, executor).await;
             }
-            if !operation.in_place
-                && operation.phase == MovePhase::Capturing
-                && session.state == SessionState::Closing
+            if mj_core::state::move_machine::recovery_needs_final_capture_probe(&operation, session.state)
                 && crate::database::load_suspend_generation(&id)?.is_some()
             {
                 self.recover_move_final_capture(admission, &id, &mut operation, executor, manager).await?;
@@ -3791,8 +3784,7 @@ impl Controller {
                     restore_move_queue_hold(&operation);
                     self.admit_move_queue(&mut operation, executor).await
                 }
-                MovePhase::Restoring | MovePhase::DestinationStarting
-                    if session.state == SessionState::Running =>
+                phase if mj_core::state::move_machine::recovery_has_ready_destination(phase, session.state) =>
                 {
                     self.cleanup_move_granted_keys(&mut operation, executor);
                     ensure!(Some(&session.last_profile) == operation.selection.profile_id.as_ref()
