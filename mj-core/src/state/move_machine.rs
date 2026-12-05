@@ -670,3 +670,25 @@ pub fn reload_reconciliation(
         ReloadReconciliation::NotStarted
     }
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RetryRefusal {
+    EnvironmentChanged,
+    QueueChanged,
+}
+
+/// A retry can change its queue only before admission starts, and cannot
+/// change whether it retains the source environment.
+pub fn validate_retry(
+    operation: &crate::state::MoveOperation,
+    in_place: bool,
+    queue: crate::state::ResumeQueueDisposition,
+) -> Option<RetryRefusal> {
+    if operation.in_place != in_place {
+        Some(RetryRefusal::EnvironmentChanged)
+    } else if operation.queue_admission_started && operation.queue != queue {
+        Some(RetryRefusal::QueueChanged)
+    } else {
+        None
+    }
+}

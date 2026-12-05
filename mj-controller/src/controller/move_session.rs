@@ -2451,14 +2451,11 @@ impl Controller {
             Some(mut op) => {
                 // A retry decides what is restored, never whether the
                 // environment is touched.
-                ensure!(
-                    op.in_place == checked.in_place,
-                    "the Move's environment decision changed after it was sealed; prepare and confirm the Move again"
-                );
-                ensure!(
-                    !op.queue_admission_started || op.queue == queue,
-                    "queued work may already have run; retry with the original queue choice on the same destination"
-                );
+                match mj_core::state::move_machine::validate_retry(&op, checked.in_place, queue) {
+                    Some(mj_core::state::move_machine::RetryRefusal::EnvironmentChanged) => bail!("the Move's environment decision changed after it was sealed; prepare and confirm the Move again"),
+                    Some(mj_core::state::move_machine::RetryRefusal::QueueChanged) => bail!("queued work may already have run; retry with the original queue choice on the same destination"),
+                    None => {}
+                }
                 crate::database::clear_move_cancellation_for_retry(&id)?;
                 op.configuration_fingerprint =
                     self.move_configuration_fingerprint(&checked.selection)?;

@@ -1552,6 +1552,7 @@ struct CompositeState {
     queue_ack_lost: bool,
     destination_store: u8,
     target_retry_seen: bool,
+    queue_retry_seen: bool,
     changed_destination: bool,
     changed_queue: bool,
     cancel_requested: bool,
@@ -1576,6 +1577,7 @@ enum CompositeAction {
     Queue,
     QueueAckLost,
     RetryDifferentTarget,
+    RetryDifferentQueue,
     Complete,
     Cancel,
     CleanupOk,
@@ -1589,6 +1591,7 @@ enum CompositeAction {
 struct CompositeModel {
     omit_queue_lock: bool,
     unlock_destination: bool,
+    ignore_queue_refusal: bool,
 }
 impl CompositeModel {
     fn stage(phase: crate::state::MovePhase) -> u8 {
@@ -1643,6 +1646,7 @@ impl Model for CompositeModel {
             queue_ack_lost: false,
             destination_store: 1,
             target_retry_seen: false,
+            queue_retry_seen: false,
             changed_destination: false,
             changed_queue: false,
             cancel_requested: false,
@@ -1676,6 +1680,9 @@ impl Model for CompositeModel {
         }
         if s.queue_started && !s.target_retry_seen && (s.stage <= 6 || s.stage == 9) {
             actions.push(CompositeAction::RetryDifferentTarget);
+        }
+        if s.queue_started && !s.queue_retry_seen && (s.stage <= 6 || s.stage == 9) {
+            actions.push(CompositeAction::RetryDifferentQueue);
         }
         if s.suspend_waiting && !s.suspend_done && s.stage >= 7 {
             actions.push(CompositeAction::FinishSuspend);
@@ -1736,7 +1743,7 @@ impl Model for CompositeModel {
             }
             CompositeAction::Queue => {
                 let (queue, _) = retry_queue(None, Some(&op));
-                n.changed_queue = queue != op.queue;
+                n.changed_queue |= queue != op.queue;
                 n.queue_admitted = true;
                 n.queue_store_mask |= 1 << (s.destination_store - 1);
                 step(&mut op, Event::QueueAdmitted);
@@ -1759,6 +1766,14 @@ impl Model for CompositeModel {
                 if accepted {
                     n.destination_store = 2;
                     n.changed_destination = true;
+                }
+            }
+            CompositeAction::RetryDifferentQueue => {
+                let requested = crate::state::ResumeQueueDisposition::Discard;
+                let refusal = validate_retry(&op, false, requested);
+                n.queue_retry_seen = true;
+                if refusal.is_none() || self.ignore_queue_refusal {
+                    n.changed_queue = true;
                 }
             }
             CompositeAction::Complete => {
@@ -1859,6 +1874,7 @@ fn cross_target_recovery_and_lifecycle_composition() {
     let model = CompositeModel {
         omit_queue_lock: false,
         unlock_destination: false,
+        ignore_queue_refusal: false,
     };
     crate::model_check::assert_acyclic(&model);
     let checker = model.checker().spawn_bfs().join();
@@ -1875,6 +1891,7 @@ fn composed_missing_queue_lock_mutant() {
     let checker = CompositeModel {
         omit_queue_lock: true,
         unlock_destination: false,
+        ignore_queue_refusal: false,
     }
     .checker()
     .spawn_bfs()
@@ -1890,6 +1907,7 @@ fn composed_destination_changed_after_queue_start_mutant() {
     let checker = CompositeModel {
         omit_queue_lock: false,
         unlock_destination: true,
+        ignore_queue_refusal: false,
     }
     .checker()
     .spawn_bfs()
@@ -2297,6 +2315,7 @@ impl Model for SequenceModel {
             cross: CompositeModel {
                 omit_queue_lock: false,
                 unlock_destination: false,
+                ignore_queue_refusal: false,
             }
             .init_states()
             .remove(0),
@@ -2323,6 +2342,7 @@ impl Model for SequenceModel {
             CompositeModel {
                 omit_queue_lock: false,
                 unlock_destination: false,
+                ignore_queue_refusal: false,
             }
             .actions(&s.cross, &mut candidates);
             for candidate in candidates {
@@ -2385,6 +2405,7 @@ impl Model for SequenceModel {
                 n.cross = CompositeModel {
                     omit_queue_lock: false,
                     unlock_destination: false,
+                    ignore_queue_refusal: false,
                 }
                 .next_state(&s.cross, action)?
             }
@@ -2468,5 +2489,21 @@ fn stale_cancel_affects_successor_mutant() {
     println!(
         "{:?}",
         checker.assert_any_discovery("stale_cancel_does_not_affect_successor")
+    );
+}
+
+#[test]
+fn composed_explicit_queue_change_mutant() {
+    let checker = CompositeModel {
+        omit_queue_lock: false,
+        unlock_destination: false,
+        ignore_queue_refusal: true,
+    }
+    .checker()
+    .spawn_bfs()
+    .join();
+    println!(
+        "{:?}",
+        checker.assert_any_discovery("locked_queue_unchanged")
     );
 }
