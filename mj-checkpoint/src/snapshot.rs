@@ -3349,9 +3349,329 @@ fn sparse_checkout_enabled(runner: &dyn GitCommandRunner, index: &Path) -> Resul
         ),
     }
 }
+fn worktree_cross_device(source: &Path, parent: &Path) -> Result<bool> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if fs::symlink_metadata(source)?.dev() != fs::symlink_metadata(parent)?.dev() {
+            return Ok(true);
+        }
+    }
+    let probe = tempfile::NamedTempFile::new_in(parent)?.into_temp_path();
+    let target_dir = match tempfile::Builder::new()
+        .prefix(".mj-probe-")
+        .tempdir_in(source)
+    {
+        Ok(directory) => directory,
+        Err(error)
+            if matches!(
+                error.kind(),
+                std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::ReadOnlyFilesystem
+            ) =>
+        {
+            return Ok(false);
+        }
+        Err(error) => return Err(error.into()),
+    };
+    let target = target_dir.path().join("probe");
+    let outcome = fs::rename(&probe, &target);
+    if outcome.is_ok() {
+        fs::remove_file(&target)?;
+    }
+    match outcome {
+        Ok(()) => Ok(false),
+        Err(error) if error.kind() == std::io::ErrorKind::CrossesDevices => Ok(true),
+        Err(error) => Err(error.into()),
+    }
+}
+
+fn worktree_git_path(runner: &dyn GitCommandRunner, path: &Path, option: &str) -> Result<PathBuf> {
+    let bytes = git_bytes(runner, path, ["rev-parse", option], &[], "inspect worktree")?;
+    let bytes = bytes.strip_suffix(b"\n").unwrap_or(&bytes);
+    let bytes = bytes.strip_suffix(b"\r").unwrap_or(bytes);
+    let result = mj_core::path_input::from_git_bytes(bytes)?;
+    Ok(fs::canonicalize(path.join(result))?)
+}
+
+fn worktree_status(runner: &dyn GitCommandRunner, path: &Path) -> Result<Vec<u8>> {
+    git_bytes(
+        runner,
+        path,
+        [
+            "status",
+            "--porcelain=v2",
+            "-z",
+            "--untracked-files=all",
+            "--ignore-submodules=none",
+        ],
+        &[],
+        "inspect worktree status",
+    )
+}
+
+fn repair_relocated_worktree(
+    runner: &dyn GitCommandRunner,
+    checkout: &Path,
+    path: &Path,
+) -> Result<()> {
+    let dot_git = path.join(".git");
+    let root_permissions = fs::metadata(path)?.permissions();
+    let git_permissions = fs::metadata(&dot_git)?.permissions();
+    let make_writable = |permissions: &fs::Permissions, directory: bool| {
+        let mut writable = permissions.clone();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            writable.set_mode(writable.mode() | if directory { 0o700 } else { 0o200 });
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = directory;
+            writable.set_readonly(false);
+        }
+        writable
+    };
+    fs::set_permissions(path, make_writable(&root_permissions, true))?;
+    let result = (|| -> Result<()> {
+        fs::set_permissions(&dot_git, make_writable(&git_permissions, false))?;
+        let output = runner.run(
+            checkout,
+            &GitCommand {
+                arguments: vec![
+                    "worktree".into(),
+                    "repair".into(),
+                    "--".into(),
+                    path.as_os_str().into(),
+                ],
+                ..Default::default()
+            },
+        )?;
+        ensure!(
+            output.status == 0,
+            "{}",
+            git_failure("repair relocated worktree", &output)
+        );
+        Ok(())
+    })();
+    let restore_git = fs::set_permissions(&dot_git, git_permissions);
+    let restore_root = fs::set_permissions(path, root_permissions);
+    result?;
+    restore_git?;
+    restore_root?;
+    Ok(())
+}
+
+fn verify_relocated_worktree(
+    runner: &dyn GitCommandRunner,
+    path: &Path,
+    admin: &Path,
+) -> Result<()> {
+    ensure!(
+        worktree_git_path(runner, path, "--git-dir")? == admin,
+        "worktree Git directory changed"
+    );
+    ensure!(
+        worktree_git_path(runner, path, "--show-toplevel")? == fs::canonicalize(path)?,
+        "worktree root changed"
+    );
+    let backlink = fs::read(admin.join("gitdir"))?;
+    let backlink = backlink.strip_suffix(b"\n").unwrap_or(&backlink);
+    let backlink = backlink.strip_suffix(b"\r").unwrap_or(backlink);
+    let backlink = mj_core::path_input::from_git_bytes(backlink)?;
+    ensure!(
+        fs::canonicalize(admin.join(backlink))? == fs::canonicalize(path.join(".git"))?,
+        "worktree Git backlink changed"
+    );
+    Ok(())
+}
+
+fn copy_worktree_entries(source: &Path, destination: &Path) -> Result<()> {
+    for entry in fs::read_dir(source)? {
+        let entry = entry?;
+        let from = entry.path();
+        let to = destination.join(entry.file_name());
+        let metadata = fs::symlink_metadata(&from)?;
+        if metadata.file_type().is_symlink() {
+            let target = fs::read_link(&from)?;
+            #[cfg(unix)]
+            std::os::unix::fs::symlink(target, &to)?;
+            #[cfg(windows)]
+            {
+                use std::os::windows::fs::FileTypeExt;
+                if metadata.file_type().is_symlink_dir() {
+                    std::os::windows::fs::symlink_dir(target, &to)?;
+                } else {
+                    std::os::windows::fs::symlink_file(target, &to)?;
+                }
+            }
+        } else if metadata.is_dir() {
+            fs::create_dir(&to)?;
+            copy_worktree_entries(&from, &to)?;
+            fs::set_permissions(&to, metadata.permissions())?;
+        } else if metadata.is_file() {
+            fs::copy(&from, &to)?;
+            fs::set_permissions(&to, metadata.permissions())?;
+        } else {
+            anyhow::bail!("unsupported special file {}", from.display());
+        }
+    }
+    Ok(())
+}
+
+fn remove_relocated_tree(path: &Path) -> Result<()> {
+    #[cfg(unix)]
+    fn make_writable(path: &Path) -> Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+        let metadata = fs::symlink_metadata(path)?;
+        if metadata.is_dir() {
+            fs::set_permissions(
+                path,
+                fs::Permissions::from_mode(metadata.permissions().mode() | 0o700),
+            )?;
+            for entry in fs::read_dir(path)? {
+                make_writable(&entry?.path())?;
+            }
+        }
+        Ok(())
+    }
+    #[cfg(unix)]
+    make_writable(path)?;
+    mj_core::remove_tree::remove_dir_all_checked(path)?;
+    Ok(())
+}
+
+fn copy_relocate_worktree(
+    runner: &dyn GitCommandRunner,
+    checkout: &Path,
+    source: &Path,
+    destination: &Path,
+    verify: impl FnOnce(&dyn GitCommandRunner, &Path, &Path) -> Result<()>,
+) -> Result<()> {
+    let prepared = (|| -> Result<_> {
+        let modules = crate::checkpoint::inspect_snapshot_submodules(runner, source, None, false)?;
+        ensure!(
+            modules.initialized.is_empty(),
+            "worktree contains initialized submodules"
+        );
+        Ok((
+            worktree_git_path(runner, source, "--git-dir")?,
+            worktree_status(runner, source)?,
+        ))
+    })();
+    let (admin, status) = match prepared {
+        Ok(value) => value,
+        Err(error) => {
+            remove_relocated_tree(destination).context("clean up unused worktree destination")?;
+            return Err(error);
+        }
+    };
+    let copied = (|| -> Result<()> {
+        ensure!(
+            fs::symlink_metadata(source.join(".git"))?.is_file(),
+            "worktree .git is not a regular file"
+        );
+        copy_worktree_entries(source, destination)?;
+        // Git-generated absolute gitdir pointers remain valid. Rewrite relative pointers.
+        let dot_git = fs::read(destination.join(".git"))?;
+        let value = dot_git
+            .strip_prefix(b"gitdir: ")
+            .context("invalid worktree .git file")?;
+        let value = value.strip_suffix(b"\n").unwrap_or(value);
+        let value = value.strip_suffix(b"\r").unwrap_or(value);
+        if mj_core::path_input::from_git_bytes(value)?.is_relative() {
+            let mut contents = b"gitdir: ".to_vec();
+            #[cfg(unix)]
+            {
+                use std::os::unix::ffi::OsStrExt;
+                contents.extend_from_slice(admin.as_os_str().as_bytes());
+            }
+            #[cfg(not(unix))]
+            {
+                contents.extend_from_slice(
+                    admin
+                        .to_str()
+                        .context("non-Unicode Git directory")?
+                        .as_bytes(),
+                );
+            }
+            contents.push(b'\n');
+            let dot_git_path = destination.join(".git");
+            let original_permissions = fs::metadata(&dot_git_path)?.permissions();
+            let mut writable = original_permissions.clone();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                writable.set_mode(writable.mode() | 0o200);
+            }
+            #[cfg(not(unix))]
+            writable.set_readonly(false);
+            fs::set_permissions(&dot_git_path, writable)?;
+            let write_result = fs::write(&dot_git_path, contents);
+            let restore_result = fs::set_permissions(&dot_git_path, original_permissions);
+            write_result?;
+            restore_result?;
+        }
+        Ok(())
+    })();
+    if let Err(error) = copied {
+        if let Err(cleanup) = remove_relocated_tree(destination) {
+            anyhow::bail!(
+                "copy failed: {error:#}; cleanup {} failed: {cleanup:#}",
+                destination.display()
+            );
+        }
+        return Err(error);
+    }
+    let repaired = (|| -> Result<()> {
+        repair_relocated_worktree(runner, checkout, destination)?;
+        fs::set_permissions(destination, fs::metadata(source)?.permissions())?;
+        verify_relocated_worktree(runner, destination, &admin)?;
+        ensure!(
+            worktree_status(runner, destination)? == status,
+            "worktree status changed during relocation"
+        );
+        verify(runner, destination, &admin)?;
+        Ok(())
+    })();
+    if let Err(error) = repaired {
+        let rollback = repair_relocated_worktree(runner, checkout, source)
+            .and_then(|()| verify_relocated_worktree(runner, source, &admin));
+        if let Err(rollback) = rollback {
+            anyhow::bail!(
+                "relocation failed: {error:#}; rollback failed: {rollback:#}; preserved {} and {}",
+                source.display(),
+                destination.display()
+            );
+        }
+        if let Err(cleanup) = remove_relocated_tree(destination) {
+            anyhow::bail!(
+                "relocation failed: {error:#}; cleanup {} failed: {cleanup:#}",
+                destination.display()
+            );
+        }
+        return Err(error);
+    }
+    remove_relocated_tree(source).with_context(|| {
+        format!(
+            "relocated worktree is registered at {}; failed to remove original {}",
+            destination.display(),
+            source.display()
+        )
+    })?;
+    Ok(())
+}
+
 pub fn resolve_safe_suspend_blockers(
     runner: &dyn GitCommandRunner,
     repositories: &[RepositoryInput],
+) -> Result<SafeBlockerResolution> {
+    resolve_safe_suspend_blockers_with_probe(runner, repositories, worktree_cross_device)
+}
+
+fn resolve_safe_suspend_blockers_with_probe(
+    runner: &dyn GitCommandRunner,
+    repositories: &[RepositoryInput],
+    cross_device: impl Fn(&Path, &Path) -> Result<bool>,
 ) -> Result<SafeBlockerResolution> {
     let inventories = session_inventory(runner, repositories)?;
     let mut result = SafeBlockerResolution::default();
@@ -3477,7 +3797,7 @@ pub fn resolve_safe_suspend_blockers(
                 .unwrap_or(std::ffi::OsStr::new("worktree"));
             let mut destination = parent.join(name);
             let mut suffix = 2;
-            while destination.try_exists()? {
+            while fs::symlink_metadata(&destination).is_ok() {
                 let mut unique = name.to_os_string();
                 unique.push(format!("-{suffix}"));
                 destination = parent.join(unique);
@@ -3498,12 +3818,38 @@ pub fn resolve_safe_suspend_blockers(
                 },
             )?;
             if output.status != 0 {
-                result.skipped_worktrees.push(format!(
-                    "{} ({})",
-                    tree.path.display(),
-                    git_failure("move external worktree inside clone", &output)
-                ));
-                continue;
+                let fallback = (|| -> Result<()> {
+                    ensure!(
+                        cross_device(&tree.path, &canonical_parent)?,
+                        "{}",
+                        git_failure("move external worktree inside clone", &output)
+                    );
+                    loop {
+                        match fs::create_dir(&destination) {
+                            Ok(()) => break,
+                            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                                let mut unique = name.to_os_string();
+                                unique.push(format!("-{suffix}"));
+                                destination = parent.join(unique);
+                                suffix += 1;
+                            }
+                            Err(error) => return Err(error.into()),
+                        }
+                    }
+                    copy_relocate_worktree(
+                        runner,
+                        &input.checkout,
+                        &tree.path,
+                        &destination,
+                        |_, _, _| Ok(()),
+                    )
+                })();
+                if let Err(error) = fallback {
+                    result
+                        .skipped_worktrees
+                        .push(format!("{} ({error:#})", tree.path.display()));
+                    continue;
+                }
             }
             result.moved_worktrees.push(MovedWorktree {
                 from: tree.path.clone(),
@@ -4972,6 +5318,258 @@ mod tests {
             .trim_end_matches('\n')
             .to_owned()
     }
+    // Hard-won: #1762: cross-device worktree moves lost Git state or failed.
+    #[cfg(unix)]
+    #[test]
+    fn cross_device_worktree_copy_preserves_state_and_rolls_back() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let repo = Repo::new();
+        let external = repo.temp.path().join("external");
+        git(
+            &repo.checkout,
+            &[
+                "worktree",
+                "add",
+                "--detach",
+                external.to_str().unwrap(),
+                "HEAD",
+            ],
+        );
+        fs::write(external.join("file"), "staged").unwrap();
+        git(&external, &["add", "file"]);
+        fs::write(external.join("file"), "unstaged").unwrap();
+        fs::write(external.join("untracked"), "data").unwrap();
+        fs::write(external.join(".gitignore"), "ignored\n").unwrap();
+        fs::write(external.join("ignored"), "ignored data").unwrap();
+        fs::create_dir(external.join("empty")).unwrap();
+        fs::create_dir(external.join("readonly")).unwrap();
+        fs::write(external.join("readonly/executable"), "content").unwrap();
+        fs::set_permissions(
+            external.join("readonly/executable"),
+            fs::Permissions::from_mode(0o755),
+        )
+        .unwrap();
+        fs::set_permissions(external.join("readonly"), fs::Permissions::from_mode(0o555)).unwrap();
+        symlink("file", external.join("link")).unwrap();
+        symlink("missing", external.join("dangling")).unwrap();
+        let admin = worktree_git_path(&FileGit, &external, "--git-dir").unwrap();
+        let head = git(&external, &["rev-parse", "HEAD"]);
+        fs::write(admin.join("MERGE_HEAD"), format!("{head}\n")).unwrap();
+        let before = worktree_status(&FileGit, &external).unwrap();
+        let destination = repo.checkout.join("relocated");
+        fs::create_dir(&destination).unwrap();
+        let failure = copy_relocate_worktree(
+            &FileGit,
+            &repo.checkout,
+            &external,
+            &destination,
+            |_, _, _| anyhow::bail!("injected verification failure"),
+        );
+        assert!(failure.is_err());
+        assert!(!destination.exists());
+        verify_relocated_worktree(&FileGit, &external, &admin).unwrap();
+        assert_eq!(worktree_status(&FileGit, &external).unwrap(), before);
+        let fixture_root = fs::canonicalize(repo.temp.path()).unwrap();
+        let relative_admin = Path::new("..").join(admin.strip_prefix(&fixture_root).unwrap());
+        fs::write(
+            external.join(".git"),
+            format!("gitdir: {}\n", relative_admin.display()),
+        )
+        .unwrap();
+        fs::set_permissions(external.join(".git"), fs::Permissions::from_mode(0o444)).unwrap();
+        fs::set_permissions(&external, fs::Permissions::from_mode(0o555)).unwrap();
+        fs::create_dir(&destination).unwrap();
+        copy_relocate_worktree(
+            &FileGit,
+            &repo.checkout,
+            &external,
+            &destination,
+            |_, _, _| Ok(()),
+        )
+        .unwrap();
+        assert!(!external.exists());
+        assert_eq!(
+            fs::metadata(destination.join(".git"))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o444
+        );
+        assert_eq!(
+            fs::metadata(&destination).unwrap().permissions().mode() & 0o777,
+            0o555
+        );
+        assert_eq!(worktree_status(&FileGit, &destination).unwrap(), before);
+        verify_relocated_worktree(&FileGit, &destination, &admin).unwrap();
+        assert!(admin.join("MERGE_HEAD").is_file());
+        assert_eq!(
+            fs::read(destination.join("ignored")).unwrap(),
+            b"ignored data"
+        );
+        assert!(destination.join("empty").is_dir());
+        assert_eq!(
+            fs::read_link(destination.join("dangling")).unwrap(),
+            Path::new("missing")
+        );
+        assert_eq!(
+            fs::metadata(destination.join("readonly"))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o555
+        );
+        assert_eq!(
+            fs::metadata(destination.join("readonly/executable"))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o755
+        );
+    }
+
+    // Hard-won: #1762: unsupported worktree entries must never be dropped.
+    #[cfg(unix)]
+    #[test]
+    fn cross_device_worktree_copy_refuses_special_files() {
+        use std::os::unix::net::UnixListener;
+        let repo = Repo::new();
+        let external = repo.temp.path().join("external");
+        git(
+            &repo.checkout,
+            &[
+                "worktree",
+                "add",
+                "--detach",
+                external.to_str().unwrap(),
+                "HEAD",
+            ],
+        );
+        let _socket = UnixListener::bind(external.join("socket")).unwrap();
+        let admin = worktree_git_path(&FileGit, &external, "--git-dir").unwrap();
+        let destination = repo.checkout.join("relocated");
+        fs::create_dir(&destination).unwrap();
+        let error = copy_relocate_worktree(
+            &FileGit,
+            &repo.checkout,
+            &external,
+            &destination,
+            |_, _, _| Ok(()),
+        )
+        .unwrap_err();
+        assert!(format!("{error:#}").contains("unsupported special file"));
+        assert!(!destination.exists());
+        verify_relocated_worktree(&FileGit, &external, &admin).unwrap();
+    }
+
+    struct FailedWorktreeMove;
+    impl GitCommandRunner for FailedWorktreeMove {
+        fn run(&self, path: &Path, command: &GitCommand) -> Result<crate::archive::GitOutput> {
+            if command
+                .arguments
+                .starts_with(&["worktree".into(), "move".into()])
+            {
+                return Ok(crate::archive::GitOutput {
+                    status: 128,
+                    stdout: vec![],
+                    stderr: b"move failed".to_vec(),
+                });
+            }
+            FileGit.run(path, command)
+        }
+        fn run_to_file(
+            &self,
+            path: &Path,
+            command: &GitCommand,
+            output: fs::File,
+        ) -> Result<crate::archive::GitOutput> {
+            FileGit.run_to_file(path, command, output)
+        }
+    }
+
+    // Hard-won: #1762: cross-device remediation must not overwrite dangling links.
+    #[cfg(unix)]
+    #[test]
+    fn cross_device_worktree_remediation_handles_collision() {
+        let repo = Repo::new();
+        let external = repo.temp.path().join("lane");
+        git(
+            &repo.checkout,
+            &[
+                "worktree",
+                "add",
+                "--detach",
+                external.to_str().unwrap(),
+                "HEAD",
+            ],
+        );
+        let parent = repo.checkout.join(".mj/worktrees");
+        fs::create_dir_all(&parent).unwrap();
+        std::os::unix::fs::symlink("missing", parent.join("lane")).unwrap();
+        let input = crate::checkpoint::managed_clone_snapshot_input(
+            "project",
+            &repo.checkout,
+            None,
+            PathBuf::new(),
+            None,
+        )
+        .unwrap();
+        let fixed =
+            resolve_safe_suspend_blockers_with_probe(&FailedWorktreeMove, &[input], |_, _| {
+                Ok(true)
+            })
+            .unwrap();
+        assert!(
+            fixed.skipped_worktrees.is_empty(),
+            "{:?}",
+            fixed.skipped_worktrees
+        );
+        assert_eq!(fixed.moved_worktrees.len(), 1);
+        assert_eq!(fixed.moved_worktrees[0].to, parent.join("lane-2"));
+        assert_eq!(
+            fs::read_link(parent.join("lane")).unwrap(),
+            Path::new("missing")
+        );
+        assert!(!external.exists());
+    }
+
+    // Hard-won: #1762: copying initialized submodules breaks their Git backlinks.
+    #[test]
+    fn cross_device_worktree_copy_refuses_initialized_submodules() {
+        let repo = Repo::new();
+        let module = Repo::new();
+        add_submodule(&repo, &module);
+        let external = repo.temp.path().join("external");
+        git(
+            &repo.checkout,
+            &[
+                "worktree",
+                "add",
+                "--detach",
+                external.to_str().unwrap(),
+                "HEAD",
+            ],
+        );
+        git(&external, &["submodule", "update", "--init"]);
+        let admin = worktree_git_path(&FileGit, &external, "--git-dir").unwrap();
+        let destination = repo.checkout.join("relocated");
+        fs::create_dir(&destination).unwrap();
+        let error = copy_relocate_worktree(
+            &FileGit,
+            &repo.checkout,
+            &external,
+            &destination,
+            |_, _, _| Ok(()),
+        )
+        .unwrap_err();
+        assert!(format!("{error:#}").contains("initialized submodules"));
+        assert!(!destination.exists());
+        verify_relocated_worktree(&FileGit, &external, &admin).unwrap();
+        git(&external.join("sub"), &["status", "--porcelain"]);
+    }
+
     #[test]
     fn hidden_tracked_flags_are_detected_and_remedy_uses_separate_commands() {
         let root = Repo::new();
