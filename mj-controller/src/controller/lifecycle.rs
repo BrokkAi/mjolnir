@@ -2029,7 +2029,9 @@ impl Controller {
                 } else {
                     LatchExclusivity::Interrupt
                 };
-                let consent = operation.selection.consent.clone();
+                let consent = super::move_session::move_capture_authorization(operation)
+                    .consent
+                    .clone();
                 self.suspend_session_controlled_with_manager(
                     admission,
                     session_id,
@@ -2122,7 +2124,9 @@ impl Controller {
                         || (before_close.is_none() && !attempt.request_recorded()))
                 {
                     let accepted_origins = if let Some((operation, _)) = move_intent.as_ref() {
-                        operation.accepted_origins.clone()
+                        super::move_session::move_capture_authorization(operation)
+                            .origins
+                            .clone()
                     } else {
                         crate::database::load_closing_accepted_origins(session_id)?
                     };
@@ -2221,7 +2225,9 @@ impl Controller {
             }
             let mut relay_sealed = false;
             let accepted_origins = if let Some((operation, _)) = move_intent.as_ref() {
-                operation.accepted_origins.clone()
+                super::move_session::move_capture_authorization(operation)
+                    .origins
+                    .clone()
             } else {
                 crate::database::load_closing_accepted_origins(session_id)?
             };

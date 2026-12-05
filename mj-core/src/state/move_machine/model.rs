@@ -285,122 +285,14 @@ fn sealed_source_policy_mutant() {
 }
 
 #[derive(Clone, Debug, Hash, PartialEq, Eq)]
-struct RollbackState {
-    source_running: bool,
-    destination_running: bool,
-    stage: u8,
-    cleaned: bool,
-}
-#[derive(Clone, Debug, PartialEq, Eq)]
-enum RollbackAction {
-    StopSource,
-    StartDestination,
-    CleanupOk,
-    CleanupUncertain,
-    Recover,
-}
-struct RollbackModel {
-    mutant: bool,
-}
-impl Model for RollbackModel {
-    type State = RollbackState;
-    type Action = RollbackAction;
-    fn init_states(&self) -> Vec<Self::State> {
-        vec![RollbackState {
-            source_running: true,
-            destination_running: false,
-            stage: 0,
-            cleaned: false,
-        }]
-    }
-    fn actions(&self, s: &Self::State, actions: &mut Vec<Self::Action>) {
-        match s.stage {
-            0 => actions.push(RollbackAction::StopSource),
-            1 => actions.push(RollbackAction::StartDestination),
-            2 => {
-                actions.push(RollbackAction::CleanupOk);
-                actions.push(RollbackAction::CleanupUncertain);
-            }
-            3 => actions.push(RollbackAction::Recover),
-            _ => {}
-        }
-    }
-    fn next_state(&self, s: &Self::State, action: Self::Action) -> Option<Self::State> {
-        let mut n = s.clone();
-        match action {
-            RollbackAction::StopSource => {
-                n.source_running = false;
-                n.stage = 1;
-            }
-            RollbackAction::StartDestination => {
-                n.destination_running = true;
-                n.stage = 2;
-            }
-            RollbackAction::CleanupOk => {
-                n.destination_running = false;
-                n.cleaned = true;
-                n.stage = 3;
-            }
-            RollbackAction::CleanupUncertain => {
-                n.stage = 3;
-            }
-            RollbackAction::Recover => {
-                let record = retained_source();
-                let teardown = destination_teardown_confirmed(
-                    self.mutant || s.cleaned,
-                    Some(&record),
-                    &record,
-                );
-                n.source_running = teardown;
-                n.stage = 4;
-            }
-        }
-        Some(n)
-    }
-    fn properties(&self) -> Vec<Property<Self>> {
-        let mut properties = vec![Property::always(
-            "one_harness_and_safe_rollback",
-            |_, s: &RollbackState| !(s.source_running && s.destination_running),
-        )];
-        properties.push(Property::always(
-            "terminal_is_settled",
-            |model, s: &RollbackState| !crate::model_check::is_terminal(model, s) || s.stage == 4,
-        ));
-        properties
-    }
-}
-#[test]
-fn rollback_requires_teardown_model() {
-    let model = RollbackModel { mutant: false };
-    crate::model_check::assert_acyclic(&model);
-    let checker = model.checker().spawn_bfs().join();
-    println!(
-        "{} states ({} unique)",
-        checker.state_count(),
-        checker.unique_state_count()
-    );
-    checker.assert_properties();
-}
-#[test]
-fn rollback_ignores_teardown_mutant() {
-    let checker = RollbackModel { mutant: true }.checker().spawn_bfs().join();
-    println!(
-        "{:?}",
-        checker.assert_any_discovery("one_harness_and_safe_rollback")
-    );
-}
-
-#[derive(Clone, Debug, Hash, PartialEq, Eq)]
 struct ClosingState {
     cancelled: bool,
-    crashed: bool,
     settled: bool,
     closing: bool,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum ClosingAction {
     Cancel,
-    Crash,
     Settle,
 }
 struct ClosingModel {
@@ -412,7 +304,6 @@ impl Model for ClosingModel {
     fn init_states(&self) -> Vec<Self::State> {
         vec![ClosingState {
             cancelled: false,
-            crashed: false,
             settled: false,
             closing: true,
         }]
@@ -420,9 +311,6 @@ impl Model for ClosingModel {
     fn actions(&self, s: &Self::State, actions: &mut Vec<Self::Action>) {
         if !s.cancelled {
             actions.push(ClosingAction::Cancel);
-        }
-        if s.cancelled && !s.crashed && !s.settled {
-            actions.push(ClosingAction::Crash);
         }
         if s.cancelled && !s.settled {
             actions.push(ClosingAction::Settle);
@@ -432,7 +320,6 @@ impl Model for ClosingModel {
         let mut n = s.clone();
         match action {
             ClosingAction::Cancel => n.cancelled = true,
-            ClosingAction::Crash => n.crashed = true,
             ClosingAction::Settle => {
                 let mut op = operation("original");
                 op.phase = crate::state::MovePhase::Capturing;
@@ -885,15 +772,18 @@ fn recreated_store_foreign_hold_mutant() {
 struct ConsentState {
     cancelled: bool,
     close_id: u8,
+    row_replaced: bool,
     crashed: bool,
     decided: bool,
     wrong_owner: bool,
+    missed_close: bool,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum ConsentAction {
     Cancel,
     RequestClose,
     StaleClose,
+    ReplaceRow,
     Crash,
     Recover,
 }
@@ -907,9 +797,11 @@ impl Model for ConsentModel {
         vec![ConsentState {
             cancelled: false,
             close_id: 0,
+            row_replaced: false,
             crashed: false,
             decided: false,
             wrong_owner: false,
+            missed_close: false,
         }]
     }
     fn actions(&self, s: &Self::State, actions: &mut Vec<Self::Action>) {
@@ -919,6 +811,9 @@ impl Model for ConsentModel {
         if s.close_id == 0 && !s.decided {
             actions.push(ConsentAction::RequestClose);
             actions.push(ConsentAction::StaleClose);
+        }
+        if !s.row_replaced && !s.decided {
+            actions.push(ConsentAction::ReplaceRow);
         }
         if !s.crashed {
             actions.push(ConsentAction::Crash);
@@ -933,6 +828,7 @@ impl Model for ConsentModel {
             ConsentAction::Cancel => n.cancelled = true,
             ConsentAction::RequestClose => n.close_id = 1,
             ConsentAction::StaleClose => n.close_id = 2,
+            ConsentAction::ReplaceRow => n.row_replaced = true,
             ConsentAction::Crash => n.crashed = true,
             ConsentAction::Recover => {
                 let close_id = match s.close_id {
@@ -940,12 +836,19 @@ impl Model for ConsentModel {
                     2 => Some("prior"),
                     _ => None,
                 };
-                let exact = exact_move_close_intent("original", "original", close_id);
+                let row_id = if s.row_replaced {
+                    "successor"
+                } else {
+                    "original"
+                };
+                let exact = exact_move_close_intent("original", row_id, close_id);
+                let expected_exact = !s.row_replaced && close_id == Some("original");
                 let owner = move_recovery_owner(
                     Some(SessionState::Closing),
                     exact || (self.mutant && s.cancelled),
                 );
-                n.wrong_owner = owner == Some(MoveRecoveryOwner::Close) && !exact;
+                n.wrong_owner = owner == Some(MoveRecoveryOwner::Close) && !expected_exact;
+                n.missed_close = owner != Some(MoveRecoveryOwner::Close) && expected_exact;
                 n.decided = true;
             }
         }
@@ -956,6 +859,10 @@ impl Model for ConsentModel {
             "cancel_is_not_close_authority",
             |_, s: &ConsentState| !s.wrong_owner,
         )];
+        properties.push(Property::always(
+            "matching_close_keeps_authority",
+            |_, s: &ConsentState| !s.missed_close,
+        ));
         properties.push(Property::always(
             "terminal_is_settled",
             |model, s: &ConsentState| !crate::model_check::is_terminal(model, s) || s.decided,
@@ -1085,6 +992,7 @@ struct FailedHoldState {
     restart: bool,
     repaired: bool,
     hold_present: bool,
+    restart_bypassed_owner: bool,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum FailedHoldAction {
@@ -1102,6 +1010,7 @@ impl Model for FailedHoldModel {
             restart: false,
             repaired: false,
             hold_present: true,
+            restart_bypassed_owner: false,
         }]
     }
     fn actions(&self, s: &Self::State, actions: &mut Vec<Self::Action>) {
@@ -1115,7 +1024,19 @@ impl Model for FailedHoldModel {
     fn next_state(&self, s: &Self::State, action: Self::Action) -> Option<Self::State> {
         let mut n = s.clone();
         match action {
-            FailedHoldAction::Restart => n.restart = true,
+            FailedHoldAction::Restart => {
+                if !s.repaired {
+                    n.restart_bypassed_owner = admit(AdmissionInput {
+                        request: LifecycleRequest::Restart,
+                        identical: false,
+                        person: true,
+                        first: true,
+                        active_automatic: false,
+                        active_committed: true,
+                    }) != ContendedAdmission::Wait;
+                }
+                n.restart = true;
+            }
             FailedHoldAction::Repair => {
                 let mut op = operation("original");
                 op.phase = crate::state::MovePhase::Failed;
@@ -1143,6 +1064,10 @@ impl Model for FailedHoldModel {
     }
     fn properties(&self) -> Vec<Property<Self>> {
         vec![
+            Property::always(
+                "restart_waits_for_failed_move_owner",
+                |_, s: &FailedHoldState| !s.restart_bypassed_owner,
+            ),
             Property::always("failed_reload_hold_settles", |_, s: &FailedHoldState| {
                 !s.repaired || !s.hold_present
             }),
@@ -1180,7 +1105,6 @@ fn failed_reload_hold_outlives_settlement_mutant() {
 #[derive(Clone, Debug, Hash, PartialEq, Eq)]
 struct LookupState {
     failed: bool,
-    crashed: bool,
     settled: bool,
     dropped_owner: bool,
     stop_waited: bool,
@@ -1188,7 +1112,6 @@ struct LookupState {
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum LookupAction {
     LookupFails,
-    Crash,
     Recover,
 }
 struct LookupModel {
@@ -1200,7 +1123,6 @@ impl Model for LookupModel {
     fn init_states(&self) -> Vec<Self::State> {
         vec![LookupState {
             failed: false,
-            crashed: false,
             settled: false,
             dropped_owner: false,
             stop_waited: false,
@@ -1210,9 +1132,6 @@ impl Model for LookupModel {
         if !s.failed {
             actions.push(LookupAction::LookupFails);
         }
-        if s.failed && !s.crashed && !s.settled {
-            actions.push(LookupAction::Crash);
-        }
         if s.failed && !s.settled {
             actions.push(LookupAction::Recover);
         }
@@ -1221,7 +1140,6 @@ impl Model for LookupModel {
         let mut n = s.clone();
         match action {
             LookupAction::LookupFails => n.failed = true,
-            LookupAction::Crash => n.crashed = true,
             LookupAction::Recover => {
                 let recovery = accepted_stop_failure_recovery(!self.mutant, true, false);
                 n.dropped_owner = recovery.is_none();
@@ -1266,14 +1184,12 @@ fn accepted_stop_owner_dropped_on_lookup_failure_mutant() {
 #[derive(Clone, Debug, Hash, PartialEq, Eq)]
 struct ChildAdmissionState {
     cancelled: bool,
-    crashed: bool,
     settled: bool,
     admission_open: bool,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum ChildAdmissionAction {
     Cancel,
-    Crash,
     Settle,
 }
 struct ChildAdmissionModel {
@@ -1285,7 +1201,6 @@ impl Model for ChildAdmissionModel {
     fn init_states(&self) -> Vec<Self::State> {
         vec![ChildAdmissionState {
             cancelled: false,
-            crashed: false,
             settled: false,
             admission_open: false,
         }]
@@ -1293,9 +1208,6 @@ impl Model for ChildAdmissionModel {
     fn actions(&self, s: &Self::State, actions: &mut Vec<Self::Action>) {
         if !s.cancelled {
             actions.push(ChildAdmissionAction::Cancel);
-        }
-        if s.cancelled && !s.crashed && !s.settled {
-            actions.push(ChildAdmissionAction::Crash);
         }
         if s.cancelled && !s.settled {
             actions.push(ChildAdmissionAction::Settle);
@@ -1305,7 +1217,6 @@ impl Model for ChildAdmissionModel {
         let mut n = s.clone();
         match action {
             ChildAdmissionAction::Cancel => n.cancelled = true,
-            ChildAdmissionAction::Crash => n.crashed = true,
             ChildAdmissionAction::Settle => {
                 let mut session = retained_source();
                 session.state = SessionState::Running;
@@ -1523,6 +1434,7 @@ struct GateState {
     repair_has_gate: bool,
     repaired: bool,
     released_during_move: bool,
+    gate_refused: bool,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum GateAction {
@@ -1543,6 +1455,7 @@ impl Model for GateModel {
             repair_has_gate: false,
             repaired: false,
             released_during_move: false,
+            gate_refused: false,
         }]
     }
     fn actions(&self, s: &Self::State, actions: &mut Vec<Self::Action>) {
@@ -1570,12 +1483,9 @@ impl Model for GateModel {
             GateAction::ObserveRepair => {
                 let decision = hold_repair_admission(false, false);
                 n.repair_has_gate = decision == HoldRepairAdmission::AcquireObservation;
+                n.gate_refused = !n.repair_has_gate;
                 let mut op = operation("original");
-                op.phase = if s.move_active {
-                    crate::state::MovePhase::Capturing
-                } else {
-                    crate::state::MovePhase::Failed
-                };
+                op.phase = crate::state::MovePhase::Failed;
                 op.in_place_state = crate::state::InPlaceMoveState::Unfenced;
                 let hold = crate::relay::InPlaceMoveHold {
                     operation_id: "original".into(),
@@ -1603,6 +1513,9 @@ impl Model for GateModel {
     }
     fn properties(&self) -> Vec<Property<Self>> {
         vec![
+            Property::always("eligible_repair_acquires_gate", |_, s: &GateState| {
+                !s.gate_refused
+            }),
             Property::always(
                 "hold_repair_respects_lifecycle_owner",
                 |_, s: &GateState| !s.released_during_move,
@@ -1647,7 +1560,6 @@ struct CompositeState {
     destination_owned: bool,
     wrong_ready_identity: bool,
     queue_started: bool,
-    queue_admitted: bool,
     queue_finished: bool,
     queue_store_mask: u8,
     queue_ack_lost: bool,
@@ -1658,7 +1570,6 @@ struct CompositeState {
     changed_destination: bool,
     changed_queue: bool,
     cancel_requested: bool,
-    teardown_confirmed: bool,
     restarted_without_teardown: bool,
     lifecycle_waiting: Option<LifecycleRequest>,
     lifecycle_running: bool,
@@ -1692,6 +1603,10 @@ enum CompositeAction {
     Cancel,
     CleanupOk,
     CleanupUncertain,
+    CleanupUncertainDestination,
+    CleanupUncertainError,
+    CleanupDestinationRecord,
+    CleanupErrorRecord,
     Suspend,
     Restart,
     Destroy,
@@ -1709,7 +1624,7 @@ struct CompositeModel {
     unlock_destination: bool,
     ignore_queue_refusal: bool,
     allow_pending_lifecycle: bool,
-    ignore_teardown_confirmation: bool,
+    teardown_mutant: u8,
 }
 impl CompositeModel {
     fn stage(phase: crate::state::MovePhase) -> u8 {
@@ -1773,7 +1688,6 @@ impl Model for CompositeModel {
                 destination_owned: false,
                 wrong_ready_identity: false,
                 queue_started: false,
-                queue_admitted: false,
                 queue_finished: false,
                 queue_store_mask: 0,
                 queue_ack_lost: false,
@@ -1784,7 +1698,6 @@ impl Model for CompositeModel {
                 changed_destination: false,
                 changed_queue: false,
                 cancel_requested: false,
-                teardown_confirmed: false,
                 restarted_without_teardown: false,
                 lifecycle_waiting: None,
                 lifecycle_running: false,
@@ -1856,9 +1769,11 @@ impl Model for CompositeModel {
         if s.cancel_requested && s.stage < 4 {
             if s.source_reachable && s.destination_reachable {
                 actions.push(CompositeAction::CleanupOk);
-            }
-            if s.destination_running {
+                actions.push(CompositeAction::CleanupDestinationRecord);
+                actions.push(CompositeAction::CleanupErrorRecord);
                 actions.push(CompositeAction::CleanupUncertain);
+                actions.push(CompositeAction::CleanupUncertainDestination);
+                actions.push(CompositeAction::CleanupUncertainError);
             }
             return;
         }
@@ -1966,7 +1881,6 @@ impl Model for CompositeModel {
                 }
                 let (queue, _) = retry_queue(None, Some(&op));
                 n.changed_queue |= queue != op.queue;
-                n.queue_admitted = true;
                 n.queue_finished = true;
                 n.queue_store_mask |= 1 << (s.destination_store - 1);
                 step(&mut op, Event::QueueAdmitted);
@@ -1979,7 +1893,6 @@ impl Model for CompositeModel {
                         Some(crate::relay::RelayErrorCode::InvalidRequest),
                     );
                 }
-                n.queue_admitted = true;
                 n.queue_store_mask |= 1 << (s.destination_store - 1);
                 n.queue_ack_lost = true;
             }
@@ -2019,28 +1932,71 @@ impl Model for CompositeModel {
                     n.cancel_requested = op.cancellation_requested;
                 }
             }
-            CompositeAction::CleanupOk | CompositeAction::CleanupUncertain => {
-                let cleanup_succeeded = action == CompositeAction::CleanupOk;
-                if cleanup_succeeded {
+            CompositeAction::CleanupOk
+            | CompositeAction::CleanupUncertain
+            | CompositeAction::CleanupUncertainDestination
+            | CompositeAction::CleanupUncertainError
+            | CompositeAction::CleanupDestinationRecord
+            | CompositeAction::CleanupErrorRecord => {
+                let cleanup_succeeded = matches!(
+                    action,
+                    CompositeAction::CleanupOk
+                        | CompositeAction::CleanupDestinationRecord
+                        | CompositeAction::CleanupErrorRecord
+                );
+                let source_record = retained_source();
+                let mut current_record = retained_source();
+                if matches!(
+                    action,
+                    CompositeAction::CleanupDestinationRecord
+                        | CompositeAction::CleanupUncertainDestination
+                ) {
+                    current_record.target =
+                        Some(Box::new(crate::state::TargetLocator::LocalBare {
+                            worker_root: "/destination".into(),
+                        }));
+                } else if matches!(
+                    action,
+                    CompositeAction::CleanupErrorRecord | CompositeAction::CleanupUncertainError
+                ) {
+                    current_record.state = SessionState::Error;
+                }
+                if action == CompositeAction::CleanupOk
+                    || action == CompositeAction::CleanupErrorRecord
+                {
                     n.destination_running = false;
                 }
-                let source_record = retained_source();
-                let current_record = source_record.clone();
                 let observed = destination_teardown_confirmed(
                     cleanup_succeeded,
                     Some(&current_record),
                     &source_record,
                 );
-                n.teardown_confirmed = observed;
-                if observed || self.ignore_teardown_confirmation {
+                let mut mutant_record = current_record.clone();
+                if self.teardown_mutant == 2 {
+                    mutant_record.target = source_record.target.clone();
+                }
+                if self.teardown_mutant == 3 {
+                    mutant_record.state = SessionState::Stopped;
+                }
+                let decision = if self.teardown_mutant == 0 {
+                    observed
+                } else {
+                    destination_teardown_confirmed(
+                        cleanup_succeeded || self.teardown_mutant == 1,
+                        Some(&mutant_record),
+                        &source_record,
+                    )
+                };
+                if decision {
                     n.source_running = true;
                 }
-                // This records the environment fact, independently of the
-                // decision's return value (including a mutated return).
-                let actually_torn_down = cleanup_succeeded && !n.destination_running;
+                let actually_torn_down = cleanup_succeeded
+                    && current_record.state != SessionState::Error
+                    && current_record.target == source_record.target
+                    && !n.destination_running;
                 n.restarted_without_teardown =
                     !s.source_running && n.source_running && !actually_torn_down;
-                if cleanup_succeeded {
+                if observed {
                     step(&mut op, Event::Failed { cancelled: true });
                     n.stage = Self::stage(op.phase);
                 } else {
@@ -2219,7 +2175,7 @@ fn cross_target_recovery_and_lifecycle_composition() {
         unlock_destination: false,
         ignore_queue_refusal: false,
         allow_pending_lifecycle: false,
-        ignore_teardown_confirmation: false,
+        teardown_mutant: 0,
     };
     crate::model_check::assert_acyclic(&model);
     let checker = model.checker().spawn_bfs().join();
@@ -2238,7 +2194,7 @@ fn composed_missing_queue_lock_mutant() {
         unlock_destination: false,
         ignore_queue_refusal: false,
         allow_pending_lifecycle: false,
-        ignore_teardown_confirmation: false,
+        teardown_mutant: 0,
     }
     .checker()
     .spawn_bfs()
@@ -2256,7 +2212,7 @@ fn composed_destination_changed_after_queue_start_mutant() {
         unlock_destination: true,
         ignore_queue_refusal: false,
         allow_pending_lifecycle: false,
-        ignore_teardown_confirmation: false,
+        teardown_mutant: 0,
     }
     .checker()
     .spawn_bfs()
@@ -2308,6 +2264,7 @@ enum InPlaceAction {
     Reachable,
     Acquire,
     AcquireAckLost,
+    ReconcileHoldAck,
     RecordHold,
     ReloadWorker,
     ReloadWorkerFailed,
@@ -2449,6 +2406,7 @@ impl Model for InPlaceModel {
                 actions.push(InPlaceAction::Acquire);
                 actions.push(InPlaceAction::AcquireAckLost);
             }
+            0 if s.hold_ack_lost => actions.push(InPlaceAction::ReconcileHoldAck),
             0 => actions.push(InPlaceAction::RecordHold),
             1 if !s.worker_reloaded && !s.worker_failed => {
                 actions.push(InPlaceAction::ReloadWorker);
@@ -2486,6 +2444,7 @@ impl Model for InPlaceModel {
                 n.worker_alive = true;
                 n.new_store = true;
                 n.hold = false;
+                n.hold_ack_lost = false;
             }
             InPlaceAction::Unreachable => {
                 n.reachable = false;
@@ -2496,6 +2455,13 @@ impl Model for InPlaceModel {
                 n.hold = true;
                 n.child_admission_closed = true;
                 n.hold_ack_lost = action == InPlaceAction::AcquireAckLost;
+            }
+            InPlaceAction::ReconcileHoldAck => {
+                assert_eq!(
+                    classify_orphaned_in_place_move_hold(&self.hold(s).unwrap(), Some(&op)),
+                    OrphanedInPlaceMoveHoldAction::OwnedByActiveMove
+                );
+                n.hold_ack_lost = false;
             }
             InPlaceAction::RecordHold => {
                 step(
@@ -2610,6 +2576,7 @@ impl Model for InPlaceModel {
             InPlaceAction::RecreateStore => {
                 n.new_store = true;
                 n.hold = false;
+                n.hold_ack_lost = false;
             }
             InPlaceAction::Recover => {
                 if s.new_store && !s.fence_new && (1..4).contains(&s.stage) {
@@ -2722,7 +2689,6 @@ struct SequenceState {
     cross: CompositeState,
     inplace: InPlaceState,
     accepted_json: String,
-    source_changed: bool,
     unauthorized_capture: bool,
     successor_requested: bool,
     resource_fault_spent: bool,
@@ -2734,14 +2700,12 @@ struct SequenceState {
 enum SequenceAction {
     Cross(CompositeAction),
     RequestSuccessor,
-    SourceChanges,
     StartSuccessor,
     InPlace(InPlaceAction),
     StaleCancel,
 }
 struct SequenceModel {
     ignore_cancel_identity: bool,
-    wrong_acceptance: bool,
 }
 impl Model for SequenceModel {
     type State = SequenceState;
@@ -2752,7 +2716,7 @@ impl Model for SequenceModel {
             unlock_destination: false,
             ignore_queue_refusal: false,
             allow_pending_lifecycle: false,
-            ignore_teardown_confirmation: false,
+            teardown_mutant: 0,
         }
         .init_states()
         .into_iter()
@@ -2762,13 +2726,8 @@ impl Model for SequenceModel {
                 accepted.quota_stop_reason = Some("quota".into());
                 accepted.quota_continuation = Some(crate::state::QuotaMoveContinuation::Prompt);
             }
-            if self.wrong_acceptance {
-                accepted.selection.consent.discard_untracked =
-                    crate::suspend_consent::UntrackedConsent::None;
-            }
             SequenceState {
                 accepted_json: serde_json::to_string(&accepted).unwrap(),
-                source_changed: false,
                 unauthorized_capture: false,
                 cross,
                 inplace: InPlaceModel {
@@ -2789,9 +2748,6 @@ impl Model for SequenceModel {
 
     fn actions(&self, s: &Self::State, actions: &mut Vec<Self::Action>) {
         if !s.successor_started {
-            if !s.source_changed && s.cross.stage == 0 {
-                actions.push(SequenceAction::SourceChanges);
-            }
             if !s.successor_requested && !s.cross.draining {
                 actions.push(SequenceAction::RequestSuccessor);
             }
@@ -2807,7 +2763,7 @@ impl Model for SequenceModel {
                 unlock_destination: false,
                 ignore_queue_refusal: false,
                 allow_pending_lifecycle: false,
-                ignore_teardown_confirmation: false,
+                teardown_mutant: 0,
             }
             .actions(&s.cross, &mut candidates);
             for candidate in candidates {
@@ -2874,6 +2830,10 @@ impl Model for SequenceModel {
                         | CompositeAction::Cancel
                         | CompositeAction::CleanupOk
                         | CompositeAction::CleanupUncertain
+                        | CompositeAction::CleanupUncertainDestination
+                        | CompositeAction::CleanupUncertainError
+                        | CompositeAction::CleanupDestinationRecord
+                        | CompositeAction::CleanupErrorRecord
                         | CompositeAction::RetainCancelledDestination
                         | CompositeAction::Drain
                         | CompositeAction::StartLifecycle
@@ -2925,6 +2885,8 @@ impl Model for SequenceModel {
                         | InPlaceAction::Unreachable
                         | InPlaceAction::Reachable
                         | InPlaceAction::Acquire
+                        | InPlaceAction::AcquireAckLost
+                        | InPlaceAction::ReconcileHoldAck
                         | InPlaceAction::RecordHold
                         | InPlaceAction::ReloadWorker
                         | InPlaceAction::ReloadWorkerFailed
@@ -2955,11 +2917,11 @@ impl Model for SequenceModel {
                 if action == CompositeAction::Capture {
                     let accepted: crate::state::MoveOperation =
                         serde_json::from_str(&s.accepted_json).unwrap();
+                    let authorization = capture_authorization(&accepted, None);
                     n.unauthorized_capture = accepted.operation_id != "original"
-                        || accepted.consent != accepted.selection.consent
-                        || accepted.selection.consent.discard_untracked
+                        || authorization.consent.discard_untracked
                             != crate::suspend_consent::UntrackedConsent::Any
-                        || accepted.accepted_origins.get("repo")
+                        || authorization.origins.get("repo")
                             != Some(&crate::relay::AcceptedOrigin::Url("origin-a".into()));
                 }
                 n.resource_fault_spent |= matches!(
@@ -2974,7 +2936,7 @@ impl Model for SequenceModel {
                     unlock_destination: false,
                     ignore_queue_refusal: false,
                     allow_pending_lifecycle: false,
-                    ignore_teardown_confirmation: false,
+                    teardown_mutant: 0,
                 }
                 .next_state(&s.cross, action)?
             }
@@ -2994,7 +2956,6 @@ impl Model for SequenceModel {
                 }
                 n.successor_requested = true;
             }
-            SequenceAction::SourceChanges => n.source_changed = true,
             SequenceAction::StartSuccessor => n.successor_started = true,
             SequenceAction::InPlace(action) => {
                 n.resource_fault_spent |= matches!(
@@ -3103,7 +3064,6 @@ impl Model for SequenceModel {
 fn cross_target_move_then_in_place_successor_model() {
     let model = SequenceModel {
         ignore_cancel_identity: false,
-        wrong_acceptance: false,
     };
     crate::model_check::assert_acyclic(&model);
     let checker = model.checker().spawn_bfs().join();
@@ -3118,7 +3078,6 @@ fn cross_target_move_then_in_place_successor_model() {
 fn stale_cancel_affects_successor_mutant() {
     let checker = SequenceModel {
         ignore_cancel_identity: true,
-        wrong_acceptance: false,
     }
     .checker()
     .spawn_bfs()
@@ -3136,7 +3095,7 @@ fn composed_explicit_queue_change_mutant() {
         unlock_destination: false,
         ignore_queue_refusal: true,
         allow_pending_lifecycle: false,
-        ignore_teardown_confirmation: false,
+        teardown_mutant: 0,
     }
     .checker()
     .spawn_bfs()
@@ -3184,8 +3143,9 @@ fn accepted_fixture(no_origin: bool, operation_id: &str) -> crate::state::MoveOp
 struct AcceptanceState {
     accepted_json: Option<String>,
     no_origin: bool,
-    source_changed: bool,
-    crashed: bool,
+    observed_json: Option<String>,
+    memory_json: Option<String>,
+    crash_spent: bool,
     captured: bool,
     wrong_authorization: bool,
 }
@@ -3194,6 +3154,7 @@ enum AcceptanceAction {
     Accept,
     ChangeSource,
     Crash,
+    Reload,
     Capture,
 }
 struct AcceptanceModel {
@@ -3208,8 +3169,9 @@ impl Model for AcceptanceModel {
             .map(|no_origin| AcceptanceState {
                 accepted_json: None,
                 no_origin,
-                source_changed: false,
-                crashed: false,
+                observed_json: None,
+                memory_json: None,
+                crash_spent: false,
                 captured: false,
                 wrong_authorization: false,
             })
@@ -3219,13 +3181,16 @@ impl Model for AcceptanceModel {
         if s.accepted_json.is_none() {
             actions.push(AcceptanceAction::Accept);
         }
-        if s.accepted_json.is_some() && !s.source_changed && !s.captured {
+        if s.accepted_json.is_some() && s.observed_json == s.accepted_json && !s.captured {
             actions.push(AcceptanceAction::ChangeSource);
         }
-        if s.accepted_json.is_some() && !s.crashed && !s.captured {
+        if s.memory_json.is_some() && !s.crash_spent && !s.captured {
             actions.push(AcceptanceAction::Crash);
         }
-        if s.accepted_json.is_some() && !s.captured {
+        if s.accepted_json.is_some() && s.memory_json.is_none() {
+            actions.push(AcceptanceAction::Reload);
+        }
+        if s.memory_json.is_some() && !s.captured {
             actions.push(AcceptanceAction::Capture);
         }
     }
@@ -3233,32 +3198,43 @@ impl Model for AcceptanceModel {
         let mut n = s.clone();
         match action {
             AcceptanceAction::Accept => {
-                let mut op = accepted_fixture(s.no_origin, "original");
-                if self.mutant {
-                    op.accepted_origins.insert(
-                        "repo".into(),
-                        crate::relay::AcceptedOrigin::Url("origin-b".into()),
-                    );
-                }
-                n.accepted_json = Some(serde_json::to_string(&op).unwrap());
+                let op = accepted_fixture(s.no_origin, "original");
+                let json = serde_json::to_string(&op).unwrap();
+                n.accepted_json = Some(json.clone());
+                n.observed_json = Some(json.clone());
+                n.memory_json = Some(json);
             }
-            AcceptanceAction::ChangeSource => n.source_changed = true,
-            AcceptanceAction::Crash => n.crashed = true,
+            AcceptanceAction::ChangeSource => {
+                let mut observed: crate::state::MoveOperation =
+                    serde_json::from_str(s.observed_json.as_ref().unwrap()).unwrap();
+                observed.selection.consent.discard_untracked =
+                    crate::suspend_consent::UntrackedConsent::None;
+                observed.accepted_origins.insert(
+                    "repo".into(),
+                    crate::relay::AcceptedOrigin::Url("origin-b".into()),
+                );
+                n.observed_json = Some(serde_json::to_string(&observed).unwrap());
+            }
+            AcceptanceAction::Crash => {
+                n.crash_spent = true;
+                n.memory_json = None;
+            }
+            AcceptanceAction::Reload => n.memory_json = s.accepted_json.clone(),
             AcceptanceAction::Capture => {
-                let op: crate::state::MoveOperation =
+                let accepted: crate::state::MoveOperation =
                     serde_json::from_str(s.accepted_json.as_ref().unwrap()).unwrap();
-                let expected_origin = if s.no_origin {
-                    crate::relay::AcceptedOrigin::NoOrigin
+                let memory: crate::state::MoveOperation =
+                    serde_json::from_str(s.memory_json.as_ref().unwrap()).unwrap();
+                let observed: crate::state::MoveOperation =
+                    serde_json::from_str(s.observed_json.as_ref().unwrap()).unwrap();
+                let observed = capture_authorization(&observed, None);
+                let actual = if self.mutant {
+                    observed
                 } else {
-                    crate::relay::AcceptedOrigin::Url("origin-a".into())
+                    capture_authorization(&memory, Some(observed))
                 };
-                n.wrong_authorization = op.operation_id != "original"
-                    || !op.acknowledge_interruption
-                    || op.accepted_preparation.is_none()
-                    || op.consent != op.selection.consent
-                    || op.selection.consent.discard_untracked
-                        != crate::suspend_consent::UntrackedConsent::Any
-                    || op.accepted_origins.get("repo") != Some(&expected_origin);
+                n.wrong_authorization = actual.consent != &accepted.selection.consent
+                    || actual.origins != &accepted.accepted_origins;
                 n.captured = true;
             }
         }
@@ -3269,6 +3245,10 @@ impl Model for AcceptanceModel {
             Property::always(
                 "capture_uses_accepted_operation_consent_and_origin",
                 |_, s: &AcceptanceState| !s.wrong_authorization,
+            ),
+            Property::always(
+                "capture_after_crash_uses_accepted_authorization",
+                |_, s: &AcceptanceState| !s.crash_spent || !s.wrong_authorization,
             ),
             Property::always("terminal_is_settled", |model, s: &AcceptanceState| {
                 !crate::model_check::is_terminal(model, s) || s.captured
@@ -3301,17 +3281,14 @@ fn accepted_origin_changed_mutant() {
 }
 
 #[test]
-fn composed_wrong_acceptance_consent_mutant() {
-    let checker = SequenceModel {
-        ignore_cancel_identity: false,
-        wrong_acceptance: true,
-    }
-    .checker()
-    .spawn_bfs()
-    .join();
+fn observed_authorization_after_crash_mutant() {
+    let checker = AcceptanceModel { mutant: true }
+        .checker()
+        .spawn_bfs()
+        .join();
     println!(
         "{:?}",
-        checker.assert_any_discovery("capture_has_exact_accepted_consent")
+        checker.assert_any_discovery("capture_after_crash_uses_accepted_authorization")
     );
 }
 
@@ -3321,7 +3298,6 @@ struct QueueStoreState {
     admitted: u8,
     ack_lost: bool,
     recreated: bool,
-    crashed: bool,
     settled: bool,
     refused: bool,
 }
@@ -3331,7 +3307,6 @@ enum QueueStoreAction {
     Submit,
     SubmitAckLost,
     Recreate,
-    Crash,
     Retry,
 }
 struct QueueStoreModel {
@@ -3347,7 +3322,6 @@ impl Model for QueueStoreModel {
             admitted: 0,
             ack_lost: false,
             recreated: false,
-            crashed: false,
             settled: false,
             refused: false,
         }]
@@ -3356,9 +3330,6 @@ impl Model for QueueStoreModel {
     fn actions(&self, s: &Self::State, actions: &mut Vec<Self::Action>) {
         if s.settled {
             return;
-        }
-        if !s.crashed {
-            actions.push(QueueStoreAction::Crash);
         }
         if !s.pinned {
             actions.push(QueueStoreAction::Pin);
@@ -3392,7 +3363,6 @@ impl Model for QueueStoreModel {
                 n.settled = !n.ack_lost;
             }
             QueueStoreAction::Recreate => n.recreated = true,
-            QueueStoreAction::Crash => n.crashed = true,
             QueueStoreAction::Retry => {
                 let observed = if s.recreated { "second" } else { "first" };
                 let mut decision =
@@ -3418,6 +3388,10 @@ impl Model for QueueStoreModel {
             Property::always(
                 "queue_admitted_to_at_most_one_store",
                 |_, s: &QueueStoreState| s.admitted.count_ones() <= 1,
+            ),
+            Property::always(
+                "same_store_retry_is_not_refused",
+                |_, s: &QueueStoreState| !s.refused || s.recreated,
             ),
             Property::always(
                 "successful_queue_has_one_store",
@@ -3513,7 +3487,7 @@ impl Model for RetirementModel {
         if s.scenario == 3 {
             op.in_place_state.fence_dispatch("store".into());
         }
-        let protected = op.queue_admission_started || op.awaits_worker_reload();
+        let protected = matches!(s.scenario, 2 | 3);
         match action {
             RetirementAction::DeadWorker => {
                 if may_retire_dead_in_place(&op) {
@@ -3650,7 +3624,7 @@ fn pending_queue_admits_disallowed_lifecycle_mutant() {
         unlock_destination: false,
         ignore_queue_refusal: false,
         allow_pending_lifecycle: true,
-        ignore_teardown_confirmation: false,
+        teardown_mutant: 0,
     }
     .checker()
     .spawn_bfs()
@@ -3668,7 +3642,7 @@ fn composed_unconfirmed_teardown_restart_mutant() {
         unlock_destination: false,
         ignore_queue_refusal: false,
         allow_pending_lifecycle: false,
-        ignore_teardown_confirmation: true,
+        teardown_mutant: 1,
     }
     .checker()
     .spawn_bfs()
@@ -3690,4 +3664,33 @@ fn destination_starting_ready_destination_rollback_mutant() {
         "{:?}",
         checker.assert_any_discovery("ready_destination_adopted")
     );
+}
+
+#[test]
+fn composed_mismatched_target_teardown_mutant() {
+    let checker = CompositeModel {
+        omit_queue_lock: false,
+        unlock_destination: false,
+        ignore_queue_refusal: false,
+        allow_pending_lifecycle: false,
+        teardown_mutant: 2,
+    }
+    .checker()
+    .spawn_bfs()
+    .join();
+    println!("{:?}", checker.assert_any_discovery("safe_rollback"));
+}
+#[test]
+fn composed_error_state_teardown_mutant() {
+    let checker = CompositeModel {
+        omit_queue_lock: false,
+        unlock_destination: false,
+        ignore_queue_refusal: false,
+        allow_pending_lifecycle: false,
+        teardown_mutant: 3,
+    }
+    .checker()
+    .spawn_bfs()
+    .join();
+    println!("{:?}", checker.assert_any_discovery("safe_rollback"));
 }

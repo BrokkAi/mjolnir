@@ -151,6 +151,12 @@ pub(in crate::controller) enum SubagentMutationDrain {
     UnsupportedWorkerProtocol(u32),
 }
 
+pub(super) fn move_capture_authorization(
+    operation: &MoveOperation,
+) -> mj_core::state::move_machine::CaptureAuthorization<'_> {
+    mj_core::state::move_machine::capture_authorization(operation, None)
+}
+
 /// Preserve a restored destination's readiness when close replaces Running
 /// with Closing. The caller saves this intent and the session in one transaction.
 pub fn move_destination_before_close(

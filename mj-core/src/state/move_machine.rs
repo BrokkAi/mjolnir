@@ -935,6 +935,24 @@ pub fn recover(image: RecoveryImage<'_>) -> RecoveryPlan {
     }
 }
 
+/// The authorization sealed into the Move, independent of later source state.
+#[derive(Clone, Copy)]
+pub struct CaptureAuthorization<'a> {
+    pub consent: &'a crate::suspend_consent::SuspendConsent,
+    pub origins: &'a std::collections::BTreeMap<String, crate::relay::AcceptedOrigin>,
+}
+
+/// A fresh observation cannot replace the authorization accepted for this Move.
+pub fn capture_authorization<'a>(
+    operation: &'a crate::state::MoveOperation,
+    _observed: Option<CaptureAuthorization<'a>>,
+) -> CaptureAuthorization<'a> {
+    CaptureAuthorization {
+        consent: &operation.selection.consent,
+        origins: &operation.accepted_origins,
+    }
+}
+
 /// Inputs captured at acceptance of a fresh Move. External effects and the
 /// atomic durable write remain the caller's responsibility.
 pub struct Acceptance<'a> {
