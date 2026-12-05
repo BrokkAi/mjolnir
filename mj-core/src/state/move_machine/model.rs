@@ -2512,8 +2512,8 @@ fn failed_reload_promoted_to_started_mutant() {
 }
 
 // Two accepted Moves on one session, sharing one crash budget. The successor
-// is an in-place reload on the first Move's destination. An old cancel may
-// arrive after the successor has committed dispatch release.
+// is an in-place reload on the first Move's destination. It spends at most
+// one partition or worker death; an old cancel may arrive after release.
 #[derive(Clone, Debug, Hash, PartialEq, Eq)]
 struct SequenceState {
     cross: CompositeState,
@@ -2522,7 +2522,7 @@ struct SequenceState {
     source_changed: bool,
     unauthorized_capture: bool,
     successor_requested: bool,
-    partition_spent: bool,
+    resource_fault_spent: bool,
     successor_started: bool,
     stale_cancel_seen: bool,
     stale_cancel_affected_successor: bool,
@@ -2544,35 +2544,44 @@ impl Model for SequenceModel {
     type State = SequenceState;
     type Action = SequenceAction;
     fn init_states(&self) -> Vec<Self::State> {
-        let mut accepted = accepted_fixture(false, "original");
-        if self.wrong_acceptance {
-            accepted.selection.consent.discard_untracked =
-                crate::suspend_consent::UntrackedConsent::None;
+        CompositeModel {
+            omit_queue_lock: false,
+            unlock_destination: false,
+            ignore_queue_refusal: false,
         }
-        vec![SequenceState {
-            accepted_json: serde_json::to_string(&accepted).unwrap(),
-            source_changed: false,
-            unauthorized_capture: false,
-            cross: CompositeModel {
-                omit_queue_lock: false,
-                unlock_destination: false,
-                ignore_queue_refusal: false,
+        .init_states()
+        .into_iter()
+        .map(|cross| {
+            let mut accepted = accepted_fixture(false, "original");
+            if cross.quota_child {
+                accepted.quota_stop_reason = Some("quota".into());
+                accepted.quota_continuation = Some(crate::state::QuotaMoveContinuation::Prompt);
             }
-            .init_states()
-            .remove(0),
-            inplace: InPlaceModel {
-                promote_failed_reload: false,
-                operation_id: "successor",
+            if self.wrong_acceptance {
+                accepted.selection.consent.discard_untracked =
+                    crate::suspend_consent::UntrackedConsent::None;
             }
-            .init_states()
-            .remove(0),
-            successor_requested: false,
-            partition_spent: false,
-            successor_started: false,
-            stale_cancel_seen: false,
-            stale_cancel_affected_successor: false,
-        }]
+            SequenceState {
+                accepted_json: serde_json::to_string(&accepted).unwrap(),
+                source_changed: false,
+                unauthorized_capture: false,
+                cross,
+                inplace: InPlaceModel {
+                    promote_failed_reload: false,
+                    operation_id: "successor",
+                }
+                .init_states()
+                .remove(0),
+                successor_requested: false,
+                resource_fault_spent: false,
+                successor_started: false,
+                stale_cancel_seen: false,
+                stale_cancel_affected_successor: false,
+            }
+        })
+        .collect()
     }
+
     fn actions(&self, s: &Self::State, actions: &mut Vec<Self::Action>) {
         if !s.successor_started {
             if !s.source_changed && s.cross.stage == 0 {
@@ -2581,7 +2590,10 @@ impl Model for SequenceModel {
             if !s.successor_requested {
                 actions.push(SequenceAction::RequestSuccessor);
             }
-            if s.cross.stage == 7 && s.successor_requested {
+            if s.cross.stage == 7
+                && s.successor_requested
+                && (!s.cross.lifecycle_waiting || s.cross.lifecycle_done)
+            {
                 actions.push(SequenceAction::StartSuccessor);
             }
             let mut candidates = Vec::new();
@@ -2592,7 +2604,10 @@ impl Model for SequenceModel {
             }
             .actions(&s.cross, &mut candidates);
             for candidate in candidates {
-                if s.partition_spent
+                if candidate == CompositeAction::ChildHandback && !s.cross.quota_child {
+                    continue;
+                }
+                if s.resource_fault_spent
                     && matches!(
                         candidate,
                         CompositeAction::SourceUnreachable
@@ -2614,6 +2629,8 @@ impl Model for SequenceModel {
                         | CompositeAction::Retire
                         | CompositeAction::Queue
                         | CompositeAction::QueueAckLost
+                        | CompositeAction::ChildHandback
+                        | CompositeAction::FinishLifecycle
                         | CompositeAction::Complete
                         | CompositeAction::Crash
                         | CompositeAction::Recover
@@ -2632,12 +2649,22 @@ impl Model for SequenceModel {
                 if s.cross.crashed && candidate == InPlaceAction::Crash {
                     continue;
                 }
-                if s.partition_spent && candidate == InPlaceAction::Unreachable {
+                if s.resource_fault_spent
+                    && matches!(
+                        candidate,
+                        InPlaceAction::Unreachable | InPlaceAction::WorkerDies
+                    )
+                {
                     continue;
                 }
                 if matches!(
                     candidate,
-                    InPlaceAction::Unreachable
+                    InPlaceAction::WorkerDies
+                        | InPlaceAction::RestartSameStore
+                        | InPlaceAction::RestartRecreatedStore
+                        | InPlaceAction::Restart
+                        | InPlaceAction::FinishRestart
+                        | InPlaceAction::Unreachable
                         | InPlaceAction::Reachable
                         | InPlaceAction::Acquire
                         | InPlaceAction::RecordHold
@@ -2677,7 +2704,7 @@ impl Model for SequenceModel {
                         || accepted.accepted_origins.get("repo")
                             != Some(&crate::relay::AcceptedOrigin::Url("origin-a".into()));
                 }
-                n.partition_spent |= matches!(
+                n.resource_fault_spent |= matches!(
                     action,
                     CompositeAction::SourceUnreachable | CompositeAction::DestinationUnreachable
                 );
@@ -2707,7 +2734,10 @@ impl Model for SequenceModel {
             SequenceAction::SourceChanges => n.source_changed = true,
             SequenceAction::StartSuccessor => n.successor_started = true,
             SequenceAction::InPlace(action) => {
-                n.partition_spent |= action == InPlaceAction::Unreachable;
+                n.resource_fault_spent |= matches!(
+                    action,
+                    InPlaceAction::Unreachable | InPlaceAction::WorkerDies
+                );
                 n.inplace = InPlaceModel {
                     promote_failed_reload: false,
                     operation_id: "successor",
@@ -2751,6 +2781,9 @@ impl Model for SequenceModel {
             Property::always("cross_target_one_side", |_, s: &SequenceState| {
                 !(s.cross.source_running && s.cross.destination_running)
             }),
+            Property::always("child_handback_preserved", |_, s: &SequenceState| {
+                !s.cross.handback_lost
+            }),
             Property::always("cross_target_queue_one_store", |_, s: &SequenceState| {
                 s.cross.queue_store_mask.count_ones() <= 1
             }),
@@ -2759,7 +2792,9 @@ impl Model for SequenceModel {
             }),
             Property::always("terminal_is_settled", |model, s: &SequenceState| {
                 !crate::model_check::is_terminal(model, s)
-                    || (s.successor_started && matches!(s.inplace.stage, 5 | 6))
+                    || (s.successor_started
+                        && matches!(s.inplace.stage, 5 | 6)
+                        && (!s.inplace.restart_waiting || s.inplace.restart_done))
             }),
         ]
     }
