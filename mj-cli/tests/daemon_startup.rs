@@ -1056,6 +1056,32 @@ fn daemon_startup_rejects_launch_after_client_is_killed() {
 
 #[cfg(unix)]
 #[test]
+fn daemon_stop_reports_already_stopped_after_a_daemon_crash() {
+    let storage = upgrade_storage();
+    let daemon = start_host_daemon(&storage);
+    // SAFETY: this PID is the daemon started in the isolated test instance.
+    assert_eq!(
+        unsafe { libc::kill(daemon.pid as libc::pid_t, libc::SIGKILL) },
+        0
+    );
+    wait_for_daemon_exit_test(
+        || !mj_client::daemon::process_is_alive(daemon.pid),
+        "crashed daemon did not exit",
+    );
+    let (status, output) = run_client_with_deadline(
+        upgrade_command(&storage).args(["daemon", "stop"]),
+        &storage.path().join("stop-after-crash.log"),
+    );
+    assert!(status.success(), "{output}");
+    assert!(output.contains("already stopped"), "{output}");
+    assert!(
+        !output.contains("exit waiter could not be confirmed"),
+        "{output}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
 fn daemon_stop_force_reports_hung_process_without_waiting_for_waiter() {
     struct KillDaemon(libc::pid_t);
     impl Drop for KillDaemon {
@@ -1070,6 +1096,13 @@ fn daemon_stop_force_reports_hung_process_without_waiting_for_waiter() {
     let cleanup = KillDaemon(pid);
     // SAFETY: the daemon belongs to this isolated fixture.
     assert_eq!(unsafe { libc::kill(pid, libc::SIGSTOP) }, 0);
+    let (status, output) = run_client_with_deadline(
+        upgrade_command(&storage).args(["daemon", "stop"]),
+        &storage.path().join("hung-graceful-stop.log"),
+    );
+    assert!(!status.success(), "{output}");
+    assert!(output.contains("did not acknowledge"), "{output}");
+    assert!(output.contains("--force"), "{output}");
     let (status, output) = run_client_with_deadline(
         upgrade_command(&storage).args(["daemon", "stop", "--force"]),
         &storage.path().join("hung-stop.log"),

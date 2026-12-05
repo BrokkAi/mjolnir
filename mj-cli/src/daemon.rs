@@ -2441,11 +2441,12 @@ pub(crate) async fn stop_instance_holding(startup: &DaemonStartGuard, force: boo
         StopFallback::Graceful
     };
     cleanup_launch_files()?;
-    let deadline = Instant::now() + STOP_TIMEOUT;
+    let mut absent_deadline: Option<Instant> = None;
     let mut stopped_any = false;
     let stopped = loop {
         match read_metadata_any() {
             Ok(metadata) => {
+                absent_deadline = None;
                 match mj_core::daemon_launch::stop_after_probe(
                     mj_core::daemon_launch::StopProbeObservation::MetadataAvailable,
                 ) {
@@ -2464,6 +2465,8 @@ pub(crate) async fn stop_instance_holding(startup: &DaemonStartGuard, force: boo
                 clear_exited_daemon(&metadata)?;
             }
             Err(error) if daemon_not_running(&error).is_some() => {
+                let deadline =
+                    *absent_deadline.get_or_insert_with(|| Instant::now() + STOP_TIMEOUT);
                 match read_container_owner() {
                     Ok(Some(record)) => {
                         break stop_pending_container(startup, &record, force).await?
@@ -3715,6 +3718,9 @@ async fn stop_daemon(
             .is_none_or(mj_core::daemon_exit::valid_launch_id)
     });
     let result = stop_daemon_inner(startup, metadata, fallback).await;
+    if matches!(fallback, StopFallback::Graceful) && result.is_err() {
+        return result;
+    }
     if result.is_ok() {
         let _ = tokio::time::timeout(STOP_TIMEOUT, async {
             while host_pid(metadata.pid) != HostPid::NotDaemon {
@@ -3733,7 +3739,10 @@ async fn stop_daemon(
             _ => unreachable!(),
         }
     }
-    result?;
+    let stopped = result?;
+    if !stopped {
+        return Ok(false);
+    }
     if let Some(Some(id)) = &launch {
         wait_for_exit_waiter(id).await?;
     } else {
