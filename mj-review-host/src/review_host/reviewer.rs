@@ -415,7 +415,6 @@ pub fn resolution_notice(
     };
     Some(match resolution {
         Resolution::Completed => match last_verdict {
-            Some(ReviewVerdict::Clean) => "Review complete: no material findings".into(),
             Some(ReviewVerdict::Failed { reason }) => format!("Review failed: {reason}"),
             _ => return None,
         },

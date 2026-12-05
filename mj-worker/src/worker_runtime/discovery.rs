@@ -180,15 +180,26 @@ async fn probe_with_close_timeout(
             {
                 RuntimeEvent::SessionConfigured { config_options } if initial_models.is_none() => {
                     let models = acp::session_config_choices(&config_options, "model");
-                    if let Some(model) = &model
-                        && models.iter().any(|choice| &choice.value == model)
-                    {
+                    // An advertised value is probed as given: the daemon
+                    // passes values it already resolved. Any other request
+                    // resolves as sub-agent spawning resolves it, so a name or
+                    // family reports the efforts of the model it runs.
+                    if let Some(value) = model.as_deref().and_then(|model| {
+                        models
+                            .iter()
+                            .find(|choice| choice.value == model)
+                            .map(|choice| choice.value.clone())
+                            .or_else(|| {
+                                mj_core::model_catalog::resolve(&models, model)
+                                    .map(|offer| offer.value)
+                            })
+                    }) {
                         initial_models = Some(models);
                         commands
                             .send(CommandRequest::SetConfig {
                                 request_id: "discover-model".into(),
                                 key: "model".into(),
-                                value: model.clone(),
+                                value,
                             })
                             .await?;
                     } else {
@@ -381,7 +392,7 @@ model = 'default'
 def options():
     return [
       {'id':'model_id','name':'Model','category':'model','type':'select', 'currentValue':model,
-       'options':[{'value':x,'name':x} for x in ['default','chosen']]},
+       'options':[{'value':'default','name':'chosen'},{'value':'chosen','name':'Chosen Model'}]},
       {'id':'thinking','name':'Thinking','category':'thought_level','type':'select',
        'currentValue':'high' if model == 'chosen' else 'low',
        'options':[{'value':x,'name':x} for x in (['high','max'] if model == 'chosen' else ['low'])]}]
@@ -456,6 +467,12 @@ for line in sys.stdin:
                 .collect::<Vec<_>>(),
             ["high", "max"]
         );
+        // A display name resolves as sub-agent spawning resolves it.
+        let mut fresh = launch.clone();
+        fresh.accepted_config = Arc::new(Mutex::new(AcceptedSessionConfig::default()));
+        let named = probe(fresh, Some("chosen model".into())).await.unwrap();
+        assert_eq!(named.model.as_deref(), Some("chosen"));
+        assert_eq!(named.efforts, chosen.efforts);
         let mut hanging = launch;
         hanging.accepted_config = Arc::new(Mutex::new(AcceptedSessionConfig::default()));
         hanging.environment.insert("HANG_CLOSE".into(), "1".into());

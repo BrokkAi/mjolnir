@@ -1704,29 +1704,8 @@ async fn a_capture_the_recovery_copy_refused_is_retried_before_choosing_a_review
         .next_reviewer(|_, action| matches!(action, ReviewerAction::RecordReviewed { .. }))
         .await;
     let _ = reply.send(Ok(ReviewerOutcome::BaselineAdvanced));
-    let notice = tokio::time::timeout(Duration::from_secs(5), async {
-        loop {
-            if let RemoteSessionRequest::Submit {
-                command: RelayCommand::RecordNotice { text },
-                reply,
-                ..
-            } = manager.next().await
-            {
-                let _ = reply.send(Ok(1));
-                return text;
-            }
-        }
-    })
-    .await
-    .expect("the review records its outcome in the conversation");
-    assert_eq!(notice, "Review complete: no material findings");
-    tokio::time::timeout(Duration::from_secs(5), async {
-        while host.view(session).is_some() {
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .expect("the review releases the session's prompts");
+    wait_for_clean_recording(&mut manager, &host, session).await;
+    assert_eq!(environment.mailbox.lock().unwrap().len(), 1);
     host.shutdown().await.unwrap();
 }
 
@@ -5921,6 +5900,7 @@ async fn repeated_push_reviews_keep_distinct_mailbox_keys_across_host_restart() 
 }
 
 // Hard-won: #1502: a completed clean review was discarded while recording waited.
+// Hard-won: da5d274: clean reviews emitted a redundant completion beside the mailbox verdict.
 #[tokio::test(start_paused = true)]
 async fn push_recording_waits_past_ten_seconds_without_losing_clean_verdict() {
     let session = session_id("recording-queue");
@@ -5971,12 +5951,15 @@ async fn push_recording_waits_past_ten_seconds_without_losing_clean_verdict() {
         "role queue time must not expire the recording caller"
     );
     order.drain().await.unwrap();
-    let notices = recording_notices_until_closed(&mut manager, &host, &session).await;
-    assert!(
-        notices
-            .iter()
-            .any(|text| text == "Review complete: no material findings")
-    );
+    wait_for_clean_recording(&mut manager, &host, &session).await;
+    {
+        let mailbox = environment.mailbox.lock().unwrap();
+        assert_eq!(mailbox.len(), 1);
+        assert!(
+            mj_core::mailbox::render_mailbox_event(&mailbox[0])
+                .starts_with("Review clean for commits")
+        );
+    }
     host.shutdown().await.unwrap();
 }
 
@@ -6056,6 +6039,22 @@ async fn slow_review_preparation_waits_until_cancelled_and_names_the_stopped_ste
         "the session can request review again"
     );
     host.shutdown().await.unwrap();
+}
+
+async fn wait_for_clean_recording(manager: &mut FakeManager, host: &TurnReviewHost, session: &str) {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while host.view(session).is_some() {
+            tokio::select! {
+                request = manager.next() => panic!("unexpected request for {}", request.session_id()),
+                () = tokio::task::yield_now() => {}
+            }
+        }
+        // Drain publications queued while the review was closing, including
+        // any redundant notice spawned just before the view disappeared.
+        assert!(manager.try_next(Duration::from_millis(20)).await.is_none());
+    })
+    .await
+    .expect("the clean review closes without a separate completion notice");
 }
 
 async fn recording_notices_until_closed(
@@ -6202,12 +6201,7 @@ async fn push_recording_failure_stays_pending_then_replays_the_same_trees() {
             commit
         );
         reply.send(answer_for(&second)).unwrap();
-        let notices = recording_notices_until_closed(&mut manager, &host, &session).await;
-        assert!(
-            notices
-                .iter()
-                .any(|text| text.starts_with("Review complete:"))
-        );
+        wait_for_clean_recording(&mut manager, &host, &session).await;
         assert!(environment.state().active_group().is_none());
         assert_eq!(environment.mailbox.lock().unwrap().len(), 1);
         host.shutdown().await.unwrap();

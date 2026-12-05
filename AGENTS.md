@@ -125,7 +125,7 @@ The instruction "commit" means that you must commit on the current branch. It do
 
 Stage and commit only the files that you changed. Do not run `git add -A`. Do not include unrelated working-tree changes in the commit.
 
-Never bypass push hooks. After each push to `master`, check `gh run list --branch master --workflow CI --limit 3` before starting the next landing, and treat a red run on your commit as priority zero. After an upstream-only merge on reviewed work, rerun tests only if upstream changed overlapping structs or code paths.
+Never bypass push hooks. After an upstream-only merge on reviewed work, rerun tests only if upstream changed overlapping structs or code paths.
 
 Pushing code does not authorize installing a live build (`scripts/install.sh`). Without an install instruction, stop at the pushed commit; ask only if installation is needed for the requested outcome. Once the user authorizes installation for a line of work, install its pushed follow-ups without asking again, but do not carry that authority to a separate bug and honor any later no-install instruction. Never commit, merge, pull, check out, or edit source files in a clone while `scripts/install.sh` is building; wait for it to exit or use a separate worktree. If an older installed daemon rejects a config key written by a newer build, confirm the key exists upstream and offer an install rather than deleting the user's setting.
 
