@@ -293,7 +293,7 @@ fn compatible_migration_preserves_new_data_through_existing_session_writes() {
             .unwrap();
     };
     let logged = || {
-        session_native_conversations_from(&database)
+        session_native_conversations_with(&raw)
             .unwrap()
             .remove(&record.id)
             .unwrap_or_default()

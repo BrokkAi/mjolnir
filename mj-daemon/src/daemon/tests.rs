@@ -15681,11 +15681,17 @@ async fn resume_candidates_are_inactive_top_level_sessions_with_every_adopted_na
     stopped.acp_session_title = Some("long title ".repeat(10_000));
     let lost = runtime_test_session("lost", WORKSPACE, SessionState::Lost);
     let child = runtime_test_session("child", WORKSPACE, SessionState::Stopped);
+    // A record can name an identity its row does not carry: a resume or a
+    // parent recovery sets it in memory, and the lifecycle save that follows
+    // deliberately does not own the column.
+    let mut ahead = runtime_test_session("ahead", WORKSPACE, SessionState::Stopped);
     let mut state = mj_core::state::State::default();
-    for record in [live.clone(), stopped, lost, child] {
+    for record in [live.clone(), stopped, lost, child, ahead.clone()] {
         mj_controller::database::save_session(&record).unwrap();
         state.sessions.insert(record.id.clone(), record);
     }
+    ahead.native_session_id = Some("native-ahead-of-row".into());
+    state.sessions.insert(ahead.id.clone(), ahead);
     state.subagents.insert(
         "child".into(),
         runtime_test_subagent("child", "live").into(),
@@ -15703,7 +15709,7 @@ async fn resume_candidates_are_inactive_top_level_sessions_with_every_adopted_na
         .iter()
         .map(|candidate| candidate.session_id.as_str())
         .collect::<BTreeSet<_>>();
-    assert_eq!(ids, BTreeSet::from(["lost", "stopped"]));
+    assert_eq!(ids, BTreeSet::from(["ahead", "lost", "stopped"]));
     // A row carries what it shows, not the whole record.
     let stopped = candidates
         .candidates
@@ -15717,6 +15723,10 @@ async fn resume_candidates_are_inactive_top_level_sessions_with_every_adopted_na
     assert_eq!(
         candidates.adopted_native_sessions,
         [
+            (
+                mj_core::config::HarnessKind::Codex,
+                "native-ahead-of-row".to_owned()
+            ),
             (
                 mj_core::config::HarnessKind::Codex,
                 "native-live".to_owned()
