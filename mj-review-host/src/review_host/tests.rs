@@ -1704,29 +1704,8 @@ async fn a_capture_the_recovery_copy_refused_is_retried_before_choosing_a_review
         .next_reviewer(|_, action| matches!(action, ReviewerAction::RecordReviewed { .. }))
         .await;
     let _ = reply.send(Ok(ReviewerOutcome::BaselineAdvanced));
-    let notice = tokio::time::timeout(Duration::from_secs(5), async {
-        loop {
-            if let RemoteSessionRequest::Submit {
-                command: RelayCommand::RecordNotice { text },
-                reply,
-                ..
-            } = manager.next().await
-            {
-                let _ = reply.send(Ok(1));
-                return text;
-            }
-        }
-    })
-    .await
-    .expect("the review records its outcome in the conversation");
-    assert_eq!(notice, "Review complete: no material findings");
-    tokio::time::timeout(Duration::from_secs(5), async {
-        while host.view(session).is_some() {
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .expect("the review releases the session's prompts");
+    wait_for_clean_recording(&mut manager, &host, session).await;
+    assert_eq!(environment.mailbox.lock().unwrap().len(), 1);
     host.shutdown().await.unwrap();
 }
 
@@ -4297,6 +4276,7 @@ async fn review_starts_report_child_registration_refusal_to_their_callers() {
 }
 
 // Hard-won: #1448: push verdict delivery discarded registrations before closing their workers.
+// Hard-won: CI run 47450314293: clean completion without a notice left the test waiting.
 #[tokio::test]
 async fn empty_push_delta_records_clean_tree_without_a_reviewer() {
     let session = session_id("emptypush000");
@@ -4342,30 +4322,39 @@ async fn empty_push_delta_records_clean_tree_without_a_reviewer() {
         }))
         .unwrap();
     assert_eq!(request.await.unwrap().unwrap()["accepted"], true);
+    let mut recorded = false;
     tokio::time::timeout(Duration::from_secs(5), async {
         while host.view(&session).is_some() {
-            match manager.next_non_review_open().await.unwrap() {
-                RemoteSessionRequest::Reviewer { action, reply, .. } => {
-                    match &action {
-                        ReviewerAction::RecordReviewed { trees } => assert_eq!(
-                            trees[&PathBuf::from("/workspace/app")],
-                            ("newtree".into(), "bbbbbbb456".into())
-                        ),
+            tokio::select! {
+                _ = tokio::task::yield_now() => {},
+                request = manager.next_non_review_open() => match request.unwrap() {
+                    RemoteSessionRequest::Reviewer { action, reply, .. } => {
+                        match &action {
+                            ReviewerAction::RecordReviewed { trees } => {
+                                assert_eq!(
+                                    trees[&PathBuf::from("/workspace/app")],
+                                    ("newtree".into(), "bbbbbbb456".into())
+                                );
+                                recorded = true;
+                            }
 
-                        _ => panic!("unexpected reviewer action {action:?}"),
+                            _ => panic!("unexpected reviewer action {action:?}"),
+                        }
+                        reply.send(answer_for(&action)).unwrap();
                     }
-                    reply.send(answer_for(&action)).unwrap();
+                    RemoteSessionRequest::Submit { command, reply, .. } => {
+                        assert!(matches!(command, RelayCommand::RecordNotice { .. }));
+                        reply.send(Ok(1)).unwrap();
+                    }
+                    _ => panic!("unexpected request"),
                 }
-                RemoteSessionRequest::Submit { command, reply, .. } => {
-                    assert!(matches!(command, RelayCommand::RecordNotice { .. }));
-                    reply.send(Ok(1)).unwrap();
-                }
-                _ => panic!("unexpected request"),
             }
         }
     })
     .await
     .unwrap();
+    assert!(recorded);
+    assert!(manager.try_next(Duration::from_millis(20)).await.is_none());
     assert!(environment.children.lock().unwrap().is_empty());
     let mailbox = environment.mailbox.lock().unwrap().clone();
     assert_eq!(mailbox.len(), 1);
@@ -4375,6 +4364,7 @@ async fn empty_push_delta_records_clean_tree_without_a_reviewer() {
     host.shutdown().await.unwrap();
 }
 
+// Hard-won: CI run 47450314293: clean completion without a notice left the test waiting.
 #[tokio::test]
 async fn old_git_push_delta_records_warning_and_clean_tree_without_reviewer() {
     let session = session_id("oldgitpush00");
@@ -4422,41 +4412,51 @@ async fn old_git_push_delta_records_warning_and_clean_tree_without_reviewer() {
         .unwrap();
     assert_eq!(request.await.unwrap().unwrap()["accepted"], true);
     let mut notices = Vec::new();
+    let mut recorded = false;
     tokio::time::timeout(Duration::from_secs(5), async {
-        while host.view(&session).is_some() || notices.len() < 2 {
-            match manager.next_non_review_open().await.unwrap() {
-                RemoteSessionRequest::Reviewer { action, reply, .. } => {
-                    match &action {
-                        ReviewerAction::RecordReviewed { trees } => assert_eq!(
-                            trees[&PathBuf::from("/workspace/app")],
-                            ("newtree".into(), "bbbbbbb456".into())
-                        ),
+        while host.view(&session).is_some() || notices.is_empty() {
+            tokio::select! {
+                _ = tokio::task::yield_now() => {},
+                request = manager.next_non_review_open() => match request.unwrap() {
+                    RemoteSessionRequest::Reviewer { action, reply, .. } => {
+                        match &action {
+                            ReviewerAction::RecordReviewed { trees } => {
+                                assert_eq!(
+                                    trees[&PathBuf::from("/workspace/app")],
+                                    ("newtree".into(), "bbbbbbb456".into())
+                                );
+                                recorded = true;
+                            }
 
-                        _ => panic!("unexpected reviewer action {action:?}"),
+                            _ => panic!("unexpected reviewer action {action:?}"),
+                        }
+                        reply.send(answer_for(&action)).unwrap();
                     }
-                    reply.send(answer_for(&action)).unwrap();
-                }
-                RemoteSessionRequest::Submit { command, reply, .. } => {
-                    if let RelayCommand::RecordNotice { text } = command {
-                        notices.push(text);
-                    } else {
-                        panic!("unexpected command");
+                    RemoteSessionRequest::Submit { command, reply, .. } => {
+                        if let RelayCommand::RecordNotice { text } = command {
+                            notices.push(text);
+                        } else {
+                            panic!("unexpected command");
+                        }
+                        reply.send(Ok(1)).unwrap();
                     }
-                    reply.send(Ok(1)).unwrap();
+                    _ => panic!("unexpected request"),
                 }
-                _ => panic!("unexpected request"),
             }
         }
     })
     .await
     .unwrap();
+    assert!(recorded);
+    assert!(manager.try_next(Duration::from_millis(20)).await.is_none());
     assert!(environment.children.lock().unwrap().is_empty());
     let mailbox = environment.mailbox.lock().unwrap().clone();
     assert_eq!(mailbox.len(), 1);
     assert!(
         mj_core::mailbox::render_mailbox_event(&mailbox[0]).starts_with("Review clean for commits")
     );
-    assert!(notices.iter().any(|notice| notice.contains("Git 2.34.1")));
+    assert_eq!(notices.len(), 1);
+    assert!(notices[0].contains("Git 2.34.1"));
     host.shutdown().await.unwrap();
 }
 
@@ -5921,6 +5921,7 @@ async fn repeated_push_reviews_keep_distinct_mailbox_keys_across_host_restart() 
 }
 
 // Hard-won: #1502: a completed clean review was discarded while recording waited.
+// Hard-won: da5d274: clean reviews emitted a redundant completion beside the mailbox verdict.
 #[tokio::test(start_paused = true)]
 async fn push_recording_waits_past_ten_seconds_without_losing_clean_verdict() {
     let session = session_id("recording-queue");
@@ -5971,12 +5972,15 @@ async fn push_recording_waits_past_ten_seconds_without_losing_clean_verdict() {
         "role queue time must not expire the recording caller"
     );
     order.drain().await.unwrap();
-    let notices = recording_notices_until_closed(&mut manager, &host, &session).await;
-    assert!(
-        notices
-            .iter()
-            .any(|text| text == "Review complete: no material findings")
-    );
+    wait_for_clean_recording(&mut manager, &host, &session).await;
+    {
+        let mailbox = environment.mailbox.lock().unwrap();
+        assert_eq!(mailbox.len(), 1);
+        assert!(
+            mj_core::mailbox::render_mailbox_event(&mailbox[0])
+                .starts_with("Review clean for commits")
+        );
+    }
     host.shutdown().await.unwrap();
 }
 
@@ -6056,6 +6060,22 @@ async fn slow_review_preparation_waits_until_cancelled_and_names_the_stopped_ste
         "the session can request review again"
     );
     host.shutdown().await.unwrap();
+}
+
+async fn wait_for_clean_recording(manager: &mut FakeManager, host: &TurnReviewHost, session: &str) {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while host.view(session).is_some() {
+            tokio::select! {
+                request = manager.next() => panic!("unexpected request for {}", request.session_id()),
+                () = tokio::task::yield_now() => {}
+            }
+        }
+        // Drain publications queued while the review was closing, including
+        // any redundant notice spawned just before the view disappeared.
+        assert!(manager.try_next(Duration::from_millis(20)).await.is_none());
+    })
+    .await
+    .expect("the clean review closes without a separate completion notice");
 }
 
 async fn recording_notices_until_closed(
@@ -6202,12 +6222,7 @@ async fn push_recording_failure_stays_pending_then_replays_the_same_trees() {
             commit
         );
         reply.send(answer_for(&second)).unwrap();
-        let notices = recording_notices_until_closed(&mut manager, &host, &session).await;
-        assert!(
-            notices
-                .iter()
-                .any(|text| text.starts_with("Review complete:"))
-        );
+        wait_for_clean_recording(&mut manager, &host, &session).await;
         assert!(environment.state().active_group().is_none());
         assert_eq!(environment.mailbox.lock().unwrap().len(), 1);
         host.shutdown().await.unwrap();

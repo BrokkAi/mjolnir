@@ -424,10 +424,19 @@ func TrimCompressedAppendLog(path string) error {
 	return truncated.Truncate(int64(complete))
 }
 
+// zstdMaxWindow is the largest window libzstd's streaming decoder accepts
+// by default, which Rust's zstd::stream::read::Decoder uses unchanged:
+// ZSTD_MAXWINDOWSIZE_DEFAULT in lib/decompress/zstd_decompress_internal.h is
+// (1 << ZSTD_WINDOWLOG_LIMIT_DEFAULT) + 1 with the limit at 27 (zstd.h), and
+// ZSTD_decompressStream refuses a frame whose window is greater. The extra
+// byte matters only for a single-segment frame of exactly that content size.
+const zstdMaxWindow = 1<<27 + 1
+
 // zstdFrameDecodes reports whether the bytes of one frame, [start, end),
 // decode to the end.
 func zstdFrameDecodes(file io.ReaderAt, start uint64, end uint64) bool {
-	decoder, err := zstd.NewReader(io.NewSectionReader(file, int64(start), int64(end-start)), zstd.WithDecoderConcurrency(1))
+	decoder, err := zstd.NewReader(io.NewSectionReader(file, int64(start), int64(end-start)),
+		zstd.WithDecoderConcurrency(1), zstd.WithDecoderMaxWindow(zstdMaxWindow))
 	if err != nil {
 		return false
 	}
@@ -596,12 +605,17 @@ func ReplaceWhole(source string, destination string) error {
 	if !ok {
 		return errors.New("whole-file destination has no parent")
 	}
-	if parent != "" {
-		if err := os.MkdirAll(parent, 0o777); err != nil {
-			return err
-		}
+	// A destination with no directory part gets its temporary file in the
+	// current directory, as Rust's NamedTempFile::new_in("") does; an empty
+	// directory would send os.CreateTemp to $TMPDIR, where the rename can
+	// cross filesystems.
+	tempDirectory := parent
+	if parent == "" {
+		tempDirectory = "."
+	} else if err := os.MkdirAll(parent, 0o777); err != nil {
+		return err
 	}
-	copied, err := os.CreateTemp(parent, ".tmp*")
+	copied, err := os.CreateTemp(tempDirectory, ".tmp*")
 	if err != nil {
 		return err
 	}

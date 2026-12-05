@@ -1,4 +1,4 @@
-# Only EC2 instance-store devices may enter this pool; EBS holds the OS.
+# Only EC2 instance-store devices may enter this pool.
 cat > /usr/local/sbin/mj-ec2-cache <<'CACHE'
 #!/bin/bash
 set -euo pipefail
@@ -19,8 +19,7 @@ if ! zpool list -H -o name mjcache >/dev/null 2>&1; then
         signatures+=$(wipefs --no-act --noheadings --output TYPE "$disk")
     done
     if [ -z "$signatures" ]; then
-        zpool create -o ashift=12 -O compression=lz4 -O recordsize=128K -O xattr=sa \
-            -O atime=on -O relatime=on -m /mnt/nvme mjcache "${disks[@]}"
+        /usr/local/sbin/mj-ec2-create-pool -m /mnt/nvme mjcache "${disks[@]}"
     else
         # Existing signatures authorize only importing our own pool.
         zpool import -d /dev mjcache

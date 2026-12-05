@@ -408,10 +408,10 @@ impl RelaySnapshot {
         if steering.command_id != command_id {
             bail!("steering identity changed");
         }
-        if steering.holds_queue() {
-            steering.status = SteeringStatus::Unconfirmed;
-            steering.message = Some(message.to_owned());
-        }
+        snapshot.apply_steering_decision(SteeringEvent::DeliveryUnconfirmed {
+            command_id: command_id.to_owned(),
+            message: message.to_owned(),
+        });
 
         Ok(())
     }

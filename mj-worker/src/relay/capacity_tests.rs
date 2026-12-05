@@ -51,6 +51,96 @@ fn assess(relay: &mut DurableRelay, retryable: bool) {
 }
 
 #[test]
+fn capacity_retry_waits_for_uncertain_steering_resolution() {
+    let root = tempfile::tempdir().unwrap();
+    let mut relay = open(root.path());
+    start(&mut relay, "original-prompt");
+    submit_relay(&mut relay, "queued-prompt", prompt("next"));
+    submit_relay(
+        &mut relay,
+        "steering-command",
+        RelayCommand::Steer {
+            active_prompt_id: "original-prompt".into(),
+            queued_prompt_id: "queued-prompt".into(),
+        },
+    );
+    let claimed = relay.claim_pending_commands(true).unwrap();
+    assert_eq!(claimed[0].command_id, "steering-command");
+    relay
+        .record_command_interrupted(
+            "steering-command",
+            mj_core::event_outcome::OutcomeReason::RuntimeFailure,
+            "connection lost",
+        )
+        .unwrap();
+    finish(
+        &mut relay,
+        "original-prompt",
+        "Provider temporarily unavailable",
+        "error",
+    );
+    assess(&mut relay, true);
+    let retry = relay
+        .snapshot
+        .capacity_retry
+        .clone()
+        .expect("capacity retry armed");
+    assert!(
+        !relay
+            .submit_due_capacity_retry(retry.retry_at_ms, retry.retry_at_ms)
+            .unwrap()
+    );
+    assert!(!relay.snapshot.capacity_retry.as_ref().unwrap().submitted);
+    assert_eq!(
+        relay
+            .snapshot
+            .steering
+            .as_ref()
+            .unwrap()
+            .uncertain_held_prompt(),
+        Some("queued-prompt")
+    );
+    assert!(
+        relay
+            .snapshot
+            .queued_prompts
+            .iter()
+            .any(|q| q.command_id == "queued-prompt")
+    );
+    assert!(relay.claim_pending_commands(true).unwrap().is_empty());
+}
+
+#[test]
+fn capacity_retry_uses_wall_time_after_clock_moves_backwards() {
+    let root = tempfile::tempdir().unwrap();
+    let mut relay = open(root.path());
+    let retry = CapacityRetry::new(1, 7, 1_000_000);
+    let deadline = retry.retry_at_ms;
+    relay.snapshot.capacity_retry = Some(retry);
+    // The monotonic timer fired after the wall clock moved back; a background
+    // task has just settled on the new clock and may open a notification turn.
+    let settled = 900_000;
+    relay.task_settled_at_ms = Some(settled);
+    assert!(
+        !relay
+            .submit_due_capacity_retry(deadline, settled + 1)
+            .unwrap()
+    );
+    assert!(!relay.snapshot.capacity_retry.as_ref().unwrap().submitted);
+    let after_window = settled + mj_core::activity::IMMINENT_TURN_WINDOW_MS + 1;
+    assert!(
+        !relay
+            .submit_due_capacity_retry(deadline - 1, after_window)
+            .unwrap()
+    );
+    assert!(
+        relay
+            .submit_due_capacity_retry(deadline, after_window)
+            .unwrap()
+    );
+}
+
+#[test]
 fn server_retry_requires_a_jev_verdict_and_retries_with_backoff() {
     let root = tempfile::tempdir().unwrap();
     let mut relay = open(root.path());
@@ -69,11 +159,19 @@ fn server_retry_requires_a_jev_verdict_and_retries_with_backoff() {
         );
         assert!(
             !relay
-                .submit_due_capacity_retry(retry.retry_at_ms - 1)
+                .submit_due_capacity_retry(retry.retry_at_ms - 1, retry.retry_at_ms - 1)
                 .unwrap()
         );
-        assert!(relay.submit_due_capacity_retry(retry.retry_at_ms).unwrap());
-        assert!(!relay.submit_due_capacity_retry(retry.retry_at_ms).unwrap());
+        assert!(
+            relay
+                .submit_due_capacity_retry(retry.retry_at_ms, retry.retry_at_ms)
+                .unwrap()
+        );
+        assert!(
+            !relay
+                .submit_due_capacity_retry(retry.retry_at_ms, retry.retry_at_ms)
+                .unwrap()
+        );
         assert_eq!(
             relay.snapshot.continuation.user_command_id.as_deref(),
             Some("original-prompt"),
@@ -150,7 +248,10 @@ fn retry_dispatches_for_each_harness_after_jev_approval() {
         );
         assess(&mut relay, true);
         let due = relay.capacity_retry_deadline().unwrap();
-        assert!(relay.submit_due_capacity_retry(due).unwrap(), "{harness:?}");
+        assert!(
+            relay.submit_due_capacity_retry(due, due).unwrap(),
+            "{harness:?}"
+        );
         assert_eq!(
             relay.claim_pending_commands(true).unwrap()[0].command,
             prompt("Continue"),
@@ -254,8 +355,16 @@ fn pending_assessment_and_armed_retry_survive_worker_reopen() {
         relay.operational_state().capacity_retry,
         Some(retry.clone())
     );
-    assert!(relay.submit_due_capacity_retry(retry.retry_at_ms).unwrap());
-    assert!(!relay.submit_due_capacity_retry(retry.retry_at_ms).unwrap());
+    assert!(
+        relay
+            .submit_due_capacity_retry(retry.retry_at_ms, retry.retry_at_ms)
+            .unwrap()
+    );
+    assert!(
+        !relay
+            .submit_due_capacity_retry(retry.retry_at_ms, retry.retry_at_ms)
+            .unwrap()
+    );
 }
 
 #[test]
@@ -317,8 +426,16 @@ fn autonomous_provider_failure_arms_one_retry_and_survives_restart() {
     drop(relay);
     let mut relay = open(root.path());
     assert_eq!(relay.capacity_retry_deadline(), Some(retry.retry_at_ms));
-    assert!(relay.submit_due_capacity_retry(retry.retry_at_ms).unwrap());
-    assert!(!relay.submit_due_capacity_retry(retry.retry_at_ms).unwrap());
+    assert!(
+        relay
+            .submit_due_capacity_retry(retry.retry_at_ms, retry.retry_at_ms)
+            .unwrap()
+    );
+    assert!(
+        !relay
+            .submit_due_capacity_retry(retry.retry_at_ms, retry.retry_at_ms)
+            .unwrap()
+    );
     assert_eq!(relay.claim_pending_commands(true).unwrap().len(), 1);
     let id = format!("assessment-{SESSION}-{generation}");
     let page = mj_core::jev::read(&root.path().join("jev-decisions"), SESSION, Some(&id)).unwrap();

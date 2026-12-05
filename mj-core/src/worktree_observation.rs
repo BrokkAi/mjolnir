@@ -483,7 +483,8 @@ mod tests {
                 .is_none()
         );
 
-        #[cfg(unix)]
+        // macOS filesystems reject invalid UTF-8 names with EILSEQ.
+        #[cfg(all(unix, not(target_os = "macos")))]
         {
             use std::os::unix::ffi::OsStrExt;
             let non_utf8 = temp.path().join(std::ffi::OsStr::from_bytes(b"repo-\xff"));

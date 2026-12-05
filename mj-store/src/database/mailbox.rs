@@ -694,6 +694,9 @@ fn write_row_decision(
     use mj_core::mailbox::delivery_machine::RowDecision;
     match decision {
         RowDecision::Unchanged => {}
+        RowDecision::Pruned => {
+            connection.execute("DELETE FROM mailbox_outbox WHERE event_key=?1", [key])?;
+        }
         RowDecision::Accepted {
             command_id,
             ordinal,
@@ -757,18 +760,38 @@ pub fn prune_pending_messages_for_stopped_children() -> Result<usize> {
     submit_database_write(
         "prune pending messages for stopped children",
         |connection| {
-            Ok(connection.execute(
-                "DELETE FROM mailbox_outbox
-             WHERE accepted_at IS NULL
-               AND unpark = 1
-               AND event_key LIKE 'subagent-message-%'
-               AND target_session_id IN (
-                   SELECT session_id FROM sessions WHERE state = 'stopped'
-               )",
-                [],
-            )?)
+            let tx =
+                connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+            let removed = prune_stopped_children_with(&tx)?;
+            tx.commit()?;
+            Ok(removed)
         },
     )
+}
+
+fn prune_stopped_children_with(tx: &Connection) -> Result<usize> {
+    let rows = {
+        let mut query = tx.prepare("SELECT o.event_key,o.accepted_at IS NOT NULL,o.failure,o.accepted_command_id,o.accepted_ordinal,a.attempt_id,a.command_id,a.uncertain_reason FROM mailbox_outbox o LEFT JOIN mailbox_delivery_attempts a ON a.event_key=o.event_key WHERE o.accepted_at IS NULL AND o.unpark=1 AND o.event_key LIKE 'subagent-message-%' AND o.target_session_id IN (SELECT session_id FROM sessions WHERE state='stopped')")?;
+        let rows = query.query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, outbox_row(row, 1)?))
+        })?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()?
+    };
+    let mut removed = 0;
+    for (key, row) in rows {
+        let decision = mj_core::mailbox::delivery_machine::apply_row(
+            &row,
+            mj_core::mailbox::delivery_machine::RowEvent::Prune {
+                reason: "recipient stopped before delivery was confirmed".into(),
+            },
+        );
+        removed += usize::from(matches!(
+            decision,
+            mj_core::mailbox::delivery_machine::RowDecision::Pruned
+        ));
+        write_row_decision(tx, &key, decision)?;
+    }
+    Ok(removed)
 }
 
 /// A question forwarded to a parent invites a `send_message` answer. When the
@@ -776,26 +799,30 @@ pub fn prune_pending_messages_for_stopped_children() -> Result<usize> {
 /// fail; remove it. Accepted history stays.
 pub fn prune_stale_subagent_questions() -> Result<usize> {
     submit_database_write("prune stale subagent questions", |connection| {
-        prune_stale_subagent_questions_with(connection)
+        let tx = connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let removed = prune_stale_subagent_questions_with(&tx)?;
+        tx.commit()?;
+        Ok(removed)
     })
 }
 
 pub(super) fn prune_stale_subagent_questions_with(connection: &Connection) -> Result<usize> {
     let rows = connection
             .prepare(
-                "SELECT mailbox_outbox.event_key, sessions.state
+                "SELECT mailbox_outbox.event_key, sessions.state, mailbox_outbox.accepted_at IS NOT NULL, mailbox_outbox.failure, mailbox_outbox.accepted_command_id, mailbox_outbox.accepted_ordinal, a.attempt_id, a.command_id, a.uncertain_reason
                  FROM mailbox_outbox
+                 LEFT JOIN mailbox_delivery_attempts a ON a.event_key=mailbox_outbox.event_key
                  LEFT JOIN sessions
                    ON sessions.session_id = json_extract(mailbox_outbox.event_json, '$.body.from.id')
                  WHERE mailbox_outbox.accepted_at IS NULL
                    AND mailbox_outbox.event_key LIKE 'subagent-question-%'",
             )?
             .query_map([], |row| {
-                Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
+                Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?, outbox_row(row, 2)?))
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
     let mut removed = 0;
-    for (key, state) in rows {
+    for (key, state, row) in rows {
         // A child row that is gone entirely can receive nothing either.
         let receivable = state
             .as_deref()
@@ -804,10 +831,17 @@ pub(super) fn prune_stale_subagent_questions_with(connection: &Connection) -> Re
         if receivable {
             continue;
         }
-        removed += connection.execute(
-            "DELETE FROM mailbox_outbox WHERE event_key=?1 AND accepted_at IS NULL",
-            [key],
-        )?;
+        let decision = mj_core::mailbox::delivery_machine::apply_row(
+            &row,
+            mj_core::mailbox::delivery_machine::RowEvent::Prune {
+                reason: "question recipient can no longer receive a reply".into(),
+            },
+        );
+        removed += usize::from(matches!(
+            decision,
+            mj_core::mailbox::delivery_machine::RowDecision::Pruned
+        ));
+        write_row_decision(connection, &key, decision)?;
     }
     Ok(removed)
 }
@@ -818,6 +852,79 @@ mod tests {
     use mj_core::relay::{
         RelayCommandKind, RelayCommandOutcome, RelayEvent, RelayObservation, relay_event_digest,
     };
+
+    #[test]
+    fn stopped_child_pruning_preserves_outstanding_attempt_for_receipt() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("store.sqlite3");
+        let mut session = super::super::tests::session("child", "project");
+        session.state = SessionState::Stopped;
+        save_session_to(&path, &session).unwrap();
+        let mut connection = open(&path).unwrap();
+        for key in ["subagent-message-pending", "subagent-message-attempt"] {
+            let event = mj_core::mailbox::MailboxEvent {
+                key: key.into(),
+                source: "parent".into(),
+                wake: true,
+                created_at_ms: 1,
+                body: mj_core::mailbox::MailboxEventBody::ParentMessage {
+                    text: "hello".into(),
+                },
+            };
+            enqueue_mailbox_event_with(
+                &connection,
+                key,
+                &session.id,
+                &serde_json::to_string(&event).unwrap(),
+                true,
+                true,
+            )
+            .unwrap();
+        }
+        assert!(
+            begin_mailbox_attempt_with(
+                &connection,
+                "subagent-message-attempt",
+                "command",
+                "attempt"
+            )
+            .unwrap()
+        );
+        let tx = connection
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .unwrap();
+        assert_eq!(prune_stopped_children_with(&tx).unwrap(), 1);
+        assert!(
+            read_outbox_row(&tx, "subagent-message-pending")
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            mailbox_delivery_state_and_uncertainty_with(
+                &tx,
+                &session.id,
+                "subagent-message-attempt"
+            )
+            .unwrap()
+            .1
+            .is_some()
+        );
+        apply_row_event(
+            &tx,
+            "subagent-message-attempt",
+            mj_core::mailbox::delivery_machine::RowEvent::Accepted {
+                command_id: "command".into(),
+                ordinal: 1,
+                attempt_id: "attempt".into(),
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            mailbox_delivery_state_with(&tx, &session.id, "subagent-message-attempt").unwrap(),
+            MailboxDeliveryState::Accepted(1)
+        );
+        tx.commit().unwrap();
+    }
 
     fn record_test_receipt(
         connection: &Connection,
@@ -1378,6 +1485,21 @@ mod tests {
             "stopped-child",
             "subagent-question-stopped-child-2",
         );
+        enqueue_question(
+            &connection,
+            "parent",
+            "stopped-child",
+            "subagent-question-stopped-child-attempt",
+        );
+        assert!(
+            begin_mailbox_attempt_with(
+                &connection,
+                "subagent-question-stopped-child-attempt",
+                "command",
+                "attempt"
+            )
+            .unwrap()
+        );
         // Accepted delivery history is not pruned.
         connection
             .execute(
@@ -1401,7 +1523,17 @@ mod tests {
                 .unwrap()
         };
         assert_eq!(remaining("subagent-question-running-child-%"), 1);
-        assert_eq!(remaining("subagent-question-stopped-child-%"), 1);
+        assert_eq!(remaining("subagent-question-stopped-child-%"), 2);
+        assert!(
+            mailbox_delivery_state_and_uncertainty_with(
+                &connection,
+                "parent",
+                "subagent-question-stopped-child-attempt"
+            )
+            .unwrap()
+            .1
+            .is_some()
+        );
         assert_eq!(remaining("subagent-question-gone-child-%"), 0);
     }
 

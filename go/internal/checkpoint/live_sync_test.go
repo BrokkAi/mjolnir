@@ -40,6 +40,70 @@ func TestLiveSyncTrimsPartialZstdFrame(t *testing.T) {
 	}
 }
 
+// zstdRunFrame is a single-segment frame of size bytes of "x" in run-length
+// blocks, a few KiB on disk however large the window it asks for.
+func zstdRunFrame(size uint32) []byte {
+	frame := []byte{0x28, 0xB5, 0x2F, 0xFD, 0xA0, byte(size), byte(size >> 8), byte(size >> 16), byte(size >> 24)}
+	for left := size; left > 0; {
+		block := min(left, zstdBlockMaximum)
+		left -= block
+		header := block<<3 | 1<<1
+		if left == 0 {
+			header |= 1
+		}
+		frame = append(frame, byte(header), byte(header>>8), byte(header>>16), 'x')
+	}
+	return frame
+}
+
+// libzstd's streaming decoder, which Rust trims with, refuses a window of
+// more than (1 << 27) + 1 bytes (a single-segment frame's window is its
+// size), so a log's frame beyond that is cut as a partial frame, and one at
+// the limit is kept.
+func TestLiveSyncTrimsFramesBeyondTheStreamingWindowLimit(t *testing.T) {
+	encoder := checkpointMust(zstd.NewWriter(nil, zstd.WithEncoderCRC(false)))(t)
+	defer encoder.Close()
+	first := encoder.EncodeAll([]byte("first\n"), nil)
+	for _, test := range []struct {
+		name string
+		size uint32
+		kept bool
+	}{
+		{"at the limit", 1<<27 + 1, true},
+		{"over the limit", 1<<27 + 2, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "log.zstd")
+			large := zstdRunFrame(test.size)
+			checkpointNoError(t, os.WriteFile(path, append(append([]byte{}, first...), large...), 0o644))
+			checkpointNoError(t, TrimCompressedAppendLog(path))
+			want := first
+			if test.kept {
+				want = append(append([]byte{}, first...), large...)
+			}
+			if got := checkpointReadFile(t, path); !bytes.Equal(got, want) {
+				t.Fatalf("trimmed to %d bytes, want %d", len(got), len(want))
+			}
+		})
+	}
+}
+
+// ReplaceWhole stages a destination with no directory part in the current
+// directory, as Rust's NamedTempFile::new_in("") does, not in $TMPDIR, which
+// can be another filesystem; a $TMPDIR that does not exist shows the
+// difference.
+func TestReplaceWholeStagesABareDestinationInTheCurrentDirectory(t *testing.T) {
+	dir := t.TempDir()
+	source := filepath.Join(dir, "source")
+	checkpointNoError(t, os.WriteFile(source, []byte("snapshot"), 0o644))
+	t.Chdir(dir)
+	t.Setenv("TMPDIR", filepath.Join(dir, "missing"))
+	checkpointNoError(t, ReplaceWhole(source, "destination"))
+	if got := checkpointReadFile(t, filepath.Join(dir, "destination")); string(got) != "snapshot" {
+		t.Fatalf("destination holds %q", got)
+	}
+}
+
 func TestLiveSyncSqliteDirectHoldsSnapshotDuringWalCommit(t *testing.T) {
 	dir := t.TempDir()
 	db := filepath.Join(dir, "live.db")

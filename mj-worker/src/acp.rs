@@ -448,6 +448,64 @@ pub(crate) async fn run_with_guardian(
     result
 }
 
+// MiniMax Code lists a model once per variant: a plain entry ("M4") without
+// an effort option, and "M4 · thinking", which carries one. Name the thinking
+// entry after the model so "m4" with an effort resolves to it, as MiniMax
+// Code's own /model does, and keep the plain entry as "M4 · default". Every
+// value stays offered. Normalize on receipt so every consumer sees the same
+// names; the values sent to MiniMax Code are unchanged.
+fn name_mcode_model_variants(options: &mut serde_json::Value) {
+    let Some(options) = options.as_array_mut() else {
+        return;
+    };
+    let base = |choice: &serde_json::Value, variant: &str| {
+        let value = choice.get("value")?.as_str()?;
+        let base = value.strip_prefix("m:")?.strip_suffix(variant)?;
+        Some(base.to_owned())
+    };
+    for option in options {
+        if option.get("category").and_then(|v| v.as_str()) != Some("model") {
+            continue;
+        }
+        let Some(choices) = option.get_mut("options").and_then(|v| v.as_array_mut()) else {
+            continue;
+        };
+        let thinking = choices
+            .iter()
+            .filter_map(|choice| base(choice, ":v:thinking"))
+            .collect::<std::collections::HashSet<_>>();
+        let plain_names = choices
+            .iter()
+            .filter_map(|choice| {
+                let base = base(choice, ":v:").filter(|base| thinking.contains(base))?;
+                Some((base, choice.get("name")?.as_str()?.to_owned()))
+            })
+            .collect::<std::collections::HashMap<_, _>>();
+        for choice in choices.iter_mut() {
+            if let Some(name) = base(choice, ":v:").and_then(|base| plain_names.get(&base)) {
+                choice["name"] = format!("{name} · default").into();
+            } else if let Some(name) =
+                base(choice, ":v:thinking").and_then(|base| plain_names.get(&base))
+            {
+                choice["name"] = name.clone().into();
+            }
+        }
+    }
+}
+
+/// Normalize the current bridge's options at every ACP ingress.
+fn normalize_config_options(
+    harness: HarnessKind,
+    options: &mut Vec<SessionConfigOption>,
+) -> Result<()> {
+    if harness == HarnessKind::Mcode {
+        let mut value = serde_json::to_value(&*options)?;
+        name_mcode_model_variants(&mut value);
+        *options = serde_json::from_value(value)?;
+    }
+    Ok(())
+}
+
 #[derive(Clone)]
 struct OpenedSession {
     native_session_id: String,

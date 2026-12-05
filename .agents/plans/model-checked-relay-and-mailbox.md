@@ -24,8 +24,15 @@ A developer sees it working by running `cargo test -p brokk-mj-core relay::dispa
   - "Settled" includes a closed relay whose queued command is preserved in the durable image.
   - Results: 4 passed and 1 ignored (the deeper fault configuration, 53.9 s with `--ignored`) in 3.09 s; worker relay 668 passed, 1 ignored; worker lib 1306 passed, 10 ignored.
   - Mutants caught: native-use omission (`91b99f076`), rendered-payload replay (`8a8ea94d0`), same-ID resend, preserved-queue loss, livelock.
-- [ ] Milestone R1b: the worker exits when a commit's durability is unknown, and the model drops the "written but reported failed" outcome (user approved, 2026-12-04).
-- [ ] Milestone R2: relay steering, uncertain-steer hold and automatic retry gating, mutant for `052b22174`.
+- [x] (2026-12-05 05:00Z) Milestone R1b was implemented (`844de4099`, with review fixes `2c3d2026b` and `4993e7313`) and then **dropped by the user on 2026-12-05, without landing**. Three review rounds in a row found worker lifecycle handshakes that an exit on unknown durability must complete: the cleanup path that read the stopped writer, the flush on the shared fatal channel, the startup ordering, and the suspend and preparation handshakes. Commit errors stay retryable, as before R1b, and the assumption in `Surprises & Discoveries` stands.
+- [x] (2026-12-05 03:30Z) Milestone R2 committed as `e11081355`, on top of checkpoints `f314439a5` and `0c780fb94`.
+  - Both automatic retry kinds, capacity and authentication, ask one pure gate in the dispatch machine, which includes the uncertain-steer hold. It evaluates `driver_present_at` and `quiet_at` at a single instant that the driver passes in.
+  - This fixes a production defect that R2's probe found: a capacity retry dispatched while a prompt was held behind an uncertain steer.
+  - Steering eligibility goes through the machine.
+  - A separate steering model composes these relay faults: crash and recover while a steer is uncertain, rollback or unknown durability on the steer's own write, and a Move hold set or cleared.
+  - Results: model 8 passed, 1 ignored, in 4.66 s; relay 670 passed; worker lib 1308 passed; strict clippy passed.
+  - Mutants caught: the `052b22174` authentication gate and the analogous old capacity gate.
+  Stream R's planned milestones are complete. R2 and its review fix `5f0fcb148`, which separates the retry timer from wall-clock activity, were landed alone by cherry-picking onto origin/master, without R1b or M2.
 - [x] (2026-12-04 19:10Z) Plan review round 1: revised liveness checking (cycle check plus terminal-state properties), R1 harness receipt and rendered-input tracking, M1 receipt precedence and #1616 scoping, M2 sender-queue arbitration; added `mj-core/src/model_check.rs`.
 - [x] (2026-12-04 19:40Z) Plan review round 2: one shared successor function in `model_check.rs` for the cycle search and the new `is_terminal`; boundary applied to initial states; hold clearing made free; fingerprint collision finding overridden (Stateright uses the same fingerprints). Stream M found that senders can be told "delivery failed" for mail the worker accepted; recorded as a known defect.
 - [x] (2026-12-04 19:55Z) Plan review round 3: two P2 findings accepted and deferred to this commit (claims, not receipts, are blocked by a hold; finite normalized model state identity), per the AGENTS.md rule against further review loops; plan commits pushed to `master` as `b3a7efcdf`.
@@ -51,7 +58,19 @@ A developer sees it working by running `cargo test -p brokk-mj-core relay::dispa
   - Both known-defect tests now pass as ordinary properties. Mutants caught: restore ignoring the fence (`Restore, Receipt`) and cleanup ignoring an outstanding attempt (`Cleanup, SenderRead`).
   - Results: model 18 passed; store mailbox 22; daemon mailbox 14; `subagent_input` 3; migration filter 63 passed, 1 ignored. Full clippy and fmt passed.
   The live-checkpoints Move/Restart switchover takes revision 180.
-- [ ] Milestone M2: mailbox route ownership. The model found that M1b's fix misses the peer route: a peer acceptance whose acknowledgement is lost reaches the daemon as an outbox row with no attempt, so cleanup reports failed. Ruling: the catch-up insert records the peer attempt in the same transaction, and the uncertainty rule applies there too. (peer fast path versus daemon claim), mutants for `2885ca996` and `5a652651b`.
+- [x] (2026-12-05 02:10Z) Milestone M2 committed as `61e465bf8`, with review fixes `670782bb9` and `a0bd3253b`. It is **not landed**: three review rounds in a row found defects in reconciling the peer route (see `Surprises & Discoveries`), and on 2026-12-05 the user chose to redesign the peer route as Milestone M2b before landing. The commits stay in the mailbox worktree as M2b's base.
+  - Route choice (`message_route`, which uses an optional capability to tell "unknown" apart from "legacy") and the sender queue's peer and daemon claims are decided in `delivery_machine`.
+  - Peer catch-up records the peer attempt in the revision-179 sidecar in the same transaction as the outbox insert, and applies the uncertainty rule there too. No schema or wire changes.
+  - Mutants caught: an in-flight peer claim race (`2885ca996`), a request-ID rebind (`5a652651b`), and a catch-up that drops its peer attempt (the peer-route form of the "delivery failed for accepted mail" defect).
+  - Results: core model 28; store mailbox 25; daemon mailbox 14; send_message 14; subagent_input 3; peer lost-acknowledgement cleanup integration 1; worker peer 45; claim 16.
+  M2 was held, then landed with M2b, as described below.
+- [x] (2026-12-05 07:00Z) M2 and M2b landed **without reconciling peer catch-ups** (the user chose option 1 on 2026-12-05). Landing commit `32c321c06`, on top of the M2 line and an M2b cherry-pick.
+  - Kept: route ownership with the claim-race fix (`2885ca996` mutant), request-ID binding (`5a652651b` mutant), pruning through `apply_row`, the display fix (no Accepted without an accepted ordinal), the definition of uncertain, and the attempt and cleanup rules for the daemon route.
+  - Removed: attempts recorded at peer catch-up, settlement at catch-up, and the protocol-106 `peer_may_have_delivered_request_ids` field with its plumbing, so the landing makes no relay protocol change.
+  - Peer-route admission matches master's behaviour.
+  - The peer-route "delivery failed for accepted mail" case is a known-defect model test (`[Cleanup, SenderRead]`) referencing #1752, which also tracks the admission case after a peer refusal. `sender_never_told_failed_after_acceptance` is guaranteed for the daemon route only.
+  - Results: model 27; store mailbox 24; daemon mailbox 14; `subagent_input` 3; stopped admission 1; worker peer 22; worker claim 16; clippy and fmt passed.
+  Stream M's milestones are complete.
 - [ ] Parent integration: review, merge each milestone into `master`, request review, push, check CI.
 
 
@@ -72,7 +91,7 @@ A developer sees it working by running `cargo test -p brokk-mj-core relay::dispa
 - Observation: a sender can be told "message delivery failed" for a message the worker accepted. When a child reaches a terminal state, `settle_failed_parent_messages_with` (`mj-store/src/database/mailbox.rs`) marks every pending parent message without a stored receipt as failed. `subagent_message_result` reports that state to the sender. A receipt that was already on its way then overrides the row to Accepted, so a resumed child may act on a message its parent was told had failed.
   Evidence: Stream M; `mj-daemon/src/server_runtime/api.rs:2204-2243,7156-7181`; `mj-store/src/database/mailbox.rs:26-41`; the ordering is exercised by `worker_receipt_wins_startup_archive_in_either_transaction_order`.
 
-- Observation and open risk, relay commit errors: the R1 combined model first found a `terminal_commands_settled` counterexample. A recovery commit wrote durably but reported an error, and the worker continued with a stale committed image that a later write overwrote the recovery with. Production cannot reach that path. Startup recovery errors make the worker exit (`mj-worker/src/relay.rs:1244`; `worker-bin/main.rs:718-755`). Claim and outcome commit errors in the live coordinator end a non-Closed worker (`mj-worker/src/worker_runtime/unix/dispatch.rs:1963-1978,2272-2296`). A post-`commit_image` error (`spoil_checkpoint_cut`, `journal.rs:582-589`) leaves the cache and working snapshot both advanced. Only request-handler commit errors are retryable while the writer continues (`requests.rs:60-69`, `writer.rs:57-70`), and the code assumes SQLite rolled such a commit back. The model now follows those paths exactly. One case is assumed, not checked: a COMMIT that reports an error although its WAL commit frame is durable, as an fsync failure can. On the request-handler path, the worker would then continue on its pre-commit image, which is the counterexample class above. The user approved the follow-up on 2026-12-04, and it is now Milestone R1b: any commit error whose durability is unknown is fatal to the worker, so it exits and recovers from disk. The assumption then holds by construction.
+- Observation and open risk, relay commit errors: the R1 combined model first found a `terminal_commands_settled` counterexample. A recovery commit wrote durably but reported an error, and the worker continued with a stale committed image that a later write overwrote the recovery with. Production cannot reach that path. Startup recovery errors make the worker exit (`mj-worker/src/relay.rs:1244`; `worker-bin/main.rs:718-755`). Claim and outcome commit errors in the live coordinator end a non-Closed worker (`mj-worker/src/worker_runtime/unix/dispatch.rs:1963-1978,2272-2296`). A post-`commit_image` error (`spoil_checkpoint_cut`, `journal.rs:582-589`) leaves the cache and working snapshot both advanced. Only request-handler commit errors are retryable while the writer continues (`requests.rs:60-69`, `writer.rs:57-70`), and the code assumes SQLite rolled such a commit back. The model now follows those paths exactly. One case is assumed, not checked: a COMMIT that reports an error although its WAL commit frame is durable, as an fsync failure can. On the request-handler path, the worker would then continue on its pre-commit image, which is the counterexample class above. The user approved this follow-up as Milestone R1b and later dropped it (see the Decision Log), so the assumption stands as a documented risk.
   Evidence: Stream R plan-notes; failing run `combined-correct.log` (trace `... Crash, Recover, FailAfter, Recover, ClearHold`).
 
 - Observation: R1's validation exposed four defects on `master` outside this plan's scope, each fixed separately:
@@ -153,9 +172,25 @@ A developer sees it working by running `cargo test -p brokk-mj-core relay::dispa
   Rationale: each choice matches what the existing service does, and each normalization keeps every comparison the code makes.
   Date/Author: 2026-12-04, Stream M implementer, accepted by the parent.
 
+- Decision (2026-12-05, supersedes the next entry): drop R1b. Commit errors stay retryable, and the risk of a stale image after an ambiguous COMMIT stays documented. R2 lands alone.
+  Rationale: three review rounds in a row found lifecycle handshakes that a fatal exit on unknown durability must complete, each one patched in turn. The user chose to drop R1b rather than redesign it now.
+  Date/Author: 2026-12-05, user.
+
 - Decision: a relay commit whose durability is unknown ends the worker (Milestone R1b).
   Rationale: R1's model showed that a worker continuing on an image older than the database can overwrite recovered state. Rolled-back errors stay retryable, because their durability is known. The user approved on 2026-12-04 ("Failing the worker on unknown durability is reasonable").
   Date/Author: 2026-12-04, user and parent agent.
+
+- Decision: land the relay track (R1b with its review fix, and R2) without M2, from a clean worktree based on origin/master, and redesign M2's peer route as M2b before landing it.
+  Rationale: after three review rounds in a row with findings, all on master were in M2's reconciliation of the peer route, which had two owners for "possibly delivered". The relay track drew no new findings. The user chose this option on 2026-12-05.
+  Date/Author: 2026-12-05, user and parent agent.
+
+- Decision (2026-12-05): land M2's core without reconciling peer catch-ups. Defer the peer-route reconciliation to #1752.
+  Rationale: two review rounds on the M2 landing, after three on master, kept finding orderings in peer catch-up. A correct design turned out to need two things the mailbox does not own: a lifecycle distinction between "suspended" and "closed for good" (both are `state='stopped'` plus a shared in-memory close set today), and an atomic submission fence at the session actor, whose current check maps an uncertain row to Pending. Both are in code the live-checkpoints switchover is changing. A ruling in between, that a catch-up records a past send and is settled by one shared function used by every transition, is recorded in #1752 as the intended design. The user chose option 1 of three on 2026-12-05.
+  Date/Author: 2026-12-05, user and parent agent.
+
+- Decision (2026-12-05, supersedes the M2b design "the recipient's journal is the single authority on acceptance"): drop settle-by-key. Uncertain means "unconfirmed when settled" and is final. M2b is reduced to the admission fix, the definition pinned by a test, and the display fix.
+  Rationale: settle-by-key depended on projection fencing, which does not exist, and it would have added a second writer of acceptance unless it replaced receipts. Keeping the attempt-fenced receipt as the only writer of acceptance is simpler and lets M2 land without waiting on restore work. The leftover case, a row that stays uncertain though the recipient accepted, is narrow: the recipient's startup is failing. It is honest under the definition, never reports failed, and never loses mail. The projection-fencing gap affects transcripts as well, so it is reported separately to the restore owner. The user chose this on 2026-12-05 after weighing the pros and cons.
+  Date/Author: 2026-12-05, user and parent agent.
 
 - Decision: the two implementers work in separate linked worktrees on detached HEADs, and the parent merges their commits into `master`.
   Rationale: the protocols touch disjoint files, and separate worktrees keep their builds from blocking each other or compiling each other's unfinished edits. Builds share the mbx cache, so a second worktree does not cost a full rebuild.
@@ -267,7 +302,9 @@ R1 is accepted when all of the following hold:
 - the code paths that used to make these decisions are gone.
 
 
-### Milestone R1b: fail the worker when a commit's durability is unknown (behaviour change, approved by the user)
+### Milestone R1b: fail the worker when a commit's durability is unknown (dropped by the user on 2026-12-05)
+
+Status: dropped, not landed. The section is kept so that later work can see what was tried. If this is revisited, start from one rule: any fatal worker exit completes every lifecycle handshake in progress (cleanup, startup, suspend receipts, preparation), in one place in the supervisor.
 
 The relay worker currently answers some commit errors with a retryable error and keeps running on its in-memory image. This applies to commits on the request-handler path (`mj-worker/src/relay/requests.rs:60-69`, `writer.rs:57-70`). If SQLite's `COMMIT` reports an error after its WAL commit frame became durable, as an fsync failure can, that image is older than the database, and a later write computed from it can overwrite newer durable state. R1's model found this class of state, as described in `Surprises & Discoveries`. The user approved on 2026-12-04 the rule that a worker which cannot tell whether a write is durable must not continue.
 
@@ -372,6 +409,23 @@ Properties for M2:
 Mutants for M2: the daemon's claim ignores a slot that an in-flight peer send owns, which was the race fixed by `2885ca996` and is not the same as ignoring a recorded peer acceptance; a repeated peer ID rebinds.
 
 
+### Milestone M2b: peer-route admission and the meaning of "uncertain" (reduced scope, approved by the user)
+
+Why. M2's third review round found two problems. (a) After an explicit peer refusal, a stopped child bypassed admission: a fresh row was queued, then pruned, and the sender was told "queued" for a message never delivered. The generic session-message path has the same bypass (`mj-daemon/src/server_runtime/api/subagent_input.rs:165`). (b) When cleanup won the race with the peer catch-up, the row stayed uncertain even after the recipient had accepted the message.
+
+The first redesign settled every row by event key from the recipient's projected journal. It was dropped after its read-only check showed that the projection has no fencing. An observation page from a superseded worker can still be committed after a restore, because the projection validates only the ordinal and the previous digest. A restore also leaves the projected per-key acceptance in place. Settling from the projection would therefore have reintroduced the M1b mail-loss defect, unless projection fencing existed first, and that work belongs to the restore owner.
+
+Scope:
+
+- Admission. A request routed to the mailbox whose peer evidence says nothing was delivered goes through normal recipient admission. The bypass for terminal recipients applies only to sends that may have reached the worker. The same rule applies to the generic session-message path. Property: `refused_then_stopped_is_not_reported_queued`. Mutant: admission bypassed after a refusal.
+- The meaning of "uncertain". Uncertain means the daemon could not confirm delivery when the row settled. It is final and is never re-settled from the projection. Finding (b) is defined behaviour under this meaning. A test pins it: the row stays uncertain and is never reported as failed or discarded.
+- Display. The status projection (`mj-store/src/database/materialized.rs:3559-3647`) must not show Accepted for a sidecar row with no `accepted_ordinal`, carrier, acknowledgement or discard. The status comes from the outbox row, which owns delivery state.
+
+Out of scope: rewinding projected acceptance on restore, settle-by-key, and projection fencing.
+
+Base: the mailbox worktree at `995512a5f`, which already includes the relay track and this plan. M2 and M2b land together after review.
+
+
 ## Concrete Steps
 
 Parent, Milestone 0, from the repository root `/home/jonathan/Projects/mjolnir/.mj/clones/060f5cdf7531dc1e98cc1a6fe68ea78e`:
@@ -471,6 +525,9 @@ Names in braces are outlines. Implementers choose field names, reuse existing mj
 Later work, which needs a revision of this plan or a new plan:
 
 - the checkpoint mail capture (`RelaySnapshot` to `CanonicalMailbox`) and restore (`mj-worker/src/relay.rs:3438`) mappings as pure mj-core functions, so a model can check #1616 against the real cut;
+- revisiting R1b, an exit when a commit's durability is unknown, on a design where any fatal worker exit completes every lifecycle handshake in progress in one place in the supervisor, and with a real test in which COMMIT reaches disk although the commit reports an error. The R1b attempt found that relay access during a writer stop is infallible at about 583 sites; that matters only if R1b returns;
+- projection fencing after a restore: observation pages from a superseded worker can be committed to the projection, which checks only the ordinal and the previous digest. A projection generation, bumped by the restore and checked by every page commit, would fence them. This belongs to the restore owner and is being verified independently. Once it exists, settle-by-key could be revisited as a replacement for receipts, not as an extra writer;
+- one combined relay model whose state holds several pending sends and outcomes, so that R1's crash and commit interleavings and R2's steering run in one checker. R2 deliberately uses a separate steering model that adds the relay faults steering interacts with: crash and recover while a steer is uncertain, rollback or durability-unknown on the steer's own write, and a Move hold set or cleared during a steer;
 - the relay commit cache and rollback (`07fc9d32b`);
 - daemon projection and acknowledgement (`3927477d8`);
 - checkpoint-barrier events (`451e2f61a`, `a226a7fa1`, `70fd2d39c`), after `origin/live-checkpoints` lands;
@@ -487,3 +544,11 @@ Later work, which needs a revision of this plan or a new plan:
 2026-12-04, review round 3. `no_claim_under_hold` now forbids new claims, not harness receipts, because a hold can begin between a durable claim and the send. The model's state identity is now a finite normalized view, because raw ordinals and digests grow on every loop and would hide a livelock from the cycle search. Both changes were sent to the implementers when the review arrived.
 
 2026-12-04, M1b. The user approved fixing the first defect the mailbox model found. M1b adds durable delivery attempts, a behaviour change with a compatible-or-breaking store migration that must be classified, and is the planned place to fix a second, possibly mail-losing, restore defect if independent verification confirms it.
+
+2026-12-05, landing split and M2b. Three review rounds in a row found defects in M2's reconciliation of the peer route. The user chose to land the relay track alone and to redesign the peer route around a single authority for acceptance, the recipient's journal, as Milestone M2b. M2's commits stay unlanded in the mailbox worktree as M2b's base. R2 is recorded as complete.
+
+2026-12-05, M2b reduced. Settle-by-key was dropped: it depended on projection fencing that does not exist, and it would have added a second writer of acceptance. Uncertain is defined as "unconfirmed when settled". M2b keeps the admission fix and the display fix. Projection fencing goes to the restore owner as later work.
+
+2026-12-05, R1b dropped. Three review rounds in a row found worker lifecycle handshakes that its fatal exit had to complete, and the user chose to drop it. R2 lands alone by cherry-pick. M2 and M2b land separately on a base without R1b.
+
+2026-12-05, M2 landed without reconciling peer catch-ups. Peer-route reconciliation is deferred to #1752, together with its prerequisites (a suspended-versus-closed lifecycle distinction and a submission fence at the actor). The protocol-106 evidence field was removed, so the landing has no relay protocol change. Follow-ups are tracked in #1752, #1753, #1754, #1755 and #1756.

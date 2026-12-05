@@ -31,6 +31,9 @@ pub enum RowEvent {
         reason: String,
         parent_message: bool,
     },
+    Prune {
+        reason: String,
+    },
     Restore {
         cut_ordinal: u64,
         retained: bool,
@@ -58,9 +61,12 @@ pub enum RowDecision {
         attempt_id: String,
         command_id: String,
     },
+    /// The daemon could not confirm delivery when the row settled. Projection
+    /// observations cannot change it; a matching receipt, clear, or restore can.
     Uncertain {
         reason: String,
     },
+    Pruned,
 }
 
 pub const CLEARED_REASON: &str = "Discarded by /clear";
@@ -91,6 +97,112 @@ pub fn same_identity(
         && original.body == requested.body
         && original.wake == requested.wake
         && stored_wake == requested_wake
+}
+
+/// The sender queue serializes peer and daemon claims under one lock.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct RequestSlot {
+    pub queued: bool,
+    pub peer_in_flight: bool,
+    pub peer_accepted: bool,
+    pub daemon_claimed: bool,
+    pub peer_mailbox_routed: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PeerClaim {
+    Acquire,
+    AlreadyAccepted,
+    DaemonClaimed,
+    Busy,
+}
+
+pub fn claim_peer(slot: RequestSlot) -> PeerClaim {
+    if slot.peer_accepted {
+        PeerClaim::AlreadyAccepted
+    } else if slot.daemon_claimed {
+        PeerClaim::DaemonClaimed
+    } else if slot.peer_in_flight {
+        PeerClaim::Busy
+    } else {
+        PeerClaim::Acquire
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DaemonClaim {
+    Retry,
+    Absent,
+    Claim { mailbox: bool },
+}
+
+pub fn claim_daemon(slot: RequestSlot) -> DaemonClaim {
+    if slot.peer_in_flight {
+        DaemonClaim::Retry
+    } else if slot.queued || slot.daemon_claimed {
+        DaemonClaim::Claim {
+            mailbox: slot.peer_accepted || slot.peer_mailbox_routed,
+        }
+    } else {
+        DaemonClaim::Absent
+    }
+}
+
+/// Repeated IDs use their first queued content, including for peer preparation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RequestBinding {
+    Incoming,
+    PreparedOriginal,
+    PrepareOriginal,
+}
+
+pub fn bind_request(
+    existing: bool,
+    incoming_matches: bool,
+    prepared_matches: bool,
+) -> RequestBinding {
+    if !existing || incoming_matches {
+        RequestBinding::Incoming
+    } else if prepared_matches {
+        RequestBinding::PreparedOriginal
+    } else {
+        RequestBinding::PrepareOriginal
+    }
+}
+
+pub fn reclaim_withdrawn_request(queued: bool) -> bool {
+    queued
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum MessageRoute {
+    Mailbox,
+    Turn,
+    Undecided,
+}
+
+/// Existing route evidence precedes the current worker's capabilities.
+pub fn message_route(
+    mailbox_exists: bool,
+    force_mailbox: bool,
+    turn_accepted: bool,
+    mailbox_supported: Option<bool>,
+) -> MessageRoute {
+    if mailbox_exists || force_mailbox {
+        MessageRoute::Mailbox
+    } else if turn_accepted {
+        MessageRoute::Turn
+    } else {
+        match mailbox_supported {
+            Some(true) => MessageRoute::Mailbox,
+            Some(false) => MessageRoute::Turn,
+            None => MessageRoute::Undecided,
+        }
+    }
+}
+
+pub fn peer_protocol_supports_mailbox(negotiated: u32, minimum: u32) -> bool {
+    negotiated >= crate::relay::RELAY_COLOCATED_P2P_PROTOCOL && minimum <= negotiated
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -397,6 +509,13 @@ pub fn retry_ready(blocked_present: bool, sweep: bool) -> bool {
 /// Decide against the row read under the store writer's transaction.
 pub fn apply_row(row: &OutboxRow, event: RowEvent) -> RowDecision {
     match event {
+        RowEvent::Prune { reason } if !row.accepted => {
+            if row.attempt_id.is_some() {
+                RowDecision::Uncertain { reason }
+            } else {
+                RowDecision::Pruned
+            }
+        }
         RowEvent::Accepted {
             command_id,
             ordinal,
@@ -434,8 +553,9 @@ pub fn apply_row(row: &OutboxRow, event: RowEvent) -> RowDecision {
         }
         RowEvent::StartupCleanup {
             reason,
-            parent_message: true,
-        } if !row.accepted
+            parent_message,
+        } if (parent_message || row.attempt_id.is_some())
+            && !row.accepted
             && row.failure.is_none()
             && row.accepted_command_id.is_none()
             && row.accepted_ordinal.is_none() =>
@@ -869,6 +989,7 @@ mod sender_failure_probe {
     }
     struct Probe {
         drop_attempt: bool,
+        peer_accepted_initial: bool,
     }
     impl Model for Probe {
         type State = State;
@@ -901,8 +1022,10 @@ mod sender_failure_probe {
                         failure: None,
                         accepted_command_id: None,
                         accepted_ordinal: None,
-                        attempt_id: (!self.drop_attempt).then(|| "attempt".into()),
-                        attempt_command_id: (!self.drop_attempt).then(|| "command".into()),
+                        attempt_id: (!self.drop_attempt && !self.peer_accepted_initial)
+                            .then(|| "attempt".into()),
+                        attempt_command_id: (!self.drop_attempt && !self.peer_accepted_initial)
+                            .then(|| "command".into()),
                         uncertain_reason: None,
                     };
                     let decision = apply_row(
@@ -938,6 +1061,7 @@ mod sender_failure_probe {
     fn sender_is_not_told_failed_after_acceptance() {
         Probe {
             drop_attempt: false,
+            peer_accepted_initial: false,
         }
         .checker()
         .spawn_bfs()
@@ -946,7 +1070,29 @@ mod sender_failure_probe {
     }
     #[test]
     fn cleanup_ignoring_attempt_mutant_is_caught() {
-        let checker = Probe { drop_attempt: true }.checker().spawn_bfs().join();
+        let checker = Probe {
+            drop_attempt: true,
+            peer_accepted_initial: false,
+        }
+        .checker()
+        .spawn_bfs()
+        .join();
+        println!(
+            "{:?}",
+            checker.assert_any_discovery("sender_never_told_failed_after_acceptance")
+        );
+    }
+
+    // Known defect, #1752: a peer-accepted message can be reported failed.
+    #[test]
+    fn known_defect_peer_acceptance_can_be_reported_failed() {
+        let checker = Probe {
+            drop_attempt: false,
+            peer_accepted_initial: true,
+        }
+        .checker()
+        .spawn_bfs()
+        .join();
         println!(
             "{:?}",
             checker.assert_any_discovery("sender_never_told_failed_after_acceptance")
@@ -1276,12 +1422,23 @@ mod model {
                                         "{row:?}"
                                     );
                                 }
+                                if accepted {
+                                    assert_eq!(
+                                        apply_row(
+                                            &row,
+                                            RowEvent::Prune {
+                                                reason: "stopped".into()
+                                            }
+                                        ),
+                                        RowDecision::Unchanged
+                                    );
+                                }
                                 for parent in [false, true] {
                                     if accepted
                                         || failure.is_some()
                                         || command.is_some()
                                         || ordinal.is_some()
-                                        || !parent
+                                        || (!parent && !attempt)
                                     {
                                         assert_eq!(
                                             apply_row(
@@ -1513,7 +1670,7 @@ mod model {
         type State = State;
         type Action = Action;
         fn init_states(&self) -> Vec<State> {
-            vec![State {
+            let daemon = State {
                 machine: recover(
                     "child",
                     &[DeliveryRow {
@@ -1571,7 +1728,8 @@ mod model {
                 write_failed: false,
                 write_failure_bad: false,
                 reoffered_after_write_failure: false,
-            }]
+            };
+            vec![daemon]
         }
         fn actions(&self, s: &State, out: &mut Vec<Action>) {
             if s.identity_available {
@@ -2186,5 +2344,350 @@ mod model {
         let cycle = crate::model_check::find_cycle(&MailModel(Mutant::Livelock))
             .expect("retry loop must be detected");
         println!("{cycle}");
+    }
+}
+
+#[cfg(test)]
+mod route_model {
+    use super::*;
+    use stateright::{Checker, Model, Property};
+
+    #[derive(Clone, Debug, Hash, PartialEq, Eq)]
+    struct State {
+        slot: RequestSlot,
+        peer_started: bool,
+        peer_committed: bool,
+        peer_sent: bool,
+        peer_released: bool,
+        claim_busy_tried: bool,
+        claim_ready_tried: bool,
+        claim_mailbox: bool,
+        daemon_selected: bool,
+        protocol_supported: bool,
+        protocol_changed: bool,
+        daemon_reply_lost: bool,
+        daemon_retried: bool,
+        original_route: Option<MessageRoute>,
+        route_changed: bool,
+        binding_checked: bool,
+        rebound: bool,
+        withdrawn: bool,
+        reclaim_checked: bool,
+        reclaimed_withdrawn: bool,
+    }
+    #[derive(Clone, Debug, PartialEq)]
+    enum Action {
+        StartPeer,
+        CommitPeer,
+        SendPeer,
+        ReleasePeer,
+        ClaimDaemon,
+        SelectDaemon,
+        ChangeProtocol,
+        LoseDaemonReply,
+        RetryDaemon,
+        RepeatId,
+        Withdraw,
+        Reclaim,
+    }
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Mutant {
+        None,
+        ClaimIgnoresInFlight,
+        Rebind,
+    }
+    struct Routes(Mutant);
+    fn choose(s: &mut State, route: MessageRoute) {
+        if let Some(first) = s.original_route {
+            s.route_changed |= first != route;
+        } else {
+            s.original_route = Some(route);
+        }
+    }
+    impl Model for Routes {
+        type State = State;
+        type Action = Action;
+        fn init_states(&self) -> Vec<State> {
+            vec![State {
+                slot: RequestSlot {
+                    queued: true,
+                    ..RequestSlot::default()
+                },
+                peer_started: false,
+                peer_committed: false,
+                peer_sent: false,
+                peer_released: false,
+                claim_busy_tried: false,
+                claim_ready_tried: false,
+                claim_mailbox: false,
+                daemon_selected: false,
+                protocol_supported: false,
+                protocol_changed: false,
+                daemon_reply_lost: false,
+                daemon_retried: false,
+                original_route: None,
+                route_changed: false,
+                binding_checked: false,
+                rebound: false,
+                withdrawn: false,
+                reclaim_checked: false,
+                reclaimed_withdrawn: false,
+            }]
+        }
+        fn actions(&self, s: &State, actions: &mut Vec<Action>) {
+            if s.slot.queued && !s.peer_started {
+                actions.push(Action::StartPeer);
+            }
+            if s.slot.peer_in_flight && !s.peer_committed {
+                actions.push(Action::CommitPeer);
+            }
+            if s.slot.peer_in_flight && s.peer_committed && !s.peer_sent {
+                actions.push(Action::SendPeer);
+            }
+            if s.slot.peer_in_flight && s.peer_sent && !s.peer_released {
+                actions.push(Action::ReleasePeer);
+            }
+            if s.slot.queued
+                && !s.slot.daemon_claimed
+                && if s.slot.peer_in_flight {
+                    !s.claim_busy_tried
+                } else {
+                    !s.claim_ready_tried
+                }
+            {
+                actions.push(Action::ClaimDaemon);
+            }
+            if s.slot.daemon_claimed && !s.daemon_selected {
+                actions.push(Action::SelectDaemon);
+            }
+            if !s.protocol_changed {
+                actions.push(Action::ChangeProtocol);
+            }
+            if s.daemon_selected && !s.daemon_reply_lost {
+                actions.push(Action::LoseDaemonReply);
+            }
+            if s.daemon_reply_lost && !s.daemon_retried {
+                actions.push(Action::RetryDaemon);
+            }
+            if s.slot.queued && !s.binding_checked {
+                actions.push(Action::RepeatId);
+            }
+            if s.slot.queued
+                && !s.slot.peer_in_flight
+                && !s.slot.daemon_claimed
+                && !s.slot.peer_mailbox_routed
+                && !s.withdrawn
+            {
+                actions.push(Action::Withdraw);
+            }
+            if s.withdrawn && !s.reclaim_checked {
+                actions.push(Action::Reclaim);
+            }
+        }
+        fn next_state(&self, state: &State, action: Action) -> Option<State> {
+            let mut s = state.clone();
+            match action {
+                Action::StartPeer => {
+                    s.peer_started = true;
+                    if claim_peer(s.slot) == PeerClaim::Acquire {
+                        s.slot.peer_in_flight = true;
+                    }
+                }
+                Action::CommitPeer => {
+                    s.peer_committed = true;
+                    s.slot.peer_mailbox_routed = true;
+                    choose(&mut s, MessageRoute::Mailbox);
+                }
+                Action::SendPeer => {
+                    s.peer_sent = true; /* ACK may be lost after worker acceptance. */
+                }
+                Action::ReleasePeer => {
+                    s.peer_released = true;
+                    s.slot.peer_in_flight = false;
+                }
+                Action::ClaimDaemon => {
+                    if s.slot.peer_in_flight {
+                        s.claim_busy_tried = true;
+                    } else {
+                        s.claim_ready_tried = true;
+                    }
+                    let mut observed = s.slot;
+                    if self.0 == Mutant::ClaimIgnoresInFlight {
+                        observed.peer_in_flight = false;
+                    }
+                    if let DaemonClaim::Claim { mailbox } = claim_daemon(observed) {
+                        s.slot.daemon_claimed = true;
+                        s.claim_mailbox = mailbox;
+                    }
+                }
+                Action::SelectDaemon => {
+                    s.daemon_selected = true;
+                    let route =
+                        message_route(false, s.claim_mailbox, false, Some(s.protocol_supported));
+                    choose(&mut s, route);
+                }
+                Action::ChangeProtocol => {
+                    s.protocol_changed = true;
+                    s.protocol_supported = true;
+                }
+                Action::LoseDaemonReply => s.daemon_reply_lost = true,
+                Action::RetryDaemon => {
+                    s.daemon_retried = true;
+                    let first = s.original_route?;
+                    let route = message_route(
+                        first == MessageRoute::Mailbox,
+                        s.claim_mailbox,
+                        first == MessageRoute::Turn,
+                        Some(s.protocol_supported),
+                    );
+                    choose(&mut s, route);
+                }
+                Action::RepeatId => {
+                    s.binding_checked = true;
+                    // The incoming payload differs; an existing request must be prepared from the original.
+                    let binding = bind_request(self.0 != Mutant::Rebind, false, false);
+                    s.rebound = binding == RequestBinding::Incoming;
+                }
+                Action::Withdraw => {
+                    s.withdrawn = true;
+                    s.slot.queued = false;
+                }
+                Action::Reclaim => {
+                    s.reclaim_checked = true;
+                    s.reclaimed_withdrawn = reclaim_withdrawn_request(s.slot.queued);
+                }
+            }
+            Some(s)
+        }
+        fn properties(&self) -> Vec<Property<Self>> {
+            vec![
+                Property::always("one_route_per_request", |_, s: &State| !s.route_changed),
+                Property::always("peer_request_id_binds_once", |_, s: &State| {
+                    !s.rebound && !s.reclaimed_withdrawn
+                }),
+                Property::sometimes("claim_meets_in_flight_peer", |_, s: &State| {
+                    s.claim_busy_tried
+                }),
+                Property::sometimes("peer_reply_lost_then_daemon_claims", |_, s: &State| {
+                    s.peer_sent && s.peer_released && s.claim_mailbox
+                }),
+                Property::sometimes("daemon_reply_lost_then_retried", |_, s: &State| {
+                    s.daemon_retried
+                }),
+                Property::sometimes("withdrawn_reclaim_is_checked", |_, s: &State| {
+                    s.reclaim_checked
+                }),
+            ]
+        }
+    }
+    #[test]
+    fn route_properties() {
+        let model = Routes(Mutant::None);
+        crate::model_check::assert_acyclic(&model);
+        model.checker().spawn_bfs().join().assert_properties();
+    }
+    #[test]
+    fn daemon_claim_ignores_in_flight_peer_mutant_is_caught() {
+        let checker = Routes(Mutant::ClaimIgnoresInFlight)
+            .checker()
+            .spawn_bfs()
+            .join();
+        let path: Vec<_> = checker.assert_any_discovery("one_route_per_request").into();
+        println!(
+            "{:?}",
+            path.into_iter()
+                .filter_map(|(_, action)| action)
+                .collect::<Vec<_>>()
+        );
+    }
+    #[test]
+    fn peer_request_id_rebinds_mutant_is_caught() {
+        let checker = Routes(Mutant::Rebind).checker().spawn_bfs().join();
+        let path: Vec<_> = checker
+            .assert_any_discovery("peer_request_id_binds_once")
+            .into();
+        println!(
+            "{:?}",
+            path.into_iter()
+                .filter_map(|(_, action)| action)
+                .collect::<Vec<_>>()
+        );
+    }
+}
+
+#[cfg(test)]
+mod prune_model {
+    use super::*;
+    use stateright::{Checker, Model, Property};
+    #[derive(Clone, Debug, Hash, PartialEq, Eq)]
+    struct State {
+        checked: bool,
+        pruned: bool,
+        uncertain: bool,
+    }
+    #[derive(Clone, Debug, PartialEq)]
+    enum Action {
+        Check,
+    }
+    struct Probe {
+        prune_bug: bool,
+    }
+    impl Model for Probe {
+        type State = State;
+        type Action = Action;
+        fn init_states(&self) -> Vec<State> {
+            vec![State {
+                checked: false,
+                pruned: false,
+                uncertain: false,
+            }]
+        }
+        fn actions(&self, s: &State, actions: &mut Vec<Action>) {
+            if !s.checked {
+                actions.push(Action::Check);
+            }
+        }
+        fn next_state(&self, s: &State, _: Action) -> Option<State> {
+            let mut n = s.clone();
+            n.checked = true;
+            let row = OutboxRow {
+                accepted: false,
+                failure: None,
+                accepted_command_id: None,
+                accepted_ordinal: None,
+                attempt_id: Some("attempt".into()),
+                attempt_command_id: Some("command".into()),
+                uncertain_reason: None,
+            };
+            let decision = if self.prune_bug {
+                RowDecision::Pruned
+            } else {
+                apply_row(
+                    &row,
+                    RowEvent::Prune {
+                        reason: "stopped".into(),
+                    },
+                )
+            };
+            n.pruned = matches!(decision, RowDecision::Pruned);
+            n.uncertain = matches!(decision, RowDecision::Uncertain { .. });
+            Some(n)
+        }
+        fn properties(&self) -> Vec<Property<Self>> {
+            vec![Property::always("prune_keeps_attempt", |_, s: &State| {
+                !s.checked || (!s.pruned && s.uncertain)
+            })]
+        }
+    }
+    #[test]
+    fn prune_properties() {
+        let m = Probe { prune_bug: false };
+        crate::model_check::assert_acyclic(&m);
+        m.checker().spawn_bfs().join().assert_properties();
+    }
+    #[test]
+    fn prune_attempt_mutant_is_caught() {
+        let c = Probe { prune_bug: true }.checker().spawn_bfs().join();
+        println!("{:?}", c.assert_any_discovery("prune_keeps_attempt"));
     }
 }

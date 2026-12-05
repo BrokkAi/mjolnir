@@ -3657,8 +3657,10 @@ fn load_projected_mailbox_deliveries_from_parts(
         } else if let Some(discarded) = discarded {
             reason = Some(discarded);
             Status::Failed
-        } else {
+        } else if accepted_ordinal.is_some() {
             Status::Accepted
+        } else {
+            Status::Unknown
         };
         deliveries.insert(
             event_key.clone(),
@@ -3701,6 +3703,19 @@ fn load_projected_mailbox_deliveries_from_parts(
                 existing.sender_session_id = sender_session_id;
             }
             existing.from_parent |= event.is_parent_message();
+            if existing.accepted_ordinal.is_none()
+                && existing.carrier_command_id.is_none()
+                && existing.status == Status::Unknown
+            {
+                existing.status = if failure.is_some() {
+                    Status::Failed
+                } else if accepted {
+                    Status::Unknown
+                } else {
+                    Status::Queued
+                };
+                existing.reason = failure.clone();
+            }
             if existing.accepted_ordinal.is_none() {
                 existing.accepted_ordinal = accepted_ordinal;
             }
