@@ -10575,7 +10575,29 @@ fn mailbox_delivery_state_replay_replacement_and_large_outbox() {
         };
         conn.execute("INSERT INTO mailbox_outbox(event_key,target_session_id,event_json,wake,created_at,accepted_at) VALUES (?1,'session-1',?2,1,'now',?3)", params![event.key,serde_json::to_string(&event).unwrap(), if i % 2 == 0 {Some("now")} else {None}]).unwrap();
     }
+    for key in ["outbox-0", "outbox-1", "outbox-3"] {
+        conn.execute("INSERT INTO mailbox_delivery_state(session_id,event_key,from_parent,updated_at_ms) VALUES ('session-1',?1,1,1)", [key]).unwrap();
+    }
+    conn.execute(
+        "UPDATE mailbox_outbox SET failure='fixture failure' WHERE event_key='outbox-3'",
+        [],
+    )
+    .unwrap();
     let deliveries = load_projected_mailbox_deliveries(&conn, "session-1").unwrap();
+    for (key, status) in [
+        ("outbox-0", Status::Unknown),
+        ("outbox-1", Status::Queued),
+        ("outbox-3", Status::Failed),
+    ] {
+        assert_eq!(
+            deliveries
+                .iter()
+                .find(|d| d.event_key == key)
+                .unwrap()
+                .status,
+            status
+        );
+    }
     assert_eq!(deliveries.len(), 670);
     assert_eq!(
         deliveries
@@ -10596,7 +10618,7 @@ fn mailbox_delivery_state_replay_replacement_and_large_outbox() {
             .iter()
             .filter(|d| d.status == Status::Queued)
             .count(),
-        35
+        34
     );
     // A create retry resets the projection frontier but retains its lineage.
     conn.execute("UPDATE materialized_sessions SET applied_event_ordinal=0, applied_event_digest=?2 WHERE session_id=?1", params!["session-1", RELAY_EVENT_GENESIS_DIGEST]).unwrap();

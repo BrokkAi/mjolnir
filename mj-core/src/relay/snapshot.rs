@@ -751,14 +751,29 @@ impl SteeringEvent {
     /// Resolve a hold whose queued prompt no longer exists, as the worker's
     /// snapshot does after commands that change the queue.
     pub fn finalize(current: &mut Option<SteeringOperation>, queued_prompts: &[String]) {
-        if let Some(steering) = current.as_mut()
-            && (steering.holds_queue() || steering.status == SteeringStatus::Failed)
-            && !queued_prompts
-                .iter()
-                .any(|id| id == &steering.queued_prompt_id)
-        {
-            steering.status = SteeringStatus::Resolved;
+        Self::finalize_with(current, queued_prompts.iter().map(String::as_str));
+    }
+
+    pub(crate) fn finalize_with<'a>(
+        current: &mut Option<SteeringOperation>,
+        queued_prompts: impl Iterator<Item = &'a str>,
+    ) {
+        if Self::needs_finalization(current.as_ref(), queued_prompts) {
+            current
+                .as_mut()
+                .expect("finalization requires steering")
+                .status = SteeringStatus::Resolved;
         }
+    }
+
+    pub(crate) fn needs_finalization<'a>(
+        current: Option<&SteeringOperation>,
+        mut queued_prompts: impl Iterator<Item = &'a str>,
+    ) -> bool {
+        current.is_some_and(|steering| {
+            (steering.holds_queue() || steering.status == SteeringStatus::Failed)
+                && !queued_prompts.any(|id| id == steering.queued_prompt_id)
+        })
     }
 }
 
