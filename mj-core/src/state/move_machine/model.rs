@@ -2265,3 +2265,208 @@ fn failed_reload_promoted_to_started_mutant() {
         checker.assert_any_discovery("failed_reload_not_promoted_to_started")
     );
 }
+
+// Two accepted Moves on one session, sharing one crash budget. The successor
+// is an in-place reload on the first Move's destination. An old cancel may
+// arrive after the successor has committed dispatch release.
+#[derive(Clone, Debug, Hash, PartialEq, Eq)]
+struct SequenceState {
+    cross: CompositeState,
+    inplace: InPlaceState,
+    successor_requested: bool,
+    successor_started: bool,
+    stale_cancel_seen: bool,
+    stale_cancel_affected_successor: bool,
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum SequenceAction {
+    Cross(CompositeAction),
+    RequestSuccessor,
+    StartSuccessor,
+    InPlace(InPlaceAction),
+    StaleCancel,
+}
+struct SequenceModel {
+    ignore_cancel_identity: bool,
+}
+impl Model for SequenceModel {
+    type State = SequenceState;
+    type Action = SequenceAction;
+    fn init_states(&self) -> Vec<Self::State> {
+        vec![SequenceState {
+            cross: CompositeModel {
+                omit_queue_lock: false,
+                unlock_destination: false,
+            }
+            .init_states()
+            .remove(0),
+            inplace: InPlaceModel {
+                promote_failed_reload: false,
+            }
+            .init_states()
+            .remove(0),
+            successor_requested: false,
+            successor_started: false,
+            stale_cancel_seen: false,
+            stale_cancel_affected_successor: false,
+        }]
+    }
+    fn actions(&self, s: &Self::State, actions: &mut Vec<Self::Action>) {
+        if !s.successor_started {
+            if !s.successor_requested {
+                actions.push(SequenceAction::RequestSuccessor);
+            }
+            if s.cross.stage == 7 && s.successor_requested {
+                actions.push(SequenceAction::StartSuccessor);
+            }
+            let mut candidates = Vec::new();
+            CompositeModel {
+                omit_queue_lock: false,
+                unlock_destination: false,
+            }
+            .actions(&s.cross, &mut candidates);
+            for candidate in candidates {
+                if matches!(
+                    candidate,
+                    CompositeAction::Capture
+                        | CompositeAction::Transfer
+                        | CompositeAction::Ready
+                        | CompositeAction::Commit
+                        | CompositeAction::Retire
+                        | CompositeAction::Queue
+                        | CompositeAction::QueueAckLost
+                        | CompositeAction::Complete
+                        | CompositeAction::Crash
+                        | CompositeAction::Recover
+                ) {
+                    actions.push(SequenceAction::Cross(candidate));
+                }
+            }
+        } else {
+            let mut candidates = Vec::new();
+            InPlaceModel {
+                promote_failed_reload: false,
+            }
+            .actions(&s.inplace, &mut candidates);
+            for candidate in candidates {
+                if s.cross.crashed && candidate == InPlaceAction::Crash {
+                    continue;
+                }
+                if matches!(
+                    candidate,
+                    InPlaceAction::Acquire
+                        | InPlaceAction::RecordHold
+                        | InPlaceAction::ReloadWorker
+                        | InPlaceAction::ReloadWorkerFailed
+                        | InPlaceAction::RecordReload
+                        | InPlaceAction::Handoff
+                        | InPlaceAction::BeginRelease
+                        | InPlaceAction::Release
+                        | InPlaceAction::ReleaseAckLost
+                        | InPlaceAction::ReleaseFailedHold
+                        | InPlaceAction::ReleaseFailedHoldAckLost
+                        | InPlaceAction::Crash
+                        | InPlaceAction::RecreateStore
+                        | InPlaceAction::Recover
+                        | InPlaceAction::Cancel
+                ) {
+                    actions.push(SequenceAction::InPlace(candidate));
+                }
+            }
+            if !s.stale_cancel_seen && s.inplace.stage == 4 {
+                actions.push(SequenceAction::StaleCancel);
+            }
+        }
+    }
+    fn next_state(&self, s: &Self::State, action: Self::Action) -> Option<Self::State> {
+        let mut n = s.clone();
+        match action {
+            SequenceAction::Cross(action) => {
+                n.cross = CompositeModel {
+                    omit_queue_lock: false,
+                    unlock_destination: false,
+                }
+                .next_state(&s.cross, action)?
+            }
+            SequenceAction::RequestSuccessor => {
+                if s.cross.stage < 7 {
+                    assert_eq!(
+                        admit_contended(false, true, true, false, false, true),
+                        ContendedAdmission::Wait
+                    );
+                }
+                n.successor_requested = true;
+            }
+            SequenceAction::StartSuccessor => n.successor_started = true,
+            SequenceAction::InPlace(action) => {
+                n.inplace = InPlaceModel {
+                    promote_failed_reload: false,
+                }
+                .next_state(&s.inplace, action)?
+            }
+            SequenceAction::StaleCancel => {
+                let mut op = InPlaceModel::operation(&s.inplace);
+                op.operation_id = "successor".into();
+                let target = if self.ignore_cancel_identity {
+                    None
+                } else {
+                    Some("original")
+                };
+                n.stale_cancel_affected_successor = matches!(
+                    cancel_recovery(target, &op),
+                    CancelRecovery::CompleteDispatchRelease | CancelRecovery::SettleWorkerReload
+                );
+                n.stale_cancel_seen = true;
+            }
+        }
+        Some(n)
+    }
+    fn properties(&self) -> Vec<Property<Self>> {
+        vec![
+            Property::always(
+                "stale_cancel_does_not_affect_successor",
+                |_, s: &SequenceState| !s.stale_cancel_affected_successor,
+            ),
+            Property::always("cross_target_one_side", |_, s: &SequenceState| {
+                !(s.cross.source_running && s.cross.destination_running)
+            }),
+            Property::always("cross_target_queue_one_store", |_, s: &SequenceState| {
+                s.cross.queue_store_mask.count_ones() <= 1
+            }),
+            Property::always("successor_hold_released", |_, s: &SequenceState| {
+                !s.inplace.settled_with_own_hold
+            }),
+            Property::always("terminal_is_settled", |model, s: &SequenceState| {
+                !crate::model_check::is_terminal(model, s)
+                    || (s.successor_started && matches!(s.inplace.stage, 5 | 6))
+            }),
+        ]
+    }
+}
+#[test]
+fn cross_target_move_then_in_place_successor_model() {
+    let model = SequenceModel {
+        ignore_cancel_identity: false,
+    };
+    crate::model_check::assert_acyclic(&model);
+    let checker = model.checker().spawn_bfs().join();
+    println!(
+        "{} states ({} unique)",
+        checker.state_count(),
+        checker.unique_state_count()
+    );
+    checker.assert_properties();
+}
+#[test]
+fn stale_cancel_affects_successor_mutant() {
+    let checker = SequenceModel {
+        ignore_cancel_identity: true,
+    }
+    .checker()
+    .spawn_bfs()
+    .join();
+    println!(
+        "{:?}",
+        checker.assert_any_discovery("stale_cancel_does_not_affect_successor")
+    );
+}
