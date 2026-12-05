@@ -15703,6 +15703,11 @@ async fn resume_candidates_are_inactive_top_level_sessions_with_every_adopted_na
         .unwrap();
     }
     let runtime = test_runtime_state_holding(state);
+    // The daemon observed the stopped session in another conversation whose
+    // log write has not landed yet.
+    runtime
+        .owner()
+        .observe_native_conversation_for_test("stopped", "native-stopped-pending");
     let candidates = runtime.resume_candidates().await.unwrap();
     let ids = candidates
         .candidates
@@ -15721,13 +15726,26 @@ async fn resume_candidates_are_inactive_top_level_sessions_with_every_adopted_na
         mj_client::daemon::ResumeCandidate::TITLE_CHARS
     );
     assert_eq!(
-        candidates
-            .adopted_native_sessions
-            .iter()
-            .map(|(_, id)| id.as_str())
-            .collect::<Vec<_>>(),
-        ["native-live", "native-live-after-clear", "native-stopped"],
-        "the conversation the daemon logged is adopted once, as well as the record's"
+        candidates.adopted_native_sessions,
+        [
+            (
+                mj_core::config::HarnessKind::Codex,
+                "native-live".to_owned()
+            ),
+            (
+                mj_core::config::HarnessKind::Codex,
+                "native-live-after-clear".to_owned()
+            ),
+            (
+                mj_core::config::HarnessKind::Codex,
+                "native-stopped".to_owned()
+            ),
+            (
+                mj_core::config::HarnessKind::Codex,
+                "native-stopped-pending".to_owned()
+            ),
+        ],
+        "a conversation observed but not yet logged is adopted under the record's harness, and a logged one once"
     );
 }
 

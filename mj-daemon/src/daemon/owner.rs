@@ -175,10 +175,12 @@ pub(super) struct RuntimeStateOwner {
     pub(super) sessions: mj_core::snapshot_map::SnapshotMap<String, RuntimeSessionView>,
     /// The native conversation each session's last published projection
     /// reported, which the store's conversation log already has or is being
-    /// given. Only [`Self::publish_view`] changes it, and it is memory of this
+    /// given. Only [`Self::publish_view`] adds to it, and it is memory of this
     /// process alone: a restarted daemon has none and logs the first view it
-    /// sees of every session again, which the log ignores as a duplicate.
-    observed_native_conversations: BTreeMap<String, String>,
+    /// sees of every session again, which the log ignores as a duplicate. A
+    /// write that fails takes its entry back out, so the next published view
+    /// tries again.
+    observed_native_conversations: Arc<Mutex<BTreeMap<String, String>>>,
     /// The transcript tail of every view in `sessions` that has a projection.
     /// Only [`Self::publish_view`] and the removals beside `sessions` change
     /// it, so the two never disagree about which sessions are published.
@@ -355,6 +357,28 @@ impl RuntimeStateOwner {
         self.relay_sessions.contains(session_id)
     }
 
+    /// The native conversation each session's last published projection
+    /// reported, which the store's log may not hold yet.
+    pub(super) fn observed_native_conversations(&self) -> BTreeMap<String, String> {
+        self.observed_native_conversations
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Stand in for an observation whose log write has not landed yet.
+    #[cfg(test)]
+    pub(super) fn observe_native_conversation_for_test(
+        &mut self,
+        session_id: &str,
+        native_session_id: &str,
+    ) {
+        self.observed_native_conversations
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(session_id.to_owned(), native_session_id.to_owned());
+    }
+
     pub(super) fn seed_materialized(
         &mut self,
         seed: BTreeMap<String, mj_client::daemon::RuntimeMaterializedSession>,
@@ -445,13 +469,14 @@ impl RuntimeStateOwner {
         else {
             return;
         };
-        if self
-            .observed_native_conversations
-            .get(session_id)
-            .map(String::as_str)
-            == Some(native_session_id)
         {
-            return;
+            let observed = self
+                .observed_native_conversations
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if observed.get(session_id).map(String::as_str) == Some(native_session_id) {
+                return;
+            }
         }
         // The owner lock is held, so the record and the view cannot disagree
         // about which session this is.
@@ -460,7 +485,10 @@ impl RuntimeStateOwner {
         };
         let harness_kind = record.harness_kind;
         self.observed_native_conversations
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
             .insert(session_id.to_owned(), native_session_id.to_owned());
+        let observed = Arc::clone(&self.observed_native_conversations);
         let session_id = session_id.to_owned();
         let native_session_id = native_session_id.to_owned();
         // The store queues the write on its own writer; the update loop that
@@ -473,6 +501,13 @@ impl RuntimeStateOwner {
             )
             .await
             {
+                // Forget this attempt, unless a newer view has already named
+                // another conversation, so the next published view retries it.
+                let mut observed = observed.lock().unwrap_or_else(PoisonError::into_inner);
+                if observed.get(&session_id) == Some(&native_session_id) {
+                    observed.remove(&session_id);
+                }
+                drop(observed);
                 tracing::warn!(
                     %session_id,
                     %native_session_id,
@@ -590,7 +625,7 @@ impl RuntimeStateOwner {
             close_requested: BTreeSet::new(),
             indexes,
             sessions: Default::default(),
-            observed_native_conversations: BTreeMap::new(),
+            observed_native_conversations: Arc::new(Mutex::new(BTreeMap::new())),
             transcripts: Default::default(),
             relay_sessions: BTreeSet::new(),
             background_policies: BTreeMap::new(),

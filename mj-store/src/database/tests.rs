@@ -265,9 +265,6 @@ fn compatible_migration_preserves_new_data_through_existing_session_writes() {
     save_session_to(&database, &record).unwrap();
     let owner = start_database_writer_at(&database, false).unwrap();
     let raw = Connection::open(&database).unwrap();
-    // A conversation this build logged for the session, which the generic
-    // session upserts below must leave in place.
-    record_native_conversation_with(&raw, &record.id, HarnessKind::Codex, "native-1").unwrap();
     raw.execute_batch(
         "ALTER TABLE sessions ADD COLUMN future_note TEXT;
          UPDATE sessions SET future_note = 'new feature data';
@@ -292,7 +289,39 @@ fn compatible_migration_preserves_new_data_through_existing_session_writes() {
             Ok(())
         })
         .unwrap();
+    // The row's identity is the log's business. Setting the session's first
+    // identity logged nothing, and the generic upsert above rewrote that same
+    // identity, so the log is still empty. Replacing it logs the value it
+    // replaced, in the upsert's own transaction.
+    assert!(
+        session_native_conversations_from(&database)
+            .unwrap()
+            .is_empty()
+    );
+    record.native_session_id = Some("native-2".into());
+    let replaced = record.clone();
+    owner
+        .writer
+        .execute("replace native session", move |connection| {
+            let tx = connection.transaction()?;
+            insert_session(
+                &tx,
+                &replaced,
+                &crate::database::state_io::configured_sessions_root(),
+            )?;
+            tx.commit()?;
+            Ok(())
+        })
+        .unwrap();
     owner.shutdown().unwrap();
+    assert_eq!(
+        session_native_conversations_from(&database).unwrap(),
+        NativeConversations::from([(
+            record.id.clone(),
+            BTreeSet::from([(HarnessKind::Codex, "native-1".to_owned())])
+        )]),
+        "replacing the row's identity logs the one it replaced"
+    );
     assert_eq!(
         load_state_from(&database).unwrap().sessions[&record.id].title,
         record.title
@@ -325,7 +354,7 @@ fn compatible_migration_preserves_new_data_through_existing_session_writes() {
             record.id.clone(),
             BTreeSet::from([(HarnessKind::Codex, "native-1".to_owned())])
         )]),
-        "the generic session upsert leaves the conversation log alone"
+        "an upsert that leaves the identity alone logs nothing new"
     );
     assert_eq!(
         raw.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))
