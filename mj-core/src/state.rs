@@ -34,6 +34,7 @@ pub use target_runtime::{
 mod session_configuration;
 pub use session_configuration::SessionConfiguration;
 
+pub mod move_machine;
 mod session_move;
 pub use session_move::*;
 mod container_upgrade;

@@ -701,18 +701,24 @@ impl ActiveLifecycle {
         workspace: Option<&str>,
         child_close: bool,
     ) -> Result<()> {
-        ensure!(
-            child_close || self.request_key.as_deref() == key,
-            "another lifecycle request with different selections is already running for session {session_id}"
-        );
-        ensure!(
+        use mj_core::state::move_machine::{JoinDecision, admit_join};
+        match admit_join(
+            child_close,
+            self.request_key.as_deref() == key,
             self.kind == kind,
-            "another lifecycle operation is already running for session {session_id}"
-        );
-        ensure!(
             workspace.is_none() || self.resume_workspace_id.as_deref() == workspace,
-            "session {session_id} is already resuming into another workspace"
-        );
+        ) {
+            JoinDecision::DifferentRequest => anyhow::bail!(
+                "another lifecycle request with different selections is already running for session {session_id}"
+            ),
+            JoinDecision::DifferentOperation => anyhow::bail!(
+                "another lifecycle operation is already running for session {session_id}"
+            ),
+            JoinDecision::DifferentWorkspace => {
+                anyhow::bail!("session {session_id} is already resuming into another workspace")
+            }
+            JoinDecision::Join => {}
+        }
         Ok(())
     }
 
@@ -749,19 +755,21 @@ impl ActiveLifecycle {
     }
 
     fn cancel_with(&mut self, cancel: impl FnOnce(&LifecycleControl) -> bool) -> bool {
-        if !self.pending_upgrade_failed()
-            && !matches!(
-                self.phase,
-                LifecyclePhase::Executing | LifecyclePhase::MovingDestination
-            )
-        {
+        use mj_core::state::move_machine::{CancelDecision, admit_cancellation};
+        let decision = admit_cancellation(
+            self.pending_upgrade_failed(),
+            matches!(self.phase, LifecyclePhase::Executing),
+            matches!(self.phase, LifecyclePhase::MovingDestination),
+        );
+        if decision == CancelDecision::Refuse {
             return false;
         }
         let accepted = cancel(&self.control);
         if accepted {
-            self.phase = match self.phase {
-                LifecyclePhase::MovingDestination => LifecyclePhase::CancellingMoveDestination,
-                _ => LifecyclePhase::Cancelling,
+            self.phase = match decision {
+                CancelDecision::CancelDestination => LifecyclePhase::CancellingMoveDestination,
+                CancelDecision::Cancel => LifecyclePhase::Cancelling,
+                CancelDecision::Refuse => unreachable!(),
             };
         }
         accepted

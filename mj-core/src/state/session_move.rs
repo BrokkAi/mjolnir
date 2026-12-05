@@ -430,6 +430,21 @@ pub enum MovePhase {
 }
 
 impl MovePhase {
+    /// Whether this phase represents a Move still being executed.
+    pub const fn is_active(self) -> bool {
+        matches!(
+            self,
+            Self::Capturing
+                | Self::Transferring
+                | Self::Restoring
+                | Self::DestinationStarting
+                | Self::DestinationOwns
+                | Self::SourceRetired
+                | Self::QueueAdmitted
+                | Self::DispatchReleased
+        )
+    }
+
     /// True once the cross-target Move has crossed its commit point and the
     /// destination durably owns the session.
     pub const fn destination_owns(self) -> bool {
@@ -1437,17 +1452,7 @@ impl MoveOperation {
     }
 
     pub fn is_active(&self) -> bool {
-        matches!(
-            self.phase,
-            MovePhase::Capturing
-                | MovePhase::Transferring
-                | MovePhase::Restoring
-                | MovePhase::DestinationStarting
-                | MovePhase::DestinationOwns
-                | MovePhase::SourceRetired
-                | MovePhase::QueueAdmitted
-                | MovePhase::DispatchReleased
-        )
+        self.phase.is_active()
     }
 }
 

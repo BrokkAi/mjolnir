@@ -4706,3 +4706,43 @@ async fn recovered_parked_move_submits_saved_quota_continuation_before_completio
     )
     .await;
 }
+
+#[test]
+fn move_outcome_missing_session_returns_error() {
+    let name = crate::controller::test_support::test_name(
+        module_path!(),
+        "move_outcome_missing_session_returns_error",
+    );
+    if !super::test_fixtures::isolated_test_child(&name, "MJ_MOVE_MISSING_OUTCOME_CHILD") {
+        return;
+    }
+    let _writer = crate::database::install_isolated_test_writer();
+    let session = crate::controller::test_support::checkpoint_test_session("missing-outcome");
+    let mut operation = super::test_fixtures::source_recovery_operation(&session);
+    let mut controller = crate::controller::Controller {
+        config: Default::default(),
+        state: Default::default(),
+    };
+    let finalize = |controller: &mut crate::controller::Controller,
+                    operation: &mut MoveOperation| {
+        controller
+            .finish_move_result(
+                operation,
+                Err(anyhow::anyhow!("recovery session is missing")),
+                &crate::targets::ProcessExecutor,
+            )
+            .unwrap_err()
+    };
+    let error = finalize(&mut controller, &mut operation);
+    assert!(
+        format!("{error:#}").contains("Move session disappeared"),
+        "{error:#}"
+    );
+
+    crate::database::save_session(&session).unwrap();
+    let error = finalize(&mut controller, &mut operation);
+    assert!(
+        format!("{error:#}").contains("Move session missing from controller"),
+        "{error:#}"
+    );
+}

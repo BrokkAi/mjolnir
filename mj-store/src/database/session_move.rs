@@ -366,7 +366,10 @@ pub(super) fn resolve_cancelled_move_for_close_with(
             && !operation.queue_admission_started,
         "superseded Move no longer permits close settlement"
     );
-    operation.queue_admission_finished = true;
+    mj_core::state::move_machine::step(
+        &mut operation,
+        mj_core::state::move_machine::Event::QueueAdmissionFinished,
+    );
     operation.updated_at = updated_at.to_owned();
     connection.execute(
         "UPDATE session_moves SET operation_json=?2, close_requested_operation_id=NULL WHERE session_id=?1",
@@ -569,37 +572,9 @@ pub fn commit_in_place_dispatch_released(operation: &MoveOperation) -> Result<()
     })
 }
 
-/// Read Move and close intent together; an unmatched/stale close ID is inert.
-pub(super) fn exact_move_close_intent(
-    decoded_id: &str,
-    row_id: &str,
-    close_id: Option<&str>,
-) -> bool {
-    decoded_id == row_id && close_id == Some(row_id)
-}
+pub(super) use mj_core::state::move_machine::exact_move_close_intent;
 
-/// The durable owner of an interrupted Move, shared by startup and intent GC.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum MoveRecoveryOwner {
-    Move,
-    Close,
-}
-
-pub fn move_recovery_owner(
-    state: Option<SessionState>,
-    exact_close_intent: bool,
-) -> Option<MoveRecoveryOwner> {
-    if exact_close_intent {
-        Some(MoveRecoveryOwner::Close)
-    } else if matches!(
-        state,
-        Some(SessionState::Closing | SessionState::Destroying)
-    ) {
-        Some(MoveRecoveryOwner::Move)
-    } else {
-        None
-    }
-}
+pub use mj_core::state::move_machine::{MoveRecoveryOwner, move_recovery_owner};
 
 pub fn load_move_recovery() -> Result<(Vec<MoveOperation>, BTreeSet<String>)> {
     let connection = open_reader(&database_path())?;
@@ -742,36 +717,32 @@ fn request_move_cancellation_for(session_id: &str, operation_id: Option<&str>) -
     let session_id = session_id.to_owned();
     let operation_id = operation_id.map(str::to_owned);
     submit_database_write("request_move_cancellation", move |connection| {
-        match operation_id {
-            Some(operation_id) => connection.execute(
-                "UPDATE session_moves SET operation_json=json_set(operation_json, '$.cancellation_requested', json('true'))
-                 WHERE session_id=?1 AND operation_id=?2 AND (
-                     json_extract(operation_json, '$.phase') IN (
-                         'capturing','transferring','restoring','destination_starting',
-                         'destination_owns','source_retired','queue_admitted','dispatch_released',
-                         'preparing','closing_source','resuming_destination','starting_queue'
-                     )
-                     OR (json_extract(operation_json, '$.phase') = 'failed'
-                         AND json_extract(operation_json, '$.in_place') = 1
-                         AND json_extract(operation_json, '$.in_place_expected_store_id') IS NOT NULL)
-                 )",
+        // The read, decision, and update share one write transaction so the
+        // selected operation cannot be replaced between them.
+        let tx = connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let row: Option<(String, Option<String>, bool, bool)> = tx
+            .query_row(
+                "SELECT operation_id,
+                        CASE WHEN typeof(json_extract(operation_json, '$.phase')) = 'text'
+                             THEN json_extract(operation_json, '$.phase') END,
+                        COALESCE(json_extract(operation_json, '$.in_place') = 1, 0),
+                        json_extract(operation_json, '$.in_place_expected_store_id') IS NOT NULL
+                 FROM session_moves
+                 WHERE session_id=?1 AND (?2 IS NULL OR operation_id=?2)",
                 params![session_id, operation_id],
-            )?,
-            None => connection.execute(
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            )
+            .optional()?;
+        if let Some((selected_id, Some(phase), in_place, fenced)) = row
+            && mj_core::state::move_machine::cancellation_is_recordable(&phase, in_place, fenced)
+        {
+            tx.execute(
                 "UPDATE session_moves SET operation_json=json_set(operation_json, '$.cancellation_requested', json('true'))
-                 WHERE session_id=?1 AND (
-                     json_extract(operation_json, '$.phase') IN (
-                         'capturing','transferring','restoring','destination_starting',
-                         'destination_owns','source_retired','queue_admitted','dispatch_released',
-                         'preparing','closing_source','resuming_destination','starting_queue'
-                     )
-                     OR (json_extract(operation_json, '$.phase') = 'failed'
-                         AND json_extract(operation_json, '$.in_place') = 1
-                         AND json_extract(operation_json, '$.in_place_expected_store_id') IS NOT NULL)
-                 )",
-                [session_id],
-            )?,
-        };
+                 WHERE session_id=?1 AND operation_id=?2",
+                params![session_id, selected_id],
+            )?;
+        }
+        tx.commit()?;
         Ok(())
     })
 }
@@ -975,6 +946,34 @@ pub(in crate::database) mod tests {
                 .unwrap()
                 .cancellation_requested
         );
+
+        // Upgrade-era active phases remain cancellable, while unknown or
+        // non-string phases must not cause an unrelated row to be changed.
+        for (phase, expected) in [
+            (r#""preparing""#, true),
+            (r#""starting_queue""#, true),
+            (r#""future_phase""#, false),
+            ("42", false),
+        ] {
+            let mut pending = operation(&session);
+            pending.operation_id = "move-persisted-phase".into();
+            save_move_operation(&pending).unwrap();
+            let connection = open_reader(&database_path()).unwrap();
+            connection.execute(
+                "UPDATE session_moves SET operation_json=json_set(operation_json, '$.phase', json(?2), '$.cancellation_requested', json('false')) WHERE session_id=?1",
+                params![session.id, phase],
+            ).unwrap();
+            request_move_cancellation_for_operation(&session.id, &pending.operation_id).unwrap();
+            let cancelled: bool = connection.query_row(
+                "SELECT json_extract(operation_json, '$.cancellation_requested') FROM session_moves WHERE session_id=?1",
+                [&session.id],
+                |row| row.get(0),
+            ).unwrap();
+            assert_eq!(cancelled, expected, "phase {phase}");
+        }
+
+        // Restore the session's fenced row for the isolation checks below.
+        save_move_operation(&fenced_session).unwrap();
 
         // A cancel for session A never reaches a fenced failure stored for a
         // different session, in either form.

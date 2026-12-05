@@ -377,15 +377,10 @@ impl RuntimeState {
                             }
                             if let Some(mut operation) =
                                 mj_controller::database::load_move_operation(&session_id)?
-                                && !operation.queue_admission_started
-                                && !operation.awaits_worker_reload()
-                                && !operation.is_resolved()
+                                && mj_core::state::move_machine::may_retire_after_explicit_resume(&operation)
                             {
-                                operation.phase = mj_core::state::MovePhase::Cancelled;
-                                operation.queue_admission_finished = true;
+                                mj_core::state::move_machine::step(&mut operation, mj_core::state::move_machine::Event::ExplicitResumeRetired);
                                 operation.updated_at = chrono::Utc::now().to_rfc3339();
-                                operation.error =
-                                    Some("Recovered through an explicit Resume operation".into());
                                 mj_controller::database::save_move_operation(&operation)?;
                             }
                             Ok(())
@@ -1353,9 +1348,11 @@ impl LifecyclePreemption {
         let restart_intent = active.restart_intent.clone();
         // A committed close is a teardown too: its checkpoint is sealed or
         // about to be, and cancelling it only strands the target (#1218).
-        let tearing_down = active.kind.is_teardown()
-            || matches!(active.phase, LifecyclePhase::RetiringContainer)
-            || active.control.is_committed();
+        let tearing_down = !mj_core::state::move_machine::preemption_cancels_owner(
+            active.kind.is_teardown(),
+            matches!(active.phase, LifecyclePhase::RetiringContainer),
+            active.control.is_committed(),
+        );
         // A teardown already under way is the fact this destroy wants, so
         // it is waited for, not cancelled half way: cancelling it is what
         // left a sub-agent's destroy "cancelled before its parent" when
