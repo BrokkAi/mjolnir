@@ -29,8 +29,9 @@ To see it working, run the reliability lab and the `daemon_stop` and `daemon_sta
 - [x] (2026-12-05) Round-six fixes: fallback takeover, corrupt-sidecar stop and PID-reuse matching; stop (4), startup (7), exit-75 (1), previous-daemon (7), daemon-exit (3), clippy and browser seed 700001 passed.
 - [x] (2026-12-05) Review round 7 found three defects: forced stop hangs on a hung daemon, stop follows a stale sidecar through a reused PID, and a queued same-launch fallback outlives stop. The user chose a structural fix through a checked model over fixing the findings one at a time (Milestone 4).
 - [x] (2026-12-05) Milestone 4, part A: per-role decision functions and Stateright model committed at `c571baf9e` (21 tests, 9 mutants, 19.32s; no-fallback `Unknown` + ordered `unlink -> store_fence` barrier chosen and verified).
-- [ ] Milestone 4, part B: production calls the decision functions; stop asks daemon via `DaemonAction::LaunchIdentity`, deletes `racing_owner` and waiter-lock queueing, wires ordered `unlink -> store_fence` barriers in daemon/client/stop.
-- [ ] Parent review and landing.
+- [x] (2026-12-05) Milestone 4, part A: per-role decision functions and Stateright model committed at `c571baf9e` (21 tests, 9 mutants, 19.32s; no-fallback `Unknown` + ordered `unlink -> store_fence` barrier chosen and verified).
+- [x] (2026-12-05) Milestone 4, part B: production wired to `mj-core/src/daemon_launch.rs`, `DaemonAction::LaunchIdentity`, `racing_owner` and waiter-lock queueing deleted, ordered `unlink -> store_fence` barriers wired, pre-commit cancellation unified via boxed `run_cancellable`, waiter lock held atomically until exit, and per-launch `log_file` recorded on `DaemonLaunch` and `DaemonExitRecord` (`b334e9d2b`).
+- [x] (2026-12-05) Parent review and landing: landed on `origin/master` at `19e6393c3` (baseline set through `b334e9d2b`; `nightly.yml` dispatched). Follow-up #1766 tracks metadata-absent concurrent self-shutdown waiter wait.
 
 
 ## Surprises & Discoveries
@@ -42,6 +43,10 @@ To see it working, run the reliability lab and the `daemon_stop` and `daemon_sta
 
 
 ## Decision Log
+
+- Decision: downgrading Mjolnir to an older release is unsupported (enshrined in `README.md` and `AGENTS.md`). Do not add sidecar-to-metadata incarnation complexity solely to guard crash-report diagnostics against manually running a pre-sidecar binary after a newer daemon crashes.
+  Rationale: user ruling at Round 27 check-in (2026-12-05).
+  Date/Author: 2026-12-05, user and parent agent.
 
 - Decision: delete the racing detached fallback on `Unknown` systemd outcomes altogether (chosen design after Milestone 4 Part A). Collapse `UnknownReachable` and `UnknownUnreachable` into a single `Unknown` outcome that never spawns a second waiter: wait for daemon readiness while re-querying systemd with backoff; if systemd actually accepted the unit, daemon readiness succeeds even if D-Bus stays down; if systemd confirms the unit is gone, fail promptly; if the manager stays unreachable and no daemon becomes ready, fail visibly at the existing unconditional `START_TIMEOUT`. Keep `Rejected -> StartDetached` (zero race because systemd positively confirmed no unit exists), per-launch admission locks checked at the store lock, and stop asking the daemon directly for its launch ID.
   Rationale: Part A's composed model showed that `Supersede` loses `launch_succeeds` to a store-lock race unless guarded by an extra lock, while `Ask again` and `Supersede` both rely on unconditional `START_TIMEOUT` for detached-waiter PID reuse. Deleting the racing `Unknown` fallback eliminates two-waiter races by construction, adds zero new locks, deletes `racing_owner` and waiter-lock queueing, and trades only a visible retry error on the rare path where D-Bus drops mid-`systemd-run` without accepting the unit.
@@ -89,7 +94,7 @@ To see it working, run the reliability lab and the `daemon_stop` and `daemon_sta
 
 ## Outcomes & Retrospective
 
-The client now distinguishes rejected and ambiguous service launches, each launch owns its waiter lock and exit identity, and stop waits only for its daemon's waiter. Exit records preserve separate launches even when PIDs are reused. The browser reliability lab and targeted Rust and web checks pass; review and landing remain with the parent. The lab used a temporary explicit instance argument alongside its isolated config and data directories, restored afterward.
+Landed on `origin/master` at `19e6393c3` (reviewed commit `b334e9d2b`; `nightly.yml` dispatched). Each daemon launch is keyed by a per-launch identity across admission, waiter lock, launch sidecar, exit records, and per-launch log filenames (`log_file`). `mj-core/src/daemon_launch.rs` owns the per-role decision functions checked by Stateright (21 tests, 9 mutants), `racing_owner` and waiter-lock queueing are deleted, pre-commit cancellation is unified via boxed `run_cancellable`, and `wait_exit` holds its lock atomically until process exit. Metadata-absent concurrent self-shutdown waiter waits are tracked in #1766; downgrades to older releases are explicitly unsupported (`README.md`, `AGENTS.md`).
 
 
 ## Context and Orientation
