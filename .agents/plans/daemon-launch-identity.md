@@ -27,6 +27,9 @@ To see it working, run the reliability lab and the `daemon_stop` and `daemon_sta
 - [x] (2026-12-04 23:56Z) Milestone 3: launch-attributed exit records and reporting; previous-daemon, shared record and late-record integration regressions pass.
 - [x] (2026-12-05) Validation: stop (3), startup (6), exit-75 (1), previous-daemon (7), exit-record (3), ambiguous and rejected fallback (1 each), and web unit tests (7) passed; clippy passed for all three crates. Browser reliability seeds 700001 and 700002 passed with zero leaks and 30 deterministic layout tests each.
 - [x] (2026-12-05) Round-six fixes: fallback takeover, corrupt-sidecar stop and PID-reuse matching; stop (4), startup (7), exit-75 (1), previous-daemon (7), daemon-exit (3), clippy and browser seed 700001 passed.
+- [x] (2026-12-05) Review round 7 found three defects: forced stop hangs on a hung daemon, stop follows a stale sidecar through a reused PID, and a queued same-launch fallback outlives stop. The user chose a structural fix through a checked model over fixing the findings one at a time (Milestone 4).
+- [ ] Milestone 4, part A: per-role decision functions and the Stateright model, with mutants; parent chooses the fallback policy from the results.
+- [ ] Milestone 4, part B: production calls the decision functions; stop and waiter changes follow the chosen design.
 - [ ] Parent review and landing.
 
 
@@ -34,9 +37,19 @@ To see it working, run the reliability lab and the `daemon_stop` and `daemon_sta
 
 - Observation: `DaemonMetadata` (`mj-client/src/daemon.rs:133`) is `#[serde(deny_unknown_fields)]`. Newer per-start facts (`instance_id`, `placement`) are `#[serde(skip)]` on disk so that older clients can still read `daemon.json`. A launch ID therefore cannot be added to `daemon.json`.
 - Observation: `DaemonExitRecord` (`mj-core/src/daemon_exit.rs:24`) does not deny unknown fields, so an optional field there is compatible with older readers.
+- Observation: `DaemonIdentity` (`mj-client/src/daemon.rs:279`) is also `#[serde(deny_unknown_fields)]`. A daemon cannot add its launch ID to the identity reply without breaking older clients; the ID needs a request that older clients never send.
+- Observation: the store lock is non-blocking. `ControllerStoreGuard::acquire_at` (`mj-controller/src/controller.rs`) returns at once when another daemon holds it, and that daemon exits 75. A daemon that is about to be fenced still holds the store lock briefly, so it can make a legitimate daemon exit 75.
 
 
 ## Decision Log
+
+- Decision: stop fixing launch findings one at a time. Write each participant's decisions as a pure function and check their composition with Stateright before changing production further (Milestone 4).
+  Rationale: all three round-7 findings are stop inferring a launch's state from five artifacts with different writers (admission lock, waiter lock, sidecar, `daemon.json`, exit record), observed at one moment. Rounds 5 to 7 oscillated because the waiter lock means both "a waiter is alive" and "the waiter has finished": a fallback that exits on contention loses the launch when the service waiter dies before spawning, and a fallback that queues outlives stop. The relay and mailbox work showed that a checked model finds these orderings before review does.
+  Date/Author: 2026-12-05, user and parent agent.
+
+- Decision (to be confirmed by the model): stop learns the stopped daemon's launch from the daemon itself rather than by matching the sidecar's PID to `daemon.json`; stop waits for a waiter only after the daemon has exited; each launch has exactly one waiter.
+  Rationale: one owner per fact. A PID does not identify a process incarnation. A wait that starts before the daemon has exited has no event that ends it when the daemon ignores SIGTERM. A launch with one waiter has no take-over to coordinate.
+  Date/Author: 2026-12-05, parent agent.
 
 - Decision: a same-launch fallback waits for the service waiter rather than exiting on contention. Corrupt sidecars do not prevent stopping, and PID-only records match only a legacy daemon with no launch ID.
   Rationale: an accepted service waiter can die before spawning; the admission fence prevents an expired fallback from serving. Stop must remain usable with damaged metadata, and reused PIDs do not identify a launch.
@@ -114,6 +127,79 @@ Milestone 2, per-launch waiter liveness.
 
 Milestone 3, attributable exit records. Add `launch_id: Option<String>` to `DaemonExitRecord`, written by waiters that have one. In `previous_daemon.rs`, a record from another launch is attributed to that launch, and a record written late by the previous waiter is attributed correctly the next time it is read. The successor does not wait for it.
 
+Milestone 4, the launch protocol as checked state machines. Added after review round 7; see the Decision Log.
+
+The launch protocol is distributed: the launching client, up to two waiters, the daemon and stop are separate processes that coordinate through file locks and files. So there is no single `step` over one state. Instead, each role gets a pure decision function that takes that role's observations and returns its next action. Production calls those functions, and a Stateright model composes them with a model of the shared environment.
+
+Part A, the model, comes first and changes no production behaviour.
+
+Add `mj-core/src/daemon_launch.rs` with one public decision function, or small state machine, per role:
+
+- the launch client, after the systemd outcome and while waiting for readiness;
+- the waiter, when it starts and when its daemon exits;
+- the daemon, at the store-lock fence;
+- stop, through asking the daemon, draining, forcing and waiting for the waiter.
+
+Add the test-only `mj-core/src/daemon_launch/model.rs`, following `mj-core/src/relay/dispatch_machine/model.rs`, `mj-core/src/mailbox/delivery_machine.rs` and the helpers in `mj-core/src/model_check.rs`. The environment it models:
+
+- the startup lock, per-launch admission locks and files, per-launch waiter locks and files, and the non-blocking store lock (the loser exits 75);
+- live and dead processes;
+- the systemd user manager: what it actually decided, the reply the client received, and whether it is reachable;
+- `daemon.json` and the sidecar;
+- PIDs drawn from a small pool so that they can be reused.
+
+Faults, each at most once per execution:
+
+- a lost systemd reply;
+- an unreachable manager, which may become reachable again;
+- systemd starting an accepted unit at any later point, including after stop has returned;
+- a waiter dying before it spawns its daemon, and a waiter dying after it has spawned it;
+- SIGKILL of the launching client;
+- a daemon that ignores SIGTERM;
+- a daemon crash that leaves `daemon.json` and the sidecar behind;
+- PID reuse.
+
+Bounds: one launching client, a second client after a SIGKILL, one stop, and at most three launch IDs.
+
+Properties:
+
+- One server: at most one daemon serves at a time.
+- Fence: a daemon serves only if its launch's admission was held by the live client launching it when the daemon passed the store-lock check.
+- Own launch: stop never waits on a waiter of a launch other than the daemon it stopped.
+- Truthful stop: when stop reports the daemon stopped, that daemon has exited and no waiter of its launch that started before stop returned is still alive. When the daemon is still running, stop says so.
+- Late waiters are harmless: a waiter of an ended launch never leads to a serving daemon. No design can stop the systemd manager from starting an accepted unit after stop has returned; this property is the guarantee that remains.
+- No livelock: `model_check::assert_acyclic`.
+- Everyone settles: in every terminal state, a started stop has returned, a live client has reported ready or failed, and no waiter is blocked. Use `always(!is_terminal || settled)`. The readiness deadline is enabled only while the outcome is truly unknowable, meaning the manager is unreachable and the client has no waiter it can observe directly. Any other wait the client cannot leave is then reported as unsettled.
+- Launch succeeds: in a terminal state where no fault hit the client or a waiter it spawned itself, the client reports ready.
+
+Candidate policies for an Unknown outcome with an unreachable manager, compared in the model:
+
+- Supersede: end launch A and start launch B with a detached waiter, so each launch has one waiter.
+- Ask again: keep waiting for A's readiness while re-querying the unit's state with backoff. Start launch B only after the manager says A's unit is gone, and fail at the readiness deadline if the manager never answers.
+- Today's design, a second waiter for A that queues on A's waiter lock, kept as a mutant.
+
+Stop asks the daemon for its launch. The model treats this as one request that the daemon answers with its launch ID, or does not answer at all. Part B chooses the request, because `DaemonIdentity` cannot carry it (see Surprises & Discoveries). Stop waits for a waiter only after it has observed the daemon's exit. After a forced signal that the daemon ignores, stop returns and reports the daemon's PID as still running.
+
+Each mutant reintroduces one earlier finding and names the property that catches it:
+
+- round 7: stop waits for the waiter after a forced signal that a hung daemon ignored;
+- round 7: stop identifies the launch by matching a stale sidecar to a reused PID;
+- round 7: a same-launch fallback that queues on the waiter lock;
+- round 6: a same-launch fallback that exits on contention, with the service waiter dying before it spawns;
+- round 4: one instance-wide waiter lock shared by all launches;
+- the waiter checking admission before spawning, instead of the daemon checking at the store lock.
+
+Part A ends with a report covering:
+
+- which candidate policy satisfies every property;
+- counterexample traces for every property that fails;
+- each mutant's catching property;
+- state counts and run times.
+
+The parent then chooses the design and records the choice here.
+
+Part B: production calls the decision functions in the client (`launch_daemon`, `wait_for_ready_daemon`), the waiter (`wait_exit.rs`), the daemon fence (`run_daemon_process`) and stop (`stop_daemon`). Stop stops reading the sidecar, and the waiter-lock queue is removed. The parent details this part after Part A. The existing stop, startup, exit-75, previous-daemon and reliability-lab tests are its acceptance.
+
 
 ## Concrete Steps
 
@@ -142,6 +228,7 @@ Each of the following must pass:
 - The SIGKILL case: the launching client is killed, and a delayed daemon is superseded.
 - `previous_daemon` attributes records by launch ID.
 - The reliability lab passes with seed 700001 and one other seed, with no leftover processes.
+- `cargo test -p brokk-mj-core daemon_launch` runs the launch model. Every property holds for the chosen policy, and each mutant fails with its named property.
 
 
 ## Idempotence and Recovery
@@ -156,4 +243,9 @@ Review history of the earlier designs: process-table inference (three rounds), a
 
 ## Interfaces and Dependencies
 
-No new crates. Uses `mj_core::file_lock::FileLock`. New path helpers in `DataLayout`: `daemon_launch_waiter_lock(id)` and `daemon_launch_sidecar()`. `DaemonExitRecord` gains `launch_id: Option<String>`. `launch_waiter_service_with_timeouts` returns an enum, `WaiterServiceOutcome { Accepted { unit, pid }, Rejected { reason }, Unknown { unit, manager_reachable } }`.
+No new crates. Uses `mj_core::file_lock::FileLock`. Milestone 4 adds the module `mj_core::daemon_launch`, which holds the per-role decision functions, and its test-only model. New path helpers in `DataLayout`: `daemon_launch_waiter_lock(id)` and `daemon_launch_sidecar()`. `DaemonExitRecord` gains `launch_id: Option<String>`. `launch_waiter_service_with_timeouts` returns an enum, `WaiterServiceOutcome { Accepted { unit, pid }, Rejected { reason }, Unknown { unit, manager_reachable } }`.
+
+
+## Revision notes
+
+- 2026-12-05: added Milestone 4 after review round 7, at the user's request for a structural fix instead of three separate patches. It also adds two decisions, two discoveries (`DaemonIdentity` rejects unknown fields; the store lock is non-blocking), new progress entries and the model's acceptance check. The earlier decision that a same-launch fallback queues is now under test as a mutant and will be replaced if the model confirms the one-waiter design.
