@@ -4653,6 +4653,7 @@ mod tests {
         assert!(extra_connection.is_err(), "stop opened another connection");
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn stop_preserves_failure_when_daemon_still_running() {
         const CHILD: &str = "MJ_TEST_STOP_PRESERVES_FAILURE";
