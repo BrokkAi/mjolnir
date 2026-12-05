@@ -664,7 +664,7 @@ mod tests {
         assert!(retained_git.iter().any(|entry| entry.id == "second"
             && entry.capture
                 == GitCapture::Retained {
-                    checkout: repositories[1].checkout.clone()
+                    checkout: std::fs::canonicalize(&repositories[1].checkout).unwrap()
                 }));
         assert!(
             !retained

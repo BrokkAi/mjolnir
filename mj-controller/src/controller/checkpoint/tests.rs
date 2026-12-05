@@ -23,7 +23,9 @@ use crate::session_manager::{ManagedSessionHandle, new_command_id};
 #[cfg(unix)]
 use crate::targets::ProcessExecutor;
 use crate::worker_client::RelayTransportDead;
-use mj_checkpoint::archive::{BundleManifest, TargetManifest, verify_archive_streaming};
+#[cfg(unix)]
+use mj_checkpoint::archive::verify_archive_streaming;
+use mj_checkpoint::archive::{BundleManifest, TargetManifest};
 use mj_checkpoint::checkpoint::{
     CHECKPOINT_STAGING_PROTOCOL_VERSION, CheckpointExportSpec, CheckpointPackSpecRef,
 };

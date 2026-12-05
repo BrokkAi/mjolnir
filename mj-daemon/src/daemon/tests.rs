@@ -279,15 +279,30 @@ async fn a_failed_lifecycle_persists_its_conversation_notice() {
     state.owner().edit_sessions(|sessions| {
         sessions.insert("notice-session".into(), session);
     });
-    let started = state
+    let mut refused = state
         .start_restart_session("notice-session".into(), false, None)
         .await
-        .expect("a restart for a stored session starts");
-    let result = started.wait().await;
+        .unwrap();
+    assert!(refused.confirm_acceptance().await.is_err());
     assert!(
-        result.is_err(),
-        "the restart has no target to use: {result:?}"
+        mj_controller::database::load_session_notices("notice-session")
+            .unwrap()
+            .is_empty()
     );
+    // A failed preflight is returned to the caller before acceptance. Exercise
+    // notice persistence after acceptance, when the caller may have detached.
+    let started = state
+        .admit_prepared_lifecycle(
+            "notice-session".into(),
+            LifecycleKind::Restart,
+            super::lifecycle::LifecycleStart::request("notice".into(), None, None),
+            None,
+            |_, _, _, _| async move { bail!("restart failed after acceptance") },
+        )
+        .await
+        .expect("restart admitted");
+    let result = started.wait().await;
+    assert!(result.is_err(), "the accepted restart failed: {result:?}");
     let notices = mj_controller::database::load_session_notices("notice-session").unwrap();
     assert_eq!(notices.len(), 1, "the failed restart left one notice");
     assert!(
@@ -11067,6 +11082,23 @@ async fn live_parent_with_a_working_sub_agent(recovery_copy: ParentRecoveryCopy)
         .unwrap();
 
     let (channels, state) = serve_live_session(&relay_root, false).await;
+    let sync_runtime = Arc::downgrade(&state);
+    channels
+        .control
+        .install_sync_repository_provider(Arc::new(move |id, repositories| {
+            let runtime = sync_runtime
+                .upgrade()
+                .context("daemon stopped before repository resolution")?;
+            let controller = {
+                let owner = runtime.owner();
+                let source = owner.controller();
+                Controller {
+                    config: source.config.clone(),
+                    state: source.state.clone(),
+                }
+            };
+            controller.live_sync_inputs(id, &mj_core::targets::ProcessExecutor, repositories)
+        }));
     LiveParent {
         _directory: directory,
         relay_root,
