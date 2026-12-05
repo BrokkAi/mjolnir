@@ -569,14 +569,7 @@ pub fn commit_in_place_dispatch_released(operation: &MoveOperation) -> Result<()
     })
 }
 
-/// Read Move and close intent together; an unmatched/stale close ID is inert.
-pub(super) fn exact_move_close_intent(
-    decoded_id: &str,
-    row_id: &str,
-    close_id: Option<&str>,
-) -> bool {
-    decoded_id == row_id && close_id == Some(row_id)
-}
+pub(super) use mj_core::state::move_machine::exact_move_close_intent;
 
 pub use mj_core::state::move_machine::{MoveRecoveryOwner, move_recovery_owner};
 

@@ -750,3 +750,101 @@ fn recreated_store_foreign_hold_mutant() {
         checker.assert_any_discovery("foreign_hold_not_released")
     );
 }
+
+#[derive(Clone, Debug, Hash, PartialEq, Eq)]
+struct ConsentState {
+    cancelled: bool,
+    close_id: u8,
+    crashed: bool,
+    decided: bool,
+    wrong_owner: bool,
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum ConsentAction {
+    Cancel,
+    RequestClose,
+    StaleClose,
+    Crash,
+    Recover,
+}
+struct ConsentModel {
+    mutant: bool,
+}
+impl Model for ConsentModel {
+    type State = ConsentState;
+    type Action = ConsentAction;
+    fn init_states(&self) -> Vec<Self::State> {
+        vec![ConsentState {
+            cancelled: false,
+            close_id: 0,
+            crashed: false,
+            decided: false,
+            wrong_owner: false,
+        }]
+    }
+    fn actions(&self, s: &Self::State, actions: &mut Vec<Self::Action>) {
+        if !s.cancelled && !s.decided {
+            actions.push(ConsentAction::Cancel);
+        }
+        if s.close_id == 0 && !s.decided {
+            actions.push(ConsentAction::RequestClose);
+            actions.push(ConsentAction::StaleClose);
+        }
+        if !s.crashed {
+            actions.push(ConsentAction::Crash);
+        }
+        if s.crashed && !s.decided {
+            actions.push(ConsentAction::Recover);
+        }
+    }
+    fn next_state(&self, s: &Self::State, action: Self::Action) -> Option<Self::State> {
+        let mut n = s.clone();
+        match action {
+            ConsentAction::Cancel => n.cancelled = true,
+            ConsentAction::RequestClose => n.close_id = 1,
+            ConsentAction::StaleClose => n.close_id = 2,
+            ConsentAction::Crash => n.crashed = true,
+            ConsentAction::Recover => {
+                let close_id = match s.close_id {
+                    1 => Some("original"),
+                    2 => Some("prior"),
+                    _ => None,
+                };
+                let exact = exact_move_close_intent("original", "original", close_id);
+                let owner = move_recovery_owner(
+                    Some(SessionState::Closing),
+                    exact || (self.mutant && s.cancelled),
+                );
+                n.wrong_owner = owner == Some(MoveRecoveryOwner::Close) && !exact;
+                n.decided = true;
+            }
+        }
+        Some(n)
+    }
+    fn properties(&self) -> Vec<Property<Self>> {
+        vec![Property::always(
+            "cancel_is_not_close_authority",
+            |_, s: &ConsentState| !s.wrong_owner,
+        )]
+    }
+}
+#[test]
+fn cancellation_does_not_grant_close_authority_model() {
+    let model = ConsentModel { mutant: false };
+    crate::model_check::assert_acyclic(&model);
+    let checker = model.checker().spawn_bfs().join();
+    println!(
+        "{} states ({} unique)",
+        checker.state_count(),
+        checker.unique_state_count()
+    );
+    checker.assert_properties();
+}
+#[test]
+fn cancellation_used_as_close_authority_mutant() {
+    let checker = ConsentModel { mutant: true }.checker().spawn_bfs().join();
+    println!(
+        "{:?}",
+        checker.assert_any_discovery("cancel_is_not_close_authority")
+    );
+}

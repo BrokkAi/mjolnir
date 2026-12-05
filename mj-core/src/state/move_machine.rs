@@ -502,3 +502,8 @@ pub fn hold_release_store(
         HoldReleaseStore::Store(hold.and(live_store_id).map(str::to_owned))
     }
 }
+
+/// Read Move and close intent together; an unmatched/stale close ID is inert.
+pub fn exact_move_close_intent(decoded_id: &str, row_id: &str, close_id: Option<&str>) -> bool {
+    decoded_id == row_id && close_id == Some(row_id)
+}
