@@ -501,6 +501,7 @@ pub(crate) struct ActiveLifecycleOperation {
     pub(crate) cancelled: Arc<AtomicBool>,
     pub(crate) kind: SessionOperationKind,
     pub(crate) retry_launch: Option<DashboardAction>,
+    pub(crate) suspend_consent: Option<mj_core::suspend_consent::SuspendConsent>,
     /// How notices named the session when the operation began. The
     /// completion notice falls back to it when the record is already gone.
     pub(crate) notice_name: String,
@@ -1927,6 +1928,7 @@ impl DashboardContext {
                             cancelled: registered.cancelled,
                             kind: SessionOperationKind::Launching,
                             retry_launch: Some(registered.retry_launch),
+                            suspend_consent: None,
                             notice_name,
                         },
                     );
@@ -2081,7 +2083,12 @@ impl DashboardContext {
                     .as_ref()
                     .is_some_and(|operation| operation.kind == SessionOperationKind::Suspending)
                 {
-                    self.dashboard.show_close_failure(session_id.clone(), error);
+                    show_suspension_failure(
+                        &mut self.dashboard,
+                        session_id.clone(),
+                        error,
+                        operation,
+                    );
                 } else if operation
                     .as_ref()
                     .is_some_and(|operation| operation.kind == SessionOperationKind::Launching)
@@ -2152,6 +2159,22 @@ impl DashboardContext {
     }
 }
 
+fn show_suspension_failure(
+    dashboard: &mut mj_tui::DashboardState,
+    session_id: String,
+    error: String,
+    operation: Option<ActiveLifecycleOperation>,
+) {
+    let consent = operation
+        .and_then(|operation| operation.suspend_consent)
+        .unwrap_or_default();
+    if !consent.interrupt && mj_core::suspend_consent::is_interrupt_suspend_refusal(&error) {
+        dashboard.show_suspend_interrupt_confirmation(session_id, error, consent);
+    } else {
+        dashboard.show_close_failure(session_id, error);
+    }
+}
+
 /// How a notice names a session; see [`State::session_notice_name`].
 pub(crate) fn session_notice_name(state: &State, session_id: &str) -> String {
     // A session named by its initial prompt can have a title of many
@@ -2180,6 +2203,66 @@ mod tests {
     use super::*;
     use mj_controller::controller::create_quick_bundle_in_config as create_quick_bundle;
     use mj_core::config::{HarnessKind, ProjectRepository};
+
+    // Hard-won: #1765: interrupt refusals retain submitted suspend consent.
+    #[test]
+    fn suspend_interrupt_failure_routes_and_preserves_consent() {
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        use mj_core::suspend_consent::{OperationConsent, SuspendConsent, UntrackedConsent};
+        let consent = SuspendConsent {
+            discard_untracked: UntrackedConsent::Shown(vec![
+                mj_core::suspend_consent::UntrackedItem::Stash {
+                    checkout: Default::default(),
+                    commit: "stash-commit".into(),
+                    message: "untracked".into(),
+                },
+            ]),
+            abort_operations: OperationConsent::Shown(vec![
+                mj_core::suspend_consent::GitOperation {
+                    checkout: Default::default(),
+                    kind: mj_core::suspend_consent::GitOperationKind::Merge,
+                },
+            ]),
+            history_only: true,
+            ..Default::default()
+        };
+        let operation = |consent| ActiveLifecycleOperation {
+            retirement: None,
+            cancelled: Arc::new(AtomicBool::new(false)),
+            kind: SessionOperationKind::Suspending,
+            retry_launch: None,
+            suspend_consent: Some(consent),
+            notice_name: "session".into(),
+        };
+        let mut dashboard =
+            mj_tui::DashboardState::new(Default::default(), State::default(), Default::default());
+        show_suspension_failure(
+            &mut dashboard,
+            "session".into(),
+            "pass --interrupt".into(),
+            Some(operation(consent.clone())),
+        );
+        assert_eq!(
+            dashboard.handle_key(KeyEvent::new(KeyCode::Char('r'), KeyModifiers::NONE)),
+            DashboardAction::Suspend {
+                session_id: "session".into(),
+                consent: consent.clone()
+            }
+        );
+        show_suspension_failure(
+            &mut dashboard,
+            "session".into(),
+            "other failure".into(),
+            Some(operation(consent)),
+        );
+        assert_eq!(
+            dashboard.handle_key(KeyEvent::new(KeyCode::Char('r'), KeyModifiers::NONE)),
+            DashboardAction::Suspend {
+                session_id: "session".into(),
+                consent: SuspendConsent::default()
+            }
+        );
+    }
 
     // Hard-won: #1507: quit waited for checkpoint completion and cancelled accepted lifecycle work.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

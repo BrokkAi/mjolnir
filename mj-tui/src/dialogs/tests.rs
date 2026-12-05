@@ -2783,6 +2783,7 @@ fn suspend_history_only_requires_second_confirmation_and_back_returns_to_blocker
             session_id: "session-1".into(),
             consent: mj_core::suspend_consent::SuspendConsent {
                 history_only: true,
+                interrupt: true,
                 ..Default::default()
             },
         }
@@ -3169,4 +3170,108 @@ fn usage_dry_forecast_at_a_safe_pace_is_styled_as_a_warning() {
     let buffer = terminal.backend().buffer();
     let (x, y) = point(&buffer_lines(buffer), "dry in");
     assert_eq!(buffer[(x, y)].fg, mj_chat::theme::palette().warning);
+}
+
+// Hard-won: #1765: retrying an interrupt refusal must preserve the user's consent.
+#[test]
+fn suspend_interrupt_confirmation_preserves_consent_and_shortcuts() {
+    use mj_core::suspend_consent::{OperationConsent, SuspendConsent, UntrackedConsent};
+    let consent = SuspendConsent {
+        discard_untracked: UntrackedConsent::Shown(vec![
+            mj_core::suspend_consent::UntrackedItem::Stash {
+                checkout: Default::default(),
+                commit: "stash-commit".into(),
+                message: "untracked".into(),
+            },
+        ]),
+        abort_operations: OperationConsent::Shown(vec![mj_core::suspend_consent::GitOperation {
+            checkout: Default::default(),
+            kind: mj_core::suspend_consent::GitOperationKind::Merge,
+        }]),
+        history_only: true,
+        ..Default::default()
+    };
+    let mut dashboard = dashboard_with_session(stopped_session());
+    dashboard.show_suspend_interrupt_confirmation(
+        "session-1".into(),
+        "pass --interrupt",
+        consent.clone(),
+    );
+    let mut terminal = Terminal::new(TestBackend::new(120, 30)).unwrap();
+    terminal
+        .draw(|frame| render(frame, &mut dashboard))
+        .unwrap();
+    let text = terminal
+        .backend()
+        .buffer()
+        .content()
+        .iter()
+        .map(|cell| cell.symbol())
+        .collect::<String>();
+    for expected in ["pass --interrupt", "Cancel", "Retry", "Interrupt & suspend"] {
+        assert!(text.contains(expected), "{text}");
+    }
+    assert_eq!(
+        dashboard.handle_key(key(KeyCode::Char('c'))),
+        DashboardAction::None
+    );
+    assert!(matches!(dashboard.mode, Mode::Dashboard));
+    dashboard.show_suspend_interrupt_confirmation(
+        "session-1".into(),
+        "pass --interrupt",
+        consent.clone(),
+    );
+    assert_eq!(
+        dashboard.handle_key(key(KeyCode::Char('r'))),
+        DashboardAction::Suspend {
+            session_id: "session-1".into(),
+            consent: consent.clone()
+        }
+    );
+    dashboard.show_suspend_interrupt_confirmation(
+        "session-1".into(),
+        "pass --interrupt",
+        consent.clone(),
+    );
+    assert_eq!(
+        dashboard.handle_key(key(KeyCode::Char('i'))),
+        DashboardAction::Suspend {
+            session_id: "session-1".into(),
+            consent: SuspendConsent {
+                interrupt: true,
+                ..consent
+            }
+        }
+    );
+}
+
+// Hard-won: #1765: history-only confirmation must retain interrupt consent.
+#[test]
+fn suspend_history_only_confirmation_preserves_interrupt() {
+    let mut dashboard = dashboard_with_session(running_session());
+    dashboard.mode = Mode::Confirm(ConfirmDialog::new(Confirmation::SuspendSession {
+        session_id: "session-1".into(),
+        request_id: 1,
+        child_warning_titles: Vec::new(),
+        preflight: Some(mj_core::suspend_consent::SuspendPreflight {
+            interrupting: true,
+            ..Default::default()
+        }),
+        viewing_all_untracked: false,
+        can_prompt: true,
+        resolving_blockers: false,
+        confirming_history_only: true,
+    }));
+    dashboard.handle_key(key(KeyCode::Right));
+    assert_eq!(
+        dashboard.handle_key(key(KeyCode::Enter)),
+        DashboardAction::Suspend {
+            session_id: "session-1".into(),
+            consent: mj_core::suspend_consent::SuspendConsent {
+                interrupt: true,
+                history_only: true,
+                ..Default::default()
+            },
+        }
+    );
 }

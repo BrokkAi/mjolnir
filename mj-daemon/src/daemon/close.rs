@@ -507,11 +507,11 @@ impl RuntimeState {
                             .sessions
                             .get(&session_id)
                             .context("unknown session")?;
-                        let recovery_past_admission = if invocation == SuspendInvocation::Recovery {
+                        let recovery_past_admission = if invocation == SuspendInvocation::Recovery || (invocation == SuspendInvocation::Standalone && record.state == SessionState::Closing) {
                             let id = session_id.clone();
-                            if record.target.is_none() || blocking(move || mj_controller::database::load_suspend_generation(&id)).await?.is_some() {
+                            if (invocation == SuspendInvocation::Recovery && record.target.is_none()) || blocking(move || mj_controller::database::load_suspend_generation(&id)).await?.is_some() {
                                 true
-                            } else if owns_environment {
+                            } else if invocation == SuspendInvocation::Recovery && owns_environment {
                                 let executor = DaemonStageReportingExecutor::new(control.executor(), state.clone(), session_id.clone());
                                 executor.begin_resumable_work()?;
                                 let result = mj_core::runtime::off_async_worker(|| controller.suspend_recovery_worker_stopped(&session_id, &executor));
@@ -528,7 +528,10 @@ impl RuntimeState {
                             if blocking(move || mj_controller::database::session_has_undelivered_mailbox_events(&id)).await? {
                                 return Err(mj_core::refusal::Refusal::precondition("cannot suspend: session has undelivered mailbox events; retry later or pass --interrupt").into());
                             }
-                            let needs_worker = record.target.is_some() && matches!(record.state, SessionState::Running | SessionState::Disconnected | SessionState::Checkpointing | SessionState::Closing);
+                            let id = session_id.clone();
+                            let unsealed_move = blocking(move || mj_controller::database::load_move_operation(&id)).await?
+                                .as_ref().is_some_and(|op| op.phase == mj_core::state::MovePhase::Cancelled && !op.is_resolved() && !op.queue_admission_started);
+                            let needs_worker = !unsealed_move && record.target.is_some() && matches!(record.state, SessionState::Running | SessionState::Disconnected | SessionState::Checkpointing | SessionState::Closing);
                             if needs_worker {
                                 match mj_controller::controller::checkpoint::reserve_suspend_idle(&session_admission, &state.session_manager, &session_id).await {
                                     Ok(reservation) => held_reservation = Some(reservation),
@@ -568,13 +571,6 @@ impl RuntimeState {
                             }
                         }
                         let record = controller.state.sessions.get(&session_id).context("unknown session")?;
-                        if owned_child && invocation == SuspendInvocation::Standalone {
-                            let id = session_id.clone();
-                            blocking(move || {
-                                mj_controller::database::set_subagent_resume_with_parent(&id, false)
-                            })
-                            .await?;
-                        }
                         if origin == super::lifecycle::LifecycleOrigin::Person
                             && !consent.without_checkpoint
                             && !consent.history_only
@@ -625,6 +621,25 @@ impl RuntimeState {
                             })
                             .await?;
                         }
+                        #[cfg(all(test, unix))]
+                        super::tests::suspend_before_enqueue_test_hook().await;
+                        let _startup_enqueue = state.startup_enqueue.lock().await;
+                        if !consent.interrupt && !recovery_past_admission && !matches!(record.state, SessionState::Stopped) {
+                            if state.has_pending_startup_work(&session_id).await? {
+                                return Err(mj_core::refusal::Refusal::precondition("cannot suspend: session has queued startup prompts; retry later or pass --interrupt").into());
+                            }
+                            let id = session_id.clone();
+                            if blocking(move || mj_controller::database::session_has_undelivered_mailbox_events(&id)).await? {
+                                return Err(mj_core::refusal::Refusal::precondition("cannot suspend: session has undelivered mailbox events; retry later or pass --interrupt").into());
+                            }
+                        }
+                        if owned_child && invocation == SuspendInvocation::Standalone {
+                            let id = session_id.clone();
+                            blocking(move || {
+                                mj_controller::database::set_subagent_resume_with_parent(&id, false)
+                            })
+                            .await?;
+                        }
                         if invocation == SuspendInvocation::Parent {
                             // Persist parent-resume eligibility before committing the
                             // Closing intent so daemon restart during or right after child
@@ -639,7 +654,7 @@ impl RuntimeState {
                             .persist_suspension_intent(&session_id, Some(&consent), accepted_origins)
                             .await
                         {
-                            Ok(previous) => previous,
+                            Ok(previous) => { state.request_close(&session_id); previous },
                             Err(error) => {
                                 if invocation == SuspendInvocation::Parent {
                                     let id = session_id.clone();
@@ -653,6 +668,9 @@ impl RuntimeState {
                                 return Err(error);
                             }
                         };
+                        drop(_startup_enqueue);
+                        #[cfg(all(test, unix))]
+                        super::tests::suspend_after_closing_test_hook().await;
                         if origin == super::lifecycle::LifecycleOrigin::Person
                             && !consent.without_checkpoint && !consent.history_only
                             && owns_environment && accepted_record.target.is_some()
@@ -688,6 +706,7 @@ impl RuntimeState {
                                     if let Err(rollback) = rollback {
                                         return Err(error.context(format!("failed to restore session after Suspend acceptance failed: {rollback:#}")));
                                     }
+                                    state.clear_close_request(&session_id);
                                     state.reload_controller().await?;
                                     state.publish_revision();
                                 }

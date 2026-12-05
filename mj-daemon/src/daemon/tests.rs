@@ -24,6 +24,34 @@ pub(super) async fn suspend_reservation_test_hook() {
     }
 }
 
+#[cfg(unix)]
+static SUSPEND_BEFORE_ENQUEUE_HOOK: std::sync::Mutex<
+    Option<(Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>,
+> = std::sync::Mutex::new(None);
+
+#[cfg(unix)]
+pub(super) async fn suspend_before_enqueue_test_hook() {
+    let hook = SUSPEND_BEFORE_ENQUEUE_HOOK.lock().unwrap().clone();
+    if let Some((reached, resume)) = hook {
+        reached.notify_one();
+        resume.notified().await;
+    }
+}
+
+#[cfg(unix)]
+static SUSPEND_AFTER_CLOSING_HOOK: std::sync::Mutex<
+    Option<(Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>,
+> = std::sync::Mutex::new(None);
+
+#[cfg(unix)]
+pub(super) async fn suspend_after_closing_test_hook() {
+    let hook = SUSPEND_AFTER_CLOSING_HOOK.lock().unwrap().clone();
+    if let Some((reached, resume)) = hook {
+        reached.notify_one();
+        resume.notified().await;
+    }
+}
+
 #[test]
 fn newer_daemon_protocol_requires_updating_the_client() {
     let metadata = |protocol_version| DaemonMetadata {
@@ -19469,6 +19497,20 @@ async fn close_refuses_real_worker_starting_without_holding_barrier() {
             config_options: Vec::new(),
         })
         .unwrap();
+    let submitted = relay.handle(mj_core::relay::RelayRequestEnvelope {
+        request_id: "seed-prompt".into(),
+        protocol_version: mj_core::relay::RELAY_PROTOCOL_VERSION,
+        request: mj_core::relay::RelayRequest::Submit {
+            command_id: "queued-before-suspend".into(),
+            command: RelayCommand::Prompt {
+                prompt: vec![ContentBlock::Text(TextContent::new("still queued"))],
+            },
+        },
+    });
+    assert!(
+        matches!(submitted.body, mj_core::relay::RelayResponseBody::Ok { .. }),
+        "{submitted:?}"
+    );
     drop(relay);
     let config: mj_core::worker_launch::WorkerLaunchConfig =
         serde_json::from_value(serde_json::json!({
@@ -19551,7 +19593,8 @@ async fn close_refuses_real_worker_starting_without_holding_barrier() {
         .await
         .unwrap_err();
     assert!(
-        format!("{error:#}").contains("a turn is running or starting"),
+        format!("{error:#}").contains("queued prompt")
+            || format!("{error:#}").contains("turn is running or starting"),
         "{error:#}"
     );
     assert_eq!(
@@ -21918,28 +21961,43 @@ async fn atomic_suspend_stand_in_case(name: &'static str, scenario: &str) {
     let held = Arc::new(AtomicBool::new(false));
     let reserves = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let connections = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let reservation_connection_closed = Arc::new(AtomicBool::new(false));
+    let reservation_connection = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let sync_connection = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let listener = tokio::net::UnixListener::bind(root.join("control.sock")).unwrap();
     let monitor = scenario == "monitor";
     let server = mj_core::runtime::spawn({
         let held = held.clone();
         let reserves = reserves.clone();
         let connections = connections.clone();
+        let reservation_connection_closed = reservation_connection_closed.clone();
+        let reservation_connection = reservation_connection.clone();
+        let sync_connection = sync_connection.clone();
         async move {
             loop {
                 let (stream, _) = listener.accept().await.unwrap();
-                connections.fetch_add(1, Ordering::SeqCst);
+                let connection_id = connections.fetch_add(1, Ordering::SeqCst) + 1;
                 let relay = relay.clone();
                 let held = held.clone();
                 let reserves = reserves.clone();
+                let reservation_connection_closed = reservation_connection_closed.clone();
+                let reservation_connection = reservation_connection.clone();
+                let sync_connection = sync_connection.clone();
                 mj_core::runtime::spawn(async move {
                     let (reader, mut writer) = stream.into_split();
                     let mut lines = BufReader::new(reader).lines();
                     let mut owns_barrier = false;
+                    let mut reserved = false;
                     while let Ok(Some(line)) = lines.next_line().await {
                         let request: mj_core::relay::RelayRequestEnvelope =
                             serde_json::from_str(&line).unwrap();
+                        if matches!(request.request, RelayRequest::Attach { .. }) {
+                            sync_connection.store(connection_id, Ordering::SeqCst);
+                        }
                         let response =
                             if matches!(request.request, RelayRequest::ReserveSuspendIdle { .. }) {
+                                reservation_connection.store(connection_id, Ordering::SeqCst);
+                                reserved = true;
                                 reserves.fetch_add(1, Ordering::SeqCst);
                                 let refused = if monitor {
                                     Some(SuspendBusyReason::LiveMonitor {
@@ -22011,6 +22069,9 @@ async fn atomic_suspend_stand_in_case(name: &'static str, scenario: &str) {
                         if writer.write_all(&bytes).await.is_err() {
                             break;
                         }
+                    }
+                    if reserved {
+                        reservation_connection_closed.store(true, Ordering::SeqCst);
                     }
                     if owns_barrier {
                         held.store(false, Ordering::SeqCst);
@@ -22090,6 +22151,7 @@ async fn atomic_suspend_stand_in_case(name: &'static str, scenario: &str) {
         .wait_for_session(ID, Duration::from_secs(10))
         .await
         .unwrap();
+    handle.sync_now().await.unwrap();
     let gate = channels.control.session_gate.clone();
     let upgrades =
         crate::worker_upgrade::WorkerUpgradeCoordinator::spawn(channels.control.clone(), &gate);
@@ -22106,7 +22168,15 @@ async fn atomic_suspend_stand_in_case(name: &'static str, scenario: &str) {
     if scenario == "mail" {
         *SUSPEND_RESERVATION_HOOK.lock().unwrap() = Some((reached.clone(), resume.clone()));
     }
+    if scenario == "closing" {
+        *SUSPEND_AFTER_CLOSING_HOOK.lock().unwrap() = Some((reached.clone(), resume.clone()));
+    }
+    if scenario == "startup" {
+        *SUSPEND_BEFORE_ENQUEUE_HOOK.lock().unwrap() = Some((reached.clone(), resume.clone()));
+    }
     let consent = mj_core::suspend_consent::SuspendConsent {
+        without_checkpoint: scenario == "startup" || scenario == "closing",
+        confirm_no_checkpoint: scenario == "startup" || scenario == "closing",
         interrupt: scenario == "interrupt",
         ..Default::default()
     };
@@ -22138,6 +22208,73 @@ async fn atomic_suspend_stand_in_case(name: &'static str, scenario: &str) {
         .unwrap();
         resume.notify_one();
     }
+    if scenario == "closing" {
+        tokio::time::timeout(Duration::from_secs(10), reached.notified())
+            .await
+            .unwrap();
+        assert_eq!(state.session_state(ID), Some(SessionState::Closing));
+        let error = state
+            .queue_startup_steps_with_ids(
+                ID,
+                vec![(
+                    "late-prompt".into(),
+                    StartupStep::Prompt {
+                        move_operation_id: None,
+                        prompt: None,
+                        encoded_draft: None,
+                        text: "late".into(),
+                        inherited_draft: None,
+                    },
+                )],
+                None,
+                &CancellationToken::new(),
+            )
+            .await
+            .unwrap_err();
+        assert!(format!("{error:#}").contains("Closing"));
+        assert!(
+            mj_controller::database::load_startup_delivery("late-prompt")
+                .unwrap()
+                .is_none()
+        );
+        pending.abort();
+        resume.notify_one();
+        *SUSPEND_AFTER_CLOSING_HOOK.lock().unwrap() = None;
+        channels.shutdown.shutdown().await.unwrap();
+        server.abort();
+        let _ = server.await;
+        return;
+    }
+    let startup_gate = if scenario == "startup" {
+        Some(state.startup_delivery_gate(ID).lock_owned().await)
+    } else {
+        None
+    };
+    if scenario == "startup" {
+        tokio::time::timeout(Duration::from_secs(10), reached.notified())
+            .await
+            .unwrap();
+        assert!(held.load(Ordering::SeqCst));
+        state
+            .queue_startup_steps_with_ids(
+                ID,
+                vec![(
+                    "race-prompt".into(),
+                    StartupStep::Prompt {
+                        move_operation_id: None,
+                        prompt: None,
+                        encoded_draft: None,
+                        text: "queued".into(),
+                        inherited_draft: None,
+                    },
+                )],
+                None,
+                &CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        resume.notify_one();
+    }
     let error = tokio::time::timeout(Duration::from_secs(10), pending)
         .await
         .unwrap()
@@ -22146,6 +22283,18 @@ async fn atomic_suspend_stand_in_case(name: &'static str, scenario: &str) {
     let message = format!("{error:#}");
     match scenario {
         "mail" => assert!(message.contains("undelivered mailbox events"), "{message}"),
+        "startup" => {
+            assert!(
+                message.contains("queued startup prompts") && message.contains("--interrupt"),
+                "{message}"
+            );
+            assert_eq!(state.session_state(ID), Some(SessionState::Running));
+            assert!(
+                mj_controller::database::load_startup_delivery("race-prompt")
+                    .unwrap()
+                    .is_some()
+            );
+        }
         "monitor" => assert!(
             message.contains("fixture monitor") && message.contains("--interrupt"),
             "{message}"
@@ -22167,7 +22316,13 @@ async fn atomic_suspend_stand_in_case(name: &'static str, scenario: &str) {
     }
     if scenario == "monitor" {
         handle.sync_now().await.unwrap();
-        assert_eq!(connections.load(Ordering::SeqCst), 1);
+        let reserved_on = reservation_connection.load(Ordering::SeqCst);
+        assert_ne!(reserved_on, 0);
+        assert_eq!(sync_connection.load(Ordering::SeqCst), reserved_on);
+        assert!(
+            !reservation_connection_closed.load(Ordering::SeqCst),
+            "the reservation connection was disconnected"
+        );
     } else if scenario != "interrupt" {
         tokio::time::timeout(Duration::from_secs(10), async {
             while held.load(Ordering::SeqCst) {
@@ -22177,11 +22332,31 @@ async fn atomic_suspend_stand_in_case(name: &'static str, scenario: &str) {
         .await
         .expect("disconnect must cancel the stand-in barrier");
     }
+    drop(startup_gate);
     *SUSPEND_RESERVATION_HOOK.lock().unwrap() = None;
+    *SUSPEND_BEFORE_ENQUEUE_HOOK.lock().unwrap() = None;
     channels.shutdown.shutdown().await.unwrap();
     server.abort();
     let _ = server.await;
     drop(remote_parent);
+}
+
+// Hard-won: #1765: Closing rejects startup work before teardown.
+#[cfg(unix)]
+#[tokio::test]
+async fn close_rejects_startup_prompt_after_closing() {
+    atomic_suspend_stand_in_case("close_rejects_startup_prompt_after_closing", "closing").await;
+}
+
+// Hard-won: #1765: startup work admitted after preflight must prevent suspend.
+#[cfg(unix)]
+#[tokio::test]
+async fn close_refuses_startup_prompt_arriving_after_preflight() {
+    atomic_suspend_stand_in_case(
+        "close_refuses_startup_prompt_arriving_after_preflight",
+        "startup",
+    )
+    .await;
 }
 
 // Hard-won: #1765: mail admitted during reservation must prevent suspend.

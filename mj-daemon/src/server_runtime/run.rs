@@ -430,7 +430,7 @@ pub(crate) async fn start_api(
                         tokio::task::yield_now().await;
                         continue;
                     }
-                    if let ControllerAction::Suspend { session_id, .. } = &request.action {
+                    if let ControllerAction::Suspend { session_id, interrupt: true, .. } = &request.action {
                         if !closing_actions.contains_key(session_id) {
                             request_phone_action_cancellation(session_id, &action_sessions, &action_cancellations);
                         }

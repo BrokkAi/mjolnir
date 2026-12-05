@@ -3247,7 +3247,12 @@ fn nested_repository_inventory(root: &Path) -> Result<(u64, FileIdentity)> {
         let encoded = relative.as_os_str().as_encoded_bytes();
         identity.update(&(encoded.len() as u64).to_be_bytes());
         identity.update(encoded);
-        identity.update(file_identity(&metadata)?.as_str().as_bytes());
+        let entry_identity = if metadata.is_dir() {
+            file_identity(&metadata)?
+        } else {
+            untracked_file_identity(&path, &metadata)?
+        };
+        identity.update(entry_identity.as_str().as_bytes());
         if metadata.is_dir() {
             let mut children = fs::read_dir(&path)?
                 .map(|entry| entry.map(|entry| entry.path()))
@@ -6012,6 +6017,55 @@ mod tests {
                 .downcast_ref::<SnapshotRefused>(),
             Some(SnapshotRefused::Untracked(_))
         ));
+    }
+
+    // Hard-won: #1765: embedded repository content edits invalidate discard consent.
+    #[test]
+    fn untracked_nested_repository_content_change_invalidates_consent() {
+        let root = Repo::new();
+        let nested = root.checkout.join("nested");
+        fs::create_dir(&nested).unwrap();
+        git(&nested, &["init"]);
+        let path = nested.join("secret.txt");
+        fs::write(&path, "aaaa").unwrap();
+        let before = fs::metadata(&path).unwrap();
+        let identity = nested_repository_inventory(&nested).unwrap().1;
+        let inventory =
+            workspace_inventory(&FileGit, &root.checkout, &CheckoutOwnership::Managed).unwrap();
+        let item = &inventory.untracked[0];
+        let consent = CaptureConsent {
+            untracked: UntrackedConsent::Shown(vec![UntrackedItem::Path {
+                checkout: item.checkout.clone(),
+                path: item.path.clone(),
+                identity: item.identity.clone(),
+            }]),
+            operations: OperationConsent::None,
+            move_keep: None,
+        };
+        fs::write(&path, "bbbb").unwrap();
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(before.modified().unwrap())
+            .unwrap();
+        assert_ne!(identity, nested_repository_inventory(&nested).unwrap().1);
+        let error = capture_workspace_snapshot(
+            &FileGit,
+            &root.checkout,
+            &CheckoutOwnership::Managed,
+            &root.temp.path().join("nested-pack"),
+            &consent,
+            None,
+        )
+        .unwrap_err();
+        assert!(
+            matches!(
+                error.downcast_ref::<SnapshotRefused>(),
+                Some(SnapshotRefused::Untracked(_))
+            ),
+            "{error:#}"
+        );
     }
 
     // Hard-won: #1765: equal-length restored-mtime untracked edits must invalidate shown discard consent.

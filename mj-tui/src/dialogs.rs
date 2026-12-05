@@ -364,6 +364,11 @@ pub(crate) enum Confirmation {
         session_id: String,
         error: String,
     },
+    SuspendInterrupt {
+        session_id: String,
+        error: String,
+        consent: mj_core::suspend_consent::SuspendConsent,
+    },
     SuspendSession {
         session_id: String,
         request_id: u64,
@@ -602,6 +607,7 @@ impl Confirmation {
         match self {
             Self::ConfigurationRepair { session_id, .. }
             | Self::CloseFailed { session_id, .. }
+            | Self::SuspendInterrupt { session_id, .. }
             | Self::SuspendSession { session_id, .. }
             | Self::InterruptWork { session_id, .. }
             | Self::RestartContainer { session_id, .. }
@@ -1168,6 +1174,19 @@ impl DashboardState {
         self.mode = Mode::Confirm(self.confirm_dialog(Confirmation::CloseFailed {
             session_id,
             error: error.into(),
+        }));
+    }
+
+    pub fn show_suspend_interrupt_confirmation(
+        &mut self,
+        session_id: String,
+        error: impl Into<String>,
+        consent: mj_core::suspend_consent::SuspendConsent,
+    ) {
+        self.mode = Mode::Confirm(self.confirm_dialog(Confirmation::SuspendInterrupt {
+            session_id,
+            error: error.into(),
+            consent,
         }));
     }
 
@@ -1841,6 +1860,27 @@ impl DashboardState {
                 self.restore_after_confirmation(reopen);
                 DashboardAction::DestroyStopped { session_id }
             }
+            (
+                Confirmation::SuspendInterrupt {
+                    session_id,
+                    mut consent,
+                    ..
+                },
+                index,
+            ) => {
+                self.cancel_modal();
+                if index == 0 {
+                    DashboardAction::None
+                } else {
+                    if index == 2 {
+                        consent.interrupt = true;
+                    }
+                    DashboardAction::Suspend {
+                        session_id,
+                        consent,
+                    }
+                }
+            }
             (Confirmation::CloseFailed { session_id, .. }, 1) => {
                 self.cancel_modal();
                 DashboardAction::Suspend {
@@ -1864,6 +1904,7 @@ impl DashboardState {
                 Confirmation::SuspendSession {
                     confirming_history_only: true,
                     session_id,
+                    preflight,
                     ..
                 },
                 1,
@@ -1873,6 +1914,7 @@ impl DashboardState {
                     session_id,
                     consent: mj_core::suspend_consent::SuspendConsent {
                         history_only: true,
+                        interrupt: preflight.as_ref().is_some_and(|p| p.interrupting),
                         ..Default::default()
                     },
                 }
@@ -2016,7 +2058,10 @@ impl DashboardState {
                 } else {
                     DashboardAction::Suspend {
                         session_id,
-                        consent: mj_core::suspend_consent::SuspendConsent::default(),
+                        consent: mj_core::suspend_consent::SuspendConsent {
+                            interrupt: true,
+                            ..Default::default()
+                        },
                     }
                 }
             }

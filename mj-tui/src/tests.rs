@@ -3841,7 +3841,10 @@ fn idle_suspension_runs_immediately_and_working_suspension_warns() {
         dashboard.handle_key(key(KeyCode::Char('a'))),
         DashboardAction::Suspend {
             session_id: "session-1".into(),
-            consent: mj_core::suspend_consent::SuspendConsent::default(),
+            consent: mj_core::suspend_consent::SuspendConsent {
+                interrupt: true,
+                ..Default::default()
+            },
         }
     );
     assert!(matches!(dashboard.mode, Mode::Dashboard));
@@ -4944,7 +4947,10 @@ fn working_session_suspension_confirms_and_cancel_is_safe() {
         dashboard.handle_key(key(KeyCode::Enter)),
         DashboardAction::Suspend {
             session_id: "session-1".into(),
-            consent: mj_core::suspend_consent::SuspendConsent::default(),
+            consent: mj_core::suspend_consent::SuspendConsent {
+                interrupt: true,
+                ..Default::default()
+            },
         }
     );
 }

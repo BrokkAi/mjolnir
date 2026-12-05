@@ -890,7 +890,8 @@ impl DurableRelay {
         if state.checkpoint_barrier.is_some() || self.pending_checkpoint_barrier() {
             return Some(R::ActiveCheckpointBarrier);
         }
-        let prep_failed = matches!(preparation, Some(HarnessPreparation::Failed { .. }));
+        let no_live_harness =
+            self.checkpoint_only || matches!(preparation, Some(HarnessPreparation::Failed { .. }));
         let facts = state.facts();
         let now_ms = epoch_millis();
         if state.has_running_turn_or_retry()
@@ -909,7 +910,7 @@ impl DurableRelay {
             || facts.goal_pending_resume
             || facts.goal_decision
             || mj_core::activity::turn_imminent(&facts, now_ms)
-            || (!prep_failed && facts.acp_ready == Some(false))
+            || (!no_live_harness && facts.acp_ready == Some(false))
         {
             return Some(R::RunningOrStartingTurn);
         }
@@ -923,7 +924,7 @@ impl DurableRelay {
             });
         }
         if state.background_work_known == Some(false)
-            || (!prep_failed
+            || (!no_live_harness
                 && self.verdict_harness.is_some_and(|h| {
                     !state.safe_to_replace_for(h, mj_core::activity::WorkerReplacement::Other)
                         && matches!(
@@ -953,7 +954,7 @@ impl DurableRelay {
                 count: mailbox_keys.len(),
             });
         }
-        if !prep_failed {
+        if !no_live_harness {
             return match mj_core::activity::quiet_at(&facts, now_ms) {
                 mj_core::activity::Quiet::Barrier => Some(R::ActiveCheckpointBarrier),
                 mj_core::activity::Quiet::No(_) => Some(R::RunningOrStartingTurn),

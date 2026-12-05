@@ -39,6 +39,9 @@ pub(crate) fn confirmation_buttons(
         Confirmation::InstallMbx { .. } => borrowed(&["Cancel", "Install mbx"]),
         Confirmation::ConvertRawCheckout { .. } => borrowed(&["Cancel", "Confirm"]),
         Confirmation::DestroyStopped { .. } => borrowed(&["Cancel", "Destroy session"]),
+        Confirmation::SuspendInterrupt { .. } => {
+            borrowed(&["Cancel", "Retry", "Interrupt & suspend"])
+        }
         Confirmation::CloseFailed { .. } => {
             borrowed(&["Cancel", "Retry suspension", "Suspend without checkpoint…"])
         }
@@ -201,6 +204,7 @@ pub(crate) fn initial_confirmation_button<S: AsRef<str>>(
             | Confirmation::ForceDestroy { .. }
             | Confirmation::DestroyStopped { .. }
             | Confirmation::CloseFailed { .. }
+            | Confirmation::SuspendInterrupt { .. }
             | Confirmation::SuspendSession { .. }
             | Confirmation::InterruptWork { .. }
             | Confirmation::RestartContainer { .. }
@@ -1482,6 +1486,36 @@ pub(crate) fn confirmation_body(
                 ),
             ],
         ),
+        Confirmation::SuspendInterrupt {
+            session_id,
+            error,
+            consent,
+        } => {
+            let mut lines = vec![
+                session_line(session_id, session_name, width),
+                Line::raw(""),
+                Line::styled(
+                    format!("Suspension refused: {error}"),
+                    Style::default().fg(theme::palette().warning),
+                ),
+                Line::raw(""),
+                Line::raw(
+                    "Wait for active work to finish and retry, or interrupt it and suspend now.",
+                ),
+            ];
+            if !matches!(
+                consent.discard_untracked,
+                mj_core::suspend_consent::UntrackedConsent::None
+            ) || !matches!(
+                consent.abort_operations,
+                mj_core::suspend_consent::OperationConsent::None
+            ) {
+                lines.push(Line::raw(
+                    "Previously confirmed workspace discard and operation consent is preserved.",
+                ));
+            }
+            (" Interrupt work to suspend? ", lines)
+        }
         Confirmation::CloseFailed {
             session_id, error, ..
         } => {
@@ -1874,7 +1908,7 @@ pub(crate) fn render_confirmation(
         Confirmation::Dismiss { .. } => 8,
         Confirmation::InstallMbx { .. } => 12,
         Confirmation::ConvertRawCheckout { .. } => 16,
-        Confirmation::CloseFailed { .. } => 12,
+        Confirmation::CloseFailed { .. } | Confirmation::SuspendInterrupt { .. } => 12,
         Confirmation::SuspendSession { .. } => 16,
         Confirmation::InterruptWork { .. } => 10,
         Confirmation::RestartContainer { .. } => 15,

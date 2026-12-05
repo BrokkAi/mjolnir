@@ -14930,6 +14930,50 @@ fn reserve_suspend_monitor_exit_has_no_unprotected_gap() {
     );
 }
 
+// Hard-won: #1765: checkpoint-only workers must accept idle suspension while refusing queued work.
+#[test]
+fn reserve_suspend_checkpoint_only_accepts_idle_and_refuses_queued_work() {
+    for queued in [false, true] {
+        let temp = tempfile::tempdir().unwrap();
+        let mut relay = ready_suspend_relay(temp.path());
+        relay.checkpoint_only = true;
+        relay.set_acp_ready(false);
+        if queued {
+            relay.snapshot.queued_prompts.push(QueuedRelayPrompt {
+                command_id: "queued".into(),
+                created_at_ms: 1,
+            });
+        }
+        let response = relay.handle(relay_request(
+            "reserve",
+            RelayRequest::ReserveSuspendIdle {
+                command_id: "suspend-command".into(),
+            },
+        ));
+        assert!(
+            matches!(
+                response.body,
+                RelayResponseBody::Ok {
+                    payload: RelayResponsePayload::SuspendReservation {
+                        ordinal: Some(_),
+                        refused: None
+                    }
+                }
+            ) && !queued
+                || matches!(
+                    response.body,
+                    RelayResponseBody::Ok {
+                        payload: RelayResponsePayload::SuspendReservation {
+                            ordinal: None,
+                            refused: Some(mj_core::relay::SuspendBusyReason::QueuedPrompts { .. })
+                        }
+                    }
+                ) && queued,
+            "{response:?}"
+        );
+    }
+}
+
 // Hard-won: #1765: an idle suspend reservation must be idempotent and hold the barrier.
 #[test]
 fn reserve_suspend_idle_is_idempotent() {

@@ -84,6 +84,9 @@ pub(super) fn start_suspension(
         context.session_notice_name(&session_id)
     ));
     let request = context.begin_lifecycle_operation(&session_id, SessionOperationKind::Suspending);
+    if let Some(operation) = context.lifecycle_operations.get_mut(&session_id) {
+        operation.suspend_consent = Some(consent.clone());
+    }
     mark_active_chat_retiring(context.chats.get_mut(&session_id), &session_id);
     spawn_lifecycle_operation(
         request,
@@ -2184,6 +2187,7 @@ impl DashboardContext {
                 cancelled: cancelled.clone(),
                 kind,
                 retry_launch: None,
+                suspend_consent: None,
                 notice_name,
             },
         );

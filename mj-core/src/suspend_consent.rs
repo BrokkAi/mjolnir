@@ -1,6 +1,13 @@
 //! Typed suspend/move consent and preflight contracts shared across the
 //! checkpoint engine, daemon wire protocol, store, CLI, TUI, and web viewer.
 
+/// Shared hint token for suspend refusals that explicit interrupt consent bypasses.
+pub const INTERRUPT_REFUSAL_HINT: &str = "pass --interrupt";
+
+pub fn is_interrupt_suspend_refusal(error: &str) -> bool {
+    error.contains(INTERRUPT_REFUSAL_HINT)
+}
+
 use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::path::PathBuf;
@@ -506,7 +513,7 @@ impl SuspendPreflight {
 
     pub fn shown_consent(&self) -> SuspendConsent {
         SuspendConsent {
-            interrupt: false,
+            interrupt: self.interrupting,
             discard_untracked: self.shown_untracked_consent(),
             abort_operations: self.shown_operation_consent(),
             without_checkpoint: false,
@@ -629,6 +636,17 @@ impl ResolveSuspendBlockersResponse {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn suspend_consent_interrupt_preflight_and_refusal_hint() {
+        let mut preflight = super::SuspendPreflight::default();
+        assert!(!preflight.shown_consent().interrupt);
+        preflight.interrupting = true;
+        assert!(preflight.shown_consent().interrupt);
+        assert!(super::is_interrupt_suspend_refusal(
+            "retry later or pass --interrupt"
+        ));
+        assert!(!super::is_interrupt_suspend_refusal("other failure"));
+    }
     #[test]
     fn suspend_consent_interrupt_wire_compatibility() {
         let default = super::SuspendConsent::default();
