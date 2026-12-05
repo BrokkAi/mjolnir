@@ -555,7 +555,7 @@ async fn connect_or_start_prepared(
         // start lock that `mj daemon fence` holds while it writes the row, so
         // a client that waited for the fence sees it here instead of spawning.
         run_cancellable(cancelled, ensure_store_not_fenced()).await?;
-        let deadline = Instant::now() + START_TIMEOUT;
+        let deadline = Instant::now() + STOP_TIMEOUT;
         loop {
             match prepare_existing_daemon(startup, prepared, &mut cancelled).await? {
                 PreparedDaemon::Ready(client) => {
@@ -586,7 +586,10 @@ async fn connect_or_start_prepared(
                     mj_core::daemon_launch::Readiness::DeadlineExpired,
                 ) {
                     mj_core::daemon_launch::ReadinessDecision::Failed => {
-                        bail!("controller store is still owned after daemon startup deadline")
+                        bail!(
+                            "controller store is still owned by another process after {}s; daemon startup was not attempted",
+                            STOP_TIMEOUT.as_secs()
+                        )
                     }
                     _ => unreachable!(),
                 }
@@ -4567,6 +4570,33 @@ mod tests {
         assert!(format!("{error:#}").contains("daemon restart cancelled"));
         assert!(!DataLayout::current().daemon_json().exists());
         assert!(!DataLayout::current().daemon_launches_dir().exists());
+    }
+
+    #[tokio::test]
+    async fn restart_preflight_times_out_when_unpublished_daemon_owns_store() {
+        const CHILD: &str = "MJ_TEST_RESTART_PREFLIGHT_TIMEOUT";
+        const TEST: &str =
+            "daemon::tests::restart_preflight_times_out_when_unpublished_daemon_owns_store";
+        if crate::test_support::rerun_in_isolated_child(CHILD, TEST) {
+            return;
+        }
+        fs::write(mj_core::config::config_path(), "version = 1\n").unwrap();
+        let store = ControllerStoreGuard::acquire().unwrap();
+        let started = Instant::now();
+        let error = tokio::time::timeout(
+            STOP_TIMEOUT + Duration::from_secs(10),
+            restart_daemon_cancellable_with(Arc::new(AtomicBool::new(false)), || Ok(None)),
+        )
+        .await
+        .expect("preflight did not stop at the store-release deadline")
+        .unwrap_err();
+        assert!(started.elapsed() >= STOP_TIMEOUT);
+        assert!(format!("{error:#}").contains(&format!(
+            "controller store is still owned by another process after {}s; daemon startup was not attempted",
+            STOP_TIMEOUT.as_secs()
+        )));
+        assert!(!DataLayout::current().daemon_json().exists());
+        drop(store);
     }
 
     #[tokio::test]
