@@ -15,9 +15,9 @@ After this change, `mj suspend` (without an explicit `--interrupt` option) refus
 - [x] (2026-12-05 04:35Z) Completed read-only architectural reconnaissance across `mj-cli`, `mj-client`, `mj-core`, `mj-checkpoint`, `mj-worker`, `mj-session-runtime`, `mj-controller`, and `mj-daemon`.
 - [x] (2026-12-05 04:46Z) Authored initial ExecPlan in `.agents/plans/atomic-suspend-refusal.md`.
 - [x] (2026-12-05 14:20Z) Milestone 1: Unified `mj-util` monitor lifecycle with `DurableRelay`, fenced pending checkpoint dispatches against late monitor/mailbox admission, and added atomic `ReserveSuspendIdle` relay RPC + protocol 106 capability.
-- [ ] Milestone 2: Upgrade `FileIdentity` for untracked files to content-backed BLAKE3 fingerprints and wire explicit `SuspendConsent::interrupt` across `mj-core`, `mj-client`, `mj-server`, and `mj-cli`.
-- [ ] Milestone 3: Linearize daemon admission (`mailbox_outbox` + worker `ReserveSuspendIdle` + pre-stop untracked consent verification) in `mj-daemon/src/daemon/close.rs` and carry the held barrier lease seamlessly into `mj-controller/src/controller/lifecycle.rs`.
-- [ ] Milestone 4: Add deterministic race, consent-change, legacy-worker refusal, and isolated end-to-end tests and validate all affected crates.
+- [x] (2026-12-05 15:40Z) Milestone 2: Added explicit `SuspendConsent::interrupt` / `--interrupt` across CLI, client, server, dashboard, and daemon (gating server `cancel_start` behind `consent.interrupt`), and upgraded untracked and `.mj/keep` `FileIdentity` to streaming BLAKE3 content + mode/symlink-target fingerprints.
+- [x] (2026-12-05 15:31Z) Milestone 3: Linearized daemon admission (`startup_prompts` + `mailbox_outbox` pre/post checks, worker `ReserveSuspendIdle` with actionable pre-106 refusal, pre-stop untracked preflight under the held barrier) and carried the continuous barrier lease through normal, recovery, without-checkpoint, and borrower suspend paths.
+- [x] (2026-12-05 15:40Z) Milestone 4: Added deterministic race, content/mtime consent-change, legacy-worker refusal, live-monitor refusal, post-barrier mailbox race, and `--interrupt` regressions across `mj-core`, `mj-worker`, `mj-checkpoint`, `mj-store`, `mj-session-runtime`, `mj-controller`, `mj-server`, `mj-cli`, and `mj-daemon`.
 
 
 ## Surprises & Discoveries
@@ -66,7 +66,15 @@ After this change, `mj suspend` (without an explicit `--interrupt` option) refus
 
 ## Outcomes & Retrospective
 
-Not yet started. Will be populated after Milestones 1–4 complete.
+All four milestones are complete and validated across all affected workspace crates (`brokk-mj-core`, `brokk-mj-checkpoint`, `brokk-mj-store`, `brokk-mj-session-runtime`, `brokk-mj-worker-runtime`, `brokk-mj-controller`, `brokk-mj-daemon`, `brokk-mj-server`, `brokk-mj-client`, `brokk-mj-tui`, and `brokk-mjolnir`):
+
+- Live `mj-util` monitors are registered inside `DurableRelay`'s process-local runtime state and retired atomically with their durable completion wake (`finish_monitor_with_wake`), eliminating the zero-monitor/zero-wake race window and also protecting idle worker upgrades (`ReserveIdle`).
+- Relay protocol 106 (`RELAY_ATOMIC_SUSPEND_PROTOCOL`) adds `RelayRequest::ReserveSuspendIdle` and typed `SuspendBusyReason`, integrated with Antigravity authoritative background refresh via a single-decision `RefuseSuspend(reason)` path and connection-owned barrier release on disconnect.
+- `SuspendConsent::interrupt` (`--interrupt`) is omitted on the wire when `false`, wired end to end through CLI/HTTP/dashboard/server/daemon, and gates server-side `cancel_start` so non-interrupt suspend never cancels queued startup prompts.
+- Untracked files and `.mj/keep/` entries use streaming BLAKE3 content + mode / symlink-target fingerprints (`untracked_file_identity`) opened with `O_NOFOLLOW | O_NONBLOCK` on Unix so equal-length restored-mtime edits invalidate `UntrackedConsent::Shown`.
+- Daemon suspend admission (`mj-daemon/src/daemon/close.rs`) checks `startup_prompts` and `mailbox_outbox` before and after acquiring `ReserveSuspendIdle`, runs untracked preflight under the held barrier before persisting `Closing` or stopping the worker, fails visibly against legacy pre-106 workers, and hands the continuous barrier lease through normal, recovery, without-checkpoint, and borrower suspend paths.
+
+Remaining note: real-harness end-to-end tests of an idle non-interrupt suspend through a live ACP bridge depend on a live harness/provider login and are covered compositionally by real-relay worker tests (monitor/wake/turn/Antigravity/barrier invariants), real-Git checkpoint tests (content/mtime consent invalidation), and deterministic protocol-106 daemon stand-in tests (post-barrier mailbox race, untracked refusal without worker stop, live-monitor refusal, legacy refusal, and `--interrupt` orthogonality).
 
 
 ## Context and Orientation

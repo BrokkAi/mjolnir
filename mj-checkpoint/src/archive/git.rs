@@ -325,11 +325,7 @@ fn collect_git_snapshot_into<P: CapturePayloads>(
         let linked = discover_linked_worktrees_scoped(
             runner,
             repository,
-            if clone_state.is_some() {
-                WorktreeScope::IncludeExternalRoot
-            } else {
-                WorktreeScope::InCloneOnly
-            },
+            WorktreeScope::for_history(&spec.history),
         )?;
         let linked_directories = linked
             .iter()
@@ -1956,6 +1952,16 @@ pub(crate) enum WorktreeScope {
     IncludeExternalRoot,
 }
 
+impl WorktreeScope {
+    fn for_history(history: &GitHistoryMode) -> Self {
+        if matches!(history, GitHistoryMode::CloneFrom(_)) {
+            Self::IncludeExternalRoot
+        } else {
+            Self::InCloneOnly
+        }
+    }
+}
+
 pub(crate) fn discover_linked_worktrees(
     runner: &dyn GitCommandRunner,
     repository: &Path,
@@ -2058,15 +2064,20 @@ pub(crate) fn discover_linked_worktrees_scoped(
 
 /// The absolute directories of the checkout's linked worktrees, for checks
 /// that must run in each of them.
-pub(crate) fn linked_worktree_directories(
+pub(crate) fn linked_worktree_directories_for_history(
     runner: &dyn GitCommandRunner,
     repository: &Path,
+    history: &GitHistoryMode,
 ) -> Result<Vec<PathBuf>> {
     let checkout = locate_checkout(runner, repository)?;
-    Ok(discover_linked_worktrees(runner, &checkout.top_level)?
-        .into_iter()
-        .map(|worktree| worktree.directory)
-        .collect())
+    Ok(discover_linked_worktrees_scoped(
+        runner,
+        &checkout.top_level,
+        WorktreeScope::for_history(history),
+    )?
+    .into_iter()
+    .map(|worktree| worktree.directory)
+    .collect())
 }
 
 /// Reads each worktree's HEAD, lock and (for a clone) operation, and makes

@@ -4967,6 +4967,7 @@ fn move_keep_preflight_and_capture_share_source_selection() {
         assert!(output.status.success(), "git {args:?}: {:?}", output.stderr);
     };
     git(&["worktree", "add", "--detach", outside.to_str().unwrap()]);
+    git(&["worktree", "lock", outside.to_str().unwrap()]);
     std::fs::write(repo.join(".git/info/exclude"), "/.mj/keep/\n").unwrap();
     std::fs::create_dir_all(source_root.join("excluded")).unwrap();
     std::fs::write(source_root.join("evidence.txt"), "carry this").unwrap();
@@ -5030,7 +5031,7 @@ fn move_keep_preflight_and_capture_share_source_selection() {
         .unwrap();
     let blocker = &blocked.blockers[0].remedy;
     assert!(blocker.contains("unrepresented worktree"), "{blocker}");
-    assert!(blocker.contains("or move it inside the clone"), "{blocker}");
+    assert!(blocker.contains("worktree unlock"), "{blocker}");
     let refusal = controller
         .check_origin_delta_preflight(
             name,
@@ -5042,6 +5043,7 @@ fn move_keep_preflight_and_capture_share_source_selection() {
         .unwrap_err();
     assert!(format!("{refusal:#}").contains(blocker));
     assert!(format!("{:#}", capture(CaptureConsent::default()).unwrap_err()).contains(blocker));
+    git(&["worktree", "unlock", outside.to_str().unwrap()]);
     git(&["worktree", "remove", outside.to_str().unwrap()]);
 
     let (preflight, skips) = controller
@@ -5142,6 +5144,10 @@ fn suspend_refusal_includes_paths_for_grouped_external_worktrees() {
             "git worktree add failed: {}",
             String::from_utf8_lossy(&output.stderr)
         );
+    }
+
+    for worktree in &worktrees {
+        std::fs::remove_dir_all(worktree).unwrap();
     }
 
     let mut session = checkpoint_test_session(name);

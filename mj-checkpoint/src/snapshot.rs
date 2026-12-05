@@ -75,6 +75,55 @@ pub fn file_identity(metadata: &fs::Metadata) -> Result<FileIdentity> {
     Ok(FileIdentity::new(identity.finalize().to_hex().to_string()))
 }
 
+/// Identify the content and relevant permissions a user consented to discard.
+pub fn untracked_file_identity(path: &Path, metadata: &fs::Metadata) -> Result<FileIdentity> {
+    let mut hasher = blake3::Hasher::new();
+    if metadata.file_type().is_file() {
+        hasher.update(b"file\0");
+        let mut options = fs::OpenOptions::new();
+        options.read(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+        }
+        let mut file = options
+            .open(path)
+            .with_context(|| format!("open untracked file {}", path.display()))?;
+        let opened = file
+            .metadata()
+            .with_context(|| format!("stat open untracked file {}", path.display()))?;
+        ensure!(
+            opened.is_file(),
+            "untracked path {} is no longer a regular file",
+            path.display()
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            hasher.update(&opened.mode().to_be_bytes());
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::MetadataExt;
+            hasher.update(&opened.file_attributes().to_be_bytes());
+        }
+        let total = std::io::copy(&mut file, &mut hasher)
+            .with_context(|| format!("read untracked file {}", path.display()))?;
+        hasher.update(&total.to_be_bytes());
+    } else if metadata.file_type().is_symlink() {
+        hasher.update(b"symlink\0");
+        let target = fs::read_link(path)?;
+        let bytes = target.as_os_str().as_encoded_bytes();
+        hasher.update(&(bytes.len() as u64).to_be_bytes());
+        hasher.update(bytes);
+    } else {
+        hasher.update(b"special\0");
+        hash_file_metadata(&mut hasher, metadata)?;
+    }
+    Ok(FileIdentity::new(hasher.finalize().to_hex().to_string()))
+}
+
 /// Scan `.mj/keep/` (or a session's keep directory) for regular files and symlinks,
 /// returning each entry with its byte size and file identity plus the total size.
 pub fn scan_keep_dir(
@@ -109,7 +158,7 @@ pub fn scan_keep_dir(
                 checkout: checkout.clone(),
                 path: relative,
                 bytes,
-                identity: file_identity(&metadata)?,
+                identity: untracked_file_identity(&path, &metadata)?,
             });
         }
     }
@@ -4085,14 +4134,18 @@ fn workspace_inventory_scoped(
             {
                 continue;
             }
-            let metadata = fs::symlink_metadata(checkout.join(&path))
+            let full_path = checkout.join(&path);
+            let metadata = fs::symlink_metadata(&full_path)
                 .with_context(|| format!("inspect {}", path.display()))?;
             let (bytes, identity) = if metadata.is_dir() {
                 // Git collapses an embedded untracked repository to one path.
                 // Consent must cover its files, not just the directory inode.
                 nested_repository_inventory(&checkout.join(&path))?
             } else {
-                (metadata.len(), file_identity(&metadata)?)
+                (
+                    metadata.len(),
+                    untracked_file_identity(&full_path, &metadata)?,
+                )
             };
             untracked.push(UntrackedPath {
                 checkout: key.clone(),
@@ -5887,6 +5940,125 @@ mod tests {
         );
     }
 
+    // Hard-won: #1765: equal-length restored-mtime untracked edits must invalidate shown discard consent.
+    #[test]
+    fn untracked_content_change_invalidates_shown_discard_consent() {
+        let root = Repo::new();
+        let path = root.checkout.join("notes");
+        fs::write(&path, "first").unwrap();
+        let before = fs::symlink_metadata(&path).unwrap();
+        let original = untracked_file_identity(&path, &before).unwrap();
+        let inventory =
+            workspace_inventory(&FileGit, &root.checkout, &CheckoutOwnership::Managed).unwrap();
+        let item = &inventory.untracked[0];
+        let consent = CaptureConsent {
+            untracked: UntrackedConsent::Shown(vec![UntrackedItem::Path {
+                checkout: item.checkout.clone(),
+                path: item.path.clone(),
+                identity: item.identity.clone(),
+            }]),
+            operations: OperationConsent::None,
+            move_keep: None,
+        };
+        fs::write(&path, "other").unwrap();
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(before.modified().unwrap())
+            .unwrap();
+        assert_ne!(
+            original,
+            untracked_file_identity(&path, &fs::symlink_metadata(&path).unwrap()).unwrap()
+        );
+        let error = capture_workspace_snapshot(
+            &FileGit,
+            &root.checkout,
+            &CheckoutOwnership::Managed,
+            &root.temp.path().join("untracked-pack"),
+            &consent,
+            None,
+        )
+        .unwrap_err();
+        assert!(
+            matches!(
+                error.downcast_ref::<SnapshotRefused>(),
+                Some(SnapshotRefused::Untracked(_))
+            ),
+            "{error:#}"
+        );
+    }
+
+    // Hard-won: #1765: equal-length restored-mtime untracked edits must invalidate shown discard consent.
+    #[cfg(unix)]
+    #[test]
+    fn untracked_symlink_target_change_invalidates_shown_discard_consent() {
+        let root = Repo::new();
+        let path = root.checkout.join("link");
+        std::os::unix::fs::symlink("first", &path).unwrap();
+        let original =
+            untracked_file_identity(&path, &fs::symlink_metadata(&path).unwrap()).unwrap();
+        let inventory =
+            workspace_inventory(&FileGit, &root.checkout, &CheckoutOwnership::Managed).unwrap();
+        let item = &inventory.untracked[0];
+        let consent = CaptureConsent {
+            untracked: UntrackedConsent::Shown(vec![UntrackedItem::Path {
+                checkout: item.checkout.clone(),
+                path: item.path.clone(),
+                identity: item.identity.clone(),
+            }]),
+            operations: OperationConsent::None,
+            move_keep: None,
+        };
+        fs::remove_file(&path).unwrap();
+        std::os::unix::fs::symlink("other", &path).unwrap();
+        assert_ne!(
+            original,
+            untracked_file_identity(&path, &fs::symlink_metadata(&path).unwrap()).unwrap()
+        );
+        let error = capture_workspace_snapshot(
+            &FileGit,
+            &root.checkout,
+            &CheckoutOwnership::Managed,
+            &root.temp.path().join("symlink-pack"),
+            &consent,
+            None,
+        )
+        .unwrap_err();
+        assert!(
+            matches!(
+                error.downcast_ref::<SnapshotRefused>(),
+                Some(SnapshotRefused::Untracked(_))
+            ),
+            "{error:#}"
+        );
+    }
+
+    // Hard-won: #1765: equal-length restored-mtime untracked edits must invalidate shown discard consent.
+    #[test]
+    fn keep_dir_scan_detects_same_length_restored_mtime_edit() {
+        let root = Repo::new();
+        let directory = root.checkout.join(".mj/keep");
+        fs::create_dir_all(&directory).unwrap();
+        let path = directory.join("evidence");
+        fs::write(&path, "first").unwrap();
+        let before = fs::metadata(&path).unwrap();
+        let first = scan_keep_dir(&CheckoutKey::default(), &directory)
+            .unwrap()
+            .0;
+        fs::write(&path, "other").unwrap();
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(before.modified().unwrap())
+            .unwrap();
+        let second = scan_keep_dir(&CheckoutKey::default(), &directory)
+            .unwrap()
+            .0;
+        assert_ne!(first[0].identity, second[0].identity);
+    }
+
     #[test]
     fn live_capture_dirty_and_stash_restore() {
         let r = Repo::new();
@@ -6838,7 +7010,10 @@ mod tests {
         path: impl Into<PathBuf>,
     ) -> UntrackedItem {
         let path = path.into();
-        let identity = file_identity(&fs::symlink_metadata(root.join(&path)).unwrap()).unwrap();
+        let full_path = root.join(&path);
+        let identity =
+            untracked_file_identity(&full_path, &fs::symlink_metadata(&full_path).unwrap())
+                .unwrap();
         UntrackedItem::Path {
             checkout,
             path,
@@ -8074,6 +8249,15 @@ mod tests {
                 "sub",
             ],
         );
+        let locked = root.temp.path().join("locked-external");
+        git(
+            &root.checkout,
+            &["worktree", "add", "--detach", locked.to_str().unwrap()],
+        );
+        git(
+            &root.checkout,
+            &["worktree", "lock", locked.to_str().unwrap()],
+        );
         let error = capture_workspace_snapshot(
             &FileGit,
             &root.checkout,
@@ -8094,12 +8278,13 @@ mod tests {
             ),
             "{error:#}"
         );
-        for path in [&leftover, &linked, &outside] {
+        for path in [&leftover, &linked, &locked] {
             assert!(
                 error.to_string().contains(path.to_str().unwrap()),
                 "{error:#}"
             );
         }
+        assert!(!error.to_string().contains(outside.to_str().unwrap()));
         assert!(error.to_string().contains("worktree remove --force"));
         assert!(
             error.to_string().contains("locked")
