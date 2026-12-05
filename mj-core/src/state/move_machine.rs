@@ -530,3 +530,24 @@ pub fn destination_blocks_superseding_close(
             && current.target.as_deref() == operation.destination_target.as_ref())
         || boot_target.is_some_and(|target| current.target.as_deref() == Some(target))
 }
+
+/// A failed lookup after accepting a source stop still belongs to the accepted
+/// operation. The owner must wait for a recorded stop before restoring it.
+pub fn accepted_stop_failure_recovery(
+    accepted: bool,
+    stop_recorded: bool,
+    already_quiescent: bool,
+) -> Option<bool> {
+    accepted.then_some(stop_recorded && !already_quiescent)
+}
+
+/// A cancelled unfenced Move must reopen a live source's child admission
+/// before its ownership is settled.
+pub fn unfenced_cancel_reopen_state(
+    has_request_queue: bool,
+    session: Option<&crate::state::SessionRecord>,
+) -> Option<SessionState> {
+    session
+        .filter(|session| has_request_queue && session.target.is_some())
+        .map(|session| session.state)
+}

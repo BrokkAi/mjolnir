@@ -1086,3 +1086,183 @@ fn failed_reload_hold_outlives_settlement_mutant() {
         checker.assert_any_discovery("failed_reload_hold_settles")
     );
 }
+
+#[derive(Clone, Debug, Hash, PartialEq, Eq)]
+struct LookupState {
+    failed: bool,
+    crashed: bool,
+    settled: bool,
+    dropped_owner: bool,
+    stop_waited: bool,
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum LookupAction {
+    LookupFails,
+    Crash,
+    Recover,
+}
+struct LookupModel {
+    mutant: bool,
+}
+impl Model for LookupModel {
+    type State = LookupState;
+    type Action = LookupAction;
+    fn init_states(&self) -> Vec<Self::State> {
+        vec![LookupState {
+            failed: false,
+            crashed: false,
+            settled: false,
+            dropped_owner: false,
+            stop_waited: false,
+        }]
+    }
+    fn actions(&self, s: &Self::State, actions: &mut Vec<Self::Action>) {
+        if !s.failed {
+            actions.push(LookupAction::LookupFails);
+        }
+        if s.failed && !s.crashed && !s.settled {
+            actions.push(LookupAction::Crash);
+        }
+        if s.failed && !s.settled {
+            actions.push(LookupAction::Recover);
+        }
+    }
+    fn next_state(&self, s: &Self::State, action: Self::Action) -> Option<Self::State> {
+        let mut n = s.clone();
+        match action {
+            LookupAction::LookupFails => n.failed = true,
+            LookupAction::Crash => n.crashed = true,
+            LookupAction::Recover => {
+                let recovery = accepted_stop_failure_recovery(!self.mutant, true, false);
+                n.dropped_owner = recovery.is_none();
+                n.stop_waited = recovery == Some(true);
+                n.settled = true;
+            }
+        }
+        Some(n)
+    }
+    fn properties(&self) -> Vec<Property<Self>> {
+        vec![
+            Property::always("accepted_stop_retains_owner", |_, s: &LookupState| {
+                !s.settled || (!s.dropped_owner && s.stop_waited)
+            }),
+            Property::always("terminal_is_settled", |model, s: &LookupState| {
+                !crate::model_check::is_terminal(model, s) || s.settled
+            }),
+        ]
+    }
+}
+#[test]
+fn accepted_stop_survives_lookup_failure_model() {
+    let model = LookupModel { mutant: false };
+    crate::model_check::assert_acyclic(&model);
+    let checker = model.checker().spawn_bfs().join();
+    println!(
+        "{} states ({} unique)",
+        checker.state_count(),
+        checker.unique_state_count()
+    );
+    checker.assert_properties();
+}
+#[test]
+fn accepted_stop_owner_dropped_on_lookup_failure_mutant() {
+    let checker = LookupModel { mutant: true }.checker().spawn_bfs().join();
+    println!(
+        "{:?}",
+        checker.assert_any_discovery("accepted_stop_retains_owner")
+    );
+}
+
+#[derive(Clone, Debug, Hash, PartialEq, Eq)]
+struct ChildAdmissionState {
+    cancelled: bool,
+    crashed: bool,
+    settled: bool,
+    admission_open: bool,
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum ChildAdmissionAction {
+    Cancel,
+    Crash,
+    Settle,
+}
+struct ChildAdmissionModel {
+    mutant: bool,
+}
+impl Model for ChildAdmissionModel {
+    type State = ChildAdmissionState;
+    type Action = ChildAdmissionAction;
+    fn init_states(&self) -> Vec<Self::State> {
+        vec![ChildAdmissionState {
+            cancelled: false,
+            crashed: false,
+            settled: false,
+            admission_open: false,
+        }]
+    }
+    fn actions(&self, s: &Self::State, actions: &mut Vec<Self::Action>) {
+        if !s.cancelled {
+            actions.push(ChildAdmissionAction::Cancel);
+        }
+        if s.cancelled && !s.crashed && !s.settled {
+            actions.push(ChildAdmissionAction::Crash);
+        }
+        if s.cancelled && !s.settled {
+            actions.push(ChildAdmissionAction::Settle);
+        }
+    }
+    fn next_state(&self, s: &Self::State, action: Self::Action) -> Option<Self::State> {
+        let mut n = s.clone();
+        match action {
+            ChildAdmissionAction::Cancel => n.cancelled = true,
+            ChildAdmissionAction::Crash => n.crashed = true,
+            ChildAdmissionAction::Settle => {
+                let mut session = retained_source();
+                session.state = SessionState::Running;
+                session.target = Some(Box::new(crate::state::TargetLocator::LocalBare {
+                    worker_root: "/source".into(),
+                }));
+                let reopen = unfenced_cancel_reopen_state(!self.mutant, Some(&session));
+                if reopen.is_some() {
+                    n.admission_open = true;
+                }
+                n.settled = true;
+            }
+        }
+        Some(n)
+    }
+    fn properties(&self) -> Vec<Property<Self>> {
+        vec![
+            Property::always(
+                "settled_cancel_reopens_child_admission",
+                |_, s: &ChildAdmissionState| !s.settled || s.admission_open,
+            ),
+            Property::always("terminal_is_settled", |model, s: &ChildAdmissionState| {
+                !crate::model_check::is_terminal(model, s) || s.settled
+            }),
+        ]
+    }
+}
+#[test]
+fn unfenced_cancel_reopens_child_admission_model() {
+    let model = ChildAdmissionModel { mutant: false };
+    crate::model_check::assert_acyclic(&model);
+    let checker = model.checker().spawn_bfs().join();
+    println!(
+        "{} states ({} unique)",
+        checker.state_count(),
+        checker.unique_state_count()
+    );
+    checker.assert_properties();
+}
+#[test]
+fn unfenced_cancel_leaves_child_admission_closed_mutant() {
+    let checker = ChildAdmissionModel { mutant: true }
+        .checker()
+        .spawn_bfs()
+        .join();
+    println!(
+        "{:?}",
+        checker.assert_any_discovery("settled_cancel_reopens_child_admission")
+    );
+}

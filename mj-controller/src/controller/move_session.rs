@@ -3197,17 +3197,13 @@ impl Controller {
             {
                 return Ok(repair());
             }
-            if self.source_has_request_queue(&id)
-                && let Some(session) = self.state.sessions.get(&id)
-                && session.target.is_some()
-                && let Err(error) = Box::pin(self.reopen_unfenced_move_admission(
-                    admission,
-                    &id,
-                    session.state,
-                    executor,
-                    manager,
-                ))
-                .await
+            if let Some(state) = mj_core::state::move_machine::unfenced_cancel_reopen_state(
+                self.source_has_request_queue(&id),
+                self.state.sessions.get(&id),
+            ) && let Err(error) = Box::pin(
+                self.reopen_unfenced_move_admission(admission, &id, state, executor, manager),
+            )
+            .await
             {
                 tracing::warn!(session_id = %id, %error, "cannot reopen admission for cancelled unfenced Move");
                 return Ok(repair());
