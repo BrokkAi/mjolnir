@@ -1579,8 +1579,26 @@ enum CompositeAction {
     Crash,
     Recover,
 }
-struct CompositeModel;
+struct CompositeModel {
+    omit_queue_lock: bool,
+}
 impl CompositeModel {
+    fn stage(phase: crate::state::MovePhase) -> u8 {
+        use crate::state::MovePhase;
+        match phase {
+            MovePhase::Capturing => 0,
+            MovePhase::Transferring => 1,
+            MovePhase::Restoring => 2,
+            MovePhase::DestinationOwns => 4,
+            MovePhase::SourceRetired => 5,
+            MovePhase::QueueAdmitted => 6,
+            MovePhase::Completed => 7,
+            MovePhase::Cancelled => 8,
+            MovePhase::Failed => 9,
+            _ => 10,
+        }
+    }
+
     fn operation(s: &CompositeState) -> crate::state::MoveOperation {
         use crate::state::{MovePhase, ResumeQueueDisposition};
         let mut op = operation("original");
@@ -1674,11 +1692,11 @@ impl Model for CompositeModel {
             CompositeAction::Capture => {
                 n.source_running = false;
                 step(&mut op, Event::CapturePublished);
-                n.stage = 1;
+                n.stage = Self::stage(op.phase);
             }
             CompositeAction::CaptureFails => {
                 step(&mut op, Event::Failed { cancelled: false });
-                n.stage = 9;
+                n.stage = Self::stage(op.phase);
             }
             CompositeAction::Transfer => n.stage = 2,
             CompositeAction::Ready => {
@@ -1687,24 +1705,24 @@ impl Model for CompositeModel {
             }
             CompositeAction::Commit => {
                 step(&mut op, Event::DestinationReady);
-                n.queue_started = op.queue_admission_started;
-                n.destination_owned = true;
-                n.stage = 4;
+                n.queue_started = op.queue_admission_started && !self.omit_queue_lock;
+                n.destination_owned = op.phase.destination_owns();
+                n.stage = Self::stage(op.phase);
             }
             CompositeAction::Retire => {
                 step(&mut op, Event::SourceRetired);
-                n.stage = 5;
+                n.stage = Self::stage(op.phase);
             }
             CompositeAction::Queue => {
                 let (queue, _) = retry_queue(None, Some(&op));
                 n.changed_queue = queue != op.queue;
                 n.queue_admitted = true;
                 step(&mut op, Event::QueueAdmitted);
-                n.stage = 6;
+                n.stage = Self::stage(op.phase);
             }
             CompositeAction::Complete => {
                 step(&mut op, Event::Completed);
-                n.stage = 7;
+                n.stage = Self::stage(op.phase);
             }
             CompositeAction::Cancel => n.cancel_requested = true,
             CompositeAction::CleanupOk => {
@@ -1714,7 +1732,7 @@ impl Model for CompositeModel {
                 n.source_running = n.teardown_confirmed;
                 n.restarted_without_teardown = n.source_running && !n.teardown_confirmed;
                 step(&mut op, Event::Failed { cancelled: true });
-                n.stage = 8;
+                n.stage = Self::stage(op.phase);
             }
             CompositeAction::CleanupUncertain => {
                 n.stage = 9;
@@ -1747,9 +1765,9 @@ impl Model for CompositeModel {
                     );
                     step(&mut op, Event::DestinationReady);
                     n.queue_started = op.queue_admission_started;
-                    n.destination_owned = true;
+                    n.destination_owned = op.phase.destination_owns();
                     n.stage = if destination_queue_may_continue(&op) {
-                        4
+                        Self::stage(op.phase)
                     } else {
                         9
                     };
@@ -1781,14 +1799,16 @@ impl Model for CompositeModel {
             }),
             Property::always("terminal_is_settled", |model, s: &CompositeState| {
                 !crate::model_check::is_terminal(model, s)
-                    || (s.stage >= 7 && (!s.suspend_waiting || s.suspend_done))
+                    || (matches!(s.stage, 7..=9) && (!s.suspend_waiting || s.suspend_done))
             }),
         ]
     }
 }
 #[test]
 fn cross_target_recovery_and_lifecycle_composition() {
-    let model = CompositeModel;
+    let model = CompositeModel {
+        omit_queue_lock: false,
+    };
     crate::model_check::assert_acyclic(&model);
     let checker = model.checker().spawn_bfs().join();
     println!(
@@ -1797,4 +1817,18 @@ fn cross_target_recovery_and_lifecycle_composition() {
         checker.unique_state_count()
     );
     checker.assert_properties();
+}
+
+#[test]
+fn composed_missing_queue_lock_mutant() {
+    let checker = CompositeModel {
+        omit_queue_lock: true,
+    }
+    .checker()
+    .spawn_bfs()
+    .join();
+    println!(
+        "{:?}",
+        checker.assert_any_discovery("locked_queue_unchanged")
+    );
 }
