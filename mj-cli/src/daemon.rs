@@ -38,6 +38,7 @@ pub(crate) async fn run_where_daemon_lives(args: &[String], interactive: bool) -
         "[daemon] host cannot be an SSH option"
     );
     let instance = placement.remote_instance();
+    let mut discovery_error = None;
     if args == ["daemon", "status"] {
         println!("Daemon host: {host}");
         println!(
@@ -62,7 +63,7 @@ pub(crate) async fn run_where_daemon_lives(args: &[String], interactive: bool) -
                 println!("Daemon build: {}", remote.published());
                 println!("same_source: {}", client.same_source(&remote));
             }
-            Err(error) => eprintln!("Daemon build unavailable: {error:#}"),
+            Err(error) => discovery_error = Some(error),
         }
     }
     let mut argv = vec![placement.remote_command().to_owned()];
@@ -96,6 +97,9 @@ pub(crate) async fn run_where_daemon_lives(args: &[String], interactive: bool) -
     }
     if !status.success() {
         std::process::exit(status.code().unwrap_or(1));
+    }
+    if let Some(error) = discovery_error {
+        eprintln!("Daemon build unavailable: {error:#}");
     }
     Ok(true)
 }
