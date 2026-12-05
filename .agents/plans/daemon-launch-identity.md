@@ -166,7 +166,10 @@ Properties:
 - One server: at most one daemon serves at a time.
 - Fence: a daemon serves only if its launch's admission was held by the live client launching it when the daemon passed the store-lock check.
 - Own launch: stop never waits on a waiter of a launch other than the daemon it stopped.
-- Truthful stop: when stop reports the daemon stopped, that daemon has exited and no waiter of its launch that started before stop returned is still alive. When the daemon is still running, stop says so.
+- Truthful stop: stop returns one of three results, and each must be true when stop returns.
+  - "Stopped": the daemon has exited, and no waiter of its launch that started before stop returned is still alive.
+  - "Stopped, exit waiter not confirmed": the daemon has exited, but it never answered stop's launch request, so stop cannot tell which waiter to wait for. This result is allowed only when the daemon did not answer. Stop exits successfully and prints a notice, because the daemon is stopped and the waiter has nothing left to do except record the exit. Making this a failure would make `mj daemon restart` fail after a successful forced stop.
+  - "Still running": the daemon is still running after a forced signal. Stop reports the PID.
 - Late waiters are harmless: a waiter of an ended launch never leads to a serving daemon. No design can stop the systemd manager from starting an accepted unit after stop has returned; this property is the guarantee that remains.
 - No livelock: `model_check::assert_acyclic`.
 - Everyone settles: in every terminal state, a started stop has returned, a live client has reported ready or failed, and no waiter is blocked. Use `always(!is_terminal || settled)`. The readiness deadline is enabled only while the outcome is truly unknowable, meaning the manager is unreachable and the client has no waiter it can observe directly. Any other wait the client cannot leave is then reported as unsettled.
@@ -258,3 +261,4 @@ No new crates. Uses `mj_core::file_lock::FileLock`. Milestone 4 adds the module 
 
 - 2026-12-05: added Milestone 4 after review round 7, at the user's request for a structural fix instead of three separate patches. It also adds two decisions, two discoveries (`DaemonIdentity` rejects unknown fields; the store lock is non-blocking), new progress entries and the model's acceptance check. The earlier decision that a same-launch fallback queues is now under test as a mutant and will be replaced if the model confirms the one-waiter design.
 - 2026-12-05: redefined "Launch succeeds". As first written, a crash of the client's own daemon violated it (found by the Part A implementer before any code was written). It now names the processes the client relies on, and states that a policy failing it by design is a result to report. The worktree now merges origin/master, so the relay steering model referenced above is present.
+- 2026-12-05: Truthful stop now has a third result, "stopped, exit waiter not confirmed", for a daemon that exits on a forced signal without having answered the launch request. Raised by the Part A implementer.
