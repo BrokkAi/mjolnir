@@ -2471,50 +2471,15 @@ impl Controller {
                     .filter(|prev| !prev.is_active())
                     .map(|prev| prev.granted_keys)
                     .unwrap_or_default();
-                MoveOperation {
-                    accepted_origins: checked.suspend_preflight.as_ref().map(|preflight| preflight.accepted_origins.as_ref().clone()).unwrap_or_default(),
-                quota_stop_reason: None,
-                quota_continuation: None,
-                prepared_destination: None,
-                accepted_preparation: None,
-                acknowledge_interruption: false,
-                transfer_route: None,
-                consent: checked.selection.consent.clone(),
-                skip_keep_paths: checked.selection.skip_keep_paths.clone(),
-                granted_keys: carried_keys,
-                granted_ec2_rules: Vec::new(),
-                in_place_continuation_command_id: None,
-                in_place_state: InPlaceMoveState::Unfenced,
-                deferred_environment_changes: Vec::new(),
-                source_snapshot: None,
-                source_checkpoint_only: false,
-                in_place: checked.in_place,
-                operation_id: prepared.operation_id.clone(),
-                selection: checked.selection.clone(),
-                source_profile_id: source.last_profile.clone(),
-                source_target_template_id: source.target_template_id.clone(),
-                source_target: source.target.clone().map(|v| *v),
-                source_native_session_id: source.native_session_id.clone(),
-                inherited_resource_allocation: None,
-                inherited_additional_mounts: Vec::new(),
-                source_additional_mounts: Vec::new(),
-                source_resource_allocation: None,
-                destination_target: None,
-                destination_native_session_id: None,
-                destination_store_id: None,
-                configuration_fingerprint: self
-                    .move_configuration_fingerprint(&checked.selection)?,
-                checkpoint: None,
-                recovery_session: None,
-                queue,
-                phase: MovePhase::Capturing,
-                queue_admission_started: false,
-                queue_admission_finished: false,
-                cancellation_requested: false,
-                created_at: timestamp.clone(),
-                updated_at: timestamp,
-                error: None,
-            }
+                mj_core::state::move_machine::accept(mj_core::state::move_machine::Acceptance {
+                    source: &source,
+                    preparation: &checked,
+                    operation_id: &prepared.operation_id,
+                    fingerprint: self.move_configuration_fingerprint(&checked.selection)?,
+                    queue,
+                    timestamp,
+                    carried_keys,
+                })
             }
         };
         if let Some((reason, continuation)) = quota_move {
@@ -2523,8 +2488,9 @@ impl Controller {
             set_child_quota_move_command(&mut operation, self.state.subagents.contains_key(&id), continuation, quota_completed_ordinal, quota_relay_protocol_version)?;
         }
         operation.capture_container_settings(&source);
-        operation.accepted_preparation = Some(Box::new(checked.clone()));
-        operation.acknowledge_interruption = request.acknowledge_interruption;
+        mj_core::state::move_machine::step(&mut operation, mj_core::state::move_machine::Event::Accepted {
+            preparation: &checked, acknowledge_interruption: request.acknowledge_interruption,
+        });
         crate::database::accept_move_operation(&operation)?;
         on_accepted();
         if updates_retry_policy {

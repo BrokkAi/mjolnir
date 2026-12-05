@@ -2631,3 +2631,151 @@ fn composed_explicit_queue_change_mutant() {
         checker.assert_any_discovery("locked_queue_unchanged")
     );
 }
+
+#[derive(Clone, Debug, Hash, PartialEq, Eq)]
+struct AcceptanceState {
+    accepted_json: Option<String>,
+    no_origin: bool,
+    source_changed: bool,
+    crashed: bool,
+    captured: bool,
+    wrong_authorization: bool,
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum AcceptanceAction {
+    Accept,
+    ChangeSource,
+    Crash,
+    Capture,
+}
+struct AcceptanceModel {
+    mutant: bool,
+}
+impl Model for AcceptanceModel {
+    type State = AcceptanceState;
+    type Action = AcceptanceAction;
+    fn init_states(&self) -> Vec<Self::State> {
+        [false, true]
+            .into_iter()
+            .map(|no_origin| AcceptanceState {
+                accepted_json: None,
+                no_origin,
+                source_changed: false,
+                crashed: false,
+                captured: false,
+                wrong_authorization: false,
+            })
+            .collect()
+    }
+    fn actions(&self, s: &Self::State, actions: &mut Vec<Self::Action>) {
+        if s.accepted_json.is_none() {
+            actions.push(AcceptanceAction::Accept);
+        }
+        if s.accepted_json.is_some() && !s.source_changed && !s.captured {
+            actions.push(AcceptanceAction::ChangeSource);
+        }
+        if s.accepted_json.is_some() && !s.crashed && !s.captured {
+            actions.push(AcceptanceAction::Crash);
+        }
+        if s.accepted_json.is_some() && !s.captured {
+            actions.push(AcceptanceAction::Capture);
+        }
+    }
+    fn next_state(&self, s: &Self::State, action: Self::Action) -> Option<Self::State> {
+        let mut n = s.clone();
+        match action {
+            AcceptanceAction::Accept => {
+                let mut preparation: crate::state::MovePreparation = serde_json::from_str(r#"{"selection":{"session_id":"s","profile_id":"p","target_template_id":"t","additional_mounts":null,"resource_allocation":null},"source_profile_id":"p","source_target_template_id":"t","cross_harness":false,"active":false,"queued_commands":[],"fingerprint":"f","operation_id":"original"}"#).unwrap();
+                preparation.selection.consent.discard_untracked =
+                    crate::suspend_consent::UntrackedConsent::Any;
+                let mut preflight: crate::suspend_consent::SuspendPreflight =
+                    serde_json::from_str(r#"{"session_id":"s"}"#).unwrap();
+                let origin = if s.no_origin {
+                    crate::relay::AcceptedOrigin::NoOrigin
+                } else {
+                    crate::relay::AcceptedOrigin::Url("origin-a".into())
+                };
+                preflight.accepted_origins.insert("repo".into(), origin);
+                preparation.suspend_preflight = Some(Box::new(preflight));
+                let source = retained_source();
+                let mut op = accept(Acceptance {
+                    source: &source,
+                    preparation: &preparation,
+                    operation_id: "original",
+                    fingerprint: "f".into(),
+                    queue: crate::state::ResumeQueueDisposition::Start,
+                    timestamp: "now".into(),
+                    carried_keys: vec![],
+                });
+                step(
+                    &mut op,
+                    Event::Accepted {
+                        preparation: &preparation,
+                        acknowledge_interruption: true,
+                    },
+                );
+                if self.mutant {
+                    op.accepted_origins.insert(
+                        "repo".into(),
+                        crate::relay::AcceptedOrigin::Url("origin-b".into()),
+                    );
+                }
+                n.accepted_json = Some(serde_json::to_string(&op).unwrap());
+            }
+            AcceptanceAction::ChangeSource => n.source_changed = true,
+            AcceptanceAction::Crash => n.crashed = true,
+            AcceptanceAction::Capture => {
+                let op: crate::state::MoveOperation =
+                    serde_json::from_str(s.accepted_json.as_ref().unwrap()).unwrap();
+                let expected_origin = if s.no_origin {
+                    crate::relay::AcceptedOrigin::NoOrigin
+                } else {
+                    crate::relay::AcceptedOrigin::Url("origin-a".into())
+                };
+                n.wrong_authorization = op.operation_id != "original"
+                    || !op.acknowledge_interruption
+                    || op.accepted_preparation.is_none()
+                    || op.consent != op.selection.consent
+                    || op.selection.consent.discard_untracked
+                        != crate::suspend_consent::UntrackedConsent::Any
+                    || op.accepted_origins.get("repo") != Some(&expected_origin);
+                n.captured = true;
+            }
+        }
+        Some(n)
+    }
+    fn properties(&self) -> Vec<Property<Self>> {
+        vec![
+            Property::always(
+                "capture_uses_accepted_operation_consent_and_origin",
+                |_, s: &AcceptanceState| !s.wrong_authorization,
+            ),
+            Property::always("terminal_is_settled", |model, s: &AcceptanceState| {
+                !crate::model_check::is_terminal(model, s) || s.captured
+            }),
+        ]
+    }
+}
+#[test]
+fn accepted_move_consent_and_origin_survive_source_change_and_crash() {
+    let model = AcceptanceModel { mutant: false };
+    crate::model_check::assert_acyclic(&model);
+    let checker = model.checker().spawn_bfs().join();
+    println!(
+        "{} states ({} unique)",
+        checker.state_count(),
+        checker.unique_state_count()
+    );
+    checker.assert_properties();
+}
+#[test]
+fn accepted_origin_changed_mutant() {
+    let checker = AcceptanceModel { mutant: true }
+        .checker()
+        .spawn_bfs()
+        .join();
+    println!(
+        "{:?}",
+        checker.assert_any_discovery("capture_uses_accepted_operation_consent_and_origin")
+    );
+}

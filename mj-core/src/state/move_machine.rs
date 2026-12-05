@@ -194,7 +194,11 @@ pub fn recovery_needs_final_capture_probe(
 /// Cross-target transitions after the corresponding effect succeeds. The
 /// caller persists the returned operation together with any coupled record.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Event {
+pub enum Event<'a> {
+    Accepted {
+        preparation: &'a crate::state::MovePreparation,
+        acknowledge_interruption: bool,
+    },
     CapturePublished,
     DestinationReady,
     SourceRetired,
@@ -214,9 +218,16 @@ pub enum Event {
     },
 }
 
-pub fn step(operation: &mut crate::state::MoveOperation, event: Event) {
+pub fn step(operation: &mut crate::state::MoveOperation, event: Event<'_>) {
     use crate::state::MovePhase;
     match event {
+        Event::Accepted {
+            preparation,
+            acknowledge_interruption,
+        } => {
+            operation.accepted_preparation = Some(Box::new(preparation.clone()));
+            operation.acknowledge_interruption = acknowledge_interruption;
+        }
         Event::CapturePublished => operation.phase = MovePhase::Transferring,
         Event::DestinationReady => {
             operation.phase = MovePhase::DestinationOwns;
@@ -748,5 +759,71 @@ pub fn recover(image: RecoveryImage<'_>) -> RecoveryPlan {
         needs_final_capture_probe: operation
             .zip(image.session_state)
             .is_some_and(|(op, state)| recovery_needs_final_capture_probe(op, state)),
+    }
+}
+
+/// Inputs captured at acceptance of a fresh Move. External effects and the
+/// atomic durable write remain the caller's responsibility.
+pub struct Acceptance<'a> {
+    pub source: &'a crate::state::SessionRecord,
+    pub preparation: &'a crate::state::MovePreparation,
+    pub operation_id: &'a str,
+    pub fingerprint: String,
+    pub queue: crate::state::ResumeQueueDisposition,
+    pub timestamp: String,
+    pub carried_keys: Vec<crate::state::GrantedMoveKey>,
+}
+
+pub fn accept(image: Acceptance<'_>) -> crate::state::MoveOperation {
+    use crate::state::{InPlaceMoveState, MoveOperation, MovePhase};
+    let source = image.source;
+    let preparation = image.preparation;
+    let selection = &preparation.selection;
+    MoveOperation {
+        accepted_origins: preparation
+            .suspend_preflight
+            .as_ref()
+            .map(|preflight| preflight.accepted_origins.as_ref().clone())
+            .unwrap_or_default(),
+        quota_stop_reason: None,
+        quota_continuation: None,
+        prepared_destination: None,
+        accepted_preparation: None,
+        acknowledge_interruption: false,
+        transfer_route: None,
+        consent: selection.consent.clone(),
+        skip_keep_paths: selection.skip_keep_paths.clone(),
+        granted_keys: image.carried_keys,
+        granted_ec2_rules: Vec::new(),
+        in_place_continuation_command_id: None,
+        in_place_state: InPlaceMoveState::Unfenced,
+        deferred_environment_changes: Vec::new(),
+        source_snapshot: None,
+        source_checkpoint_only: false,
+        in_place: preparation.in_place,
+        operation_id: image.operation_id.to_owned(),
+        selection: selection.clone(),
+        source_profile_id: source.last_profile.clone(),
+        source_target_template_id: source.target_template_id.clone(),
+        source_target: source.target.clone().map(|v| *v),
+        source_native_session_id: source.native_session_id.clone(),
+        inherited_resource_allocation: None,
+        inherited_additional_mounts: Vec::new(),
+        source_additional_mounts: Vec::new(),
+        source_resource_allocation: None,
+        destination_target: None,
+        destination_native_session_id: None,
+        destination_store_id: None,
+        configuration_fingerprint: image.fingerprint,
+        checkpoint: None,
+        recovery_session: None,
+        queue: image.queue,
+        phase: MovePhase::Capturing,
+        queue_admission_started: false,
+        queue_admission_finished: false,
+        cancellation_requested: false,
+        created_at: image.timestamp.clone(),
+        updated_at: image.timestamp,
+        error: None,
     }
 }
