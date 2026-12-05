@@ -455,6 +455,13 @@ impl StandaloneSession {
         self.client.ensure_file_attachment(reference).await
     }
 
+    pub async fn reserve_suspend_idle(
+        &mut self,
+        command_id: String,
+    ) -> Result<std::result::Result<u64, mj_core::relay::SuspendBusyReason>> {
+        self.client.reserve_suspend_idle(command_id).await
+    }
+
     pub async fn reserve_idle(&mut self, command_id: String) -> Result<bool> {
         self.client.reserve_idle(command_id).await
     }

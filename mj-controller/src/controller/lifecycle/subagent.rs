@@ -18,7 +18,28 @@ impl Controller {
         session_id: &str,
         executor: &(impl CommandExecutor + Sync),
         manager: Option<&SessionManagerControl>,
+        before_close: Option<BeforeClose>,
+    ) -> Result<bool> {
+        self.suspend_subagent_controlled_reserved(
+            admission,
+            session_id,
+            executor,
+            manager,
+            before_close,
+            None,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)] // The reservation follows the existing lifecycle capabilities.
+    pub async fn suspend_subagent_controlled_reserved(
+        &mut self,
+        admission: &crate::recovery_gate::SessionAdmission,
+        session_id: &str,
+        executor: &(impl CommandExecutor + Sync),
+        manager: Option<&SessionManagerControl>,
         mut before_close: Option<BeforeClose>,
+        held_reservation: Option<super::super::checkpoint::SuspendRelayReservation>,
     ) -> Result<bool> {
         let close = crate::worker_lifecycle::run_admitted(admission, session_id, async {
             crate::worker_lifecycle::require(session_id)?.verify_cached_target(&self.state)?;
@@ -41,6 +62,13 @@ impl Controller {
                         | SessionState::Closing
                         | SessionState::Error
                 );
+            let (held_relay, mut pre_held_barrier_id) = match held_reservation {
+                Some(reservation) => (
+                    Some(reservation.lease),
+                    Some(reservation.barrier_command_id),
+                ),
+                None => (None, None),
+            };
             let mut relay = if live {
                 let record = self.state.sessions.get_mut(session_id).unwrap();
                 apply_close_checkpoint_started(record, now());
@@ -63,9 +91,11 @@ impl Controller {
                 // A reachable relay always has its conversation synchronized,
                 // whatever its root looks like. Only a worker proven dead is
                 // judged by its root.
-                let connected =
-                    connect_checkpoint_relay(admission, session_id, manager, &reconnect, None)
-                        .await;
+                let connected = if let Some(relay) = held_relay {
+                    Ok(relay)
+                } else {
+                    connect_checkpoint_relay(admission, session_id, manager, &reconnect, None).await
+                };
                 match connected {
                     Ok(relay) => Some(relay),
                     Err(error) if crate::session_manager::worker_connect_needs_restart(&error) => {
@@ -133,8 +163,11 @@ impl Controller {
                     let mut restarted_worker = false;
                     let (command_id, ready) = loop {
                         let snapshot = relay.connection_mut().sync().await?;
-                        let command_id = if let Some(existing) =
-                            snapshot.operational.checkpoint_barrier.clone()
+                        let command_id = if let Some(existing) = snapshot
+                            .operational
+                            .checkpoint_barrier
+                            .clone()
+                            .or_else(|| pre_held_barrier_id.take())
                         {
                             existing
                         } else {

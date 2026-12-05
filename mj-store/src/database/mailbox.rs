@@ -2,6 +2,22 @@
 
 use super::*;
 
+/// Whether an event still needs delivery or its acceptance is uncertain.
+pub fn session_has_undelivered_mailbox_events(session_id: &str) -> Result<bool> {
+    let connection = open_reader(&database_path())?;
+    session_has_undelivered_mailbox_events_with(&connection, session_id)
+}
+
+fn session_has_undelivered_mailbox_events_with(
+    connection: &Connection,
+    session_id: &str,
+) -> Result<bool> {
+    Ok(connection.query_row(
+        "SELECT EXISTS(SELECT 1 FROM mailbox_outbox o WHERE o.target_session_id = ?1 AND o.failure IS NULL AND (o.accepted_at IS NULL OR EXISTS (SELECT 1 FROM mailbox_delivery_attempts a WHERE a.event_key = o.event_key AND a.uncertain_reason IS NOT NULL)))",
+        [session_id], |row| row.get(0),
+    )?)
+}
+
 pub const MAILBOX_CLEARED_REASON: &str = mj_core::mailbox::delivery_machine::CLEARED_REASON;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -852,6 +868,37 @@ mod tests {
     use mj_core::relay::{
         RelayCommandKind, RelayCommandOutcome, RelayEvent, RelayObservation, relay_event_digest,
     };
+
+    // Hard-won: #1765: uncertain accepted mail must prevent suspend.
+    #[test]
+    fn mailbox_suspend_admission_tracks_pending_and_uncertain_rows() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("store.sqlite3");
+        save_session_to(&path, &super::super::tests::session("session", "project")).unwrap();
+        let connection = open(&path).unwrap();
+        let pending =
+            || session_has_undelivered_mailbox_events_with(&connection, "session").unwrap();
+        assert!(!pending());
+        connection.execute("INSERT INTO mailbox_outbox(event_key, target_session_id, event_json, wake, unpark, created_at) VALUES ('event', 'session', '{}', 1, 0, 'now')", []).unwrap();
+        assert!(pending());
+        connection
+            .execute(
+                "UPDATE mailbox_outbox SET failure='failed' WHERE event_key='event'",
+                [],
+            )
+            .unwrap();
+        assert!(!pending());
+        connection
+            .execute(
+                "UPDATE mailbox_outbox SET failure=NULL, accepted_at='now' WHERE event_key='event'",
+                [],
+            )
+            .unwrap();
+        assert!(!pending());
+        connection.execute("INSERT INTO mailbox_delivery_attempts(event_key, attempt_id, command_id, uncertain_reason) VALUES ('event', 'attempt', 'command', 'unknown')", []).unwrap();
+        assert!(pending());
+        assert!(!session_has_undelivered_mailbox_events_with(&connection, "other").unwrap());
+    }
 
     #[test]
     fn stopped_child_pruning_preserves_outstanding_attempt_for_receipt() {

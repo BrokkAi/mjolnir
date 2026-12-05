@@ -502,6 +502,49 @@ impl RuntimeState {
                             accepted.send_replace(Some(Ok(())));
                             return Ok(DaemonLifecycleResult::Done);
                         }
+                        let record = controller
+                            .state
+                            .sessions
+                            .get(&session_id)
+                            .context("unknown session")?;
+                        let mut held_reservation = None;
+                        if !consent.interrupt && !matches!(record.state, SessionState::Stopped) {
+                            if state.has_pending_startup_work(&session_id).await? {
+                                return Err(mj_core::refusal::Refusal::precondition("cannot suspend: session has queued startup prompts; retry later or pass --interrupt").into());
+                            }
+                            let id = session_id.clone();
+                            if blocking(move || mj_controller::database::session_has_undelivered_mailbox_events(&id)).await? {
+                                return Err(mj_core::refusal::Refusal::precondition("cannot suspend: session has undelivered mailbox events; retry later or pass --interrupt").into());
+                            }
+                            let needs_worker = record.target.is_some() && matches!(record.state, SessionState::Running | SessionState::Disconnected | SessionState::Checkpointing | SessionState::Closing);
+                            let published = if invocation == SuspendInvocation::Recovery {
+                                let id = session_id.clone();
+                                blocking(move || mj_controller::database::load_suspend_generation(&id)).await?.is_some()
+                            } else { false };
+                            if needs_worker && !published {
+                                match mj_controller::controller::checkpoint::reserve_suspend_idle(&session_admission, &state.session_manager, &session_id).await {
+                                    Ok(reservation) => held_reservation = Some(reservation),
+                                    Err(error) => {
+                                        let stopped = if invocation == SuspendInvocation::Recovery && mj_controller::session_manager::worker_connect_needs_restart(&error) {
+                                            let executor = DaemonStageReportingExecutor::new(control.executor(), state.clone(), session_id.clone());
+                                            mj_core::runtime::off_async_worker(|| controller.suspend_recovery_worker_stopped(&session_id, &executor))?
+                                        } else { false };
+                                        if !stopped { return Err(error); }
+                                    }
+                                }
+                            }
+                            if held_reservation.is_some() {
+                                #[cfg(all(test, unix))]
+                                super::tests::suspend_reservation_test_hook().await;
+                                if state.has_pending_startup_work(&session_id).await? {
+                                    return Err(mj_core::refusal::Refusal::precondition("cannot suspend: session has queued startup prompts; retry later or pass --interrupt").into());
+                                }
+                                let id = session_id.clone();
+                                if blocking(move || mj_controller::database::session_has_undelivered_mailbox_events(&id)).await? {
+                                    return Err(mj_core::refusal::Refusal::precondition("cannot suspend: session has undelivered mailbox events; retry later or pass --interrupt").into());
+                                }
+                            }
+                        }
                         if controller.state.sessions.get(&session_id).is_some_and(|session| session.state == SessionState::Error) {
                             let id = session_id.clone();
                             let operation = blocking(move || mj_controller::database::load_move_operation(&id)).await?;
@@ -516,11 +559,7 @@ impl RuntimeState {
                                 preflight?;
                             }
                         }
-                        let record = controller
-                            .state
-                            .sessions
-                            .get(&session_id)
-                            .context("unknown session")?;
+                        let record = controller.state.sessions.get(&session_id).context("unknown session")?;
                         if owned_child && invocation == SuspendInvocation::Standalone {
                             let id = session_id.clone();
                             blocking(move || {
@@ -655,6 +694,7 @@ impl RuntimeState {
                             consent,
                             Some(accepted_record),
                             matches!(invocation, SuspendInvocation::Standalone | SuspendInvocation::Recovery),
+                            held_reservation,
                         ))
                         .await;
                         if invocation == SuspendInvocation::Parent {
@@ -1158,6 +1198,7 @@ impl RuntimeState {
                             mj_core::suspend_consent::SuspendConsent::default(),
                             None,
                             false,
+                            None,
                         )
                         .await
                 },
@@ -1172,6 +1213,7 @@ impl RuntimeState {
 
     /// `control` is the operation's own: its executor reads the cancel flag
     /// it holds, and the close commits through it.
+    #[allow(clippy::too_many_arguments)] // The reservation follows the existing lifecycle capabilities.
     async fn suspend_admitted(
         self: &Arc<Self>,
         session_admission: &mj_controller::recovery_gate::SessionAdmission,
@@ -1180,6 +1222,7 @@ impl RuntimeState {
         consent: mj_core::suspend_consent::SuspendConsent,
         accepted_record: Option<SessionRecord>,
         cascade_owned: bool,
+        held_reservation: Option<mj_controller::controller::checkpoint::SuspendRelayReservation>,
     ) -> Result<DaemonLifecycleResult> {
         let mut controller = mj_core::runtime::spawn_blocking(Controller::load)
             .await
@@ -1187,7 +1230,7 @@ impl RuntimeState {
         let executor =
             DaemonStageReportingExecutor::new(control.executor(), self.clone(), session_id.clone());
         let result = self
-            .suspend_with_loaded_controller(
+            .suspend_with_loaded_controller_reserved(
                 session_admission,
                 &session_id,
                 &mut controller,
@@ -1195,6 +1238,7 @@ impl RuntimeState {
                 &consent,
                 Some(&control),
                 cascade_owned,
+                held_reservation,
             )
             .await;
         if let Err(error) = &result
@@ -1246,6 +1290,31 @@ impl RuntimeState {
         commit: Option<&LifecycleControl>,
         cascade_owned: bool,
     ) -> Result<DaemonLifecycleResult> {
+        self.suspend_with_loaded_controller_reserved(
+            session_admission,
+            session_id,
+            controller,
+            executor,
+            consent,
+            commit,
+            cascade_owned,
+            None,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)] // The reservation follows the existing lifecycle capabilities.
+    pub(super) async fn suspend_with_loaded_controller_reserved(
+        self: &Arc<Self>,
+        session_admission: &mj_controller::recovery_gate::SessionAdmission,
+        session_id: &str,
+        controller: &mut Controller,
+        executor: &(impl CommandExecutor + Sync),
+        consent: &mj_core::suspend_consent::SuspendConsent,
+        commit: Option<&LifecycleControl>,
+        cascade_owned: bool,
+        held_reservation: Option<mj_controller::controller::checkpoint::SuspendRelayReservation>,
+    ) -> Result<DaemonLifecycleResult> {
         use mj_controller::controller::lifecycle::SuspendSettlement;
         let settlement = if commit.is_some() {
             SuspendSettlement::Suspend
@@ -1289,7 +1358,7 @@ impl RuntimeState {
         }
         let deferred = match route {
             CloseRoute::Borrower => {
-                Box::pin(controller.suspend_subagent_controlled(
+                Box::pin(controller.suspend_subagent_controlled_reserved(
                     session_admission,
                     session_id,
                     executor,
@@ -1299,13 +1368,14 @@ impl RuntimeState {
                         commit.cloned(),
                         cascade_owned,
                     )),
+                    held_reservation,
                 ))
                 .await?
             }
             // `prepare_suspension` marks a live session `Closing`,
             // so this is also the route of every live workspace-owning suspend.
             CloseRoute::RecoverInterrupted => {
-                Box::pin(controller.recover_interrupted_close_managed(
+                Box::pin(controller.recover_interrupted_close_managed_reserved(
                     session_admission,
                     session_id,
                     executor,
@@ -1317,6 +1387,7 @@ impl RuntimeState {
                         cascade_owned,
                     )),
                     settlement,
+                    held_reservation,
                 ))
                 .await?
             }
@@ -1326,6 +1397,7 @@ impl RuntimeState {
             // create or resume finish, so a session that is still
             // genuinely provisioning is not caught here.
             CloseRoute::SettleWithoutCheckpoint => {
+                let _held_reservation = held_reservation;
                 // No checkpoint can fail after the sub-agents stop.
                 self.stop_subagents_before_close(session_id, commit.cloned(), cascade_owned)
                     .await?;
@@ -1344,7 +1416,7 @@ impl RuntimeState {
                 outcome.deferred
             }
             _ => {
-                Box::pin(controller.suspend_session_managed_controlled(
+                Box::pin(controller.suspend_session_managed_controlled_reserved(
                     session_admission,
                     session_id,
                     executor,
@@ -1356,6 +1428,7 @@ impl RuntimeState {
                         cascade_owned,
                     )),
                     settlement,
+                    held_reservation,
                 ))
                 .await?
             }

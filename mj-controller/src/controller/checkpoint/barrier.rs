@@ -1,5 +1,58 @@
 use super::*;
 
+/// An exclusive worker connection holding the suspend barrier. Dropping it
+/// disconnects the lease and cancels any abandoned worker barrier.
+pub struct SuspendRelayReservation {
+    pub(in crate::controller) lease: ControllerRelayLease,
+    pub(in crate::controller) barrier_command_id: String,
+}
+
+impl SuspendRelayReservation {
+    pub async fn cancel(
+        mut self,
+        admission: &crate::recovery_gate::SessionAdmission,
+    ) -> Result<()> {
+        self.lease.cancel_abandoned_barrier(admission).await
+    }
+}
+
+pub async fn reserve_suspend_idle(
+    admission: &crate::recovery_gate::SessionAdmission,
+    manager: &SessionManagerControl,
+    session_id: &str,
+) -> Result<SuspendRelayReservation> {
+    let handle = manager
+        .wait_for_session(session_id, Duration::from_secs(5))
+        .await?;
+    let mut lease = handle.lease_connection(admission).await?;
+    if lease.connection_mut().protocol_version() < mj_core::relay::RELAY_ATOMIC_SUSPEND_PROTOCOL {
+        lease.release();
+        return Err(mj_core::refusal::Refusal::precondition("cannot suspend atomically: worker predates atomic suspend refusal; restart or upgrade the worker, or pass --interrupt").into());
+    }
+    let command_id = new_command_id("suspend-barrier")?;
+    match lease
+        .connection_mut()
+        .reserve_suspend_idle(command_id.clone())
+        .await
+    {
+        Ok(Ok(_)) => Ok(SuspendRelayReservation {
+            lease: ControllerRelayLease::Managed {
+                handle,
+                lease: Some(lease),
+            },
+            barrier_command_id: command_id,
+        }),
+        Ok(Err(reason)) => {
+            lease.release();
+            Err(mj_core::refusal::Refusal::precondition(format!(
+                "cannot suspend: {reason}; retry later or pass --interrupt"
+            ))
+            .into())
+        }
+        Err(error) => Err(error),
+    }
+}
+
 pub(in crate::controller) async fn connect_checkpoint_relay(
     admission: &crate::recovery_gate::SessionAdmission,
     session_id: &str,

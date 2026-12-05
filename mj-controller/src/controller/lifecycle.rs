@@ -1908,6 +1908,16 @@ impl Controller {
         Ok(reason.to_owned())
     }
 
+    /// Determine whether interrupted suspend recovery already stopped the worker.
+    pub fn suspend_recovery_worker_stopped(
+        &self,
+        session_id: &str,
+        executor: &(impl CommandExecutor + Sync),
+    ) -> Result<bool> {
+        let attempt = OriginDeltaSuspend::load(self, session_id, executor)?;
+        Ok(attempt.already_quiescent() || attempt.live_worker_mode(executor)?.is_none())
+    }
+
     #[allow(clippy::too_many_arguments)] // Session ownership is an explicit capability.
     pub async fn suspend_session_managed_controlled(
         &mut self,
@@ -1919,9 +1929,35 @@ impl Controller {
         before_close: Option<BeforeClose>,
         settlement: SuspendSettlement,
     ) -> Result<bool> {
+        self.suspend_session_managed_controlled_reserved(
+            admission,
+            session_id,
+            executor,
+            manager,
+            consent,
+            before_close,
+            settlement,
+            None,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)] // The reservation follows the existing lifecycle capabilities.
+    pub async fn suspend_session_managed_controlled_reserved(
+        &mut self,
+        admission: &crate::recovery_gate::SessionAdmission,
+        session_id: &str,
+        executor: &(impl CommandExecutor + Sync),
+        manager: &SessionManagerControl,
+        consent: &mj_core::suspend_consent::SuspendConsent,
+        before_close: Option<BeforeClose>,
+        settlement: SuspendSettlement,
+        held_reservation: Option<super::checkpoint::SuspendRelayReservation>,
+    ) -> Result<bool> {
         consent.validate()?;
         if consent.without_checkpoint {
             return crate::worker_lifecycle::run_admitted(admission, session_id, async {
+                let _held_reservation = held_reservation;
                 {
                     let _sync_exclusion = manager.hold_live_sync(session_id).await?;
                     self.verify_existing_checkpoint_for_without_checkpoint(
@@ -1975,7 +2011,7 @@ impl Controller {
             export_policy,
             consent,
             before_close,
-            None,
+            held_reservation.map(|reservation| reservation.lease),
             LatchExclusivity::Interrupt,
             None,
             settlement,
@@ -2598,9 +2634,35 @@ impl Controller {
         before_close: Option<BeforeClose>,
         settlement: SuspendSettlement,
     ) -> Result<bool> {
+        self.recover_interrupted_close_managed_reserved(
+            admission,
+            session_id,
+            executor,
+            manager,
+            consent,
+            before_close,
+            settlement,
+            None,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)] // The reservation follows the existing lifecycle capabilities.
+    pub async fn recover_interrupted_close_managed_reserved(
+        &mut self,
+        admission: &crate::recovery_gate::SessionAdmission,
+        session_id: &str,
+        executor: &(impl CommandExecutor + Sync),
+        manager: &SessionManagerControl,
+        consent: &mj_core::suspend_consent::SuspendConsent,
+        before_close: Option<BeforeClose>,
+        settlement: SuspendSettlement,
+        held_reservation: Option<super::checkpoint::SuspendRelayReservation>,
+    ) -> Result<bool> {
         consent.validate()?;
         if consent.without_checkpoint {
             return crate::worker_lifecycle::run_admitted(admission, session_id, async {
+                let _held_reservation = held_reservation;
                 {
                     let _sync_exclusion = manager.hold_live_sync(session_id).await?;
                     self.verify_existing_checkpoint_for_without_checkpoint(
@@ -2802,7 +2864,7 @@ impl Controller {
         if let Some(policy) = policy && resume_origin {
             return self.suspend_session_controlled_with_manager(
                 admission, session_id, executor, Some(manager), None,
-                SourceTargetDisposition::Destroy, policy, consent, before_close, None,
+                SourceTargetDisposition::Destroy, policy, consent, before_close, held_reservation.map(|reservation| reservation.lease),
                 LatchExclusivity::Interrupt, None, settlement,
             ).await;
         }
@@ -2814,7 +2876,15 @@ impl Controller {
             checkpoint_frontier = ?verified.as_ref().map(|checkpoint| checkpoint.event_frontier),
             "recovering suspension: asking the worker whether its relay was sealed"
         );
-        let connection = read_close_recovery_relay(manager, admission, session_id, &mut phase).await;
+        let connection = if let Some(reservation) = held_reservation {
+            let mut relay = reservation.lease;
+            match relay.connection_mut().sync().await {
+                Ok(snapshot) => Ok((relay, snapshot.operational.execution)),
+                Err(error) => Err(error),
+            }
+        } else {
+            read_close_recovery_relay(manager, admission, session_id, &mut phase).await
+        };
         let (mut relay, execution, harness_failure) = match connection {
             Ok((relay, execution)) => (relay, execution, None),
             Err(error) => {
@@ -2878,7 +2948,6 @@ impl Controller {
                     }
                 }
                 RelayExecutionState::Idle | RelayExecutionState::Running => {
-                    relay.release();
                     return self
                         .suspend_session_controlled_with_manager(admission,
                             session_id,
@@ -2893,7 +2962,7 @@ impl Controller {
                             },
                             consent,
                             before_close,
-                            None,
+                            Some(relay),
                             LatchExclusivity::Interrupt,
                             harness_failure.as_ref(),
                         settlement,
