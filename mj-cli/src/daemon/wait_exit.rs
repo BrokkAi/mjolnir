@@ -53,18 +53,20 @@ pub(crate) fn run(args: DaemonWaitExitArgs) -> Result<()> {
             }
             Err(error) => return Err(error).context("open daemon launch waiter lock"),
         };
-        let lock = match file.try_lock() {
-            Ok(()) => mj_core::file_lock::FileLock::new(file),
+        // Only an Unknown, manager-unreachable launch has a fallback. It may
+        // wait for the service waiter for the daemon's lifetime, then the
+        // store-lock admission check rejects it if the launch has ended.
+        match file.try_lock() {
+            Ok(()) => {}
             Err(std::fs::TryLockError::WouldBlock) => {
-                eprintln!(
-                    "another waiter owns this daemon launch; not starting a duplicate daemon"
-                );
-                return Ok(());
+                eprintln!("waiting for another waiter of this daemon launch");
+                file.lock().context("wait for daemon launch waiter")?;
             }
             Err(std::fs::TryLockError::Error(error)) => {
                 return Err(error).context("lock daemon launch waiter");
             }
-        };
+        }
+        let lock = mj_core::file_lock::FileLock::new(file);
         lock.file()
             .set_len(0)
             .context("clear daemon exit waiter pid")?;

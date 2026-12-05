@@ -1056,7 +1056,103 @@ fn daemon_startup_rejects_launch_after_client_is_killed() {
 
 #[cfg(unix)]
 #[test]
-fn daemon_stop_rejects_duplicate_and_stale_waiters() {
+fn daemon_stop_with_corrupt_launch_sidecar_still_stops() {
+    let storage = upgrade_storage();
+    let daemon = start_host_daemon(&storage);
+    let layout = mj_core::config::DataLayout::at(storage.path().join("data"));
+    fs::write(layout.daemon_launch_sidecar(), b"invalid json").unwrap();
+    let (status, output) = run_client_with_deadline(
+        upgrade_command(&storage).args(["daemon", "stop"]),
+        &storage.path().join("corrupt-sidecar-stop.log"),
+    );
+    assert!(status.success(), "{output}");
+    assert!(
+        output.contains("could not identify the daemon exit waiter"),
+        "{output}"
+    );
+    assert!(!mj_client::daemon::process_is_alive(daemon.pid));
+}
+
+#[cfg(unix)]
+#[test]
+fn daemon_startup_fallback_takes_over_after_service_waiter_dies() {
+    use std::process::Stdio;
+    const FIXTURE: &str = "MJ_TEST_SERVICE_WAITER_LOCK";
+    let id = "c".repeat(64);
+    if let Some(root) = std::env::var_os(FIXTURE) {
+        let root = std::path::PathBuf::from(root);
+        let layout = mj_core::config::DataLayout::at(root.join("data"));
+        let file = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(layout.daemon_launch_waiter_lock(&id))
+            .unwrap();
+        file.lock().unwrap();
+        fs::write(root.join("service-locked"), b"ready").unwrap();
+        loop {
+            std::thread::park();
+        }
+    }
+    let storage = upgrade_storage();
+    let data = storage.path().join("data");
+    let layout = mj_core::config::DataLayout::at(&data);
+    fs::create_dir_all(layout.daemon_launches_dir()).unwrap();
+    let admission = fs::File::create(layout.daemon_launch_lock(&id)).unwrap();
+    admission.lock().unwrap();
+    fs::File::create(layout.daemon_launch_waiter_lock(&id)).unwrap();
+    let mut service = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "daemon_startup_fallback_takes_over_after_service_waiter_dies",
+        ])
+        .env(FIXTURE, storage.path())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    wait_for_daemon_exit_test(
+        || storage.path().join("service-locked").exists(),
+        "service did not acquire waiter lock",
+    );
+    let log_path = storage.path().join("fallback-waiter.log");
+    let log = fs::File::create(&log_path).unwrap();
+    let mut fallback = upgrade_command(&storage)
+        .args(["daemon-wait-exit", "--exit-dir"])
+        .arg(data.join("daemon-exits"))
+        .args(["--launch-id", &id, "--"])
+        .arg(env!("CARGO_BIN_EXE_mj"))
+        .arg("daemon-run")
+        .stdout(Stdio::null())
+        .stderr(Stdio::from(log))
+        .spawn()
+        .unwrap();
+    wait_for_daemon_exit_test(
+        || {
+            fs::read_to_string(&log_path)
+                .unwrap()
+                .contains("waiting for another waiter")
+        },
+        "fallback did not wait",
+    );
+    assert!(fallback.try_wait().unwrap().is_none());
+    service.kill().unwrap();
+    service.wait().unwrap();
+    wait_for_daemon_exit_test(
+        || data.join("daemon.json").exists(),
+        "fallback did not start daemon",
+    );
+    admission.unlock().unwrap();
+    let (status, output) = run_client_with_deadline(
+        upgrade_command(&storage).args(["daemon", "stop"]),
+        &storage.path().join("fallback-stop.log"),
+    );
+    assert!(status.success(), "{output}");
+    assert!(fallback.wait().unwrap().success());
+}
+
+#[cfg(unix)]
+#[test]
+fn daemon_stop_rejects_stale_waiters() {
     let storage = upgrade_storage();
     let data = storage.path().join("data");
     let daemon = start_host_daemon(&storage);
@@ -1098,13 +1194,6 @@ fn daemon_stop_rejects_duplicate_and_stale_waiters() {
             .arg(&marker);
         run_client_with_deadline(&mut command, &storage.path().join(log))
     };
-    let (status, output) = run_waiter("duplicate-waiter.log");
-    assert!(status.success(), "{output}");
-    assert!(
-        output.contains("another waiter owns this daemon launch"),
-        "{output}"
-    );
-    assert!(!marker.exists());
     let (status, output) = run_client_with_deadline(
         upgrade_command(&storage).args(["daemon", "stop"]),
         &storage.path().join("stop-client.log"),

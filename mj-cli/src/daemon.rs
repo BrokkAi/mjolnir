@@ -3635,22 +3635,25 @@ async fn stop_daemon(
         None
     } else {
         let path = DataLayout::current().daemon_launch_sidecar();
-        match fs::read(&path) {
-            Ok(bytes) => {
-                let launch: mj_core::daemon_exit::DaemonLaunch =
-                    serde_json::from_slice(&bytes).context("read daemon launch identity")?;
-                if launch.pid == metadata.pid {
-                    ensure!(
-                        mj_core::daemon_exit::valid_launch_id(&launch.launch_id),
-                        "invalid daemon launch identity"
-                    );
-                    Some(launch.launch_id)
-                } else {
-                    None
-                }
+        let read_launch = || -> Result<Option<String>> {
+            let bytes = match fs::read(&path) {
+                Ok(bytes) => bytes,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+                Err(error) => return Err(error.into()),
+            };
+            let launch: mj_core::daemon_exit::DaemonLaunch = serde_json::from_slice(&bytes)?;
+            ensure!(
+                mj_core::daemon_exit::valid_launch_id(&launch.launch_id),
+                "invalid daemon launch identity"
+            );
+            Ok((launch.pid == metadata.pid).then_some(launch.launch_id))
+        };
+        match read_launch() {
+            Ok(launch) => launch,
+            Err(error) => {
+                eprintln!("could not identify the daemon exit waiter: {error:#}");
+                None
             }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-            Err(error) => return Err(error).context("read daemon launch identity"),
         }
     };
     let stopped = stop_daemon_inner(startup, metadata, fallback).await?;

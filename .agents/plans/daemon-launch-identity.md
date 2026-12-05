@@ -12,7 +12,7 @@ Two kinds of interference also exist between launches. When systemd may have acc
 After this plan:
 
 - Stop waits for exactly the waiter of the daemon it stopped.
-- A launch's duplicate waiters cannot spawn a second daemon.
+- A launch's fallback waiter takes over if its service waiter dies; expired launches are fenced at the store lock.
 - A late launcher cannot start a daemon after its launch has ended.
 - Launches never block each other.
 
@@ -26,6 +26,7 @@ To see it working, run the reliability lab and the `daemon_stop` and `daemon_sta
 - [x] (2026-12-04 23:47Z) Milestone 2: per-launch waiter locks, PID-matched launch sidecar and scoped stop wait; stop, startup and unchanged exit-75 regressions pass.
 - [x] (2026-12-04 23:56Z) Milestone 3: launch-attributed exit records and reporting; previous-daemon, shared record and late-record integration regressions pass.
 - [x] (2026-12-05) Validation: stop (3), startup (6), exit-75 (1), previous-daemon (7), exit-record (3), ambiguous and rejected fallback (1 each), and web unit tests (7) passed; clippy passed for all three crates. Browser reliability seeds 700001 and 700002 passed with zero leaks and 30 deterministic layout tests each.
+- [x] (2026-12-05) Round-six fixes: fallback takeover, corrupt-sidecar stop and PID-reuse matching; stop (4), startup (7), exit-75 (1), previous-daemon (7), daemon-exit (3), clippy and browser seed 700001 passed.
 - [ ] Parent review and landing.
 
 
@@ -36,6 +37,10 @@ To see it working, run the reliability lab and the `daemon_stop` and `daemon_sta
 
 
 ## Decision Log
+
+- Decision: a same-launch fallback waits for the service waiter rather than exiting on contention. Corrupt sidecars do not prevent stopping, and PID-only records match only a legacy daemon with no launch ID.
+  Rationale: an accepted service waiter can die before spawning; the admission fence prevents an expired fallback from serving. Stop must remain usable with damaged metadata, and reused PIDs do not identify a launch.
+  Date/Author: 2026-12-05, user and parent agent.
 
 - Decision: an Unknown systemd outcome with an unreachable manager remains unknown through the existing readiness deadline. Rejected outcomes use an ordinary fallback and fail promptly. No observer acquires a live launch's waiter lock.
   Rationale: probing the lock can make the actual waiter mistake the observer for a duplicate. Cleanup may acquire it only after that launch has ended.
@@ -99,7 +104,7 @@ Rejected leads to an ordinary detached launch with `racing_owner = false`, so a 
 Milestone 2, per-launch waiter liveness.
 
 - Remove the instance-wide waiter lock.
-- Each waiter takes `daemon-launches/launch-<id>.waiter.lock` once with `try_lock` and holds it for its whole life. If the lock is held, another waiter of the same launch exists: the waiter exits without spawning and logs that it is a duplicate.
+- Each waiter holds `daemon-launches/launch-<id>.waiter.lock` for its whole life. A same-launch fallback waits for the lock and takes over if the service waiter dies.
 - The daemon writes its launch ID to a sidecar file, `daemon-launch` in the data directory, owner-only and written atomically, right after it passes the store-lock check. It removes the file at clean shutdown. The file is not part of `daemon.json` (see `Surprises & Discoveries`).
 - Stop reads the sidecar before it stops the daemon. Once the daemon has released the store, stop waits on that launch's waiter lock: cancellable, with the existing PID notice, still holding the startup lock and with no timeout. If there is no sidecar (an older daemon), stop does not wait, which is today's behaviour.
 - The start path no longer waits for any waiter, because launches no longer share a lock. Restart is stop followed by start.
@@ -130,7 +135,7 @@ Each of the following must pass:
 
 - The existing exit-75 test, unchanged: its second waiter belongs to a different launch, so it spawns, loses the store lock and exits 75.
 - A waiter from an expired launch cannot block the current launch: two launch IDs, and the current daemon serves.
-- A duplicate waiter of the same launch exits without spawning.
+- A fallback waiter takes over when the same launch's service waiter dies before spawning.
 - A Rejected service outcome whose detached fallback fails at once is reported as a failure at once, not after the five-minute readiness deadline.
 - Stop waits for the stopped daemon's waiter. With the waiter paused, stop prints its notice and has not exited (`try_wait`); once the waiter is released, stop exits.
 - A launcher that arrives late after stop is superseded and writes no exit record.

@@ -120,7 +120,8 @@ fn report_unclean_previous_daemon_at(
             if let Some(index) = exits.iter().position(|(_, record)| {
                 match (previous_id, record.launch_id.as_deref()) {
                     (Some(expected), Some(actual)) => expected == actual,
-                    (_, None) => record.pid == previous.pid,
+                    (None, None) => record.pid == previous.pid,
+                    (Some(_), None) => false,
                     (None, Some(_)) => false,
                 }
             }) {
@@ -365,6 +366,8 @@ mod tests {
             pid: 42,
             launch_id: own.clone(),
         };
+        // A legacy record may reuse this daemon's PID.
+        exit_record(data_dir, 42);
         // The waiter may have reaped a scope launcher with a different PID.
         for (pid, id) in [(41, &own), (42, &other)] {
             write_daemon_exit_record(
@@ -405,7 +408,12 @@ mod tests {
             "{warnings}"
         );
         assert!(!other_line.contains("previous_started_at"), "{warnings}");
-        assert_eq!(warnings.lines().count(), 2, "{warnings}");
+        assert_eq!(warnings.lines().count(), 3, "{warnings}");
+        let legacy_line = warnings
+            .lines()
+            .find(|line| line.contains("signal=9"))
+            .unwrap();
+        assert!(!legacy_line.contains("previous_started_at"), "{warnings}");
     }
 
     #[test]
