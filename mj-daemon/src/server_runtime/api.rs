@@ -1468,15 +1468,17 @@ impl ApiBackend {
 
     /// Recover the immutable effect selection before doing any external work.
     ///
-    /// The peer evidence keeps a committed mailbox route and separately says
-    /// whether an earlier peer submission may have reached the target.
+    /// `peer_accepted` says a colocated target worker already accepted this
+    /// request before the daemon caught up. Its mailbox route must then be
+    /// preserved even when the target's relay protocol is not published yet:
+    /// otherwise the catch-up would submit a second turn under another command
+    /// ID.
     pub(crate) async fn execute_subagent_tool_durable_with_peer(
         self: &Arc<Self>,
         parent: String,
         request: mj_core::subagent::SubagentToolRequest,
-        peer_accepted: impl Into<mj_core::mailbox::delivery_machine::PeerEvidence>,
+        peer_accepted: bool,
     ) -> Result<crate::daemon::delegation::DelegationResult> {
-        let peer_accepted = peer_accepted.into();
         let stored = blocking("load delegation effect", {
             let parent = parent.clone();
             let id = request.request_id.clone();
@@ -1715,9 +1717,8 @@ impl ApiBackend {
         request: mj_core::subagent::SubagentToolRequest,
         prepared: Option<&mj_controller::database::PreparedDelegation>,
         handback_review: Option<crate::daemon::ChildReview>,
-        peer_accepted: impl Into<mj_core::mailbox::delivery_machine::PeerEvidence>,
+        peer_accepted: bool,
     ) -> mj_core::subagent::SubagentToolResult {
-        let peer_accepted = peer_accepted.into();
         let outcome = self
             .execute_subagent_tool_inner(
                 &parent_session_id,
@@ -1795,7 +1796,7 @@ impl ApiBackend {
         request: &mj_core::subagent::SubagentToolRequest,
         prepared: Option<&mj_controller::database::PreparedDelegation>,
         handback_review: Option<crate::daemon::ChildReview>,
-        peer_accepted: mj_core::mailbox::delivery_machine::PeerEvidence,
+        peer_accepted: bool,
     ) -> Result<serde_json::Value> {
         use mj_core::subagent::SubagentToolAction;
         let request_created_at_ms = request.created_at_ms;

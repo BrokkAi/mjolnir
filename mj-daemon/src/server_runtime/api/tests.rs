@@ -4879,53 +4879,6 @@ async fn send_message_peer_accepted_keeps_the_mailbox_route_without_a_protocol()
 }
 
 #[tokio::test]
-async fn peer_lost_ack_then_suspended_settles_uncertain_at_catchup() {
-    if !isolated_parked_test("peer_lost_ack_then_suspended_settles_uncertain_at_catchup") {
-        return;
-    }
-    let _writer = mj_controller::database::install_isolated_test_writer();
-    store_parent_and_child("child-1");
-    let mut peer = parent_record("peer-1", "peer");
-    peer.state = SessionState::Stopped;
-    peer.no_github_events = true;
-    mj_controller::database::save_session(&peer).unwrap();
-    let exports = ParkingExports::with_modern_worker(SessionState::Running, None, true);
-    let (backend, _) = message_backend_for_session(
-        "peer-1",
-        exports,
-        &[],
-        Arc::new(|| {}),
-        mj_core::relay::RELAY_PROTOCOL_VERSION,
-    );
-    // The peer might have accepted before its reply was lost and it stopped.
-    let delivery = backend
-        .deliver_session_message(
-            "parent-1".into(),
-            "peer-1".into(),
-            "hello".into(),
-            "lost-before-stop".into(),
-            7,
-            mj_core::mailbox::delivery_machine::PeerEvidence {
-                mailbox: true,
-                may_have_delivered: true,
-            },
-        )
-        .await
-        .unwrap();
-    assert_eq!(delivery.via, "mailbox");
-    let result = subagent_message_result(delivery, "lost-before-stop")
-        .await
-        .unwrap();
-    assert_eq!(result["status"], "uncertain", "{result}");
-    assert!(
-        mj_controller::database::pending_mailbox_events(100)
-            .unwrap()
-            .iter()
-            .all(|entry| entry.event_key != "session-message-lost-before-stop")
-    );
-}
-
-#[tokio::test]
 async fn send_message_to_peer_queues_typed_event_with_the_calling_session_as_sender() {
     if !isolated_parked_test(
         "send_message_to_peer_queues_typed_event_with_the_calling_session_as_sender",
@@ -5123,108 +5076,6 @@ async fn send_to_registered_child_before_attachment_queues_mailbox_without_a_tur
     let mut wire = serde_json::to_value(response).unwrap();
     wire["event_key"] = "unexpected".into();
     assert!(serde_json::from_value::<crate::server::api::SessionMessageResponse>(wire).is_err());
-    manager.shutdown.shutdown().await.unwrap();
-}
-
-#[tokio::test]
-async fn peer_accepted_lost_ack_is_uncertain_across_startup_cleanup() {
-    if !isolated_parked_test("peer_accepted_lost_ack_is_uncertain_across_startup_cleanup") {
-        return;
-    }
-    let _writer = mj_controller::database::install_isolated_test_writer();
-    store_parent_and_child("child-1");
-    let manager = mj_controller::session_manager::spawn_session_manager().unwrap();
-    let exports = ParkingExports::with_modern_worker(SessionState::Running, None, true);
-    let backend = ApiBackend::new(manager.control.client(), running_states(), exports.clone());
-
-    // The peer accepted but its reply was lost; the sender published the committed route.
-    let before = backend
-        .deliver_to_own_child(
-            "child-1".into(),
-            "first".into(),
-            "peer-before".into(),
-            1,
-            true,
-        )
-        .await
-        .unwrap();
-    assert_eq!(
-        subagent_message_result(before.clone(), "peer-before")
-            .await
-            .unwrap()["status"],
-        "queued"
-    );
-    let mut failed = mj_controller::database::load_session_record("child-1")
-        .unwrap()
-        .unwrap();
-    failed.state = SessionState::Error;
-    failed.last_error = Some("fixture startup failed".into());
-    mj_core::runtime::spawn_blocking(move || {
-        mj_controller::database::save_startup_cleanup_outcome(&failed, true)
-    })
-    .await
-    .unwrap()
-    .unwrap();
-    exports.set_child_state(SessionState::Error);
-    let uncertain = subagent_message_result(before, "peer-before")
-        .await
-        .unwrap();
-    assert_eq!(uncertain["status"], "uncertain");
-    assert!(
-        uncertain["note"]
-            .as_str()
-            .unwrap()
-            .contains("fixture startup failed")
-    );
-
-    // The same lost peer acknowledgement can catch up after cleanup committed.
-    let after = backend
-        .deliver_to_own_child(
-            "child-1".into(),
-            "second".into(),
-            "peer-after".into(),
-            2,
-            true,
-        )
-        .await
-        .unwrap();
-    let uncertain = subagent_message_result(after.clone(), "peer-after")
-        .await
-        .unwrap();
-    assert_eq!(uncertain["status"], "uncertain");
-    assert!(
-        uncertain["note"]
-            .as_str()
-            .unwrap()
-            .contains("fixture startup failed")
-    );
-    // A later projected acceptance cannot revise the already settled answer.
-    let projection = mj_controller::database::load_materialized_session("child-1")
-        .unwrap()
-        .unwrap();
-    let ordinal = projection.applied_event_ordinal + 1;
-    mj_controller::database::apply_projection_event(
-        "child-1",
-        ordinal,
-        &projection.applied_event_digest,
-        &format!("{ordinal:064x}"),
-        &mj_core::storage::MaterializedSessionMutation {
-            mailbox_deliveries: vec![
-                mj_core::storage::MaterializedMailboxDeliveryEvent::Accepted {
-                    event_key: mj_core::mailbox::parent_message_event_key("peer-after"),
-                    sender_session_id: None,
-                    from_parent: true,
-                    ordinal,
-                },
-            ],
-            ..Default::default()
-        },
-    )
-    .unwrap();
-    assert_eq!(
-        subagent_message_result(after, "peer-after").await.unwrap()["status"],
-        "uncertain"
-    );
     manager.shutdown.shutdown().await.unwrap();
 }
 
@@ -6865,40 +6716,6 @@ async fn send_message_refuses_a_stopped_child_without_queueing() {
             .as_str()
             .unwrap()
             .contains("queued message was not delivered")
-    );
-    let refused = mj_core::mailbox::delivery_machine::PeerEvidence {
-        mailbox: true,
-        may_have_delivered: false,
-    };
-    assert!(
-        backend
-            .deliver_to_own_child(
-                "child-1".into(),
-                "refused".into(),
-                "refused-child".into(),
-                1,
-                refused
-            )
-            .await
-            .is_err()
-    );
-    let mut parent = mj_controller::database::load_session_record("parent-1")
-        .unwrap()
-        .unwrap();
-    parent.state = SessionState::Stopped;
-    mj_controller::database::save_session(&parent).unwrap();
-    assert!(
-        backend
-            .deliver_session_message(
-                "child-1".into(),
-                "parent-1".into(),
-                "refused".into(),
-                "refused-parent".into(),
-                1,
-                refused
-            )
-            .await
-            .is_err()
     );
     assert!(
         mj_controller::database::pending_mailbox_events(10)

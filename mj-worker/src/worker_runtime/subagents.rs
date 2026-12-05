@@ -1484,7 +1484,6 @@ enum PeerSendClaim {
 pub struct ClaimedSubagentRequests {
     pub claimed: Vec<String>,
     pub peer_accepted_request_ids: Vec<String>,
-    pub peer_may_have_delivered_request_ids: Vec<String>,
 }
 
 /// Why a claim could not be answered.
@@ -2701,14 +2700,6 @@ impl SubagentEndpoint {
             })
             .cloned()
             .collect();
-        let peer_may_have_delivered_request_ids = claimed
-            .iter()
-            .filter(|id| {
-                next.peer_accepted_requests.contains(*id)
-                    || next.peer_delivery_unconfirmed.contains(*id)
-            })
-            .cloned()
-            .collect();
         if next.claimed_requests != state.claimed_requests {
             self.persist(&mut next)
                 .map_err(ClaimRequestsError::Persist)?;
@@ -2717,7 +2708,6 @@ impl SubagentEndpoint {
         Ok(ClaimedSubagentRequests {
             claimed,
             peer_accepted_request_ids,
-            peer_may_have_delivered_request_ids,
         })
     }
 
@@ -7151,7 +7141,6 @@ enabled = false
             let body = crate::worker_runtime::unix::claim_subagent_requests_body(
                 Some(&endpoint),
                 &["claimed-during-send".into()],
-                mj_core::relay::RELAY_PROTOCOL_VERSION,
             );
             match body {
                 RelayResponseBody::Error { error } => {
@@ -7171,49 +7160,16 @@ enabled = false
                 ["claimed-during-send"],
                 "the committed route travels with the claim"
             );
-            assert_eq!(
-                claims.peer_may_have_delivered_request_ids,
-                ["claimed-during-send"]
-            );
             let body = crate::worker_runtime::unix::claim_subagent_requests_body(
                 Some(&endpoint),
                 &["claimed-during-send".into()],
-                mj_core::relay::RELAY_PROTOCOL_VERSION,
             );
-            // protocol.rs:1041-1047 rejects an end-to-end older claim;
-            // daemons upgrade before the workers they replace.
-            let old = crate::worker_runtime::unix::claim_subagent_requests_body(
-                Some(&endpoint),
-                &["claimed-during-send".into()],
-                mj_core::relay::RELAY_PEER_DELIVERY_EVIDENCE_PROTOCOL - 1,
-            );
-            let old_json = serde_json::to_value(old).unwrap();
-            assert!(
-                !old_json
-                    .to_string()
-                    .contains("peer_may_have_delivered_request_ids")
-            );
-            let new_json = serde_json::to_value(&body).unwrap();
-            assert!(
-                new_json
-                    .to_string()
-                    .contains("peer_may_have_delivered_request_ids")
-            );
-            endpoint
-                .clear_peer_delivery_unconfirmed("claimed-during-send")
-                .unwrap();
-            let refused = endpoint
-                .claim_requests(&["claimed-during-send".into()])
-                .unwrap();
-            assert_eq!(refused.peer_accepted_request_ids, ["claimed-during-send"]);
-            assert!(refused.peer_may_have_delivered_request_ids.is_empty());
             match body {
                 RelayResponseBody::Ok {
                     payload:
                         RelayResponsePayload::SubagentRequestsClaimed {
                             claimed,
                             peer_accepted_request_ids,
-                            ..
                         },
                 } => {
                     assert_eq!(claimed, ["claimed-during-send"]);
