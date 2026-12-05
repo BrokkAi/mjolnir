@@ -657,3 +657,96 @@ fn committed_dispatch_cancellation_mutant() {
         checker.assert_any_discovery("dispatch_commit_finishes_forward")
     );
 }
+
+#[derive(Clone, Debug, Hash, PartialEq, Eq)]
+struct HoldState {
+    crashed: bool,
+    recreated: bool,
+    recovered: bool,
+    foreign_released: bool,
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum HoldAction {
+    Crash,
+    Recreate,
+    Recover,
+}
+struct HoldModel {
+    mutant: bool,
+}
+impl Model for HoldModel {
+    type State = HoldState;
+    type Action = HoldAction;
+    fn init_states(&self) -> Vec<Self::State> {
+        vec![HoldState {
+            crashed: false,
+            recreated: false,
+            recovered: false,
+            foreign_released: false,
+        }]
+    }
+    fn actions(&self, s: &Self::State, actions: &mut Vec<Self::Action>) {
+        if !s.crashed {
+            actions.push(HoldAction::Crash);
+        }
+        if s.crashed && !s.recreated && !s.recovered {
+            actions.push(HoldAction::Recreate);
+        }
+        if s.crashed && !s.recovered {
+            actions.push(HoldAction::Recover);
+        }
+    }
+    fn next_state(&self, s: &Self::State, action: Self::Action) -> Option<Self::State> {
+        let mut n = s.clone();
+        match action {
+            HoldAction::Crash => n.crashed = true,
+            HoldAction::Recreate => n.recreated = true,
+            HoldAction::Recover => {
+                let owner = if s.recreated { "successor" } else { "original" };
+                let hold = crate::relay::InPlaceMoveHold {
+                    operation_id: owner.into(),
+                    captured_pending_command_ids: vec![],
+                    harness_restarted: false,
+                    reload_phase: None,
+                };
+                let live_store = if s.recreated { "new" } else { "old" };
+                let decision = hold_release_store(
+                    if self.mutant { owner } else { "original" },
+                    "old",
+                    Some(live_store),
+                    Some(&hold),
+                );
+                n.foreign_released =
+                    s.recreated && matches!(decision, HoldReleaseStore::Store(Some(_)));
+                n.recovered = true;
+            }
+        }
+        Some(n)
+    }
+    fn properties(&self) -> Vec<Property<Self>> {
+        vec![Property::always(
+            "foreign_hold_not_released",
+            |_, s: &HoldState| !s.foreign_released,
+        )]
+    }
+}
+#[test]
+fn recreated_store_hold_ownership_model() {
+    let model = HoldModel { mutant: false };
+    crate::model_check::assert_acyclic(&model);
+    let checker = model.checker().spawn_bfs().join();
+    println!(
+        "{} states ({} unique)",
+        checker.state_count(),
+        checker.unique_state_count()
+    );
+    checker.assert_properties();
+}
+#[test]
+fn recreated_store_foreign_hold_mutant() {
+    let checker = HoldModel { mutant: true }.checker().spawn_bfs().join();
+    println!(
+        "{:?}",
+        checker.assert_any_discovery("foreign_hold_not_released")
+    );
+}

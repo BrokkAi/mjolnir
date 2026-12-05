@@ -3296,27 +3296,19 @@ impl Controller {
             .context("in-place Move reconciliation requires a store fence")?;
         let status =
             wait_for_committed_in_place_reload(conn, &operation.operation_id, executor).await?;
-        let live_store_id = status.store_id.clone();
-        let store_matches = live_store_id.as_deref() == Some(expected_store_id.as_str());
-        ensure!(
-            status
-                .in_place_move_hold
-                .as_ref()
-                .is_none_or(|hold| hold.operation_id == operation.operation_id),
-            "in-place Move hold belongs to another operation"
-        );
-        let live_hold = status
-            .in_place_move_hold
-            .filter(|hold| hold.operation_id == operation.operation_id);
-        // A store mismatch means the recorded hold died with the old store.
-        // Only a live hold that still names this operation is worth releasing;
-        // otherwise the recreated store has nothing to release.
-        let hold = live_hold;
-        let release_store_id = if store_matches {
-            Some(expected_store_id.clone())
-        } else {
-            hold.as_ref().and_then(|_| live_store_id.clone())
+        use mj_core::state::move_machine::{HoldReleaseStore, hold_release_store};
+        let release_store_id = match hold_release_store(
+            &operation.operation_id,
+            &expected_store_id,
+            status.store_id.as_deref(),
+            status.in_place_move_hold.as_ref(),
+        ) {
+            HoldReleaseStore::ForeignHold => {
+                bail!("in-place Move hold belongs to another operation")
+            }
+            HoldReleaseStore::Store(store_id) => store_id,
         };
+        let hold = status.in_place_move_hold;
         let failed_after_commit = hold.as_ref().and_then(|hold| match &hold.reload_phase {
             Some(InPlaceReloadPhase::FailedAfterCommit { message }) => Some(message.clone()),
             _ => None,

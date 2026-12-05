@@ -479,3 +479,26 @@ pub fn in_place_recovery(operation: &crate::state::MoveOperation) -> InPlaceReco
         InPlaceRecovery::CheckStoreAndExecute
     }
 }
+
+/// Resolve the worker hold against the store that the Move fenced. A hold on
+/// a recreated store is releasable only when it names this same operation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HoldReleaseStore {
+    ForeignHold,
+    Store(Option<String>),
+}
+
+pub fn hold_release_store(
+    operation_id: &str,
+    expected_store_id: &str,
+    live_store_id: Option<&str>,
+    hold: Option<&crate::relay::InPlaceMoveHold>,
+) -> HoldReleaseStore {
+    if hold.is_some_and(|hold| hold.operation_id != operation_id) {
+        HoldReleaseStore::ForeignHold
+    } else if live_store_id == Some(expected_store_id) {
+        HoldReleaseStore::Store(Some(expected_store_id.to_owned()))
+    } else {
+        HoldReleaseStore::Store(hold.and(live_store_id).map(str::to_owned))
+    }
+}
