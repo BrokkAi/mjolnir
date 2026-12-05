@@ -16,7 +16,7 @@ Some milestones also fix known defects once their model reproduces them: the fin
 
 - [x] (2026-12-05) Reconnaissance: protocol map of Move, in-place Move and Restart on `48e6d9249`, and a catalogue of 58 fixed defects since 2026-09-01 (sources in `Artifacts and Notes`).
 - [x] (2026-12-05) Plan written.
-- [ ] User confirms scope and order.
+- [x] (2026-12-05) User confirms scope and order (V1 and V4 in parallel; V2 takes over #1758 with live-checkpoints coordination).
 - [ ] Milestone V1: Move operation and lifecycle ownership.
 - [ ] Milestone V4: worker replacement for Restart (in parallel with V1).
 - [ ] Milestone V2: the source cut and the #1758 fix.
@@ -50,6 +50,10 @@ Some milestones also fix known defects once their model reproduces them: the fin
 - Decision: capture content fidelity (which files, journal entries and mail a cut contains) and integration faults (filesystem, transport, Git, harness storage formats) are out of scope. The model treats a cut as one identified, verified-or-not artifact.
   Rationale: 7 of the 58 catalogued defects are integration faults that need real fixtures, not a protocol model; content fidelity is covered by checkpoint integration tests.
   Date/Author: 2026-12-05, parent agent.
+
+- Decision: start Milestone V1 and Milestone V4 in parallel in separate worktrees; Milestone V2 takes over #1758 from the live-checkpoints session (coordinated before touching shared files).
+  Rationale: user confirmed both recommendations; V1 and V4 touch disjoint code, and #1758's final-sync/pinning ordering gap is the exact protocol invariant V2 models.
+  Date/Author: 2026-12-05, user / parent agent.
 
 
 ## Outcomes & Retrospective
