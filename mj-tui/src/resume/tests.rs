@@ -17,16 +17,6 @@ fn merged_rows(
     profiles: &[ImportProfileOption],
     wiki: &[WikiRow],
 ) -> Vec<ResumeRow> {
-    merged_rows_with_live(config, state, profiles, wiki, &BTreeMap::new())
-}
-
-fn merged_rows_with_live(
-    config: &Config,
-    state: &State,
-    profiles: &[ImportProfileOption],
-    wiki: &[WikiRow],
-    live_native_ids: &BTreeMap<String, String>,
-) -> Vec<ResumeRow> {
     let history = ResumeHistory::from(resume_candidates_for(config, state));
     merged_resume_rows(
         config,
@@ -34,7 +24,6 @@ fn merged_rows_with_live(
         &HistoryLoad::Loaded(Arc::new(history)),
         profiles,
         wiki,
-        live_native_ids,
     )
 }
 
@@ -551,24 +540,6 @@ fn a_live_session_hides_its_native_counterpart_from_the_dialog() {
             native("native-2", "Idle native session", 5),
         ])],
         &[],
-    );
-    assert_eq!(titles(&merged), ["Idle native session"]);
-
-    // The same session after `/clear`: its record still names the earlier
-    // conversation, and its worker's journal owns the one it is in now. Both
-    // are the session's, so neither is offered as a second import.
-    let mut live = stopped_session();
-    live.state = SessionState::Running;
-    let merged = merged_rows_with_live(
-        &config(),
-        &state_with(vec![live]),
-        &[codex_profile(vec![
-            native("native-1", "Before the clear", 10),
-            native("native-1-after-clear", "Running under Hel right now", 20),
-            native("native-2", "Idle native session", 5),
-        ])],
-        &[],
-        &BTreeMap::from([("session-1".to_owned(), "native-1-after-clear".to_owned())]),
     );
     assert_eq!(titles(&merged), ["Idle native session"]);
 }
@@ -2205,7 +2176,7 @@ fn stale_resume_build_cannot_replace_newer_rows_or_selection() {
     switch_to_import(&mut dashboard);
     dashboard.resume_build_auto = false;
     dashboard.rebuild_resume_rows();
-    let older = dashboard.take_resume_rows_build(BTreeMap::new()).unwrap();
+    let older = dashboard.take_resume_rows_build().unwrap();
     let older_generation = older.generation;
     dashboard.apply_resume_profile(
         1,
@@ -2219,7 +2190,7 @@ fn stale_resume_build_cannot_replace_newer_rows_or_selection() {
     dashboard.apply_resume_rows_build(older_generation, Ok(old_answer.clone()));
     assert_eq!(titles(&rows(&dashboard)), ["Older"]);
     assert!(dashboard.resume_build_dirty);
-    let newer = dashboard.take_resume_rows_build(BTreeMap::new()).unwrap();
+    let newer = dashboard.take_resume_rows_build().unwrap();
     let newer_generation = newer.generation;
     // A duplicate older completion cannot clear the newer in-flight request.
     dashboard.apply_resume_rows_build(older_generation, Err("late".into()));
@@ -2254,22 +2225,22 @@ fn stale_resume_build_cannot_replace_newer_rows_or_selection() {
             ..wiki_row("new-hit", false)
         }],
     );
-    let build = dashboard.take_resume_rows_build(BTreeMap::new()).unwrap();
+    let build = dashboard.take_resume_rows_build().unwrap();
     dashboard.apply_resume_rows_build(build.generation, Ok(build.build()));
     let dialog = resume_dialog(&dashboard.mode).unwrap();
     assert!(resume_tab_labels(&dashboard, dialog)[ResumeTab::Import.index()].contains("· 1"));
     dashboard.switch_resume_tab(ResumeTab::Live);
     let dialog = resume_dialog(&dashboard.mode).unwrap();
     assert!(resume_tab_labels(&dashboard, dialog)[ResumeTab::Import.index()].contains("· 1"));
-    let build = dashboard.take_resume_rows_build(BTreeMap::new()).unwrap();
+    let build = dashboard.take_resume_rows_build().unwrap();
     dashboard.apply_resume_rows_build(build.generation, Ok(build.build()));
     assert_eq!(dialog_focus(&dashboard), ResumeFocus::Tabs);
     dashboard.switch_resume_tab(ResumeTab::Import);
-    let build = dashboard.take_resume_rows_build(BTreeMap::new()).unwrap();
+    let build = dashboard.take_resume_rows_build().unwrap();
     dashboard.apply_resume_rows_build(build.generation, Ok(build.build()));
     focus_resume_control(&mut dashboard, ResumeFocus::Search);
     dashboard.switch_resume_tab(ResumeTab::Live);
-    let build = dashboard.take_resume_rows_build(BTreeMap::new()).unwrap();
+    let build = dashboard.take_resume_rows_build().unwrap();
     dashboard.apply_resume_rows_build(build.generation, Ok(build.build()));
     assert_eq!(dialog_focus(&dashboard), ResumeFocus::Search);
 }
@@ -2658,7 +2629,6 @@ fn resume_row_cost_for_a_few_thousand_sessions() {
             &dashboard.state,
             &ResumeRowsQuery::from(&dialog),
             &dashboard.checkpoint_archive_sizes,
-            &BTreeMap::new(),
         )
         .0
         .len();
@@ -2701,7 +2671,7 @@ fn resume_row_cost_for_a_few_thousand_sessions() {
         dialog.search.clear();
     }
     dashboard.rebuild_resume_rows();
-    let build = dashboard.take_resume_rows_build(BTreeMap::new()).unwrap();
+    let build = dashboard.take_resume_rows_build().unwrap();
     dashboard.apply_resume_rows_build(build.generation, Ok(build.build()));
     let previous_rows = dashboard.resume_rows.len();
     let started = Instant::now();
@@ -2715,7 +2685,7 @@ fn resume_row_cost_for_a_few_thousand_sessions() {
     dashboard.rebuild_resume_rows();
     let _ = &mut *dashboard.state;
     let started = Instant::now();
-    let first = dashboard.take_resume_rows_build(BTreeMap::new()).unwrap();
+    let first = dashboard.take_resume_rows_build().unwrap();
     println!("snapshot after fixture updates {:?}", started.elapsed());
     dashboard.apply_resume_rows_build(first.generation, Ok(first.build()));
     let mut snapshots = std::time::Duration::ZERO;
@@ -2723,7 +2693,7 @@ fn resume_row_cost_for_a_few_thousand_sessions() {
     for _ in 0..ROUNDS {
         dashboard.rebuild_resume_rows();
         let started = Instant::now();
-        let build = dashboard.take_resume_rows_build(BTreeMap::new()).unwrap();
+        let build = dashboard.take_resume_rows_build().unwrap();
         snapshots += started.elapsed();
         let started = Instant::now();
         dashboard.handle_key(key(KeyCode::Char('x')));

@@ -4243,6 +4243,25 @@ PRAGMA user_version=171;"#)?;
              PRAGMA user_version={TURN_SELECTION_START_REVISION};"))?;
         transaction.commit()?;
     }
+    // Compatible: an additive log table. Older daemons neither read nor write
+    // it, their session deletes still cascade into it, and every reader also
+    // unions the session row, so a conversation an older daemon recorded only
+    // in the row is still recognized.
+    if version < NATIVE_CONVERSATION_LOG_REVISION {
+        let transaction =
+            Transaction::new_unchecked(connection, rusqlite::TransactionBehavior::Immediate)?;
+        transaction.execute_batch(&format!("CREATE TABLE IF NOT EXISTS session_native_conversations(
+                session_id TEXT NOT NULL REFERENCES sessions(session_id) ON DELETE CASCADE,
+                harness_kind TEXT NOT NULL,
+                native_session_id TEXT NOT NULL,
+                PRIMARY KEY(session_id, harness_kind, native_session_id)
+            ) WITHOUT ROWID, STRICT;
+            INSERT OR IGNORE INTO session_native_conversations(session_id, harness_kind, native_session_id)
+                SELECT session_id, harness_kind, native_session_id FROM sessions WHERE native_session_id IS NOT NULL;
+            INSERT INTO schema_migrations(version, applied_at) VALUES ({NATIVE_CONVERSATION_LOG_REVISION}, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
+            PRAGMA user_version={NATIVE_CONVERSATION_LOG_REVISION};"))?;
+        transaction.commit()?;
+    }
     let recorded: Option<i64> =
         connection.query_row("SELECT max(version) FROM schema_migrations", [], |row| {
             row.get(0)
@@ -9328,20 +9347,31 @@ mod reader_tests {
     fn turn_selection_start_migration_preserves_revision_181_compatibility() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("selection-start.sqlite");
-        super::super::save_session_to(&path, &super::super::tests::session("root", "project"))
-            .unwrap();
+        let mut record = super::super::tests::session("root", "project");
+        record.native_session_id = Some("native-root".into());
+        super::super::save_session_to(&path, &record).unwrap();
         let connection = Connection::open(&path).unwrap();
         connection.execute_batch("INSERT INTO session_turn_selections(session_id,command_id) VALUES ('root','legacy'); ALTER TABLE session_turn_selections DROP COLUMN started_at_ms;").unwrap();
         drop(connection);
         stamp_schema_version(&path, PROJECTION_GENERATION_REVISION);
         let connection = open_writer(&path).unwrap();
         let state = read_schema_state(&connection).unwrap();
-        assert_eq!(state.revision, TURN_SELECTION_START_REVISION);
+        assert_eq!(state.revision, SCHEMA_VERSION);
         state
             .ensure_supported_by(PROJECTION_GENERATION_REVISION)
             .unwrap();
         let start: Option<i64> = connection.query_row("SELECT started_at_ms FROM session_turn_selections WHERE session_id='root' AND command_id='legacy'", [], |row| row.get(0)).unwrap();
         assert_eq!(start, None);
+        // The conversation log is backfilled from the rows that already named
+        // a conversation, so a session that is not running keeps its own.
+        let logged: Vec<String> = connection
+            .prepare("SELECT native_session_id FROM session_native_conversations WHERE session_id='root'")
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert_eq!(logged, ["native-root"]);
         connection.execute("INSERT INTO session_turn_selections(session_id,command_id) VALUES ('root','older-writer')", []).unwrap();
         connection.execute("UPDATE session_turn_selections SET model='model' WHERE session_id='root' AND command_id='legacy'", []).unwrap();
     }

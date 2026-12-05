@@ -10,6 +10,7 @@ use sessionwiki::model::Session;
 use mj_core::config::HarnessKind;
 use mj_core::state::State;
 
+use crate::database::NativeConversations;
 use crate::import::NativeScanCache;
 
 use super::harness_tools::harness_for_tool;
@@ -44,13 +45,12 @@ pub(super) struct ChildPointer {
 }
 
 impl Snapshot {
-    /// The ownership view of `state`, widened by the native conversation each
-    /// live worker's relay journal owns now (`live_native_ids`, by session id;
-    /// empty for a caller that only reads the store). A record's
-    /// `native_session_id` names the identity as of the last lifecycle
-    /// handoff, so a session that ran `/clear` since owns two conversations,
-    /// and both belong to it.
-    pub(super) fn from_state(state: &State, live_native_ids: &BTreeMap<String, String>) -> Self {
+    /// The ownership view of `state`, widened by every conversation the
+    /// daemon has observed each session in (`logged`, by session id, as the
+    /// store's conversation log holds it). A record's `native_session_id`
+    /// names the identity as of the last lifecycle handoff, so a session that
+    /// ran `/clear` since owns two conversations, and both belong to it.
+    pub(super) fn from_state(state: &State, logged: &NativeConversations) -> Self {
         let child_session_ids: BTreeSet<String> = state
             .subagents
             .keys()
@@ -65,7 +65,7 @@ impl Snapshot {
         let child_native_ids = child_session_ids
             .iter()
             .filter_map(|id| state.sessions.get(id))
-            .flat_map(|record| owned_native_ids(record, live_native_ids))
+            .flat_map(|record| owned_native_ids(record, logged))
             .map(str::to_ascii_lowercase)
             .collect();
         let top_level_session_ids: BTreeSet<String> = state
@@ -81,7 +81,7 @@ impl Snapshot {
                 parent_session_id: metadata.parent_session_id.clone(),
             };
             if let Some(record) = state.sessions.get(id) {
-                for native in owned_native_ids(record, live_native_ids) {
+                for native in owned_native_ids(record, logged) {
                     child_pointers.insert(native.to_ascii_lowercase(), pointer.clone());
                 }
             }
@@ -91,7 +91,7 @@ impl Snapshot {
             .iter()
             .filter_map(|id| state.sessions.get(id))
             .flat_map(|record| {
-                owned_native_ids(record, live_native_ids)
+                owned_native_ids(record, logged)
                     .map(|native| (native.to_ascii_lowercase(), record.id.clone()))
             })
             .collect();
@@ -244,23 +244,27 @@ impl Snapshot {
 
 /// Load the ownership snapshot used to classify rows a standalone SessionWiki
 /// sync may have discovered independently.
-pub(super) fn current_snapshot(live_native_ids: &BTreeMap<String, String>) -> Result<Snapshot> {
+pub(super) fn current_snapshot() -> Result<Snapshot> {
     let state = crate::database::load_state().context("load session ownership for SessionWiki")?;
-    Ok(Snapshot::from_state(&state, live_native_ids))
+    let logged = crate::database::session_native_conversations()
+        .context("load the native conversation log for SessionWiki")?;
+    Ok(Snapshot::from_state(&state, &logged))
 }
 
-/// The native conversations a session owns: the one its record names and the
-/// one its worker's relay journal holds now. A `/clear` starts the second
-/// without the daemon, so both belong to the session.
+/// The native conversations a session owns: the one its record names and
+/// every one the daemon has observed it in. A `/clear` starts a conversation
+/// the record does not carry, so both belong to the session.
 fn owned_native_ids<'a>(
     record: &'a mj_core::state::SessionRecord,
-    live_native_ids: &'a BTreeMap<String, String>,
+    logged: &'a NativeConversations,
 ) -> impl Iterator<Item = &'a str> {
-    record
-        .native_session_id
-        .as_deref()
-        .into_iter()
-        .chain(live_native_ids.get(&record.id).map(String::as_str))
+    record.native_session_id.as_deref().into_iter().chain(
+        logged
+            .get(&record.id)
+            .into_iter()
+            .flatten()
+            .map(|(_, native_session_id)| native_session_id.as_str()),
+    )
 }
 
 /// Whether a native Claude or Codex transcript is a child, using the same

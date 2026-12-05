@@ -372,14 +372,17 @@ impl RuntimeState {
     }
 
     /// What the resume dialog lists: every inactive session that is not a
-    /// sub-agent, with the import de-duplication data from every record.
-    /// Only shared map handles cross the owner lock; the copies are made after.
-    pub(super) fn resume_candidates(&self) -> mj_client::daemon::ResumeCandidates {
-        let (records, subagents, moves, config, local_checkout_roots, live_native_ids) = {
+    /// sub-agent, with the import de-duplication data from every record and
+    /// from the store's conversation log. Only shared map handles cross the
+    /// owner lock; the copies are made after.
+    pub(super) async fn resume_candidates(&self) -> Result<mj_client::daemon::ResumeCandidates> {
+        // Read before the owner lock: the store answers from its own
+        // connection, and nothing under the lock may wait on it.
+        let logged = blocking(mj_controller::database::session_native_conversations).await?;
+        let (records, subagents, moves, config, local_checkout_roots) = {
             let owner = self.owner();
             let controller = owner.controller();
             let records = owner.projected_records();
-            let live_native_ids = owner.live_native_session_ids();
             let local_checkout_roots = records
                 .iter()
                 .filter_map(|(id, _)| match controller.state.checkout(id).ok()? {
@@ -400,7 +403,6 @@ impl RuntimeState {
                     .unwrap_or_default(),
                 controller.config.clone(),
                 local_checkout_roots,
-                live_native_ids,
             )
         };
         let mut candidates = mj_client::daemon::ResumeCandidates {
@@ -408,20 +410,18 @@ impl RuntimeState {
             ..mj_client::daemon::ResumeCandidates::default()
         };
         for (id, record) in &records {
+            let mut adopted = BTreeSet::new();
             if let Some(native_session_id) = &record.native_session_id {
-                candidates
-                    .adopted_native_sessions
-                    .push((record.harness_kind, native_session_id.clone()));
+                adopted.insert((record.harness_kind, native_session_id.clone()));
             }
             // The record names the conversation as of the last lifecycle
-            // handoff. While the worker runs, its journal owns the current one,
-            // which a `/clear` started without the daemon; that conversation
-            // is the session's too, so the import list must not offer it.
-            if let Some(native_session_id) = live_native_ids.get(id) {
-                candidates
-                    .adopted_native_sessions
-                    .push((record.harness_kind, native_session_id.clone()));
+            // handoff; the log holds every conversation the daemon observed the
+            // session in, including one a `/clear` started without it. Each is
+            // the session's, so the import list must not offer it.
+            if let Some(conversations) = logged.get(id) {
+                adopted.extend(conversations.iter().cloned());
             }
+            candidates.adopted_native_sessions.extend(adopted);
             if record.state.is_active()
                 || subagents.contains_key(id)
                 || mj_core::native_agent::is_view_id(id)
@@ -435,7 +435,7 @@ impl RuntimeState {
                 .candidates
                 .push(mj_client::daemon::ResumeCandidate::of(record, &config));
         }
-        candidates
+        Ok(candidates)
     }
 
     /// The session `mj go` opens in `workspace_id`: `last_session_id` while it

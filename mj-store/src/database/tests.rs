@@ -265,6 +265,9 @@ fn compatible_migration_preserves_new_data_through_existing_session_writes() {
     save_session_to(&database, &record).unwrap();
     let owner = start_database_writer_at(&database, false).unwrap();
     let raw = Connection::open(&database).unwrap();
+    // A conversation this build logged for the session, which the generic
+    // session upserts below must leave in place.
+    record_native_conversation_with(&raw, &record.id, HarnessKind::Codex, "native-1").unwrap();
     raw.execute_batch(
         "ALTER TABLE sessions ADD COLUMN future_note TEXT;
          UPDATE sessions SET future_note = 'new feature data';
@@ -315,6 +318,14 @@ fn compatible_migration_preserves_new_data_through_existing_session_writes() {
             .get::<_, String>(0))
             .unwrap(),
         "keep"
+    );
+    assert_eq!(
+        session_native_conversations_from(&database).unwrap(),
+        NativeConversations::from([(
+            record.id.clone(),
+            BTreeSet::from([(HarnessKind::Codex, "native-1".to_owned())])
+        )]),
+        "the generic session upsert leaves the conversation log alone"
     );
     assert_eq!(
         raw.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))

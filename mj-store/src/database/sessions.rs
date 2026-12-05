@@ -2373,6 +2373,86 @@ pub(super) fn set_session_notifications_ignored_to(
     Ok(())
 }
 
+/// Every native conversation the daemon has observed each session in, by
+/// session id. A session row's `native_session_id` names only the identity as
+/// of its last lifecycle handoff, so a session that ran `/clear` since owns two
+/// conversations; this log keeps both.
+pub type NativeConversations = BTreeMap<String, BTreeSet<(mj_core::config::HarnessKind, String)>>;
+
+/// Record that the daemon observed `session_id` in `native_session_id` under
+/// `harness`. Append-only: a conversation the log already holds is left alone.
+/// The write is queued on the store's async writer, so a caller that must not
+/// wait for it spawns this future instead of awaiting it.
+pub async fn record_native_conversation(
+    session_id: &str,
+    harness: mj_core::config::HarnessKind,
+    native_session_id: &str,
+) -> Result<()> {
+    let session_id = session_id.to_owned();
+    let native_session_id = native_session_id.to_owned();
+    let accepted = enqueue_database_write("record native conversation", (), move |connection| {
+        record_native_conversation_with(connection, &session_id, harness, &native_session_id)
+    })
+    .await?;
+    accepted.finish().await?.0
+}
+
+pub(super) fn record_native_conversation_with(
+    connection: &Connection,
+    session_id: &str,
+    harness: mj_core::config::HarnessKind,
+    native_session_id: &str,
+) -> Result<()> {
+    if native_session_id.trim().is_empty() {
+        bail!("native session id is empty");
+    }
+    connection.execute(
+        "INSERT OR IGNORE INTO session_native_conversations(session_id, harness_kind, native_session_id)
+         VALUES (?1, ?2, ?3)",
+        params![session_id, harness.id(), native_session_id],
+    )?;
+    Ok(())
+}
+
+/// The conversation log, read from the store.
+pub fn session_native_conversations() -> Result<NativeConversations> {
+    session_native_conversations_from(&database_path())
+}
+
+pub(super) fn session_native_conversations_from(path: &Path) -> Result<NativeConversations> {
+    let connection = open_reader(path)?;
+    let mut statement = connection.prepare(
+        "SELECT session_id, harness_kind, native_session_id FROM session_native_conversations",
+    )?;
+    let rows = statement.query_map([], |row| {
+        Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, String>(2)?,
+        ))
+    })?;
+    let mut conversations = NativeConversations::new();
+    for row in rows {
+        let (session_id, harness, native_session_id) = row?;
+        // A harness this release no longer supports can still own rows an
+        // earlier release logged; they own nothing now.
+        match harness.parse::<mj_core::config::HarnessKind>() {
+            Ok(harness) => {
+                conversations
+                    .entry(session_id)
+                    .or_default()
+                    .insert((harness, native_session_id));
+            }
+            Err(_) => tracing::warn!(
+                %harness,
+                %session_id,
+                "ignoring a logged native conversation for a harness that is no longer supported"
+            ),
+        }
+    }
+    Ok(conversations)
+}
+
 /// Native sessions the resume dialog hides. Hel never writes into a harness
 /// home, so the hidden set lives here instead of in the harness's own store.
 pub fn hidden_native_sessions() -> Result<BTreeSet<(mj_core::config::HarnessKind, String)>> {

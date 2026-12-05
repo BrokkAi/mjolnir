@@ -2236,6 +2236,15 @@ pub(in crate::controller) mod tests {
             .unwrap();
         child.native_session_id = Some("pre-clear-thread".into());
         crate::database::save_session(&child).unwrap();
+        // The daemon observed the child's projection in the conversation from
+        // before the clear, and logged it; the row is all park will keep.
+        crate::database::record_native_conversation(
+            LATCH_RELAY_SESSION,
+            child.harness_kind,
+            "pre-clear-thread",
+        )
+        .await
+        .unwrap();
         let mut seed =
             mj_worker::relay::DurableRelay::open(root.path(), LATCH_RELAY_SESSION, "1.0.0")
                 .unwrap();
@@ -2329,6 +2338,19 @@ pub(in crate::controller) mod tests {
             child.native_session_id.as_deref(),
             Some("post-clear-thread")
         );
+        // The row alone would leave the conversation from before the clear
+        // with no owner, and its transcript would resurface as a top-level
+        // wiki and import row. The ownership view the wiki builds from the
+        // store still owns both.
+        for native_session_id in ["pre-clear-thread", "post-clear-thread"] {
+            assert_eq!(
+                crate::sessionwiki::child_session_owning_native_conversation(native_session_id)
+                    .unwrap()
+                    .as_deref(),
+                Some(LATCH_RELAY_SESSION),
+                "the parked child still owns {native_session_id}"
+            );
+        }
         assert_eq!(
             crate::database::load_subagent_report(LATCH_RELAY_SESSION)
                 .unwrap()

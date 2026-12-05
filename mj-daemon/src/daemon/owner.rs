@@ -173,6 +173,12 @@ pub(super) struct RuntimeStateOwner {
     pub(super) close_requested: BTreeSet<String>,
     pub(super) indexes: RecordIndexes,
     pub(super) sessions: mj_core::snapshot_map::SnapshotMap<String, RuntimeSessionView>,
+    /// The native conversation each session's last published projection
+    /// reported, which the store's conversation log already has or is being
+    /// given. Only [`Self::publish_view`] changes it, and it is memory of this
+    /// process alone: a restarted daemon has none and logs the first view it
+    /// sees of every session again, which the log ignores as a duplicate.
+    observed_native_conversations: BTreeMap<String, String>,
     /// The transcript tail of every view in `sessions` that has a projection.
     /// Only [`Self::publish_view`] and the removals beside `sessions` change
     /// it, so the two never disagree about which sessions are published.
@@ -349,18 +355,6 @@ impl RuntimeStateOwner {
         self.relay_sessions.contains(session_id)
     }
 
-    /// The native conversation each connected worker's relay journal owns now,
-    /// by session id. A record's `native_session_id` names the identity as of
-    /// the last lifecycle handoff, so a session that ran `/clear` since owns
-    /// two conversations, and a reader that must recognize the one it is in
-    /// takes the union of the two.
-    pub(super) fn live_native_session_ids(&self) -> BTreeMap<String, String> {
-        mj_client::daemon::live_native_session_ids(&self.sessions)
-            .into_iter()
-            .filter(|(session_id, _)| self.runs_relay_actor(session_id))
-            .collect()
-    }
-
     pub(super) fn seed_materialized(
         &mut self,
         seed: BTreeMap<String, mj_client::daemon::RuntimeMaterializedSession>,
@@ -430,7 +424,63 @@ impl RuntimeStateOwner {
                 .map(|(enforcement, state)| enforcement.owned_config_keys(&state.config_options))
                 .unwrap_or_default();
         }
+        self.observe_native_conversation(&session_id, &runtime);
         self.sessions.insert(session_id, runtime);
+    }
+
+    /// Log the native conversation a published projection reports, when it is
+    /// one this owner has not seen the session in yet.
+    ///
+    /// Every view the daemon receives passes through [`Self::publish_view`],
+    /// including the replay a reattached worker sends after a daemon restart,
+    /// so this is the one place that observes which conversations a session
+    /// has been in. The log outlives the worker: a `/clear` starts a
+    /// conversation the record does not carry, and a reader that must
+    /// recognize the session's conversations asks the store for both.
+    fn observe_native_conversation(&mut self, session_id: &str, view: &RuntimeSessionView) {
+        let Some(native_session_id) = view
+            .operational
+            .as_ref()
+            .and_then(|state| state.native_session_id.as_deref())
+        else {
+            return;
+        };
+        if self
+            .observed_native_conversations
+            .get(session_id)
+            .map(String::as_str)
+            == Some(native_session_id)
+        {
+            return;
+        }
+        // The owner lock is held, so the record and the view cannot disagree
+        // about which session this is.
+        let Some(record) = self.controller.state.sessions.get(session_id) else {
+            return;
+        };
+        let harness_kind = record.harness_kind;
+        self.observed_native_conversations
+            .insert(session_id.to_owned(), native_session_id.to_owned());
+        let session_id = session_id.to_owned();
+        let native_session_id = native_session_id.to_owned();
+        // The store queues the write on its own writer; the update loop that
+        // published this view never waits for it.
+        mj_core::runtime::spawn(async move {
+            if let Err(error) = mj_controller::database::record_native_conversation(
+                &session_id,
+                harness_kind,
+                &native_session_id,
+            )
+            .await
+            {
+                tracing::warn!(
+                    %session_id,
+                    %native_session_id,
+                    error = format!("{error:#}"),
+                    "could not log the native conversation a session was observed in"
+                );
+            }
+        });
     }
 
     pub(super) fn install_config(
@@ -540,6 +590,7 @@ impl RuntimeStateOwner {
             close_requested: BTreeSet::new(),
             indexes,
             sessions: Default::default(),
+            observed_native_conversations: BTreeMap::new(),
             transcripts: Default::default(),
             relay_sessions: BTreeSet::new(),
             background_policies: BTreeMap::new(),

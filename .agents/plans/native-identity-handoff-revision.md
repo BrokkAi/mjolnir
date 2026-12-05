@@ -23,7 +23,8 @@ Repair after `/clear` with lost harness files is out of scope; see the Decision 
 - [x] (2026-12-05 17:00Z) Diagnosis, first fix (6d2c692) pushed as 67f82f06d; reader audit and reconnaissance complete.
 - [x] (2026-12-05 18:30Z) Plan reviewed for simplicity and robustness; revised.
 - [x] (2026-12-05 20:30Z) The identity-revision milestones (side table and trigger, manifest revision, repair) were dropped after review found the design unsound; see the Decision Log. The uncommitted milestone 1 store diff was discarded.
-- [ ] Park records the worker's ID; candidate dedup and the session wiki use the union of the row and the live ID; doc comment on `SessionRecord.native_session_id`.
+- [x] (2026-12-05 21:30Z) First cut: park records the worker's ID; dedup and the wiki used the union of the row and the live worker's ID (f2c6f3e28). Review found the union loses the pre-clear conversation once park rewrites the row.
+- [ ] Replace the live-ID union with a durable log of observed native conversations (`session_native_conversations`); readers use the row together with the log.
 
 ## Surprises & Discoveries
 
@@ -45,9 +46,9 @@ Repair after `/clear` with lost harness files is out of scope; see the Decision 
 - Decision: park records the worker's native ID from the snapshot it already holds, so the parked Move sites keep reading the row.
   Rationale: park is a lifecycle handoff with the worker's own snapshot in hand. Recording it there fixes the parked Move without a second lookup.
   Date/Author: 2026-12-05, parent.
-- Decision: candidate dedup and the session wiki use the union of the row's ID and the live worker's ID; they do not replace one with the other.
-  Rationale: both the pre-clear and the post-clear conversations belong to the session. Replacing the row with the live ID would leak the pre-clear conversation into the import list instead.
-  Date/Author: 2026-12-05, parent.
+- Decision: candidate dedup and the session wiki recognize a conversation as the session's when it equals the row's ID or any entry in a durable, append-only log of native conversations the daemon has observed the session in (`session_native_conversations`, written once per observed change from the relay projection). This supersedes an earlier union of the row with the live worker's ID.
+  Rationale: a session owns every conversation it has been in, not just two. The live-ID union lost the pre-clear conversation as soon as park (or any handoff) rewrote the row and the worker stopped, which both reviewers of the first cut found. An append-only set has no ordering or timing requirement, so it is safe for one writer. It lets every reader, including the target-side history tool, ask the store instead of threading live IDs through the TUI, the dashboard and the wiki. The migration is compatible because older daemons neither read nor write the table, their deletes cascade, and readers still union the row.
+  Date/Author: 2026-12-05, parent, after review round 1.
 - Decision: do not rename `SessionRecord.native_session_id`; add a doc comment on the field instead.
   Rationale: the rename touches about 350 references in a tree many people edit, and it conflicts with the wire name. A comment stating "identity as of the last lifecycle handoff; while a worker runs, its relay journal owns the current ID" does the job.
   Date/Author: 2026-12-05, parent.
@@ -66,7 +67,7 @@ The daemon's view of a live worker is the relay projection: `snapshot.operationa
 
 In park (`mj-controller/src/controller/subagent_park.rs:244-273`), record `snapshot.operational.native_session_id` from the reserved snapshot into the record before saving, so the row holds the worker's ID at the handoff. The parked Move sites in `move_session.rs` then read the row correctly and are not changed.
 
-For candidate dedup in `mj-daemon/src/daemon/views.rs` and `mj-tui/src/resume.rs`, and for the session wiki maps in `mj-sessionwiki/src/sessionwiki/top_level.rs`, treat a native conversation as belonging to a session if it equals either the row's ID or the live worker's ID. The live ID comes from the session actor's relay projection when a worker is connected. If the TUI or the wiki only receives session records, pass them the live ID alongside, as an additional optional field, through the existing API projection or wiki input. Do not change what the existing `native_session_id` field means.
+Add a compatible migration creating `session_native_conversations(session_id, harness_kind, native_session_id)` (primary key on all three, cascading on session delete), backfilled from the row. The daemon records each native ID its relay projection reports, including on reattach and replay, through the async store writer, once per change. For candidate dedup (`mj-daemon/src/daemon/views.rs` `adopted_native_sessions`, which the TUI consumes) and the session wiki's ownership snapshot (`mj-sessionwiki/src/sessionwiki/top_level.rs`), treat a native conversation as belonging to a session if it equals the row's ID or any logged one. Do not change what the existing `native_session_id` field means.
 
 Add a doc comment on `SessionRecord.native_session_id` in `mj-core`. It should say that the field is the identity as of the last lifecycle handoff, and that while a worker runs, its relay journal owns the current ID.
 
@@ -101,10 +102,12 @@ The reader audit that classifies every reader of the row is in the #1767 issue c
 
 ## Interfaces and Dependencies
 
-No new crates, dependencies, migrations or persisted formats. The only new interface is an optional live-ID field on whichever API projection or wiki input needs it.
+No new crates or dependencies. One compatible migration adds `session_native_conversations`; no wire or persisted format changes otherwise.
 
 ## Revision note
 
 2026-12-05: revised after a review focused on simplicity and robustness. The explicit same-ID bump was dropped, repair was changed to decide once, and the dedup union and the doc comment replaced a rename.
 
 2026-12-05, later: the identity-revision design and repair after `/clear` were removed. Implementing milestone 2 surfaced handoffs that break its ordering invariant, and an advisor found that the lineage alternative breaks too (see Surprises). The operator chose to drop repair with no follow-up issue. The plan now covers park, dedup, the session wiki and the doc comment only.
+
+2026-12-05, after review round 1 of milestone 4: the row-plus-live-ID union was replaced by a durable log of observed native conversations, because the union lost the pre-clear conversation once park rewrote the row. The log also removed the live-ID plumbing through the TUI, the dashboard and the wiki.

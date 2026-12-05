@@ -1189,13 +1189,7 @@ pub(crate) async fn run_dashboard_for_workspace(
                 .usage_report
                 .sync(&context.dashboard, &context.dashboard_io_tx);
         }
-        if let Some(build) =
-            context
-                .dashboard
-                .take_resume_rows_build(mj_client::daemon::live_native_session_ids(
-                    &context.runtime_sessions,
-                ))
-        {
+        if let Some(build) = context.dashboard.take_resume_rows_build() {
             let generation = DashboardState::resume_rows_build_generation(&build);
             io::spawn_io(
                 "session search",

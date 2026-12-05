@@ -1818,8 +1818,9 @@ pub struct SessionRecord {
     /// handoff (adoption, park, repair, Move), not a live copy: while a worker
     /// runs, its relay journal owns the current native session ID, which a
     /// `/clear` or an unused-thread replacement changes without the daemon.
-    /// Readers that must recognize the conversation a session is in now take
-    /// the union of this and the live worker's ID.
+    /// Readers that must recognize every conversation a session has been in
+    /// take the union of this and the store's conversation log
+    /// (`session_native_conversations`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub native_session_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

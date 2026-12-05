@@ -15668,35 +15668,42 @@ pub(super) fn test_runtime_state_holding(state: mj_core::state::State) -> Arc<Ru
 
 #[tokio::test]
 async fn resume_candidates_are_inactive_top_level_sessions_with_every_adopted_native_session() {
-    let mut live = runtime_test_session("live", "workspace", SessionState::Running);
+    const NAME: &str =
+        "resume_candidates_are_inactive_top_level_sessions_with_every_adopted_native_session";
+    let Some(_writer) = startup_prompt_test_store(NAME) else {
+        return;
+    };
+    const WORKSPACE: &str = mj_core::workspace::DEFAULT_WORKSPACE_ID;
+    let mut live = runtime_test_session("live", WORKSPACE, SessionState::Running);
     live.native_session_id = Some("native-live".into());
-    let mut stopped = runtime_test_session("stopped", "workspace", SessionState::Stopped);
+    let mut stopped = runtime_test_session("stopped", WORKSPACE, SessionState::Stopped);
     stopped.native_session_id = Some("native-stopped".into());
     stopped.acp_session_title = Some("long title ".repeat(10_000));
-    let lost = runtime_test_session("lost", "workspace", SessionState::Lost);
-    let child = runtime_test_session("child", "workspace", SessionState::Stopped);
+    let lost = runtime_test_session("lost", WORKSPACE, SessionState::Lost);
+    let child = runtime_test_session("child", WORKSPACE, SessionState::Stopped);
     let mut state = mj_core::state::State::default();
     for record in [live, stopped, lost, child] {
+        mj_controller::database::save_session(&record).unwrap();
         state.sessions.insert(record.id.clone(), record);
     }
     state.subagents.insert(
         "child".into(),
         runtime_test_subagent("child", "live").into(),
     );
-    let runtime = test_runtime_state_holding(state);
     // The live session ran `/clear`: its record still names the conversation
-    // from before, and its worker's journal owns the one it is in now.
-    runtime
-        .owner()
-        .install_relay_sessions(["live".to_owned()].into());
-    let mut view = ready_startup_view();
-    view.snapshot
-        .as_mut()
-        .unwrap()
-        .operational
-        .native_session_id = Some("native-live-after-clear".into());
-    runtime.owner().publish_view("live".into(), view);
-    let candidates = runtime.resume_candidates();
+    // from before, and the daemon logged the one it observed the session in
+    // afterwards, as it logs the conversation its record already names.
+    for native_session_id in ["native-live", "native-live-after-clear"] {
+        mj_controller::database::record_native_conversation(
+            "live",
+            mj_core::config::HarnessKind::Codex,
+            native_session_id,
+        )
+        .await
+        .unwrap();
+    }
+    let runtime = test_runtime_state_holding(state);
+    let candidates = runtime.resume_candidates().await.unwrap();
     let ids = candidates
         .candidates
         .iter()
@@ -15713,15 +15720,119 @@ async fn resume_candidates_are_inactive_top_level_sessions_with_every_adopted_na
         stopped.title.chars().count(),
         mj_client::daemon::ResumeCandidate::TITLE_CHARS
     );
-    let adopted = candidates
-        .adopted_native_sessions
-        .iter()
-        .map(|(_, id)| id.as_str())
-        .collect::<BTreeSet<_>>();
     assert_eq!(
-        adopted,
-        BTreeSet::from(["native-live", "native-live-after-clear", "native-stopped"]),
-        "the conversation a live worker's journal owns is adopted as well as the record's"
+        candidates
+            .adopted_native_sessions
+            .iter()
+            .map(|(_, id)| id.as_str())
+            .collect::<Vec<_>>(),
+        ["native-live", "native-live-after-clear", "native-stopped"],
+        "the conversation the daemon logged is adopted once, as well as the record's"
+    );
+}
+
+/// Every view the daemon receives passes through one publication, which is
+/// what makes it the single place a session's conversations are observed: a
+/// relay that opened one conversation and cleared into another lands both in
+/// the store's conversation log, without anything waiting on the writer.
+#[tokio::test]
+async fn an_observed_context_clear_lands_in_the_native_conversation_log() {
+    const NAME: &str = "an_observed_context_clear_lands_in_the_native_conversation_log";
+    let Some(_writer) = startup_prompt_test_store(NAME) else {
+        return;
+    };
+    use mj_core::relay::{
+        RelayCommand, RelayCommandOutcome, RelayObservation, RelayRequest, RelayRequestEnvelope,
+    };
+
+    let root = tempfile::tempdir().unwrap();
+    let mut seed = mj_worker::relay::DurableRelay::open(root.path(), "session-1", "1.0.0").unwrap();
+    seed.record_observation(RelayObservation::SessionOpened {
+        native_session_id: "pre-clear-thread".into(),
+        resumed: true,
+        native_continuity_lost: false,
+        replaced_unused_native_session_id: None,
+    })
+    .unwrap();
+    let opened = seed.operational_state();
+    seed.set_turn_verdict_harness(mj_core::config::HarnessKind::Codex);
+    seed.handle(RelayRequestEnvelope {
+        request_id: "clear-context".into(),
+        protocol_version: mj_core::relay::RELAY_PROTOCOL_VERSION,
+        request: RelayRequest::Submit {
+            command_id: "clear-context".into(),
+            command: RelayCommand::ClearContext,
+        },
+    });
+    assert_eq!(seed.claim_pending_commands(true).unwrap().len(), 1);
+    seed.record_command_completed(
+        "clear-context",
+        RelayCommandOutcome::ContextCleared {
+            native_session_id: "post-clear-thread".into(),
+            memory: None,
+        },
+    )
+    .unwrap();
+    let cleared = seed.operational_state();
+    assert_eq!(
+        opened.native_session_id.as_deref(),
+        Some("pre-clear-thread")
+    );
+    assert_eq!(
+        cleared.native_session_id.as_deref(),
+        Some("post-clear-thread")
+    );
+
+    let record = runtime_test_session(
+        "session-1",
+        mj_core::workspace::DEFAULT_WORKSPACE_ID,
+        SessionState::Running,
+    );
+    mj_controller::database::save_session(&record).unwrap();
+    let state = test_runtime_state();
+    state.owner().edit_sessions(|sessions| {
+        sessions.insert(record.id.clone(), record);
+    });
+    state
+        .owner()
+        .install_relay_sessions(["session-1".to_owned()].into());
+    let view_of = |operational: mj_core::relay::RelayOperationalState| {
+        let mut view = ready_startup_view();
+        view.snapshot.as_mut().unwrap().operational = operational.into();
+        view
+    };
+    for operational in [opened, cleared.clone(), cleared] {
+        state
+            .publish_session("session-1".into(), view_of(operational))
+            .await
+            .unwrap();
+    }
+
+    // The write is queued on the store's writer and never awaited by the
+    // publication, so the log is read until it holds what was observed.
+    let logged = tokio::time::timeout(Duration::from_secs(30), async {
+        loop {
+            let logged = mj_controller::database::session_native_conversations().unwrap();
+            if logged.get("session-1").is_some_and(|conversations| {
+                conversations.len() == 2
+                    && conversations
+                        .iter()
+                        .all(|(harness, _)| *harness == mj_core::config::HarnessKind::Codex)
+            }) {
+                return logged;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("both observed conversations reach the log");
+    assert_eq!(
+        logged["session-1"]
+            .iter()
+            .map(|(_, native_session_id)| native_session_id.as_str())
+            .collect::<BTreeSet<_>>(),
+        BTreeSet::from(["post-clear-thread", "pre-clear-thread"]),
+        "publishing the same projection again logs nothing new"
     );
 }
 
@@ -15839,14 +15950,8 @@ async fn archiving_old_children_needs_no_index_copy_and_preserves_the_parent() {
     let stored = mj_controller::database::load_state().unwrap();
     assert!(!stored.sessions.contains_key(parent_id));
     assert!(!stored.sessions.contains_key(child_id));
-    let rows = mj_controller::sessionwiki::query_rows(
-        "quokka",
-        10,
-        &Default::default(),
-        true,
-        &Default::default(),
-    )
-    .unwrap();
+    let rows =
+        mj_controller::sessionwiki::query_rows("quokka", 10, &Default::default(), true).unwrap();
     assert_eq!(
         rows.iter().map(|row| row.id.as_str()).collect::<Vec<_>>(),
         [parent_id]
