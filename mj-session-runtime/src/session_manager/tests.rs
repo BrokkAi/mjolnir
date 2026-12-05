@@ -3524,6 +3524,13 @@ async fn restored_projection_fences_old_standalone_connection() {
         .unwrap()
         .unwrap();
     crate::database::save_materialized_session(&before).unwrap();
+    // An idle relay returns an empty catch-up page at the same frontier; the
+    // superseded connection must still be rejected before publishing or ACKing.
+    let empty_error = connection.sync_in_place().await.unwrap_err();
+    assert!(
+        empty_error.is::<crate::database::ProjectionSupersededError>(),
+        "{empty_error:#}"
+    );
     relay
         .lock()
         .unwrap()

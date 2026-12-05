@@ -1191,6 +1191,15 @@ impl StandaloneSession {
         let event_count = events.len();
         let transaction_count = event_count.div_ceil(PROJECTION_TRANSACTION_EVENT_BUDGET);
         let started = Instant::now();
+        if events.is_empty() {
+            let session = self.materialized.session_id.clone();
+            let durable_generation = mj_core::runtime::spawn_blocking(move || {
+                crate::database::read_projection_generation_if_present(&session)
+            })
+            .await??
+            .unwrap_or(0);
+            self.check_projection_generation(durable_generation)?;
+        }
         for events in events.chunks(PROJECTION_TRANSACTION_EVENT_BUDGET) {
             let prior_ordinal = self.materialized.applied_event_ordinal;
             let mut health_observations = Vec::new();
