@@ -656,24 +656,7 @@ pub fn quota_move_fingerprint(
     })?;
     let continuation = &operational.continuation;
     ensure!(
-        !continuation.quota_suppressed
-            && continuation.user_command_id.is_some()
-            && operational.assessment.as_ref().is_some_and(|assessment| {
-                assessment.current()
-                    && assessment.action == Some(mj_core::assessment::Action::RecoverQuota)
-                    && !operational
-                        .recorded_handbacks
-                        .iter()
-                        .any(|handback| handback.answers(&assessment.turn_id))
-                    && continuation.completed_command_id.as_ref() == Some(&assessment.turn_id)
-                    && !continuation
-                        .quota_recovery
-                        .as_ref()
-                        .is_some_and(|recovery| {
-                            recovery.submitted
-                                && recovery.completed_command_id == assessment.turn_id
-                        })
-            }),
+        mj_core::state::move_machine::quota_recovery_is_current(operational),
         "quota Move assessment was superseded"
     );
     digest(&(

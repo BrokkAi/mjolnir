@@ -1267,20 +1267,32 @@ fn unfenced_cancel_leaves_child_admission_closed_mutant() {
     );
 }
 
+// Child handback can win before preflight or after preflight but before the
+// continuation reaches the worker. Both decisions are production-called.
 #[derive(Clone, Debug, Hash, PartialEq, Eq)]
 struct HandbackState {
     handed_back: bool,
+    checked: bool,
+    admitted: bool,
     submitted: bool,
     settled: bool,
+    stale_preflight: bool,
     lost_handback: bool,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum HandbackAction {
     Handback,
+    Check,
     Submit,
 }
+#[derive(Clone, Copy)]
+enum HandbackMutant {
+    None,
+    IgnorePreflight,
+    RejectSettlement,
+}
 struct HandbackModel {
-    mutant: bool,
+    mutant: HandbackMutant,
 }
 impl Model for HandbackModel {
     type State = HandbackState;
@@ -1288,8 +1300,11 @@ impl Model for HandbackModel {
     fn init_states(&self) -> Vec<Self::State> {
         vec![HandbackState {
             handed_back: false,
+            checked: false,
+            admitted: false,
             submitted: false,
             settled: false,
+            stale_preflight: false,
             lost_handback: false,
         }]
     }
@@ -1297,7 +1312,10 @@ impl Model for HandbackModel {
         if !s.handed_back && !s.settled {
             actions.push(HandbackAction::Handback);
         }
-        if !s.submitted {
+        if !s.checked {
+            actions.push(HandbackAction::Check);
+        }
+        if s.admitted && !s.submitted {
             actions.push(HandbackAction::Submit);
         }
     }
@@ -1305,11 +1323,40 @@ impl Model for HandbackModel {
         let mut n = s.clone();
         match action {
             HandbackAction::Handback => n.handed_back = true,
+            HandbackAction::Check => {
+                let mut operational =
+                    crate::relay::RelaySnapshot::new("s".into()).operational_state();
+                operational.continuation.user_command_id = Some("request".into());
+                operational.continuation.completed_command_id = Some("request".into());
+                let mut assessment = crate::assessment::TurnAssessment::pending(
+                    "request".into(),
+                    17,
+                    1,
+                    crate::activity::verdict::CompletionEvidence::bounded("QuotaLimit", None),
+                );
+                assessment.status = crate::assessment::Status::Deferred;
+                assessment.action = Some(crate::assessment::Action::RecoverQuota);
+                operational.assessment = Some(std::sync::Arc::new(assessment));
+                if s.handed_back && !matches!(self.mutant, HandbackMutant::IgnorePreflight) {
+                    operational
+                        .recorded_handbacks
+                        .push(crate::subagent::SubagentHandback {
+                            command_id: "request".into(),
+                            message: "done".into(),
+                            recorded_at_ms: 2,
+                        });
+                }
+                n.admitted = quota_recovery_is_current(&operational);
+                n.stale_preflight = s.handed_back && n.admitted;
+                n.checked = true;
+                n.settled = !n.admitted;
+            }
             HandbackAction::Submit => {
                 n.submitted = true;
                 if s.handed_back {
+                    let child = !matches!(self.mutant, HandbackMutant::RejectSettlement);
                     let settled = child_handback_superseded_continuation(
-                        !self.mutant,
+                        child,
                         Some(crate::relay::RelayErrorCode::InvalidRequest),
                     );
                     n.lost_handback = !settled;
@@ -1324,6 +1371,10 @@ impl Model for HandbackModel {
     fn properties(&self) -> Vec<Property<Self>> {
         vec![
             Property::always(
+                "handback_invalidates_quota_preflight",
+                |_, s: &HandbackState| !s.stale_preflight,
+            ),
+            Property::always(
                 "handback_can_supersede_child_continuation",
                 |_, s: &HandbackState| !s.lost_handback,
             ),
@@ -1334,8 +1385,10 @@ impl Model for HandbackModel {
     }
 }
 #[test]
-fn child_handback_supersedes_quota_continuation_model() {
-    let model = HandbackModel { mutant: false };
+fn child_handback_and_move_continuation_model() {
+    let model = HandbackModel {
+        mutant: HandbackMutant::None,
+    };
     crate::model_check::assert_acyclic(&model);
     let checker = model.checker().spawn_bfs().join();
     println!(
@@ -1346,8 +1399,26 @@ fn child_handback_supersedes_quota_continuation_model() {
     checker.assert_properties();
 }
 #[test]
+fn child_handback_ignored_in_quota_preflight_mutant() {
+    let checker = HandbackModel {
+        mutant: HandbackMutant::IgnorePreflight,
+    }
+    .checker()
+    .spawn_bfs()
+    .join();
+    println!(
+        "{:?}",
+        checker.assert_any_discovery("handback_invalidates_quota_preflight")
+    );
+}
+#[test]
 fn child_handback_rejection_fails_move_mutant() {
-    let checker = HandbackModel { mutant: true }.checker().spawn_bfs().join();
+    let checker = HandbackModel {
+        mutant: HandbackMutant::RejectSettlement,
+    }
+    .checker()
+    .spawn_bfs()
+    .join();
     println!(
         "{:?}",
         checker.assert_any_discovery("handback_can_supersede_child_continuation")

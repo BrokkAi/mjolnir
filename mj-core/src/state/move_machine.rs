@@ -560,3 +560,25 @@ pub fn child_handback_superseded_continuation(
 ) -> bool {
     child && rejection == Some(crate::relay::RelayErrorCode::InvalidRequest)
 }
+
+/// Quota continuation cannot start after its child turn handed back.
+pub fn quota_recovery_is_current(operational: &crate::relay::RelayOperationalState) -> bool {
+    let continuation = &operational.continuation;
+    !continuation.quota_suppressed
+        && continuation.user_command_id.is_some()
+        && operational.assessment.as_ref().is_some_and(|assessment| {
+            assessment.current()
+                && assessment.action == Some(crate::assessment::Action::RecoverQuota)
+                && !operational
+                    .recorded_handbacks
+                    .iter()
+                    .any(|handback| handback.answers(&assessment.turn_id))
+                && continuation.completed_command_id.as_ref() == Some(&assessment.turn_id)
+                && !continuation
+                    .quota_recovery
+                    .as_ref()
+                    .is_some_and(|recovery| {
+                        recovery.submitted && recovery.completed_command_id == assessment.turn_id
+                    })
+        })
+}
