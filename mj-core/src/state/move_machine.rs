@@ -204,7 +204,14 @@ pub enum Event<'a> {
     RestoreStarted,
     DestinationStarting,
     CancellationRequested,
+    DestinationIdentified {
+        session: &'a crate::state::SessionRecord,
+    },
     DestinationReady,
+    DestinationStorePinned {
+        store_id: &'a str,
+    },
+    QueueAdmissionFinished,
     SourceRetired,
     QueueAdmitted,
     Completed,
@@ -246,6 +253,14 @@ pub fn step(operation: &mut crate::state::MoveOperation, event: Event<'_>) {
         Event::RestoreStarted => operation.phase = MovePhase::Restoring,
         Event::DestinationStarting => operation.phase = MovePhase::DestinationStarting,
         Event::CancellationRequested => operation.cancellation_requested = true,
+        Event::DestinationIdentified { session } => {
+            operation.destination_target = session.target.clone().map(|target| *target);
+            operation.destination_native_session_id = session.native_session_id.clone();
+        }
+        Event::DestinationStorePinned { store_id } => {
+            operation.destination_store_id = Some(store_id.to_owned());
+        }
+        Event::QueueAdmissionFinished => operation.queue_admission_finished = true,
         Event::DestinationReady => {
             operation.phase = MovePhase::DestinationOwns;
             operation.queue_admission_started = true;
@@ -322,6 +337,29 @@ pub fn cancellation_is_recordable(phase: &str, in_place: bool, fenced: bool) -> 
         phase.is_active() || (phase == MovePhase::Failed && in_place && fenced)
     } else {
         serde_json::from_value::<LegacyMovePhase>(value).is_ok_and(LegacyMovePhase::is_active)
+    }
+}
+
+/// Admission must use the same relay store after its identity is durable.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DestinationStoreDecision {
+    Missing,
+    Changed,
+    AlreadyPinned,
+    Pin,
+}
+
+pub fn destination_store_decision(
+    expected: Option<&str>,
+    observed: Option<&str>,
+) -> DestinationStoreDecision {
+    match (expected, observed) {
+        (_, None) => DestinationStoreDecision::Missing,
+        (Some(expected), Some(observed)) if expected != observed => {
+            DestinationStoreDecision::Changed
+        }
+        (Some(_), Some(_)) => DestinationStoreDecision::AlreadyPinned,
+        (None, Some(_)) => DestinationStoreDecision::Pin,
     }
 }
 

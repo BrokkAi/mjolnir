@@ -366,7 +366,10 @@ pub(super) fn resolve_cancelled_move_for_close_with(
             && !operation.queue_admission_started,
         "superseded Move no longer permits close settlement"
     );
-    operation.queue_admission_finished = true;
+    mj_core::state::move_machine::step(
+        &mut operation,
+        mj_core::state::move_machine::Event::QueueAdmissionFinished,
+    );
     operation.updated_at = updated_at.to_owned();
     connection.execute(
         "UPDATE session_moves SET operation_json=?2, close_requested_operation_id=NULL WHERE session_id=?1",

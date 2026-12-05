@@ -1590,6 +1590,7 @@ struct CompositeState {
     queue_admitted: bool,
     queue_store_mask: u8,
     queue_ack_lost: bool,
+    destination_store_recreated: bool,
     destination_store: u8,
     target_retry_seen: bool,
     queue_retry_seen: bool,
@@ -1622,6 +1623,7 @@ enum CompositeAction {
     Retire,
     Queue,
     QueueAckLost,
+    RecreateDestinationStore,
     RetryDifferentTarget,
     RetryDifferentQueue,
     Complete,
@@ -1705,6 +1707,7 @@ impl Model for CompositeModel {
                 queue_admitted: false,
                 queue_store_mask: 0,
                 queue_ack_lost: false,
+                destination_store_recreated: false,
                 destination_store: 1,
                 target_retry_seen: false,
                 queue_retry_seen: false,
@@ -1803,6 +1806,8 @@ impl Model for CompositeModel {
                 actions.push(CompositeAction::Queue);
                 if !s.queue_ack_lost {
                     actions.push(CompositeAction::QueueAckLost);
+                } else if !s.destination_store_recreated {
+                    actions.push(CompositeAction::RecreateDestinationStore);
                 }
             }
             6 => actions.push(CompositeAction::Complete),
@@ -1860,6 +1865,17 @@ impl Model for CompositeModel {
                 n.stage = Self::stage(op.phase);
             }
             CompositeAction::Queue => {
+                let observed = if s.destination_store_recreated {
+                    "second"
+                } else {
+                    "first"
+                };
+                if destination_store_decision(Some("first"), Some(observed))
+                    == DestinationStoreDecision::Changed
+                {
+                    n.stage = 9; // explicit retry after relay-store replacement
+                    return Some(n);
+                }
                 if op.quota_stop_reason.is_some() && s.handback_recorded {
                     n.handback_lost = !child_handback_superseded_continuation(
                         true,
@@ -1884,6 +1900,7 @@ impl Model for CompositeModel {
                 n.queue_store_mask |= 1 << (s.destination_store - 1);
                 n.queue_ack_lost = true;
             }
+            CompositeAction::RecreateDestinationStore => n.destination_store_recreated = true,
             CompositeAction::RetryDifferentTarget => {
                 let mut requested = op.selection.clone();
                 requested.target_template_id = Some("other".into());
@@ -2679,6 +2696,7 @@ impl Model for SequenceModel {
                         | CompositeAction::Retire
                         | CompositeAction::Queue
                         | CompositeAction::QueueAckLost
+                        | CompositeAction::RecreateDestinationStore
                         | CompositeAction::ChildHandback
                         | CompositeAction::Suspend
                         | CompositeAction::Restart
@@ -3104,5 +3122,149 @@ fn composed_wrong_acceptance_consent_mutant() {
     println!(
         "{:?}",
         checker.assert_any_discovery("capture_has_exact_accepted_consent")
+    );
+}
+
+#[derive(Clone, Debug, Hash, PartialEq, Eq)]
+struct QueueStoreState {
+    pinned: bool,
+    admitted: u8,
+    ack_lost: bool,
+    recreated: bool,
+    crashed: bool,
+    settled: bool,
+    refused: bool,
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum QueueStoreAction {
+    Pin,
+    Submit,
+    SubmitAckLost,
+    Recreate,
+    Crash,
+    Retry,
+}
+struct QueueStoreModel {
+    allow_changed_store: bool,
+}
+impl Model for QueueStoreModel {
+    type State = QueueStoreState;
+    type Action = QueueStoreAction;
+
+    fn init_states(&self) -> Vec<Self::State> {
+        vec![QueueStoreState {
+            pinned: false,
+            admitted: 0,
+            ack_lost: false,
+            recreated: false,
+            crashed: false,
+            settled: false,
+            refused: false,
+        }]
+    }
+
+    fn actions(&self, s: &Self::State, actions: &mut Vec<Self::Action>) {
+        if s.settled {
+            return;
+        }
+        if !s.crashed {
+            actions.push(QueueStoreAction::Crash);
+        }
+        if !s.pinned {
+            actions.push(QueueStoreAction::Pin);
+        } else if s.admitted == 0 {
+            actions.push(QueueStoreAction::Submit);
+            actions.push(QueueStoreAction::SubmitAckLost);
+        } else if s.ack_lost {
+            if !s.recreated {
+                actions.push(QueueStoreAction::Recreate);
+            }
+            actions.push(QueueStoreAction::Retry);
+        }
+    }
+
+    fn next_state(&self, s: &Self::State, action: Self::Action) -> Option<Self::State> {
+        let mut n = s.clone();
+        let mut op = operation("original");
+        op.destination_store_id = s.pinned.then(|| "first".to_owned());
+        match action {
+            QueueStoreAction::Pin => {
+                assert_eq!(
+                    destination_store_decision(None, Some("first")),
+                    DestinationStoreDecision::Pin
+                );
+                step(&mut op, Event::DestinationStorePinned { store_id: "first" });
+                n.pinned = op.destination_store_id.as_deref() == Some("first");
+            }
+            QueueStoreAction::Submit | QueueStoreAction::SubmitAckLost => {
+                n.admitted |= 1;
+                n.ack_lost = action == QueueStoreAction::SubmitAckLost;
+                n.settled = !n.ack_lost;
+            }
+            QueueStoreAction::Recreate => n.recreated = true,
+            QueueStoreAction::Crash => n.crashed = true,
+            QueueStoreAction::Retry => {
+                let observed = if s.recreated { "second" } else { "first" };
+                let mut decision =
+                    destination_store_decision(op.destination_store_id.as_deref(), Some(observed));
+                if self.allow_changed_store && decision == DestinationStoreDecision::Changed {
+                    decision = DestinationStoreDecision::AlreadyPinned;
+                }
+                if decision == DestinationStoreDecision::AlreadyPinned {
+                    n.admitted |= if s.recreated { 2 } else { 1 };
+                    step(&mut op, Event::QueueAdmissionFinished);
+                    n.settled = op.queue_admission_finished;
+                } else {
+                    n.refused = true;
+                    n.settled = true; // explicit retry after operator repair
+                }
+            }
+        }
+        Some(n)
+    }
+
+    fn properties(&self) -> Vec<Property<Self>> {
+        vec![
+            Property::always(
+                "queue_admitted_to_at_most_one_store",
+                |_, s: &QueueStoreState| s.admitted.count_ones() <= 1,
+            ),
+            Property::always(
+                "successful_queue_has_one_store",
+                |_, s: &QueueStoreState| !s.settled || s.refused || s.admitted.count_ones() == 1,
+            ),
+            Property::always("terminal_is_settled", |model, s: &QueueStoreState| {
+                !crate::model_check::is_terminal(model, s) || s.settled
+            }),
+        ]
+    }
+}
+
+#[test]
+fn lost_queue_ack_and_recreated_store_model() {
+    let model = QueueStoreModel {
+        allow_changed_store: false,
+    };
+    crate::model_check::assert_acyclic(&model);
+    let checker = model.checker().spawn_bfs().join();
+    println!(
+        "{} states ({} unique)",
+        checker.state_count(),
+        checker.unique_state_count()
+    );
+    checker.assert_properties();
+}
+
+#[test]
+fn changed_store_after_lost_queue_ack_mutant() {
+    let checker = QueueStoreModel {
+        allow_changed_store: true,
+    }
+    .checker()
+    .spawn_bfs()
+    .join();
+    println!(
+        "{:?}",
+        checker.assert_any_discovery("queue_admitted_to_at_most_one_store")
     );
 }

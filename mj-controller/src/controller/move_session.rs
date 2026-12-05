@@ -169,8 +169,10 @@ pub fn move_destination_before_close(
     {
         return Ok(None);
     }
-    operation.destination_target = session.target.clone().map(|target| *target);
-    operation.destination_native_session_id = session.native_session_id.clone();
+    mj_core::state::move_machine::step(
+        &mut operation,
+        mj_core::state::move_machine::Event::DestinationIdentified { session },
+    );
     operation.updated_at = now();
     Ok(Some(operation))
 }
@@ -3676,8 +3678,7 @@ impl Controller {
                     ensure!(Some(&session.last_profile) == operation.selection.profile_id.as_ref()
                         && Some(&session.target_template_id) == operation.selection.target_template_id.as_ref(),
                         "ready destination does not match the move intent");
-                    operation.destination_target = session.target.clone().map(|v| *v);
-                    operation.destination_native_session_id = session.native_session_id.clone();
+                    mj_core::state::move_machine::step(&mut operation, mj_core::state::move_machine::Event::DestinationIdentified { session: &session });
                     mj_core::state::move_machine::step(&mut operation, mj_core::state::move_machine::Event::DestinationReady);
                     crate::database::commit_move_destination_owns(&operation, &session)?;
                     self.retire_move_source_if_needed(&mut operation, executor)?;
@@ -4959,8 +4960,7 @@ impl Controller {
                 return Err(err);
             }
             let destination = self.state.sessions[&id].clone();
-            operation.destination_target = destination.target.clone().map(|v| *v);
-            operation.destination_native_session_id = destination.native_session_id.clone();
+            mj_core::state::move_machine::step(operation, mj_core::state::move_machine::Event::DestinationIdentified { session: &destination });
             // Single-transaction commit point: DestinationOwns + session placement.
             mj_core::state::move_machine::step(operation, mj_core::state::move_machine::Event::DestinationReady);
             operation.updated_at = now();
@@ -5146,16 +5146,30 @@ impl Controller {
             let pin_store = |operation: &mut MoveOperation,
                              store_id: Option<String>|
              -> Result<()> {
-                let store_id = store_id.context("destination worker does not expose its durable store identity; upgrade the worker before admitting queued work")?;
-                if let Some(expected) = &operation.destination_store_id {
-                    ensure!(
-                        *expected == store_id,
+                use mj_core::state::move_machine::{
+                    DestinationStoreDecision, destination_store_decision,
+                };
+                match destination_store_decision(
+                    operation.destination_store_id.as_deref(),
+                    store_id.as_deref(),
+                ) {
+                    DestinationStoreDecision::Missing => bail!(
+                        "destination worker does not expose its durable store identity; upgrade the worker before admitting queued work"
+                    ),
+                    DestinationStoreDecision::Changed => bail!(
                         "destination relay storage was replaced; refusing to replay potentially executed work"
-                    );
-                } else {
-                    // No command can be admitted until this identity is durable.
-                    operation.destination_store_id = Some(store_id);
-                    crate::database::save_move_operation(operation)?;
+                    ),
+                    DestinationStoreDecision::AlreadyPinned => {}
+                    DestinationStoreDecision::Pin => {
+                        // No command can be admitted until this identity is durable.
+                        mj_core::state::move_machine::step(
+                            operation,
+                            mj_core::state::move_machine::Event::DestinationStorePinned {
+                                store_id: store_id.as_deref().expect("store selected for pinning"),
+                            },
+                        );
+                        crate::database::save_move_operation(operation)?;
+                    }
                 }
                 Ok(())
             };
@@ -5278,7 +5292,10 @@ impl Controller {
                 relay.submit_accepted(command_id, command).await?;
             }
         }
-        operation.queue_admission_finished = true;
+        mj_core::state::move_machine::step(
+            operation,
+            mj_core::state::move_machine::Event::QueueAdmissionFinished,
+        );
         crate::database::finish_move_queue_admission(operation)?;
         restore_move_queue_hold(operation);
         let queue_sentence = if operation.queue == ResumeQueueDisposition::Discard {
