@@ -1066,6 +1066,7 @@ async fn launch_daemon(
                     &runtime_dir,
                     &log_path,
                     oom_support.service,
+                    Some(&DataLayout::current().daemon_launch_waiter_lock(&launch_id)),
                 )?;
                 let observation = match &outcome {
                     WaiterServiceOutcome::Accepted { .. } => {
@@ -1567,6 +1568,25 @@ enum WaiterServiceOutcome {
 }
 
 #[cfg(target_os = "linux")]
+fn waiter_launch_is_unclaimed(path: &Path) -> bool {
+    let Ok(file) = OpenOptions::new().read(true).write(true).open(path) else {
+        return false;
+    };
+    if file.try_lock().is_err() {
+        return false;
+    }
+    let unclaimed = file.metadata().is_ok_and(|metadata| metadata.len() == 0);
+    let _ = file.unlock();
+    unclaimed
+}
+
+#[cfg(target_os = "linux")]
+struct WaiterServiceSettings {
+    oom_policy: bool,
+    timeouts: (Duration, Duration),
+}
+
+#[cfg(target_os = "linux")]
 fn launch_waiter_service(
     waiter: &std::process::Command,
     login_environment: Option<&mj_harness_install::login_environment::Environment>,
@@ -1574,6 +1594,7 @@ fn launch_waiter_service(
     runtime_dir: &Path,
     log_path: &Path,
     oom_policy: bool,
+    waiter_lock: Option<&Path>,
 ) -> Result<WaiterServiceOutcome> {
     launch_waiter_service_with_timeouts(
         waiter,
@@ -1581,8 +1602,11 @@ fn launch_waiter_service(
         systemd_run,
         runtime_dir,
         log_path,
-        oom_policy,
-        (SYSTEMD_START_TIMEOUT, SYSTEMD_QUERY_TIMEOUT),
+        WaiterServiceSettings {
+            oom_policy,
+            timeouts: (SYSTEMD_START_TIMEOUT, SYSTEMD_QUERY_TIMEOUT),
+        },
+        waiter_lock,
     )
 }
 
@@ -1593,12 +1617,12 @@ fn launch_waiter_service_with_timeouts(
     systemd_run: &Path,
     runtime_dir: &Path,
     log_path: &Path,
-    oom_policy: bool,
-    timeouts: (Duration, Duration),
+    settings: WaiterServiceSettings,
+    waiter_lock: Option<&Path>,
 ) -> Result<WaiterServiceOutcome> {
     use std::ffi::OsString;
     use std::process::Command;
-    let (start_timeout, query_timeout) = timeouts;
+    let (start_timeout, query_timeout) = settings.timeouts;
 
     let mut environment = service_environment(login_environment, runtime_dir);
     let mut removed = Vec::new();
@@ -1631,7 +1655,7 @@ fn launch_waiter_service_with_timeouts(
         .arg(format!("--unit={unit}"))
         .arg(format!("--description=Mjolnir daemon waiter ({instance})"))
         .args(["-p", "KillMode=process", "-p", "Type=exec"]);
-    if oom_policy {
+    if settings.oom_policy {
         command.args(["-p", "OOMPolicy=continue"]);
     }
     // The service also receives the user manager's environment. Pass values
@@ -1699,10 +1723,16 @@ fn launch_waiter_service_with_timeouts(
                 environment: service_control_environment(&environment),
             });
         }
-        if matches!(state, Ok(Some(false))) {
+        if matches!(state, Ok(Some(false))) && waiter_lock.is_none_or(waiter_launch_is_unclaimed) {
             let reason = String::from_utf8_lossy(&result.stderr).into_owned();
             tracing::warn!(%reason, "daemon waiter service was not accepted; trying detached launch");
             return Ok(WaiterServiceOutcome::Rejected { reason });
+        }
+        if matches!(state, Ok(Some(false))) {
+            tracing::warn!(
+                unit,
+                "daemon waiter service already claimed or cannot verify its launch; waiting for its outcome"
+            );
         }
         // A failed or ambiguous acknowledgement cannot prove that
         // systemd did not accept the launch. Keep waiting without racing an
@@ -6323,6 +6353,7 @@ esac
             directory.path(),
             &log,
             true,
+            None,
         )
         .unwrap();
         let WaiterServiceOutcome::Accepted {
@@ -6389,6 +6420,7 @@ esac
             directory.path(),
             &log,
             false,
+            None,
         )
         .unwrap() else {
             panic!("expected an accepted service")
@@ -6453,6 +6485,7 @@ esac
                 dir.path(),
                 &dir.path().join("log"),
                 false,
+                None,
             )
             .unwrap();
             assert_eq!(
@@ -6478,6 +6511,7 @@ esac
                     dir.path(),
                     &dir.path().join("log"),
                     false,
+                    None,
                 )
                 .unwrap(),
                 WaiterServiceOutcome::Unknown { .. }
@@ -6494,6 +6528,7 @@ esac
                     dir.path(),
                     &dir.path().join("log"),
                     false,
+                    None,
                 )
                 .unwrap(),
                 WaiterServiceOutcome::Unknown { .. }
@@ -6510,6 +6545,7 @@ esac
                     dir.path(),
                     &dir.path().join("log"),
                     false,
+                    None,
                 )
                 .unwrap(),
                 WaiterServiceOutcome::Unknown { .. }
@@ -6526,12 +6562,73 @@ esac
                     dir.path(),
                     &dir.path().join("log"),
                     false,
+                    None,
                 )
                 .unwrap(),
                 WaiterServiceOutcome::Unknown { .. }
             ),
             "query spawn failure must stay accepted"
         );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn failed_service_falls_back_only_if_waiter_launch_is_unclaimed() {
+        use std::os::unix::fs::PermissionsExt;
+        const CHILD: &str = "MJ_TEST_SERVICE_LAUNCH_CLAIM";
+        const TEST: &str =
+            "daemon::tests::failed_service_falls_back_only_if_waiter_launch_is_unclaimed";
+        if crate::test_support::rerun_in_isolated_child(CHILD, TEST) {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let run = dir.path().join("systemd-run");
+        let ctl = dir.path().join("systemctl");
+        let state = dir.path().join("state");
+        let lock = dir.path().join("waiter.lock");
+        fs::write(&run, "#!/bin/sh\nexit 1\n").unwrap();
+        fs::write(&ctl, "#!/bin/sh\n/bin/cat \"$MJ_TEST_UNIT_STATE\"\n").unwrap();
+        for path in [&run, &ctl] {
+            fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let mut environment = mj_harness_install::login_environment::Environment::new();
+        environment.insert("PATH".into(), dir.path().to_string_lossy().into_owned());
+        environment.insert(
+            "MJ_TEST_UNIT_STATE".into(),
+            state.to_string_lossy().into_owned(),
+        );
+        let mut waiter = std::process::Command::new("/bin/true");
+        waiter.current_dir(dir.path());
+        let launch = || {
+            launch_waiter_service_with_timeouts(
+                &waiter,
+                Some(&environment),
+                &run,
+                dir.path(),
+                &dir.path().join("log"),
+                WaiterServiceSettings {
+                    oom_policy: false,
+                    timeouts: (Duration::from_secs(2), Duration::from_secs(2)),
+                },
+                Some(&lock),
+            )
+            .unwrap()
+        };
+        for reply in [
+            "LoadState=loaded\nActiveState=inactive\nJob=\n",
+            "LoadState=not-found\nActiveState=inactive\nJob=\n",
+        ] {
+            fs::write(&state, reply).unwrap();
+            fs::write(&lock, "").unwrap();
+            assert!(matches!(launch(), WaiterServiceOutcome::Rejected { .. }));
+            let held = mj_core::file_lock::FileLock::acquire_blocking(&lock).unwrap();
+            assert!(matches!(launch(), WaiterServiceOutcome::Unknown { .. }));
+            drop(held);
+            fs::write(&lock, "123\n").unwrap();
+            assert!(matches!(launch(), WaiterServiceOutcome::Unknown { .. }));
+            fs::remove_file(&lock).unwrap();
+            assert!(matches!(launch(), WaiterServiceOutcome::Unknown { .. }));
+        }
     }
 
     #[cfg(target_os = "linux")]
@@ -6682,8 +6779,11 @@ esac
             &run,
             dir.path(),
             &dir.path().join("log"),
-            false,
-            (timeout, timeout),
+            WaiterServiceSettings {
+                oom_policy: false,
+                timeouts: (timeout, timeout),
+            },
+            None,
         )
         .unwrap();
         assert!(matches!(outcome, WaiterServiceOutcome::Unknown { .. }));
@@ -6700,8 +6800,11 @@ esac
             &run,
             dir.path(),
             &dir.path().join("log"),
-            false,
-            (timeout, timeout),
+            WaiterServiceSettings {
+                oom_policy: false,
+                timeouts: (timeout, timeout),
+            },
+            None,
         )
         .unwrap();
         assert!(matches!(outcome, WaiterServiceOutcome::Unknown { .. }));
@@ -6717,8 +6820,11 @@ esac
             &run,
             dir.path(),
             &dir.path().join("log"),
-            false,
-            (timeout, timeout),
+            WaiterServiceSettings {
+                oom_policy: false,
+                timeouts: (timeout, timeout),
+            },
+            None,
         )
         .unwrap();
         assert!(matches!(
@@ -6894,6 +7000,7 @@ esac
                 dir.path(),
                 &dir.path().join("log"),
                 false,
+                None,
             )
             .unwrap()
             else {
@@ -6951,6 +7058,7 @@ esac
             dir.path(),
             &dir.path().join("log"),
             false,
+            None,
         )
         .unwrap();
         let args = fs::read_to_string(capture).unwrap();
