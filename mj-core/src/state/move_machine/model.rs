@@ -1593,9 +1593,9 @@ struct CompositeState {
     cancel_requested: bool,
     teardown_confirmed: bool,
     restarted_without_teardown: bool,
-    suspend_waiting: bool,
-    suspend_done: bool,
-    suspend_seen: bool,
+    lifecycle_waiting: bool,
+    lifecycle_done: bool,
+    lifecycle_seen: bool,
     draining: bool,
     drain_seen: bool,
     recovering: bool,
@@ -1622,8 +1622,12 @@ enum CompositeAction {
     CleanupOk,
     CleanupUncertain,
     Suspend,
+    Restart,
+    Destroy,
+    ChildHandback,
+    RetainCancelledDestination,
     Drain,
-    FinishSuspend,
+    FinishLifecycle,
     Crash,
     Recover,
 }
@@ -1695,9 +1699,9 @@ impl Model for CompositeModel {
             cancel_requested: false,
             teardown_confirmed: false,
             restarted_without_teardown: false,
-            suspend_waiting: false,
-            suspend_done: false,
-            suspend_seen: false,
+            lifecycle_waiting: false,
+            lifecycle_done: false,
+            lifecycle_seen: false,
             draining: false,
             drain_seen: false,
             recovering: false,
@@ -1729,10 +1733,13 @@ impl Model for CompositeModel {
         if !s.drain_seen && s.stage < 7 {
             actions.push(CompositeAction::Drain);
         }
-        if !s.suspend_seen && s.stage < 7 {
+        if !s.lifecycle_seen && s.stage < 7 {
             actions.push(CompositeAction::Suspend);
+            actions.push(CompositeAction::Restart);
+            actions.push(CompositeAction::Destroy);
+            actions.push(CompositeAction::ChildHandback);
         }
-        if !s.cancel_requested && s.stage < 4 {
+        if !s.cancel_requested && s.stage < 7 {
             actions.push(CompositeAction::Cancel);
         }
         if s.queue_started && !s.target_retry_seen && (s.stage <= 6 || s.stage == 9) {
@@ -1741,8 +1748,8 @@ impl Model for CompositeModel {
         if s.queue_started && !s.queue_retry_seen && (s.stage <= 6 || s.stage == 9) {
             actions.push(CompositeAction::RetryDifferentQueue);
         }
-        if s.suspend_waiting && !s.suspend_done && s.stage >= 7 {
-            actions.push(CompositeAction::FinishSuspend);
+        if s.lifecycle_waiting && !s.lifecycle_done && s.stage >= 7 {
+            actions.push(CompositeAction::FinishLifecycle);
         }
         if s.cancel_requested && s.stage < 4 {
             if s.source_reachable && s.destination_reachable {
@@ -1750,6 +1757,13 @@ impl Model for CompositeModel {
             }
             if s.destination_running {
                 actions.push(CompositeAction::CleanupUncertain);
+            }
+            return;
+        }
+        if s.cancel_requested && (4..7).contains(&s.stage) {
+            actions.push(CompositeAction::RetainCancelledDestination);
+            if s.stage == 6 {
+                actions.push(CompositeAction::Complete);
             }
             return;
         }
@@ -1866,18 +1880,47 @@ impl Model for CompositeModel {
             CompositeAction::CleanupUncertain => {
                 n.stage = 9;
             }
-            CompositeAction::Suspend => {
-                n.suspend_seen = true;
+            CompositeAction::Suspend
+            | CompositeAction::Restart
+            | CompositeAction::Destroy
+            | CompositeAction::ChildHandback => {
+                n.lifecycle_seen = true;
                 if !s.draining {
-                    let admission = admit_contended(false, true, true, false, false, true);
-                    n.suspend_waiting = admission == ContendedAdmission::Wait;
+                    let request = match action {
+                        CompositeAction::Suspend => LifecycleRequest::Suspend,
+                        CompositeAction::Restart => LifecycleRequest::Restart,
+                        CompositeAction::Destroy => LifecycleRequest::ForceDestroy,
+                        CompositeAction::ChildHandback => LifecycleRequest::ChildHandback,
+                        _ => unreachable!(),
+                    };
+                    let admission = admit(AdmissionInput {
+                        request,
+                        identical: false,
+                        person: request != LifecycleRequest::ChildHandback,
+                        first: true,
+                        active_automatic: false,
+                        active_committed: false,
+                    });
+                    n.lifecycle_waiting = matches!(
+                        admission,
+                        ContendedAdmission::Wait
+                            | ContendedAdmission::Preempt
+                            | ContendedAdmission::Refuse
+                    );
+                    if admission == ContendedAdmission::Preempt {
+                        n.cancel_requested = true;
+                    }
                 }
+            }
+            CompositeAction::RetainCancelledDestination => {
+                step(&mut op, Event::Failed { cancelled: true });
+                n.stage = 9;
             }
             CompositeAction::Drain => {
                 n.draining = true;
                 n.drain_seen = true;
             }
-            CompositeAction::FinishSuspend => n.suspend_done = true,
+            CompositeAction::FinishLifecycle => n.lifecycle_done = true,
             CompositeAction::Crash => {
                 n.crashed = true;
                 n.recovering = true;
@@ -1937,7 +1980,7 @@ impl Model for CompositeModel {
             }),
             Property::always("terminal_is_settled", |model, s: &CompositeState| {
                 !crate::model_check::is_terminal(model, s)
-                    || (matches!(s.stage, 7..=9) && (!s.suspend_waiting || s.suspend_done))
+                    || (matches!(s.stage, 7..=9) && (!s.lifecycle_waiting || s.lifecycle_done))
             }),
         ]
     }
@@ -2319,8 +2362,14 @@ impl Model for InPlaceModel {
             InPlaceAction::Cancel => n.cancelled = true,
             InPlaceAction::Restart => {
                 n.restart_seen = true;
-                n.restart_waiting = admit_contended(false, true, true, false, false, true)
-                    == ContendedAdmission::Wait;
+                n.restart_waiting = admit(AdmissionInput {
+                    request: LifecycleRequest::Restart,
+                    identical: false,
+                    person: true,
+                    first: true,
+                    active_automatic: false,
+                    active_committed: true,
+                }) == ContendedAdmission::Wait;
             }
             InPlaceAction::FinishRestart => n.restart_done = true,
         }
@@ -2562,7 +2611,14 @@ impl Model for SequenceModel {
             SequenceAction::RequestSuccessor => {
                 if s.cross.stage < 7 {
                     assert_eq!(
-                        admit_contended(false, true, true, false, false, true),
+                        admit(AdmissionInput {
+                            request: LifecycleRequest::Move,
+                            identical: false,
+                            person: true,
+                            first: true,
+                            active_automatic: false,
+                            active_committed: true
+                        }),
                         ContendedAdmission::Wait
                     );
                 }

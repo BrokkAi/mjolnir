@@ -287,21 +287,51 @@ pub enum ContendedAdmission {
     Wait,
 }
 
-pub fn admit_contended(
-    identical: bool,
-    person: bool,
-    first: bool,
-    preempt: bool,
-    active_automatic: bool,
-    active_committed: bool,
-) -> ContendedAdmission {
-    if identical {
+/// The lifecycle requests that can contend with a Move on one session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LifecycleRequest {
+    Move,
+    Suspend,
+    Restart,
+    ForceDestroy,
+    DestroyStopped,
+    StopSubagent,
+    ChildHandback,
+    Other,
+}
+
+pub struct AdmissionInput {
+    pub request: LifecycleRequest,
+    pub identical: bool,
+    pub person: bool,
+    pub first: bool,
+    pub active_automatic: bool,
+    pub active_committed: bool,
+}
+
+pub fn lifecycle_preempts(person: bool, request: LifecycleRequest) -> bool {
+    person
+        && matches!(
+            request,
+            LifecycleRequest::ForceDestroy | LifecycleRequest::StopSubagent
+        )
+}
+
+pub fn lifecycle_allowed_with_pending_move_queue(request: LifecycleRequest) -> bool {
+    matches!(
+        request,
+        LifecycleRequest::Move | LifecycleRequest::ForceDestroy | LifecycleRequest::StopSubagent
+    )
+}
+
+pub fn admit(input: AdmissionInput) -> ContendedAdmission {
+    if input.identical {
         ContendedAdmission::Join
-    } else if !person {
+    } else if !input.person {
         ContendedAdmission::Refuse
-    } else if first && preempt {
+    } else if input.first && lifecycle_preempts(input.person, input.request) {
         ContendedAdmission::Preempt
-    } else if active_automatic && !active_committed {
+    } else if input.active_automatic && !input.active_committed {
         ContendedAdmission::CancelAutomaticAndWait
     } else {
         ContendedAdmission::Wait
