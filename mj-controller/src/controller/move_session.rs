@@ -3837,11 +3837,9 @@ impl Controller {
                             cause,
                             executor,
                         )?;
-                        let destination_teardown_confirmed = prepared_cleaned
-                            && self.state.sessions.get(&id).is_some_and(|record| {
-                                record.state != SessionState::Error
-                                    && record.target.as_deref() == previous.target.as_deref()
-                            });
+                        let destination_teardown_confirmed = mj_core::state::move_machine::destination_teardown_confirmed(
+                            prepared_cleaned, self.state.sessions.get(&id), &previous,
+                        );
                         if destination_teardown_confirmed
                             && !operation.cancellation_requested
                             && operation.is_active()
@@ -5031,11 +5029,9 @@ impl Controller {
                     }
                 };
                 if let Some(previous) = operation.recovery_session.clone() {
-                    let destination_teardown_confirmed = prepared_cleaned
-                        && self.state.sessions.get(&id).is_some_and(|record| {
-                            record.state != SessionState::Error
-                                && record.target.as_deref() == previous.target.as_deref()
-                        });
+                    let destination_teardown_confirmed = mj_core::state::move_machine::destination_teardown_confirmed(
+                        prepared_cleaned, self.state.sessions.get(&id), &previous,
+                    );
                     if destination_teardown_confirmed {
                         match self
                             .restart_retained_move_source(

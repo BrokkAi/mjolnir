@@ -314,3 +314,17 @@ pub fn cancel_recovery(
 
 #[cfg(test)]
 mod model;
+
+/// A source may resume only after both prepared destination cleanup and the
+/// restored session record confirm teardown of the destination.
+pub fn destination_teardown_confirmed(
+    prepared_cleaned: bool,
+    current: Option<&crate::state::SessionRecord>,
+    previous: &crate::state::SessionRecord,
+) -> bool {
+    prepared_cleaned
+        && current.is_some_and(|record| {
+            record.state != SessionState::Error
+                && record.target.as_deref() == previous.target.as_deref()
+        })
+}
