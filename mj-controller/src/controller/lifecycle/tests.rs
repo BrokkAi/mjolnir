@@ -5026,7 +5026,14 @@ fn move_keep_preflight_and_capture_share_source_selection() {
         )
     };
     let (blocked, _) = controller
-        .checkpoint_preflight(name, true, false, false, Some(&keep), &ProcessExecutor)
+        .checkpoint_preflight(
+            name,
+            true,
+            false,
+            false,
+            (Some(&keep), None),
+            &ProcessExecutor,
+        )
         .unwrap();
     let blocker = &blocked.blockers[0].remedy;
     assert!(blocker.contains("unrepresented worktree"), "{blocker}");
@@ -5036,6 +5043,7 @@ fn move_keep_preflight_and_capture_share_source_selection() {
             name,
             &SuspendConsent::default(),
             Some(&keep),
+            None,
             &ProcessExecutor,
         )
         .unwrap_err();
@@ -5044,7 +5052,14 @@ fn move_keep_preflight_and_capture_share_source_selection() {
     git(&["worktree", "remove", outside.to_str().unwrap()]);
 
     let (preflight, skips) = controller
-        .checkpoint_preflight(name, true, false, false, Some(&keep), &ProcessExecutor)
+        .checkpoint_preflight(
+            name,
+            true,
+            false,
+            false,
+            (Some(&keep), None),
+            &ProcessExecutor,
+        )
         .unwrap();
     assert_eq!(skips, [(PathBuf::from("excluded"), 10)]);
     let lost = preflight.untracked_display_paths();
@@ -5062,6 +5077,7 @@ fn move_keep_preflight_and_capture_share_source_selection() {
             name,
             &SuspendConsent::default(),
             Some(&keep),
+            None,
             &ProcessExecutor,
         )
         .unwrap_err();
@@ -5072,7 +5088,7 @@ fn move_keep_preflight_and_capture_share_source_selection() {
     let shown = preflight.shown_consent();
     std::fs::write(repo.join("arrived-after-consent.txt"), "late work").unwrap();
     let late = controller
-        .check_origin_delta_preflight(name, &shown, Some(&keep), &ProcessExecutor)
+        .check_origin_delta_preflight(name, &shown, Some(&keep), None, &ProcessExecutor)
         .unwrap_err();
     assert!(format!("{late:#}").contains("arrived-after-consent.txt"));
     std::fs::remove_file(repo.join("arrived-after-consent.txt")).unwrap();
@@ -5099,7 +5115,7 @@ fn move_keep_preflight_and_capture_share_source_selection() {
     // only covers the exact lost files they saw.
     std::fs::write(source_root.join("after-preview.txt"), "also carried").unwrap();
     controller
-        .check_origin_delta_preflight(name, &shown, Some(&keep), &ProcessExecutor)
+        .check_origin_delta_preflight(name, &shown, Some(&keep), None, &ProcessExecutor)
         .unwrap();
     capture(current_worker).unwrap();
 }

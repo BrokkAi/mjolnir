@@ -1562,17 +1562,85 @@ pub fn fail_unready_session(
 }
 
 /// Acceptance of Suspend owns its intent, readiness and Closing publication.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct ClosingConsentRecord {
+    consent: mj_core::suspend_consent::SuspendConsent,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    accepted_origins: std::collections::BTreeMap<String, mj_core::relay::protocol::AcceptedOrigin>,
+}
+
+fn decode_closing_consent(json: &str) -> Result<ClosingConsentRecord> {
+    #[derive(serde::Deserialize)]
+    #[serde(untagged)]
+    enum Stored {
+        Current(ClosingConsentRecord),
+        Legacy(mj_core::suspend_consent::SuspendConsent),
+    }
+    Ok(match serde_json::from_str(json)? {
+        Stored::Current(record) => record,
+        Stored::Legacy(consent) => ClosingConsentRecord {
+            consent,
+            accepted_origins: Default::default(),
+        },
+    })
+}
+
+#[cfg(test)]
+#[test]
+fn closing_consent_reads_legacy_rows_and_round_trips_accepted_origins() {
+    use mj_core::relay::protocol::AcceptedOrigin;
+    for legacy in ["{}", r#"{"without_checkpoint":true}"#] {
+        let decoded = decode_closing_consent(legacy).unwrap();
+        assert!(decoded.accepted_origins.is_empty());
+        assert_eq!(decoded.consent, serde_json::from_str(legacy).unwrap());
+    }
+    let record = ClosingConsentRecord {
+        consent: Default::default(),
+        accepted_origins: [(
+            "repo".into(),
+            AcceptedOrigin::Url("https://example.test/repo".into()),
+        )]
+        .into_iter()
+        .collect(),
+    };
+    let decoded = decode_closing_consent(&serde_json::to_string(&record).unwrap()).unwrap();
+    assert_eq!(decoded.consent, record.consent);
+    assert_eq!(decoded.accepted_origins, record.accepted_origins);
+    assert!(
+        serde_json::from_str::<mj_core::suspend_consent::SuspendConsent>(
+            r#"{"accepted_origins":{}}"#
+        )
+        .is_err()
+    );
+}
+
 pub fn save_suspension_intent(
     session: &SessionRecord,
     ready_move: Option<&mj_core::state::MoveOperation>,
     consent: Option<&mj_core::suspend_consent::SuspendConsent>,
+) -> Result<()> {
+    save_suspension_intent_with_origins(session, ready_move, consent, Default::default())
+}
+
+pub fn save_suspension_intent_with_origins(
+    session: &SessionRecord,
+    ready_move: Option<&mj_core::state::MoveOperation>,
+    consent: Option<&mj_core::suspend_consent::SuspendConsent>,
+    accepted_origins: std::collections::BTreeMap<String, mj_core::relay::protocol::AcceptedOrigin>,
 ) -> Result<()> {
     let mut session = session.clone();
     let ready_move = ready_move.cloned();
     if let Some(consent) = consent {
         consent.validate()?;
     }
-    let consent_json = consent.map(serde_json::to_string).transpose()?;
+    let consent_json = consent
+        .map(|consent| {
+            serde_json::to_string(&ClosingConsentRecord {
+                consent: consent.clone(),
+                accepted_origins,
+            })
+        })
+        .transpose()?;
     submit_database_write("save suspension intent", move |connection| {
         let tx = connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let mut operation = super::session_move::load_move_operation_with(&tx, &session.id)?;
@@ -1623,8 +1691,31 @@ pub fn load_closing_consent(
         .optional()?
         .flatten();
     raw.as_deref()
-        .map(|json| serde_json::from_str(json).context("decode sessions.closing_consent"))
+        .map(|json| {
+            decode_closing_consent(json)
+                .map(|record| record.consent)
+                .context("decode sessions.closing_consent")
+        })
         .transpose()
+}
+
+pub fn load_closing_accepted_origins(
+    session_id: &str,
+) -> Result<std::collections::BTreeMap<String, mj_core::relay::protocol::AcceptedOrigin>> {
+    let connection = open_reader(&database_path())?;
+    let raw: Option<String> = connection
+        .query_row(
+            "SELECT closing_consent FROM sessions WHERE session_id=?1",
+            [session_id],
+            |row| row.get(0),
+        )
+        .optional()?
+        .flatten();
+    Ok(raw
+        .map(|json| decode_closing_consent(&json))
+        .transpose()?
+        .map(|record| record.accepted_origins)
+        .unwrap_or_default())
 }
 
 pub fn save_failed_close(

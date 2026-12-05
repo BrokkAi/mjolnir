@@ -143,7 +143,7 @@ impl RuntimeState {
                 &ProcessExecutor,
             )
             .await?;
-        self.persist_suspension_intent(session_id, None)
+        self.persist_suspension_intent(session_id, None, Default::default())
             .await
             .map(drop)
     }
@@ -326,6 +326,10 @@ impl RuntimeState {
         self: &Arc<Self>,
         session_id: &str,
         consent: Option<&mj_core::suspend_consent::SuspendConsent>,
+        accepted_origins: std::collections::BTreeMap<
+            String,
+            mj_core::relay::protocol::AcceptedOrigin,
+        >,
     ) -> Result<SessionRecord> {
         let consent = consent.cloned();
         let previous = blocking({
@@ -359,10 +363,11 @@ impl RuntimeState {
                 } else if record.public_error().is_some() {
                     record.last_error = None;
                 }
-                mj_controller::database::save_suspension_intent(
+                mj_controller::database::save_suspension_intent_with_origins(
                     record,
                     ready_move.as_ref(),
                     consent.as_ref(),
+                    accepted_origins,
                 )?;
                 Ok(previous)
             }
@@ -483,6 +488,12 @@ impl RuntimeState {
                 Some(acceptance),
                 move |state, session_id, _, session_admission| async move {
                     let result = async {
+                        let mut accepted_origins = if invocation == SuspendInvocation::Recovery {
+                            let id = session_id.clone();
+                            blocking(move || mj_controller::database::load_closing_accepted_origins(&id)).await?
+                        } else {
+                            std::collections::BTreeMap::new()
+                        };
                         let mut controller = blocking(Controller::load).await?;
                         controller.state.sessions.get(&session_id).context("unknown session")?;
                         let owns_environment = controller.state.owns_environment(&session_id).context("session has no environment binding")?;
@@ -549,18 +560,9 @@ impl RuntimeState {
                                         &session_id,
                                         &consent,
                                         &executor,
-                                    )
-                                    .and_then(|inventory| {
-                                        mj_core::runtime::off_async_worker(|| {
-                                            controller.record_origin_delta_suspend_acceptance(
-                                                &session_id,
-                                                &executor.shutdown_only(),
-                                            )
-                                        })
-                                        .map(|()| inventory)
-                                    });
+                                    );
                                 executor.end_resumable_work("accept managed clone suspend")?;
-                                accepted?;
+                                accepted_origins = accepted?;
                             }
                         } else if consent.without_checkpoint && !consent.confirm_no_checkpoint {
                             let sid = session_id.clone();
@@ -587,7 +589,7 @@ impl RuntimeState {
                             .await?;
                         }
                         let accepted_record = match state
-                            .persist_suspension_intent(&session_id, Some(&consent))
+                            .persist_suspension_intent(&session_id, Some(&consent), accepted_origins)
                             .await
                         {
                             Ok(previous) => previous,
@@ -604,6 +606,17 @@ impl RuntimeState {
                                 return Err(error);
                             }
                         };
+                        if origin == super::lifecycle::LifecycleOrigin::Person
+                            && !consent.without_checkpoint && !consent.history_only
+                            && owns_environment && accepted_record.target.is_some()
+                            && matches!(accepted_record.state, SessionState::Running | SessionState::Disconnected | SessionState::Checkpointing | SessionState::Parked)
+                        {
+                            let executor = DaemonStageReportingExecutor::new(control.executor(), state.clone(), session_id.clone());
+                            executor.begin_resumable_work()?;
+                            let recorded = mj_core::runtime::off_async_worker(|| controller.record_origin_delta_suspend_acceptance(&session_id, &executor.shutdown_only()));
+                            executor.end_resumable_work("record managed clone suspend acceptance")?;
+                            recorded?;
+                        }
                         accepted.send_replace(Some(Ok(())));
                         let outcome = Box::pin(state.suspend_admitted(
                             &session_admission,

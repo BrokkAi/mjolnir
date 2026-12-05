@@ -1933,6 +1933,7 @@ fn a_cross_target_move_capture_keeps_the_source_target_and_preserves_session_che
         resource_allocation: None,
     };
     let mut operation = mj_core::state::MoveOperation {
+        accepted_origins: Default::default(),
         quota_stop_reason: None,
         quota_continuation: None,
         prepared_destination: None,

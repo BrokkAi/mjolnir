@@ -2094,6 +2094,7 @@ mod admission_tests {
             "legacy archive queue must replace current queued work"
         );
         let operation = mj_core::state::MoveOperation {
+            accepted_origins: Default::default(),
             quota_stop_reason: None,
             quota_continuation: None,
             prepared_destination: None,

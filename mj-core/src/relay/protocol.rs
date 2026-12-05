@@ -95,7 +95,25 @@ pub struct SyncRepository {
     pub checkout: std::path::PathBuf,
     pub primary: bool,
     pub origin_override: Option<String>,
+    #[serde(default, skip_serializing_if = "AcceptedOrigin::is_not_accepted")]
+    pub accepted_origin: AcceptedOrigin,
     pub cutoff: Option<Vec<String>>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", content = "url", rename_all = "snake_case")]
+pub enum AcceptedOrigin {
+    #[default]
+    NotAccepted,
+    Url(String),
+    NoOrigin,
+    PresentUrlUnknown,
+}
+
+impl AcceptedOrigin {
+    fn is_not_accepted(&self) -> bool {
+        matches!(self, Self::NotAccepted)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1080,6 +1098,16 @@ impl Serialize for RelayRequestEnvelope {
             && let Some(params) = request["params"].as_object_mut()
         {
             params.remove("report_directories");
+            if let Some(repositories) = params
+                .get_mut("repositories")
+                .and_then(serde_json::Value::as_array_mut)
+            {
+                for repository in repositories {
+                    if let Some(repository) = repository.as_object_mut() {
+                        repository.remove("accepted_origin");
+                    }
+                }
+            }
         }
         if self.protocol_version == RELAY_LEGACY_MAILBOX_PROTOCOL {
             rewrite_protocol_33_mailbox_commands(&mut request)
@@ -1716,7 +1744,14 @@ mod project_memory_wire_tests {
         assert_eq!(serde_json::to_value(&decoded).unwrap(), old);
         let current = RelayRequest::PrepareSync {
             known: vec![],
-            repositories: vec![],
+            repositories: vec![SyncRepository {
+                id: "repo".into(),
+                checkout: "/repo".into(),
+                primary: true,
+                origin_override: None,
+                accepted_origin: AcceptedOrigin::NoOrigin,
+                cutoff: None,
+            }],
             report_directories: Some(vec!["/reports/child".into()]),
         };
         let wire = serde_json::to_value(&current).unwrap();
@@ -1736,6 +1771,11 @@ mod project_memory_wire_tests {
                 .get("report_directories")
                 .is_none()
         );
+        assert!(
+            wire["request"]["params"]["repositories"][0]
+                .get("accepted_origin")
+                .is_none()
+        );
     }
 
     #[test]
@@ -1749,6 +1789,7 @@ mod project_memory_wire_tests {
                     checkout: "/workspace/secondary".into(),
                     primary: false,
                     origin_override: Some("https://example.test/repo".into()),
+                    accepted_origin: Default::default(),
                     cutoff: Some(vec!["abc".into()]),
                 }],
                 report_directories: None,

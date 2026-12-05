@@ -9787,6 +9787,7 @@ esac
         source.checkpoint = Some(Box::new(checkpoint.clone()));
         mj_controller::database::save_session(&source).unwrap();
         let mut operation = mj_core::state::MoveOperation {
+            accepted_origins: Default::default(),
             quota_stop_reason: None,
             quota_continuation: None,
             prepared_destination: has_prepared_destination.then(|| {
@@ -14542,6 +14543,7 @@ async fn retry_admission_reserves_only_the_matching_move_destination() {
     );
     mj_controller::database::save_session(&session).unwrap();
     let operation = mj_core::state::MoveOperation {
+        accepted_origins: Default::default(),
         quota_stop_reason: None,
         quota_continuation: None,
         prepared_destination: None,
@@ -16092,6 +16094,7 @@ pub(super) fn retained_startup_test_move(
     session: &mj_core::state::SessionRecord,
 ) -> mj_core::state::MoveOperation {
     mj_core::state::MoveOperation {
+        accepted_origins: Default::default(),
         quota_stop_reason: None,
         quota_continuation: None,
         prepared_destination: None,

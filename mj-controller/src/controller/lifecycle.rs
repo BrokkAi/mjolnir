@@ -27,6 +27,12 @@ use origin_delta::OriginDeltaSuspend;
 
 pub use mj_session_types::LifecycleFailureReason;
 
+type AcceptedOrigins = std::collections::BTreeMap<String, mj_core::relay::protocol::AcceptedOrigin>;
+type PreflightCapture<'a> = (
+    Option<&'a mj_core::session_keep::MoveKeep>,
+    Option<&'a AcceptedOrigins>,
+);
+
 /// What destroying a session does with its managed worktree's git branch.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BranchDisposition {
@@ -587,6 +593,10 @@ impl Controller {
         history_only: bool,
         consent: &mj_core::suspend_consent::SuspendConsent,
         move_keep: Option<&mj_core::session_keep::MoveKeep>,
+        accepted_origins: &std::collections::BTreeMap<
+            String,
+            mj_core::relay::protocol::AcceptedOrigin,
+        >,
         executor: &(impl CommandExecutor + Sync),
         manager: Option<&SessionManagerControl>,
         origin_delta: &mut Option<OriginDeltaSuspend>,
@@ -777,8 +787,13 @@ impl Controller {
             "final suspend sync requires quiescence"
         );
         if !handoff
-            && let Err(error) =
-                self.check_origin_delta_preflight(session_id, consent, move_keep, executor)
+            && let Err(error) = self.check_origin_delta_preflight(
+                session_id,
+                consent,
+                move_keep,
+                Some(accepted_origins),
+                executor,
+            )
         {
             return Err(self
                 .rollback_final_capture(
@@ -890,6 +905,53 @@ impl Controller {
         } else if let Some(relay) = held_relay.take() {
             relay.release();
         }
+        let repositories = (|| -> Result<_> {
+            if repositories.is_none() {
+                let mut repositories = self.live_sync_repositories(session_id, executor)?;
+                let legacy = if accepted_origins.is_empty() {
+                    Some(self.suspend_repository_specs(session_id, executor)?)
+                } else {
+                    None
+                };
+                for repository in &mut repositories {
+                    repository.accepted_origin = if let Some(specs) = &legacy {
+                        let spec = specs.iter().find(|spec| spec.id == repository.id).context(
+                            "checkpoint repository is missing from the legacy inventory",
+                        )?;
+                        if spec.raw || spec.exclude_commits.is_some() {
+                            mj_core::relay::protocol::AcceptedOrigin::NotAccepted
+                        } else {
+                            mj_core::relay::protocol::AcceptedOrigin::PresentUrlUnknown
+                        }
+                    } else {
+                        accepted_origins
+                            .get(&repository.id)
+                            .cloned()
+                            .context("accepted origin is missing for a checkpoint repository")?
+                    };
+                }
+                Ok(Some(repositories))
+            } else {
+                Ok(repositories)
+            }
+        })();
+        let repositories = match repositories {
+            Ok(repositories) => repositories,
+            Err(error) => {
+                return Err(self
+                    .rollback_final_capture(
+                        admission,
+                        session_id,
+                        executor,
+                        Some(manager),
+                        attempt,
+                        previous,
+                        held_relay,
+                        error,
+                    )
+                    .await);
+            }
+        };
         if let Err(error) = executor.begin_resumable_work() {
             return Err(self
                 .rollback_final_capture(
@@ -1218,6 +1280,7 @@ impl Controller {
             CheckpointExportPolicy::OriginDelta => match checkout {
                 mj_core::state::Checkout::ManagedWorktree { worktree, .. } => {
                     vec![mj_core::suspend_consent::WorkerPreflightRepo {
+                        accepted_origin_override: false,
                         id: super::checkpoint::HOST_CHECKOUT_REPOSITORY.to_owned(),
                         path: worktree.worktree_root.clone(),
                         raw: false,
@@ -1245,6 +1308,7 @@ impl Controller {
                         .map(|repository| -> Result<_> {
                             let path = workspace_root.join(&repository.destination);
                             Ok(mj_core::suspend_consent::WorkerPreflightRepo {
+                                accepted_origin_override: false,
                                 id: repository.id.clone(),
                                 keep_dir: Some(mj_checkpoint::checkpoint::checkout_keep_dir(&path)),
                                 path,
@@ -1272,6 +1336,7 @@ impl Controller {
                     mj_core::state::Checkout::ManagedWorktree { worktree, .. } => {
                         let path = worktree.worktree_root.clone();
                         vec![mj_core::suspend_consent::WorkerPreflightRepo {
+                            accepted_origin_override: false,
                             id: super::checkpoint::HOST_CHECKOUT_REPOSITORY.to_owned(),
                             keep_dir: Some(mj_checkpoint::checkpoint::checkout_keep_dir(&path)),
                             path,
@@ -1283,6 +1348,7 @@ impl Controller {
                     mj_core::state::Checkout::Attached { path } => {
                         let path = path.to_path_buf();
                         vec![mj_core::suspend_consent::WorkerPreflightRepo {
+                            accepted_origin_override: false,
                             id: super::checkpoint::HOST_CHECKOUT_REPOSITORY.to_owned(),
                             keep_dir: Some(mj_checkpoint::checkpoint::checkout_keep_dir(&path)),
                             path,
@@ -1306,6 +1372,7 @@ impl Controller {
                                 .map(|repository| -> Result<_> {
                                     let path = workspace_root.join(&repository.destination);
                                     Ok(mj_core::suspend_consent::WorkerPreflightRepo {
+                                        accepted_origin_override: false,
                                         id: repository.id.clone(),
                                         keep_dir: Some(
                                             mj_checkpoint::checkpoint::checkout_keep_dir(&path),
@@ -1338,6 +1405,7 @@ impl Controller {
                                 .into_iter()
                                 .map(|path| -> Result<_> {
                                     Ok(mj_core::suspend_consent::WorkerPreflightRepo {
+                                        accepted_origin_override: false,
                                         id: fallback_id.clone(),
                                         keep_dir: Some(
                                             mj_checkpoint::checkpoint::checkout_keep_dir(&path),
@@ -1358,6 +1426,7 @@ impl Controller {
                 .project_directory()
                 .into_iter()
                 .map(|dir| mj_core::suspend_consent::WorkerPreflightRepo {
+                    accepted_origin_override: false,
                     id: super::checkpoint::HOST_CHECKOUT_REPOSITORY.to_owned(),
                     path: dir.to_path_buf(),
                     raw: true,
@@ -1448,7 +1517,7 @@ impl Controller {
             dry_run,
             without_checkpoint,
             history_only,
-            None,
+            (None, None),
             executor,
         )
         .map(|(preflight, _)| preflight)
@@ -1460,12 +1529,13 @@ impl Controller {
         dry_run: bool,
         without_checkpoint: bool,
         history_only: bool,
-        move_keep: Option<&mj_core::session_keep::MoveKeep>,
+        capture: PreflightCapture<'_>,
         executor: &(impl CommandExecutor + Sync),
     ) -> Result<(
         mj_core::suspend_consent::SuspendPreflight,
         Vec<(PathBuf, u64)>,
     )> {
+        let (move_keep, accepted_origins) = capture;
         let session = self
             .state
             .sessions
@@ -1503,7 +1573,17 @@ impl Controller {
         let is_remote_target = session.target.as_deref().is_some_and(|locator| {
             !matches!(locator, mj_core::state::TargetLocator::LocalBare { .. })
         });
-        let repo_specs = self.suspend_repository_specs(session_id, executor)?;
+        let mut repo_specs = self.suspend_repository_specs(session_id, executor)?;
+        if let Some(origins) = accepted_origins {
+            for repo in &mut repo_specs {
+                if let Some(mj_core::relay::protocol::AcceptedOrigin::Url(url)) =
+                    origins.get(&repo.id)
+                {
+                    repo.origin_override = Some(url.clone());
+                    repo.accepted_origin_override = true;
+                }
+            }
+        }
 
         if !repo_specs.is_empty() {
             if is_remote_target {
@@ -1512,10 +1592,32 @@ impl Controller {
                     .as_deref()
                     .context("remote target locator missing")?;
                 let backend = backend_locator(locator, &session, &self.config)?;
+                let root = targets::worker_root(&backend, session_id)?;
+                let build_probe = targets::command_on_locator(
+                    targets::SshTrafficClass::Control,
+                    &backend,
+                    session_id,
+                    vec![format!("{root}/hel"), "worker".into(), "build-id".into()],
+                    "identify worker preflight protocol",
+                )?;
+                // An exact current build has protocol 105. Unknown builds keep
+                // receiving the old preflight shape, which they can parse.
+                let include_origins = executor.execute(&build_probe).is_ok_and(|output| {
+                    output.status == 0
+                        && String::from_utf8_lossy(&output.stdout).trim()
+                            == mj_core::worker_build::worker_build_id()
+                });
+                let mut worker_repositories = repo_specs.clone();
+                if !include_origins {
+                    for repo in &mut worker_repositories {
+                        repo.accepted_origin_override = false;
+                    }
+                }
                 let worker_spec = mj_core::suspend_consent::WorkerSuspendPreflightSpec {
                     session_id: session_id.to_owned(),
-                    repositories: repo_specs.clone(),
+                    repositories: worker_repositories,
                     dry_run,
+                    include_origins,
                 };
                 let spec_bytes = serde_json::to_vec(&worker_spec)?;
                 let worker_result: mj_core::suspend_consent::WorkerSuspendPreflightResult =
@@ -1565,6 +1667,26 @@ impl Controller {
                             .context("decode target suspend-preflight result")
                     })?;
                 preflight.untracked = worker_result.untracked;
+                for repo in &repo_specs {
+                    let accepted = match worker_result
+                        .accepted_origins
+                        .as_ref()
+                        .and_then(|origins| origins.get(&repo.id))
+                    {
+                        Some(Some(origin)) => {
+                            mj_core::relay::protocol::AcceptedOrigin::Url(origin.clone())
+                        }
+                        Some(None) => mj_core::relay::protocol::AcceptedOrigin::NoOrigin,
+                        // Before 105 the inventory omitted origins. Passing a managed
+                        // inventory proves an origin was present; raw is retained and
+                        // cutoff capture uses explicit commits instead of a remote.
+                        None if repo.raw || repo.exclude_commits.is_some() => {
+                            mj_core::relay::protocol::AcceptedOrigin::NotAccepted
+                        }
+                        None => mj_core::relay::protocol::AcceptedOrigin::PresentUrlUnknown,
+                    };
+                    preflight.accepted_origins.insert(repo.id.clone(), accepted);
+                }
                 preflight.nested_repositories = worker_result.nested_repositories;
                 preflight.untracked_stashes = worker_result.untracked_stashes;
                 preflight.keep_dir_entries = worker_result.keep_dir_entries;
@@ -1614,14 +1736,23 @@ impl Controller {
                             )?
                         };
                         input.keep_dir = repo.keep_dir.clone();
-                        let inventories = mj_checkpoint::snapshot::session_inventory(
-                            &git,
-                            std::slice::from_ref(&input),
-                        )?;
+                        let inventories =
+                            mj_checkpoint::snapshot::session_inventory_with_accepted_origin(
+                                &git,
+                                std::slice::from_ref(&input),
+                                repo.accepted_origin_override,
+                            )?;
                         let (_, inventory) = inventories
                             .into_iter()
                             .next()
                             .context("session inventory returned no repository")?;
+                        let accepted = match inventory.observed_origin.as_ref() {
+                            Some(origin) => {
+                                mj_core::relay::protocol::AcceptedOrigin::Url(origin.clone())
+                            }
+                            None => mj_core::relay::protocol::AcceptedOrigin::NoOrigin,
+                        };
+                        preflight.accepted_origins.insert(repo.id.clone(), accepted);
                         if let Some(keep_dir) = &input.keep_dir {
                             let (keep_entries, keep_bytes) =
                                 mj_checkpoint::snapshot::scan_keep_dir(
@@ -1769,8 +1900,8 @@ impl Controller {
         session_id: &str,
         consent: &mj_core::suspend_consent::SuspendConsent,
         executor: &(impl CommandExecutor + Sync),
-    ) -> Result<()> {
-        self.check_origin_delta_preflight(session_id, consent, None, executor)
+    ) -> Result<std::collections::BTreeMap<String, mj_core::relay::protocol::AcceptedOrigin>> {
+        self.check_origin_delta_preflight(session_id, consent, None, None, executor)
     }
 
     fn check_origin_delta_preflight(
@@ -1778,19 +1909,38 @@ impl Controller {
         session_id: &str,
         consent: &mj_core::suspend_consent::SuspendConsent,
         move_keep: Option<&mj_core::session_keep::MoveKeep>,
+        accepted_origins: Option<
+            &std::collections::BTreeMap<String, mj_core::relay::protocol::AcceptedOrigin>,
+        >,
         executor: &(impl CommandExecutor + Sync),
-    ) -> Result<()> {
+    ) -> Result<std::collections::BTreeMap<String, mj_core::relay::protocol::AcceptedOrigin>> {
         if consent.without_checkpoint || consent.history_only {
-            return Ok(());
+            return Ok(Default::default());
         }
         if !matches!(
             self.explicit_suspend_export_policy_with_executor(session_id, executor)?,
             CheckpointExportPolicy::OriginDelta | CheckpointExportPolicy::OriginDeltaCutoff
         ) {
-            return Ok(());
+            return Ok(*self
+                .checkpoint_preflight(
+                    session_id,
+                    false,
+                    false,
+                    false,
+                    (move_keep, accepted_origins),
+                    executor,
+                )?
+                .0
+                .accepted_origins);
         }
-        let (preflight, _) =
-            self.checkpoint_preflight(session_id, false, false, false, move_keep, executor)?;
+        let (preflight, _) = self.checkpoint_preflight(
+            session_id,
+            false,
+            false,
+            false,
+            (move_keep, accepted_origins),
+            executor,
+        )?;
         if preflight.has_blockers() {
             return Err(mj_core::refusal::Refusal::precondition(
                 mj_core::suspend_consent::format_suspend_blockers(&preflight.blockers),
@@ -1841,7 +1991,7 @@ impl Controller {
             ))
             .into());
         }
-        Ok(())
+        Ok(*preflight.accepted_origins)
     }
 
     pub fn record_origin_delta_suspend_acceptance(
@@ -2270,6 +2420,7 @@ impl Controller {
                         session_id,
                         consent,
                         capture_consent.move_keep.as_ref(),
+                        None,
                         executor,
                     )?;
                 }
@@ -2354,6 +2505,11 @@ impl Controller {
                 attempt.accept(executor, previous.state == SessionState::Parked)?;
             }
             let mut relay_sealed = false;
+            let accepted_origins = if let Some((operation, _)) = move_intent.as_ref() {
+                operation.accepted_origins.clone()
+            } else {
+                crate::database::load_closing_accepted_origins(session_id)?
+            };
             let close = async {
                 let checkpoint = match self
                     .take_final_checkpoint(
@@ -2372,6 +2528,7 @@ impl Controller {
                         checkpoint_export_policy == CheckpointExportPolicy::HistoryOnly,
                         consent,
                         capture_consent.move_keep.as_ref(),
+                        &accepted_origins,
                         executor,
                         manager,
                         &mut origin_delta,

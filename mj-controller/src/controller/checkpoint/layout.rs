@@ -103,6 +103,7 @@ impl Controller {
                     origin_override: repository
                         .origin_override
                         .or_else(|| primary.then(|| managed_origin.clone()).flatten()),
+                    accepted_origin: Default::default(),
                     cutoff,
                 }
             })

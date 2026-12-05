@@ -332,6 +332,7 @@ fn cross_target_move_route_preview_and_commit_point_ownership() {
     assert_eq!(keep_opts.skip, vec![PathBuf::from("cache/big.bin")]);
 
     let mut op = MoveOperation {
+        accepted_origins: Default::default(),
         quota_stop_reason: None,
         quota_continuation: None,
         prepared_destination: None,
@@ -4539,6 +4540,7 @@ fn move_session_sealed_continuity_survives_config_changes_and_absent_native_iden
     let state_a = sample_target("source");
     let state_b = sample_target("destination");
     let mut op = MoveOperation {
+        accepted_origins: Default::default(),
         quota_stop_reason: None,
         quota_continuation: None,
         prepared_destination: None,
