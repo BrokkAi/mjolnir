@@ -2,7 +2,7 @@
 
 use std::ffi::OsString;
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use anyhow::{Context, Result};
@@ -27,6 +27,39 @@ pub(crate) struct DaemonWaitExitArgs {
 #[cfg(unix)]
 const WAITER_SIGNALS: [libc::c_int; 3] = [libc::SIGINT, libc::SIGTERM, libc::SIGHUP];
 
+fn lock_file_matches_path(file: &std::fs::File, path: &Path) -> Result<bool> {
+    let path_metadata = match std::fs::metadata(path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error).context("inspect daemon launch waiter path"),
+    };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let file_metadata = file
+            .metadata()
+            .context("inspect daemon launch waiter file")?;
+        Ok(
+            file_metadata.dev() == path_metadata.dev()
+                && file_metadata.ino() == path_metadata.ino(),
+        )
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (file, path_metadata);
+        Ok(true)
+    }
+}
+
+fn waiter_start_observation(file: &std::fs::File, path: &Path) -> Result<WaiterStart> {
+    match file.try_lock() {
+        Ok(()) if lock_file_matches_path(file, path)? => Ok(WaiterStart::Acquired),
+        Ok(()) => Ok(WaiterStart::Missing),
+        Err(std::fs::TryLockError::WouldBlock) => Ok(WaiterStart::Occupied),
+        Err(std::fs::TryLockError::Error(error)) => Err(error).context("lock daemon launch waiter"),
+    }
+}
+
 pub(crate) fn run(args: DaemonWaitExitArgs) -> Result<()> {
     // Legacy direct waiters have no ID and retain their prior behavior.
     let _lock = if let Some(id) = args.launch_id.as_deref() {
@@ -50,13 +83,7 @@ pub(crate) fn run(args: DaemonWaitExitArgs) -> Result<()> {
         };
         let observation = match &file {
             None => WaiterStart::Missing,
-            Some(file) => match file.try_lock() {
-                Ok(()) => WaiterStart::Acquired,
-                Err(std::fs::TryLockError::WouldBlock) => WaiterStart::Occupied,
-                Err(std::fs::TryLockError::Error(error)) => {
-                    return Err(error).context("lock daemon launch waiter");
-                }
-            },
+            Some(file) => waiter_start_observation(file, &path)?,
         };
         match waiter_at_start(observation) {
             WaiterDecision::Exit => return Ok(()),
@@ -194,6 +221,33 @@ pub(crate) fn run(args: DaemonWaitExitArgs) -> Result<()> {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn waiter_does_not_spawn_after_its_open_lock_is_unlinked_or_replaced() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("waiter.lock");
+        let file = std::fs::File::create(&path).unwrap();
+        assert!(lock_file_matches_path(&file, &path).unwrap());
+        assert_eq!(
+            waiter_start_observation(&file, &path).unwrap(),
+            WaiterStart::Acquired
+        );
+        file.unlock().unwrap();
+
+        std::fs::remove_file(&path).unwrap();
+        assert!(!lock_file_matches_path(&file, &path).unwrap());
+        let missing = waiter_start_observation(&file, &path).unwrap();
+        assert_eq!(missing, WaiterStart::Missing);
+        assert_eq!(waiter_at_start(missing), WaiterDecision::Exit);
+        file.unlock().unwrap();
+
+        std::fs::File::create(&path).unwrap();
+        assert!(!lock_file_matches_path(&file, &path).unwrap());
+        let replaced = waiter_start_observation(&file, &path).unwrap();
+        assert_eq!(replaced, WaiterStart::Missing);
+        assert_eq!(waiter_at_start(replaced), WaiterDecision::Exit);
+        file.unlock().unwrap();
+    }
 
     #[test]
     fn service_waiter_drops_manager_environment_not_in_launch() {
