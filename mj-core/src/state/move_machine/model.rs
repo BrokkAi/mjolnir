@@ -80,9 +80,14 @@ impl Model for CancelModel {
         Some(n)
     }
     fn properties(&self) -> Vec<Property<Self>> {
-        vec![Property::always("cancel_stays_scoped", |_, s: &State| {
+        let mut properties = vec![Property::always("cancel_stays_scoped", |_, s: &State| {
             !s.touched_successor
-        })]
+        })];
+        properties.push(Property::always(
+            "terminal_is_settled",
+            |model, s: &State| !crate::model_check::is_terminal(model, s) || s.recovered,
+        ));
+        properties
     }
 }
 #[test]
@@ -158,10 +163,15 @@ impl Model for RetryModel {
         Some(n)
     }
     fn properties(&self) -> Vec<Property<Self>> {
-        vec![Property::always(
+        let mut properties = vec![Property::always(
             "locked_queue_is_unchanged",
             |_, s: &RetryState| !s.changed_queue,
-        )]
+        )];
+        properties.push(Property::always(
+            "terminal_is_settled",
+            |model, s: &RetryState| !crate::model_check::is_terminal(model, s) || s.retried,
+        ));
+        properties
     }
 }
 #[test]
@@ -242,10 +252,15 @@ impl Model for PolicyModel {
         Some(n)
     }
     fn properties(&self) -> Vec<Property<Self>> {
-        vec![Property::always(
+        let mut properties = vec![Property::always(
             "sealed_source_allows_policy_change",
             |_, s: &PolicyState| !s.refused,
-        )]
+        )];
+        properties.push(Property::always(
+            "terminal_is_settled",
+            |model, s: &PolicyState| !crate::model_check::is_terminal(model, s) || s.retried,
+        ));
+        properties
     }
 }
 #[test]
@@ -343,10 +358,15 @@ impl Model for RollbackModel {
         Some(n)
     }
     fn properties(&self) -> Vec<Property<Self>> {
-        vec![Property::always(
+        let mut properties = vec![Property::always(
             "one_harness_and_safe_rollback",
             |_, s: &RollbackState| !(s.source_running && s.destination_running),
-        )]
+        )];
+        properties.push(Property::always(
+            "terminal_is_settled",
+            |model, s: &RollbackState| !crate::model_check::is_terminal(model, s) || s.stage == 4,
+        ));
+        properties
     }
 }
 #[test]
@@ -428,10 +448,15 @@ impl Model for ClosingModel {
         Some(n)
     }
     fn properties(&self) -> Vec<Property<Self>> {
-        vec![Property::always(
+        let mut properties = vec![Property::always(
             "settled_cancel_not_closing",
             |_, s: &ClosingState| !s.settled || !s.closing,
-        )]
+        )];
+        properties.push(Property::always(
+            "terminal_is_settled",
+            |model, s: &ClosingState| !crate::model_check::is_terminal(model, s) || s.settled,
+        ));
+        properties
     }
 }
 #[test]
@@ -542,14 +567,19 @@ impl Model for RecoveryModel {
         Some(n)
     }
     fn properties(&self) -> Vec<Property<Self>> {
-        vec![
+        let mut properties = vec![
             Property::always("every_phase_has_continuation", |_, s: &RecoveryState| {
                 !s.missing
             }),
             Property::always("ready_destination_adopted", |_, s: &RecoveryState| {
                 !s.lost_ready_destination
             }),
-        ]
+        ];
+        properties.push(Property::always(
+            "terminal_is_settled",
+            |model, s: &RecoveryState| !crate::model_check::is_terminal(model, s) || s.recovered,
+        ));
+        properties
     }
 }
 #[test]
@@ -631,10 +661,15 @@ impl Model for ReleaseModel {
         Some(n)
     }
     fn properties(&self) -> Vec<Property<Self>> {
-        vec![Property::always(
+        let mut properties = vec![Property::always(
             "dispatch_commit_finishes_forward",
             |_, s: &ReleaseState| !s.wrong_outcome,
-        )]
+        )];
+        properties.push(Property::always(
+            "terminal_is_settled",
+            |model, s: &ReleaseState| !crate::model_check::is_terminal(model, s) || s.recovered,
+        ));
+        properties
     }
 }
 #[test]
@@ -724,10 +759,15 @@ impl Model for HoldModel {
         Some(n)
     }
     fn properties(&self) -> Vec<Property<Self>> {
-        vec![Property::always(
+        let mut properties = vec![Property::always(
             "foreign_hold_not_released",
             |_, s: &HoldState| !s.foreign_released,
-        )]
+        )];
+        properties.push(Property::always(
+            "terminal_is_settled",
+            |model, s: &HoldState| !crate::model_check::is_terminal(model, s) || s.recovered,
+        ));
+        properties
     }
 }
 #[test]
@@ -822,10 +862,15 @@ impl Model for ConsentModel {
         Some(n)
     }
     fn properties(&self) -> Vec<Property<Self>> {
-        vec![Property::always(
+        let mut properties = vec![Property::always(
             "cancel_is_not_close_authority",
             |_, s: &ConsentState| !s.wrong_owner,
-        )]
+        )];
+        properties.push(Property::always(
+            "terminal_is_settled",
+            |model, s: &ConsentState| !crate::model_check::is_terminal(model, s) || s.decided,
+        ));
+        properties
     }
 }
 #[test]
