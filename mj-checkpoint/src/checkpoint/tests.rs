@@ -5422,6 +5422,8 @@ fn checkpoint_carries_subagent_reports_and_restores_them_beside_the_repositories
         )
         .unwrap();
         let mut child = spec.clone();
+        // Explicit parent-owned report paths do not belong to the child.
+        child.report_directories = None;
         child.output_path = spec.relay_root.join("child.zip");
         export_checkpoint(&child).unwrap();
         let child_archive = read_archive_verified(&child.output_path).unwrap();

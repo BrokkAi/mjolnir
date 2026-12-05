@@ -3801,6 +3801,18 @@ fn fresh_native_resume_for_each_harness(
             },
         )
         .env(
+            "MJ_TEST_RESTORE_GENERATION",
+            if test == "restore_fences_old_generation_with_and_without_rebuild" {
+                if harness == "codex" {
+                    "rebuild"
+                } else {
+                    "matching"
+                }
+            } else {
+                ""
+            },
+        )
+        .env(
             "MJ_WORKER_BINARY",
             mj_core::test_hooks::fake_worker_dispatcher(),
         )
@@ -4034,6 +4046,61 @@ exit 0
         .enable_all()
         .build()
         .unwrap();
+    let mut pre_restore_generation =
+        crate::database::read_projection_generation(session_id).unwrap();
+    // The pre-provisioning decision chose no build at the archive frontier.
+    // Model an old relay committing one more page before restore takes ownership.
+    if std::env::var_os("MJ_TEST_RESTORE_GENERATION").is_some_and(|v| v == "matching") {
+        let ordinal = archived_projection.applied_event_ordinal + 1;
+        let previous = archived_projection.applied_event_digest.clone();
+        crate::database::apply_projection_page(session_id, pre_restore_generation, move |page| {
+            page.apply(
+                ordinal,
+                &previous,
+                &"f".repeat(64),
+                &mj_core::storage::MaterializedSessionMutation::default(),
+            )
+        })
+        .unwrap();
+    }
+    if std::env::var_os("MJ_TEST_RESTORE_GENERATION").is_some_and(|v| v == "matching") {
+        runtime
+            .block_on(restore_archive_projection(
+                session_id,
+                &verified.canonical_session,
+                None,
+                false,
+                false,
+            ))
+            .unwrap();
+        let rebuilt = crate::database::load_materialized_session(session_id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            rebuilt.applied_event_ordinal,
+            verified.canonical_session.event_frontier
+        );
+        assert_eq!(
+            rebuilt.applied_event_digest,
+            verified.canonical_session.event_frontier_digest
+        );
+        assert_eq!(
+            crate::database::read_projection_generation(session_id).unwrap(),
+            pre_restore_generation + 1
+        );
+        pre_restore_generation += 1;
+        let ordinal = rebuilt.applied_event_ordinal + 1;
+        let previous = rebuilt.applied_event_digest;
+        crate::database::apply_projection_page(session_id, pre_restore_generation, move |page| {
+            page.apply(
+                ordinal,
+                &previous,
+                &"f".repeat(64),
+                &mj_core::storage::MaterializedSessionMutation::default(),
+            )
+        })
+        .unwrap();
+    }
     let restored = runtime.block_on(crate::controller::test_support::worker_test_scope_async(
         session_id,
         async {
@@ -4079,7 +4146,12 @@ exit 0
                     move_transfer: None,
                     utility_handoff: (opening == FreshNativeOpening::CrossHarness)
                         .then(|| new_handoff.clone()),
-                    projection_build: None,
+                    projection_build: (std::env::var_os("MJ_TEST_RESTORE_GENERATION")
+                        .is_some_and(|v| v == "rebuild"))
+                    .then(|| {
+                        let projection = archived_projection.clone();
+                        mj_core::runtime::spawn(async move { Ok(projection) })
+                    }),
                     resume_notices: move_notice,
                     include_in_place_subagents: false,
                     install_attached_resources: true,
@@ -4211,6 +4283,50 @@ exit 0
                     tokio::time::sleep(std::time::Duration::from_millis(50)).await;
                 }
             });
+            if std::env::var_os("MJ_TEST_RESTORE_GENERATION").is_some_and(|value| !value.is_empty())
+            {
+                let generation = crate::database::read_projection_generation(session_id).unwrap();
+                assert_eq!(generation, pre_restore_generation + 1);
+                let before = crate::database::load_materialized_session(session_id)
+                    .unwrap()
+                    .unwrap();
+                let ordinal = before.applied_event_ordinal + 1;
+                let previous = before.applied_event_digest.clone();
+                let digest = "f".repeat(64);
+                let previous_copy = previous.clone();
+                let digest_copy = digest.clone();
+                let error = crate::database::apply_projection_page(
+                    session_id,
+                    pre_restore_generation,
+                    move |page| {
+                        page.apply(
+                            ordinal,
+                            &previous_copy,
+                            &digest_copy,
+                            &mj_core::storage::MaterializedSessionMutation::default(),
+                        )
+                    },
+                )
+                .unwrap_err();
+                assert!(error.is::<crate::database::ProjectionSupersededError>());
+                assert_eq!(
+                    crate::database::load_materialized_session(session_id)
+                        .unwrap()
+                        .unwrap(),
+                    before
+                );
+                let applied =
+                    crate::database::apply_projection_page(session_id, generation, move |page| {
+                        page.apply(
+                            ordinal,
+                            &previous,
+                            &digest,
+                            &mj_core::storage::MaterializedSessionMutation::default(),
+                        )
+                    })
+                    .unwrap();
+                assert_eq!(applied, mj_core::storage::ProjectionApplyOutcome::Applied);
+            }
             // A replaced session gets one line saying the conversation started
             // fresh. With nothing to load, nothing was replaced or restarted.
             let replaced = usize::from(opening == FreshNativeOpening::ReplacesUnused);
@@ -4285,6 +4401,16 @@ exit 0
             );
         }
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn restore_fences_old_generation_with_and_without_rebuild() {
+    fresh_native_resume_for_each_harness(
+        "restore_fences_old_generation_with_and_without_rebuild",
+        FreshNativeOpening::NothingToLoad,
+        StoppedSubagents::None,
+    );
 }
 
 // Hard-won: live Move to bare omitted its dropped-settings transcript notice.
@@ -6047,20 +6173,24 @@ fn missing_parent_repair_prefers_the_projection_steering_hold() {
         status: mj_core::relay::SteeringStatus::Pending,
         message: None,
     };
-    crate::database::apply_projection_page(session_id, move |page| {
-        page.apply(
-            ordinal,
-            &previous_digest,
-            &digest,
-            &mj_core::storage::MaterializedSessionMutation::default(),
-        )?;
-        page.apply_steering(Some(&mj_core::relay::SteeringEvent::Queued(projected)));
-        page.apply_steering(Some(&mj_core::relay::SteeringEvent::DeliveryUnconfirmed {
-            command_id: "steer-projected".into(),
-            message: "worker reported uncertain".into(),
-        }));
-        Ok(())
-    })
+    crate::database::apply_projection_page(
+        session_id,
+        crate::database::read_projection_generation(session_id).unwrap(),
+        move |page| {
+            page.apply(
+                ordinal,
+                &previous_digest,
+                &digest,
+                &mj_core::storage::MaterializedSessionMutation::default(),
+            )?;
+            page.apply_steering(Some(&mj_core::relay::SteeringEvent::Queued(projected)));
+            page.apply_steering(Some(&mj_core::relay::SteeringEvent::DeliveryUnconfirmed {
+                command_id: "steer-projected".into(),
+                message: "worker reported uncertain".into(),
+            }));
+            Ok(())
+        },
+    )
     .unwrap();
 
     let (recovered, lost) = repair::current_parent_projection(
@@ -6080,16 +6210,20 @@ fn missing_parent_repair_prefers_the_projection_steering_hold() {
     let ordinal = ordinal + 1;
     let previous_digest = first_digest;
     let digest = "2".repeat(64);
-    crate::database::apply_projection_page(session_id, move |page| {
-        page.apply(
-            ordinal,
-            &previous_digest,
-            &digest,
-            &mj_core::storage::MaterializedSessionMutation::default(),
-        )?;
-        page.apply_steering(Some(&mj_core::relay::SteeringEvent::ResolveCompleted));
-        Ok(())
-    })
+    crate::database::apply_projection_page(
+        session_id,
+        crate::database::read_projection_generation(session_id).unwrap(),
+        move |page| {
+            page.apply(
+                ordinal,
+                &previous_digest,
+                &digest,
+                &mj_core::storage::MaterializedSessionMutation::default(),
+            )?;
+            page.apply_steering(Some(&mj_core::relay::SteeringEvent::ResolveCompleted));
+            Ok(())
+        },
+    )
     .unwrap();
     let (resolved, _) = repair::current_parent_projection(
         session_id,
@@ -7104,4 +7238,67 @@ fn lost_raw_legacy_archive_restores_history_on_fresh_origin() {
         "history-only Resume did not admit conversion: {:?}",
         result.err().map(|error| format!("{error:#}"))
     );
+}
+
+#[test]
+fn failed_resume_matching_frontier_fences_delayed_pages() {
+    const CHILD: &str = "MJ_TEST_FAILED_RESUME_MATCHING_FENCE";
+    if std::env::var_os(CHILD).is_none() {
+        let directory = tempfile::tempdir().unwrap();
+        IsolatedTest::new(test_name(
+            module_path!(),
+            "failed_resume_matching_frontier_fences_delayed_pages",
+        ))
+        .env(CHILD, "1")
+        .isolated_store(directory.path())
+        .run();
+        return;
+    }
+    let _writer = crate::database::install_isolated_test_writer();
+    let directory = tempfile::tempdir().unwrap();
+    let session_id = "0123456789abcdef0123456789abcdef";
+    let (session, _) = missing_native_history_session(directory.path(), session_id);
+    crate::database::save_session(&session).unwrap();
+    let mut canonical = Arc::unwrap_or_clone(claude_prior_snapshot());
+    canonical.queued_prompts = vec![mj_core::archive::CanonicalQueuedPrompt {
+        command_id: "held".into(),
+        kind: Default::default(),
+        content: vec![serde_json::json!({"type":"text","text":"held"})],
+        queued_at_ms: 1,
+    }];
+    let projection = materialized_session_from_canonical(session_id, &canonical).unwrap();
+    for discard in [false, true] {
+        crate::database::save_materialized_session(&projection).unwrap();
+        if discard {
+            crate::database::replace_materialized_queued_prompts(session_id, &[]).unwrap();
+        }
+        let generation = crate::database::read_projection_generation(session_id).unwrap();
+        restore_projection_after_failed_resume(session_id, &canonical, discard);
+        assert_eq!(
+            crate::database::read_projection_generation(session_id).unwrap(),
+            generation + 1
+        );
+        let before = crate::database::load_materialized_session(session_id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(before.queued_prompts, projection.queued_prompts);
+        let ordinal = canonical.event_frontier + 1;
+        let digest = canonical.event_frontier_digest.clone();
+        let error = crate::database::apply_projection_page(session_id, generation, move |page| {
+            page.apply(
+                ordinal,
+                &digest,
+                &"f".repeat(64),
+                &mj_core::storage::MaterializedSessionMutation::default(),
+            )
+        })
+        .unwrap_err();
+        assert!(error.is::<crate::database::ProjectionSupersededError>());
+        assert_eq!(
+            crate::database::load_materialized_session(session_id)
+                .unwrap()
+                .unwrap(),
+            before
+        );
+    }
 }

@@ -23,6 +23,8 @@ use crate::targets::{AdditionalMount, validate_additional_mounts};
 
 pub const STATE_VERSION: u32 = 1;
 
+pub mod worker_restart_machine;
+
 mod target_runtime;
 pub use target_runtime::{
     ContainerSettings, TargetConnection, TargetRuntimeSettings, ToolCachePlacement,

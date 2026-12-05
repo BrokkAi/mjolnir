@@ -1848,6 +1848,9 @@ pub fn serve_leased_relay() {
                     "1.0.0",
                 )
                 .expect("open the test relay journal");
+                if PathBuf::from(&root).join("report-acp-ready").exists() {
+                    relay.set_acp_ready(true);
+                }
                 if std::env::var_os(CLEAR_MAILBOX_CONTROL).is_some() {
                     relay.set_turn_verdict_harness(mj_core::config::HarnessKind::Codex);
                     if relay.operational_state().native_session_id.is_none() {
@@ -2019,6 +2022,47 @@ fn policy_test_options() -> Vec<agent_client_protocol::v1::schema::SessionConfig
         )
         .category(SessionConfigOptionCategory::Model),
     ]
+}
+
+/// Seed a completed context clear in a stand-in worker's real relay journal.
+pub fn seed_context_clear(root: &Path, old: &str, new: &str) {
+    use mj_core::relay::{
+        RelayCommand, RelayCommandOutcome, RelayObservation, RelayRequest, RelayRequestEnvelope,
+    };
+    let mut relay = crate::relay::DurableRelay::open(root, LEASED_RELAY_SESSION, "test").unwrap();
+    relay
+        .record_observation(RelayObservation::SessionOpened {
+            native_session_id: old.into(),
+            resumed: false,
+            native_continuity_lost: false,
+            replaced_unused_native_session_id: None,
+        })
+        .unwrap();
+    relay.set_turn_verdict_harness(mj_core::config::HarnessKind::Codex);
+    relay.set_acp_ready(true);
+    let command_id = mj_core::relay::new_command_id("clear").unwrap();
+    let response = relay.handle(RelayRequestEnvelope {
+        request_id: "clear-request".into(),
+        protocol_version: mj_core::relay::RELAY_PROTOCOL_VERSION,
+        request: RelayRequest::Submit {
+            command_id: command_id.clone(),
+            command: RelayCommand::ClearContext,
+        },
+    });
+    assert!(
+        matches!(response.body, mj_core::relay::RelayResponseBody::Ok { .. }),
+        "{response:?}"
+    );
+    relay.claim_pending_commands(true).unwrap();
+    relay
+        .record_command_completed(
+            &command_id,
+            RelayCommandOutcome::ContextCleared {
+                native_session_id: new.into(),
+                memory: None,
+            },
+        )
+        .unwrap();
 }
 
 /// The source relay journal an in-place move starts from.

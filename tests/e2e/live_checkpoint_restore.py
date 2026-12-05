@@ -23,6 +23,8 @@ import traceback
 import urllib.request
 import urllib.error
 
+from mailbox_harnesses import Relay
+
 ROOT = Path(__file__).resolve().parents[2]
 MJ = ROOT / 'target/debug/mj'
 ENV = os.environ.copy()
@@ -331,7 +333,7 @@ class Test:
         assert (repo / 'dirty.txt').read_text() == 'raw tracked edit\n'
         self.recall(sid)
 
-    def originless_restart(self, used=True):
+    def originless_restart(self, used=True, clear=False):
         repo = self.temp / 'repo'
         endpoint = json.loads((self.data / 'api-endpoint.json').read_text())
         def api(path, body):
@@ -381,6 +383,30 @@ class Test:
                                            'worker': fields.get('native_use_evidence')}) + '\n')
         capture_native_identity('before-restart', require_used=used)
         original_native, = self.query('SELECT native_session_id FROM sessions WHERE session_id=?', sid)
+        if clear:
+            # Hard-won: #1767: context clear left the stored identity stale across worker replacement.
+            api(f'/api/v1/sessions/{sid}/prompt', {'text': '/clear'})
+            target = self.query('SELECT kind, workspace FROM session_targets WHERE session_id=?', sid)
+            assert target and target[0] == 'local-bare', target
+            worker_root = Path(os.fsdecode(target[1]))
+            def cleared_native():
+                previous_directory = Path.cwd()
+                try:
+                    # A relative Unix socket path also works in long instance directories.
+                    os.chdir(worker_root)
+                    relay = Relay(Path('control.sock'))
+                    relay.request('hello', {'controller_version': 'restart-test',
+                                            'supported': {'min': 1, 'max': 4294967295}})
+                    state = relay.request('status')['data']
+                finally:
+                    os.chdir(previous_directory)
+                native = state.get('native_session_id')
+                return native if native and native != original_native and state.get('acp_ready') else None
+            clear_native = self.wait(cleared_native, 'new native identity after context clear', 180)
+            self.mj('prompt', '--session', sid, '--timeout', '120',
+                    'Reply with exactly: ready after clear', timeout=140)
+            assert self.query('SELECT native_session_id FROM sessions WHERE session_id=?', sid)[0] == original_native
+
         remotes = self.run(['git', '-C', repo, 'remote']).stdout.splitlines()
         if 'origin' in remotes:
             self.run(['git', '-C', repo, 'remote', 'remove', 'origin'])
@@ -396,14 +422,48 @@ class Test:
         self.wait(restarted, 'originless Restart', 180)
         capture_native_identity('after-restart')
         replacement_native, = self.query('SELECT native_session_id FROM sessions WHERE session_id=?', sid)
-        assert (replacement_native == original_native) == used
+        if clear:
+            assert replacement_native == clear_native
+        else:
+            assert (replacement_native == original_native) == used
         assert self.directory_files(repo) == before
+        if clear:
+            # Hard-won: #1767: an abandoned boot must settle after daemon startup.
+            status = self.mj('daemon', 'status').stdout
+            match = re.search(r'daemon (\d+)', status, re.I)
+            assert match, status
+            daemon_pid = int(match.group(1))
+            self.mj('daemon', 'stop', timeout=90)
+            def daemon_exited():
+                try:
+                    os.kill(daemon_pid, 0)
+                    return False
+                except ProcessLookupError:
+                    return True
+            self.wait(daemon_exited, 'daemon PID exit', 30)
+            with sqlite3.connect(self.data / 'mj.sqlite3') as db:
+                target = db.execute('SELECT kind, workspace FROM session_targets WHERE session_id=?', (sid,)).fetchone()
+                assert target and target[0] == 'local-bare', target
+                worker_root = os.fsdecode(target[1])
+                db.execute('UPDATE sessions SET native_session_id=? WHERE session_id=?', (original_native, sid))
+                db.execute("INSERT INTO worker_restart_intents(session_id, operation_id, target_json, desired_build, phase) VALUES (?, ?, ?, '', 'awaiting_readiness')",
+                           (sid, 'fixture-interrupted-restart', json.dumps({'kind': 'local-bare', 'worker_root': worker_root})))
+            def recovered():
+                detail = self.detail(sid)
+                if detail.get('state') == 'error':
+                    raise RuntimeError('Restart recovery failed: ' + str(detail.get('error')))
+                if detail.get('state') != 'running' or detail.get('operation'):
+                    return None
+                if self.query('SELECT operation_id FROM worker_restart_intents WHERE session_id=?', sid):
+                    return None
+                return self.query('SELECT native_session_id FROM sessions WHERE session_id=?', sid)[0] == clear_native
+            self.wait(recovered, 'automatic restart recovery', 180)
         assert self.query('SELECT generation FROM session_suspend_generations WHERE session_id=?', sid) is None
         assert self.query('SELECT operation_id FROM session_restart_intents WHERE session_id=?', sid) is None
-        prompt = ('What phrase did I ask you to remember? Reply with only the phrase.' if used
+        prompt = ('What phrase did I ask you to remember? Reply with only the phrase.' if used and not clear
                   else 'Reply with exactly: restart is working')
         response = self.mj('prompt', '--session', sid, '--timeout', '120', prompt, timeout=140)
-        assert ('blue otter lantern' if used else 'restart is working') in response.stdout.lower(), response.stdout
+        assert ('blue otter lantern' if used and not clear else 'restart is working') in response.stdout.lower(), response.stdout
         capture_native_identity('after-prompt')
         manifest = self.sealed_suspend(sid)
         assert manifest['git']['type'] == 'retained', manifest
@@ -531,7 +591,7 @@ def main():
     parser.add_argument('--instance', default='live-ckpt')
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--mj', type=Path, default=MJ, help='path to the mj binary under test')
-    parser.add_argument('--scenario', choices=['real-loss', 'retained-volume', 'move', 'suspend', 'raw-suspend', 'plain-suspend', 'suspend-subagents', 'originless-restart', 'originless-unused-restart'], action='append')
+    parser.add_argument('--scenario', choices=['real-loss', 'retained-volume', 'move', 'suspend', 'raw-suspend', 'plain-suspend', 'suspend-subagents', 'originless-restart', 'originless-unused-restart', 'originless-clear-restart'], action='append')
     args = parser.parse_args()
     MJ = args.mj.resolve()
     test = Test(args.output, args.instance)
@@ -541,7 +601,7 @@ def main():
     signal.signal(signal.SIGHUP, interrupted)
     try:
         test.setup()
-        for name, run in [('raw-suspend', test.raw_suspend), ('originless-restart', test.originless_restart), ('originless-unused-restart', lambda: test.originless_restart(False)), ('plain-suspend', test.plain_suspend), ('suspend-subagents', test.suspend_subagents), ('suspend', test.suspend), ('real-loss', test.loss), ('retained-volume', test.retained), ('move', test.move)]:
+        for name, run in [('raw-suspend', test.raw_suspend), ('originless-restart', test.originless_restart), ('originless-unused-restart', lambda: test.originless_restart(False)), ('originless-clear-restart', lambda: test.originless_restart(True, True)), ('plain-suspend', test.plain_suspend), ('suspend-subagents', test.suspend_subagents), ('suspend', test.suspend), ('real-loss', test.loss), ('retained-volume', test.retained), ('move', test.move)]:
             if not args.scenario or name in args.scenario:
                 test.scenario(name, run)
                 if test.failures:

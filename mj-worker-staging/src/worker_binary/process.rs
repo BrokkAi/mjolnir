@@ -501,7 +501,11 @@ pub fn start_worker_durably_with_aws_profile(
     owner.verify_target(target)?;
     let id = owner.session_id();
     if let Some(intent) = crate::database::load_worker_restart(id)?
-        && intent.operation_id != owner.operation_id()
+        && mj_core::state::worker_restart_machine::launch(
+            crate::database::worker_restart_phase(id)?,
+            intent.operation_id == owner.operation_id(),
+            false,
+        ) == mj_core::state::worker_restart_machine::Effect::ProbeDeadAndSettle
     {
         let output = probe_worker_liveness(executor, locator, id, worker_root)?;
         ensure!(
@@ -510,7 +514,16 @@ pub fn start_worker_durably_with_aws_profile(
         );
         owner.settle_dead_restart(target)?;
     }
-    if crate::database::load_worker_restart(id)?.is_none() {
+    if mj_core::state::worker_restart_machine::launch(
+        if crate::database::load_worker_restart(id)?.is_some() {
+            crate::database::worker_restart_phase(id)?
+        } else {
+            None
+        },
+        true,
+        false,
+    ) == mj_core::state::worker_restart_machine::Effect::WriteIntent
+    {
         owner.begin_restart(target, String::new())?;
     }
     let intent =
@@ -519,9 +532,13 @@ pub fn start_worker_durably_with_aws_profile(
         intent.operation_id == owner.operation_id(),
         "another worker replacement is still pending"
     );
-    if crate::database::worker_restart_phase(id)?
-        == Some(crate::database::WorkerRestartPhase::Prepared)
-    {
+    if mj_core::state::worker_restart_machine::launch(
+        crate::database::worker_restart_phase(id)?,
+        true,
+        false,
+    ) == mj_core::state::worker_restart_machine::Effect::AdvancePhase(
+        crate::database::WorkerRestartPhase::Swapping,
+    ) {
         crate::database::advance_worker_restart(
             id,
             owner.operation_id(),
@@ -529,19 +546,23 @@ pub fn start_worker_durably_with_aws_profile(
         )?;
     }
     ensure!(
-        crate::database::worker_restart_phase(id)?
-            == Some(crate::database::WorkerRestartPhase::Swapping),
+        mj_core::state::worker_restart_machine::launch(
+            crate::database::worker_restart_phase(id)?,
+            true,
+            false,
+        ) == mj_core::state::worker_restart_machine::Effect::StartWorker,
         "worker replacement has already launched"
     );
     if let Some(profile) = staged_aws_profile {
         crate::database::record_worker_restart_aws_profile(id, owner.operation_id(), profile)?;
     }
-    start_worker(owner, executor, locator, worker_root, github)?;
-    crate::database::advance_worker_restart(
-        id,
-        owner.operation_id(),
-        crate::database::WorkerRestartPhase::AwaitingReadiness,
-    )
+    match mj_core::state::worker_restart_machine::before_start_worker() {
+        mj_core::state::worker_restart_machine::Effect::AdvancePhase(phase) => {
+            crate::database::advance_worker_restart(id, owner.operation_id(), phase)?;
+        }
+        _ => unreachable!("worker launch returned an unrelated effect"),
+    }
+    start_worker(owner, executor, locator, worker_root, github)
 }
 
 pub fn start_worker_command(locator: &targets::TargetLocator, worker_root: &str) -> CommandSpec {

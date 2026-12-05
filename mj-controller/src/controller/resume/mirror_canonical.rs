@@ -77,8 +77,9 @@ pub(in crate::controller) fn prepare_mirror_canonical_with_fields(
     session_id: &str,
     fields: SyncWorkerFields,
 ) -> Result<MirrorCanonical> {
-    let mut projection = crate::database::load_materialized_session(session_id)?
-        .context("mirror session projection is missing")?;
+    let (mut projection, generation) =
+        crate::database::load_materialized_session_with_generation(session_id)?
+            .context("mirror session projection is missing")?;
     let evidence_downgraded = projection.applied_event_ordinal > fields.ordinal;
     let active = projection.active_turn.as_ref();
     let interrupted = active.is_some();
@@ -135,6 +136,7 @@ pub(in crate::controller) fn prepare_mirror_canonical_with_fields(
             matches!(
                 crate::database::apply_projection_event(
                     session_id,
+                    generation,
                     event.ordinal,
                     &event.previous_digest,
                     &event.digest,
@@ -284,6 +286,7 @@ mod tests {
                     .mutation;
                 crate::database::apply_projection_event(
                     id,
+                    crate::database::read_projection_generation(id).unwrap(),
                     event.ordinal,
                     &event.previous_digest,
                     &event.digest,

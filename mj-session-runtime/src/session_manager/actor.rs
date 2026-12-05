@@ -1189,6 +1189,13 @@ async fn run_session_actor_inner(
                             }
                         }
                     }
+                    Err(error) if error.is::<crate::database::ProjectionSupersededError>() => {
+                        harness_readiness.lost_contact();
+                        connection = None;
+                        updates.publish_cpu(&target.session_id, None);
+                        tracing::debug!(session_id = %target.session_id, error = %error, "projection connection superseded");
+                        schedule.after(RECONNECT_INTERVAL);
+                    }
                     Err(error) if error.is::<RelayJobDeferred>() => {
                         harness_readiness.lost_contact();
                         connection = None;
@@ -3137,14 +3144,15 @@ pub fn publish_view(
 /// other actors share.
 pub async fn load_projection(
     session_id: &str,
-) -> Result<(MaterializedSession, mj_core::state::ProjectionWindow)> {
+) -> Result<(MaterializedSession, mj_core::state::ProjectionWindow, u64)> {
     let session_id = session_id.to_owned();
     mj_core::runtime::spawn_blocking(move || {
-        let loaded = crate::database::load_materialized_actor_projection(&session_id)?;
+        let loaded =
+            crate::database::load_materialized_actor_projection_with_generation(&session_id)?;
         Ok(loaded.unwrap_or_else(|| {
             let materialized = MaterializedSession::empty(session_id);
             let window = mj_core::state::ProjectionWindow::of(&materialized);
-            (materialized, window)
+            (materialized, window, 0)
         }))
     })
     .await

@@ -23,7 +23,9 @@ use crate::session_manager::{ManagedSessionHandle, new_command_id};
 #[cfg(unix)]
 use crate::targets::ProcessExecutor;
 use crate::worker_client::RelayTransportDead;
-use mj_checkpoint::archive::{BundleManifest, TargetManifest, verify_archive_streaming};
+#[cfg(unix)]
+use mj_checkpoint::archive::verify_archive_streaming;
+use mj_checkpoint::archive::{BundleManifest, TargetManifest};
 use mj_checkpoint::checkpoint::{
     CHECKPOINT_STAGING_PROTOCOL_VERSION, CheckpointExportSpec, CheckpointPackSpecRef,
 };
@@ -2858,13 +2860,20 @@ async fn suspended_archive_serializes_compact_tool_and_terminal_bodies() {
     .unwrap();
     crate::database::record_suspend_generation(LATCH_RELAY_SESSION, 1, false).unwrap();
     let record = &controller.state.sessions[LATCH_RELAY_SESSION];
-    let selected = crate::controller::resume::select_restore_source(
+    let mut selected = crate::controller::resume::select_restore_source(
         record,
         &controller.config,
         crate::controller::resume::RestoreScope::FullRestore,
         Some(1),
     )
     .unwrap();
+    selected.mirror_fields.as_mut().unwrap().native_use_evidence =
+        Some(mj_core::relay::NativeSessionUseEvidence {
+            version: 1,
+            native_session_id: "barrier-native".into(),
+            opened_ordinal: None,
+            usage: mj_core::relay::NativeSessionUse::Used,
+        });
     let prepared =
         crate::controller::test_support::worker_test_scope_async(LATCH_RELAY_SESSION, async {
             let owner = crate::worker_lifecycle::require(LATCH_RELAY_SESSION).unwrap();
@@ -2878,6 +2887,10 @@ async fn suspended_archive_serializes_compact_tool_and_terminal_bodies() {
         .await;
     channels.shutdown.shutdown().await.unwrap();
     let verified = verify_archive_streaming(&prepared.archive.path).unwrap();
+    assert_eq!(
+        verified.manifest.session.native_session_id,
+        "barrier-native"
+    );
     let restored = mj_transcript::projection::materialized_session_from_canonical(
         LATCH_RELAY_SESSION,
         &verified.canonical_session,
