@@ -1370,12 +1370,17 @@ impl Controller {
             .context("Move session disappeared")?;
         // Restore publishes a boot owner before launching the harness. It
         // may already accept work before Running or StartingQueue is saved.
-        if current.state == SessionState::Running
-            || (current.target.is_some()
-                && current.target.as_deref() == operation.destination_target.as_ref())
-            || crate::database::load_worker_restart(session_id)?
-                .is_some_and(|intent| current.target.as_deref() == Some(&intent.target))
-        {
+        if mj_core::state::move_machine::destination_blocks_superseding_close(
+            current, &operation, None,
+        ) {
+            return Ok(false);
+        }
+        let boot = crate::database::load_worker_restart(session_id)?;
+        if mj_core::state::move_machine::destination_blocks_superseding_close(
+            current,
+            &operation,
+            boot.as_ref().map(|intent| &intent.target),
+        ) {
             return Ok(false);
         }
         let retained_source = operation.retains_source_environment() && source.target.is_some();

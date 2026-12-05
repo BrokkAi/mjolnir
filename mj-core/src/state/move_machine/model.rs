@@ -893,3 +893,99 @@ fn cancellation_used_as_close_authority_mutant() {
         checker.assert_any_discovery("cancel_is_not_close_authority")
     );
 }
+
+#[derive(Clone, Debug, Hash, PartialEq, Eq)]
+struct SupersedeState {
+    booting: bool,
+    ready: bool,
+    close_requested: bool,
+    closed_source_while_destination_live: bool,
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum SupersedeAction {
+    StartDestination,
+    Ready,
+    Close,
+}
+struct SupersedeModel {
+    mutant: bool,
+}
+impl Model for SupersedeModel {
+    type State = SupersedeState;
+    type Action = SupersedeAction;
+    fn init_states(&self) -> Vec<Self::State> {
+        vec![SupersedeState {
+            booting: false,
+            ready: false,
+            close_requested: false,
+            closed_source_while_destination_live: false,
+        }]
+    }
+    fn actions(&self, s: &Self::State, actions: &mut Vec<Self::Action>) {
+        if !s.booting && !s.close_requested {
+            actions.push(SupersedeAction::StartDestination);
+        }
+        if s.booting && !s.ready && !s.close_requested {
+            actions.push(SupersedeAction::Ready);
+        }
+        if !s.close_requested {
+            actions.push(SupersedeAction::Close);
+        }
+    }
+    fn next_state(&self, s: &Self::State, action: Self::Action) -> Option<Self::State> {
+        let mut n = s.clone();
+        match action {
+            SupersedeAction::StartDestination => n.booting = true,
+            SupersedeAction::Ready => n.ready = true,
+            SupersedeAction::Close => {
+                let mut current = retained_source();
+                let destination = crate::state::TargetLocator::LocalBare {
+                    worker_root: "/destination".into(),
+                };
+                if s.booting {
+                    current.target = Some(Box::new(destination.clone()));
+                }
+                if s.ready {
+                    current.state = SessionState::Running;
+                }
+                let op = operation("original");
+                let boot = (s.booting && !self.mutant).then_some(&destination);
+                let blocked = destination_blocks_superseding_close(&current, &op, boot);
+                n.closed_source_while_destination_live = s.booting && !blocked;
+                n.close_requested = true;
+            }
+        }
+        Some(n)
+    }
+    fn properties(&self) -> Vec<Property<Self>> {
+        vec![
+            Property::always(
+                "booting_destination_not_superseded",
+                |_, s: &SupersedeState| !s.closed_source_while_destination_live,
+            ),
+            Property::always("terminal_is_settled", |model, s: &SupersedeState| {
+                !crate::model_check::is_terminal(model, s) || s.close_requested
+            }),
+        ]
+    }
+}
+#[test]
+fn suspend_does_not_supersede_booting_destination_model() {
+    let model = SupersedeModel { mutant: false };
+    crate::model_check::assert_acyclic(&model);
+    let checker = model.checker().spawn_bfs().join();
+    println!(
+        "{} states ({} unique)",
+        checker.state_count(),
+        checker.unique_state_count()
+    );
+    checker.assert_properties();
+}
+#[test]
+fn suspend_supersedes_booting_destination_mutant() {
+    let checker = SupersedeModel { mutant: true }.checker().spawn_bfs().join();
+    println!(
+        "{:?}",
+        checker.assert_any_discovery("booting_destination_not_superseded")
+    );
+}

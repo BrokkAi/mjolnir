@@ -507,3 +507,17 @@ pub fn hold_release_store(
 pub fn exact_move_close_intent(decoded_id: &str, row_id: &str, close_id: Option<&str>) -> bool {
     decoded_id == row_id && close_id == Some(row_id)
 }
+
+/// A starting destination may accept work before its Running state is saved.
+/// Its durable boot owner therefore also prevents a superseding close from
+/// treating the retained source as the only live copy.
+pub fn destination_blocks_superseding_close(
+    current: &crate::state::SessionRecord,
+    operation: &crate::state::MoveOperation,
+    boot_target: Option<&crate::state::TargetLocator>,
+) -> bool {
+    current.state == SessionState::Running
+        || (current.target.is_some()
+            && current.target.as_deref() == operation.destination_target.as_ref())
+        || boot_target.is_some_and(|target| current.target.as_deref() == Some(target))
+}
