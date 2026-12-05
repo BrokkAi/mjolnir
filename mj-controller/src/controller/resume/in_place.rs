@@ -422,14 +422,26 @@ impl Controller {
         };
         let mut transient_archive = None;
         let mut mirror_mailbox = None;
-        let handoff = restart_intent
-            .as_ref()
-            .and_then(|intent| intent.handoff.as_ref());
+        let handoff = restart_intent.as_ref().and_then(|intent| {
+            intent.handoff.as_ref().or_else(|| {
+                previous.checkpoint.as_deref().filter(|checkpoint| {
+                    intent.checkpoint_sha256.as_deref() == Some(checkpoint.sha256.as_str())
+                })
+            })
+        });
+        let pinned_generation = if handoff.is_none() {
+            crate::database::load_suspend_generation(session_id)?.map(|intent| match intent {
+                crate::database::SuspendGeneration::Published { generation, .. } => generation,
+            })
+        } else {
+            None
+        };
         let mut selection = if handoff.is_none() {
             Some(super::select_restore_source(
                 previous,
                 &self.config,
                 super::RestoreScope::FullRestore,
+                pinned_generation,
             )?)
         } else {
             None
@@ -458,6 +470,19 @@ impl Controller {
                 }
             }
             super::RestoreSource::Mirror(generation) => {
+                if mode != InPlaceRestoreMode::Restart {
+                    super::validate_mirror_restore_location(
+                        previous,
+                        &self.config,
+                        target_template_id,
+                        selection
+                            .as_ref()
+                            .and_then(|s| s.mirror.as_ref())
+                            .context("selected mirror was not verified")?
+                            .manifest(),
+                        executor,
+                    )?;
+                }
                 let prepared = self.prepare_mirror_archive(
                     previous,
                     selection
@@ -504,6 +529,7 @@ impl Controller {
         // A failed/older swap may already have removed native files. Explicit
         // recovery reconstructs them; a freshly sealed source still owns them.
         let retain_native = mode == InPlaceRestoreMode::Restart
+            && pinned_generation.is_none()
             && native_continuity
             && previous.state == SessionState::Closing
             && super::super::local_profile_homes::session_has_a_staged_home_on_target(

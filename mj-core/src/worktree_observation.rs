@@ -48,6 +48,8 @@ pub async fn read_worktree(
             // directories expanded to their files: a configured `no` would
             // report a tree with new files as clean.
             "--untracked-files=all",
+            // A submodule's configured ignore mode must not hide its local work.
+            "--ignore-submodules=none",
         ],
     )
     .await;
@@ -498,6 +500,74 @@ mod tests {
             matches!(outside.worktree, Observed::Unavailable { reason } if reason.contains("not a git repository"))
         );
         assert!(matches!(outside.repository, Observed::Unavailable { .. }));
+    }
+
+    #[tokio::test]
+    async fn worktree_status_includes_dirty_submodules_configured_to_be_ignored() {
+        let temp = tempfile::tempdir().unwrap();
+        let parent = temp.path().join("parent");
+        let child = temp.path().join("child");
+        std::fs::create_dir(&parent).unwrap();
+        std::fs::create_dir(&child).unwrap();
+
+        git(&child, &["init", "-q", "-b", "main"]);
+        std::fs::write(child.join("tracked"), "original").unwrap();
+        git(&child, &["add", "."]);
+        git(&child, &["commit", "-qm", "Child baseline"]);
+
+        git(&parent, &["init", "-q", "-b", "main"]);
+        git(
+            &parent,
+            &[
+                "-c",
+                "protocol.file.allow=always",
+                "submodule",
+                "add",
+                "-q",
+                child.to_str().unwrap(),
+                "sub",
+            ],
+        );
+        git(&parent, &["config", "submodule.sub.ignore", "all"]);
+        git(&parent, &["add", "."]);
+        git(&parent, &["commit", "-qm", "Parent baseline"]);
+
+        let observe =
+            || async { read_worktree(&ObserverChildren::default(), "git".as_ref(), &parent).await };
+        let clean = observe().await.known().unwrap().clone();
+        assert_eq!((clean.changed, clean.modified, clean.untracked), (0, 0, 0));
+
+        std::fs::write(parent.join("sub/tracked"), "modified").unwrap();
+        let modified = observe().await.known().unwrap().clone();
+        assert_eq!(
+            (modified.changed, modified.modified, modified.untracked),
+            (1, 1, 0)
+        );
+        assert_eq!(modified.shown[0].status, "M");
+        assert_eq!(modified.shown[0].path, "sub");
+
+        git(&parent.join("sub"), &["checkout", "--", "tracked"]);
+        std::fs::write(parent.join("sub/untracked"), "new").unwrap();
+        let untracked = observe().await.known().unwrap().clone();
+        assert_eq!(
+            (untracked.changed, untracked.modified, untracked.untracked),
+            (1, 1, 0)
+        );
+        assert_eq!(untracked.shown[0].status, "M");
+        assert_eq!(untracked.shown[0].path, "sub");
+
+        std::fs::remove_file(parent.join("sub/untracked")).unwrap();
+        git(
+            &parent.join("sub"),
+            &["commit", "--allow-empty", "-qm", "New child HEAD"],
+        );
+        let new_head = observe().await.known().unwrap().clone();
+        assert_eq!(
+            (new_head.changed, new_head.modified, new_head.untracked),
+            (1, 1, 0)
+        );
+        assert_eq!(new_head.shown[0].status, "M");
+        assert_eq!(new_head.shown[0].path, "sub");
     }
 
     #[cfg(unix)]

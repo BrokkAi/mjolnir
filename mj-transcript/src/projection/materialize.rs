@@ -372,21 +372,27 @@ pub fn canonical_session_from_materialized_owned(
             configuration,
         },
         transcript,
-        queued_prompts: queued_prompts
-            .into_iter()
-            .map(|prompt| CanonicalQueuedPrompt {
-                command_id: prompt.command_id,
-                kind: match prompt.kind {
-                    QueuedCommandKind::Prompt => CanonicalQueuedCommandKind::Prompt,
-                    QueuedCommandKind::SetConfig { key, value } => {
-                        CanonicalQueuedCommandKind::SetConfig { key, value }
-                    }
-                },
-                content: prompt.content,
-                queued_at_ms: prompt.queued_at_ms,
-            })
-            .collect(),
+        queued_prompts: canonical_queued_prompts_from_materialized(queued_prompts),
     })
+}
+
+pub fn canonical_queued_prompts_from_materialized(
+    queued_prompts: Vec<MaterializedQueuedPrompt>,
+) -> Vec<CanonicalQueuedPrompt> {
+    queued_prompts
+        .into_iter()
+        .map(|prompt| CanonicalQueuedPrompt {
+            command_id: prompt.command_id,
+            kind: match prompt.kind {
+                QueuedCommandKind::Prompt => CanonicalQueuedCommandKind::Prompt,
+                QueuedCommandKind::SetConfig { key, value } => {
+                    CanonicalQueuedCommandKind::SetConfig { key, value }
+                }
+            },
+            content: prompt.content,
+            queued_at_ms: prompt.queued_at_ms,
+        })
+        .collect()
 }
 
 fn canonical_item_owned(item: TranscriptItem) -> CanonicalTranscriptItem {

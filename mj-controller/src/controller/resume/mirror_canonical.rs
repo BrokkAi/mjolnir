@@ -16,7 +16,7 @@ pub struct MirrorCanonical {
     pub dropped_mailbox_keys: Vec<String>,
 }
 
-pub(super) fn restore_queue(
+pub(in crate::controller) fn restore_queue(
     queued_prompts: &mut Vec<mj_core::archive::CanonicalQueuedPrompt>,
     wake_prompts: &std::collections::BTreeMap<String, Vec<serde_json::Value>>,
 ) -> std::collections::HashSet<String> {
@@ -77,8 +77,9 @@ pub(in crate::controller) fn prepare_mirror_canonical_with_fields(
     session_id: &str,
     fields: SyncWorkerFields,
 ) -> Result<MirrorCanonical> {
-    let mut projection = crate::database::load_materialized_session(session_id)?
-        .context("mirror session projection is missing")?;
+    let (mut projection, generation) =
+        crate::database::load_materialized_session_with_generation(session_id)?
+            .context("mirror session projection is missing")?;
     let evidence_downgraded = projection.applied_event_ordinal > fields.ordinal;
     let active = projection.active_turn.as_ref();
     let interrupted = active.is_some();
@@ -135,6 +136,7 @@ pub(in crate::controller) fn prepare_mirror_canonical_with_fields(
             matches!(
                 crate::database::apply_projection_event(
                     session_id,
+                    generation,
                     event.ordinal,
                     &event.previous_digest,
                     &event.digest,
@@ -219,6 +221,7 @@ mod tests {
             .unwrap();
     }
 
+    // Hard-won: #1594: a queued mailbox wake without inline content could not be restored.
     #[test]
     fn mirror_canonical_restore_settlement_and_fields() {
         const CHILD: &str = "MJ_MIRROR_CANONICAL_TEST_CHILD";
@@ -243,13 +246,14 @@ mod tests {
             ("autonomous", 1, false),
             ("idle", 2, false),
             ("wake", 3, true),
+            ("wake-with-prompt", 4, false),
         ] {
             let session = crate::controller::test_support::checkpoint_test_session(id);
             let mut state = State::default();
             state.sessions.insert(id.into(), session);
             crate::database::save_state(&state).unwrap();
             let mut projection = MaterializedSession::empty(id);
-            if kind == 3 {
+            if kind >= 3 {
                 crate::database::save_materialized_session(&projection).unwrap();
                 let message = mj_core::mailbox::MailboxEvent {
                     key: "late".into(),
@@ -282,6 +286,7 @@ mod tests {
                     .mutation;
                 crate::database::apply_projection_event(
                     id,
+                    crate::database::read_projection_generation(id).unwrap(),
                     event.ordinal,
                     &event.previous_digest,
                     &event.digest,
@@ -355,7 +360,16 @@ mod tests {
                 notification_stack: None,
                 mailbox: mj_core::relay::CheckpointMailboxRead {
                     mailbox: mailbox.clone(),
-                    wake_prompts: Default::default(),
+                    wake_prompts: if kind == 4 {
+                        [(
+                            "mailbox-wake-late".into(),
+                            vec![serde_json::json!({"type": "text", "text": "wake prompt"})],
+                        )]
+                        .into_iter()
+                        .collect()
+                    } else {
+                        Default::default()
+                    },
                 },
                 native_use_evidence: Some(NativeSessionUseEvidence {
                     version: 1,
@@ -388,6 +402,7 @@ mod tests {
                 git: mj_core::relay::GitCapture::Borrowed,
                 git_ordinal: None,
                 git_ordinals: Default::default(),
+                retained_checkouts: Default::default(),
                 git_capture_times: None,
                 history_only: false,
                 git_notices: vec![],
@@ -405,6 +420,13 @@ mod tests {
             );
             if kind == 3 {
                 assert!(result.canonical.queued_prompts.is_empty());
+            }
+            if kind == 4 {
+                assert_eq!(result.canonical.queued_prompts.len(), 1);
+                assert_eq!(
+                    result.canonical.queued_prompts[0].content,
+                    vec![serde_json::json!({"type": "text", "text": "wake prompt"})]
+                );
             }
             assert_eq!(result.evidence_downgraded, stale);
             assert_eq!(

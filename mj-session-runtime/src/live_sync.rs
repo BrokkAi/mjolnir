@@ -323,6 +323,7 @@ pub(crate) async fn materialize_generation_with_intent(
     let mut files = Vec::new();
     let mut items = answer.files.clone();
     let mut git_ordinals = std::collections::BTreeMap::new();
+    let mut retained_checkouts = std::collections::BTreeMap::new();
     let mut git_capture_times = std::collections::BTreeMap::new();
     let mut repositories_covered = Vec::new();
     let mut primary_capture = GitCapture::Captured;
@@ -355,6 +356,17 @@ pub(crate) async fn materialize_generation_with_intent(
         };
         match &result.capture {
             GitCapture::Borrowed => {}
+            GitCapture::Retained { checkout } => {
+                ensure!(
+                    checkout.is_absolute(),
+                    "retained checkout path is not absolute"
+                );
+                ensure!(
+                    !items.iter().any(|f| f.path.starts_with(&prefix)),
+                    "retained checkout supplied Git files for {id}"
+                );
+                retained_checkouts.insert(id.clone(), checkout.clone());
+            }
             GitCapture::Captured => {
                 ensure!(
                     items
@@ -772,6 +784,7 @@ pub(crate) async fn materialize_generation_with_intent(
         git: primary_capture,
         git_ordinal,
         git_ordinals,
+        retained_checkouts,
         git_capture_times: Some(git_capture_times),
         history_only,
         git_notices,

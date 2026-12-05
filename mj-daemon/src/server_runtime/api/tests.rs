@@ -38,7 +38,8 @@ async fn live_sync_detail_reads_published_store_time() {
             .unwrap(),
         None
     );
-    mj_controller::database::publish_generation("child-1", 1, 1, "build-test", "{}").unwrap();
+    mj_controller::database::publish_generation("child-1", 1, 1, "build-test", "{}", false)
+        .unwrap();
     let row = mj_controller::database::load_published_generation("child-1")
         .unwrap()
         .unwrap();
@@ -1278,6 +1279,7 @@ impl ExportRuntime for ParentExports {
 fn parent_record(id: &str, profile: &str) -> SessionRecord {
     SessionRecord {
         published_mirror_at_ms: None,
+        lifecycle_generation_pinned: false,
         oracle_choice: None,
         oracle: true,
         notifications_ignored: false,
@@ -7313,6 +7315,7 @@ async fn replayed_child_input_reuses_durable_acceptance_without_a_second_prompt(
     for (ordinal, command) in [(10, "subagent-input-request"), (11, "newer-turn")] {
         mj_controller::database::apply_projection_event(
             "child-1",
+            mj_controller::database::read_projection_generation("child-1").unwrap(),
             ordinal,
             &format!("{:064x}", ordinal - 1),
             &format!("{ordinal:064x}"),

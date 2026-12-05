@@ -18,6 +18,7 @@ use tokio_util::sync::CancellationToken;
 use crate::checkpoint_transfer::restore_stdin_command;
 use crate::handoff::NativePriorSource;
 use crate::session_manager::new_command_id;
+use crate::worker_lifecycle::restored_native_session_accepted;
 use mj_checkpoint::archive::{
     CanonicalQueuedCommandKind, CanonicalSessionSnapshot, CheckpointRepositoryBundle, SystemGit,
     checkpoint_bundle_prerequisites, manifest_uses_origin_delta,
@@ -174,11 +175,15 @@ pub(super) fn mirror_missing_repositories(
                     .git_capture_times
                     .as_ref()
                     .is_none_or(|times| times.contains_key("")));
-        return Ok(if reported && has_git_parts(primary) {
-            Vec::new()
-        } else {
-            vec![primary.to_owned()]
-        });
+        return Ok(
+            if (reported && has_git_parts(primary))
+                || manifest.retained_checkouts.contains_key(primary)
+            {
+                Vec::new()
+            } else {
+                vec![primary.to_owned()]
+            },
+        );
     };
     let mut covered = if manifest.repositories_covered.is_empty()
         && manifest
@@ -191,6 +196,7 @@ pub(super) fn mirror_missing_repositories(
         manifest.repositories_covered.clone()
     };
     covered.retain(|id| has_git_parts(id));
+    covered.extend(manifest.retained_checkouts.keys().cloned());
     if let Some(project) = &session.project {
         covered.extend(project.plain_directories.iter().cloned());
     }
@@ -302,7 +308,7 @@ pub(super) fn verify_published_mirror(
         .map(|(verified, _)| verified)
 }
 
-fn verify_published_mirror_scope(
+pub(super) fn verify_published_mirror_scope(
     session_id: &str,
     generation: &crate::database::SessionMirrorRecord,
     scope: RestoreScope,
@@ -372,10 +378,15 @@ pub(super) fn select_restore_source(
     session: &SessionRecord,
     config: &Config,
     scope: RestoreScope,
+    exact_generation: Option<i64>,
 ) -> Result<RestoreSelection> {
     let mut candidates = Vec::new();
     let mut failures = Vec::new();
-    if let Some(archive) = session.checkpoint.as_deref() {
+    if let Some(archive) = session
+        .checkpoint
+        .as_deref()
+        .filter(|_| exact_generation.is_none())
+    {
         let result = (|| -> Result<_> {
             let verified = verify_resume_checkpoint(&session.id, archive)?;
             let time = chrono::DateTime::parse_from_rfc3339(&archive.created_at)
@@ -434,6 +445,12 @@ pub(super) fn select_restore_source(
         }
     }
     if let Some(mirror) = crate::database::load_published_generation(&session.id)? {
+        if let Some(generation) = exact_generation {
+            ensure!(
+                mirror.generation == generation,
+                "lifecycle checkpoint generation is no longer published"
+            );
+        }
         let result = (|| -> Result<_> {
             let (mut verified, fields) =
                 verify_published_mirror_scope(&session.id, &mirror, scope)?;
@@ -464,6 +481,7 @@ pub(super) fn select_restore_source(
             let bundle = session.project_bundle(config);
             let manifest = verified.manifest();
             let mut complete = std::collections::HashSet::new();
+            complete.extend(manifest.retained_checkouts.keys().cloned());
             for file in &manifest.files {
                 if let Some((id, "metadata.json")) =
                     mj_checkpoint::mirror::git_part(&file.path, &primary)
@@ -502,6 +520,12 @@ pub(super) fn select_restore_source(
             Err(error) => failures.push(format!("mirror {}: {error:#}", mirror.build_dir)),
         }
     }
+    if exact_generation.is_some() && candidates.is_empty() {
+        anyhow::bail!(
+            "lifecycle checkpoint generation is missing or failed verification: {}",
+            failures.join("; ")
+        );
+    }
     candidates.sort_by(|a, b| a.2.is_empty().cmp(&b.2.is_empty()).then(a.0.cmp(&b.0)));
     if let Some((_, source, missing_repositories, archive, mirror, mirror_fields)) =
         candidates.pop()
@@ -539,8 +563,9 @@ pub fn move_recovery_source(
         .sessions
         .get(session_id)
         .context("Move session is missing")?;
-    let source = select_restore_source(session, &controller.config, RestoreScope::FullRestore)?
-        .into_source()?;
+    let source =
+        select_restore_source(session, &controller.config, RestoreScope::FullRestore, None)?
+            .into_source()?;
     let notice = match source {
         RestoreSource::Mirror(mirror) => mj_core::state::MoveRecoveryNotice {
             created_at: mirror.published_at,
@@ -560,6 +585,8 @@ pub(super) fn validate_mirror_git_preflight(
     manifest: &mj_checkpoint::mirror::Manifest,
     worktree: Option<&mj_core::state::ManagedWorktree>,
     destination: Option<&mj_core::state::ManagedWorktreeTarget>,
+    retained_owner: Option<(&mj_core::state::ManagedWorktreeTarget, &Path)>,
+    owner_name: &str,
     executor: &impl CommandExecutor,
 ) -> Result<()> {
     #[derive(serde::Deserialize)]
@@ -603,7 +630,7 @@ pub(super) fn validate_mirror_git_preflight(
         )?;
         if let Some(origin) = metadata.origin_url.as_deref() {
             validate_snapshot_origin(
-                origin,
+                SnapshotOrigin::Configured(origin),
                 &metadata.prerequisites,
                 worktree,
                 destination,
@@ -615,16 +642,105 @@ pub(super) fn validate_mirror_git_preflight(
             );
         }
     }
+    for checkout in manifest.retained_checkouts.values() {
+        validate_snapshot_origin(
+            SnapshotOrigin::Retained {
+                checkout,
+                owner: retained_owner,
+                owner_name,
+            },
+            &[],
+            worktree,
+            destination,
+            executor,
+        )?;
+    }
     Ok(())
 }
 
+pub(super) fn validate_mirror_restore_location(
+    session: &SessionRecord,
+    config: &Config,
+    target_id: &str,
+    manifest: &mj_checkpoint::mirror::Manifest,
+    executor: &impl CommandExecutor,
+) -> Result<()> {
+    let owner = config
+        .targets
+        .get(&session.target_template_id)
+        .and_then(|target| managed_worktree_target(target).ok());
+    let destination = config
+        .targets
+        .get(target_id)
+        .and_then(|target| managed_worktree_target(target).ok());
+    let worktree = session.managed_worktree.as_deref();
+    let checkout = session
+        .project_directory
+        .as_deref()
+        .or_else(|| worktree.map(|w| w.worktree_root.as_path()));
+    let directory =
+        mj_core::config::DataLayout::current().session_mirror_build_dir(&session.id, "");
+    validate_mirror_git_preflight(
+        &directory,
+        manifest,
+        worktree,
+        destination.as_ref(),
+        owner.as_ref().zip(checkout),
+        &session.target_template_id,
+        executor,
+    )
+}
+
+enum SnapshotOrigin<'a> {
+    Configured(&'a str),
+    Retained {
+        checkout: &'a Path,
+        owner: Option<(&'a mj_core::state::ManagedWorktreeTarget, &'a Path)>,
+        owner_name: &'a str,
+    },
+}
+
 fn validate_snapshot_origin(
-    origin: &str,
+    origin: SnapshotOrigin<'_>,
     prerequisites: &[String],
     worktree: Option<&mj_core::state::ManagedWorktree>,
     destination: Option<&mj_core::state::ManagedWorktreeTarget>,
     executor: &impl CommandExecutor,
 ) -> Result<()> {
+    if let SnapshotOrigin::Retained {
+        checkout,
+        owner,
+        owner_name,
+    } = origin
+    {
+        let (owner_target, owner_checkout) = owner
+            .with_context(|| format!("this repository has no remote; resume on {owner_name}"))?;
+        let destination = destination
+            .filter(|target| target.same_location(owner_target))
+            .with_context(|| format!("this repository has no remote; resume on {owner_name}"))?;
+        ensure!(
+            owner_checkout.starts_with(checkout),
+            "this repository has no remote; resume on {owner_name}"
+        );
+        let command = super::worktree::managed_git_command(
+            SshTrafficClass::Control,
+            destination,
+            checkout,
+            ["rev-parse", "--git-dir"],
+            "check retained checkout",
+        );
+        let output = executor
+            .execute(&command)
+            .context("retained checkout host is unreachable")?;
+        ensure!(
+            output.status == 0,
+            "this repository has no remote; resume on {owner_name} with its retained checkout"
+        );
+        return Ok(());
+    }
+    let SnapshotOrigin::Configured(origin) = origin else {
+        unreachable!()
+    };
     let network_error = match mj_core::remote_git::validate_network_url(origin) {
         Ok(()) => return Ok(()),
         Err(error) => error,
@@ -823,7 +939,7 @@ impl Controller {
             Ok(checkout) => checkout,
             Err(error) => {
                 let source =
-                    select_restore_source(session, &self.config, RestoreScope::FullRestore)?
+                    select_restore_source(session, &self.config, RestoreScope::FullRestore, None)?
                         .into_source()?;
                 self.ensure_mirror_session_owned(&source, session_id)?;
                 return Err(error);
@@ -891,6 +1007,7 @@ impl Controller {
             } else {
                 RestoreScope::FullRestore
             },
+            None,
         )?;
         self.preflight_repository_sources_with_source(
             session_id,
@@ -926,7 +1043,7 @@ impl Controller {
             Some(selection) => selection,
             None => {
                 owned_selection =
-                    select_restore_source(session, &self.config, RestoreScope::FullRestore)?;
+                    select_restore_source(session, &self.config, RestoreScope::FullRestore, None)?;
                 &owned_selection
             }
         };
@@ -1003,11 +1120,19 @@ impl Controller {
                 .targets
                 .get(target_id)
                 .and_then(|target| managed_worktree_target(target).ok());
+            let owner_target = self
+                .config
+                .targets
+                .get(&session.target_template_id)
+                .and_then(|target| managed_worktree_target(target).ok());
+            let owner_checkout = checkout.project_directory();
             validate_mirror_git_preflight(
                 &session_dir,
                 &manifest,
                 checkout.managed_worktree(),
                 destination.as_ref(),
+                owner_target.as_ref().zip(owner_checkout.as_deref()),
+                &session.target_template_id,
                 executor,
             )?;
             let receipt = ResumeRepositorySourceReceipt {
@@ -1278,7 +1403,7 @@ impl Controller {
                     .get(target_id)
                     .and_then(|target| managed_worktree_target(target).ok());
                 validate_snapshot_origin(
-                    origin,
+                    SnapshotOrigin::Configured(origin),
                     &delta.prerequisites,
                     checkout.managed_worktree(),
                     destination.as_ref(),
@@ -1430,7 +1555,7 @@ impl Controller {
             || selected
                 .cloned()
                 .or_else(|| {
-                    select_restore_source(session, &self.config, RestoreScope::FullRestore)
+                    select_restore_source(session, &self.config, RestoreScope::FullRestore, None)
                         .ok()
                         .and_then(|selection| selection.into_source().ok())
                 })
@@ -1865,6 +1990,50 @@ pub(super) fn deferred_mail_commands_from_mailbox(
         .collect()
 }
 
+async fn restore_archive_projection(
+    session_id: &str,
+    canonical_session: &Arc<CanonicalSessionSnapshot>,
+    projection_build: Option<tokio::task::JoinHandle<Result<MaterializedSession>>>,
+    discard_queued_prompts: bool,
+    preserve_move_queue: bool,
+) -> Result<()> {
+    let build = match projection_build {
+        Some(build) => Some(build),
+        None => {
+            let queue = (discard_queued_prompts && !preserve_move_queue).then_some(&[][..]);
+            if crate::database::advance_projection_generation_if_frontier(
+                session_id,
+                canonical_session.event_frontier,
+                &canonical_session.event_frontier_digest,
+                queue,
+            )? {
+                None
+            } else {
+                let canonical = Arc::clone(canonical_session);
+                let session_id = session_id.to_owned();
+                Some(mj_core::runtime::spawn_blocking(move || {
+                    materialized_session_from_canonical(session_id, &canonical)
+                }))
+            }
+        }
+    };
+    if let Some(build) = build {
+        let mut restored_projection = build
+            .await
+            .context("rebuild the restored projection")?
+            .context("rebuild the restored projection")?;
+        if discard_queued_prompts && !preserve_move_queue {
+            restored_projection.queued_prompts.clear();
+        }
+        if preserve_move_queue {
+            crate::database::save_move_materialized_session(&restored_projection)?;
+        } else {
+            crate::database::save_materialized_session(&restored_projection)?;
+        }
+    }
+    Ok(())
+}
+
 impl Controller {
     /// Prepare the destination worker, seed its relay, start the harness, and
     /// report the projection the destination answers with.
@@ -1975,6 +2144,9 @@ impl Controller {
                 _ => PathBuf::from(path),
             };
             let remote_archive = format!("{worker_root}/restore.hel.zip");
+            let legacy_move_transfer = move_transfer
+                .as_ref()
+                .is_some_and(|transfer| transfer.operation.source_snapshot.is_some());
             let move_destination =
                 crate::database::load_move_operation(session_id)?.filter(|operation| {
                     matches!(
@@ -2007,7 +2179,7 @@ impl Controller {
             );
             let restore = CheckpointRestoreSpec {
                 report_root: Some(target_path(&report_root.to_string_lossy())),
-                archive_path: if move_transfer.is_some() {
+                archive_path: if legacy_move_transfer {
                     target_path(&remote_archive)
                 } else {
                     restore_archive_path(&backend, restored_archive, &target_path(&remote_archive))
@@ -2125,7 +2297,35 @@ impl Controller {
                 let controller = &*self;
                 let backend_ref = &backend;
                 let worker_root_ref = worker_root.as_str();
-                let staged_aws_profile = if let Some(transfer) = move_transfer.as_mut() {
+                let computed_dest_keep = if let Some(transfer) = move_transfer.as_ref() {
+                    match transfer.dest_keep_dir.clone() {
+                        Some(path) => Some(path),
+                        None => {
+                            let repo_root =
+                                resumed_project_directory.clone().unwrap_or_else(|| {
+                                    self.state.sessions[session_id]
+                                        .project_bundle(&self.config)
+                                        .and_then(|bundle| bundle.primary())
+                                        .map(|primary| {
+                                            PathBuf::from(&workspace_root)
+                                                .join(&primary.destination)
+                                        })
+                                        .unwrap_or_else(|| PathBuf::from(&workspace_root))
+                                });
+                            Some(resolve_move_keep_dir(
+                                executor,
+                                backend_ref,
+                                session_id,
+                                &repo_root,
+                            )?)
+                        }
+                    }
+                } else {
+                    None
+                };
+                let staged_aws_profile = if let Some(transfer) =
+                    move_transfer.as_mut().filter(|_| legacy_move_transfer)
+                {
                     // Direct cross-target Move: install destination worker
                     // binary first so `receive-move-stream` is available, then
                     // stream archive + `.mj/keep/` directly from source target
@@ -2147,32 +2347,13 @@ impl Controller {
                         staged
                     };
                     if !transfer.already_transferred {
-                        transfer.operation.phase = mj_core::state::MovePhase::Transferring;
+                        mj_core::state::move_machine::step(
+                            transfer.operation,
+                            mj_core::state::move_machine::Event::CapturePublished,
+                        );
                         transfer.operation.updated_at = now();
                         crate::database::save_move_operation(transfer.operation)?;
                         let restoring = &StagedExecutor::new(executor, ProvisionStage::Restoring);
-                        let computed_dest_keep = match transfer.dest_keep_dir.clone() {
-                            Some(path) => Some(path),
-                            None => {
-                                let repo_root =
-                                    resumed_project_directory.clone().unwrap_or_else(|| {
-                                        self.state.sessions[session_id]
-                                            .project_bundle(&self.config)
-                                            .and_then(|bundle| bundle.primary())
-                                            .map(|primary| {
-                                                PathBuf::from(&workspace_root)
-                                                    .join(&primary.destination)
-                                            })
-                                            .unwrap_or_else(|| PathBuf::from(&workspace_root))
-                                    });
-                                Some(resolve_move_keep_dir(
-                                    restoring,
-                                    backend_ref,
-                                    session_id,
-                                    &repo_root,
-                                )?)
-                            }
-                        };
                         super::move_session::transfer_move_snapshot_to_destination(
                             transfer.operation,
                             &transfer.source_backend,
@@ -2186,7 +2367,10 @@ impl Controller {
                         )?;
                         transfer.already_transferred = true;
                     }
-                    transfer.operation.phase = mj_core::state::MovePhase::Restoring;
+                    mj_core::state::move_machine::step(
+                        transfer.operation,
+                        mj_core::state::move_machine::Event::RestoreStarted,
+                    );
                     transfer.operation.updated_at = now();
                     crate::database::save_move_operation(transfer.operation)?;
                     staged
@@ -2260,6 +2444,29 @@ impl Controller {
                     )?;
                     staged
                 };
+                if let Some(transfer) = move_transfer.as_mut().filter(|_| !legacy_move_transfer)
+                    && !transfer.already_transferred
+                {
+                    let restoring = &StagedExecutor::new(executor, ProvisionStage::Restoring);
+                    super::move_session::transfer_move_snapshot_to_destination(
+                        transfer.operation,
+                        &transfer.source_backend,
+                        &transfer.source_worker_root,
+                        backend_ref,
+                        worker_root_ref,
+                        Path::new(&remote_archive),
+                        transfer.source_keep_dir.as_deref(),
+                        computed_dest_keep.as_deref(),
+                        restoring,
+                    )?;
+                    transfer.already_transferred = true;
+                    mj_core::state::move_machine::step(
+                        transfer.operation,
+                        mj_core::state::move_machine::Event::RestoreStarted,
+                    );
+                    transfer.operation.updated_at = now();
+                    crate::database::save_move_operation(transfer.operation)?;
+                }
                 {
                     let restoring = &StagedExecutor::new(executor, ProvisionStage::Restoring);
                     // The spec streams over stdin, so no upload of it
@@ -2274,7 +2481,7 @@ impl Controller {
                         "restore target checkpoint",
                     )?;
                     let output = targets::checked_command_output(&command, output)?;
-                    if move_transfer.is_some() {
+                    if legacy_move_transfer {
                         // Remove the transferred Move archive from the
                         // destination worker root once restore has unpacked it.
                         if let Ok(rm_cmd) = targets::command_on_locator(
@@ -2312,7 +2519,10 @@ impl Controller {
                     }
                 }
                 if let Some(transfer) = move_transfer.as_mut() {
-                    transfer.operation.phase = mj_core::state::MovePhase::DestinationStarting;
+                    mj_core::state::move_machine::step(
+                        transfer.operation,
+                        mj_core::state::move_machine::Event::DestinationStarting,
+                    );
                     transfer.operation.updated_at = now();
                     crate::database::save_move_operation(transfer.operation)?;
                 }
@@ -2328,24 +2538,14 @@ impl Controller {
                 }
                 staged_aws_profile
             };
-            match projection_build {
-                Some(build) => {
-                    let mut restored_projection = build
-                        .await
-                        .context("rebuild the restored projection")?
-                        .context("rebuild the restored projection")?;
-                    if discard_queued_prompts {
-                        restored_projection.queued_prompts.clear();
-                    }
-                    crate::database::save_materialized_session(&restored_projection)?;
-                }
-                // The stored projection already is the archived one. Only the
-                // queue can still need changing.
-                None if discard_queued_prompts => {
-                    crate::database::replace_materialized_queued_prompts(session_id, &[])?;
-                }
-                None => {}
-            }
+            restore_archive_projection(
+                session_id,
+                canonical_session,
+                projection_build,
+                discard_queued_prompts,
+                suppress_move_queue.is_some(),
+            )
+            .await?;
             // Restore imports only the archived delta; its origin configuration
             // is removed and the cutoff checked before any worker can run.
             self.verify_history_cutoff_workspace(session_id, &backend, executor)?;
@@ -3082,25 +3282,16 @@ impl Controller {
         session_id: &str,
         reason: &str,
     ) -> Result<()> {
-        use mj_core::state::MovePhase;
+        use mj_core::state::move_machine::{self, Event};
         let Some(mut operation) = crate::database::load_move_operation(session_id)? else {
             return Ok(());
         };
-        if !operation.in_place || operation.is_resolved() {
+        if !move_machine::may_retire_dead_in_place(&operation) {
             return Ok(());
         }
-        operation.in_place_state.abort_fence();
+        move_machine::step(&mut operation, Event::FenceAborted);
         crate::database::clear_pending_retired_login(session_id, &operation.operation_id)?;
-        if operation.phase == MovePhase::DispatchReleased || operation.queue_admission_started {
-            // Once queue admission began, resolving the lost destination must
-            // not make that queue eligible for another Move retry.
-            operation.phase = MovePhase::Completed;
-            operation.error = None;
-        } else {
-            operation.phase = MovePhase::Cancelled;
-            operation.error = Some(reason.to_owned());
-        }
-        operation.queue_admission_finished = true;
+        move_machine::step(&mut operation, Event::DeadInPlaceRetired { reason });
         operation.updated_at = now();
         crate::database::save_move_operation(&operation)?;
         super::move_session::restore_move_queue_hold(&operation);
@@ -3170,7 +3361,18 @@ impl Controller {
         } else {
             None
         };
-        let mut selection = select_restore_source(&source_record, &self.config, if matches!(&condition, Some(ResumeEnvironment::CheckoutMissing)) { RestoreScope::GitOnly } else { RestoreScope::FullRestore })?;
+        let pinned_generation = if move_operation.as_deref().is_some_and(|operation| operation.source_snapshot.is_none() && operation.checkpoint.is_none()) {
+            Some(match crate::database::load_suspend_generation(session_id)?.context("Move generation intent is missing")? {
+                crate::database::SuspendGeneration::Published { generation, .. } => generation,
+            })
+        } else {
+            None
+        };
+        let mut selection = select_restore_source(&source_record, &self.config, if matches!(&condition, Some(ResumeEnvironment::CheckoutMissing)) { RestoreScope::GitOnly } else { RestoreScope::FullRestore }, pinned_generation,)?;
+        if let Some(mirror) = selection.mirror.as_ref().filter(|mirror| !mirror.manifest().retained_checkouts.is_empty()) {
+            let owner = move_operation.as_deref().and_then(|op| op.recovery_session.as_ref()).unwrap_or(&source_record);
+            validate_mirror_restore_location(owner, &self.config, target_id, mirror.manifest(), executor)?;
+        }
         let selected_source = selection.source.clone();
         if self.state.environment_owner_id(session_id)
             .is_some_and(|owner| owner != session_id && !self.state.sessions.contains_key(owner))
@@ -3277,17 +3479,16 @@ impl Controller {
         // target, capture source placement & keep directory BEFORE the session
         // record is updated for the destination.
         let direct_move_source = if let Some(operation) = move_operation.as_deref()
-            && operation.source_snapshot.is_some()
+            && (operation.source_snapshot.is_some() || operation.checkpoint.is_none())
         {
-            let source_locator = previous
-                .target
-                .as_deref()
-                .or(operation.source_target.as_ref())
+            let source_record = operation.recovery_session.as_ref().unwrap_or(&previous);
+            let source_locator = operation.source_target.as_ref()
+                .or(source_record.target.as_deref())
                 .context("cross-target Move source target is missing")?;
-            let source_backend = backend_locator(source_locator, &previous, &self.config)?;
+            let source_backend = backend_locator(source_locator, source_record, &self.config)?;
             let source_worker_root = targets::worker_root(&source_backend, session_id)?;
             let source_keep_dir = Some(self.move_source_keep_dir(
-                &previous,
+                source_record,
                 &source_backend,
                 executor,
             )?);
@@ -3686,7 +3887,8 @@ impl Controller {
         // controller can continue owning and mutating its session record.
         let utility_config = (!native_continuity).then(|| self.config.clone());
         let native_prior = if utility_config.is_some() {
-            if let Some((source_backend, _, _)) = &direct_move_source {
+            if let Some((source_backend, _, _)) = &direct_move_source
+                && move_operation.as_deref().is_some_and(|operation| operation.source_snapshot.is_some()) {
                 native_prior_from_target_while_cancellable(
                     session_id,
                     source_backend,
@@ -3980,6 +4182,7 @@ impl Controller {
                         Some(operation),
                         Some((source_backend, source_worker_root, source_keep_dir)),
                     ) = (move_operation.as_deref_mut(), direct_move_source.as_ref())
+                        && operation.source_snapshot.is_some()
                     {
                         // Moving into LocalBare: stream the archive + `.mj/keep/`
                         // straight into the local destination worker root first so
@@ -4008,7 +4211,7 @@ impl Controller {
                         // publishes it. Stage keep on the same filesystem.
                         let staged_keep =
                             super::worktree::managed_clone_move_keep_stage(&conversion.worktree);
-                        operation.phase = mj_core::state::MovePhase::Transferring;
+                        mj_core::state::move_machine::step(operation, mj_core::state::move_machine::Event::CapturePublished);
                         operation.updated_at = now();
                         crate::database::save_move_operation(operation)?;
                         let receipt = super::move_session::transfer_move_snapshot_to_destination(
@@ -4758,24 +4961,6 @@ pub(super) fn conversion_checkpoint(
     })
 }
 
-/// Whether the native session a restored worker opened may stand in for the
-/// archived one.
-///
-/// The archived session is the one the conversation lives in, so a different
-/// one is refused: resuming in it would silently drop that history. The one
-/// exception is a worker that says it replaced exactly the archived session
-/// because the harness had no record of it and this session never used it.
-/// Claude Code and Codex write nothing for a native session until its first
-/// prompt, so a session suspended before one (or right after `/clear`) can
-/// only ever come back this way (R7-5).
-fn restored_native_session_accepted(
-    archived: &str,
-    opened: &str,
-    replaced_unused: Option<&str>,
-) -> bool {
-    opened == archived || replaced_unused == Some(archived)
-}
-
 /// Put the durable projection back to the archived one after a failed resume
 /// or in-place swap.
 ///
@@ -4791,53 +4976,42 @@ fn restore_projection_after_failed_resume(
     canonical_session: &mj_checkpoint::archive::CanonicalSessionSnapshot,
     discard_queued_prompts: bool,
 ) {
-    let stored_frontier = crate::database::materialized_event_frontier(session_id)
-        .unwrap_or_else(|error| {
-            tracing::warn!(
-                session_id,
-                error = format!("{error:#}"),
-                "could not read the stored projection frontier after a failed resume; rebuilding it from the archive"
-            );
-            None
-        });
-    if projection_rebuild_required(
-        stored_frontier
-            .as_ref()
-            .map(|(ordinal, digest)| (*ordinal, digest.as_str())),
+    let queue = discard_queued_prompts.then(|| {
+        mj_transcript::projection::materialized_queued_prompts_from_canonical(
+            &canonical_session.queued_prompts,
+        )
+    });
+    match crate::database::advance_projection_generation_if_frontier(
+        session_id,
         canonical_session.event_frontier,
         &canonical_session.event_frontier_digest,
+        queue.as_deref(),
     ) {
-        match materialized_session_from_canonical(session_id, canonical_session) {
-            Ok(previous_projection) => {
-                if let Err(restore_error) =
-                    crate::database::save_materialized_session(&previous_projection)
-                {
-                    tracing::error!(
-                        session_id,
-                        error = format!("{restore_error:#}"),
-                        "could not restore the durable projection after a failed resume"
-                    );
-                }
-            }
-            Err(restore_error) => tracing::error!(
-                session_id,
-                error = format!("{restore_error:#}"),
-                "could not rebuild the durable projection after a failed resume"
-            ),
-        }
-    } else if discard_queued_prompts
-        && let Err(restore_error) = crate::database::replace_materialized_queued_prompts(
+        Ok(true) => return,
+        Ok(false) => {}
+        Err(error) => tracing::warn!(
             session_id,
-            &mj_transcript::projection::materialized_queued_prompts_from_canonical(
-                &canonical_session.queued_prompts,
-            ),
-        )
-    {
-        tracing::error!(
+            error = format!("{error:#}"),
+            "could not advance projection generation after a failed resume; rebuilding it from the archive"
+        ),
+    }
+    match materialized_session_from_canonical(session_id, canonical_session) {
+        Ok(previous_projection) => {
+            if let Err(restore_error) =
+                crate::database::save_materialized_session(&previous_projection)
+            {
+                tracing::error!(
+                    session_id,
+                    error = format!("{restore_error:#}"),
+                    "could not restore the durable projection after a failed resume"
+                );
+            }
+        }
+        Err(restore_error) => tracing::error!(
             session_id,
             error = format!("{restore_error:#}"),
-            "could not restore queued prompts after a failed resume"
-        );
+            "could not rebuild the durable projection after a failed resume"
+        ),
     }
 }
 

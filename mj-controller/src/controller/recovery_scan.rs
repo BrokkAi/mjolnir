@@ -400,6 +400,12 @@ impl Controller {
                 .next()
                 .context("reconnect plan is empty")
         })?;
+        let generation_session = session_id.to_owned();
+        let expected_projection_generation = mj_core::runtime::spawn_blocking(move || {
+            crate::database::read_projection_generation_if_present(&generation_session)
+        })
+        .await
+        .context("read adoption projection generation")??;
         let mut client = tokio::select! {
             biased;
             _ = control.cancelled.cancelled() => bail!("adoption cancelled; the worker continues running; rerun recover adopt"),
@@ -558,7 +564,7 @@ impl Controller {
             biased;
             _ = control.cancelled.cancelled() => bail!("adoption cancelled before writer acceptance; cut discarded"),
             _ = crate::upgrade::gate().wait_until_draining() => bail!("daemon handoff began before writer acceptance; cut discarded; rerun recover adopt"),
-            accepted = crate::database::enqueue_adopted_session(record.clone(), cut, now(), (guard, config_owner)) => accepted?,
+            accepted = crate::database::enqueue_adopted_session(record.clone(), cut, expected_projection_generation, now(), (guard, config_owner)) => accepted?,
         };
         let (result, (guard, config_owner)) = accepted.finish().await?;
         drop(config_owner);
@@ -1000,6 +1006,7 @@ fn adopted_session_record(
     let now = now();
     SessionRecord {
         published_mirror_at_ms: None,
+        lifecycle_generation_pinned: false,
         oracle_choice: None,
         oracle: true,
         notifications_ignored: false,

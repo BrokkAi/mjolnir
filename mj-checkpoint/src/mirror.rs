@@ -21,6 +21,8 @@ pub struct Manifest {
     pub git_ordinal: Option<u64>,
     #[serde(default)]
     pub git_ordinals: std::collections::BTreeMap<String, u64>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub retained_checkouts: std::collections::BTreeMap<String, PathBuf>,
     /// Capture times remain unchanged when Git parts are inherited. None denotes a legacy manifest.
     #[serde(default)]
     pub git_capture_times: Option<std::collections::BTreeMap<String, String>>,
@@ -258,6 +260,9 @@ impl VerifiedPublishedMirror {
             }
         });
         self.manifest.repositories_covered.retain(|id| keep(id));
+        self.manifest
+            .retained_checkouts
+            .retain(|id, _| keep(if id.is_empty() { primary } else { id }));
         self.manifest
             .git_ordinals
             .retain(|id, _| keep(if id.is_empty() { primary } else { id }));

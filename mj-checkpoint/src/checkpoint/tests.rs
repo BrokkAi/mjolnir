@@ -2068,6 +2068,7 @@ fn a_plain_project_directory_is_recorded_but_never_captured_or_restored() {
         git: mj_core::relay::GitCapture::Captured,
         git_ordinal: None,
         git_ordinals: Default::default(),
+        retained_checkouts: Default::default(),
         git_capture_times: Some(Default::default()),
         history_only: false,
         git_notices: vec![],
@@ -5421,6 +5422,8 @@ fn checkpoint_carries_subagent_reports_and_restores_them_beside_the_repositories
         )
         .unwrap();
         let mut child = spec.clone();
+        // Explicit parent-owned report paths do not belong to the child.
+        child.report_directories = None;
         child.output_path = spec.relay_root.join("child.zip");
         export_checkpoint(&child).unwrap();
         let child_archive = read_archive_verified(&child.output_path).unwrap();
@@ -6535,6 +6538,7 @@ fn mirror_archive_restores_git_and_native_to_fresh_workspace() {
         git: GitCapture::Captured,
         git_ordinal: None,
         git_ordinals: Default::default(),
+        retained_checkouts: Default::default(),
         git_capture_times: None,
         history_only: false,
         git_notices: vec![],
@@ -6723,6 +6727,7 @@ fn multi_repo_live_mirror_archive_restores_git_and_native_to_fresh_workspace() {
         git: GitCapture::Captured,
         git_ordinal: None,
         git_ordinals: Default::default(),
+        retained_checkouts: Default::default(),
         git_capture_times: None,
         history_only: false,
         git_notices: vec![],

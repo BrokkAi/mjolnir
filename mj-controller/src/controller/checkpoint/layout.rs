@@ -43,6 +43,26 @@ pub(super) fn apply_cutoff_policy(
 }
 
 impl Controller {
+    pub fn live_sync_inputs(
+        &self,
+        session_id: &str,
+        executor: &(impl CommandExecutor + Sync),
+        repositories: Option<Vec<mj_core::relay::SyncRepository>>,
+    ) -> Result<crate::session_manager::SyncInputs> {
+        let report_directories = if self.state.owns_environment(session_id) == Some(true) {
+            self.checkpoint_report_directories(session_id)?
+        } else {
+            Vec::new()
+        };
+        Ok(crate::session_manager::SyncInputs {
+            repositories: match repositories {
+                Some(repositories) => repositories,
+                None => self.live_sync_repositories(session_id, executor)?,
+            },
+            report_directories,
+        })
+    }
+
     /// Resolve live sync inputs using the same target layout as suspend.
     pub fn live_sync_repositories(
         &self,
@@ -83,6 +103,7 @@ impl Controller {
                     origin_override: repository
                         .origin_override
                         .or_else(|| primary.then(|| managed_origin.clone()).flatten()),
+                    accepted_origin: Default::default(),
                     cutoff,
                 }
             })

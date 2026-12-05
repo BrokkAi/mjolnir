@@ -1,21 +1,6 @@
 use super::*;
 
 impl Controller {
-    pub(in crate::controller) fn persist_checkpoint_transition_or_restore(
-        &mut self,
-        session_id: &str,
-        previous: &SessionRecord,
-        context: &'static str,
-    ) -> Result<()> {
-        persist_session_record_transition_or_restore(
-            &mut self.state,
-            session_id,
-            previous,
-            context,
-            &crate::database::save_checkpointed_session,
-        )
-    }
-
     pub(in crate::controller) fn persist_failed_checkpoint_state_or_restore(
         &mut self,
         session_id: &str,

@@ -828,7 +828,7 @@ impl DashboardState {
         if let Some(operation) = self
             .move_operations
             .get(&session.id)
-            .filter(|operation| operation.offers_retry())
+            .filter(|_| self.verdict(&session.id).move_retry)
             .cloned()
         {
             self.mode = Mode::Confirm(ConfirmDialog::new(Confirmation::RecoverMove {

@@ -1478,30 +1478,21 @@ impl RuntimeState {
         // have persisted its row yet; `request_lifecycle_cancel` and the
         // post-write re-read decide that case. Only a dormant session can
         // prove the stored row is stale here.
-        if let Some(expected) = expected_operation_id
-            && running.is_none()
-            && operation
+        use mj_core::state::move_machine::{CancelTarget, select_cancel_target};
+        let target_operation_id = match select_cancel_target(
+            expected_operation_id,
+            running.as_ref().map(|(_, id)| id.as_deref()),
+            operation
                 .as_ref()
-                .map(|operation| operation.operation_id.as_str())
-                != Some(expected)
-        {
-            bail!("Move {expected} is no longer current for session {session_id}");
-        }
-        // Bind the cancellation to the one Move this call decided on, even
-        // when the caller omitted the ID. Every later step (close intent, the
-        // durable flag, the lifecycle cancel, the re-read, and recovery) must
-        // name the same operation, so a Move that starts mid-flight can never
-        // be cancelled by a call that saw an older one.
-        let target_operation_id = if let Some(expected) = expected_operation_id {
-            Some(expected.to_owned())
-        } else if let Some((_, Some(running_id))) = &running {
-            Some(running_id.clone())
-        } else if let Some(operation) = &operation {
-            Some(operation.operation_id.clone())
-        } else if running.is_some() {
-            None
-        } else {
-            return Ok(CancelLifecycleOutcome::NotRunning);
+                .map(|operation| operation.operation_id.as_str()),
+        ) {
+            CancelTarget::Stale => {
+                let expected = expected_operation_id.expect("stale target has an expected ID");
+                bail!("Move {expected} is no longer current for session {session_id}");
+            }
+            CancelTarget::NotRunning => return Ok(CancelLifecycleOutcome::NotRunning),
+            CancelTarget::RunningWithoutId => None,
+            CancelTarget::Operation(id) => Some(id.to_owned()),
         };
         if let Some(target) = &target_operation_id {
             let close_session = session_id.to_owned();
@@ -1544,15 +1535,18 @@ impl RuntimeState {
         let Some(operation) = operation else {
             return Ok(CancelLifecycleOutcome::NotRunning);
         };
-        if let Some(target) = target_operation_id.as_deref()
-            && operation.operation_id != target
-        {
+        use mj_core::state::move_machine::{CancelRecovery, cancel_recovery};
+        let recovery = cancel_recovery(target_operation_id.as_deref(), &operation);
+        if recovery == CancelRecovery::Stale {
+            let target = target_operation_id
+                .as_deref()
+                .expect("stale recovery has a target");
             bail!("Move {target} is no longer current for session {session_id}");
         }
-        if operation.is_resolved() {
+        if recovery == CancelRecovery::NotRunning {
             return Ok(CancelLifecycleOutcome::NotRunning);
         }
-        if operation.in_place && operation.phase == MovePhase::DispatchReleased {
+        if recovery == CancelRecovery::CompleteDispatchRelease {
             self.clear_fenced_move_recovery_for(session_id, Some(&operation.operation_id));
             if !self
                 .maybe_recover_fenced_in_place_move(
@@ -1571,7 +1565,7 @@ impl RuntimeState {
             );
             return Ok(CancelLifecycleOutcome::CompletingDispatchReleased);
         }
-        if operation.awaits_worker_reload() {
+        if recovery == CancelRecovery::SettleWorkerReload {
             self.clear_fenced_move_recovery_for(session_id, Some(&operation.operation_id));
             if !self
                 .maybe_recover_fenced_in_place_move(
@@ -1984,6 +1978,7 @@ mod admission_tests {
             git: mj_core::relay::GitCapture::Borrowed,
             git_ordinal: None,
             git_ordinals: Default::default(),
+            retained_checkouts: Default::default(),
             git_capture_times: None,
             history_only: false,
             git_notices: Vec::new(),
@@ -1994,6 +1989,7 @@ mod admission_tests {
             0,
             "missing",
             &serde_json::to_string(&manifest).unwrap(),
+            false,
         )
         .unwrap();
         mj_controller::database::replace_materialized_queued_prompts(
@@ -2092,6 +2088,7 @@ mod admission_tests {
             "legacy archive queue must replace current queued work"
         );
         let operation = mj_core::state::MoveOperation {
+            accepted_origins: Default::default(),
             quota_stop_reason: None,
             quota_continuation: None,
             prepared_destination: None,

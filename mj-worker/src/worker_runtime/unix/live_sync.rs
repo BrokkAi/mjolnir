@@ -31,6 +31,7 @@ pub(super) fn prepare(
     root: &Path,
     known: Vec<KnownFile>,
     repositories: Vec<SyncRepository>,
+    report_directories: Option<Vec<PathBuf>>,
     fields: SyncWorkerFields,
     native_id: Option<String>,
     permit: tokio::sync::OwnedMutexGuard<()>,
@@ -104,7 +105,7 @@ pub(super) fn prepare(
             root,
             &launch.harness_home,
             &launch.cwd,
-            None,
+            report_directories.as_deref(),
         )?;
     for artifact in supplemental {
         let path = format!(
@@ -156,18 +157,50 @@ pub(super) fn prepare(
                 checkout_path,
             )
             .and_then(|(checkout, subdirectory)| {
+                use mj_core::relay::protocol::AcceptedOrigin;
+                let has_origin = || {
+                    mj_checkpoint::snapshot::live_checkout_has_origin(
+                        &mj_checkpoint::archive::SystemGit,
+                        &checkout,
+                    )
+                };
+                let (origin_override, required) = match repository.accepted_origin {
+                    AcceptedOrigin::NotAccepted => {
+                        if repository.cutoff.is_none()
+                            && repository.origin_override.is_none()
+                            && !has_origin()?
+                        {
+                            return Ok((None, subdirectory, checkout));
+                        }
+                        (repository.origin_override, false)
+                    }
+                    AcceptedOrigin::Url(origin) => (Some(origin), true),
+                    AcceptedOrigin::NoOrigin if repository.cutoff.is_none() => {
+                        return Ok((None, subdirectory, checkout));
+                    }
+                    AcceptedOrigin::NoOrigin => (None, false),
+                    AcceptedOrigin::PresentUrlUnknown => {
+                        anyhow::ensure!(
+                            has_origin()?,
+                            "the origin observed at acceptance is no longer configured"
+                        );
+                        (None, true)
+                    }
+                };
                 let snapshot =
                     mj_checkpoint::snapshot::capture_live_workspace_snapshot_with_cutoff(
                         &mj_checkpoint::archive::SystemGit,
                         &checkout,
                         &pack,
-                        repository.origin_override,
+                        origin_override,
                         Some(&launch.session_id),
                         repository.cutoff,
+                        required,
                     )?;
-                Ok((snapshot, subdirectory))
+                Ok((Some(snapshot), subdirectory, checkout))
             }) {
-                Ok((snapshot, subdirectory)) => {
+                Ok((None, _, checkout)) => GitCapture::Retained { checkout },
+                Ok((Some(snapshot), subdirectory, _)) => {
                     let metadata = base.with_extension("json");
                     std::fs::write(&metadata, serde_json::to_vec(&snapshot.metadata)?)?;
                     add_file(
@@ -385,6 +418,7 @@ mod tests {
                 checkout: repo.clone(),
                 primary: true,
                 origin_override: None,
+                accepted_origin: Default::default(),
                 cutoff: None,
             },
             SyncRepository {
@@ -392,6 +426,7 @@ mod tests {
                 checkout: second_repo,
                 primary: false,
                 origin_override: None,
+                accepted_origin: Default::default(),
                 cutoff: None,
             },
         ];
@@ -423,6 +458,7 @@ mod tests {
             &root,
             vec![],
             repositories.clone(),
+            None,
             fields.clone(),
             Some(id.into()),
             lock.clone().lock_owned().await,
@@ -432,14 +468,15 @@ mod tests {
             prepare_id,
             files,
             worker_fields_ordinal,
-            git,
+            git: first_git,
         } = reply
         else {
             panic!()
         };
         assert_eq!(worker_fields_ordinal, ordinal);
         assert!(
-            git.iter()
+            first_git
+                .iter()
                 .all(|capture| matches!(capture.capture, GitCapture::Captured))
         );
         for id in ["primary", "second"] {
@@ -562,6 +599,7 @@ mod tests {
             &root,
             vec![known],
             vec![],
+            None,
             fields.clone(),
             Some(id.into()),
             lock.clone().lock_owned().await,
@@ -570,13 +608,13 @@ mod tests {
         let RelayResponsePayload::SyncPrepared {
             prepare_id: second_id,
             files,
-            git,
+            git: second_git,
             ..
         } = reply
         else {
             panic!()
         };
-        assert!(git.is_empty());
+        assert!(second_git.is_empty());
         assert!(files.iter().any(|file| file.path == "fields.json"));
         assert!(files.iter().all(|file| !file.path.starts_with("git/")));
         assert!(read(&second, &prepare_id, "fields.json", 0, 0).is_err());
@@ -604,8 +642,117 @@ mod tests {
             b"new bytes"
         );
         drop(second);
+        // A local-only checkout survives Restart in place; no Git part may be
+        // sent as if it could reconstruct that checkout elsewhere.
+        git(&repositories[1].checkout, &["remote", "remove", "origin"]);
+        let (retained, reply) = prepare(
+            &root,
+            vec![],
+            repositories.clone(),
+            None,
+            fields.clone(),
+            Some(id.into()),
+            lock.clone().lock_owned().await,
+        )
+        .unwrap();
+        let RelayResponsePayload::SyncPrepared {
+            git: retained_git, ..
+        } = reply
+        else {
+            panic!()
+        };
+        assert!(retained_git.iter().any(|entry| entry.id == "second"
+            && entry.capture
+                == GitCapture::Retained {
+                    checkout: std::fs::canonicalize(&repositories[1].checkout).unwrap()
+                }));
+        assert!(
+            !retained
+                .paths
+                .keys()
+                .any(|path| path.starts_with("git/second/"))
+        );
+        drop(retained);
+        let mut accepted = repositories.clone();
+        accepted[1].accepted_origin =
+            mj_core::relay::protocol::AcceptedOrigin::Url(origin.to_string_lossy().into_owned());
+        let (with_origin, reply) = prepare(
+            &root,
+            vec![],
+            accepted.clone(),
+            None,
+            fields.clone(),
+            Some(id.into()),
+            lock.clone().lock_owned().await,
+        )
+        .unwrap();
+        assert!(
+            matches!(reply, RelayResponsePayload::SyncPrepared { ref git, .. } if git.iter().any(|entry| entry.id == "second" && entry.capture == GitCapture::Captured))
+        );
+        drop(with_origin);
+        git(
+            &repositories[1].checkout,
+            &["remote", "add", "origin", origin.to_str().unwrap()],
+        );
+        accepted[1].accepted_origin = mj_core::relay::protocol::AcceptedOrigin::NoOrigin;
+        let (without_origin, reply) = prepare(
+            &root,
+            vec![],
+            accepted,
+            None,
+            fields.clone(),
+            Some(id.into()),
+            lock.clone().lock_owned().await,
+        )
+        .unwrap();
+        assert!(
+            matches!(reply, RelayResponsePayload::SyncPrepared { ref git, .. } if git.iter().any(|entry| entry.id == "second" && matches!(entry.capture, GitCapture::Retained { .. })))
+        );
+        drop(without_origin);
+        let mut cutoff = repositories.clone();
+        cutoff[1].accepted_origin = mj_core::relay::protocol::AcceptedOrigin::NoOrigin;
+        cutoff[1].cutoff = Some(Vec::new());
+        let (cutoff_sync, reply) = prepare(
+            &root,
+            vec![],
+            cutoff,
+            None,
+            fields.clone(),
+            Some(id.into()),
+            lock.clone().lock_owned().await,
+        )
+        .unwrap();
+        assert!(
+            matches!(reply, RelayResponsePayload::SyncPrepared { ref git, .. } if git.iter().any(|entry| entry.id == "second" && entry.capture == GitCapture::Captured))
+        );
+        drop(cutoff_sync);
+        git(&repositories[1].checkout, &["remote", "remove", "origin"]);
+        let mut unknown = repositories.clone();
+        unknown[1].accepted_origin = mj_core::relay::protocol::AcceptedOrigin::PresentUrlUnknown;
+        let (failed, reply) = prepare(
+            &root,
+            vec![],
+            unknown,
+            None,
+            fields.clone(),
+            Some(id.into()),
+            lock.clone().lock_owned().await,
+        )
+        .unwrap();
+        assert!(
+            matches!(reply, RelayResponsePayload::SyncPrepared { ref git, .. } if git.iter().any(|entry| entry.id == "second" && matches!(entry.capture, GitCapture::Failed { .. })))
+        );
+        drop(failed);
         let mut borrowed = launch;
         borrowed["environment"][mj_core::worker_launch::SESSION_MANAGED_SUBAGENT_ENV] = "1".into();
+        borrowed["handback_tool"] = true.into();
+        let report = temp.path().join("previous-layout/child-a");
+        std::fs::create_dir_all(&report).unwrap();
+        std::fs::write(
+            report.join("report.txt"),
+            "report from the owned environment",
+        )
+        .unwrap();
         std::fs::write(
             root.join("launch.json"),
             serde_json::to_vec(&borrowed).unwrap(),
@@ -615,6 +762,7 @@ mod tests {
             &root,
             vec![],
             vec![],
+            Some(vec![report]),
             fields,
             Some(id.into()),
             lock.lock_owned().await,
@@ -624,6 +772,30 @@ mod tests {
             reply,
             RelayResponsePayload::SyncPrepared { ref git, .. } if git.is_empty()
         ));
+        assert!(matches!(
+            reply,
+            RelayResponsePayload::SyncPrepared { ref files, .. }
+                if files.iter().any(|file| file.path == "native/mj-agent-reports/child-a/report.txt")
+        ));
+        let RelayResponsePayload::SyncPrepared { ref prepare_id, .. } = reply else {
+            unreachable!()
+        };
+        let RelayResponsePayload::SyncRange { data } = read(
+            &third,
+            prepare_id,
+            "native/mj-agent-reports/child-a/report.txt",
+            0,
+            "report from the owned environment".len() as u64,
+        )
+        .unwrap() else {
+            panic!("expected report bytes")
+        };
+        assert_eq!(
+            base64::engine::general_purpose::STANDARD
+                .decode(data)
+                .unwrap(),
+            b"report from the owned environment"
+        );
         drop(third);
         let stale = root.join("sync-staging/stale/file");
         std::fs::create_dir_all(stale.parent().unwrap()).unwrap();
@@ -643,6 +815,7 @@ mod tests {
             envelope(RelayRequest::PrepareSync {
                 known: vec![],
                 repositories: vec![],
+                report_directories: None,
             }),
             &mut active,
         )
@@ -658,6 +831,7 @@ mod tests {
             envelope(RelayRequest::PrepareSync {
                 known: vec![],
                 repositories: vec![],
+                report_directories: None,
             }),
             &mut other,
         )

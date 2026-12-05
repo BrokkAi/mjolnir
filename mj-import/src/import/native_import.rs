@@ -225,6 +225,7 @@ pub fn import_native_session(
         session_id.clone(),
         SessionRecord {
             published_mirror_at_ms: None,
+            lifecycle_generation_pinned: false,
             oracle_choice: None,
             oracle: true,
             notifications_ignored: false,

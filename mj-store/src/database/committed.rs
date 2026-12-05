@@ -51,6 +51,7 @@ pub(super) fn observe_connection(connection: &Connection, path: &Path) -> Result
         ("session_mount_access", "session", "session_id"),
         ("session_checkpoints", "session", "session_id"),
         ("session_mirrors", "session", "session_id"),
+        ("session_suspend_generations", "session", "session_id"),
         ("environment_bindings", "environment_owner", "session_id"),
         ("environments", "environment", "owner_session_id"),
         ("subagent_sessions", "relation", "child_session_id"),
@@ -831,6 +832,42 @@ mod tests {
             owner.writer.committed_state().unwrap().state.sessions["mirror"]
                 .published_mirror_at_ms
                 .is_none()
+        );
+        owner.shutdown().unwrap();
+    }
+
+    #[test]
+    fn lifecycle_generation_intent_updates_committed_session() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("controller.sqlite");
+        save_session_to(&path, &super::super::tests::session("mirror", "project")).unwrap();
+        let owner = start_database_writer_at(&path, false).unwrap();
+        assert!(
+            !owner.writer.committed_state().unwrap().state.sessions["mirror"]
+                .lifecycle_generation_pinned
+        );
+        owner.writer.execute("pin generation", |connection| {
+            connection.execute("INSERT INTO session_suspend_generations(session_id, generation) VALUES ('mirror', 1)", [])?;
+            Ok(())
+        }).unwrap();
+        assert!(
+            owner.writer.committed_state().unwrap().state.sessions["mirror"]
+                .lifecycle_generation_pinned
+        );
+        assert!(load_state_from(&path).unwrap().sessions["mirror"].lifecycle_generation_pinned);
+        owner
+            .writer
+            .execute("clear generation", |connection| {
+                connection.execute(
+                    "DELETE FROM session_suspend_generations WHERE session_id='mirror'",
+                    [],
+                )?;
+                Ok(())
+            })
+            .unwrap();
+        assert!(
+            !owner.writer.committed_state().unwrap().state.sessions["mirror"]
+                .lifecycle_generation_pinned
         );
         owner.shutdown().unwrap();
     }

@@ -87,14 +87,14 @@ pub async fn run_live_sync(
     _guard: &mj_core::recovery_gate::ProjectMemorySyncGuard,
     trigger: String,
     cancel: CancellationToken,
-    repositories: Vec<mj_core::relay::SyncRepository>,
-) -> Result<FinalSyncReceipt> {
+    inputs: impl Into<SyncInputs>,
+) -> Result<Option<FinalSyncReceipt>> {
     run_live_sync_inner(
         target,
         _guard,
         trigger,
         cancel,
-        repositories,
+        inputs.into(),
         false,
         None,
         None,
@@ -109,7 +109,7 @@ pub(crate) async fn run_final_live_sync(
     guard: &mj_core::recovery_gate::ProjectMemorySyncGuard,
     trigger: String,
     cancel: CancellationToken,
-    repositories: Vec<mj_core::relay::SyncRepository>,
+    inputs: impl Into<SyncInputs>,
     history_only: bool,
     projection: mpsc::UnboundedSender<ProjectionRequest>,
 ) -> Result<FinalSyncReceipt> {
@@ -118,12 +118,13 @@ pub(crate) async fn run_final_live_sync(
         guard,
         trigger,
         cancel,
-        repositories,
+        inputs.into(),
         history_only,
         Some(projection),
         None,
     )
-    .await
+    .await?
+    .context("final live sync publication was stale")
 }
 
 // The measurement test drives a real Unix worker.
@@ -144,7 +145,7 @@ pub(crate) async fn run_live_sync_measured(
                     guard,
                     trigger,
                     cancel,
-                    Vec::new(),
+                    SyncInputs::default(),
                     false,
                     None,
                     Some(&mut measurement),
@@ -168,13 +169,14 @@ async fn run_live_sync_inner(
     _guard: &mj_core::recovery_gate::ProjectMemorySyncGuard,
     trigger: String,
     cancel: CancellationToken,
-    repositories: Vec<mj_core::relay::SyncRepository>,
+    inputs: SyncInputs,
     history_only: bool,
     projection: Option<mpsc::UnboundedSender<ProjectionRequest>>,
     #[cfg(test)] mut measurement: Option<&mut LiveSyncMeasurement>,
     #[cfg(not(test))] _measurement: Option<&mut ()>,
-) -> Result<FinalSyncReceipt> {
+) -> Result<Option<FinalSyncReceipt>> {
     let session_id = target.session_id.clone();
+    let is_final = projection.is_some();
     let record = mj_core::runtime::spawn_blocking({
         let session_id = session_id.clone();
         move || crate::database::load_published_generation(&session_id)
@@ -207,6 +209,8 @@ async fn run_live_sync_inner(
         client.protocol_version() >= mj_core::relay::RELAY_LIVE_SYNC_PROTOCOL,
         "worker does not support live sync"
     );
+    let repositories = inputs.repositories;
+    let report_directories = Some(inputs.report_directories);
     let bulk = &mut client;
     let expected_ids: Vec<String> = repositories
         .iter()
@@ -220,7 +224,7 @@ async fn run_live_sync_inner(
     let capture_time = chrono::Utc::now();
     let response = tokio::select! {
         () = cancel.cancelled() => bail!("live sync cancelled"),
-        result = bulk.call(RelayRequest::PrepareSync { known: known_files(published.as_ref()), repositories }) => result?,
+        result = bulk.call(RelayRequest::PrepareSync { known: known_files(published.as_ref()), repositories, report_directories }) => result?,
     };
     let RelayResponsePayload::SyncPrepared {
         prepare_id,
@@ -361,7 +365,7 @@ async fn run_live_sync_inner(
                     generation,
                     ordinal,
                     &build_name,
-                    &manifest_json,
+                    &manifest_json, is_final,
                 )?;
                 if matches!(outcome, crate::database::PublishOutcome::Published { .. }) {
                     let _ = build_dir.keep();
@@ -393,9 +397,13 @@ async fn run_live_sync_inner(
                 }
                 FinalSyncReceipt { generation, worker_fields_ordinal, published_at_ms }
             }
+            crate::database::PublishOutcome::Stale if !is_final => {
+                tracing::debug!(%session_id, "ordinary live sync publication skipped");
+                return Ok(None);
+            }
             crate::database::PublishOutcome::Stale => bail!("live sync publication was stale"),
         };
-        Ok(receipt)
+        Ok(Some(receipt))
     }
     .await;
     if !cancel.is_cancelled() {

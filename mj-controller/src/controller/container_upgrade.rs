@@ -199,6 +199,7 @@ impl Controller {
             &record,
             &self.config,
             super::resume::RestoreScope::FullRestore,
+            None,
         )?
         .into_source()?;
         if let super::resume::RestoreSource::LegacyArchive(checkpoint) = &source {
@@ -320,6 +321,7 @@ impl Controller {
                         &record,
                         &self.config,
                         super::resume::RestoreScope::GitOnly,
+                        None,
                     )?;
                     self.recover_missing_checkout(session_id, discard_queue, executor, &selection)
                         .await

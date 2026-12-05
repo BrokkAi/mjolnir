@@ -7059,6 +7059,7 @@ fn canonical_skills_for_secondary_profile_uses_layered_sources() {
     assert_eq!(paths, ["skills/one/file", "skills/two/file"]);
 }
 
+// Hard-won: 8dd7f6384: omitting an empty stack let restore seed a cleared notification.
 #[cfg(unix)]
 #[tokio::test]
 async fn final_live_sync_real_worker_bulk_publishes_and_disconnect_releases_staging() {
@@ -7147,6 +7148,19 @@ async fn final_live_sync_real_worker_bulk_publishes_and_disconnect_releases_stag
             replaced_unused_native_session_id: None,
         })
         .unwrap();
+    let waiting = mj_core::mailbox::MailboxEvent {
+        key: "waiting-message".into(),
+        source: "parent".into(),
+        wake: false,
+        created_at_ms: 1,
+        body: mj_core::mailbox::MailboxEventBody::PlainText {
+            text: "read this with your next prompt".into(),
+        },
+    };
+    durable
+        .submit_peer_mailbox("deliver-waiting", waiting.clone(), &[])
+        .unwrap()
+        .unwrap();
     durable
         .record_observation(RelayObservation::Closed)
         .unwrap();
@@ -7212,6 +7226,7 @@ while True:
             checkout: repo.clone(),
             primary: true,
             origin_override: None,
+            accepted_origin: Default::default(),
             cutoff: None,
         },
         mj_core::relay::SyncRepository {
@@ -7219,6 +7234,7 @@ while True:
             checkout: second_repo,
             primary: false,
             origin_override: None,
+            accepted_origin: Default::default(),
             cutoff: None,
         },
     ];
@@ -7302,7 +7318,23 @@ while True:
             );
         }
     }
-    assert!(manifest.files.iter().any(|file| file.path == "fields.json"));
+    let fields_file = manifest
+        .files
+        .iter()
+        .find(|file| file.path == "fields.json")
+        .unwrap();
+    let fields: mj_core::relay::SyncWorkerFields = serde_json::from_reader(
+        mj_checkpoint::mirror::open_published_file(&mirror, fields_file).unwrap(),
+    )
+    .unwrap();
+    assert!(
+        fields
+            .notification_stack
+            .expect("the empty stack must be explicit")
+            .entries
+            .is_empty()
+    );
+    assert_eq!(fields.mailbox.mailbox.pending_events, vec![waiting]);
     assert_eq!(manifest.repositories_covered, vec!["primary", "second"]);
     for id in ["primary", "second"] {
         for name in ["metadata.json", "checkout.json", "pack"] {
@@ -7356,6 +7388,7 @@ while True:
         request: RelayRequest::PrepareSync {
             known: vec![],
             repositories: vec![],
+            report_directories: None,
         },
     };
     let mut frame = serde_json::to_vec(&prepare).unwrap();
@@ -7395,6 +7428,7 @@ while True:
         .call(RelayRequest::PrepareSync {
             known: vec![],
             repositories: vec![],
+            report_directories: None,
         })
         .await
         .unwrap()
@@ -7458,7 +7492,9 @@ while True:
     let (updates, _updates_rx) = coalesced_update_channel();
     updates
         .sync_repositories
-        .set(std::sync::Arc::new(|_| Ok(Vec::new())))
+        .set(std::sync::Arc::new(|_, repositories| {
+            Ok(repositories.unwrap_or_default().into())
+        }))
         .ok()
         .unwrap();
     let actor_slot = updates.session_gate.project_memory_sync_slot(SESSION_ID);
@@ -7518,6 +7554,7 @@ while True:
         current.capture_ordinal,
         &current.build_dir,
         &current.manifest_json,
+        false,
     )
     .unwrap();
     assert!(matches!(
@@ -7552,14 +7589,19 @@ while True:
         .sync_repositories
         .set(std::sync::Arc::new({
             let repo = repo.clone();
-            move |_| {
-                Ok(vec![mj_core::relay::SyncRepository {
-                    id: "primary".into(),
-                    checkout: repo.clone(),
-                    primary: true,
-                    origin_override: None,
-                    cutoff: None,
-                }])
+            move |_, repositories| {
+                Ok(repositories
+                    .unwrap_or_else(|| {
+                        vec![mj_core::relay::SyncRepository {
+                            id: "primary".into(),
+                            checkout: repo.clone(),
+                            primary: true,
+                            origin_override: None,
+                            accepted_origin: Default::default(),
+                            cutoff: None,
+                        }]
+                    })
+                    .into())
             }
         }))
         .ok()
@@ -8155,6 +8197,7 @@ for line in sys.stdin:
     if method == 'hello':
         payload = {'type':'hello','data':{'negotiated':104,'relay_version':'old-worker','session_id':sys.argv[2]}}
     elif method == 'prepare_sync':
+        assert 'report_directories' not in req['request']['params']
         repos = req['request']['params']['repositories']
         if failed:
             assert [r['id'] for r in repos] == ['primary', 'broken']
@@ -8215,7 +8258,10 @@ async fn live_sync_protocol_104_legacy_empty_repository_capture() {
         &guard,
         "legacy".into(),
         tokio_util::sync::CancellationToken::new(),
-        vec![],
+        crate::session_manager::SyncInputs {
+            repositories: vec![],
+            report_directories: vec!["/reports/child".into()],
+        },
     )
     .await
     .unwrap();
@@ -8270,13 +8316,14 @@ async fn final_live_sync_failed_repository_does_not_publish() {
         .unwrap()
         .unwrap()
         .generation;
-    let repositories = ["primary", "broken"]
+    let repositories: Vec<_> = ["primary", "broken"]
         .into_iter()
         .map(|id| mj_core::relay::SyncRepository {
             id: id.into(),
             checkout: id.into(),
             primary: id == "primary",
             origin_override: None,
+            accepted_origin: Default::default(),
             cutoff: None,
         })
         .collect();

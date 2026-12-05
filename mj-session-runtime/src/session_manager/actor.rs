@@ -631,31 +631,31 @@ async fn run_session_actor_inner(
             move |target, guard, trigger, cancel| async move {
                 let result = async {
                     let id = target.session_id.clone();
-                    let repositories = if let Some(repositories) = selected_repositories {
-                        repositories
-                    } else {
-                        let provider = repository_provider
-                            .context("live sync repository provider is unavailable")?;
-                        mj_core::runtime::spawn_blocking(move || provider(&id)).await??
-                    };
+                    let provider = repository_provider
+                        .context("live sync repository provider is unavailable")?;
+                    let inputs = mj_core::runtime::spawn_blocking(move || {
+                        provider(&id, selected_repositories)
+                    })
+                    .await??;
                     if let Some(projection) = projection {
                         super::live_sync_run::run_final_live_sync(
                             &target,
                             &guard,
                             trigger.into(),
                             cancel,
-                            repositories,
+                            inputs,
                             history_only,
                             projection,
                         )
                         .await
+                        .map(Some)
                     } else {
                         super::live_sync_run::run_live_sync(
                             &target,
                             &guard,
                             trigger.into(),
                             cancel,
-                            repositories,
+                            inputs,
                         )
                         .await
                     }
@@ -1026,8 +1026,10 @@ async fn run_session_actor_inner(
                     for reply in final_active.drain(..) {
                         let answer = result
                             .as_ref()
-                            .map(Clone::clone)
-                            .map_err(|e| anyhow::anyhow!("final live sync failed: {e:#}"));
+                            .map_err(|e| anyhow::anyhow!("final live sync failed: {e:#}"))
+                            .and_then(|receipt| {
+                                receipt.clone().context("final sync produced no receipt")
+                            });
                         let _ = reply.send(answer);
                     }
                 }
@@ -1186,6 +1188,13 @@ async fn run_session_actor_inner(
                                 }
                             }
                         }
+                    }
+                    Err(error) if error.is::<crate::database::ProjectionSupersededError>() => {
+                        harness_readiness.lost_contact();
+                        connection = None;
+                        updates.publish_cpu(&target.session_id, None);
+                        tracing::debug!(session_id = %target.session_id, error = %error, "projection connection superseded");
+                        schedule.after(RECONNECT_INTERVAL);
                     }
                     Err(error) if error.is::<RelayJobDeferred>() => {
                         harness_readiness.lost_contact();
@@ -2869,34 +2878,32 @@ async fn reopen_subagent_admission_after_move(
     connection: &mut StandaloneSession,
     readiness_owner: Option<&crate::worker_lifecycle::WorkerPermit>,
 ) -> Result<AdmissionRepairOutcome> {
-    // A failed harness has no delegation service to reopen. Keep its snapshot
-    // attached so background policy can replace the worker that failed startup.
-    if connection.operational().harness_preparation_failed() {
-        return Ok(AdmissionRepairOutcome::Done {
-            worker_mutated: false,
-        });
-    }
-    let owner = if let Some(owner) = readiness_owner {
-        Some(owner.clone())
-    } else {
-        match gate.try_start(
-            &target.session_id,
-            crate::recovery_gate::BackgroundWork::WorkerObservation,
-        ) {
-            Ok(admission) => Some(crate::worker_lifecycle::WorkerPermit::acquire(
+    use mj_core::state::move_machine::{HoldRepairAdmission, hold_repair_admission};
+    let owner = match hold_repair_admission(
+        connection.operational().harness_preparation_failed(),
+        readiness_owner.is_some(),
+    ) {
+        HoldRepairAdmission::SkipFailedWorker => {
+            // A failed harness has no delegation service to reopen.
+            return Ok(AdmissionRepairOutcome::Done {
+                worker_mutated: false,
+            });
+        }
+        HoldRepairAdmission::ExistingOwner => {
+            readiness_owner.expect("existing repair owner").clone()
+        }
+        HoldRepairAdmission::AcquireObservation => {
+            match gate.try_start(
                 &target.session_id,
-                &admission,
-            )?),
-            // A lifecycle operation owns this worker. Its durable phase
-            // decides when it is safe to open admission again, and the actor
-            // retries when that owner releases the gate.
-            Err(refusal) => {
-                return Ok(AdmissionRepairOutcome::GateBusy(refusal.cause));
+                crate::recovery_gate::BackgroundWork::WorkerObservation,
+            ) {
+                Ok(admission) => {
+                    crate::worker_lifecycle::WorkerPermit::acquire(&target.session_id, &admission)?
+                }
+                // The lifecycle owns this worker until it releases the gate.
+                Err(refusal) => return Ok(AdmissionRepairOutcome::GateBusy(refusal.cause)),
             }
         }
-    };
-    let Some(owner) = owner else {
-        unreachable!("repair ownership");
     };
 
     let id = target.session_id.clone();
@@ -3137,14 +3144,15 @@ pub fn publish_view(
 /// other actors share.
 pub async fn load_projection(
     session_id: &str,
-) -> Result<(MaterializedSession, mj_core::state::ProjectionWindow)> {
+) -> Result<(MaterializedSession, mj_core::state::ProjectionWindow, u64)> {
     let session_id = session_id.to_owned();
     mj_core::runtime::spawn_blocking(move || {
-        let loaded = crate::database::load_materialized_actor_projection(&session_id)?;
+        let loaded =
+            crate::database::load_materialized_actor_projection_with_generation(&session_id)?;
         Ok(loaded.unwrap_or_else(|| {
             let materialized = MaterializedSession::empty(session_id);
             let window = mj_core::state::ProjectionWindow::of(&materialized);
-            (materialized, window)
+            (materialized, window, 0)
         }))
     })
     .await

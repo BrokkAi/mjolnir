@@ -91,6 +91,34 @@ fn instance_flag_isolates_state_under_instances_subdirectory() {
     }
 }
 
+// Hard-won: #1669: SSH status printed a closed-port failure twice.
+#[test]
+fn ssh_status_reports_closed_port_once() {
+    let root = tempfile::tempdir().unwrap();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    drop(listener);
+    // `dirs` ignores XDG_CONFIG_HOME on macOS, so name the directories directly.
+    let config = root.path().join("ssh-config");
+    std::fs::create_dir_all(&config).unwrap();
+    std::fs::write(
+        config.join("config.toml"),
+        format!("version = 25\n[daemon]\nruntime = \"ssh\"\nhost = \"127.0.0.1\"\nssh_args = [\"-F\", \"/dev/null\", \"-p\", \"{port}\"]\n"),
+    )
+    .unwrap();
+    let output = mj_core::subprocess::run_with_input(
+        isolated_command(root.path())
+            .env("MJ_CONFIG_DIR", &config)
+            .env("MJ_DATA_DIR", root.path().join("ssh-data"))
+            .args(["daemon", "status"]),
+        &[],
+    )
+    .unwrap();
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(stderr.matches("Connection refused").count(), 1, "{stderr}");
+}
+
 #[test]
 fn instance_environment_variable_isolates_without_the_flag() {
     let root = tempfile::tempdir().unwrap();

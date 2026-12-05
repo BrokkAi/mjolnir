@@ -38,6 +38,7 @@ pub(super) async fn drive<T: ConnectTo<Client>>(
             replace_unused_codex_thread,
             first_replaced_unused_native_session_id: &mut None,
             pending_reload_ack: &mut None,
+            mcode_stale_turn_restarted: &mut false,
         },
     )
     .await

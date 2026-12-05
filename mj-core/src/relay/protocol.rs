@@ -4,6 +4,7 @@
 //! concerns of its own.
 
 use std::io::{BufRead, Write};
+use std::path::PathBuf;
 
 use anyhow::{Context, Result, anyhow, bail};
 use serde::{Deserialize, Serialize, Serializer};
@@ -94,7 +95,25 @@ pub struct SyncRepository {
     pub checkout: std::path::PathBuf,
     pub primary: bool,
     pub origin_override: Option<String>,
+    #[serde(default, skip_serializing_if = "AcceptedOrigin::is_not_accepted")]
+    pub accepted_origin: AcceptedOrigin,
     pub cutoff: Option<Vec<String>>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", content = "url", rename_all = "snake_case")]
+pub enum AcceptedOrigin {
+    #[default]
+    NotAccepted,
+    Url(String),
+    NoOrigin,
+    PresentUrlUnknown,
+}
+
+impl AcceptedOrigin {
+    fn is_not_accepted(&self) -> bool {
+        matches!(self, Self::NotAccepted)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -110,6 +129,7 @@ pub struct RepositoryGitCapture {
 pub enum GitCapture {
     Borrowed,
     Captured,
+    Retained { checkout: PathBuf },
     Failed { error: String },
 }
 
@@ -386,6 +406,8 @@ pub enum RelayRequest {
     PrepareSync {
         known: Vec<KnownFile>,
         repositories: Vec<SyncRepository>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        report_directories: Option<Vec<std::path::PathBuf>>,
     },
     ReadSyncRange {
         prepare_id: String,
@@ -1071,6 +1093,22 @@ impl Serialize for RelayRequestEnvelope {
         S: Serializer,
     {
         let mut request = serde_json::to_value(&self.request).map_err(serde::ser::Error::custom)?;
+        if self.protocol_version < super::RELAY_SYNC_REPORT_DIRECTORIES_PROTOCOL
+            && request["method"] == "prepare_sync"
+            && let Some(params) = request["params"].as_object_mut()
+        {
+            params.remove("report_directories");
+            if let Some(repositories) = params
+                .get_mut("repositories")
+                .and_then(serde_json::Value::as_array_mut)
+            {
+                for repository in repositories {
+                    if let Some(repository) = repository.as_object_mut() {
+                        repository.remove("accepted_origin");
+                    }
+                }
+            }
+        }
         if self.protocol_version == RELAY_LEGACY_MAILBOX_PROTOCOL {
             rewrite_protocol_33_mailbox_commands(&mut request)
                 .map_err(serde::ser::Error::custom)?;
@@ -1691,6 +1729,56 @@ fn review_base_changed_default() -> bool {
 #[cfg(test)]
 mod project_memory_wire_tests {
     #[test]
+    fn prepare_sync_report_directories_are_backward_compatible() {
+        use super::*;
+        let old =
+            serde_json::json!({"method":"prepare_sync", "params":{"known":[], "repositories":[]}});
+        let decoded: RelayRequest = serde_json::from_value(old.clone()).unwrap();
+        assert!(matches!(
+            &decoded,
+            RelayRequest::PrepareSync {
+                report_directories: None,
+                ..
+            }
+        ));
+        assert_eq!(serde_json::to_value(&decoded).unwrap(), old);
+        let current = RelayRequest::PrepareSync {
+            known: vec![],
+            repositories: vec![SyncRepository {
+                id: "repo".into(),
+                checkout: "/repo".into(),
+                primary: true,
+                origin_override: None,
+                accepted_origin: AcceptedOrigin::NoOrigin,
+                cutoff: None,
+            }],
+            report_directories: Some(vec!["/reports/child".into()]),
+        };
+        let wire = serde_json::to_value(&current).unwrap();
+        assert_eq!(wire["params"]["report_directories"][0], "/reports/child");
+        assert_eq!(
+            serde_json::from_value::<RelayRequest>(wire).unwrap(),
+            current
+        );
+        let legacy = RelayRequestEnvelope {
+            request_id: "old-worker".into(),
+            protocol_version: crate::relay::RELAY_LIVE_SYNC_PROTOCOL,
+            request: current,
+        };
+        let wire = serde_json::to_value(legacy).unwrap();
+        assert!(
+            wire["request"]["params"]
+                .get("report_directories")
+                .is_none()
+        );
+        assert!(
+            wire["request"]["params"]["repositories"][0]
+                .get("accepted_origin")
+                .is_none()
+        );
+    }
+
+    #[test]
     fn live_sync_protocol_requires_new_worker() {
         use super::*;
         for request in [
@@ -1701,8 +1789,10 @@ mod project_memory_wire_tests {
                     checkout: "/workspace/secondary".into(),
                     primary: false,
                     origin_override: Some("https://example.test/repo".into()),
+                    accepted_origin: Default::default(),
                     cutoff: Some(vec!["abc".into()]),
                 }],
+                report_directories: None,
             },
             RelayRequest::ReadSyncRange {
                 prepare_id: "p".into(),

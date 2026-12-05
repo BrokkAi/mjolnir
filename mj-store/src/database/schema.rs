@@ -7,7 +7,7 @@ const COMPATIBILITY_METADATA_VERSION: i64 = 30;
 /// Expected compatibility floor shared by migration regressions. Compatible
 /// migrations advance the revision without changing this contract.
 #[cfg(test)]
-pub(super) const MINIMUM_COMPATIBLE_VERSION: i64 = MAILBOX_ATTEMPT_REVISION;
+pub(super) const MINIMUM_COMPATIBLE_VERSION: i64 = PROJECTION_GENERATION_REVISION;
 
 fn migrate_orchestrator_policies(transaction: &Transaction<'_>) -> Result<()> {
     use mj_core::subagent::{SubagentPolicy, parse_stored_policy};
@@ -4199,6 +4199,48 @@ PRAGMA user_version=171;"#)?;
         UPDATE schema_compatibility SET minimum_compatible_version = {MAILBOX_ATTEMPT_REVISION} WHERE singleton = 1;
         INSERT INTO schema_migrations(version, applied_at) VALUES ({MAILBOX_ATTEMPT_REVISION}, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
         PRAGMA user_version={MAILBOX_ATTEMPT_REVISION};"))?;
+        transaction.commit()?;
+    }
+    // Breaking: older readers cannot recover mirror-only Move and Restart intents.
+    if version < LIFECYCLE_MIRROR_INTENT_REVISION {
+        let transaction =
+            Transaction::new_unchecked(connection, rusqlite::TransactionBehavior::Immediate)?;
+        transaction.execute_batch(&format!("UPDATE schema_compatibility SET minimum_compatible_version = {LIFECYCLE_MIRROR_INTENT_REVISION} WHERE singleton = 1;
+             INSERT INTO schema_migrations(version, applied_at) VALUES ({LIFECYCLE_MIRROR_INTENT_REVISION}, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
+             PRAGMA user_version={LIFECYCLE_MIRROR_INTENT_REVISION};"))?;
+        transaction.commit()?;
+    }
+    // Breaking: older writers can apply pages without checking the generation.
+    if version < PROJECTION_GENERATION_REVISION {
+        let transaction =
+            Transaction::new_unchecked(connection, rusqlite::TransactionBehavior::Immediate)?;
+        if !legacy_schema::table_has_column(
+            &transaction,
+            "materialized_sessions",
+            "projection_generation",
+        )? {
+            transaction.execute_batch("ALTER TABLE materialized_sessions ADD COLUMN projection_generation INTEGER NOT NULL DEFAULT 0;")?;
+        }
+        transaction.execute_batch(&format!("UPDATE schema_compatibility SET minimum_compatible_version = {PROJECTION_GENERATION_REVISION} WHERE singleton = 1;
+             INSERT INTO schema_migrations(version, applied_at) VALUES ({PROJECTION_GENERATION_REVISION}, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
+             PRAGMA user_version={PROJECTION_GENERATION_REVISION};"))?;
+        transaction.commit()?;
+    }
+    // Compatible: nullable metadata; older named-column writers leave it NULL.
+    if version < TURN_SELECTION_START_REVISION {
+        let transaction =
+            Transaction::new_unchecked(connection, rusqlite::TransactionBehavior::Immediate)?;
+        if !legacy_schema::table_has_column(
+            &transaction,
+            "session_turn_selections",
+            "started_at_ms",
+        )? {
+            transaction.execute_batch(
+                "ALTER TABLE session_turn_selections ADD COLUMN started_at_ms INTEGER;",
+            )?;
+        }
+        transaction.execute_batch(&format!("INSERT INTO schema_migrations(version, applied_at) VALUES ({TURN_SELECTION_START_REVISION}, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
+             PRAGMA user_version={TURN_SELECTION_START_REVISION};"))?;
         transaction.commit()?;
     }
     let recorded: Option<i64> =
@@ -9248,6 +9290,83 @@ mod reader_tests {
         connection.execute("INSERT INTO session_suspend_generations(session_id, generation) VALUES ('history-intent', 2) ON CONFLICT(session_id) DO UPDATE SET generation=excluded.generation", []).unwrap();
         let history: bool = connection.query_row("SELECT history_only FROM session_suspend_generations WHERE session_id='history-intent'", [], |row| row.get(0)).unwrap();
         assert!(history);
+    }
+
+    #[test]
+    fn projection_generation_migration_defaults_existing_rows_and_refuses_revision_180() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("store.sqlite");
+        let session = super::super::tests::session("projection-generation", "project");
+        super::super::save_new_session_to(&path, &session, None, false, false).unwrap();
+        let connection = Connection::open(&path).unwrap();
+        connection
+            .execute_batch("ALTER TABLE materialized_sessions DROP COLUMN projection_generation;")
+            .unwrap();
+        drop(connection);
+        stamp_schema_version(&path, LIFECYCLE_MIRROR_INTENT_REVISION);
+        let connection = open_writer(&path).unwrap();
+        let generation: i64 = connection.query_row(
+            "SELECT projection_generation FROM materialized_sessions WHERE session_id='projection-generation'",
+            [],
+            |row| row.get(0),
+        ).unwrap();
+        assert_eq!(generation, 0);
+        let state = read_schema_state(&connection).unwrap();
+        assert_eq!(state.revision, SCHEMA_VERSION);
+        assert_eq!(
+            state.minimum_compatible,
+            Some(PROJECTION_GENERATION_REVISION)
+        );
+        assert!(
+            state
+                .ensure_supported_by(LIFECYCLE_MIRROR_INTENT_REVISION)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn turn_selection_start_migration_preserves_revision_181_compatibility() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("selection-start.sqlite");
+        super::super::save_session_to(&path, &super::super::tests::session("root", "project"))
+            .unwrap();
+        let connection = Connection::open(&path).unwrap();
+        connection.execute_batch("INSERT INTO session_turn_selections(session_id,command_id) VALUES ('root','legacy'); ALTER TABLE session_turn_selections DROP COLUMN started_at_ms;").unwrap();
+        drop(connection);
+        stamp_schema_version(&path, PROJECTION_GENERATION_REVISION);
+        let connection = open_writer(&path).unwrap();
+        let state = read_schema_state(&connection).unwrap();
+        assert_eq!(state.revision, TURN_SELECTION_START_REVISION);
+        state
+            .ensure_supported_by(PROJECTION_GENERATION_REVISION)
+            .unwrap();
+        let start: Option<i64> = connection.query_row("SELECT started_at_ms FROM session_turn_selections WHERE session_id='root' AND command_id='legacy'", [], |row| row.get(0)).unwrap();
+        assert_eq!(start, None);
+        connection.execute("INSERT INTO session_turn_selections(session_id,command_id) VALUES ('root','older-writer')", []).unwrap();
+        connection.execute("UPDATE session_turn_selections SET model='model' WHERE session_id='root' AND command_id='legacy'", []).unwrap();
+    }
+
+    #[test]
+    fn lifecycle_mirror_intent_migration_refuses_older_readers() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("store.sqlite");
+        let session = super::super::tests::session("lifecycle-intent", "project");
+        super::super::save_session_to(&path, &session).unwrap();
+        let connection = Connection::open(&path).unwrap();
+        connection.execute("INSERT INTO session_suspend_generations(session_id, generation) VALUES ('lifecycle-intent', 1)", []).unwrap();
+        drop(connection);
+        stamp_schema_version(&path, MAILBOX_ATTEMPT_REVISION);
+        let connection = open_writer(&path).unwrap();
+        let state = read_schema_state(&connection).unwrap();
+        assert_eq!(state.revision, SCHEMA_VERSION);
+        assert_eq!(state.minimum_compatible, Some(MINIMUM_COMPATIBLE_VERSION));
+        assert!(
+            state
+                .ensure_supported_by(LIFECYCLE_MIRROR_INTENT_REVISION - 1)
+                .is_err()
+        );
+        let generation: i64 = connection.query_row("SELECT generation FROM session_suspend_generations WHERE session_id='lifecycle-intent'", [], |row| row.get(0)).unwrap();
+        assert_eq!(generation, 1);
     }
 
     #[test]

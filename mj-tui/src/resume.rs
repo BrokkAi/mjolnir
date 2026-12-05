@@ -1308,7 +1308,10 @@ impl ResumeRowsBuild {
                 }
                 _ => None,
             }
-            .filter(|operation| operation.offers_retry())
+            .filter(|_| {
+                row.session_id()
+                    .is_some_and(|id| self.verdict(id).move_retry)
+            })
             .cloned();
         }
         let identity = format!("{:?}", rows.iter().map(|row| &row.key).collect::<Vec<_>>()).into();

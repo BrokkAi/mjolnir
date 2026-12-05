@@ -752,6 +752,34 @@ mod tests {
             !dst_keep.join("skip-me.txt").exists(),
             "skipped path must not be extracted"
         );
+
+        // The legacy stream framing also carries keep data with an empty
+        // archive section when the real archive comes from a live mirror.
+        let empty = dir.path().join("empty");
+        let received_empty = dir.path().join("received-empty");
+        let second_keep = dir.path().join("second-keep");
+        fs::write(&empty, []).unwrap();
+        let mut framed = Vec::new();
+        write_move_stream(
+            &mut framed,
+            &empty,
+            Some(&src_keep),
+            &[PathBuf::from("skip-me.txt")],
+        )
+        .unwrap();
+        receive_move_stream(
+            &mut Cursor::new(framed),
+            &received_empty,
+            &lower_hex(Sha256::digest([])),
+            Some(&second_keep),
+        )
+        .unwrap();
+        assert!(fs::read(received_empty).unwrap().is_empty());
+        assert_eq!(
+            fs::read(second_keep.join("nested/big.bin")).unwrap(),
+            keep_big
+        );
+        assert!(!second_keep.join("skip-me.txt").exists());
     }
 
     #[test]

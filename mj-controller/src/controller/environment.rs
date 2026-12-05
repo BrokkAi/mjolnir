@@ -2098,7 +2098,7 @@ mod tests {
         }));
         session.state = mj_core::state::SessionState::Running;
         database::save_session(&session).unwrap();
-        database::publish_generation(&session.id, 1, 0, "test-generation", "{}").unwrap();
+        database::publish_generation(&session.id, 1, 0, "test-generation", "{}", false).unwrap();
         let mut controller = Controller {
             config: config.clone(),
             state: Default::default(),

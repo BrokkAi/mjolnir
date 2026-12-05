@@ -87,6 +87,7 @@ fn originless_clone_mirror_verifies_and_restores_on_its_source_host() {
         git: GitCapture::Captured,
         git_ordinal: Some(0),
         git_ordinals: Default::default(),
+        retained_checkouts: Default::default(),
         git_capture_times: None,
         history_only: false,
         git_notices: vec![],
@@ -96,6 +97,8 @@ fn originless_clone_mirror_verifies_and_restores_on_its_source_host() {
         &manifest,
         Some(worktree),
         Some(&worktree.target),
+        None,
+        "test",
         &ProcessExecutor,
     )
     .unwrap();
@@ -106,6 +109,8 @@ fn originless_clone_mirror_verifies_and_restores_on_its_source_host() {
         &manifest,
         Some(&missing_source),
         Some(&worktree.target),
+        None,
+        "test",
         &ProcessExecutor,
     )
     .unwrap();
@@ -115,13 +120,15 @@ fn originless_clone_mirror_verifies_and_restores_on_its_source_host() {
             &manifest,
             Some(worktree),
             None,
+            None,
+            "test",
             &ProcessExecutor
         )
         .is_err()
     );
     assert!(
         validate_snapshot_origin(
-            source.path().to_str().unwrap(),
+            SnapshotOrigin::Configured(source.path().to_str().unwrap()),
             &["0000000000000000000000000000000000000001".into()],
             Some(worktree),
             Some(&worktree.target),
@@ -129,6 +136,38 @@ fn originless_clone_mirror_verifies_and_restores_on_its_source_host() {
         )
         .is_err()
     );
+    let retained = mj_checkpoint::mirror::Manifest {
+        files: vec![],
+        repositories_covered: vec![],
+        primary_repository: Some("project".into()),
+        git: GitCapture::Retained {
+            checkout: checkout.clone(),
+        },
+        git_ordinal: None,
+        retained_checkouts: [("project".into(), checkout.clone())].into_iter().collect(),
+        ..manifest.clone()
+    };
+    validate_mirror_git_preflight(
+        mirror.path(),
+        &retained,
+        Some(worktree),
+        Some(&worktree.target),
+        Some((&worktree.target, checkout)),
+        "local-mirror",
+        &ProcessExecutor,
+    )
+    .unwrap();
+    let error = validate_mirror_git_preflight(
+        mirror.path(),
+        &retained,
+        Some(worktree),
+        None,
+        Some((&worktree.target, checkout)),
+        "local-mirror",
+        &ProcessExecutor,
+    )
+    .unwrap_err();
+    assert!(format!("{error:#}").contains("this repository has no remote; resume on local-mirror"));
     let restored = source.path().join("restored");
     test_git(
         source.path(),
@@ -144,6 +183,19 @@ fn originless_clone_mirror_verifies_and_restores_on_its_source_host() {
     assert_eq!(
         std::fs::read(restored.join("nested/file.txt")).unwrap(),
         b"dirty\n"
+    );
+    std::fs::remove_dir_all(checkout).unwrap();
+    assert!(
+        validate_mirror_git_preflight(
+            mirror.path(),
+            &retained,
+            Some(worktree),
+            Some(&worktree.target),
+            Some((&worktree.target, checkout)),
+            "local-mirror",
+            &ProcessExecutor,
+        )
+        .is_err()
     );
 }
 
@@ -227,6 +279,7 @@ fn multi_repo_live_mirror_restore_selects_newest_complete_source() {
         git: mj_core::relay::GitCapture::Borrowed,
         git_ordinal: None,
         git_ordinals: Default::default(),
+        retained_checkouts: Default::default(),
         git_capture_times: None,
         history_only: false,
         git_notices: Vec::new(),
@@ -237,6 +290,7 @@ fn multi_repo_live_mirror_restore_selects_newest_complete_source() {
         0,
         "one",
         &serde_json::to_string(&manifest).unwrap(),
+        false,
     )
     .unwrap();
     let generation = crate::database::load_published_generation(&session.id)
@@ -274,7 +328,7 @@ fn multi_repo_live_mirror_restore_selects_newest_complete_source() {
         event_frontier: 0,
     }));
     assert!(matches!(
-        select_restore_source(&session, &config, RestoreScope::FullRestore)
+        select_restore_source(&session, &config, RestoreScope::FullRestore, None,)
             .unwrap()
             .source,
         RestoreSource::Mirror(_)
@@ -291,7 +345,7 @@ fn multi_repo_live_mirror_restore_selects_newest_complete_source() {
     assert!(mirror_plan.notice.live_checkpoint);
     session.checkpoint.as_mut().unwrap().created_at = "9999-01-01T00:00:00Z".into();
     assert!(matches!(
-        select_restore_source(&session, &config, RestoreScope::FullRestore)
+        select_restore_source(&session, &config, RestoreScope::FullRestore, None,)
             .unwrap()
             .source,
         RestoreSource::Mirror(_)
@@ -310,10 +364,11 @@ fn multi_repo_live_mirror_restore_selects_newest_complete_source() {
         0,
         "two",
         &serde_json::to_string(&manifest).unwrap(),
+        false,
     )
     .unwrap();
     assert!(matches!(
-        select_restore_source(&session, &config, RestoreScope::FullRestore)
+        select_restore_source(&session, &config, RestoreScope::FullRestore, None,)
             .unwrap()
             .source,
         RestoreSource::Mirror(_)
@@ -326,10 +381,11 @@ fn multi_repo_live_mirror_restore_selects_newest_complete_source() {
         0,
         "three",
         &serde_json::to_string(&manifest).unwrap(),
+        false,
     )
     .unwrap();
     assert!(matches!(
-        select_restore_source(&session, &config, RestoreScope::FullRestore)
+        select_restore_source(&session, &config, RestoreScope::FullRestore, None,)
             .unwrap()
             .source,
         RestoreSource::Mirror(_)
@@ -341,11 +397,12 @@ fn multi_repo_live_mirror_restore_selects_newest_complete_source() {
         0,
         "four",
         &serde_json::to_string(&manifest).unwrap(),
+        false,
     )
     .unwrap();
     session.checkpoint = None;
     let RestoreSource::Mirror(generation) =
-        select_restore_source(&session, &config, RestoreScope::FullRestore)
+        select_restore_source(&session, &config, RestoreScope::FullRestore, None)
             .unwrap()
             .source
     else {
@@ -403,7 +460,7 @@ fn multi_repo_live_mirror_restore_selects_newest_complete_source() {
         event_frontier: 0,
     }));
     assert!(
-        select_restore_source(&legacy, &config, RestoreScope::FullRestore)
+        select_restore_source(&legacy, &config, RestoreScope::FullRestore, None,)
             .unwrap()
             .into_source()
             .is_err()
@@ -461,6 +518,7 @@ fn restore_source_verification_falls_back_and_reports_every_failure() {
         git: mj_core::relay::GitCapture::Borrowed,
         git_ordinal: None,
         git_ordinals: Default::default(),
+        retained_checkouts: Default::default(),
         git_capture_times: None,
         history_only: false,
         git_notices: Vec::new(),
@@ -479,6 +537,7 @@ fn restore_source_verification_falls_back_and_reports_every_failure() {
         0,
         "no-fields",
         &serde_json::to_string(&missing_fields).unwrap(),
+        false,
     )
     .unwrap();
     let generation = crate::database::load_published_generation(&session.id)
@@ -486,7 +545,7 @@ fn restore_source_verification_falls_back_and_reports_every_failure() {
         .unwrap();
     assert!(verify_published_mirror(&session.id, &generation).is_err());
     assert!(matches!(
-        select_restore_source(&session, &config, RestoreScope::FullRestore)
+        select_restore_source(&session, &config, RestoreScope::FullRestore, None,)
             .unwrap()
             .source,
         RestoreSource::LegacyArchive(_)
@@ -501,6 +560,7 @@ fn restore_source_verification_falls_back_and_reports_every_failure() {
         0,
         "wrong-ordinal",
         &serde_json::to_string(&wrong_ordinal).unwrap(),
+        false,
     )
     .unwrap();
     let generation = crate::database::load_published_generation(&session.id)
@@ -508,7 +568,7 @@ fn restore_source_verification_falls_back_and_reports_every_failure() {
         .unwrap();
     assert!(verify_published_mirror(&session.id, &generation).is_err());
     assert!(matches!(
-        select_restore_source(&session, &config, RestoreScope::FullRestore)
+        select_restore_source(&session, &config, RestoreScope::FullRestore, None,)
             .unwrap()
             .source,
         RestoreSource::LegacyArchive(_)
@@ -517,8 +577,9 @@ fn restore_source_verification_falls_back_and_reports_every_failure() {
         (3, serde_json::to_string(&manifest).unwrap()),
         (4, "{".to_owned()),
     ] {
-        crate::database::publish_generation(&session.id, ordinal, 0, "bad", &json).unwrap();
-        let selected = select_restore_source(&session, &config, RestoreScope::FullRestore).unwrap();
+        crate::database::publish_generation(&session.id, ordinal, 0, "bad", &json, false).unwrap();
+        let selected =
+            select_restore_source(&session, &config, RestoreScope::FullRestore, None).unwrap();
         assert!(matches!(selected.source, RestoreSource::LegacyArchive(_)));
         assert!(selected.missing_repositories.is_empty());
         let verified = selected.archive.unwrap();
@@ -564,8 +625,13 @@ fn restore_source_verification_falls_back_and_reports_every_failure() {
         assert!(selected.failures[0].contains("mirror"));
     }
     // Older records can have no configured bundle; the archive names its primary checkout.
-    let legacy =
-        select_restore_source(&session, &Config::default(), RestoreScope::FullRestore).unwrap();
+    let legacy = select_restore_source(
+        &session,
+        &Config::default(),
+        RestoreScope::FullRestore,
+        None,
+    )
+    .unwrap();
     assert!(matches!(legacy.source, RestoreSource::LegacyArchive(_)));
     assert!(legacy.missing_repositories.is_empty());
 
@@ -596,6 +662,7 @@ fn restore_source_verification_falls_back_and_reports_every_failure() {
         &plain_session,
         &Config::default(),
         RestoreScope::FullRestore,
+        None,
     )
     .unwrap();
     assert!(matches!(plain.source, RestoreSource::LegacyArchive(_)));
@@ -609,16 +676,18 @@ fn restore_source_verification_falls_back_and_reports_every_failure() {
         0,
         "partial",
         &serde_json::to_string(&manifest).unwrap(),
+        false,
     )
     .unwrap();
-    let preferred = select_restore_source(&session, &config, RestoreScope::FullRestore).unwrap();
+    let preferred =
+        select_restore_source(&session, &config, RestoreScope::FullRestore, None).unwrap();
     assert!(matches!(preferred.source, RestoreSource::LegacyArchive(_)));
     assert!(preferred.missing_repositories.is_empty());
     // Put an undecodable candidate back so the combined error names both sources.
-    crate::database::publish_generation(&session.id, 4, 0, "bad-again", "{").unwrap();
+    crate::database::publish_generation(&session.id, 4, 0, "bad-again", "{", false).unwrap();
 
     std::fs::write(&archive.archive_path, b"corrupt").unwrap();
-    let error = select_restore_source(&session, &config, RestoreScope::FullRestore)
+    let error = select_restore_source(&session, &config, RestoreScope::FullRestore, None)
         .unwrap()
         .into_source()
         .unwrap_err();
@@ -649,9 +718,11 @@ fn restore_source_verification_falls_back_and_reports_every_failure() {
         0,
         "partial",
         &serde_json::to_string(&manifest).unwrap(),
+        false,
     )
     .unwrap();
-    let selected = select_restore_source(&session, &config, RestoreScope::FullRestore).unwrap();
+    let selected =
+        select_restore_source(&session, &config, RestoreScope::FullRestore, None).unwrap();
     assert!(matches!(selected.source, RestoreSource::Mirror(_)));
     assert_eq!(selected.missing_repositories, ["second"]);
     let mut state = State::default();
@@ -710,7 +781,8 @@ fn restore_source_verification_falls_back_and_reports_every_failure() {
     }
     session.project = None;
     config.bundles.clear();
-    let unknown = select_restore_source(&session, &config, RestoreScope::FullRestore).unwrap();
+    let unknown =
+        select_restore_source(&session, &config, RestoreScope::FullRestore, None).unwrap();
     assert!(matches!(unknown.source, RestoreSource::Mirror(_)));
     assert!(unknown.missing_repositories.is_empty());
 }
@@ -1171,7 +1243,8 @@ async fn repairing_an_accepted_source_preserves_repository_ids_and_layout_across
 /// move does before it happens, and a person resuming the same session in
 /// place must not be asked anything.
 // Hard-won: c77d71fc3 review: a retained failed target skipped conversion confirmation.
-#[cfg(unix)]
+// Resumes into a local Podman target, which only Linux hosts support.
+#[cfg(target_os = "linux")]
 #[tokio::test]
 async fn a_local_checkout_resuming_into_a_container_preflights_its_conversion() {
     if !isolated_restore_source_test(
@@ -1255,6 +1328,7 @@ async fn a_local_checkout_resuming_into_a_container_preflights_its_conversion() 
                 git: mj_core::relay::GitCapture::Captured,
                 git_ordinal: None,
                 git_ordinals: Default::default(),
+                retained_checkouts: Default::default(),
                 git_capture_times: None,
                 history_only: false,
                 git_notices: vec![],
@@ -1265,6 +1339,7 @@ async fn a_local_checkout_resuming_into_a_container_preflights_its_conversion() 
                 0,
                 "one",
                 &serde_json::to_string(&manifest).unwrap(),
+                false,
             )
             .unwrap();
             let result = controller
@@ -1342,6 +1417,7 @@ async fn a_local_checkout_resuming_into_a_container_preflights_its_conversion() 
                 0,
                 "two",
                 &serde_json::to_string(&manifest).unwrap(),
+                false,
             )
             .unwrap();
             let error = controller
@@ -1426,6 +1502,7 @@ async fn a_local_checkout_resuming_into_a_container_preflights_its_conversion() 
                 0,
                 "three",
                 &serde_json::to_string(&manifest).unwrap(),
+                false,
             )
             .unwrap();
             let preview = controller
@@ -1451,6 +1528,7 @@ async fn a_local_checkout_resuming_into_a_container_preflights_its_conversion() 
                 &controller.state.sessions[&session_id],
                 &controller.config,
                 RestoreScope::FullRestore,
+                None,
             )
             .unwrap();
             assert!(selected.missing_repositories.is_empty());
@@ -1458,6 +1536,7 @@ async fn a_local_checkout_resuming_into_a_container_preflights_its_conversion() 
                 &controller.state.sessions[&session_id],
                 &controller.config,
                 RestoreScope::GitOnly,
+                None,
             )
             .unwrap();
             assert!(
@@ -2792,6 +2871,7 @@ fn cross_harness_provision_cancellation_stops_the_next_command() {
 fn failed_resume_rolls_back_only_after_target_cleanup() {
     let previous = SessionRecord {
         published_mirror_at_ms: None,
+        lifecycle_generation_pinned: false,
         oracle_choice: None,
         oracle: true,
         notifications_ignored: false,
@@ -3288,7 +3368,7 @@ fn failed_resume_retires_a_checkout_it_recreated() {
         })
         .to_string()
     };
-    crate::database::publish_generation(session_id, 1, 0, "bad", &mirror_json).unwrap();
+    crate::database::publish_generation(session_id, 1, 0, "bad", &mirror_json, false).unwrap();
 
     let error = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -3721,6 +3801,18 @@ fn fresh_native_resume_for_each_harness(
             },
         )
         .env(
+            "MJ_TEST_RESTORE_GENERATION",
+            if test == "restore_fences_old_generation_with_and_without_rebuild" {
+                if harness == "codex" {
+                    "rebuild"
+                } else {
+                    "matching"
+                }
+            } else {
+                ""
+            },
+        )
+        .env(
             "MJ_WORKER_BINARY",
             mj_core::test_hooks::fake_worker_dispatcher(),
         )
@@ -3954,6 +4046,61 @@ exit 0
         .enable_all()
         .build()
         .unwrap();
+    let mut pre_restore_generation =
+        crate::database::read_projection_generation(session_id).unwrap();
+    // The pre-provisioning decision chose no build at the archive frontier.
+    // Model an old relay committing one more page before restore takes ownership.
+    if std::env::var_os("MJ_TEST_RESTORE_GENERATION").is_some_and(|v| v == "matching") {
+        let ordinal = archived_projection.applied_event_ordinal + 1;
+        let previous = archived_projection.applied_event_digest.clone();
+        crate::database::apply_projection_page(session_id, pre_restore_generation, move |page| {
+            page.apply(
+                ordinal,
+                &previous,
+                &"f".repeat(64),
+                &mj_core::storage::MaterializedSessionMutation::default(),
+            )
+        })
+        .unwrap();
+    }
+    if std::env::var_os("MJ_TEST_RESTORE_GENERATION").is_some_and(|v| v == "matching") {
+        runtime
+            .block_on(restore_archive_projection(
+                session_id,
+                &verified.canonical_session,
+                None,
+                false,
+                false,
+            ))
+            .unwrap();
+        let rebuilt = crate::database::load_materialized_session(session_id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            rebuilt.applied_event_ordinal,
+            verified.canonical_session.event_frontier
+        );
+        assert_eq!(
+            rebuilt.applied_event_digest,
+            verified.canonical_session.event_frontier_digest
+        );
+        assert_eq!(
+            crate::database::read_projection_generation(session_id).unwrap(),
+            pre_restore_generation + 1
+        );
+        pre_restore_generation += 1;
+        let ordinal = rebuilt.applied_event_ordinal + 1;
+        let previous = rebuilt.applied_event_digest;
+        crate::database::apply_projection_page(session_id, pre_restore_generation, move |page| {
+            page.apply(
+                ordinal,
+                &previous,
+                &"f".repeat(64),
+                &mj_core::storage::MaterializedSessionMutation::default(),
+            )
+        })
+        .unwrap();
+    }
     let restored = runtime.block_on(crate::controller::test_support::worker_test_scope_async(
         session_id,
         async {
@@ -3999,7 +4146,12 @@ exit 0
                     move_transfer: None,
                     utility_handoff: (opening == FreshNativeOpening::CrossHarness)
                         .then(|| new_handoff.clone()),
-                    projection_build: None,
+                    projection_build: (std::env::var_os("MJ_TEST_RESTORE_GENERATION")
+                        .is_some_and(|v| v == "rebuild"))
+                    .then(|| {
+                        let projection = archived_projection.clone();
+                        mj_core::runtime::spawn(async move { Ok(projection) })
+                    }),
                     resume_notices: move_notice,
                     include_in_place_subagents: false,
                     install_attached_resources: true,
@@ -4131,6 +4283,50 @@ exit 0
                     tokio::time::sleep(std::time::Duration::from_millis(50)).await;
                 }
             });
+            if std::env::var_os("MJ_TEST_RESTORE_GENERATION").is_some_and(|value| !value.is_empty())
+            {
+                let generation = crate::database::read_projection_generation(session_id).unwrap();
+                assert_eq!(generation, pre_restore_generation + 1);
+                let before = crate::database::load_materialized_session(session_id)
+                    .unwrap()
+                    .unwrap();
+                let ordinal = before.applied_event_ordinal + 1;
+                let previous = before.applied_event_digest.clone();
+                let digest = "f".repeat(64);
+                let previous_copy = previous.clone();
+                let digest_copy = digest.clone();
+                let error = crate::database::apply_projection_page(
+                    session_id,
+                    pre_restore_generation,
+                    move |page| {
+                        page.apply(
+                            ordinal,
+                            &previous_copy,
+                            &digest_copy,
+                            &mj_core::storage::MaterializedSessionMutation::default(),
+                        )
+                    },
+                )
+                .unwrap_err();
+                assert!(error.is::<crate::database::ProjectionSupersededError>());
+                assert_eq!(
+                    crate::database::load_materialized_session(session_id)
+                        .unwrap()
+                        .unwrap(),
+                    before
+                );
+                let applied =
+                    crate::database::apply_projection_page(session_id, generation, move |page| {
+                        page.apply(
+                            ordinal,
+                            &previous,
+                            &digest,
+                            &mj_core::storage::MaterializedSessionMutation::default(),
+                        )
+                    })
+                    .unwrap();
+                assert_eq!(applied, mj_core::storage::ProjectionApplyOutcome::Applied);
+            }
             // A replaced session gets one line saying the conversation started
             // fresh. With nothing to load, nothing was replaced or restarted.
             let replaced = usize::from(opening == FreshNativeOpening::ReplacesUnused);
@@ -4205,6 +4401,16 @@ exit 0
             );
         }
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn restore_fences_old_generation_with_and_without_rebuild() {
+    fresh_native_resume_for_each_harness(
+        "restore_fences_old_generation_with_and_without_rebuild",
+        FreshNativeOpening::NothingToLoad,
+        StoppedSubagents::None,
+    );
 }
 
 // Hard-won: live Move to bare omitted its dropped-settings transcript notice.
@@ -5191,10 +5397,15 @@ fn history_cutoff_origin_delta_archive_passes_resume_preflight_without_origin() 
     }));
 
     assert!(
-        select_restore_source(&session, &Config::default(), RestoreScope::FullRestore)
-            .unwrap()
-            .missing_repositories
-            .is_empty()
+        select_restore_source(
+            &session,
+            &Config::default(),
+            RestoreScope::FullRestore,
+            None,
+        )
+        .unwrap()
+        .missing_repositories
+        .is_empty()
     );
 
     assert!(
@@ -5962,20 +6173,24 @@ fn missing_parent_repair_prefers_the_projection_steering_hold() {
         status: mj_core::relay::SteeringStatus::Pending,
         message: None,
     };
-    crate::database::apply_projection_page(session_id, move |page| {
-        page.apply(
-            ordinal,
-            &previous_digest,
-            &digest,
-            &mj_core::storage::MaterializedSessionMutation::default(),
-        )?;
-        page.apply_steering(Some(&mj_core::relay::SteeringEvent::Queued(projected)));
-        page.apply_steering(Some(&mj_core::relay::SteeringEvent::DeliveryUnconfirmed {
-            command_id: "steer-projected".into(),
-            message: "worker reported uncertain".into(),
-        }));
-        Ok(())
-    })
+    crate::database::apply_projection_page(
+        session_id,
+        crate::database::read_projection_generation(session_id).unwrap(),
+        move |page| {
+            page.apply(
+                ordinal,
+                &previous_digest,
+                &digest,
+                &mj_core::storage::MaterializedSessionMutation::default(),
+            )?;
+            page.apply_steering(Some(&mj_core::relay::SteeringEvent::Queued(projected)));
+            page.apply_steering(Some(&mj_core::relay::SteeringEvent::DeliveryUnconfirmed {
+                command_id: "steer-projected".into(),
+                message: "worker reported uncertain".into(),
+            }));
+            Ok(())
+        },
+    )
     .unwrap();
 
     let (recovered, lost) = repair::current_parent_projection(
@@ -5995,16 +6210,20 @@ fn missing_parent_repair_prefers_the_projection_steering_hold() {
     let ordinal = ordinal + 1;
     let previous_digest = first_digest;
     let digest = "2".repeat(64);
-    crate::database::apply_projection_page(session_id, move |page| {
-        page.apply(
-            ordinal,
-            &previous_digest,
-            &digest,
-            &mj_core::storage::MaterializedSessionMutation::default(),
-        )?;
-        page.apply_steering(Some(&mj_core::relay::SteeringEvent::ResolveCompleted));
-        Ok(())
-    })
+    crate::database::apply_projection_page(
+        session_id,
+        crate::database::read_projection_generation(session_id).unwrap(),
+        move |page| {
+            page.apply(
+                ordinal,
+                &previous_digest,
+                &digest,
+                &mj_core::storage::MaterializedSessionMutation::default(),
+            )?;
+            page.apply_steering(Some(&mj_core::relay::SteeringEvent::ResolveCompleted));
+            Ok(())
+        },
+    )
     .unwrap();
     let (resolved, _) = repair::current_parent_projection(
         session_id,
@@ -6193,22 +6412,24 @@ fn resume_missing_checkout_rejects_a_new_mirror_after_preflight() {
         git: mj_core::relay::GitCapture::Borrowed,
         git_ordinal: None,
         git_ordinals: Default::default(),
+        retained_checkouts: Default::default(),
         git_capture_times: None,
         history_only: false,
         git_notices: vec![],
     };
     let json = serde_json::to_string(&manifest).unwrap();
-    crate::database::publish_generation(id, 1, 0, "one", &json).unwrap();
-    let first = select_restore_source(&session, &controller.config, RestoreScope::GitOnly).unwrap();
+    crate::database::publish_generation(id, 1, 0, "one", &json, false).unwrap();
+    let first =
+        select_restore_source(&session, &controller.config, RestoreScope::GitOnly, None).unwrap();
     let receipt = ResumeRepositorySourceReceipt {
         session_id: id.into(),
         bundle_id: session.bundle_id.clone(),
         checkpoint_sha256: first.source.id().unwrap().receipt_key(),
         repositories: vec![],
     };
-    crate::database::publish_generation(id, 2, 0, "two", &json).unwrap();
+    crate::database::publish_generation(id, 2, 0, "two", &json, false).unwrap();
     let second =
-        select_restore_source(&session, &controller.config, RestoreScope::GitOnly).unwrap();
+        select_restore_source(&session, &controller.config, RestoreScope::GitOnly, None).unwrap();
     assert_ne!(
         second.source.id().unwrap().receipt_key(),
         receipt.checkpoint_sha256
@@ -6286,6 +6507,7 @@ fn direct_move_uses_source_snapshot_when_older_recovery_copy_fails() {
     let dir = tempfile::tempdir().unwrap();
     let archive =
         crate::controller::test_support::write_network_checkpoint_archive(dir.path(), id, 7);
+    let legacy_checkpoint = archive.clone();
     let verified = verify_archive_streaming(&archive.archive_path).unwrap();
     let mut session = checkpoint_test_session(id);
     session.state = SessionState::Stopped;
@@ -6343,6 +6565,35 @@ fn direct_move_uses_source_snapshot_when_older_recovery_copy_fails() {
     assert!(
         format!("{error:#}").contains("missing-profile"),
         "snapshot branch should reach destination profile lookup: {error:#}"
+    );
+    operation.source_snapshot = None;
+    operation.checkpoint = Some(legacy_checkpoint);
+    let error = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(crate::controller::test_support::worker_test_scope_async(
+            id,
+            controller.resume_session_with_origin(
+                id,
+                "missing-profile",
+                "missing-target",
+                SessionResumeOptions {
+                    additional_mounts: None,
+                    resource_allocation: None,
+                    discard_queue: false,
+                },
+                None,
+                Some(&mut operation),
+                None,
+                &RefusingExecutor("legacy local archive"),
+                || {},
+            ),
+        ))
+        .unwrap_err();
+    assert!(
+        format!("{error:#}").contains("missing-profile"),
+        "legacy archive should not contact its source: {error:#}"
     );
 }
 
@@ -6433,6 +6684,7 @@ fn removed_raw_host_previews_the_selected_mirror_without_a_source_probe() {
         git: mj_core::relay::GitCapture::Captured,
         git_ordinal: Some(0),
         git_ordinals: Default::default(),
+        retained_checkouts: Default::default(),
         git_capture_times: None,
         history_only: false,
         git_notices: vec![],
@@ -6458,6 +6710,7 @@ fn removed_raw_host_previews_the_selected_mirror_without_a_source_probe() {
         0,
         "one",
         &serde_json::to_string(&manifest).unwrap(),
+        false,
     )
     .unwrap();
     struct Probe(i32);
@@ -6581,6 +6834,7 @@ fn removed_raw_host_previews_the_selected_mirror_without_a_source_probe() {
         &controller.state.sessions[&id],
         &controller.config,
         RestoreScope::FullRestore,
+        None,
     )
     .unwrap();
     let runtime = tokio::runtime::Builder::new_current_thread()
@@ -6984,4 +7238,67 @@ fn lost_raw_legacy_archive_restores_history_on_fresh_origin() {
         "history-only Resume did not admit conversion: {:?}",
         result.err().map(|error| format!("{error:#}"))
     );
+}
+
+#[test]
+fn failed_resume_matching_frontier_fences_delayed_pages() {
+    const CHILD: &str = "MJ_TEST_FAILED_RESUME_MATCHING_FENCE";
+    if std::env::var_os(CHILD).is_none() {
+        let directory = tempfile::tempdir().unwrap();
+        IsolatedTest::new(test_name(
+            module_path!(),
+            "failed_resume_matching_frontier_fences_delayed_pages",
+        ))
+        .env(CHILD, "1")
+        .isolated_store(directory.path())
+        .run();
+        return;
+    }
+    let _writer = crate::database::install_isolated_test_writer();
+    let directory = tempfile::tempdir().unwrap();
+    let session_id = "0123456789abcdef0123456789abcdef";
+    let (session, _) = missing_native_history_session(directory.path(), session_id);
+    crate::database::save_session(&session).unwrap();
+    let mut canonical = Arc::unwrap_or_clone(claude_prior_snapshot());
+    canonical.queued_prompts = vec![mj_core::archive::CanonicalQueuedPrompt {
+        command_id: "held".into(),
+        kind: Default::default(),
+        content: vec![serde_json::json!({"type":"text","text":"held"})],
+        queued_at_ms: 1,
+    }];
+    let projection = materialized_session_from_canonical(session_id, &canonical).unwrap();
+    for discard in [false, true] {
+        crate::database::save_materialized_session(&projection).unwrap();
+        if discard {
+            crate::database::replace_materialized_queued_prompts(session_id, &[]).unwrap();
+        }
+        let generation = crate::database::read_projection_generation(session_id).unwrap();
+        restore_projection_after_failed_resume(session_id, &canonical, discard);
+        assert_eq!(
+            crate::database::read_projection_generation(session_id).unwrap(),
+            generation + 1
+        );
+        let before = crate::database::load_materialized_session(session_id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(before.queued_prompts, projection.queued_prompts);
+        let ordinal = canonical.event_frontier + 1;
+        let digest = canonical.event_frontier_digest.clone();
+        let error = crate::database::apply_projection_page(session_id, generation, move |page| {
+            page.apply(
+                ordinal,
+                &digest,
+                &"f".repeat(64),
+                &mj_core::storage::MaterializedSessionMutation::default(),
+            )
+        })
+        .unwrap_err();
+        assert!(error.is::<crate::database::ProjectionSupersededError>());
+        assert_eq!(
+            crate::database::load_materialized_session(session_id)
+                .unwrap()
+                .unwrap(),
+            before
+        );
+    }
 }

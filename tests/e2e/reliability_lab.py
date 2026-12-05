@@ -101,15 +101,22 @@ def process_records():
                 environment = set()
             yield int(entry.name), executable, command, environment
         return
-    output = subprocess.run(["ps", "-axo", "pid=,command="], capture_output=True, text=True, check=True).stdout
-    for line in output.splitlines():
-        fields = line.strip().split(None, 1)
-        if len(fields) != 2 or not fields[0].isdigit():
-            continue
-        pid, command = int(fields[0]), fields[1]
+    def table(field: str) -> dict[int, str]:
+        output = subprocess.run(["ps", "-axo", f"pid=,{field}="], capture_output=True, text=True, check=True).stdout
+        rows = {}
+        for line in output.splitlines():
+            fields = line.strip().split(None, 1)
+            if len(fields) == 2 and fields[0].isdigit():
+                rows[int(fields[0])] = fields[1]
+        return rows
+
+    # `comm` is the executable as started: a path when started by path, else
+    # its name; `command` is the full argument list.
+    executables = table("comm")
+    for pid, command in table("command").items():
         extended = subprocess.run(["ps", "eww", "-p", str(pid), "-o", "command="], capture_output=True, text=True).stdout
         # `ps eww` appends the environment to the command, separated by spaces.
-        yield pid, command.split(None, 1)[0], command, set(extended.split())
+        yield pid, executables.get(pid, ""), command, set(extended.split())
 
 
 def render_terminal(raw: bytes, rows: int = 32, columns: int = 140) -> str:
@@ -1210,7 +1217,12 @@ pull_policy = "never"
             if pid == os.getpid():
                 continue
             ours = executable.startswith(runtime) or str(self.runtime_root) in command
-            if not ours and executable == str(self.hel):
+            # macOS reports the name the process was started with (`mj`), not
+            # a path; the exact environment entries below still decide.
+            same_binary = executable == str(self.hel) or (
+                not os.path.isabs(executable) and executable == self.hel.name
+            )
+            if not ours and same_binary:
                 ours = all(item in environment for item in expected)
             if ours:
                 owned.append((pid, f"exe={executable} cmd={command}"))

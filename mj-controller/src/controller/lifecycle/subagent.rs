@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::controller::checkpoint::{
-    BarrierBusyPolicy, BarrierRecovery, BarrierRecoveryOutcome, CHECKPOINT_BARRIER_TIMEOUT,
+    BarrierBusyPolicy, BarrierRecoveryOutcome, CHECKPOINT_BARRIER_TIMEOUT,
     CHECKPOINT_BARRIER_TIMEOUT_AFTER_RESTART, ControllerRelayLease,
     adopt_restarted_checkpoint_relay, connect_checkpoint_relay, wait_for_checkpoint_barrier,
 };
@@ -184,7 +184,6 @@ impl Controller {
                                         &backend,
                                         &worker_root,
                                         &reconnect,
-                                        BarrierRecovery::ChildClose,
                                         before_close.take(),
                                         error,
                                     )

@@ -203,6 +203,7 @@ pub(super) fn sample_config_state() -> (Config, AppState) {
             "session-1".into(),
             SessionRecord {
                 published_mirror_at_ms: None,
+                lifecycle_generation_pinned: false,
                 oracle_choice: None,
                 oracle: true,
                 notifications_ignored: false,
@@ -5702,6 +5703,7 @@ async fn notification_message_reads_only_entries_on_the_current_card() {
     };
     mj_store::database::apply_projection_event(
         "session-1",
+        mj_store::database::read_projection_generation("session-1").unwrap(),
         5,
         "",
         &format!("{:064x}", 5),

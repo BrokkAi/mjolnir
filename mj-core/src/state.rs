@@ -23,6 +23,8 @@ use crate::targets::{AdditionalMount, validate_additional_mounts};
 
 pub const STATE_VERSION: u32 = 1;
 
+pub mod worker_restart_machine;
+
 mod target_runtime;
 pub use target_runtime::{
     ContainerSettings, TargetConnection, TargetRuntimeSettings, ToolCachePlacement,
@@ -32,6 +34,7 @@ pub use target_runtime::{
 mod session_configuration;
 pub use session_configuration::SessionConfiguration;
 
+pub mod move_machine;
 mod session_move;
 pub use session_move::*;
 mod container_upgrade;
@@ -1847,6 +1850,9 @@ pub struct SessionRecord {
     /// Committed mirror publication, loaded from the store and never persisted in session JSON.
     #[serde(skip)]
     pub published_mirror_at_ms: Option<i64>,
+    /// Lifecycle generation ownership, loaded from the store for daemon decisions.
+    #[serde(skip)]
+    pub lifecycle_generation_pinned: bool,
 }
 
 impl SessionRecord {

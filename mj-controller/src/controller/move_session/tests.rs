@@ -332,6 +332,7 @@ fn cross_target_move_route_preview_and_commit_point_ownership() {
     assert_eq!(keep_opts.skip, vec![PathBuf::from("cache/big.bin")]);
 
     let mut op = MoveOperation {
+        accepted_origins: Default::default(),
         quota_stop_reason: None,
         quota_continuation: None,
         prepared_destination: None,
@@ -4539,6 +4540,7 @@ fn move_session_sealed_continuity_survives_config_changes_and_absent_native_iden
     let state_a = sample_target("source");
     let state_b = sample_target("destination");
     let mut op = MoveOperation {
+        accepted_origins: Default::default(),
         quota_stop_reason: None,
         quota_continuation: None,
         prepared_destination: None,
@@ -4703,4 +4705,44 @@ async fn recovered_parked_move_submits_saved_quota_continuation_before_completio
         crate::controller::subagent_park::tests::ParkedMoveCase::RecoveredQuota,
     )
     .await;
+}
+
+#[test]
+fn move_outcome_missing_session_returns_error() {
+    let name = crate::controller::test_support::test_name(
+        module_path!(),
+        "move_outcome_missing_session_returns_error",
+    );
+    if !super::test_fixtures::isolated_test_child(&name, "MJ_MOVE_MISSING_OUTCOME_CHILD") {
+        return;
+    }
+    let _writer = crate::database::install_isolated_test_writer();
+    let session = crate::controller::test_support::checkpoint_test_session("missing-outcome");
+    let mut operation = super::test_fixtures::source_recovery_operation(&session);
+    let mut controller = crate::controller::Controller {
+        config: Default::default(),
+        state: Default::default(),
+    };
+    let finalize = |controller: &mut crate::controller::Controller,
+                    operation: &mut MoveOperation| {
+        controller
+            .finish_move_result(
+                operation,
+                Err(anyhow::anyhow!("recovery session is missing")),
+                &crate::targets::ProcessExecutor,
+            )
+            .unwrap_err()
+    };
+    let error = finalize(&mut controller, &mut operation);
+    assert!(
+        format!("{error:#}").contains("Move session disappeared"),
+        "{error:#}"
+    );
+
+    crate::database::save_session(&session).unwrap();
+    let error = finalize(&mut controller, &mut operation);
+    assert!(
+        format!("{error:#}").contains("Move session missing from controller"),
+        "{error:#}"
+    );
 }

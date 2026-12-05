@@ -1316,12 +1316,12 @@ mod tests {
         save_session_to(&path, &session).unwrap();
         let connection = open(&path).unwrap();
         enqueue(&connection, &session.id, "existing");
-        connection.execute_batch(&format!("DROP TABLE mailbox_delivery_attempts; DELETE FROM schema_migrations WHERE version={MAILBOX_ATTEMPT_REVISION}; UPDATE schema_compatibility SET minimum_compatible_version={HISTORY_ONLY_INTENT_REVISION} WHERE singleton=1; PRAGMA user_version={HISTORY_ONLY_INTENT_REVISION};")).unwrap();
+        connection.execute_batch(&format!("DROP TABLE mailbox_delivery_attempts; DELETE FROM schema_migrations WHERE version >= {MAILBOX_ATTEMPT_REVISION}; UPDATE schema_compatibility SET minimum_compatible_version={HISTORY_ONLY_INTENT_REVISION} WHERE singleton=1; PRAGMA user_version={HISTORY_ONLY_INTENT_REVISION};")).unwrap();
         drop(connection);
         let migrated = open(&path).unwrap();
         let schema = super::super::schema::read_schema_state(&migrated).unwrap();
-        assert_eq!(schema.revision, MAILBOX_ATTEMPT_REVISION);
-        assert_eq!(schema.minimum_compatible, Some(MAILBOX_ATTEMPT_REVISION));
+        assert!(schema.revision >= MAILBOX_ATTEMPT_REVISION);
+        assert!(schema.minimum_compatible >= Some(MAILBOX_ATTEMPT_REVISION));
         assert!(
             schema
                 .ensure_supported_by(HISTORY_ONLY_INTENT_REVISION)
@@ -1559,7 +1559,7 @@ mod tests {
         };
         event.digest = relay_event_digest(&event)?;
         let mutation = mj_transcript::projection::project_relay_event(&session, &event)?.mutation;
-        apply_projection_page_to(path, "cleared", |page| {
+        apply_projection_page_test(path, "cleared", |page| {
             page.apply(
                 event.ordinal,
                 &event.previous_digest,

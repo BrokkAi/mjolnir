@@ -336,7 +336,9 @@ fn session_turn_windows(
         match event {
             mj_core::storage::ApiEventData::TurnStarted { turn } => {
                 prompt_turn_starts.insert(turn.turn_start_position as i64);
-                starts.insert(turn.command_id, turn.started_at_ms);
+                if turn.steered_into.is_none() {
+                    starts.insert(turn.command_id, turn.started_at_ms);
+                }
             }
             mj_core::storage::ApiEventData::TurnEnded { turn } => {
                 if let Some(started_at_ms) = starts.remove(&turn.command_id) {
@@ -365,7 +367,12 @@ fn session_turn_windows(
     let harness_turn_running = running && active_turn.is_none();
     if let Some(active_turn) = active_turn {
         let started_at_ms = starts
-            .remove(&active_turn.command_id)
+            .remove(
+                active_turn
+                    .steered_into
+                    .as_deref()
+                    .unwrap_or(&active_turn.command_id),
+            )
             .unwrap_or(active_turn.started_at_ms);
         windows.push(GithubSessionTurnWindow {
             started_at_ms,
@@ -1237,6 +1244,47 @@ mod tests {
         let tx = c.transaction()?;
         session_turn_windows(&tx, session_id)
     }
+
+    // Hard-won: #1763: a steered wake shifted the running turn's start.
+    #[test]
+    fn steered_wake_keeps_the_receiving_turn_window() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("steered-window.sqlite");
+        save_session_to(&path, &super::super::tests::session("session-1", "project"))?;
+        save_materialized_session_to(&path, &MaterializedSession::empty("session-1"))?;
+        let connection = open(&path)?;
+        let start = serde_json::json!({"type":"turn_started","data":{"turn":{"command_id":"T0","turn_start_position":1,"started_at_ms":100}}});
+        let wake = serde_json::json!({"type":"turn_started","data":{"turn":{"command_id":"W1","turn_start_position":2,"started_at_ms":200,"steered_into":"T0"}}});
+        for (time, body) in [(100, start), (200, wake)] {
+            connection.execute(
+                "INSERT INTO api_events(session_id,recorded_at_ms,body) VALUES ('session-1',?1,?2)",
+                params![time, body.to_string()],
+            )?;
+        }
+        let active = serde_json::json!({"command_id":"W1","turn_start_position":2,"started_at_ms":200,"steered_into":"T0"});
+        connection.execute("UPDATE materialized_sessions SET active_turn_json=?1, execution_state='running', running_started_at_ms=100 WHERE session_id='session-1'", [active.to_string()])?;
+        assert_eq!(
+            load_github_session_turn_windows_from(&path, "session-1")?,
+            vec![GithubSessionTurnWindow {
+                started_at_ms: 100,
+                completed_at_ms: None
+            }]
+        );
+        let end = serde_json::json!({"type":"turn_ended","data":{"turn":{"command_id":"T0","completed_ordinal":3,"completed_at_ms":300,"outcome":{"kind":"completed"}}}});
+        connection.execute(
+            "INSERT INTO api_events(session_id,recorded_at_ms,body) VALUES ('session-1',300,?1)",
+            [end.to_string()],
+        )?;
+        connection.execute("UPDATE materialized_sessions SET active_turn_json=NULL, execution_state='idle', running_started_at_ms=NULL WHERE session_id='session-1'", [])?;
+        assert_eq!(
+            load_github_session_turn_windows_from(&path, "session-1")?,
+            vec![GithubSessionTurnWindow {
+                started_at_ms: 100,
+                completed_at_ms: Some(300)
+            }]
+        );
+        Ok(())
+    }
     // Hard-won: b4476dc76: comments a session posted in turns the harness started on its own still came back to it.
     #[test]
     fn turns_the_harness_starts_end_with_its_last_work_before_the_next_turn_or_restart() {
@@ -1309,7 +1357,7 @@ mod tests {
         let mut current = load_materialized_session_from(&path, "session-1")
             .unwrap()
             .unwrap();
-        apply_projection_page_to(&path, "session-1", |page| {
+        apply_projection_page_test(&path, "session-1", |page| {
             for (recorded_at_ms, observation) in observations {
                 let mut event = RelayEvent {
                     format: mj_core::relay::RELAY_EVENT_FORMAT_V1,
