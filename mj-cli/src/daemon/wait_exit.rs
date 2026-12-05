@@ -222,6 +222,7 @@ pub(crate) fn run(args: DaemonWaitExitArgs) -> Result<()> {
 mod tests {
     use super::*;
 
+    #[cfg(unix)]
     #[test]
     fn waiter_does_not_spawn_after_its_open_lock_is_unlinked_or_replaced() {
         let directory = tempfile::tempdir().unwrap();

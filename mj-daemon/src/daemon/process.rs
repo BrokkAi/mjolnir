@@ -415,6 +415,8 @@ pub async fn run_daemon_process(launch_id: Option<&str>) -> Result<()> {
             None
         }
     };
+    // Preserve the predecessor's identity until its crash has been reported.
+    super::previous_daemon::report_unclean_previous_daemon(previous_launch.as_ref());
     if let Some(id) = launch_id {
         let launch = mj_core::daemon_exit::DaemonLaunch {
             pid: std::process::id(),
@@ -423,7 +425,6 @@ pub async fn run_daemon_process(launch_id: Option<&str>) -> Result<()> {
         mj_core::config::atomic_write(&sidecar, &serde_json::to_vec(&launch)?)
             .context("write daemon launch identity")?;
     }
-    super::previous_daemon::report_unclean_previous_daemon(previous_launch.as_ref());
     let database_writer = guard.start_database_writer()?;
     log_startup_phase("open the store", opening);
     let epilogue_started = AtomicBool::new(false);

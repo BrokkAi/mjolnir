@@ -4,6 +4,8 @@ use mj_core::config::{ConfigLayout, DaemonRuntime, DataLayout};
 use mj_core::daemon_exit::{
     DaemonExitRecord, daemon_exits_dir, format_exit_reason, read_daemon_exit_record,
 };
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 use std::time::SystemTime;
 use tokio_util::sync::CancellationToken;
@@ -2453,7 +2455,7 @@ pub(crate) async fn stop_instance_holding(startup: &DaemonStartGuard, force: boo
                     mj_core::daemon_launch::StopProbeDecision::ContactDaemon => {}
                     _ => unreachable!(),
                 }
-                stopped_any |= stop_daemon(startup, &metadata, fallback).await?;
+                stopped_any |= stop_daemon(startup, &metadata, fallback, None).await?;
                 if read_metadata_any()
                     .is_ok_and(|current| !same_daemon_endpoint(&current, &metadata))
                 {
@@ -2636,7 +2638,7 @@ impl Drop for LaunchAdmission {
 }
 
 /// Older waiters never locked this file, so they retain the previous stop behavior.
-async fn wait_for_exit_waiter(id: &str) -> Result<()> {
+async fn wait_for_exit_waiter(id: &str, caller_cancelled: Option<Arc<AtomicBool>>) -> Result<()> {
     let path = DataLayout::current().daemon_launch_waiter_lock(id);
     use mj_core::daemon_launch::{StopDecision, StopObservation, stop_after_signal};
     let file = match OpenOptions::new().read(true).write(true).open(&path) {
@@ -2673,7 +2675,12 @@ async fn wait_for_exit_waiter(id: &str) -> Result<()> {
     let cancel = CancellationToken::new();
     let worker_cancel = cancel.clone();
     let mut task = mj_core::runtime::spawn_blocking(move || {
-        mj_core::file_lock::FileLock::acquire_cancellable(file, &|| worker_cancel.is_cancelled())
+        mj_core::file_lock::FileLock::acquire_cancellable(file, &|| {
+            worker_cancel.is_cancelled()
+                || caller_cancelled
+                    .as_ref()
+                    .is_some_and(|cancelled| cancelled.load(Ordering::Relaxed))
+        })
     });
     tokio::select! {
         result = &mut task => {
@@ -2733,6 +2740,7 @@ async fn stop_pending_container(
                 startup,
                 &pending_container_metadata(record),
                 StopFallback::Graceful,
+                None,
             )
             .await
         }
@@ -2748,6 +2756,12 @@ async fn stop_pending_container(
 /// that, an attached client running an older build wins the gap and the
 /// restart reports someone else's daemon as the one it was asked for.
 pub async fn restart_daemon() -> Result<RestartedDaemon> {
+    restart_daemon_cancellable(Arc::new(AtomicBool::new(false))).await
+}
+
+pub(crate) async fn restart_daemon_cancellable(
+    cancelled: Arc<AtomicBool>,
+) -> Result<RestartedDaemon> {
     mj_core::config::ensure_may_control_store(
         DataLayout::current().root(),
         "restart the Mjolnir daemon",
@@ -2784,8 +2798,18 @@ pub async fn restart_daemon() -> Result<RestartedDaemon> {
             ensure_container_owner_recorded(&held, &metadata, &identity.placement).await?;
             // Keep restart's ability to stop an unresponsive tracked daemon.
             // Clearing an untracked container record requires explicit stop --force.
-            stop_daemon(&held, &metadata, StopFallback::Restart).await?;
+            stop_daemon(
+                &held,
+                &metadata,
+                StopFallback::Restart,
+                Some(cancelled.clone()),
+            )
+            .await?;
         }
+        ensure!(
+            !cancelled.load(Ordering::Relaxed),
+            "daemon restart cancelled"
+        );
         let mut client = connect_or_start_prepared(&held, &mut prepared).await?;
         let status = client.status().await?;
         let identity = client.identity().await?;
@@ -2979,9 +3003,10 @@ impl LaunchedDaemon {
                     "--property=LoadState",
                     &unit,
                 ]);
-                let state = mj_core::subprocess::run_with_input(&mut show, b"")?;
+                let state = run_bounded(&mut show, SYSTEMD_QUERY_TIMEOUT)?;
+                let status = state.status.context("query service load state timed out")?;
                 ensure!(
-                    state.status.success(),
+                    status.success(),
                     "query service load state: {}",
                     String::from_utf8_lossy(&state.stderr)
                 );
@@ -2994,9 +3019,10 @@ impl LaunchedDaemon {
                 stop.env_clear()
                     .envs(&environment)
                     .args(["--user", "stop", &unit]);
-                let output = mj_core::subprocess::run_with_input(&mut stop, b"")?;
+                let output = run_bounded(&mut stop, SYSTEMD_QUERY_TIMEOUT)?;
+                let status = output.status.context("stop service timed out")?;
                 ensure!(
-                    output.status.success(),
+                    status.success(),
                     "stop service: {}",
                     String::from_utf8_lossy(&output.stderr)
                 );
@@ -3701,6 +3727,7 @@ async fn stop_daemon(
     startup: &StartLockHeld<'_>,
     metadata: &DaemonMetadata,
     fallback: StopFallback,
+    cancelled: Option<Arc<AtomicBool>>,
 ) -> Result<bool> {
     if metadata.pid == 0 {
         return stop_daemon_inner(startup, metadata, fallback).await;
@@ -3744,7 +3771,7 @@ async fn stop_daemon(
     }
     let stopped = result?;
     if let Some(Some(id)) = &launch {
-        wait_for_exit_waiter(id).await?;
+        wait_for_exit_waiter(id, cancelled).await?;
     } else if stopped {
         let observation = if launch.is_none() {
             mj_core::daemon_launch::StopObservation::ExitedWithoutLaunch
@@ -4230,6 +4257,35 @@ mod tests {
         assert!(!result.expect("busy fence probe blocked").unwrap());
     }
 
+    #[tokio::test]
+    async fn exit_waiter_lock_wait_observes_caller_cancellation() {
+        const CHILD: &str = "MJ_TEST_CANCEL_EXIT_WAITER";
+        const TEST: &str = "daemon::tests::exit_waiter_lock_wait_observes_caller_cancellation";
+        if crate::test_support::rerun_in_isolated_child(CHILD, TEST) {
+            return;
+        }
+        let layout = DataLayout::current();
+        fs::create_dir_all(layout.daemon_launches_dir()).unwrap();
+        let id = "b".repeat(64);
+        let waiter =
+            mj_core::file_lock::FileLock::acquire_blocking(&layout.daemon_launch_waiter_lock(&id))
+                .unwrap();
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let wait = wait_for_exit_waiter(&id, Some(cancelled.clone()));
+        tokio::pin!(wait);
+        assert!(
+            tokio::time::timeout(Duration::from_millis(200), &mut wait)
+                .await
+                .is_err()
+        );
+        cancelled.store(true, Ordering::Relaxed);
+        let result = tokio::time::timeout(Duration::from_secs(2), wait)
+            .await
+            .expect("waiter did not observe cancellation");
+        assert!(result.is_err());
+        drop(waiter);
+    }
+
     #[cfg(unix)]
     #[tokio::test]
     async fn stop_waits_for_identified_waiter_when_daemon_exits_before_stop() {
@@ -4260,7 +4316,7 @@ mod tests {
             .await;
         });
         let startup = StartLockHeld::already_held();
-        let stop = stop_daemon(&startup, &metadata, StopFallback::Graceful);
+        let stop = stop_daemon(&startup, &metadata, StopFallback::Graceful, None);
         tokio::pin!(stop);
         tokio::select! {
             result = &mut stop => panic!("stop returned before the launch reply: {result:?}"),
@@ -6445,6 +6501,44 @@ esac
         fs::write(&state, "loaded\n").unwrap();
         launched.stop_failed_service().await;
         assert!(stopped.exists());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn failed_waiter_service_cleanup_bounds_show_and_stop() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let ctl = dir.path().join("systemctl");
+        fs::write(&ctl, "").unwrap();
+        fs::set_permissions(&ctl, fs::Permissions::from_mode(0o755)).unwrap();
+        let mut environment = ServiceEnvironment::new();
+        environment.insert("PATH".into(), dir.path().as_os_str().to_owned());
+        let marker = dir.path().join("reached");
+        environment.insert("MJ_TEST_REACHED".into(), marker.as_os_str().to_owned());
+        let launched = LaunchedDaemon {
+            pid: 0,
+            log_offset: 0,
+            container: None,
+            service_unit: Some(("mj-daemon-test".into(), dir.path().into(), environment)),
+            service_pid_unknown: true,
+        };
+        for script in [
+            "#!/bin/sh\n: > \"$MJ_TEST_REACHED\"; exec /bin/sleep 30\n",
+            "#!/bin/sh\ncase \"$*\" in *show*) echo loaded;; *stop*) : > \"$MJ_TEST_REACHED\"; exec /bin/sleep 30;; esac\n",
+        ] {
+            fs::write(&ctl, script).unwrap();
+            tokio::time::timeout(
+                SYSTEMD_QUERY_TIMEOUT + Duration::from_secs(3),
+                launched.stop_failed_service(),
+            )
+            .await
+            .expect("service cleanup did not time out");
+            assert!(
+                marker.exists(),
+                "systemctl did not reach the stalled operation"
+            );
+            fs::remove_file(&marker).unwrap();
+        }
     }
 
     // Hard-won: #1718: systemd created daemon logs with permissive default mode.
