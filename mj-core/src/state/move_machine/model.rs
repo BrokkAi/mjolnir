@@ -484,6 +484,9 @@ fn cancelled_unfenced_move_left_closing_mutant() {
 struct RecoveryState {
     phase: u8,
     ready: bool,
+    closing: bool,
+    exact_close: bool,
+    wrong_owner: bool,
     crashed: bool,
     recovered: bool,
     missing: bool,
@@ -504,13 +507,22 @@ impl Model for RecoveryModel {
         (0..11)
             .filter(|phase| *phase != 7)
             .flat_map(|phase| {
-                [false, true].into_iter().map(move |ready| RecoveryState {
-                    phase,
-                    ready,
-                    crashed: false,
-                    recovered: false,
-                    missing: false,
-                    lost_ready_destination: false,
+                [false, true].into_iter().flat_map(move |ready| {
+                    [false, true].into_iter().flat_map(move |closing| {
+                        [false, true].into_iter().filter_map(move |exact_close| {
+                            (!(ready && closing)).then_some(RecoveryState {
+                                phase,
+                                ready,
+                                closing,
+                                exact_close,
+                                wrong_owner: false,
+                                crashed: false,
+                                recovered: false,
+                                missing: false,
+                                lost_ready_destination: false,
+                            })
+                        })
+                    })
                 })
             })
             .collect()
@@ -548,13 +560,28 @@ impl Model for RecoveryModel {
                     matches!(op.phase, DestinationOwns | SourceRetired | QueueAdmitted);
                 let state = if s.ready {
                     SessionState::Running
+                } else if s.closing {
+                    SessionState::Closing
                 } else {
                     SessionState::Stopped
                 };
+                let plan = recover(RecoveryImage {
+                    operation: Some(&op),
+                    session_state: Some(state),
+                    exact_close_intent: Some(s.exact_close),
+                });
+                let expected_owner = if s.exact_close {
+                    Some(MoveRecoveryOwner::Close)
+                } else if s.closing {
+                    Some(MoveRecoveryOwner::Move)
+                } else {
+                    None
+                };
+                n.wrong_owner = plan.owner != Some(expected_owner);
                 let continuation = if self.mutant && op.phase == Transferring {
                     RecoveryContinuation::ExplicitRetry
                 } else {
-                    recovery_continuation(&op, state)
+                    plan.continuation.expect("operation and session supplied")
                 };
                 n.missing = matches!(op.phase, Capturing | Transferring)
                     && continuation == RecoveryContinuation::ExplicitRetry;
@@ -568,6 +595,10 @@ impl Model for RecoveryModel {
     }
     fn properties(&self) -> Vec<Property<Self>> {
         let mut properties = vec![
+            Property::always(
+                "recovery_owner_matches_durable_image",
+                |_, s: &RecoveryState| !s.wrong_owner,
+            ),
             Property::always("every_phase_has_continuation", |_, s: &RecoveryState| {
                 !s.missing
             }),
@@ -1773,7 +1804,9 @@ impl Model for CompositeModel {
                 let refusal = validate_retry(&op, false, requested);
                 n.queue_retry_seen = true;
                 if refusal.is_none() || self.ignore_queue_refusal {
-                    n.changed_queue = true;
+                    let previous = op.queue;
+                    step(&mut op, Event::Retry { queue: requested });
+                    n.changed_queue |= op.queue != previous;
                 }
             }
             CompositeAction::Complete => {

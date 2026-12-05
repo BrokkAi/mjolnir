@@ -13,6 +13,19 @@ pub fn move_recovery_owner(
     state: Option<SessionState>,
     exact_close_intent: bool,
 ) -> Option<MoveRecoveryOwner> {
+    recover(RecoveryImage {
+        operation: None,
+        session_state: state,
+        exact_close_intent: Some(exact_close_intent),
+    })
+    .owner
+    .flatten()
+}
+
+fn recovery_owner(
+    state: Option<SessionState>,
+    exact_close_intent: bool,
+) -> Option<MoveRecoveryOwner> {
     if exact_close_intent {
         Some(MoveRecoveryOwner::Close)
     } else if matches!(
@@ -193,7 +206,12 @@ pub enum Event {
     HandoffInstalled,
     DispatchReleaseStarted,
     DispatchReleaseCompleted,
-    Failed { cancelled: bool },
+    Retry {
+        queue: crate::state::ResumeQueueDisposition,
+    },
+    Failed {
+        cancelled: bool,
+    },
 }
 
 pub fn step(operation: &mut crate::state::MoveOperation, event: Event) {
@@ -229,6 +247,11 @@ pub fn step(operation: &mut crate::state::MoveOperation, event: Event) {
             operation.phase = MovePhase::Completed;
             operation.in_place_state.release_fence();
             operation.queue_admission_finished = true;
+        }
+        Event::Retry { queue } => {
+            operation.queue = queue;
+            operation.cancellation_requested = false;
+            operation.error = None;
         }
         Event::Failed { cancelled } => {
             if !(operation.in_place && operation.phase == MovePhase::DispatchReleased) {
@@ -690,5 +713,40 @@ pub fn validate_retry(
         Some(RetryRefusal::QueueChanged)
     } else {
         None
+    }
+}
+
+/// A durable recovery image can be partial: store GC reads close ownership
+/// without decoding a Move, while the controller has the operation but has
+/// already had close ownership decided by the daemon.
+pub struct RecoveryImage<'a> {
+    pub operation: Option<&'a crate::state::MoveOperation>,
+    pub session_state: Option<SessionState>,
+    pub exact_close_intent: Option<bool>,
+}
+
+pub struct RecoveryPlan {
+    /// Outer None means the caller did not supply close intent.
+    pub owner: Option<Option<MoveRecoveryOwner>>,
+    pub entry: Option<RecoveryEntry>,
+    pub continuation: Option<RecoveryContinuation>,
+    pub in_place: Option<InPlaceRecovery>,
+    pub needs_final_capture_probe: bool,
+}
+
+pub fn recover(image: RecoveryImage<'_>) -> RecoveryPlan {
+    let operation = image.operation;
+    RecoveryPlan {
+        owner: image
+            .exact_close_intent
+            .map(|close| recovery_owner(image.session_state, close)),
+        entry: operation.map(recovery_entry),
+        continuation: operation
+            .zip(image.session_state)
+            .map(|(op, state)| recovery_continuation(op, state)),
+        in_place: operation.filter(|op| op.in_place).map(in_place_recovery),
+        needs_final_capture_probe: operation
+            .zip(image.session_state)
+            .is_some_and(|(op, state)| recovery_needs_final_capture_probe(op, state)),
     }
 }

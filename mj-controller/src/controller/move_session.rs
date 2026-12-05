@@ -2460,9 +2460,7 @@ impl Controller {
                 op.configuration_fingerprint =
                     self.move_configuration_fingerprint(&checked.selection)?;
                 op.selection.subagents = checked.selection.subagents.clone();
-                op.queue = queue;
-                op.cancellation_requested = false;
-                op.error = None;
+                mj_core::state::move_machine::step(&mut op, mj_core::state::move_machine::Event::Retry { queue });
                 op
             }
             None => {
@@ -3434,8 +3432,11 @@ impl Controller {
             // (which also sets `queue_admission_started`) routes to the
             // idempotent release handler rather than cross-target
             // `admit_move_queue`.
-            let recovery_entry = mj_core::state::move_machine::recovery_entry(&operation);
-            if recovery_entry == mj_core::state::move_machine::RecoveryEntry::InPlace {
+            use mj_core::state::move_machine::{RecoveryImage, recover};
+            let recovery = recover(RecoveryImage {
+                operation: Some(&operation), session_state: Some(session.state), exact_close_intent: None,
+            });
+            if recovery.entry == Some(mj_core::state::move_machine::RecoveryEntry::InPlace) {
                 let session = self.state.sessions[&id].clone();
                 if session.state == SessionState::Parked {
                     ensure!(!operation.cancellation_requested, "Move cancelled");
@@ -3462,7 +3463,7 @@ impl Controller {
                 }
 
                 use mj_core::state::move_machine::InPlaceRecovery;
-                let in_place_recovery = mj_core::state::move_machine::in_place_recovery(&operation);
+                let in_place_recovery = recovery.in_place.expect("in-place recovery decision");
                 if in_place_recovery == InPlaceRecovery::ReleaseDispatch {
                     let mut relay = MoveSourceRelay::lease(admission, manager, &id).await?;
                     let conn = relay
@@ -3556,12 +3557,12 @@ impl Controller {
                 ))
                 .await;
             }
-            if recovery_entry == mj_core::state::move_machine::RecoveryEntry::DestinationOwned {
+            if recovery.entry == Some(mj_core::state::move_machine::RecoveryEntry::DestinationOwned) {
                 ensure!(mj_core::state::move_machine::destination_queue_may_continue(&operation), "Move was cancelled; destination retained without further queue admission");
                 self.retire_move_source_if_needed(&mut operation, executor)?;
                 return self.admit_move_queue(&mut operation, executor).await;
             }
-            if mj_core::state::move_machine::recovery_needs_final_capture_probe(&operation, session.state)
+            if recovery.needs_final_capture_probe
                 && crate::database::load_suspend_generation(&id)?.is_some()
             {
                 self.recover_move_final_capture(admission, &id, &mut operation, executor, manager).await?;
@@ -3661,7 +3662,9 @@ impl Controller {
                 }
             }
             use mj_core::state::move_machine::RecoveryContinuation;
-            match mj_core::state::move_machine::recovery_continuation(&operation, session.state) {
+            match recover(RecoveryImage {
+                operation: Some(&operation), session_state: Some(session.state), exact_close_intent: None,
+            }).continuation.expect("recovery continuation") {
                 RecoveryContinuation::ResumeCapture =>
                 {
                     let relay = if operation.in_place {
