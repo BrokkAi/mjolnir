@@ -2560,8 +2560,11 @@ async fn fenced_store_is_free() -> Result<bool> {
     mj_core::runtime::spawn_blocking(|| {
         let layout = DataLayout::current();
         mj_core::config::create_owner_only_directory(layout.root())?;
-        let fence =
-            mj_core::file_lock::FileLock::acquire_blocking(&layout.daemon_store_fence_lock())?;
+        let Some(fence) =
+            mj_core::file_lock::FileLock::try_acquire(&layout.daemon_store_fence_lock())?
+        else {
+            return Ok(false);
+        };
         let guard = ControllerStoreGuard::try_acquire()?;
         let free = guard.is_some();
         drop(guard);
@@ -3740,12 +3743,9 @@ async fn stop_daemon(
         }
     }
     let stopped = result?;
-    if !stopped {
-        return Ok(false);
-    }
     if let Some(Some(id)) = &launch {
         wait_for_exit_waiter(id).await?;
-    } else {
+    } else if stopped {
         let observation = if launch.is_none() {
             mj_core::daemon_launch::StopObservation::ExitedWithoutLaunch
         } else {
@@ -3759,7 +3759,7 @@ async fn stop_daemon(
             _ => unreachable!("daemon exit observation"),
         }
     }
-    Ok(true)
+    Ok(stopped)
 }
 
 async fn stop_daemon_inner(
@@ -4212,6 +4212,72 @@ mod tests {
         )
         .await
         .unwrap();
+    }
+
+    #[tokio::test]
+    async fn fenced_store_probe_does_not_wait_for_the_fence_owner() {
+        const CHILD: &str = "MJ_TEST_BUSY_STORE_FENCE";
+        const TEST: &str = "daemon::tests::fenced_store_probe_does_not_wait_for_the_fence_owner";
+        if crate::test_support::rerun_in_isolated_child(CHILD, TEST) {
+            return;
+        }
+        let fence = mj_core::file_lock::FileLock::acquire_blocking(
+            &DataLayout::current().daemon_store_fence_lock(),
+        )
+        .unwrap();
+        let result = tokio::time::timeout(Duration::from_secs(1), fenced_store_is_free()).await;
+        drop(fence);
+        assert!(!result.expect("busy fence probe blocked").unwrap());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn stop_waits_for_identified_waiter_when_daemon_exits_before_stop() {
+        const CHILD: &str = "MJ_TEST_EXITED_DAEMON_WAITER";
+        const TEST: &str =
+            "daemon::tests::stop_waits_for_identified_waiter_when_daemon_exits_before_stop";
+        if crate::test_support::rerun_in_isolated_child(CHILD, TEST) {
+            return;
+        }
+        let id = "a".repeat(64);
+        let layout = DataLayout::current();
+        fs::create_dir_all(layout.daemon_launches_dir()).unwrap();
+        let waiter =
+            mj_core::file_lock::FileLock::acquire_blocking(&layout.daemon_launch_waiter_lock(&id))
+                .unwrap();
+        let (listener, metadata) = fake_daemon(u32::MAX).await;
+        let server_id = id.clone();
+        let mut server = mj_core::runtime::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let request: RequestEnvelope = read_frame(&mut stream).await.unwrap();
+            assert!(matches!(request.action, DaemonAction::LaunchIdentity));
+            drop(listener);
+            answer(
+                &mut stream,
+                request,
+                Ok(DaemonReply::LaunchIdentity(Some(server_id))),
+            )
+            .await;
+        });
+        let startup = StartLockHeld::already_held();
+        let stop = stop_daemon(&startup, &metadata, StopFallback::Graceful);
+        tokio::pin!(stop);
+        tokio::select! {
+            result = &mut stop => panic!("stop returned before the launch reply: {result:?}"),
+            result = &mut server => result.unwrap(),
+        }
+        assert!(
+            tokio::time::timeout(Duration::from_millis(200), &mut stop)
+                .await
+                .is_err()
+        );
+        drop(waiter);
+        assert!(
+            !tokio::time::timeout(Duration::from_secs(5), stop)
+                .await
+                .unwrap()
+                .unwrap()
+        );
     }
 
     mod container_tests {

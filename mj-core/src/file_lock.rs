@@ -13,6 +13,22 @@ pub struct FileLock {
 impl FileLock {
     /// Acquire a path's exclusive lock, creating the file if needed.
     pub fn acquire_blocking(path: &std::path::Path) -> io::Result<Self> {
+        let file = Self::open_lock_file(path)?;
+        file.lock()?;
+        Ok(Self::new(file))
+    }
+
+    /// Try to acquire a path's exclusive lock without waiting for its owner.
+    pub fn try_acquire(path: &std::path::Path) -> io::Result<Option<Self>> {
+        let file = Self::open_lock_file(path)?;
+        match file.try_lock() {
+            Ok(()) => Ok(Some(Self::new(file))),
+            Err(std::fs::TryLockError::WouldBlock) => Ok(None),
+            Err(std::fs::TryLockError::Error(error)) => Err(error),
+        }
+    }
+
+    fn open_lock_file(path: &std::path::Path) -> io::Result<File> {
         let mut options = std::fs::OpenOptions::new();
         options.create(true).truncate(false).read(true).write(true);
         #[cfg(unix)]
@@ -20,9 +36,7 @@ impl FileLock {
             use std::os::unix::fs::OpenOptionsExt;
             options.mode(0o600);
         }
-        let file = options.open(path)?;
-        file.lock()?;
-        Ok(Self::new(file))
+        options.open(path)
     }
 
     /// Transfer ownership immediately after successfully locking `file`.
