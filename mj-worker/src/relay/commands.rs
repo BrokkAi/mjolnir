@@ -427,7 +427,7 @@ impl DurableRelay {
             });
             return controls;
         }
-        let Some(active) = self.snapshot.active_prompt.as_ref() else {
+        let Some(_) = self.snapshot.active_prompt.as_ref() else {
             controls.status = TurnControlStatus::Ready;
             controls.primary = Some(TurnControlAction {
                 kind: TurnControlKind::Interrupt,
@@ -467,10 +467,11 @@ impl DurableRelay {
             primary = if can_steer {
                 TurnControlAction {
                     kind: TurnControlKind::Steer,
-                    command: RelayCommand::Steer {
-                        active_prompt_id: active.command_id.clone(),
-                        queued_prompt_id: head.command_id.clone(),
-                    },
+                    command: mj_core::relay::dispatch_machine::queued_turn_target(
+                        &self.snapshot,
+                        true,
+                    )
+                    .expect("active prompt and queue head selected above"),
                 }
             } else {
                 controls.message = Some(match dispatch.map(|dispatch| &dispatch.command) {
@@ -497,10 +498,11 @@ impl DurableRelay {
                 });
                 TurnControlAction {
                     kind: TurnControlKind::ApplyQueued,
-                    command: RelayCommand::ApplyQueuedFor {
-                        active_prompt_id: active.command_id.clone(),
-                        queued_command_id: head.command_id.clone(),
-                    },
+                    command: mj_core::relay::dispatch_machine::queued_turn_target(
+                        &self.snapshot,
+                        false,
+                    )
+                    .expect("active prompt and queue head selected above"),
                 }
             };
         }
@@ -564,13 +566,25 @@ impl DurableRelay {
                 }
             }
             RelayCommand::Steer { .. } | RelayCommand::ApplyQueuedFor { .. } => {
+                use mj_core::relay::dispatch_machine::{
+                    DispatchEffect, DispatchEvent, DispatchMachine, step,
+                };
                 let controls = self.turn_controls();
-                if controls
-                    .primary
-                    .as_ref()
-                    .is_some_and(|action| &action.command == command)
-                    || controls.interrupt.as_ref() == Some(command)
-                {
+                let mut machine = DispatchMachine::borrowed(&self.snapshot);
+                if matches!(
+                    step(
+                        &mut machine,
+                        DispatchEvent::ValidateSteer(Box::new(
+                            mj_core::relay::dispatch_machine::SteerValidation {
+                                command: command.clone(),
+                                primary: controls.primary.map(|action| action.command),
+                                interrupt: controls.interrupt,
+                            }
+                        ))
+                    )
+                    .pop(),
+                    Some(DispatchEffect::SteerValid(true))
+                ) {
                     return Ok(());
                 }
                 return Err(mj_core::relay::public_refusal::TURN_CHANGED.into());
@@ -579,19 +593,20 @@ impl DurableRelay {
                 return Err(mj_core::relay::public_refusal::CANCEL_PENDING.into());
             }
             RelayCommand::ResolveSteering { steering_id } => {
-                let Some(steering) = self
-                    .snapshot
-                    .steering
-                    .as_ref()
-                    .filter(|s| &s.command_id == steering_id)
-                else {
-                    return Err(mj_core::relay::public_refusal::STEERING_CHANGED.into());
+                use mj_core::relay::dispatch_machine::{
+                    DispatchEffect, DispatchEvent, DispatchMachine, step,
                 };
-                if steering.uncertain_held_prompt().is_none()
-                    || self.snapshot.active_prompt.is_some()
-                {
-                    return Err(mj_core::relay::public_refusal::WAIT_ORIGINAL_TURN.into());
-                }
+                let mut machine = DispatchMachine::borrowed(&self.snapshot);
+                let Some(DispatchEffect::SteerResolution(result)) = step(
+                    &mut machine,
+                    DispatchEvent::ResolveSteer {
+                        steering_id: steering_id.clone(),
+                    },
+                )
+                .pop() else {
+                    unreachable!("steering resolution must be decided")
+                };
+                result.map_err(str::to_owned)?;
             }
             RelayCommand::RemoveQueuedPrompt { queued_command_id }
                 if self.snapshot.steering.as_ref().is_some_and(|s| {
@@ -2344,7 +2359,7 @@ impl DurableRelay {
             || (self.snapshot.in_place_move_hold.is_none()
                 && self.codex_parent_steering()
                 && self.snapshot.queued_prompts.is_empty()
-                && self.automatic_steer_active_prompt().is_some())
+                && self.automatic_steer_active_prompt())
         {
             self.enqueue_mailbox_wake(self.is_codex().then_some(true))?;
         }
@@ -2569,7 +2584,9 @@ impl DurableRelay {
     /// bridge advertises steering and nothing is waiting for the running turn
     /// to end. The bridge queues the steer to its next safe boundary.
     fn automatic_steer_target(&self) -> Option<(String, String)> {
-        self.automatic_steer_active_prompt()?;
+        if !self.automatic_steer_active_prompt() {
+            return None;
+        }
         match self.turn_controls().primary?.command {
             RelayCommand::Steer {
                 active_prompt_id,
@@ -2583,48 +2600,45 @@ impl DurableRelay {
         self.steering_delivery_mode == SteeringDeliveryMode::AcpWithMailbox
             && self.snapshot.in_place_move_hold.is_none()
             && self.snapshot.queued_prompts.is_empty()
-            && self.automatic_steer_active_prompt().is_some()
+            && self.automatic_steer_active_prompt()
     }
 
-    fn automatic_steer_active_prompt(&self) -> Option<&str> {
-        if !self.automatic_steering || self.checkpoint_only || self.has_held_claude_turn() {
-            return None;
+    fn automatic_steer_active_prompt(&self) -> bool {
+        use mj_core::relay::dispatch_machine::{
+            AutomaticSteerContext, DispatchEffect, DispatchEvent, DispatchMachine, step,
+        };
+        let mut machine = DispatchMachine::borrowed(&self.snapshot);
+        let cheap = step(
+            &mut machine,
+            DispatchEvent::AutomaticSteer(AutomaticSteerContext {
+                enabled: self.automatic_steering,
+                checkpoint_only: self.checkpoint_only,
+                held_claude_turn: self.has_held_claude_turn(),
+                antigravity: self.harness_turns == HarnessTurnPolicy::Antigravity
+                    || self.verdict_harness == Some(mj_core::config::HarnessKind::Antigravity),
+                hook_turn_end: self.steering_delivery_mode == SteeringDeliveryMode::HookTurnEnd,
+            }),
+        )
+        .pop();
+        if !matches!(cheap, Some(DispatchEffect::AutomaticSteerNeedsCheckpoint)) {
+            return false;
         }
-        // A manual steer remains available: the ACP driver reports the
-        // harness's definite refusal without consuming the queued prompt.
-        if (self.harness_turns == HarnessTurnPolicy::Antigravity
-            || self.verdict_harness == Some(mj_core::config::HarnessKind::Antigravity))
-            && !self.snapshot.pending_elicitations.is_empty()
-        {
-            return None;
+        let checkpoint = step(
+            &mut machine,
+            DispatchEvent::AutomaticSteerCheckpoint(self.next_queued_checkpoint().is_some()),
+        )
+        .pop();
+        if !matches!(checkpoint, Some(DispatchEffect::AutomaticSteerNeedsClose)) {
+            return false;
         }
-        if self.steering_delivery_mode == SteeringDeliveryMode::HookTurnEnd {
-            return None;
-        }
-        // Automatic steering is only useful for a Hel-owned prompt. In a
-        // harness-initiated turn, the agent cannot read the steer until its
-        // current tool call returns; Esc can cancel that turn instead.
-        let active = &self.snapshot.active_prompt.as_ref()?.command_id;
-        if self.snapshot.dispatches.get(active)?.state != RelayDispatchState::InFlight {
-            return None;
-        }
-        if self.snapshot.cancelling_prompt_id.is_some()
-            || self.snapshot.checkpoint_barrier.is_some()
-            || self.next_queued_checkpoint().is_some()
-            || self.pending_close_barrier_id().is_some()
-        {
-            return None;
-        }
-        // One steer at a time, and none after a steer into this same turn
-        // failed or came back: that turn is ending or cannot take input.
-        if let Some(steering) = &self.snapshot.steering
-            && (steering.holds_queue()
-                || (steering.active_prompt_id == *active
-                    && steering.status != mj_core::relay::SteeringStatus::Applied))
-        {
-            return None;
-        }
-        Some(active)
+        matches!(
+            step(
+                &mut machine,
+                DispatchEvent::AutomaticSteerClose(self.pending_close_barrier_id().is_some(),)
+            )
+            .pop(),
+            Some(DispatchEffect::AutomaticSteerAllowed(true))
+        )
     }
 
     /// Advance only lifecycle commands after the old owning process was stopped.
@@ -2985,7 +2999,7 @@ impl DurableRelay {
     /// it can submit this instant. Every term here either waits on a person
     /// or on a later decision about the work (so a child holding it must not
     /// look busy), or means the session is ending. Terms that clear by
-    /// themselves belong to [`Self::authentication_retry_gate_open`].
+    /// themselves belong to [`Self::may_retry_dispatch_now`].
     #[cfg_attr(not(unix), allow(dead_code))] // The worker control runtime is Unix-only.
     pub(crate) fn authentication_retry_intent(&self) -> Option<(u64, &str)> {
         // Waits on a person (assessment questions, a paused or budget-limited
@@ -3041,18 +3055,27 @@ impl DurableRelay {
     /// driver such as an active goal or running background work stops), so
     /// none of them withdraws the intent; they only delay the submit.
     #[cfg_attr(not(unix), allow(dead_code))] // The worker control runtime is Unix-only.
-    fn authentication_retry_gate_open(&self) -> bool {
-        let facts = self.activity_facts();
-        mj_core::activity::can_submit(&facts)
-            && !mj_core::activity::driver_present(&facts)
-            && !self.pending_checkpoint_barrier()
-            // A steer holds the queue without counting as queued work. The
-            // retry would be accepted and then wait behind the hold, so do not
-            // announce it until the steer settles or is resolved.
-            && mj_core::relay::SteeringOperation::allows_queued_command(
-                self.snapshot.steering.as_ref(),
-                None,
+    fn may_retry_dispatch_now(
+        &self,
+        kind: mj_core::relay::dispatch_machine::RetryKind,
+        now_ms: i64,
+    ) -> bool {
+        use mj_core::relay::dispatch_machine::{
+            DispatchEffect, DispatchEvent, DispatchMachine, step,
+        };
+        let mut machine = DispatchMachine::borrowed(&self.snapshot);
+        matches!(
+            step(
+                &mut machine,
+                DispatchEvent::RetryDue {
+                    facts: Box::new(self.activity_facts()),
+                    kind,
+                    now_ms,
+                }
             )
+            .pop(),
+            Some(DispatchEffect::RetryAllowed(true))
+        )
     }
 
     #[cfg_attr(not(unix), allow(dead_code))] // The worker control runtime is Unix-only.
@@ -3064,7 +3087,15 @@ impl DurableRelay {
         let Some((ordinal, rejected)) = self.authentication_retry_intent() else {
             return Ok(false);
         };
-        if ordinal != expected || rejected == login || !self.authentication_retry_gate_open() {
+        if ordinal != expected
+            || rejected == login
+            || !self.may_retry_dispatch_now(
+                mj_core::relay::dispatch_machine::RetryKind::Authentication {
+                    pending_checkpoint: self.pending_checkpoint_barrier(),
+                },
+                epoch_millis(),
+            )
+        {
             return Ok(false);
         }
         let id = mj_core::continuation::GeneratedPrompt::AuthenticationRetry.command_id(ordinal);
@@ -3089,39 +3120,25 @@ impl DurableRelay {
             .map(|r| r.retry_at_ms)
     }
 
-    /// Admit a due retry through the same durable queue as an external prompt.
-    pub fn submit_due_capacity_retry(&mut self, now_ms: i64) -> Result<bool> {
-        let Some(retry) = self
+    /// The fired monotonic timer names the persisted deadline; `now_ms` is the
+    /// actual wall time used to judge activity, even after a clock adjustment.
+    pub fn submit_due_capacity_retry(&mut self, due_deadline_ms: i64, now_ms: i64) -> Result<bool> {
+        if !self.may_retry_dispatch_now(
+            mj_core::relay::dispatch_machine::RetryKind::Capacity {
+                pending_close: self.pending_close_barrier_id().is_some(),
+                due_deadline_ms,
+            },
+            now_ms,
+        ) {
+            return Ok(false);
+        }
+        let id = self
             .snapshot
             .capacity_retry
             .as_ref()
-            .filter(|r| !r.submitted)
-        else {
-            return Ok(false);
-        };
-        // Nothing else may be happening: a retry submits a prompt of its own,
-        // so anything the session still owns would collide with it. That is
-        // the shared quiet predicate, not a list of its own. The retry's own
-        // armed state is cleared first, the same way a caller holding a
-        // checkpoint barrier asks whether anything *else* is running: it is
-        // the reason this is being asked, not a reason to refuse.
-        let mut facts = self.activity_facts();
-        facts.capacity_retry_armed = false;
-        if !self.snapshot.assessment_questions.is_empty()
-            || self.snapshot.goal.budget_limited()
-            || self
-                .snapshot
-                .goal
-                .snapshot
-                .as_ref()
-                .is_some_and(|g| g.status == "paused")
-            || retry.retry_at_ms > now_ms
-            || !mj_core::activity::is_quiet(&facts)
-            || self.pending_close_barrier_id().is_some()
-        {
-            return Ok(false);
-        }
-        let id = retry.command_id.clone();
+            .expect("allowed retry exists")
+            .command_id
+            .clone();
         let prompt = vec![ContentBlock::Text(
             agent_client_protocol::v1::schema::TextContent::new("Continue"),
         )];
@@ -3529,6 +3546,17 @@ impl DurableRelay {
             .iter()
             .find(|queued| is_restart_continuation(&queued.command_id))
             .cloned();
+        let mut machine = DispatchMachine::borrowed(&self.snapshot);
+        let steering_allows_queue = matches!(
+            step(
+                &mut machine,
+                DispatchEvent::SteeringQueueAllowed {
+                    command_id: recovery.as_ref().map(|queued| queued.command_id.clone()),
+                }
+            )
+            .pop(),
+            Some(DispatchEffect::SteeringQueueAllowed(true))
+        );
         // Keep turn-starting entries and configuration queue entries in this
         // durable FIFO during a live turn. Claude's adapter queues mid-cycle
         // prompts internally and cancel may discard them; ACP rejects
@@ -3541,10 +3569,7 @@ impl DurableRelay {
             || self.turn_cancellation_pending()
             // Uncertain steering still holds its input, but must not block
             // recovery of the interrupted turn. We never redeliver that input.
-            || !mj_core::relay::SteeringOperation::allows_queued_command(
-                self.snapshot.steering.as_ref(),
-                recovery.as_ref().map(|queued| queued.command_id.as_str()),
-            )
+            || !steering_allows_queue
             || self.configuration_dispatch_in_progress()
             || self.snapshot.checkpoint_barrier.is_some()
             || matches!(
