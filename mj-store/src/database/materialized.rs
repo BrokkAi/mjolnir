@@ -3003,11 +3003,12 @@ impl ProjectionPage<'_> {
             if let Some(turn) = active_turn
                 && turn.steered_into.is_none()
             {
-                super::usage::record_turn_selection(
+                super::usage::record_turn_selection_at(
                     &self.transaction,
                     session_id,
                     &turn.command_id,
                     &self.usage_configuration,
+                    Some(turn.started_at_ms),
                 )?;
             }
             self.pending.active_turn = Some(active_turn.clone());

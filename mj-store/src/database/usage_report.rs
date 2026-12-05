@@ -24,7 +24,11 @@ const REPORT_ACTIVE_SQL: &str = "SELECT m.session_id, s.profile FROM materialize
         AND s.command_id=COALESCE(json_extract(m.active_turn_json, '$.steered_into'),
                                   json_extract(m.active_turn_json, '$.command_id'))
     WHERE m.active_turn_json IS NOT NULL
-    AND json_extract(m.active_turn_json, '$.started_at_ms') <= ?1";
+    AND COALESCE(s.started_at_ms,
+        CASE WHEN json_extract(m.active_turn_json, '$.steered_into') IS NOT NULL
+                  AND m.running_started_at_ms IS NOT NULL
+             THEN MIN(m.running_started_at_ms, json_extract(m.active_turn_json, '$.started_at_ms'))
+        END, json_extract(m.active_turn_json, '$.started_at_ms')) <= ?1";
 
 /// `models` is each profile's newest advertised model list, used to price
 /// model aliases.
@@ -632,6 +636,49 @@ mod tests {
                 ("worker".into(), Some("worker".into())),
             ]
         );
+        Ok(())
+    }
+
+    // Hard-won: #1763: a wake in a later hour hid its receiving turn.
+    #[test]
+    fn active_steered_turn_uses_receiving_start_in_hourly_report() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("steered-hour.sqlite");
+        let hour = 31 * 86_400_000;
+        let mut session = super::super::tests::session("root", "project");
+        session.last_profile = "codex".into();
+        session.state = SessionState::Running;
+        save_session_to(&path, &session)?;
+        save_materialized_session_to(&path, &MaterializedSession::empty("root"))?;
+        let connection = open(&path)?;
+        let start = hour - HOUR_MS + 100;
+        let wake = serde_json::json!({"command_id":"W1","turn_start_position":2,"started_at_ms":hour + 500,"steered_into":"T0"});
+        connection.execute("INSERT INTO session_turn_selections(session_id,command_id,profile,started_at_ms) VALUES ('root','T0','codex',?1)", [start])?;
+        connection.execute("UPDATE materialized_sessions SET execution_state='running', running_started_at_ms=?1, active_turn_json=?2 WHERE session_id='root'", params![start, wake.to_string()])?;
+        let query = SessionUsageQuery {
+            hour_start_ms: Some(hour - HOUR_MS),
+            ..Default::default()
+        };
+        for legacy in [false, true] {
+            if legacy {
+                connection.execute(
+                    "UPDATE session_turn_selections SET started_at_ms=NULL WHERE session_id='root'",
+                    [],
+                )?;
+            }
+            let report = load_from(&path, &query, hour + 1000)?;
+            assert_eq!(report.sessions[0].coverage.unfinished_turns, 1);
+            assert_eq!(
+                report
+                    .profile_usage
+                    .iter()
+                    .find(|p| p.profile.as_deref() == Some("codex"))
+                    .unwrap()
+                    .coverage
+                    .unfinished_turns,
+                1
+            );
+        }
         Ok(())
     }
 

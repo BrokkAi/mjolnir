@@ -4226,6 +4226,23 @@ PRAGMA user_version=171;"#)?;
              PRAGMA user_version={PROJECTION_GENERATION_REVISION};"))?;
         transaction.commit()?;
     }
+    // Compatible: nullable metadata; older named-column writers leave it NULL.
+    if version < TURN_SELECTION_START_REVISION {
+        let transaction =
+            Transaction::new_unchecked(connection, rusqlite::TransactionBehavior::Immediate)?;
+        if !legacy_schema::table_has_column(
+            &transaction,
+            "session_turn_selections",
+            "started_at_ms",
+        )? {
+            transaction.execute_batch(
+                "ALTER TABLE session_turn_selections ADD COLUMN started_at_ms INTEGER;",
+            )?;
+        }
+        transaction.execute_batch(&format!("INSERT INTO schema_migrations(version, applied_at) VALUES ({TURN_SELECTION_START_REVISION}, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
+             PRAGMA user_version={TURN_SELECTION_START_REVISION};"))?;
+        transaction.commit()?;
+    }
     let recorded: Option<i64> =
         connection.query_row("SELECT max(version) FROM schema_migrations", [], |row| {
             row.get(0)
@@ -9295,7 +9312,7 @@ mod reader_tests {
         ).unwrap();
         assert_eq!(generation, 0);
         let state = read_schema_state(&connection).unwrap();
-        assert_eq!(state.revision, PROJECTION_GENERATION_REVISION);
+        assert_eq!(state.revision, SCHEMA_VERSION);
         assert_eq!(
             state.minimum_compatible,
             Some(PROJECTION_GENERATION_REVISION)
@@ -9305,6 +9322,28 @@ mod reader_tests {
                 .ensure_supported_by(LIFECYCLE_MIRROR_INTENT_REVISION)
                 .is_err()
         );
+    }
+
+    #[test]
+    fn turn_selection_start_migration_preserves_revision_181_compatibility() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("selection-start.sqlite");
+        super::super::save_session_to(&path, &super::super::tests::session("root", "project"))
+            .unwrap();
+        let connection = Connection::open(&path).unwrap();
+        connection.execute_batch("INSERT INTO session_turn_selections(session_id,command_id) VALUES ('root','legacy'); ALTER TABLE session_turn_selections DROP COLUMN started_at_ms;").unwrap();
+        drop(connection);
+        stamp_schema_version(&path, PROJECTION_GENERATION_REVISION);
+        let connection = open_writer(&path).unwrap();
+        let state = read_schema_state(&connection).unwrap();
+        assert_eq!(state.revision, TURN_SELECTION_START_REVISION);
+        state
+            .ensure_supported_by(PROJECTION_GENERATION_REVISION)
+            .unwrap();
+        let start: Option<i64> = connection.query_row("SELECT started_at_ms FROM session_turn_selections WHERE session_id='root' AND command_id='legacy'", [], |row| row.get(0)).unwrap();
+        assert_eq!(start, None);
+        connection.execute("INSERT INTO session_turn_selections(session_id,command_id) VALUES ('root','older-writer')", []).unwrap();
+        connection.execute("UPDATE session_turn_selections SET model='model' WHERE session_id='root' AND command_id='legacy'", []).unwrap();
     }
 
     #[test]

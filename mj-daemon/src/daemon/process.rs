@@ -1153,6 +1153,8 @@ pub(super) async fn run_daemon_runtime(
     // publication. From here on every exit, including an error from the test
     // hook or the event loop, flows through the same bounded epilogue.
     let tool_detail_backfill = mj_core::runtime::spawn(backfill_tool_details(cancellation.clone()));
+    let turn_selection_backfill =
+        mj_core::runtime::spawn(reconcile_turn_selections(cancellation.clone()));
     let mut auto_afk = auto_afk::spawn(state.clone(), cancellation.clone());
     let mut auto_afk_outcome = None;
     let mut outcome = async {
@@ -1337,6 +1339,9 @@ pub(super) async fn run_daemon_runtime(
     cancellation.cancel();
     if let Err(error) = tool_detail_backfill.await {
         tracing::warn!(%error, "tool detail backfill task failed");
+    }
+    if let Err(error) = turn_selection_backfill.await {
+        tracing::warn!(%error, "turn selection reconciliation task failed");
     }
     epilogue.record(
         &mut outcome,
@@ -1648,6 +1653,57 @@ pub(super) fn tombstone_session_ids(controller: &Controller) -> Vec<String> {
         })
         .map(|session| session.id.clone())
         .collect()
+}
+
+async fn reconcile_turn_selections(cancellation: CancellationToken) {
+    let drain = mj_controller::upgrade::gate().wait_until_draining();
+    tokio::pin!(drain);
+    tokio::select! {
+        biased;
+        () = cancellation.cancelled() => return,
+        () = &mut drain => return,
+        () = mj_controller::upgrade::wait_for_startup_recovery() => {}
+    }
+    let result = async {
+        let mut session_after = String::new();
+        'sessions: loop {
+            tokio::select! {
+                biased;
+                () = cancellation.cancelled() => break,
+                () = &mut drain => break,
+                () = tokio::task::yield_now() => {}
+            }
+            let next = mj_core::runtime::spawn_blocking(move || {
+                mj_controller::database::next_legacy_turn_selection_session(&session_after)
+            }).await??;
+            let Some((session, frontier)) = next else { break };
+            session_after = session.clone();
+            let mut after = 0;
+            loop {
+                tokio::select! {
+                    biased;
+                    () = cancellation.cancelled() => break 'sessions,
+                    () = &mut drain => break 'sessions,
+                    () = tokio::task::yield_now() => {}
+                }
+                let id = session.clone();
+                match mj_core::runtime::spawn_blocking(move || {
+                    mj_controller::database::reconcile_legacy_turn_selections_batch(&id, after, frontier)
+                }).await? {
+                    Ok(Some(next)) => after = next,
+                    Ok(None) => break,
+                    Err(error) => {
+                        tracing::warn!(%session, error = %format!("{error:#}"), "could not reconcile turn selections");
+                        break;
+                    }
+                }
+            }
+        }
+        Ok::<(), anyhow::Error>(())
+    }.await;
+    if let Err(error) = result {
+        tracing::warn!(error = %format!("{error:#}"), "could not scan legacy turn selections");
+    }
 }
 
 /// Stop between batches on either handoff or normal shutdown. Every committed
