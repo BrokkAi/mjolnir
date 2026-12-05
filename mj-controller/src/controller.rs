@@ -211,6 +211,33 @@ impl ControllerStoreGuard {
         Self::try_acquire_at(mj_core::config::DataLayout::current().root())
     }
 
+    /// Probe the existing store lock without creating or validating identity.
+    pub fn lock_is_free() -> Result<bool> {
+        Self::lock_is_free_at(mj_core::config::DataLayout::current().root())
+    }
+
+    fn lock_is_free_at(directory: &Path) -> Result<bool> {
+        let path = mj_core::config::DataLayout::at(directory).controller_lock();
+        let file = match OpenOptions::new().read(true).write(true).open(&path) {
+            Ok(file) => file,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(true),
+            Err(error) => {
+                return Err(error)
+                    .with_context(|| format!("open controller lock {}", path.display()));
+            }
+        };
+        match file.try_lock() {
+            Ok(()) => {
+                mj_core::file_lock::FileLock::new(file).release()?;
+                Ok(true)
+            }
+            Err(std::fs::TryLockError::WouldBlock) => Ok(false),
+            Err(std::fs::TryLockError::Error(error)) => {
+                Err(error).with_context(|| format!("probe controller lock {}", path.display()))
+            }
+        }
+    }
+
     fn try_acquire_at(directory: &Path) -> Result<Option<Self>> {
         // The lock holder starts the database writer, which migrates the store.
         mj_core::config::ensure_may_control_store(directory, "own this data store")?;

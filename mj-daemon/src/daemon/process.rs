@@ -380,6 +380,12 @@ fn update_daemon_launch_sidecar(sidecar: &std::path::Path, launch_id: Option<&st
     Ok(())
 }
 
+fn maintain_daemon_launch_sidecar(sidecar: &std::path::Path, launch_id: Option<&str>) {
+    if let Err(error) = update_daemon_launch_sidecar(sidecar, launch_id) {
+        tracing::warn!(%error, path = %sidecar.display(), "could not update daemon launch identity");
+    }
+}
+
 pub async fn run_daemon_process(launch_id: Option<&str>) -> Result<()> {
     if let Some(worker) = mj_core::daemon_ancestry::worker_ancestor(std::process::id()) {
         tracing::warn!(worker_root = %worker.root.display(), "{}", mj_core::daemon_ancestry::warning(&worker));
@@ -435,7 +441,7 @@ pub async fn run_daemon_process(launch_id: Option<&str>) -> Result<()> {
     };
     // Preserve the predecessor's identity until its crash has been reported.
     super::previous_daemon::report_unclean_previous_daemon(previous_launch.as_ref());
-    update_daemon_launch_sidecar(&sidecar, launch_id)?;
+    maintain_daemon_launch_sidecar(&sidecar, launch_id);
     let database_writer = guard.start_database_writer()?;
     log_startup_phase("open the store", opening);
     let epilogue_started = AtomicBool::new(false);
@@ -2389,6 +2395,19 @@ pub(super) async fn refresh_runtime_controller(state: &RuntimeState) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unusable_launch_sidecar_does_not_block_startup() {
+        let directory = tempfile::tempdir().unwrap();
+        let sidecar = directory.path().join("daemon-launch");
+        std::fs::create_dir(&sidecar).unwrap();
+        let id = "a".repeat(64);
+        for launch_id in [None, Some(id.as_str())] {
+            assert!(update_daemon_launch_sidecar(&sidecar, launch_id).is_err());
+            maintain_daemon_launch_sidecar(&sidecar, launch_id);
+            assert!(sidecar.is_dir());
+        }
+    }
 
     #[test]
     fn untracked_daemon_retires_predecessor_launch_sidecar() {

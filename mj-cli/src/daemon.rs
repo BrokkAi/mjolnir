@@ -2646,9 +2646,7 @@ async fn fenced_store_is_free() -> Result<bool> {
         else {
             return Ok(false);
         };
-        let guard = ControllerStoreGuard::try_acquire()?;
-        let free = guard.is_some();
-        drop(guard);
+        let free = ControllerStoreGuard::lock_is_free()?;
         drop(fence);
         Ok(free)
     })
@@ -4375,6 +4373,45 @@ mod tests {
         let result = tokio::time::timeout(Duration::from_secs(1), fenced_store_is_free()).await;
         drop(fence);
         assert!(!result.expect("busy fence probe blocked").unwrap());
+    }
+
+    #[tokio::test]
+    async fn stopping_an_absent_daemon_does_not_create_store_identity() {
+        const CHILD: &str = "MJ_TEST_STOP_ABSENT_IDENTITY";
+        const TEST: &str =
+            "daemon::tests::stopping_an_absent_daemon_does_not_create_store_identity";
+        if crate::test_support::rerun_in_isolated_child(CHILD, TEST) {
+            return;
+        }
+        let layout = DataLayout::current();
+        assert!(!stop_instance(false).await.unwrap());
+        assert!(!layout.instance_identity().exists());
+        assert!(!layout.controller_lock().exists());
+    }
+
+    #[tokio::test]
+    async fn fenced_store_probe_ignores_corrupt_identity_and_observes_owner() {
+        const CHILD: &str = "MJ_TEST_PROBE_CORRUPT_IDENTITY";
+        const TEST: &str =
+            "daemon::tests::fenced_store_probe_ignores_corrupt_identity_and_observes_owner";
+        if crate::test_support::rerun_in_isolated_child(CHILD, TEST) {
+            return;
+        }
+        let layout = DataLayout::current();
+        let identity = layout.instance_identity();
+        fs::write(&identity, b"invalid identity").unwrap();
+        fs::File::create(layout.controller_lock()).unwrap();
+        assert!(fenced_store_is_free().await.unwrap());
+        assert!(!stop_instance(false).await.unwrap());
+        assert_eq!(fs::read(&identity).unwrap(), b"invalid identity");
+
+        fs::remove_file(&identity).unwrap();
+        let guard = ControllerStoreGuard::acquire().unwrap();
+        fs::write(&identity, b"invalid identity").unwrap();
+        assert!(!fenced_store_is_free().await.unwrap());
+        drop(guard);
+        assert!(fenced_store_is_free().await.unwrap());
+        assert_eq!(fs::read(identity).unwrap(), b"invalid identity");
     }
 
     #[tokio::test]
