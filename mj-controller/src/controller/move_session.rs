@@ -654,7 +654,6 @@ pub fn quota_move_fingerprint(
         mj_core::refusal::Refusal::precondition(error.to_string())
             .with_code(QUOTA_MOVE_SAFETY_REFUSAL)
     })?;
-    let continuation = &operational.continuation;
     ensure!(
         mj_core::state::move_machine::quota_recovery_is_current(operational),
         "quota Move assessment was superseded"
