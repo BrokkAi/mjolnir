@@ -20552,20 +20552,22 @@ async fn dead_borrower_suspend_case(name: &str, initial: SessionState, recovery:
     mj_controller::database::save_subagent_session(&child, &runtime_test_subagent(id, parent_id))
         .unwrap();
     let channels = mj_controller::session_manager::spawn_session_manager().unwrap();
-    channels
-        .targets
-        .send(vec![mj_controller::session_manager::RelaySessionTarget {
-            session_id: id.into(),
-            spec: CommandSpec::new("sh", ["-c", "exit 1"]),
-            worker_recovery: None,
-            project_memory: None,
-        }])
-        .unwrap();
-    channels
-        .control
-        .wait_for_session(id, Duration::from_secs(10))
-        .await
-        .unwrap();
+    if initial != SessionState::Disconnected {
+        channels
+            .targets
+            .send(vec![mj_controller::session_manager::RelaySessionTarget {
+                session_id: id.into(),
+                spec: CommandSpec::new("sh", ["-c", "exit 1"]),
+                worker_recovery: None,
+                project_memory: None,
+            }])
+            .unwrap();
+        channels
+            .control
+            .wait_for_session(id, Duration::from_secs(10))
+            .await
+            .unwrap();
+    }
     let gate = channels.control.session_gate.clone();
     let upgrades =
         crate::worker_upgrade::WorkerUpgradeCoordinator::spawn(channels.control.clone(), &gate);

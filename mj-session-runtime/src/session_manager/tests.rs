@@ -4913,6 +4913,83 @@ async fn submit_a_deferred_prompt(
     response
 }
 
+// Hard-won: #1765: the actor must seal only after all deferred prompts drain.
+#[cfg(unix)]
+#[tokio::test]
+async fn seal_suspend_refuses_deferred_submit_and_rejects_later_submits() {
+    if std::env::var_os(DEFERRED_SUBMIT_TEST_CHILD).is_none() {
+        run_in_isolated_child(
+            DEFERRED_SUBMIT_TEST_CHILD,
+            "seal_suspend_refuses_deferred_submit_and_rejects_later_submits",
+        );
+        return;
+    }
+    let _writer = crate::database::install_isolated_test_writer();
+    fail_if_the_actor_stalls("suspend seal stalled");
+    let (actor, lease_id, connection) = lease_a_live_actor().await;
+    let response = submit_a_deferred_prompt(&actor).await;
+    let (reply, result) = oneshot::channel();
+    actor
+        .commands
+        .send(ActorCommand::SealSuspendLease { lease_id, reply })
+        .await
+        .unwrap();
+    let error = result.await.unwrap().unwrap_err().to_string();
+    assert!(error.contains("queued prompts") && error.contains("--interrupt"));
+    actor
+        .releases
+        .send(ReturnedConnection {
+            lease_id,
+            connection: Some(Box::new(connection)),
+        })
+        .unwrap();
+    assert!(response.await.unwrap().unwrap() > 0);
+    let (reply, result) = oneshot::channel();
+    actor
+        .commands
+        .send(ActorCommand::Lease {
+            returns: actor.releases.clone(),
+            admission: crate::database::test_fixtures::relay_admission(LEASED_RELAY_SESSION),
+            reply,
+            idle_replacement: None,
+        })
+        .await
+        .unwrap();
+    let lease = result.await.unwrap().unwrap();
+    let (reply, result) = oneshot::channel();
+    actor
+        .commands
+        .send(ActorCommand::SealSuspendLease {
+            lease_id: lease.lease_id.unwrap(),
+            reply,
+        })
+        .await
+        .unwrap();
+    result.await.unwrap().unwrap();
+    let (reply, result) = oneshot::channel();
+    actor
+        .commands
+        .send(ActorCommand::Submit {
+            queued_at: std::time::Instant::now(),
+            command_id: new_command_id("prompt").unwrap(),
+            command: RelayCommand::Prompt {
+                prompt: vec![ContentBlock::Text(TextContent::new("hello"))],
+            },
+            reply,
+        })
+        .await
+        .unwrap();
+    assert!(
+        result
+            .await
+            .unwrap()
+            .unwrap_err()
+            .message
+            .contains("session is closing")
+    );
+    drop(lease);
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn prompt_submitted_during_lease_is_delivered_after_release() {

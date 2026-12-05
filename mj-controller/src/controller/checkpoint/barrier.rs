@@ -1,5 +1,14 @@
 use super::*;
 
+#[derive(Debug)]
+pub struct SuspendActorUnavailable;
+impl std::fmt::Display for SuspendActorUnavailable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("session actor is unavailable")
+    }
+}
+impl std::error::Error for SuspendActorUnavailable {}
+
 /// An exclusive worker connection holding the suspend barrier. Dropping it
 /// disconnects the lease and cancels any abandoned worker barrier.
 pub struct SuspendRelayReservation {
@@ -8,6 +17,20 @@ pub struct SuspendRelayReservation {
 }
 
 impl SuspendRelayReservation {
+    pub async fn seal_actor_admission(&mut self) -> Result<()> {
+        if let ControllerRelayLease::Managed {
+            handle,
+            lease: Some(lease),
+        } = &mut self.lease
+        {
+            let lease_id = lease
+                .lease_id
+                .context("suspend lease is no longer active")?;
+            handle.seal_suspend_lease(lease_id).await?;
+        }
+        Ok(())
+    }
+
     pub async fn cancel(
         mut self,
         admission: &crate::recovery_gate::SessionAdmission,
@@ -20,10 +43,16 @@ pub async fn reserve_suspend_idle(
     admission: &crate::recovery_gate::SessionAdmission,
     manager: &SessionManagerControl,
     session_id: &str,
+    disconnected: bool,
 ) -> Result<SuspendRelayReservation> {
-    let handle = manager
-        .wait_for_session(session_id, Duration::from_secs(5))
-        .await?;
+    let handle = if disconnected {
+        manager.session(session_id.to_owned()).await
+    } else {
+        manager
+            .wait_for_session(session_id, Duration::from_secs(5))
+            .await
+    }
+    .map_err(|error| anyhow::Error::new(SuspendActorUnavailable).context(error))?;
     let mut lease = handle.lease_connection(admission).await?;
     if lease.connection_mut().protocol_version() < mj_core::relay::RELAY_ATOMIC_SUSPEND_PROTOCOL {
         lease.release();
@@ -63,7 +92,8 @@ pub(in crate::controller) async fn connect_checkpoint_relay(
     if let Some(manager) = manager {
         let handle = manager
             .wait_for_session(session_id, Duration::from_secs(5))
-            .await?;
+            .await
+            .map_err(|error| anyhow::Error::new(SuspendActorUnavailable).context(error))?;
         let mut lease = handle.lease_connection(admission).await?;
         lease
             .connection_mut()

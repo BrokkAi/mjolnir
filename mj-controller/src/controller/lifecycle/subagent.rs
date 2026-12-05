@@ -98,7 +98,12 @@ impl Controller {
                 };
                 match connected {
                     Ok(relay) => Some(relay),
-                    Err(error) if crate::session_manager::worker_connect_needs_restart(&error) => {
+                    Err(error)
+                        if crate::session_manager::worker_connect_needs_restart(&error)
+                            || error
+                                .downcast_ref::<super::super::checkpoint::SuspendActorUnavailable>()
+                                .is_some() =>
+                    {
                         let (backend, worker_root) = self.worker_placement(session_id)?;
                         let liveness = super::super::worker_binary::probe_worker_liveness(
                             executor,

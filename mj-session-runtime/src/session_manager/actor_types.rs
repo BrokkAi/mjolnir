@@ -75,6 +75,10 @@ pub enum ActorCommand {
     /// The connection is handed over whole, and so is the failure: a caller
     /// that must decide whether to restart the worker needs the typed cause,
     /// which formatting the error to a string would destroy.
+    SealSuspendLease {
+        lease_id: u64,
+        reply: oneshot::Sender<Result<()>>,
+    },
     Lease {
         admission: crate::recovery_gate::RelayLeaseAdmission,
         idle_replacement: Option<(
@@ -190,6 +194,7 @@ impl ActorCommand {
             Self::StopBackgroundTask { .. } => "stop_background_task",
             Self::InstallPromptContext { .. } => "install_prompt_context",
             Self::Reviewer { action, .. } => action.operation_name(),
+            Self::SealSuspendLease { .. } => "seal_suspend_lease",
             Self::Lease { .. } => "lease",
             Self::RelayJob { .. } => "relay_job",
         }
@@ -257,6 +262,9 @@ impl ActorCommand {
                     );
                 }
             }
+            Self::SealSuspendLease { reply, .. } => {
+                let _ = reply.send(Err(anyhow::anyhow!(message.to_owned())));
+            }
             Self::Lease { reply, .. } => {
                 if reply
                     .send(Err(anyhow::anyhow!(message.to_owned())))
@@ -294,6 +302,7 @@ pub struct DeferredSubmit {
 pub struct ActorLifecycle {
     pub active_lease: Option<(u64, crate::recovery_gate::RelayLeaseAdmission)>,
     pub retirement_requested: bool,
+    pub suspend_sealed: bool,
 }
 
 impl ActorLifecycle {
@@ -303,6 +312,10 @@ impl ActorLifecycle {
 
     pub fn is_leased(&self) -> bool {
         self.active_lease.is_some()
+    }
+
+    pub fn is_sealed_for_suspend(&self) -> bool {
+        self.active_lease.is_some() && self.suspend_sealed
     }
 
     pub fn should_stop(&self) -> bool {
@@ -327,6 +340,7 @@ impl ActorLifecycle {
             return false;
         }
         self.active_lease = None;
+        self.suspend_sealed = false;
         true
     }
 }

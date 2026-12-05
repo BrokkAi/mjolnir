@@ -75,6 +75,8 @@ pub fn file_identity(metadata: &fs::Metadata) -> Result<FileIdentity> {
     Ok(FileIdentity::new(identity.finalize().to_hex().to_string()))
 }
 
+const UNREADABLE_IDENTITY_PREFIX: &str = "unreadable:";
+
 /// Identify the content and relevant permissions a user consented to discard.
 pub fn untracked_file_identity(path: &Path, metadata: &fs::Metadata) -> Result<FileIdentity> {
     let mut hasher = blake3::Hasher::new();
@@ -91,7 +93,10 @@ pub fn untracked_file_identity(path: &Path, metadata: &fs::Metadata) -> Result<F
             Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
                 hasher.update(b"unreadable\0");
                 hash_file_metadata(&mut hasher, metadata)?;
-                return Ok(FileIdentity::new(hasher.finalize().to_hex().to_string()));
+                return Ok(FileIdentity::new(format!(
+                    "{UNREADABLE_IDENTITY_PREFIX}{}",
+                    hasher.finalize().to_hex()
+                )));
             }
             Err(error) => {
                 return Err(error)
@@ -1479,11 +1484,22 @@ fn relative_submodule_url(base: &str, relative: &str, checkout: &Path) -> Result
     Ok(format!("{base}{separator}{suffix}"))
 }
 
+fn item_identity_unreadable(item: &UntrackedItem) -> bool {
+    match item {
+        UntrackedItem::Path { identity, .. }
+        | UntrackedItem::NestedRepository { identity, .. }
+        | UntrackedItem::KeepDirFile { identity, .. } => {
+            identity.as_str().starts_with(UNREADABLE_IDENTITY_PREFIX)
+        }
+        UntrackedItem::Stash { .. } => false,
+    }
+}
+
 fn untracked_covered(consent: &UntrackedConsent, item: &UntrackedItem) -> bool {
     match consent {
         UntrackedConsent::None => false,
         UntrackedConsent::Any => true,
-        UntrackedConsent::Shown(items) => items.contains(item),
+        UntrackedConsent::Shown(items) => !item_identity_unreadable(item) && items.contains(item),
     }
 }
 fn check_stash_consent(
@@ -1531,11 +1547,7 @@ pub fn pin_workspace_cut(
     checkout: &Path,
     ownership: &CheckoutOwnership,
 ) -> Result<PinnedWorkspaceCut> {
-    let scope = if matches!(ownership, CheckoutOwnership::Managed) {
-        WorktreeScope::IncludeExternalRoot
-    } else {
-        WorktreeScope::InCloneOnly
-    };
+    let scope = worktree_scope(runner, checkout, ownership)?;
     pin_workspace_cut_scoped(runner, checkout, scope)
 }
 
@@ -2768,11 +2780,12 @@ pub fn capture_live_workspace_snapshot_with_cutoff(
         Some(origin) => absolute_config_url(checkout, origin)?,
         None => String::new(),
     };
-    let scope = if managed {
-        WorktreeScope::IncludeExternalRoot
+    let scope_ownership = if managed {
+        CheckoutOwnership::Managed
     } else {
-        WorktreeScope::InCloneOnly
+        ownership.clone()
     };
+    let scope = worktree_scope(runner, checkout, &scope_ownership)?;
     let cut = pin_workspace_cut_scoped(runner, checkout, scope)?;
     let refs = selected_refs(runner, checkout, &cut, &ownership)?;
     let stash = selected_stash(runner, checkout, &ownership)?
@@ -2946,6 +2959,17 @@ fn owns_git_directory(
     }
     let (_, common) = crate::archive::git::git_directories(runner, checkout)?;
     Ok(fs::canonicalize(common)?.starts_with(fs::canonicalize(checkout)?))
+}
+fn worktree_scope(
+    runner: &dyn GitCommandRunner,
+    checkout: &Path,
+    ownership: &CheckoutOwnership,
+) -> Result<WorktreeScope> {
+    Ok(if owns_git_directory(runner, checkout, ownership)? {
+        WorktreeScope::IncludeExternalRoot
+    } else {
+        WorktreeScope::InCloneOnly
+    })
 }
 fn capture_in_place_metadata(
     runner: &dyn GitCommandRunner,
@@ -3241,6 +3265,7 @@ fn nested_repository_inventory(root: &Path) -> Result<(u64, FileIdentity)> {
     let mut pending = vec![(root.to_path_buf(), PathBuf::new())];
     let mut identity = blake3::Hasher::new();
     let mut bytes = 0_u64;
+    let mut unreadable = false;
     while let Some((path, relative)) = pending.pop() {
         let metadata = fs::symlink_metadata(&path)
             .with_context(|| format!("inspect nested repository {}", path.display()))?;
@@ -3252,6 +3277,9 @@ fn nested_repository_inventory(root: &Path) -> Result<(u64, FileIdentity)> {
         } else {
             untracked_file_identity(&path, &metadata)?
         };
+        unreadable |= entry_identity
+            .as_str()
+            .starts_with(UNREADABLE_IDENTITY_PREFIX);
         identity.update(entry_identity.as_str().as_bytes());
         if metadata.is_dir() {
             let mut children = fs::read_dir(&path)?
@@ -3270,7 +3298,15 @@ fn nested_repository_inventory(root: &Path) -> Result<(u64, FileIdentity)> {
     }
     Ok((
         bytes,
-        FileIdentity::new(identity.finalize().to_hex().to_string()),
+        FileIdentity::new(format!(
+            "{}{}",
+            if unreadable {
+                UNREADABLE_IDENTITY_PREFIX
+            } else {
+                ""
+            },
+            identity.finalize().to_hex()
+        )),
     ))
 }
 fn keep_relative(repository: &RepositoryInput) -> Result<Option<PathBuf>> {
@@ -4247,11 +4283,7 @@ fn workspace_inventory_scoped(
     };
     let origin_override = restore_origin.as_deref();
     let raw = matches!(ownership, CheckoutOwnership::Raw { .. });
-    let scope = if raw {
-        WorktreeScope::InCloneOnly
-    } else {
-        WorktreeScope::IncludeExternalRoot
-    };
+    let scope = worktree_scope(runner, checkout, ownership)?;
     let nested = discover_linked_worktrees_scoped(runner, checkout, scope)?;
     for path in nested.iter().map(|tree| &tree.relative) {
         crate::archive::slash_path(path).with_context(|| {
@@ -5548,6 +5580,57 @@ mod tests {
         assert!(!restored.join("untracked").exists());
     }
 
+    // Hard-won: #1762: a legacy linked session must not capture or abort sibling worktrees.
+    #[test]
+    fn legacy_linked_checkout_excludes_sibling_worktree() {
+        let root = Repo::new();
+        let session = root.temp.path().join("session-wt");
+        let sibling = root.temp.path().join("sibling-wt");
+        for path in [&session, &sibling] {
+            git(
+                &root.checkout,
+                &[
+                    "worktree",
+                    "add",
+                    "--detach",
+                    path.to_str().unwrap(),
+                    "HEAD",
+                ],
+            );
+        }
+        fs::write(sibling.join("file"), "sibling secret\n").unwrap();
+        let admin = PathBuf::from(git(&sibling, &["rev-parse", "--absolute-git-dir"]).trim());
+        let head = git(&sibling, &["rev-parse", "HEAD"]);
+        fs::write(admin.join("MERGE_HEAD"), head).unwrap();
+        let inventory =
+            workspace_inventory(&FileGit, &session, &CheckoutOwnership::Managed).unwrap();
+        assert!(inventory.worktrees.is_empty());
+        let snapshot = capture_workspace_snapshot(
+            &FileGit,
+            &session,
+            &CheckoutOwnership::Managed,
+            &root.temp.path().join("session-pack"),
+            &CaptureConsent {
+                untracked: UntrackedConsent::Any,
+                operations: OperationConsent::Any,
+                move_keep: None,
+            },
+            None,
+        )
+        .unwrap();
+        assert!(snapshot.worktrees.is_empty());
+        assert_eq!(
+            fs::read_to_string(sibling.join("file")).unwrap(),
+            "sibling secret\n"
+        );
+        assert!(admin.join("MERGE_HEAD").exists());
+        let restored = root.restore(&snapshot, None);
+        assert_ne!(
+            fs::read_to_string(restored.join("file")).unwrap(),
+            "sibling secret\n"
+        );
+    }
+
     // Hard-won: #1762: linked checkout remediation must target the external index.
     #[test]
     fn external_worktree_collision_live_and_hidden_index() {
@@ -5959,64 +6042,67 @@ mod tests {
     #[test]
     fn untracked_unreadable_file_requires_and_invalidates_consent() {
         use std::os::unix::fs::PermissionsExt;
-        let root = Repo::new();
-        let path = root.checkout.join("unreadable");
-        fs::write(&path, "secret").unwrap();
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o000)).unwrap();
-        if fs::File::open(&path).is_ok() {
-            return;
+        for (mode, nested) in [(0o000, false), (0o200, false), (0o200, true)] {
+            let root = Repo::new();
+            let directory = if nested {
+                let directory = root.checkout.join("nested");
+                fs::create_dir(&directory).unwrap();
+                git(&directory, &["init"]);
+                directory
+            } else {
+                root.checkout.clone()
+            };
+            let path = directory.join("unreadable");
+            fs::write(&path, "secret").unwrap();
+            fs::set_permissions(&path, fs::Permissions::from_mode(mode)).unwrap();
+            if fs::File::open(&path).is_ok() {
+                return;
+            }
+            let inventory =
+                workspace_inventory(&FileGit, &root.checkout, &CheckoutOwnership::Managed).unwrap();
+            let mut items: Vec<_> = inventory
+                .untracked
+                .iter()
+                .map(|item| UntrackedItem::Path {
+                    checkout: item.checkout.clone(),
+                    path: item.path.clone(),
+                    identity: item.identity.clone(),
+                })
+                .collect();
+            items.extend(inventory.nested_repositories.iter().map(|item| {
+                UntrackedItem::NestedRepository {
+                    checkout: item.checkout.clone(),
+                    path: item.path.clone(),
+                    identity: item.identity.clone(),
+                }
+            }));
+            assert!(!items.is_empty());
+            assert!(items.iter().any(item_identity_unreadable));
+            let capture = |untracked| {
+                capture_workspace_snapshot(
+                    &FileGit,
+                    &root.checkout,
+                    &CheckoutOwnership::Managed,
+                    &root.temp.path().join("unreadable-pack"),
+                    &CaptureConsent {
+                        untracked,
+                        operations: OperationConsent::None,
+                        move_keep: None,
+                    },
+                    None,
+                )
+            };
+            for consent in [UntrackedConsent::None, UntrackedConsent::Shown(items)] {
+                assert!(matches!(
+                    capture(consent)
+                        .unwrap_err()
+                        .downcast_ref::<SnapshotRefused>(),
+                    Some(SnapshotRefused::Untracked(_))
+                ));
+            }
+            capture(UntrackedConsent::Any).unwrap();
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
         }
-        let inventory =
-            workspace_inventory(&FileGit, &root.checkout, &CheckoutOwnership::Managed).unwrap();
-        let item = &inventory.untracked[0];
-        let shown = CaptureConsent {
-            untracked: UntrackedConsent::Shown(vec![UntrackedItem::Path {
-                checkout: item.checkout.clone(),
-                path: item.path.clone(),
-                identity: item.identity.clone(),
-            }]),
-            operations: OperationConsent::None,
-            move_keep: None,
-        };
-        let none = CaptureConsent {
-            untracked: UntrackedConsent::None,
-            operations: OperationConsent::None,
-            move_keep: None,
-        };
-        let any = CaptureConsent {
-            untracked: UntrackedConsent::Any,
-            operations: OperationConsent::None,
-            move_keep: None,
-        };
-        let capture = |consent: &CaptureConsent| {
-            capture_workspace_snapshot(
-                &FileGit,
-                &root.checkout,
-                &CheckoutOwnership::Managed,
-                &root.temp.path().join("unreadable-pack"),
-                consent,
-                None,
-            )
-        };
-        assert!(matches!(
-            capture(&none)
-                .unwrap_err()
-                .downcast_ref::<SnapshotRefused>(),
-            Some(SnapshotRefused::Untracked(_))
-        ));
-        capture(&any).unwrap();
-        let before = untracked_file_identity(&path, &fs::symlink_metadata(&path).unwrap()).unwrap();
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
-        assert_ne!(
-            before,
-            untracked_file_identity(&path, &fs::symlink_metadata(&path).unwrap()).unwrap()
-        );
-        assert!(matches!(
-            capture(&shown)
-                .unwrap_err()
-                .downcast_ref::<SnapshotRefused>(),
-            Some(SnapshotRefused::Untracked(_))
-        ));
     }
 
     // Hard-won: #1765: embedded repository content edits invalidate discard consent.

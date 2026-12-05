@@ -1873,6 +1873,14 @@ pub(crate) fn registered_worktree_paths_scoped(
 ) -> Result<Vec<PathBuf>> {
     let top_level = fs::canonicalize(repository)
         .with_context(|| format!("resolve {}", repository.display()))?;
+    let (_, common_directory) = git_directories(runner, repository)?;
+    let scope = if scope == WorktreeScope::IncludeExternalRoot
+        && !fs::canonicalize(common_directory)?.starts_with(&top_level)
+    {
+        WorktreeScope::InCloneOnly
+    } else {
+        scope
+    };
     let mut listed = run_git(
         runner,
         repository,
@@ -1977,6 +1985,13 @@ pub(crate) fn discover_linked_worktrees_scoped(
 ) -> Result<Vec<LinkedWorktreeDirectory>> {
     let top_level = fs::canonicalize(repository)?;
     let (_, common_directory) = git_directories(runner, repository)?;
+    let scope = if scope == WorktreeScope::IncludeExternalRoot
+        && !fs::canonicalize(&common_directory)?.starts_with(&top_level)
+    {
+        WorktreeScope::InCloneOnly
+    } else {
+        scope
+    };
     let mut found = Vec::new();
     let mut external = Vec::new();
     for path in registered_worktree_paths_scoped(runner, repository, scope)? {

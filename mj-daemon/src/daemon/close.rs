@@ -526,10 +526,10 @@ impl RuntimeState {
                             }
                             let needs_worker = record.target.is_some() && (matches!(record.state, SessionState::Running | SessionState::Disconnected | SessionState::Checkpointing) || (borrowed_child && record.state == SessionState::Error));
                             if needs_worker {
-                                match mj_controller::controller::checkpoint::reserve_suspend_idle(&session_admission, &state.session_manager, &session_id).await {
+                                match mj_controller::controller::checkpoint::reserve_suspend_idle(&session_admission, &state.session_manager, &session_id, record.state == SessionState::Disconnected).await {
                                     Ok(reservation) => held_reservation = Some(reservation),
                                     Err(error) => {
-                                        let confirmed_dead = if mj_controller::session_manager::worker_connect_needs_restart(&error) {
+                                        let confirmed_dead = if mj_controller::session_manager::worker_connect_needs_restart(&error) || error.downcast_ref::<mj_controller::controller::checkpoint::SuspendActorUnavailable>().is_some() {
                                             let executor = DaemonStageReportingExecutor::new(control.executor(), state.clone(), session_id.clone());
                                             executor.begin_resumable_work()?;
                                             let result = mj_core::runtime::off_async_worker(|| controller.suspend_worker_confirmed_dead(&session_id, &executor));
@@ -637,6 +637,9 @@ impl RuntimeState {
                                 mj_controller::database::set_subagent_resume_with_parent(&id, true)
                             })
                             .await?;
+                        }
+                        if fresh_admission && let Some(reservation) = &mut held_reservation {
+                            reservation.seal_actor_admission().await?;
                         }
                         let accepted_record = match state
                             .persist_suspension_intent(&session_id, Some(&consent), accepted_origins, fresh_admission)

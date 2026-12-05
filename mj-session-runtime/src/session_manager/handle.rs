@@ -439,6 +439,15 @@ impl ManagedSessionHandle {
             .map_err(anyhow::Error::msg)
     }
 
+    pub async fn seal_suspend_lease(&self, lease_id: u64) -> Result<()> {
+        let (reply, response) = oneshot::channel();
+        self.commands
+            .send(ActorCommand::SealSuspendLease { lease_id, reply })
+            .await
+            .context("session manager stopped")?;
+        response.await.context("session manager stopped")?
+    }
+
     pub async fn lease_connection(
         &self,
         admission: &impl crate::recovery_gate::HoldsSession,
