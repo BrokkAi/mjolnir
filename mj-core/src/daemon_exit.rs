@@ -25,6 +25,8 @@ impl std::error::Error for SupersededDaemonLaunch {}
 pub struct DaemonLaunch {
     pub pid: u32,
     pub launch_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub log_file: Option<String>,
 }
 
 pub fn valid_launch_id(id: &str) -> bool {
@@ -40,6 +42,8 @@ pub struct DaemonExitRecord {
     pub waiter_pid: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub launch_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub log_file: Option<String>,
     #[serde(default)]
     pub exited_at: String,
     #[serde(default)]
@@ -142,6 +146,7 @@ mod tests {
                 pid: 42,
                 waiter_pid: None,
                 launch_id: None,
+                log_file: None,
                 exited_at: String::new(),
                 exit_code: None,
                 signal: None,
@@ -160,6 +165,7 @@ mod tests {
             pid: 42,
             waiter_pid: Some(41),
             launch_id: Some("a".repeat(64)),
+            log_file: None,
             exited_at: String::new(),
             exit_code: Some(1),
             signal: None,
@@ -189,6 +195,7 @@ mod tests {
             pid: 42,
             waiter_pid: Some(41),
             launch_id: Some("a".repeat(64)),
+            log_file: None,
             exited_at: "2026-11-23T12:00:00Z".to_owned(),
             exit_code: None,
             signal: Some(6),

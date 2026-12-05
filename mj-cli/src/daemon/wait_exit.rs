@@ -69,6 +69,28 @@ fn waiter_start_observation(file: &std::fs::File, path: &Path) -> Result<WaiterS
     }
 }
 
+fn launch_log_file(
+    data_dir: &Path,
+    launch_id: Option<&str>,
+    child_pid: u32,
+    started_at: chrono::DateTime<Utc>,
+    prior_logs: &std::collections::HashSet<OsString>,
+) -> Option<String> {
+    let sidecar = mj_core::config::DataLayout::at(data_dir).daemon_launch_sidecar();
+    let recorded = std::fs::read(sidecar)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<mj_core::daemon_exit::DaemonLaunch>(&bytes).ok())
+        .filter(|launch| Some(launch.launch_id.as_str()) == launch_id)
+        .and_then(|launch| launch.log_file)
+        .filter(|name| mj_client::logging::named_daemon_log(data_dir, name).is_some());
+    recorded.or_else(|| {
+        mj_client::logging::daemon_log_path_since(data_dir, child_pid, Some(started_at), prior_logs)
+            .ok()
+            .flatten()
+            .and_then(|path| path.file_name()?.to_str().map(str::to_owned))
+    })
+}
+
 pub(crate) fn run(args: DaemonWaitExitArgs) -> Result<()> {
     // Legacy direct waiters have no ID and retain their prior behavior.
     if let Some(id) = args.launch_id.as_deref() {
@@ -183,6 +205,11 @@ pub(crate) fn run(args: DaemonWaitExitArgs) -> Result<()> {
         command.creation_flags(CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP);
     }
 
+    let started_at = Utc::now();
+    let data_dir = args.exit_dir.parent();
+    let prior_logs = data_dir
+        .map(mj_client::logging::existing_daemon_log_names)
+        .unwrap_or_default();
     // Inherit stdio without creating any pipes. The waiter owns no daemon state.
     let mut child = command
         .spawn()
@@ -209,11 +236,21 @@ pub(crate) fn run(args: DaemonWaitExitArgs) -> Result<()> {
     #[cfg(not(unix))]
     let (signal, signal_name, core_dumped) = (None, None, None);
 
+    let log_file = data_dir.and_then(|data_dir| {
+        launch_log_file(
+            data_dir,
+            args.launch_id.as_deref(),
+            child_pid,
+            started_at,
+            &prior_logs,
+        )
+    });
     let record = DaemonExitRecord {
         schema: DAEMON_EXIT_SCHEMA,
         pid: child_pid,
         waiter_pid: Some(std::process::id()),
         launch_id: args.launch_id.clone(),
+        log_file,
         exited_at: Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true),
         exit_code: status.code(),
         signal,
@@ -229,6 +266,72 @@ pub(crate) fn run(args: DaemonWaitExitArgs) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn waiter_records_new_daemon_log_and_excludes_preexisting_pid_log() {
+        const CHILD: &str = "MJ_TEST_WAITER_LOG_RECORD";
+        const TEST: &str = "daemon::wait_exit::tests::waiter_records_new_daemon_log_and_excludes_preexisting_pid_log";
+        if crate::test_support::rerun_in_isolated_child(CHILD, TEST) {
+            return;
+        }
+        let layout = mj_core::config::DataLayout::current();
+        std::fs::create_dir_all(layout.logs_dir()).unwrap();
+        let old = "mj-daemon-20990101T000000.000Z-42.log";
+        std::fs::write(layout.logs_dir().join(old), "old").unwrap();
+        let prior = mj_client::logging::existing_daemon_log_names(layout.root());
+        assert_eq!(
+            launch_log_file(layout.root(), None, 42, Utc::now(), &prior),
+            None
+        );
+        let id = "a".repeat(64);
+        let sidecar = mj_core::daemon_exit::DaemonLaunch {
+            pid: 42,
+            launch_id: id.clone(),
+            log_file: Some(old.to_owned()),
+        };
+        std::fs::write(
+            layout.daemon_launch_sidecar(),
+            serde_json::to_vec(&sidecar).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            launch_log_file(layout.root(), Some(&id), 99, Utc::now(), &prior),
+            Some(old.to_owned())
+        );
+        assert_eq!(
+            launch_log_file(layout.root(), Some(&"b".repeat(64)), 42, Utc::now(), &prior),
+            None
+        );
+        std::fs::remove_file(layout.daemon_launch_sidecar()).unwrap();
+        run(DaemonWaitExitArgs {
+            exit_dir: layout.daemon_exits_dir(),
+            launch_id: None,
+            clean_environment: false,
+            keep_env: Vec::new(),
+            command: vec![
+                "/bin/sh".into(),
+                "-c".into(),
+                "printf log > \"$1/mj-daemon-20990101T000000.000Z-$$.log\"; exit 4".into(),
+                "sh".into(),
+                layout.logs_dir().into_os_string(),
+            ],
+        })
+        .unwrap();
+        let entries: Vec<_> = std::fs::read_dir(layout.daemon_exits_dir())
+            .unwrap()
+            .collect();
+        assert_eq!(entries.len(), 1);
+        let record = mj_core::daemon_exit::read_daemon_exit_record(
+            &entries.into_iter().next().unwrap().unwrap().path(),
+        )
+        .unwrap();
+        assert_eq!(record.exit_code, Some(4));
+        assert_eq!(
+            record.log_file,
+            Some(format!("mj-daemon-20990101T000000.000Z-{}.log", record.pid))
+        );
+    }
 
     #[cfg(unix)]
     #[test]

@@ -362,11 +362,16 @@ fn check_launch_admission(
     }
 }
 
-fn update_daemon_launch_sidecar(sidecar: &std::path::Path, launch_id: Option<&str>) -> Result<()> {
+fn update_daemon_launch_sidecar(
+    sidecar: &std::path::Path,
+    launch_id: Option<&str>,
+    log_file: Option<&str>,
+) -> Result<()> {
     if let Some(id) = launch_id {
         let launch = mj_core::daemon_exit::DaemonLaunch {
             pid: std::process::id(),
             launch_id: id.to_owned(),
+            log_file: log_file.map(str::to_owned),
         };
         mj_core::config::atomic_write(sidecar, &serde_json::to_vec(&launch)?)
             .context("write daemon launch identity")?;
@@ -380,13 +385,17 @@ fn update_daemon_launch_sidecar(sidecar: &std::path::Path, launch_id: Option<&st
     Ok(())
 }
 
-fn maintain_daemon_launch_sidecar(sidecar: &std::path::Path, launch_id: Option<&str>) {
-    if let Err(error) = update_daemon_launch_sidecar(sidecar, launch_id) {
+fn maintain_daemon_launch_sidecar(
+    sidecar: &std::path::Path,
+    launch_id: Option<&str>,
+    log_file: Option<&str>,
+) {
+    if let Err(error) = update_daemon_launch_sidecar(sidecar, launch_id, log_file) {
         tracing::warn!(%error, path = %sidecar.display(), "could not update daemon launch identity");
     }
 }
 
-pub async fn run_daemon_process(launch_id: Option<&str>) -> Result<()> {
+pub async fn run_daemon_process(launch_id: Option<&str>, log_file: Option<&str>) -> Result<()> {
     if let Some(worker) = mj_core::daemon_ancestry::worker_ancestor(std::process::id()) {
         tracing::warn!(worker_root = %worker.root.display(), "{}", mj_core::daemon_ancestry::warning(&worker));
     }
@@ -441,7 +450,7 @@ pub async fn run_daemon_process(launch_id: Option<&str>) -> Result<()> {
     };
     // Preserve the predecessor's identity until its crash has been reported.
     super::previous_daemon::report_unclean_previous_daemon(previous_launch.as_ref());
-    maintain_daemon_launch_sidecar(&sidecar, launch_id);
+    maintain_daemon_launch_sidecar(&sidecar, launch_id, log_file);
     let database_writer = guard.start_database_writer()?;
     log_startup_phase("open the store", opening);
     let epilogue_started = AtomicBool::new(false);
@@ -476,7 +485,7 @@ pub async fn run_daemon_process(launch_id: Option<&str>) -> Result<()> {
     record_daemon_cleanup(&mut outcome, "shut down database writer", writer_shutdown);
     if outcome.is_ok() && launch_id.is_some() {
         let sidecar = mj_core::config::DataLayout::current().daemon_launch_sidecar();
-        maintain_daemon_launch_sidecar(&sidecar, None);
+        maintain_daemon_launch_sidecar(&sidecar, None, None);
     }
     outcome
 }
@@ -2395,8 +2404,8 @@ mod tests {
         std::fs::create_dir(&sidecar).unwrap();
         let id = "a".repeat(64);
         for launch_id in [None, Some(id.as_str())] {
-            assert!(update_daemon_launch_sidecar(&sidecar, launch_id).is_err());
-            maintain_daemon_launch_sidecar(&sidecar, launch_id);
+            assert!(update_daemon_launch_sidecar(&sidecar, launch_id, None).is_err());
+            maintain_daemon_launch_sidecar(&sidecar, launch_id, None);
             assert!(sidecar.is_dir());
         }
     }
@@ -2408,18 +2417,21 @@ mod tests {
         let predecessor = mj_core::daemon_exit::DaemonLaunch {
             pid: 42,
             launch_id: "a".repeat(64),
+            log_file: None,
         };
         std::fs::write(&sidecar, serde_json::to_vec(&predecessor).unwrap()).unwrap();
-        update_daemon_launch_sidecar(&sidecar, None).unwrap();
+        update_daemon_launch_sidecar(&sidecar, None, None).unwrap();
         assert!(!sidecar.exists());
-        update_daemon_launch_sidecar(&sidecar, None).unwrap();
+        update_daemon_launch_sidecar(&sidecar, None, None).unwrap();
         let next_id = "b".repeat(64);
-        update_daemon_launch_sidecar(&sidecar, Some(&next_id)).unwrap();
+        let log = "mj-daemon-20261106T163501.626Z-42.log";
+        update_daemon_launch_sidecar(&sidecar, Some(&next_id), Some(log)).unwrap();
         let next: mj_core::daemon_exit::DaemonLaunch =
             serde_json::from_slice(&std::fs::read(&sidecar).unwrap()).unwrap();
         assert_eq!(next.pid, std::process::id());
         assert_eq!(next.launch_id, next_id);
-        maintain_daemon_launch_sidecar(&sidecar, None);
+        assert_eq!(next.log_file.as_deref(), Some(log));
+        maintain_daemon_launch_sidecar(&sidecar, None, None);
         assert!(!sidecar.exists());
     }
 

@@ -3252,7 +3252,11 @@ fn launch_diagnostics(
         if let Ok(record) = read_daemon_exit_record(&path)
             && record.launch_id.as_deref() == Some(id)
         {
-            return Ok((daemon_log_path(directory, record.pid)?, Some(record)));
+            let log = match record.log_file.as_deref() {
+                Some(name) => mj_client::logging::named_daemon_log(directory, name),
+                None => daemon_log_path(directory, record.pid)?,
+            };
+            return Ok((log, Some(record)));
         }
     }
     if pid == 0 {
@@ -7781,6 +7785,7 @@ esac
             pid: 42,
             waiter_pid: None,
             launch_id: Some(id.clone()),
+            log_file: None,
             exited_at: String::new(),
             exit_code: Some(3),
             signal: None,
@@ -7845,6 +7850,7 @@ esac
             pid: 42,
             waiter_pid: Some(77),
             launch_id: Some(id.clone()),
+            log_file: None,
             exited_at: String::new(),
             exit_code: Some(3),
             signal: None,
@@ -7869,6 +7875,15 @@ esac
         assert!(output.contains("daemon startup failed"));
         assert!(output.contains("exited with status 3"));
 
+        // A scope launcher may have a different PID from the named daemon log.
+        let named = logs.join("mj-daemon-20260930T000000.000Z-99.log");
+        fs::write(&named, "named daemon log").unwrap();
+        record.log_file = Some(named.file_name().unwrap().to_str().unwrap().to_owned());
+        fs::write(&record_path, serde_json::to_vec(&record).unwrap()).unwrap();
+        let (path, output) = launched.output_since_launch(&stderr).await;
+        assert_eq!(path, named);
+        assert!(output.contains("named daemon log") && output.contains("exited with status 3"));
+
         record.launch_id = Some("b".repeat(64));
         fs::write(&record_path, serde_json::to_vec(&record).unwrap()).unwrap();
         assert_eq!(
@@ -7891,6 +7906,7 @@ esac
             pid: 42,
             waiter_pid: Some(pid),
             launch_id: None,
+            log_file: None,
             exited_at: String::new(),
             exit_code: Some(3),
             signal: None,

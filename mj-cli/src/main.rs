@@ -676,7 +676,8 @@ fn main() -> Result<()> {
     };
     install_panic_logging();
     let daemon_run = matches!(cli.command, Some(Command::DaemonRun(_)));
-    let result = run(cli);
+    let log_file = log.as_ref().and_then(logging::ControllerLog::file_name);
+    let result = run(cli, log_file.as_deref());
     if let Err(error) = &result {
         tracing::error!(error = format!("{error:#}"), "Mjolnir exited with an error");
     }
@@ -709,7 +710,7 @@ fn main() -> Result<()> {
 /// and on a 120-CPU host the idle workers' wakeups cost more than they add.
 const MAX_RUNTIME_THREADS: usize = 16;
 
-fn run(cli: Cli) -> Result<()> {
+fn run(cli: Cli, log_file: Option<&str>) -> Result<()> {
     let cores = std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get);
     let daemon = matches!(cli.command, Some(Command::DaemonRun(_)));
     let workers = cores.min(MAX_RUNTIME_THREADS);
@@ -742,6 +743,7 @@ fn run(cli: Cli) -> Result<()> {
         cli.workspace,
         update_notice,
         cli.no_splash,
+        log_file,
     ));
     let runtime_shutdown_started = std::time::Instant::now();
     if daemon {
@@ -1132,6 +1134,7 @@ async fn run_command(
     requested_workspace: Option<String>,
     update_notice: Option<StartupUpdateNotice>,
     no_splash: bool,
+    log_file: Option<&str>,
 ) -> Result<DashboardExit> {
     // A computer that has never run a daemon is asked where it runs before
     // anything connects to one. `go` and `simple` prepare their project
@@ -1208,9 +1211,11 @@ async fn run_command(
                 .map(|()| DashboardExit::Normal),
         },
         Some(Command::Daemon(args)) => daemon_command(args).await.map(|()| DashboardExit::Normal),
-        Some(Command::DaemonRun(args)) => daemon::run_daemon_process(args.launch_id.as_deref())
-            .await
-            .map(|()| DashboardExit::Normal),
+        Some(Command::DaemonRun(args)) => {
+            daemon::run_daemon_process(args.launch_id.as_deref(), log_file)
+                .await
+                .map(|()| DashboardExit::Normal)
+        }
         Some(Command::DaemonWaitExit(_) | Command::MigrateReceive(_) | Command::MigratePin(_)) => {
             unreachable!("internal command runs before Tokio starts")
         }

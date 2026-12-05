@@ -943,6 +943,7 @@ fn daemon_stop_ignores_a_predecessors_sidecar_for_a_manual_daemon() {
     let old = mj_core::daemon_exit::DaemonLaunch {
         pid: metadata.pid,
         launch_id: id,
+        log_file: None,
     };
     mj_core::config::atomic_write(
         &layout.daemon_launch_sidecar(),
