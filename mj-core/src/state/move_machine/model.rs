@@ -1912,7 +1912,13 @@ impl Model for CompositeModel {
                 step(&mut op, Event::Completed);
                 n.stage = Self::stage(op.phase);
             }
-            CompositeAction::Cancel => n.cancel_requested = true,
+            CompositeAction::Cancel => {
+                let phase = serde_json::to_value(op.phase).unwrap();
+                if cancellation_is_recordable(phase.as_str().unwrap(), false, false) {
+                    step(&mut op, Event::CancellationRequested);
+                    n.cancel_requested = op.cancellation_requested;
+                }
+            }
             CompositeAction::CleanupOk => {
                 n.destination_running = false;
                 let record = retained_source();
@@ -2317,8 +2323,12 @@ impl Model for InPlaceModel {
                 n.hold_ack_lost = action == InPlaceAction::AcquireAckLost;
             }
             InPlaceAction::RecordHold => {
-                op.in_place_state
-                    .fence_dispatch(if s.new_store { "new" } else { "old" }.into());
+                step(
+                    &mut op,
+                    Event::FenceEstablished {
+                        store_id: if s.new_store { "new" } else { "old" },
+                    },
+                );
                 n.fence_new = s.new_store;
                 n.stage = u8::from(op.in_place_state.is_fenced());
             }
@@ -2439,7 +2449,17 @@ impl Model for InPlaceModel {
                 }
                 n.recovering = false;
             }
-            InPlaceAction::Cancel => n.cancelled = true,
+            InPlaceAction::Cancel => {
+                let phase = serde_json::to_value(op.phase).unwrap();
+                if cancellation_is_recordable(
+                    phase.as_str().unwrap(),
+                    true,
+                    op.in_place_state.is_fenced(),
+                ) {
+                    step(&mut op, Event::CancellationRequested);
+                    n.cancelled = op.cancellation_requested;
+                }
+            }
             InPlaceAction::Restart => {
                 n.restart_seen = true;
                 n.restart_waiting = admit(AdmissionInput {
@@ -2587,10 +2607,10 @@ impl Model for SequenceModel {
             if !s.source_changed && s.cross.stage == 0 {
                 actions.push(SequenceAction::SourceChanges);
             }
-            if !s.successor_requested {
+            if !s.successor_requested && !s.cross.draining {
                 actions.push(SequenceAction::RequestSuccessor);
             }
-            if s.cross.stage == 7
+            if matches!(s.cross.stage, 7 | 8)
                 && s.successor_requested
                 && (!s.cross.lifecycle_waiting || s.cross.lifecycle_done)
             {
@@ -2607,22 +2627,52 @@ impl Model for SequenceModel {
                 if candidate == CompositeAction::ChildHandback && !s.cross.quota_child {
                     continue;
                 }
+                // Explore lifecycle contention and resource/crash faults in
+                // separate bounded runs; the standalone cross-target model
+                // composes them without this sequence bound.
+                if matches!(
+                    candidate,
+                    CompositeAction::Suspend
+                        | CompositeAction::Restart
+                        | CompositeAction::Destroy
+                        | CompositeAction::ChildHandback
+                ) && (s.resource_fault_spent || s.cross.crashed)
+                {
+                    continue;
+                }
+                if s.cross.lifecycle_seen
+                    && matches!(
+                        candidate,
+                        CompositeAction::SourceDies
+                            | CompositeAction::DestinationDies
+                            | CompositeAction::SourceUnreachable
+                            | CompositeAction::DestinationUnreachable
+                            | CompositeAction::Crash
+                    )
+                {
+                    continue;
+                }
                 if s.resource_fault_spent
                     && matches!(
                         candidate,
                         CompositeAction::SourceUnreachable
                             | CompositeAction::DestinationUnreachable
+                            | CompositeAction::SourceDies
+                            | CompositeAction::DestinationDies
                     )
                 {
                     continue;
                 }
                 if matches!(
                     candidate,
-                    CompositeAction::SourceUnreachable
+                    CompositeAction::SourceDies
+                        | CompositeAction::DestinationDies
+                        | CompositeAction::SourceUnreachable
                         | CompositeAction::SourceReachable
                         | CompositeAction::DestinationUnreachable
                         | CompositeAction::DestinationReachable
                         | CompositeAction::Capture
+                        | CompositeAction::CaptureFails
                         | CompositeAction::Transfer
                         | CompositeAction::Ready
                         | CompositeAction::Commit
@@ -2630,6 +2680,14 @@ impl Model for SequenceModel {
                         | CompositeAction::Queue
                         | CompositeAction::QueueAckLost
                         | CompositeAction::ChildHandback
+                        | CompositeAction::Suspend
+                        | CompositeAction::Restart
+                        | CompositeAction::Destroy
+                        | CompositeAction::Cancel
+                        | CompositeAction::CleanupOk
+                        | CompositeAction::CleanupUncertain
+                        | CompositeAction::RetainCancelledDestination
+                        | CompositeAction::Drain
                         | CompositeAction::FinishLifecycle
                         | CompositeAction::Complete
                         | CompositeAction::Crash
@@ -2647,6 +2705,16 @@ impl Model for SequenceModel {
             .actions(&s.inplace, &mut candidates);
             for candidate in candidates {
                 if s.cross.crashed && candidate == InPlaceAction::Crash {
+                    continue;
+                }
+                if s.cross.lifecycle_seen
+                    && matches!(
+                        candidate,
+                        InPlaceAction::Unreachable
+                            | InPlaceAction::WorkerDies
+                            | InPlaceAction::Crash
+                    )
+                {
                     continue;
                 }
                 if s.resource_fault_spent
@@ -2706,7 +2774,10 @@ impl Model for SequenceModel {
                 }
                 n.resource_fault_spent |= matches!(
                     action,
-                    CompositeAction::SourceUnreachable | CompositeAction::DestinationUnreachable
+                    CompositeAction::SourceUnreachable
+                        | CompositeAction::DestinationUnreachable
+                        | CompositeAction::SourceDies
+                        | CompositeAction::DestinationDies
                 );
                 n.cross = CompositeModel {
                     omit_queue_lock: false,
@@ -2772,7 +2843,7 @@ impl Model for SequenceModel {
             ),
             Property::always(
                 "successor_waits_for_previous_owner",
-                |_, s: &SequenceState| !s.successor_started || s.cross.stage == 7,
+                |_, s: &SequenceState| !s.successor_started || matches!(s.cross.stage, 7 | 8),
             ),
             Property::always(
                 "stale_cancel_does_not_affect_successor",
@@ -2812,6 +2883,12 @@ impl Model for SequenceModel {
                     || (s.successor_started
                         && matches!(s.inplace.stage, 5 | 6)
                         && (!s.inplace.restart_waiting || s.inplace.restart_done))
+                    || (!s.successor_started
+                        && (!s.cross.lifecycle_waiting || s.cross.lifecycle_done)
+                        && (s.cross.stage == 9
+                            || (matches!(s.cross.stage, 7 | 8)
+                                && s.cross.draining
+                                && !s.successor_requested)))
             }),
         ]
     }

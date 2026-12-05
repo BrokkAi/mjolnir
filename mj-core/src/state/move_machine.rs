@@ -199,12 +199,25 @@ pub enum Event<'a> {
         preparation: &'a crate::state::MovePreparation,
         acknowledge_interruption: bool,
     },
+    CaptureStarted,
     CapturePublished,
+    RestoreStarted,
+    DestinationStarting,
+    CancellationRequested,
     DestinationReady,
     SourceRetired,
     QueueAdmitted,
     Completed,
     SettledCancellation,
+    FenceEstablished {
+        store_id: &'a str,
+    },
+    FenceAborted,
+    UnfencedCancellationSettled,
+    FencedOutcomeSettled {
+        phase: crate::state::MovePhase,
+    },
+    ParkedMoveCompleted,
     ReloadCommitted,
     ReloadFailedAfterCommit,
     HandoffInstalled,
@@ -228,7 +241,11 @@ pub fn step(operation: &mut crate::state::MoveOperation, event: Event<'_>) {
             operation.accepted_preparation = Some(Box::new(preparation.clone()));
             operation.acknowledge_interruption = acknowledge_interruption;
         }
+        Event::CaptureStarted => operation.phase = MovePhase::Capturing,
         Event::CapturePublished => operation.phase = MovePhase::Transferring,
+        Event::RestoreStarted => operation.phase = MovePhase::Restoring,
+        Event::DestinationStarting => operation.phase = MovePhase::DestinationStarting,
+        Event::CancellationRequested => operation.cancellation_requested = true,
         Event::DestinationReady => {
             operation.phase = MovePhase::DestinationOwns;
             operation.queue_admission_started = true;
@@ -243,6 +260,24 @@ pub fn step(operation: &mut crate::state::MoveOperation, event: Event<'_>) {
             operation.cancellation_requested = true;
             operation.phase = MovePhase::Cancelled;
             operation.error = None;
+        }
+        Event::FenceEstablished { store_id } => {
+            operation.in_place_state.fence_dispatch(store_id.to_owned());
+        }
+        Event::FenceAborted => operation.in_place_state.abort_fence(),
+        Event::UnfencedCancellationSettled => {
+            operation.in_place_state.abort_fence();
+            operation.phase = MovePhase::Cancelled;
+            operation.queue_admission_finished = true;
+        }
+        Event::FencedOutcomeSettled { phase } => {
+            operation.in_place_state.release_fence();
+            operation.phase = phase;
+            operation.queue_admission_finished = phase == MovePhase::Cancelled;
+        }
+        Event::ParkedMoveCompleted => {
+            operation.phase = MovePhase::Completed;
+            operation.queue_admission_finished = true;
         }
         Event::ReloadCommitted => operation.in_place_state.mark_destination_committed(),
         Event::ReloadFailedAfterCommit => {
@@ -274,6 +309,19 @@ pub fn step(operation: &mut crate::state::MoveOperation, event: Event<'_>) {
             }
             operation.cancellation_requested = cancelled;
         }
+    }
+}
+
+/// Whether the durable row may record a cancellation request. Older active
+/// phases are accepted for upgrade recovery without treating them as forward
+/// Move states.
+pub fn cancellation_is_recordable(phase: &str, in_place: bool, fenced: bool) -> bool {
+    use crate::state::{LegacyMovePhase, MovePhase};
+    let value = serde_json::Value::String(phase.to_owned());
+    if let Ok(phase) = serde_json::from_value::<MovePhase>(value.clone()) {
+        phase.is_active() || (phase == MovePhase::Failed && in_place && fenced)
+    } else {
+        serde_json::from_value::<LegacyMovePhase>(value).is_ok_and(LegacyMovePhase::is_active)
     }
 }
 

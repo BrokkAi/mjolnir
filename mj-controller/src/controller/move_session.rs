@@ -3148,9 +3148,10 @@ impl Controller {
                 return Ok(repair());
             }
             crate::database::clear_pending_retired_login(&id, &operation.operation_id)?;
-            operation.in_place_state.abort_fence();
-            operation.phase = MovePhase::Cancelled;
-            operation.queue_admission_finished = true;
+            mj_core::state::move_machine::step(
+                operation,
+                mj_core::state::move_machine::Event::UnfencedCancellationSettled,
+            );
             operation.updated_at = now();
             let message =
                 "in-place Move was cancelled before holding dispatch or committing a launch"
@@ -3363,9 +3364,12 @@ impl Controller {
         {
             tracing::warn!(session_id = %id, %error, "Move retired login adoption will retry during credential sync");
         }
-        operation.in_place_state.release_fence();
-        operation.phase = terminal_phase;
-        operation.queue_admission_finished = terminal_phase == MovePhase::Cancelled;
+        mj_core::state::move_machine::step(
+            operation,
+            mj_core::state::move_machine::Event::FencedOutcomeSettled {
+                phase: terminal_phase,
+            },
+        );
         operation.updated_at = now();
         self.save_in_place_move_outcome(operation)?;
         let message = match (terminal_phase, started) {
@@ -3444,7 +3448,7 @@ impl Controller {
                     return Ok(());
                 }
                 if in_place_recovery == InPlaceRecovery::ReconcileCancellation {
-                    operation.cancellation_requested = true;
+                    mj_core::state::move_machine::step(&mut operation, mj_core::state::move_machine::Event::CancellationRequested);
                     let fenced = operation.in_place_state.is_fenced();
                     match Box::pin(self.reconcile_cancelled_in_place_move(admission, &mut operation, executor, manager, false)).await? {
                         // A fenced cancel settled by reconciliation is a
@@ -3845,7 +3849,10 @@ impl Controller {
         // Record the destination phase before the record leaves `Closing`, so
         // a daemon that stops during this retry leaves a state that startup
         // retries again: `ClosingSource` with an `Error` record does not.
-        operation.phase = MovePhase::Restoring;
+        mj_core::state::move_machine::step(
+            operation,
+            mj_core::state::move_machine::Event::RestoreStarted,
+        );
         operation.recovery_session = Some(previous.clone());
         operation.updated_at = now();
         crate::database::save_move_operation(operation)?;
@@ -4014,8 +4021,10 @@ impl Controller {
             operation,
             mj_core::state::move_machine::Event::HandoffInstalled,
         );
-        operation.phase = MovePhase::Completed;
-        operation.queue_admission_finished = true;
+        mj_core::state::move_machine::step(
+            operation,
+            mj_core::state::move_machine::Event::ParkedMoveCompleted,
+        );
         operation.updated_at = now();
         crate::database::save_move_operation(operation)?;
         Ok(())
@@ -4089,7 +4098,10 @@ impl Controller {
                 quota_continuation,
             };
             operation.recovery_session = Some(previous.clone());
-            operation.phase = MovePhase::DestinationStarting;
+            mj_core::state::move_machine::step(
+                operation,
+                mj_core::state::move_machine::Event::DestinationStarting,
+            );
             crate::database::save_move_operation(operation)?;
             self.apply_in_place_destination(operation)?;
             let destination = self.state.sessions[&id].clone();
@@ -4231,7 +4243,7 @@ impl Controller {
 
                 let mut closed_subagent_admission = false;
                 if !operation.in_place_state.handoff_complete() {
-                    operation.phase = MovePhase::Capturing;
+                    mj_core::state::move_machine::step(operation, mj_core::state::move_machine::Event::CaptureStarted);
                     operation.updated_at = now();
                     crate::database::save_move_operation(operation)?;
                     if source_has_request_queue {
@@ -4341,7 +4353,7 @@ impl Controller {
                         recorded
                     }
                     None => {
-                        operation.in_place_state.fence_dispatch(live_store_id.clone());
+                        mj_core::state::move_machine::step(operation, mj_core::state::move_machine::Event::FenceEstablished { store_id: &live_store_id });
                         operation.updated_at = now();
                         crate::database::save_move_operation(operation)?;
                         live_store_id
@@ -4373,7 +4385,7 @@ impl Controller {
                                 && !operation.in_place_state.handoff_complete()
                                 && !operation.in_place_state.destination_committed()
                             {
-                                operation.in_place_state.abort_fence();
+                                mj_core::state::move_machine::step(operation, mj_core::state::move_machine::Event::FenceAborted);
                                 operation.updated_at = now();
                                 crate::database::save_move_operation(operation)?;
                             }
@@ -4758,7 +4770,7 @@ impl Controller {
                             || (hold_released && (reload_progress == InPlaceReloadProgress::BeforeCommit
                                 || (reload_progress == InPlaceReloadProgress::Started && operation.in_place_state.handoff_complete())))
                         {
-                            operation.in_place_state.abort_fence();
+                            mj_core::state::move_machine::step(operation, mj_core::state::move_machine::Event::FenceAborted);
                         }
                         operation.updated_at = now();
                         crate::database::save_move_operation(operation)?;
@@ -4797,7 +4809,7 @@ impl Controller {
                 );
                 executor.notify_notice("Stopping source");
                 let _timing = MovePhaseTimer::new(&id, "checkpoint and source stop");
-                operation.phase = MovePhase::Capturing;
+                mj_core::state::move_machine::step(operation, mj_core::state::move_machine::Event::CaptureStarted);
                 operation.updated_at = now();
                 crate::database::save_move_operation(operation)?;
                 // Cross-target Move keeps the source environment intact until
