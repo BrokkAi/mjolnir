@@ -69,6 +69,38 @@ fn mark_if_transport_died(error: anyhow::Error) -> anyhow::Error {
     }
 }
 
+/// Apply the same boot observation decision as reconnect recovery.
+fn worker_restart_observation(
+    session_id: &str,
+    connection: &StandaloneSession,
+    desired_build: &str,
+) -> Result<mj_core::state::worker_restart_machine::Effect> {
+    use mj_core::state::worker_restart_machine::{snapshot_readiness, step};
+    let (ready, failed) = snapshot_readiness(connection.operational());
+    Ok(step(
+        true,
+        ready,
+        failed,
+        crate::database::worker_restart_phase(session_id)?,
+        desired_build,
+        connection.client.worker_build(),
+    ))
+}
+
+/// Settle only a boot the same decision accepts on reconnect.
+fn ensure_worker_restart_ready(
+    session_id: &str,
+    connection: &StandaloneSession,
+    desired_build: &str,
+) -> Result<()> {
+    anyhow::ensure!(
+        worker_restart_observation(session_id, connection, desired_build)?
+            == mj_core::state::worker_restart_machine::Effect::ActivateIntent,
+        "replacement worker did not report a ready session on the expected build"
+    );
+    Ok(())
+}
+
 /// What one restart tells the operator at each step. The steps are identical;
 /// only the reason differs, and a diagnostic that named the wrong reason would
 /// send someone looking in the wrong place.
@@ -317,7 +349,10 @@ impl Controller {
                     // the launch chosen by the current durable session.
                     return Ok(WorkerUpgradeOutcome::Deferred);
                 }
-                if crate::database::load_worker_restart(session_id)?.is_some() {
+                if mj_core::state::worker_restart_machine::admission(
+                    false,
+                    crate::database::load_worker_restart(session_id)?.is_some(),
+                ) == mj_core::state::worker_restart_machine::Effect::Refuse {
                     return Ok(WorkerUpgradeOutcome::Deferred);
                 }
                 let handle = manager
@@ -356,13 +391,21 @@ impl Controller {
                 };
                 {
                     crate::database::begin_worker_restart(session_id, &intent)?;
-                    install_staged_worker_binary(&owner, &staging, executor, &backend, session_id)
-                        .context("install the prepared worker under its idle reservation")?;
-                    crate::database::advance_worker_restart(
-                        session_id,
-                        &operation_id,
-                        crate::database::WorkerRestartPhase::Swapping,
-                    )?;
+                    let pre_stop = (|| -> Result<()> {
+                        install_staged_worker_binary(&owner, &staging, executor, &backend, session_id)
+                            .context("install the prepared worker under its idle reservation")?;
+                        crate::database::advance_worker_restart(
+                            session_id,
+                            &operation_id,
+                            crate::database::WorkerRestartPhase::Swapping,
+                        )?;
+                        Ok(())
+                    })();
+                    match (mj_core::state::worker_restart_machine::pre_stop(pre_stop.is_ok()), pre_stop) {
+                        (mj_core::state::worker_restart_machine::Effect::StopWorker, Ok(())) => {},
+                        (mj_core::state::worker_restart_machine::Effect::RetireIntent, Err(error)) => return Err(error),
+                        _ => unreachable!("pre-stop decision disagrees with preparation"),
+                    }
                     stop_worker_after_target_recovery(executor, &backend, session_id, &worker_root)
                         .context(RESTART_FOR_UPGRADE.stop)?;
                     tracing::info!(%session_id, worker_root = %worker_root, "worker restart confirmed old process tree stopped");
@@ -419,6 +462,7 @@ impl Controller {
                 };
                 connection.set_project_memory_target(project_memory);
                 let opened = wait_for_native_session(&mut connection, executor, harness).await?;
+                ensure_worker_restart_ready(session_id, &connection, &installed)?;
                 crate::worker_lifecycle::adopt_replacement_native_session(
                     session_id,
                     &opened,
@@ -665,6 +709,8 @@ impl Controller {
             connection.set_project_memory_target(project_memory);
             let opened = wait_for_native_session(&mut connection, executor, harness)
                 .await
+                .map_err(|error| error.context(WorkerRestartLeftNoWorker))?;
+            ensure_worker_restart_ready(session_id, &connection, &installed)
                 .map_err(|error| error.context(WorkerRestartLeftNoWorker))?;
             crate::worker_lifecycle::adopt_replacement_native_session(
                 session_id,
@@ -1019,6 +1065,17 @@ impl Controller {
                 .and_then(|session| session.target.as_ref())
                 .is_some()
         {
+            let desired_build = crate::database::load_worker_restart(session_id)?
+                .map_or_else(String::new, |intent| intent.desired_build);
+            let outcome = worker_restart_observation(session_id, &connection, &desired_build)?;
+            anyhow::ensure!(
+                matches!(
+                    outcome,
+                    mj_core::state::worker_restart_machine::Effect::ActivateIntent
+                        | mj_core::state::worker_restart_machine::Effect::RetireIntent
+                ),
+                "restarted worker did not finish preparation"
+            );
             crate::database::finish_worker_restart(session_id, owner.operation_id())?;
         }
         Ok(connection)

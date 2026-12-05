@@ -103,11 +103,8 @@ pub fn observe_worker_restart_outcome(
         let Some(intent) = crate::database::load_worker_restart(session_id)? else {
             return Ok(());
         };
-        use mj_core::state::worker_restart_machine::{is_observable, step, Effect};
-        let failed = snapshot.operational.harness_preparation_failed();
-        let ready = snapshot.operational.native_session_is_ready()
-            || snapshot.operational.checkpoint_only
-            || snapshot.operational.execution == mj_core::relay::RelayExecutionState::Closed;
+        use mj_core::state::worker_restart_machine::{is_observable, snapshot_readiness, step, Effect};
+        let (ready, failed) = snapshot_readiness(&snapshot.operational);
         // Preserve the early return: a foreign or incomplete snapshot must not
         // trigger a phase read or settle another target's intent.
         if !is_observable(&intent.target == target, ready, failed) {

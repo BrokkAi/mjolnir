@@ -17,6 +17,15 @@ impl Phase {
     }
 }
 
+/// Readiness facts shared by live replacement and reconnect observation.
+pub fn snapshot_readiness(operational: &crate::relay::RelayOperationalState) -> (bool, bool) {
+    let failed = operational.harness_preparation_failed();
+    let ready = operational.native_session_is_ready()
+        || operational.checkpoint_only
+        || operational.execution == crate::relay::RelayExecutionState::Closed;
+    (ready, failed)
+}
+
 /// A snapshot can settle an intent only on its target and after boot resolves.
 pub fn is_observable(target_matches: bool, ready: bool, failed: bool) -> bool {
     target_matches && (ready || failed)

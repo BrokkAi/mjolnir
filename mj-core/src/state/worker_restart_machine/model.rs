@@ -15,6 +15,7 @@ enum Mutant {
     SameOpControllerSkipProbe,
     SameOpStagingDoubleStart,
     ForeignTarget,
+    PrematureReady,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Worker {
@@ -27,6 +28,9 @@ struct State {
     effect: Effect,
     phase: Option<Phase>,
     worker: Worker,
+    ready: bool,
+    incomplete_seen: bool,
+    premature_settlement: bool,
     move_owns: bool,
     wrong_build: bool,
     wrong_target: bool,
@@ -67,6 +71,8 @@ enum Action {
     SameOpControllerRetry,
     SameOpStagingRetry,
     Observe,
+    WorkerReady,
+    WorkerFailed,
     Die,
     PreFailure,
     StartFailure,
@@ -81,12 +87,18 @@ impl Model for Restart {
     type Action = Action;
     fn init_states(&self) -> Vec<State> {
         (0..128)
+            // Unused identity is meaningful only when it changed. A failed
+            // boot already refuses activation regardless of its build.
+            .filter(|bits| !(bits & 16 == 0 && bits & 32 != 0) && !(bits & 8 != 0 && bits & 2 != 0))
             .map(|bits| {
                 let move_owns = bits & 1 != 0;
                 State {
                     effect: admission(move_owns, false),
                     phase: None,
                     worker: Worker::Old,
+                    ready: true,
+                    incomplete_seen: false,
+                    premature_settlement: false,
                     move_owns,
                     wrong_build: bits & 2 != 0,
                     wrong_target: bits & 4 != 0,
@@ -174,8 +186,16 @@ impl Model for Restart {
             a.push(Action::StartFailure);
             a.push(Action::AmbiguousStartFailure);
         }
+        if s.worker == Worker::New && !s.ready && !s.failure {
+            a.push(Action::WorkerReady);
+            if s.effect == Effect::Wait {
+                a.push(Action::WorkerFailed);
+            }
+        }
         if s.effect == Effect::Wait && s.phase.is_some() {
-            a.push(Action::Observe);
+            if s.ready || s.failure || !s.incomplete_seen {
+                a.push(Action::Observe);
+            }
         } else {
             a.push(Action::Apply);
         }
@@ -215,6 +235,9 @@ impl Model for Restart {
                     Effect::StartWorker => {
                         n.unsafe_effect |= s.move_owns || s.worker == Worker::New;
                         n.worker = Worker::New;
+                        n.failure = false;
+                        n.ready = false;
+                        n.incomplete_seen = false;
                         n.effect = worker_started();
                     }
                     Effect::AdvancePhase(Phase::AwaitingReadiness) => {
@@ -325,6 +348,9 @@ impl Model for Restart {
             Action::AmbiguousStartFailure => {
                 n.failed_start = true;
                 n.worker = Worker::New;
+                n.failure = false;
+                n.ready = false;
+                n.incomplete_seen = false;
                 n.recovering = true;
                 n.effect = Effect::Wait;
             }
@@ -338,10 +364,13 @@ impl Model for Restart {
                 n.attempted_other = false;
                 n.pre_failure_pending = false;
                 n.worker = Worker::Dead;
+                n.ready = false;
                 n.mismatch = false;
                 n.failed_start = true;
                 n.recovering = true;
             }
+            Action::WorkerReady => n.ready = true,
+            Action::WorkerFailed => n.failure = true,
             Action::Observe => {
                 let desired = if s.empty_build { "" } else { "new" };
                 let observed = if s.worker == Worker::Old || s.wrong_build {
@@ -351,7 +380,7 @@ impl Model for Restart {
                 };
                 let out = step(
                     !s.wrong_target || self.0 == Mutant::ForeignTarget,
-                    true,
+                    s.ready || self.0 == Mutant::PrematureReady,
                     s.failure,
                     if self.0 == Mutant::Prepared && s.phase == Some(Phase::Prepared) {
                         Some(Phase::Swapping)
@@ -365,6 +394,10 @@ impl Model for Restart {
                         observed
                     }),
                 );
+                if !s.ready && !s.failure {
+                    n.incomplete_seen = true;
+                    n.premature_settlement |= out != Effect::Wait;
+                }
                 n.wrong_target_effect |=
                     s.wrong_target && matches!(out, Effect::ActivateIntent | Effect::RetireIntent);
                 n.wrong_target_retirement |= s.wrong_target
@@ -417,6 +450,9 @@ impl Model for Restart {
     }
     fn properties(&self) -> Vec<Property<Self>> {
         vec![
+            Property::always("incomplete readiness", |_, s: &State| {
+                !s.premature_settlement
+            }),
             Property::always("safe effects", |_, s: &State| !s.unsafe_effect),
             Property::always("build", |_, s: &State| !s.wrong_activation),
             Property::always("foreign target", |_, s: &State| !s.wrong_target_effect),
@@ -459,6 +495,7 @@ fn worker_restart_machine_mutants() {
         (Mutant::SameOpControllerSkipProbe, "safe effects"),
         (Mutant::SameOpStagingDoubleStart, "safe effects"),
         (Mutant::ForeignTarget, "foreign target"),
+        (Mutant::PrematureReady, "incomplete readiness"),
     ] {
         let checker = Restart(mutant).checker().spawn_bfs().join();
         println!("{mutant:?}: {:?}", checker.assert_any_discovery(property));
