@@ -413,6 +413,7 @@ pub(super) fn write_materialized_session(
     tx: &Transaction<'_>,
     materialized: &MaterializedSession,
     preserve_queue: bool,
+    advance_generation: bool,
 ) -> Result<()> {
     let (execution, running_started_at_ms) = materialized_execution_columns(materialized.execution);
     tx.execute(
@@ -423,6 +424,7 @@ pub(super) fn write_materialized_session(
              input_required_event_frontier
          ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?2)
          ON CONFLICT(session_id) DO UPDATE SET
+             projection_generation = materialized_sessions.projection_generation + ?12,
              input_required_event_frontier = max(materialized_sessions.input_required_event_frontier,
                  materialized_sessions.applied_event_ordinal, excluded.applied_event_ordinal),
              applied_event_ordinal = excluded.applied_event_ordinal,
@@ -455,6 +457,7 @@ pub(super) fn write_materialized_session(
                 .as_ref()
                 .map(serialize_turn_outcome)
                 .transpose()?,
+            advance_generation,
         ],
     )?;
     // A full replacement invalidates the steering state projected with the old

@@ -1309,7 +1309,7 @@ mod tests {
         let mut current = load_materialized_session_from(&path, "session-1")
             .unwrap()
             .unwrap();
-        apply_projection_page_to(&path, "session-1", |page| {
+        apply_projection_page_test(&path, "session-1", |page| {
             for (recorded_at_ms, observation) in observations {
                 let mut event = RelayEvent {
                     format: mj_core::relay::RELAY_EVENT_FORMAT_V1,

@@ -18,7 +18,7 @@ pub fn save_imported_session(
             "imported session already exists"
         );
         insert_session(&tx, &session, &super::state_io::configured_sessions_root())?;
-        write_materialized_session(&tx, &materialized, false)?;
+        write_materialized_session(&tx, &materialized, false, false)?;
         tx.commit()?;
         Ok(())
     })
@@ -1284,6 +1284,7 @@ pub fn save_checkpoint_rollback(session: &SessionRecord) -> Result<()> {
 pub async fn enqueue_adopted_session<G: Send + 'static>(
     expected: SessionRecord,
     cut: Option<(MaterializedSession, mj_core::relay::LiveSessionBaseline)>,
+    expected_generation: Option<u64>,
     updated_at: String,
     guard: G,
 ) -> Result<AcceptedDatabaseWrite<SessionRecord, G>> {
@@ -1292,6 +1293,7 @@ pub async fn enqueue_adopted_session<G: Send + 'static>(
             connection,
             expected,
             cut,
+            expected_generation,
             updated_at,
             &super::state_io::configured_sessions_root(),
         )
@@ -1303,11 +1305,31 @@ fn install_adopted_session_with(
     connection: &mut Connection,
     mut expected: SessionRecord,
     cut: Option<(MaterializedSession, mj_core::relay::LiveSessionBaseline)>,
+    expected_generation: Option<u64>,
     updated_at: String,
     sessions_root: &Path,
 ) -> Result<SessionRecord> {
     mj_core::test_hooks::reach_test_hook("adoption_install_write_accepted")?;
     let tx = connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    if cut.is_some() {
+        let durable = super::materialized::generation_if_present_with(&tx, &expected.id)?;
+        if let (Some(expected_generation), Some(durable_generation)) =
+            (expected_generation, durable)
+            && expected_generation != durable_generation
+        {
+            return Err(ProjectionSupersededError {
+                session_id: expected.id.clone(),
+                expected_generation,
+                durable_generation,
+            }
+            .into());
+        }
+        ensure!(
+            durable == expected_generation,
+            "session {} changed before adoption cut installation",
+            expected.id
+        );
+    }
     if !tx.query_row(
         "SELECT EXISTS(SELECT 1 FROM workspaces WHERE workspace_id = ?1)",
         [&expected.workspace_id],
@@ -1343,7 +1365,12 @@ fn install_adopted_session_with(
             projection.session_id == expected.id,
             "adoption cut belongs to another session"
         );
-        super::materialized::install_live_session_baseline_with(&tx, projection, baseline)?;
+        super::materialized::install_live_session_baseline_with(
+            &tx,
+            projection,
+            baseline,
+            expected_generation.unwrap_or(0),
+        )?;
     }
     tx.execute("UPDATE sessions SET state='disconnected', native_session_id=NULL, updated_at=?2, last_error=NULL WHERE session_id=?1", params![expected.id, updated_at])?;
     let current = super::state_io::load_session_with(&tx, &expected.id, sessions_root)?
@@ -2523,6 +2550,7 @@ pub(super) fn set_session_title_override_to(
 /// a delayed observation cannot overwrite a title from a newer view.
 pub fn set_session_acp_title_at_projection(
     session_id: String,
+    expected_generation: u64,
     applied_ordinal: u64,
     applied_digest: String,
     title: Option<String>,
@@ -2531,6 +2559,7 @@ pub fn set_session_acp_title_at_projection(
         set_session_acp_title_at_projection_with(
             connection,
             &session_id,
+            expected_generation,
             applied_ordinal,
             &applied_digest,
             title.as_deref(),
@@ -2541,6 +2570,7 @@ pub fn set_session_acp_title_at_projection(
 pub(super) fn set_session_acp_title_at_projection_with(
     connection: &Connection,
     session_id: &str,
+    expected_generation: u64,
     applied_ordinal: u64,
     applied_digest: &str,
     title: Option<&str>,
@@ -2550,9 +2580,9 @@ pub(super) fn set_session_acp_title_at_projection_with(
         "UPDATE sessions SET acp_session_title = ?2
          WHERE session_id = ?1 AND acp_session_title IS NOT ?2 AND EXISTS (
              SELECT 1 FROM materialized_sessions
-             WHERE session_id = ?1 AND applied_event_ordinal = ?3 AND applied_event_digest = ?4
+             WHERE session_id = ?1 AND applied_event_ordinal = ?3 AND applied_event_digest = ?4 AND projection_generation = ?5
          )",
-        params![session_id, title, applied_ordinal, applied_digest],
+        params![session_id, title, applied_ordinal, applied_digest, expected_generation],
     )?;
     Ok(())
 }
@@ -3032,8 +3062,57 @@ pub struct SessionResumeOptions {
 }
 
 #[cfg(test)]
+pub(super) fn set_session_acp_title_at_projection_test(
+    connection: &Connection,
+    session_id: &str,
+    ordinal: u64,
+    digest: &str,
+    title: Option<&str>,
+) -> Result<()> {
+    let generation = super::materialized::generation_with(connection, session_id)?;
+    set_session_acp_title_at_projection_with(
+        connection, session_id, generation, ordinal, digest, title,
+    )
+}
+
+#[cfg(test)]
 mod ownership_tests {
     use super::*;
+
+    #[test]
+    fn adoption_cut_is_rejected_if_projection_was_replaced_while_waiting() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("adoption-generation.sqlite3");
+        let mut session = super::super::tests::session("adoption-generation", "project");
+        session.state = SessionState::Disconnected;
+        session.native_session_id = None;
+        session.target = Some(Box::new(TargetLocator::LocalBare {
+            worker_root: PathBuf::from("/workers/adoption-generation"),
+        }));
+        save_session_to(&path, &session).unwrap();
+        let projection = MaterializedSession::empty(&session.id);
+        let baseline = mj_core::relay::LiveSessionBaseline {
+            delivered_initial_prompts: Vec::new(),
+            state: mj_core::relay::RelaySnapshot::new(session.id.clone()).operational_state(),
+            queue: Vec::new(),
+            questions: Vec::new(),
+            unavailable_questions: 0,
+            native_agent_replay: None,
+            native_use_evidence: None,
+        };
+        super::super::save_materialized_session_to(&path, &projection).unwrap();
+        let mut connection = open(&path).unwrap();
+        let error = install_adopted_session_with(
+            &mut connection,
+            session,
+            Some((projection, baseline)),
+            Some(0),
+            "2030-01-01T00:00:00Z".into(),
+            &crate::database::state_io::configured_sessions_root(),
+        )
+        .unwrap_err();
+        assert!(error.is::<ProjectionSupersededError>());
+    }
 
     // The unguarded catch-up must not resurrect a lifecycle that won before publication.
     #[test]

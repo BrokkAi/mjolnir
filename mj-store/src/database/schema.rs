@@ -7,7 +7,7 @@ const COMPATIBILITY_METADATA_VERSION: i64 = 30;
 /// Expected compatibility floor shared by migration regressions. Compatible
 /// migrations advance the revision without changing this contract.
 #[cfg(test)]
-pub(super) const MINIMUM_COMPATIBLE_VERSION: i64 = LIFECYCLE_MIRROR_INTENT_REVISION;
+pub(super) const MINIMUM_COMPATIBLE_VERSION: i64 = PROJECTION_GENERATION_REVISION;
 
 fn migrate_orchestrator_policies(transaction: &Transaction<'_>) -> Result<()> {
     use mj_core::subagent::{SubagentPolicy, parse_stored_policy};
@@ -4208,6 +4208,22 @@ PRAGMA user_version=171;"#)?;
         transaction.execute_batch(&format!("UPDATE schema_compatibility SET minimum_compatible_version = {LIFECYCLE_MIRROR_INTENT_REVISION} WHERE singleton = 1;
              INSERT INTO schema_migrations(version, applied_at) VALUES ({LIFECYCLE_MIRROR_INTENT_REVISION}, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
              PRAGMA user_version={LIFECYCLE_MIRROR_INTENT_REVISION};"))?;
+        transaction.commit()?;
+    }
+    // Breaking: older writers can apply pages without checking the generation.
+    if version < PROJECTION_GENERATION_REVISION {
+        let transaction =
+            Transaction::new_unchecked(connection, rusqlite::TransactionBehavior::Immediate)?;
+        if !legacy_schema::table_has_column(
+            &transaction,
+            "materialized_sessions",
+            "projection_generation",
+        )? {
+            transaction.execute_batch("ALTER TABLE materialized_sessions ADD COLUMN projection_generation INTEGER NOT NULL DEFAULT 0;")?;
+        }
+        transaction.execute_batch(&format!("UPDATE schema_compatibility SET minimum_compatible_version = {PROJECTION_GENERATION_REVISION} WHERE singleton = 1;
+             INSERT INTO schema_migrations(version, applied_at) VALUES ({PROJECTION_GENERATION_REVISION}, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
+             PRAGMA user_version={PROJECTION_GENERATION_REVISION};"))?;
         transaction.commit()?;
     }
     let recorded: Option<i64> =
@@ -9260,6 +9276,38 @@ mod reader_tests {
     }
 
     #[test]
+    fn projection_generation_migration_defaults_existing_rows_and_refuses_revision_180() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("store.sqlite");
+        let session = super::super::tests::session("projection-generation", "project");
+        super::super::save_new_session_to(&path, &session, None, false, false).unwrap();
+        let connection = Connection::open(&path).unwrap();
+        connection
+            .execute_batch("ALTER TABLE materialized_sessions DROP COLUMN projection_generation;")
+            .unwrap();
+        drop(connection);
+        stamp_schema_version(&path, LIFECYCLE_MIRROR_INTENT_REVISION);
+        let connection = open_writer(&path).unwrap();
+        let generation: i64 = connection.query_row(
+            "SELECT projection_generation FROM materialized_sessions WHERE session_id='projection-generation'",
+            [],
+            |row| row.get(0),
+        ).unwrap();
+        assert_eq!(generation, 0);
+        let state = read_schema_state(&connection).unwrap();
+        assert_eq!(state.revision, PROJECTION_GENERATION_REVISION);
+        assert_eq!(
+            state.minimum_compatible,
+            Some(PROJECTION_GENERATION_REVISION)
+        );
+        assert!(
+            state
+                .ensure_supported_by(LIFECYCLE_MIRROR_INTENT_REVISION)
+                .is_err()
+        );
+    }
+
+    #[test]
     fn lifecycle_mirror_intent_migration_refuses_older_readers() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("store.sqlite");
@@ -9272,10 +9320,7 @@ mod reader_tests {
         let connection = open_writer(&path).unwrap();
         let state = read_schema_state(&connection).unwrap();
         assert_eq!(state.revision, SCHEMA_VERSION);
-        assert_eq!(
-            state.minimum_compatible,
-            Some(LIFECYCLE_MIRROR_INTENT_REVISION)
-        );
+        assert_eq!(state.minimum_compatible, Some(MINIMUM_COMPATIBLE_VERSION));
         assert!(
             state
                 .ensure_supported_by(LIFECYCLE_MIRROR_INTENT_REVISION - 1)

@@ -724,34 +724,38 @@ async fn operator_away_off_action_persists_and_notifies_only_unblocked_sessions(
                 request: request.clone(),
             });
         }
-        mj_controller::database::apply_projection_page(id, move |page| {
-            for observation in observations {
-                let mut event = RelayEvent {
-                    format: mj_core::relay::RELAY_EVENT_FORMAT_V1,
-                    ordinal: current.applied_event_ordinal + 1,
-                    previous_digest: current.applied_event_digest.clone(),
-                    digest: String::new(),
-                    recorded_at_ms: 100,
-                    command_id: None,
-                    observation,
-                };
-                event.digest = relay_event_digest(&event)?;
-                let mutation =
-                    mj_transcript::projection::project_relay_event(&current, &event)?.mutation;
-                page.apply(
-                    event.ordinal,
-                    &event.previous_digest,
-                    &event.digest,
-                    &mutation,
-                )?;
-                mj_transcript::projection::apply_committed_projection_event(
-                    &mut current,
-                    &event,
-                    mutation,
-                )?;
-            }
-            Ok(())
-        })
+        mj_controller::database::apply_projection_page(
+            id,
+            mj_controller::database::read_projection_generation(id).unwrap(),
+            move |page| {
+                for observation in observations {
+                    let mut event = RelayEvent {
+                        format: mj_core::relay::RELAY_EVENT_FORMAT_V1,
+                        ordinal: current.applied_event_ordinal + 1,
+                        previous_digest: current.applied_event_digest.clone(),
+                        digest: String::new(),
+                        recorded_at_ms: 100,
+                        command_id: None,
+                        observation,
+                    };
+                    event.digest = relay_event_digest(&event)?;
+                    let mutation =
+                        mj_transcript::projection::project_relay_event(&current, &event)?.mutation;
+                    page.apply(
+                        event.ordinal,
+                        &event.previous_digest,
+                        &event.digest,
+                        &mutation,
+                    )?;
+                    mj_transcript::projection::apply_committed_projection_event(
+                        &mut current,
+                        &event,
+                        mutation,
+                    )?;
+                }
+                Ok(())
+            },
+        )
         .unwrap();
     }
     http.set_operator_away(false).await.unwrap();
@@ -8588,20 +8592,24 @@ async fn a_reviewer_create_failure_settles_its_open_review() {
             .unwrap_err();
         let events = worker.events_after(0, RELAY_EVENT_GENESIS_DIGEST).unwrap();
         let child_id = child.id.clone();
-        mj_controller::database::apply_projection_page(&child.id, move |page| {
-            let mut current = mj_core::state::MaterializedSession::empty(&child_id);
-            for event in events {
-                let mutation = project_relay_event(&current, &event)?.mutation;
-                page.apply(
-                    event.ordinal,
-                    &event.previous_digest,
-                    &event.digest,
-                    &mutation,
-                )?;
-                apply_committed_projection_event(&mut current, &event, mutation)?;
-            }
-            Ok(())
-        })
+        mj_controller::database::apply_projection_page(
+            &child.id,
+            mj_controller::database::read_projection_generation(&child.id).unwrap(),
+            move |page| {
+                let mut current = mj_core::state::MaterializedSession::empty(&child_id);
+                for event in events {
+                    let mutation = project_relay_event(&current, &event)?.mutation;
+                    page.apply(
+                        event.ordinal,
+                        &event.previous_digest,
+                        &event.digest,
+                        &mutation,
+                    )?;
+                    apply_committed_projection_event(&mut current, &event, mutation)?;
+                }
+                Ok(())
+            },
+        )
         .unwrap();
         state.start_persisted_startup_delivery(configure, &CancellationToken::new());
         // While the reviewer worker is disconnected and not confirmed stopped,
@@ -14888,20 +14896,24 @@ async fn initial_worker_receipts_settle_after_the_first_turn_has_already_parked(
     // Replay the actual worker journal through the controller's storage
     // boundary after the child has parked.
     let events = relay.events_after(0, RELAY_EVENT_GENESIS_DIGEST).unwrap();
-    mj_controller::database::apply_projection_page(CHILD, move |page| {
-        let mut current = mj_core::state::MaterializedSession::empty(CHILD);
-        for event in events {
-            let mutation = project_relay_event(&current, &event)?.mutation;
-            page.apply(
-                event.ordinal,
-                &event.previous_digest,
-                &event.digest,
-                &mutation,
-            )?;
-            apply_committed_projection_event(&mut current, &event, mutation)?;
-        }
-        Ok(())
-    })
+    mj_controller::database::apply_projection_page(
+        CHILD,
+        mj_controller::database::read_projection_generation(CHILD).unwrap(),
+        move |page| {
+            let mut current = mj_core::state::MaterializedSession::empty(CHILD);
+            for event in events {
+                let mutation = project_relay_event(&current, &event)?.mutation;
+                page.apply(
+                    event.ordinal,
+                    &event.previous_digest,
+                    &event.digest,
+                    &mutation,
+                )?;
+                apply_committed_projection_event(&mut current, &event, mutation)?;
+            }
+            Ok(())
+        },
+    )
     .unwrap();
     tokio::time::timeout(Duration::from_secs(5), async {
         loop {

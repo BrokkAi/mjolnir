@@ -2500,9 +2500,12 @@ impl Controller {
                 // The stored projection already is the archived one. Only the
                 // queue can still need changing.
                 None if discard_queued_prompts && suppress_move_queue.is_none() => {
-                    crate::database::replace_materialized_queued_prompts(session_id, &[])?;
+                    crate::database::replace_materialized_queued_prompts_advancing_generation(
+                        session_id,
+                        &[],
+                    )?;
                 }
-                None => {}
+                None => crate::database::advance_projection_generation(session_id)?,
             }
             // Restore imports only the archived delta; its origin configuration
             // is removed and the cutoff checked before any worker can run.

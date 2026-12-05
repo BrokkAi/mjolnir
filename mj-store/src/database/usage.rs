@@ -1230,7 +1230,7 @@ mod tests {
             },
         ];
         for _ in 0..2 {
-            apply_projection_page_to(&path, "child", |page| {
+            apply_projection_page_test(&path, "child", |page| {
                 for (i, event) in events.iter().enumerate() {
                     page.apply(
                         i as u64 + 1,
@@ -1314,7 +1314,7 @@ mod tests {
                 ..Default::default()
             },
         ];
-        apply_projection_page_to(&path, &child.id, |page| {
+        apply_projection_page_test(&path, &child.id, |page| {
             for (i, event) in events.iter().enumerate() {
                 page.apply(
                     i as u64 + 1,
@@ -1523,7 +1523,7 @@ mod tests {
             turns.push(turn);
         }
         for _ in 0..2 {
-            apply_projection_page_to(&path, "usage", |page| {
+            apply_projection_page_test(&path, "usage", |page| {
                 for turn in &turns {
                     let prior = if turn.completed_ordinal == 1 {
                         mj_core::relay::RELAY_EVENT_GENESIS_DIGEST.into()

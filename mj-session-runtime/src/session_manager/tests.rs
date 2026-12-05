@@ -3435,6 +3435,56 @@ async fn wire_budget_queue_refusal_keeps_the_worker_connection() {
 }
 
 #[cfg(unix)]
+#[tokio::test]
+async fn restored_projection_fences_old_standalone_connection() {
+    const CHILD: &str = "MJ_TEST_SUPERSEDED_PROJECTION_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        run_in_isolated_child(
+            CHILD,
+            "restored_projection_fences_old_standalone_connection",
+        );
+        return;
+    }
+    let _writer = crate::database::install_isolated_test_writer();
+    register_leased_relay_session();
+    let root = tempfile::tempdir().unwrap();
+    let relay = Arc::new(Mutex::new(
+        mj_worker::relay::DurableRelay::open(root.path(), LEASED_RELAY_SESSION, "1.0.0").unwrap(),
+    ));
+    let initial = MaterializedSession::empty(LEASED_RELAY_SESSION);
+    crate::database::save_materialized_session(&initial).unwrap();
+    let target = leased_relay_target(root.path());
+    let (client, peer) = relay_ack_race_peer(relay.clone(), None);
+    let mut connection = StandaloneSession::connect_inner(&target, Some(client), None)
+        .await
+        .unwrap();
+    let before = crate::database::load_materialized_session(LEASED_RELAY_SESSION)
+        .unwrap()
+        .unwrap();
+    crate::database::save_materialized_session(&before).unwrap();
+    relay
+        .lock()
+        .unwrap()
+        .record_observation(mj_core::relay::RelayObservation::Warning {
+            message: "stale page".into(),
+        })
+        .unwrap();
+    let error = connection.sync_in_place().await.unwrap_err();
+    assert!(
+        error.is::<crate::database::ProjectionSupersededError>(),
+        "{error:#}"
+    );
+    assert_eq!(
+        crate::database::load_materialized_session(LEASED_RELAY_SESSION)
+            .unwrap()
+            .unwrap(),
+        before
+    );
+    drop(connection);
+    peer.await.unwrap();
+}
+
+#[cfg(unix)]
 async fn relay_ack_race(commit_winner: bool) {
     use mj_core::relay::RelayObservation;
     use mj_core::state::TranscriptBody;
