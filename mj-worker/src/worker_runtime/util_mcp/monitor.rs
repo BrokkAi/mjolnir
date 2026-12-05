@@ -55,6 +55,13 @@ pub(super) fn start(s: &Arc<Service>, a: Value) -> Result<Value> {
     let task_id = id();
     let mut registry = s.monitors.lock().unwrap();
     anyhow::ensure!(!s.cancel.is_cancelled(), "service is shutting down");
+    let monitor_id = task_id.clone();
+    let monitor_description = description.clone();
+    anyhow::ensure!(
+        s.relay
+            .write_blocking(move |relay| relay.register_monitor(monitor_id, monitor_description))?,
+        "checkpoint barrier is active"
+    );
     let mut cmd = tokio::process::Command::new("sh");
     cmd.arg("-c")
         .arg(&command)
@@ -65,7 +72,17 @@ pub(super) fn start(s: &Arc<Service>, a: Value) -> Result<Value> {
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    let mut child = mj_core::subprocess::spawn_async_child(&mut cmd)?;
+    let mut child = match mj_core::subprocess::spawn_async_child(&mut cmd) {
+        Ok(child) => child,
+        Err(error) => {
+            let monitor_id = task_id.clone();
+            s.relay.write_blocking(move |relay| {
+                relay.unregister_monitor(&monitor_id);
+                Ok::<(), anyhow::Error>(())
+            })?;
+            return Err(error.into());
+        }
+    };
     let group = mj_core::subprocess::ProcessGroupGuard::new(child.id());
     let cancel = s.cancel.child_token();
     let events = Arc::new(AtomicU64::new(0));
@@ -196,8 +213,6 @@ pub(super) fn start(s: &Arc<Service>, a: Value) -> Result<Value> {
             errors.abort();
             Vec::new()
         };
-        s.monitors.lock().unwrap().remove(&task_id);
-        let _ = done_tx.send(true);
         if !stopped && !cancel.is_cancelled() {
             let message = format!(
                 "[mj-util monitor {task_id}] {}{}",
@@ -213,8 +228,18 @@ pub(super) fn start(s: &Arc<Service>, a: Value) -> Result<Value> {
                 }
             );
             loop {
-                if s.deliver_wake(&task_id, message.clone()) {
-                    break;
+                let monitor_id = task_id.clone();
+                let wake = message.clone();
+                match s
+                    .relay
+                    .write_blocking(move |relay| relay.finish_monitor_with_wake(&monitor_id, wake))
+                {
+                    Ok(true) => {
+                        let _ = s.dispatch.try_send(());
+                        break;
+                    }
+                    Ok(false) => {}
+                    Err(error) => tracing::error!(%error, "monitor completion failed"),
                 }
                 tokio::select! {
                     _ = s.cancel.cancelled() => break,
@@ -223,15 +248,24 @@ pub(super) fn start(s: &Arc<Service>, a: Value) -> Result<Value> {
                 }
             }
         }
+        let monitor_id = task_id.clone();
+        if let Err(error) = s.relay.write_blocking(move |relay| {
+            relay.unregister_monitor(&monitor_id);
+            Ok::<(), anyhow::Error>(())
+        }) {
+            tracing::error!(%error, "monitor unregister failed");
+        }
+        s.monitors.lock().unwrap().remove(&task_id);
+        let _ = done_tx.send(true);
     });
     Ok(view)
 }
 pub(super) async fn stop(s: &Service, id: &str) -> Result<Value> {
     let mut done = {
-        let mut map = s.monitors.lock().unwrap();
-        let m = map.remove(id).context("unknown monitor")?;
+        let map = s.monitors.lock().unwrap();
+        let m = map.get(id).context("unknown monitor")?;
         m.cancel.cancel();
-        m.done
+        m.done.clone()
     };
     if !*done.borrow() {
         let _ = done.changed().await;

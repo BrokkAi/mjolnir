@@ -404,6 +404,7 @@ pub struct DurableRelay {
     in_place_harness_restart_in_flight: Option<String>,
     /// Live reviewer leases share this owner's atomic checkpoint decision.
     reviewer_admissions: BTreeMap<u64, String>,
+    active_monitors: BTreeMap<String, String>,
     /// Reviewer leases exist only around the Unix reviewer runtime, so this
     /// stays compiled on Windows with the field it feeds.
     #[cfg_attr(not(unix), allow(dead_code))]
@@ -1009,6 +1010,7 @@ impl DurableRelay {
                 })
                 .cloned(),
             reviewer_admissions: BTreeMap::new(),
+            active_monitors: BTreeMap::new(),
             next_reviewer_admission: 0,
             steering_supported: None,
             initial_commands: if checkpoint_only {
@@ -3578,5 +3580,37 @@ fn seed_missing_notification_time(snapshot: &mut RelaySnapshot) {
     {
         Arc::make_mut(&mut snapshot.notification_stack).entries[index].completed_at_ms =
             assessment.completed_at_ms;
+    }
+}
+
+impl DurableRelay {
+    pub(crate) fn register_monitor(
+        &mut self,
+        task_id: String,
+        description: String,
+    ) -> Result<bool> {
+        if self.snapshot.checkpoint_barrier.is_some() || self.pending_checkpoint_barrier() {
+            return Ok(false);
+        }
+        self.active_monitors.insert(task_id, description);
+        Ok(true)
+    }
+    pub(crate) fn unregister_monitor(&mut self, task_id: &str) {
+        self.active_monitors.remove(task_id);
+    }
+    pub(crate) fn finish_monitor_with_wake(&mut self, task_id: &str, text: String) -> Result<bool> {
+        if self.snapshot.checkpoint_barrier.is_some() || self.pending_checkpoint_barrier() {
+            return Ok(false);
+        }
+        if let Err(error) = self.deliver_agent_wake(
+            mj_core::util_mcp::UTIL_MCP_SERVER,
+            &format!("monitor-finish-{task_id}"),
+            text,
+        ) {
+            tracing::warn!(%error, "monitor completion wake not accepted");
+            return Ok(false);
+        }
+        self.active_monitors.remove(task_id);
+        Ok(true)
     }
 }

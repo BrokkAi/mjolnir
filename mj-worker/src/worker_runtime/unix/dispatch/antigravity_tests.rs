@@ -1526,7 +1526,7 @@ async fn antigravity_reserve_idle_rejects_ineligible_and_stale_epoch_decisions()
     relay
         .write(move |state| {
             assert!(matches!(
-                state.reserve_idle_antigravity_check("test-reserve"),
+                state.reserve_idle_antigravity_check("test-reserve", false, None),
                 ReserveIdleAntigravityCheck::RefreshFirst
             ));
             let scanned_epoch = state.antigravity_hook_epoch();
@@ -1534,6 +1534,7 @@ async fn antigravity_reserve_idle_rejects_ineligible_and_stale_epoch_decisions()
             let rejected = state.reserve_idle_after_antigravity_refresh(
                 rejected_envelope.clone(),
                 Some(scanned_epoch),
+                None,
             );
             assert!(matches!(
                 rejected.body,
@@ -1543,11 +1544,11 @@ async fn antigravity_reserve_idle_rejects_ineligible_and_stale_epoch_decisions()
             ));
             state.antigravity_tasks_unavailable().unwrap();
             assert!(matches!(
-                state.reserve_idle_antigravity_check("test-reserve"),
+                state.reserve_idle_antigravity_check("test-reserve", false, None),
                 ReserveIdleAntigravityCheck::RejectNow
             ));
             let rejected =
-                state.reserve_idle_after_antigravity_refresh(rejected_envelope.clone(), None);
+                state.reserve_idle_after_antigravity_refresh(rejected_envelope.clone(), None, None);
             assert!(matches!(
                 rejected.body,
                 RelayResponseBody::Ok {
@@ -1561,14 +1562,14 @@ async fn antigravity_reserve_idle_rejects_ineligible_and_stale_epoch_decisions()
         .write(move |state| {
             let epoch = state.antigravity_hook_epoch();
             let accepted =
-                state.reserve_idle_after_antigravity_refresh(envelope.clone(), Some(epoch));
+                state.reserve_idle_after_antigravity_refresh(envelope.clone(), Some(epoch), None);
             assert!(matches!(
                 accepted.body,
                 RelayResponseBody::Ok {
                     payload: RelayResponsePayload::IdleReservation { ordinal: Some(_) }
                 }
             ));
-            let duplicate = state.reserve_idle_after_antigravity_refresh(envelope, None);
+            let duplicate = state.reserve_idle_after_antigravity_refresh(envelope, None, None);
             assert_eq!(
                 serde_json::to_value(accepted).unwrap(),
                 serde_json::to_value(duplicate).unwrap()
@@ -1724,6 +1725,7 @@ async fn antigravity_reserve_idle_arrivals_require_a_scan_started_after_the_requ
                         },
                     },
                     second,
+                    None,
                 );
                 assert!(matches!(
                     response.body,
@@ -1780,7 +1782,7 @@ async fn antigravity_reserve_idle_rejects_invalid_envelopes_before_scanning() {
             let direct_envelope = envelope.clone();
             let direct = relay
                 .write(move |relay| {
-                    relay.reserve_idle_after_antigravity_refresh(direct_envelope, None)
+                    relay.reserve_idle_after_antigravity_refresh(direct_envelope, None, None)
                 })
                 .await;
             assert!(matches!(direct.body, RelayResponseBody::Error { .. }));

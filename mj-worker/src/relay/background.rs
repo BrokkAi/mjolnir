@@ -243,12 +243,22 @@ impl DurableRelay {
     pub(crate) fn reserve_idle_antigravity_check(
         &self,
         command_id: &str,
+        suspend: bool,
+        preparation: Option<&HarnessPreparation>,
     ) -> ReserveIdleAntigravityCheck {
         if self.background_work != BackgroundWorkPolicy::AntigravityTasks
             || self.has_handled_command(command_id)
         {
             ReserveIdleAntigravityCheck::ProceedDirectly
-        } else if !self.reviewer_admissions.is_empty()
+        } else if suspend {
+            match self.suspend_busy_reason(preparation) {
+                Some(mj_core::relay::SuspendBusyReason::UnknownBackgroundWork) | None => {
+                    ReserveIdleAntigravityCheck::RefreshFirst
+                }
+                Some(_) => ReserveIdleAntigravityCheck::ProceedDirectly,
+            }
+        } else if !self.active_monitors.is_empty()
+            || !self.reviewer_admissions.is_empty()
             || !self
                 .verdict_harness
                 .is_some_and(|h| self.operational_state().safe_to_replace(h))

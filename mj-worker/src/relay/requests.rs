@@ -7,6 +7,7 @@ impl DurableRelay {
         &mut self,
         envelope: RelayRequestEnvelope,
         synced_epoch: Option<u64>,
+        preparation: Option<HarnessPreparation>,
     ) -> RelayResponseEnvelope {
         if let Some(body) = self.envelope_rejection(&envelope) {
             return RelayResponseEnvelope {
@@ -15,7 +16,9 @@ impl DurableRelay {
                 body,
             };
         }
-        let RelayRequest::ReserveIdle { command_id } = &envelope.request else {
+        let (RelayRequest::ReserveIdle { command_id }
+        | RelayRequest::ReserveSuspendIdle { command_id }) = &envelope.request
+        else {
             unreachable!("idle reservation only")
         };
         if !self.has_handled_command(command_id)
@@ -27,11 +30,19 @@ impl DurableRelay {
                 request_id: envelope.request_id,
                 protocol_version: envelope.protocol_version,
                 body: RelayResponseBody::Ok {
-                    payload: RelayResponsePayload::IdleReservation { ordinal: None },
+                    payload: if matches!(envelope.request, RelayRequest::ReserveSuspendIdle { .. })
+                    {
+                        RelayResponsePayload::SuspendReservation {
+                            ordinal: None,
+                            refused: Some(mj_core::relay::SuspendBusyReason::UnknownBackgroundWork),
+                        }
+                    } else {
+                        RelayResponsePayload::IdleReservation { ordinal: None }
+                    },
                 },
             };
         }
-        self.handle(envelope)
+        self.handle_with_preparation(envelope, None, preparation)
     }
 
     pub fn handle(&mut self, envelope: RelayRequestEnvelope) -> RelayResponseEnvelope {
@@ -595,12 +606,47 @@ impl DurableRelay {
                 *initial_num_steps,
             )?,
             RelayRequest::AckMailbox { lease_id } => self.ack_mailbox(lease_id)?,
+            RelayRequest::ReserveSuspendIdle { command_id } => {
+                let already_accepted = self.snapshot.handled_commands.contains_key(command_id);
+                let prior = self
+                    .snapshot
+                    .dispatches
+                    .get(command_id)
+                    .filter(|d| matches!(d.command, RelayCommand::BeginCheckpoint { .. }))
+                    .map(|d| d.command.clone());
+                if !already_accepted
+                    && let Some(reason) = self.suspend_busy_reason(harness_preparation.as_ref())
+                {
+                    RelayResponsePayload::SuspendReservation {
+                        ordinal: None,
+                        refused: Some(reason),
+                    }
+                } else {
+                    let barrier = prior.unwrap_or(RelayCommand::BeginCheckpoint {
+                        reason: Some("atomic suspend reservation".into()),
+                        preserves_uncertain_steering: true,
+                    });
+                    match self.submit_command(command_id, barrier)? {
+                        Ok(RelayResponsePayload::Accepted { ordinal, .. }) => {
+                            RelayResponsePayload::SuspendReservation {
+                                ordinal: Some(ordinal),
+                                refused: None,
+                            }
+                        }
+                        Ok(_) => unreachable!("barrier submission returns accepted ordinal"),
+                        Err(error) => return Ok(RelayResponseBody::Error { error }),
+                    }
+                }
+            }
             RelayRequest::ReserveIdle { command_id } => {
                 let already_accepted = self.snapshot.handled_commands.contains_key(command_id);
                 let idle = self
                     .verdict_harness
                     .is_some_and(|harness| self.operational_state().safe_to_replace(harness));
-                if !self.reviewer_admissions.is_empty() || (!already_accepted && !idle) {
+                if !self.active_monitors.is_empty()
+                    || !self.reviewer_admissions.is_empty()
+                    || (!already_accepted && !idle)
+                {
                     RelayResponsePayload::IdleReservation { ordinal: None }
                 } else {
                     // Confirming a barrier the controller already submitted
@@ -822,5 +868,98 @@ impl DurableRelay {
             through_ordinal: self.snapshot.acknowledged_through,
             through_digest: self.snapshot.acknowledged_digest.clone(),
         }))
+    }
+}
+
+impl DurableRelay {
+    pub(super) fn suspend_busy_reason(
+        &self,
+        preparation: Option<&HarnessPreparation>,
+    ) -> Option<mj_core::relay::SuspendBusyReason> {
+        use mj_core::relay::SuspendBusyReason as R;
+        if !self.active_monitors.is_empty() {
+            return Some(R::LiveMonitor {
+                count: self.active_monitors.len(),
+                description: self.active_monitors.values().next().cloned(),
+            });
+        }
+        if !self.reviewer_admissions.is_empty() || self.snapshot.review_open {
+            return Some(R::ReviewInProgress);
+        }
+        let state = self.operational_state();
+        if state.checkpoint_barrier.is_some() || self.pending_checkpoint_barrier() {
+            return Some(R::ActiveCheckpointBarrier);
+        }
+        let prep_failed = matches!(preparation, Some(HarnessPreparation::Failed { .. }));
+        let facts = state.facts();
+        let now_ms = epoch_millis();
+        if state.has_running_turn_or_retry()
+            || !matches!(
+                state.execution,
+                RelayExecutionState::Idle | RelayExecutionState::Closed
+            )
+            || !state.tools_in_flight.is_empty()
+            || state.clear_context_started_at_ms.is_some()
+            || state.steering.is_some()
+            || state.authentication_retry_intent.is_some()
+            || state.retry_assessment_pending
+            || self.in_place_harness_restart_in_flight.is_some()
+            || self.session_setup
+            || !self.kimi_task_settlements_pending.is_empty()
+            || facts.goal_pending_resume
+            || facts.goal_decision
+            || mj_core::activity::turn_imminent(&facts, now_ms)
+            || (!prep_failed && facts.acp_ready == Some(false))
+        {
+            return Some(R::RunningOrStartingTurn);
+        }
+        let count = state.background_commands.len()
+            + state.native_agent_count
+            + state.active_agent_terminals.len()
+            + state.active_user_shells.len();
+        if count > 0 {
+            return Some(R::BackgroundTask {
+                detail: format!("{count} active task(s)"),
+            });
+        }
+        if state.background_work_known == Some(false)
+            || (!prep_failed
+                && self.verdict_harness.is_some_and(|h| {
+                    !state.safe_to_replace_for(h, mj_core::activity::WorkerReplacement::Other)
+                        && matches!(
+                            mj_core::activity::quiet_at(&facts, now_ms),
+                            mj_core::activity::Quiet::Yes
+                        )
+                }))
+        {
+            return Some(R::UnknownBackgroundWork);
+        }
+        if !state.queued_prompts.is_empty() || facts.queued_commands > 0 {
+            return Some(R::QueuedPrompts {
+                count: state.queued_prompts.len().max(facts.queued_commands),
+            });
+        }
+        let mailbox_keys: std::collections::BTreeSet<_> = state
+            .undelivered_mailbox_event_keys
+            .iter()
+            .chain(
+                self.active_hook_lease
+                    .iter()
+                    .flat_map(|lease| lease.events.iter().map(|event| &event.key)),
+            )
+            .collect();
+        if !mailbox_keys.is_empty() {
+            return Some(R::UndeliveredMailbox {
+                count: mailbox_keys.len(),
+            });
+        }
+        if !prep_failed {
+            return match mj_core::activity::quiet_at(&facts, now_ms) {
+                mj_core::activity::Quiet::Barrier => Some(R::ActiveCheckpointBarrier),
+                mj_core::activity::Quiet::No(_) => Some(R::RunningOrStartingTurn),
+                mj_core::activity::Quiet::Yes => None,
+            };
+        }
+        None
     }
 }

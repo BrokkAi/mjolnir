@@ -1622,7 +1622,7 @@ impl DurableRelay {
         // a checkpoint's own project-memory notice is enqueued while its
         // barrier is admitted and must be deferred by this refusal.
         if matches!(command, RelayCommand::DeliverMailboxEvent { .. })
-            && self.snapshot.checkpoint_barrier.is_some()
+            && (self.snapshot.checkpoint_barrier.is_some() || self.pending_checkpoint_barrier())
         {
             return Ok(Err(relay_protocol_error(
                 RelayErrorCode::InvalidState,

@@ -573,6 +573,9 @@ pub enum RelayRequest {
     ReserveIdle {
         command_id: String,
     },
+    ReserveSuspendIdle {
+        command_id: String,
+    },
     AttachmentPresent {
         reference: crate::attachment::AttachmentRef,
     },
@@ -895,6 +898,7 @@ impl RelayRequest {
             Self::DrainMailbox { .. } => "drain_mailbox",
             Self::AckMailbox { .. } => "ack_mailbox",
             Self::ReserveIdle { .. } => "reserve_idle",
+            Self::ReserveSuspendIdle { .. } => "reserve_suspend_idle",
             Self::InstallPromptContext { .. } => "install_prompt_context",
             Self::PrepareSync { .. } => "prepare_sync",
             Self::ReadSyncRange { .. } => "read_sync_range",
@@ -967,6 +971,7 @@ impl RelayRequest {
             Self::CpuUsage => super::RELAY_CPU_USAGE_PROTOCOL,
             Self::DrainMailbox { .. } | Self::AckMailbox { .. } => 33,
             Self::ReserveIdle { .. } => 21,
+            Self::ReserveSuspendIdle { .. } => super::RELAY_ATOMIC_SUSPEND_PROTOCOL,
             Self::HistoryQuery { query } => query.protocol_requirement().0,
             Self::HistoryRequests | Self::CompleteHistoryRequest { .. } => 16,
             Self::GuardianRequests | Self::CompleteGuardianRequest { .. } => {
@@ -1334,6 +1339,10 @@ pub enum RelayResponsePayload {
     /// `None` means work won the race; no barrier or other mutation occurred.
     IdleReservation {
         ordinal: Option<u64>,
+    },
+    SuspendReservation {
+        ordinal: Option<u64>,
+        refused: Option<SuspendBusyReason>,
     },
     Hello {
         negotiated: u32,
@@ -1882,6 +1891,37 @@ mod project_memory_wire_tests {
 mod response_wire_tests {
     use super::*;
 
+    #[test]
+    fn atomic_suspend_wire_and_protocol_version() {
+        let request = RelayRequest::ReserveSuspendIdle {
+            command_id: "c".into(),
+        };
+        assert_eq!(request.method_name(), "reserve_suspend_idle");
+        assert_eq!(
+            request.minimum_protocol(),
+            super::super::RELAY_ATOMIC_SUSPEND_PROTOCOL
+        );
+        let encoded = serde_json::to_vec(&request).unwrap();
+        assert!(
+            matches!(serde_json::from_slice::<RelayRequest>(&encoded).unwrap(), RelayRequest::ReserveSuspendIdle { command_id } if command_id == "c")
+        );
+        let payload = RelayResponsePayload::SuspendReservation {
+            ordinal: None,
+            refused: Some(SuspendBusyReason::LiveMonitor {
+                count: 1,
+                description: Some("monitor".into()),
+            }),
+        };
+        let encoded = serde_json::to_vec(&payload).unwrap();
+        assert!(matches!(
+            serde_json::from_slice::<RelayResponsePayload>(&encoded).unwrap(),
+            RelayResponsePayload::SuspendReservation {
+                refused: Some(SuspendBusyReason::LiveMonitor { count: 1, .. }),
+                ..
+            }
+        ));
+    }
+
     /// The worker writes `result` before `payload`; another encoder may not.
     /// Both orders decode the same, an unknown field is ignored as the derived
     /// decoder ignored it, and a `result` that contradicts the body is refused.
@@ -1912,5 +1952,48 @@ mod response_wire_tests {
         }
         let contradiction = r#"{"request_id":"r","protocol_version":7,"result":"error","payload":{"type":"idle_reservation","data":{"ordinal":null}}}"#;
         assert!(serde_json::from_str::<RelayResponseEnvelope>(contradiction).is_err());
+    }
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum SuspendBusyReason {
+    LiveMonitor {
+        count: usize,
+        description: Option<String>,
+    },
+    BackgroundTask {
+        detail: String,
+    },
+    UnknownBackgroundWork,
+    RunningOrStartingTurn,
+    QueuedPrompts {
+        count: usize,
+    },
+    UndeliveredMailbox {
+        count: usize,
+    },
+    ReviewInProgress,
+    ActiveCheckpointBarrier,
+}
+impl std::fmt::Display for SuspendBusyReason {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::LiveMonitor { count, description } => write!(
+                f,
+                "{count} live monitor(s){}",
+                description
+                    .as_ref()
+                    .map(|d| format!(": {d}"))
+                    .unwrap_or_default()
+            ),
+            Self::BackgroundTask { detail } => write!(f, "background work: {detail}"),
+            Self::UnknownBackgroundWork => write!(f, "background work inventory is unknown"),
+            Self::RunningOrStartingTurn => write!(f, "a turn is running or starting"),
+            Self::QueuedPrompts { count } => write!(f, "{count} queued prompt(s)"),
+            Self::UndeliveredMailbox { count } => write!(f, "{count} undelivered mailbox event(s)"),
+            Self::ReviewInProgress => write!(f, "a review is in progress"),
+            Self::ActiveCheckpointBarrier => write!(f, "a checkpoint barrier is active"),
+        }
     }
 }

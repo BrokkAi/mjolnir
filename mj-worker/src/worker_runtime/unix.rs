@@ -5225,6 +5225,7 @@ pub(super) async fn serve_client_with_shared_credentials(
                 RelayRequest::Submit { .. }
                     | RelayRequest::SubmitPeerMailbox { .. }
                     | RelayRequest::ReserveIdle { .. }
+                    | RelayRequest::ReserveSuspendIdle { .. }
                     | RelayRequest::ReleaseInPlaceMoveDispatch { .. }
             );
             let hook_activity_changed = matches!(
@@ -5244,16 +5245,17 @@ pub(super) async fn serve_client_with_shared_credentials(
             let attach_preparation = preparation
                 .as_ref()
                 .and_then(|receiver| receiver.borrow().state.clone());
-            let reservation_response = if let RelayRequest::ReserveIdle { command_id } = &envelope.request {
+            let reservation_response = if let RelayRequest::ReserveIdle { command_id } | RelayRequest::ReserveSuspendIdle { command_id } = &envelope.request {
                 use crate::relay::ReserveIdleAntigravityCheck;
                 let command_id = command_id.clone();
                 let request = envelope.clone();
+                let reservation_preparation = attach_preparation.clone();
                 let immediate = relay.write(move |state| {
                     if let Some(body) = state.envelope_rejection(&request) {
                         Some(RelayResponseEnvelope { request_id: request.request_id.clone(), protocol_version: request.protocol_version, body })
-                    } else { match state.reserve_idle_antigravity_check(&command_id) {
-                        ReserveIdleAntigravityCheck::ProceedDirectly => Some(state.handle(request)),
-                        ReserveIdleAntigravityCheck::RejectNow => Some(state.reserve_idle_after_antigravity_refresh(request, None)),
+                    } else { match state.reserve_idle_antigravity_check(&command_id, matches!(request.request, RelayRequest::ReserveSuspendIdle { .. }), reservation_preparation.as_ref()) {
+                        ReserveIdleAntigravityCheck::ProceedDirectly => Some(state.handle_with_preparation(request, None, reservation_preparation)),
+                        ReserveIdleAntigravityCheck::RejectNow => Some(state.reserve_idle_after_antigravity_refresh(request, None, reservation_preparation)),
                         ReserveIdleAntigravityCheck::RefreshFirst => None,
                     } }
                 }).await;
@@ -5263,7 +5265,8 @@ pub(super) async fn serve_client_with_shared_credentials(
                         if tx.send(reply).await.is_ok() { result.await.ok().flatten() } else { None }
                     } else { None };
                     let request = envelope.clone();
-                    Some(relay.write(move |relay| relay.reserve_idle_after_antigravity_refresh(request, synced_epoch)).await)
+                    let reservation_preparation = attach_preparation.clone();
+                    Some(relay.write(move |relay| relay.reserve_idle_after_antigravity_refresh(request, synced_epoch, reservation_preparation)).await)
                 }
             } else { None };
             let result = if let Some(response) = reservation_response { Ok(response) }
@@ -5334,6 +5337,7 @@ pub(super) async fn serve_client_with_shared_credentials(
                     payload: RelayResponsePayload::Accepted { .. }
                         | RelayResponsePayload::PeerMailboxAccepted { .. }
                         | RelayResponsePayload::IdleReservation { ordinal: Some(_) }
+                        | RelayResponsePayload::SuspendReservation { ordinal: Some(_), .. }
                         | RelayResponsePayload::InPlaceMoveDispatchReleased
                 }
             );
