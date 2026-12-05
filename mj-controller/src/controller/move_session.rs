@@ -2558,13 +2558,13 @@ impl Controller {
         executor: &(impl CommandExecutor + Sync),
     ) -> Result<MoveOutcome> {
         let id = &operation.selection.session_id;
+        let latest =
+            crate::database::load_session_record(id)?.context("Move session disappeared")?;
         let record = self
             .state
             .sessions
             .get_mut(id)
-            .context("Move outcome session is missing")?;
-        let latest =
-            crate::database::load_session_record(id)?.context("Move session disappeared")?;
+            .context("Move session missing from controller")?;
         record.state = latest.state;
         let committed_parked_boot = operation.phase == MovePhase::DestinationStarting
             && latest.state == SessionState::Running;
