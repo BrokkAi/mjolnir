@@ -186,6 +186,9 @@ pub enum Event {
     DestinationReady,
     SourceRetired,
     QueueAdmitted,
+    Completed,
+    SettledCancellation,
+    Failed { cancelled: bool },
 }
 
 pub fn step(operation: &mut crate::state::MoveOperation, event: Event) {
@@ -198,6 +201,25 @@ pub fn step(operation: &mut crate::state::MoveOperation, event: Event) {
         }
         Event::SourceRetired => operation.phase = MovePhase::SourceRetired,
         Event::QueueAdmitted => operation.phase = MovePhase::QueueAdmitted,
+        Event::Completed => {
+            operation.phase = MovePhase::Completed;
+            operation.error = None;
+        }
+        Event::SettledCancellation => {
+            operation.cancellation_requested = true;
+            operation.phase = MovePhase::Cancelled;
+            operation.error = None;
+        }
+        Event::Failed { cancelled } => {
+            if !(operation.in_place && operation.phase == MovePhase::DispatchReleased) {
+                operation.phase = if cancelled {
+                    MovePhase::Cancelled
+                } else {
+                    MovePhase::Failed
+                };
+            }
+            operation.cancellation_requested = cancelled;
+        }
     }
 }
 

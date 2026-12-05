@@ -2749,8 +2749,10 @@ impl Controller {
         let mut released_handoffs = Vec::new();
         let (status, error, recovery) = match result {
             Ok(()) => {
-                operation.phase = MovePhase::Completed;
-                operation.error = None;
+                mj_core::state::move_machine::step(
+                    operation,
+                    mj_core::state::move_machine::Event::Completed,
+                );
                 if last_error
                     .as_deref()
                     .is_some_and(|error| error.starts_with(mj_core::state::MOVE_FAILURE_PREFIX))
@@ -2761,9 +2763,10 @@ impl Controller {
             }
             Err(error) => {
                 if let Some(message) = &settled_cancellation {
-                    operation.cancellation_requested = true;
-                    operation.phase = MovePhase::Cancelled;
-                    operation.error = None;
+                    mj_core::state::move_machine::step(
+                        operation,
+                        mj_core::state::move_machine::Event::SettledCancellation,
+                    );
                     if last_error
                         .as_deref()
                         .is_some_and(|error| error.starts_with(mj_core::state::MOVE_FAILURE_PREFIX))
@@ -2790,14 +2793,10 @@ impl Controller {
                     // `DispatchReleased` is post-commit for an in-place Move: keep
                     // its durable phase when the worker is disconnected so later
                     // recovery (and fresh worker attach) retries releasing the hold.
-                    if !(operation.in_place && operation.phase == MovePhase::DispatchReleased) {
-                        operation.phase = if cancelled {
-                            MovePhase::Cancelled
-                        } else {
-                            MovePhase::Failed
-                        };
-                    }
-                    operation.cancellation_requested = cancelled;
+                    mj_core::state::move_machine::step(
+                        operation,
+                        mj_core::state::move_machine::Event::Failed { cancelled },
+                    );
                     released_handoffs = forget_unsealed_move_archives(
                         operation,
                         matches!(
