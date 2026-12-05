@@ -1871,6 +1871,23 @@ pub(crate) fn registered_worktree_paths_scoped(
     repository: &Path,
     scope: WorktreeScope,
 ) -> Result<Vec<PathBuf>> {
+    registered_worktree_paths(runner, repository, scope, true)
+}
+
+pub(crate) fn registered_worktree_paths_for_notices(
+    runner: &dyn GitCommandRunner,
+    repository: &Path,
+    scope: WorktreeScope,
+) -> Result<Vec<PathBuf>> {
+    registered_worktree_paths(runner, repository, scope, false)
+}
+
+fn registered_worktree_paths(
+    runner: &dyn GitCommandRunner,
+    repository: &Path,
+    scope: WorktreeScope,
+    filter_external: bool,
+) -> Result<Vec<PathBuf>> {
     let top_level = fs::canonicalize(repository)
         .with_context(|| format!("resolve {}", repository.display()))?;
     let (_, common_directory) = git_directories(runner, repository)?;
@@ -1940,16 +1957,32 @@ pub(crate) fn registered_worktree_paths_scoped(
         git_failure("list linked worktrees", &listed)
     );
     let mut paths = Vec::new();
-    for line in listed.stdout.split(|byte| *byte == delimiter) {
-        let Some(path) = line.strip_prefix(b"worktree ") else {
-            continue;
-        };
-        let path = if delimiter == b'\n' {
-            unquote_git_path(path)?
-        } else {
-            mj_core::path_input::from_git_bytes(path)?
-        };
-        paths.push(path);
+    let mut stanza_path: Option<PathBuf> = None;
+    let mut locked = false;
+    for line in listed
+        .stdout
+        .split(|byte| *byte == delimiter)
+        .chain(std::iter::once(&[][..]))
+    {
+        if line.is_empty() {
+            if let Some(path) = stanza_path.take()
+                && (!filter_external
+                    || path.starts_with(repository)
+                    || path.starts_with(&top_level)
+                    || (scope != WorktreeScope::InCloneOnly && !locked))
+            {
+                paths.push(path);
+            }
+            locked = false;
+        } else if let Some(path) = line.strip_prefix(b"worktree ") {
+            stanza_path = Some(if delimiter == b'\n' {
+                unquote_git_path(path)?
+            } else {
+                mj_core::path_input::from_git_bytes(path)?
+            });
+        } else if line == b"locked" || line.starts_with(b"locked ") {
+            locked = true;
+        }
     }
     Ok(paths)
 }
@@ -4341,6 +4374,64 @@ fn push_remote(
 #[cfg(test)]
 mod review_record_tests {
     use super::*;
+
+    // Hard-won: #1762: a locked external worktree can have an inaccessible parent.
+    #[cfg(unix)]
+    #[test]
+    fn worktree_locked_external_inaccessible_parent_is_skipped() {
+        use std::os::unix::fs::PermissionsExt;
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("repo");
+        let parent = temp.path().join("parent");
+        fs::create_dir(&root).unwrap();
+        fs::create_dir(&parent).unwrap();
+        git_bytes(&SystemGit, &root, ["init", "-q"], &[], "init").unwrap();
+        git_bytes(
+            &SystemGit,
+            &root,
+            [
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.test",
+                "commit",
+                "--allow-empty",
+                "-m",
+                "initial",
+            ],
+            &[],
+            "commit",
+        )
+        .unwrap();
+        let outside = parent.join("locked-wt");
+        for verb in ["add", "lock"] {
+            let output = SystemGit
+                .run(
+                    &root,
+                    &GitCommand {
+                        arguments: vec!["worktree".into(), verb.into(), outside.as_os_str().into()],
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+            assert_eq!(output.status, 0);
+        }
+        fs::set_permissions(&parent, fs::Permissions::from_mode(0o000)).unwrap();
+        let accessible = fs::canonicalize(&outside).is_ok();
+        let result = if accessible {
+            None
+        } else {
+            Some(discover_linked_worktrees_scoped(
+                &SystemGit,
+                &root,
+                WorktreeScope::IncludeExternalRoot,
+            ))
+        };
+        fs::set_permissions(&parent, fs::Permissions::from_mode(0o700)).unwrap();
+        if let Some(result) = result {
+            assert!(result.unwrap().is_empty());
+        }
+    }
 
     // Hard-won: #1762: locked external worktrees do not require legacy Git to represent their paths.
     #[cfg(unix)]

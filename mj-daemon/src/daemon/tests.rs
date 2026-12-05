@@ -20549,10 +20549,17 @@ async fn dead_borrower_suspend_case(name: &str, initial: SessionState, recovery:
     child.target = Some(Box::new(mj_core::state::TargetLocator::LocalBare {
         worker_root: root.path().join(id),
     }));
-    mj_controller::database::save_subagent_session(&child, &runtime_test_subagent(id, parent_id))
+    if name == "suspend_dead_error_owner" {
+        mj_controller::database::save_session(&child).unwrap();
+    } else {
+        mj_controller::database::save_subagent_session(
+            &child,
+            &runtime_test_subagent(id, parent_id),
+        )
         .unwrap();
+    }
     let channels = mj_controller::session_manager::spawn_session_manager().unwrap();
-    if initial != SessionState::Disconnected {
+    if initial != SessionState::Disconnected && name != "suspend_dead_error_owner" {
         channels
             .targets
             .send(vec![mj_controller::session_manager::RelaySessionTarget {
@@ -20582,6 +20589,18 @@ async fn dead_borrower_suspend_case(name: &str, initial: SessionState, recovery:
     let result = tokio::time::timeout(Duration::from_secs(10), async {
         if recovery {
             state.recover_suspension(id.into()).await.map(|_| ())
+        } else if name == "suspend_dead_error_owner" {
+            state
+                .suspend_session_with_consent(
+                    id.into(),
+                    mj_core::suspend_consent::SuspendConsent {
+                        without_checkpoint: true,
+                        confirm_no_checkpoint: true,
+                        ..Default::default()
+                    },
+                )
+                .await
+                .map(|_| ())
         } else {
             state.suspend_session(id.into()).await.map(|_| ())
         }
@@ -22112,7 +22131,7 @@ async fn atomic_suspend_stand_in_case(name: &'static str, scenario: &str) {
     let reservation_connection = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let sync_connection = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let listener = tokio::net::UnixListener::bind(root.join("control.sock")).unwrap();
-    let monitor = scenario == "monitor" || scenario == "borrow-monitor";
+    let monitor = matches!(scenario, "monitor" | "borrow-monitor" | "error-monitor");
     let server = mj_core::runtime::spawn({
         let held = held.clone();
         let reserves = reserves.clone();
@@ -22244,6 +22263,17 @@ async fn atomic_suspend_stand_in_case(name: &'static str, scenario: &str) {
         &["clone", remote.to_str().unwrap(), clone.to_str().unwrap()],
     );
     std::fs::write(clone.join("not-consented.txt"), "local work").unwrap();
+    if scenario == "unreadable" {
+        use std::os::unix::fs::PermissionsExt;
+        let file = clone.join("not-consented.txt");
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o000)).unwrap();
+        if std::fs::File::open(&file).is_ok() {
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+            server.abort();
+            return;
+        }
+    }
+
     let mut record = mj_controller::controller::test_support::checkpoint_test_session(ID);
     record.target_template_id = "local".into();
     record.target = Some(Box::new(mj_core::state::TargetLocator::LocalBare {
@@ -22277,6 +22307,9 @@ async fn atomic_suspend_stand_in_case(name: &'static str, scenario: &str) {
         let relation = runtime_test_subagent(ID, &parent.id);
         mj_controller::database::save_subagent_session(&record, &relation).unwrap();
     } else {
+        if scenario == "error-monitor" {
+            record.state = SessionState::Error;
+        }
         mj_controller::database::save_session(&record).unwrap();
     }
     let script = format!(
@@ -22351,13 +22384,45 @@ async fn atomic_suspend_stand_in_case(name: &'static str, scenario: &str) {
     if scenario == "startup" || scenario == "late-mail" {
         *SUSPEND_BEFORE_ENQUEUE_HOOK.lock().unwrap() = Some((reached.clone(), resume.clone()));
     }
+    let shown = if scenario == "unreadable" {
+        let preflight = Controller::load()
+            .unwrap()
+            .suspend_preflight(
+                ID,
+                false,
+                false,
+                false,
+                &mj_controller::targets::ProcessExecutor,
+            )
+            .unwrap();
+        let items: Vec<_> = preflight
+            .untracked
+            .into_iter()
+            .map(|item| mj_core::suspend_consent::UntrackedItem::Path {
+                checkout: item.checkout,
+                path: item.path,
+                identity: item.identity,
+            })
+            .collect();
+        assert!(
+            items
+                .iter()
+                .any(mj_core::suspend_consent::UntrackedItem::has_unreadable_identity)
+        );
+        mj_core::suspend_consent::UntrackedConsent::Shown(items)
+    } else {
+        Default::default()
+    };
     let consent = mj_core::suspend_consent::SuspendConsent {
+        discard_untracked: shown,
         without_checkpoint: scenario == "startup"
             || scenario == "closing"
-            || scenario == "late-mail",
+            || scenario == "late-mail"
+            || scenario == "error-monitor",
         confirm_no_checkpoint: scenario == "startup"
             || scenario == "closing"
-            || scenario == "late-mail",
+            || scenario == "late-mail"
+            || scenario == "error-monitor",
         interrupt: scenario == "interrupt",
         ..Default::default()
     };
@@ -22518,7 +22583,7 @@ async fn atomic_suspend_stand_in_case(name: &'static str, scenario: &str) {
                     .is_some()
             );
         }
-        "monitor" | "borrow-monitor" => assert!(
+        "monitor" | "borrow-monitor" | "error-monitor" => assert!(
             message.contains("fixture monitor") && message.contains("--interrupt"),
             "{message}"
         ),
@@ -22526,11 +22591,13 @@ async fn atomic_suspend_stand_in_case(name: &'static str, scenario: &str) {
     }
     assert_eq!(
         mj_controller::database::load_session_state(ID).unwrap(),
-        Some(if scenario == "borrow-monitor" {
-            SessionState::Error
-        } else {
-            SessionState::Running
-        })
+        Some(
+            if scenario == "borrow-monitor" || scenario == "error-monitor" {
+                SessionState::Error
+            } else {
+                SessionState::Running
+            }
+        )
     );
     assert!(
         !stop_marker.exists(),
@@ -22541,7 +22608,7 @@ async fn atomic_suspend_stand_in_case(name: &'static str, scenario: &str) {
     } else {
         assert_eq!(reserves.load(Ordering::SeqCst), 1);
     }
-    if scenario == "monitor" || scenario == "borrow-monitor" {
+    if matches!(scenario, "monitor" | "borrow-monitor" | "error-monitor") {
         handle.sync_now().await.unwrap();
         let reserved_on = reservation_connection.load(Ordering::SeqCst);
         assert_ne!(reserved_on, 0);
@@ -22643,6 +22710,31 @@ async fn close_interrupt_still_requires_untracked_consent() {
     atomic_suspend_stand_in_case(
         "close_interrupt_still_requires_untracked_consent",
         "interrupt",
+    )
+    .await;
+}
+
+// Hard-won: #1765: an owning Error session must reserve its live worker before suspension.
+#[cfg(unix)]
+#[tokio::test]
+async fn suspend_error_owner_refuses_live_monitor() {
+    atomic_suspend_stand_in_case("suspend_error_owner_refuses_live_monitor", "error-monitor").await;
+}
+
+// Hard-won: #1765: an Error owner with a confirmed-dead worker can suspend.
+#[cfg(unix)]
+#[tokio::test]
+async fn suspend_dead_error_owner() {
+    dead_borrower_suspend_case("suspend_dead_error_owner", SessionState::Error, false).await;
+}
+
+// Hard-won: #1765: shown unreadable consent refuses before Closing or worker stop.
+#[cfg(unix)]
+#[tokio::test]
+async fn suspend_unreadable_shown_consent_refuses_before_stop() {
+    atomic_suspend_stand_in_case(
+        "suspend_unreadable_shown_consent_refuses_before_stop",
+        "unreadable",
     )
     .await;
 }

@@ -504,12 +504,25 @@ impl RuntimeState {
                             accepted.send_replace(Some(Ok(())));
                             return Ok(DaemonLifecycleResult::Done);
                         }
+                        if controller.state.sessions.get(&session_id).is_some_and(|session| session.state == SessionState::Error) {
+                            let id = session_id.clone();
+                            let operation = blocking(move || mj_controller::database::load_move_operation(&id)).await?;
+                            if operation.as_ref().is_some_and(mj_controller::controller::move_session::is_unsealed_cancelled_move) {
+                                let executor = DaemonStageReportingExecutor::new(control.executor(), state.clone(), session_id.clone());
+                                executor.begin_resumable_work()?;
+                                let preflight = Box::pin(controller.settle_superseded_move_for_close(
+                                    &session_admission, &session_id, &executor, &state.session_manager,
+                                    None, mj_controller::controller::lifecycle::SuspendSettlement::Suspend,
+                                )).await;
+                                executor.end_resumable_work("preflight cancelled Move before close")?;
+                                preflight?;
+                            }
+                        }
                         let record = controller
                             .state
                             .sessions
                             .get(&session_id)
                             .context("unknown session")?;
-                        let borrowed_child = !owns_environment && controller.state.subagents.contains_key(&session_id);
                         // Closing durably records admission; recovery finishes teardown without
                         // re-running fresh idle admission.
                         let fresh_admission = !consent.interrupt
@@ -524,9 +537,9 @@ impl RuntimeState {
                             if blocking(move || mj_controller::database::session_has_undelivered_mailbox_events(&id)).await? {
                                 return Err(mj_core::refusal::Refusal::precondition("cannot suspend: session has undelivered mailbox events; retry later or pass --interrupt").into());
                             }
-                            let needs_worker = record.target.is_some() && (matches!(record.state, SessionState::Running | SessionState::Disconnected | SessionState::Checkpointing) || (borrowed_child && record.state == SessionState::Error));
+                            let needs_worker = record.target.is_some() && matches!(record.state, SessionState::Running | SessionState::Disconnected | SessionState::Checkpointing | SessionState::Error);
                             if needs_worker {
-                                match mj_controller::controller::checkpoint::reserve_suspend_idle(&session_admission, &state.session_manager, &session_id, record.state == SessionState::Disconnected).await {
+                                match mj_controller::controller::checkpoint::reserve_suspend_idle(&session_admission, &state.session_manager, &session_id, matches!(record.state, SessionState::Disconnected | SessionState::Error)).await {
                                     Ok(reservation) => held_reservation = Some(reservation),
                                     Err(error) => {
                                         let confirmed_dead = if mj_controller::session_manager::worker_connect_needs_restart(&error) || error.downcast_ref::<mj_controller::controller::checkpoint::SuspendActorUnavailable>().is_some() {
@@ -554,20 +567,6 @@ impl RuntimeState {
                                 if blocking(move || mj_controller::database::session_has_undelivered_mailbox_events(&id)).await? {
                                     return Err(mj_core::refusal::Refusal::precondition("cannot suspend: session has undelivered mailbox events; retry later or pass --interrupt").into());
                                 }
-                            }
-                        }
-                        if controller.state.sessions.get(&session_id).is_some_and(|session| session.state == SessionState::Error) {
-                            let id = session_id.clone();
-                            let operation = blocking(move || mj_controller::database::load_move_operation(&id)).await?;
-                            if operation.as_ref().is_some_and(mj_controller::controller::move_session::is_unsealed_cancelled_move) {
-                                let executor = DaemonStageReportingExecutor::new(control.executor(), state.clone(), session_id.clone());
-                                executor.begin_resumable_work()?;
-                                let preflight = Box::pin(controller.settle_superseded_move_for_close(
-                                    &session_admission, &session_id, &executor, &state.session_manager,
-                                    None, mj_controller::controller::lifecycle::SuspendSettlement::Suspend,
-                                )).await;
-                                executor.end_resumable_work("preflight cancelled Move before close")?;
-                                preflight?;
                             }
                         }
                         let record = controller.state.sessions.get(&session_id).context("unknown session")?;

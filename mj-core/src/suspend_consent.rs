@@ -1,6 +1,9 @@
 //! Typed suspend/move consent and preflight contracts shared across the
 //! checkpoint engine, daemon wire protocol, store, CLI, TUI, and web viewer.
 
+/// Prefix marking fallback metadata identities for unreadable untracked files.
+pub const UNREADABLE_IDENTITY_PREFIX: &str = "unreadable:";
+
 /// Shared hint token for suspend refusals that explicit interrupt consent bypasses.
 pub const INTERRUPT_REFUSAL_HINT: &str = "pass --interrupt";
 
@@ -65,6 +68,19 @@ pub enum UntrackedItem {
     },
 }
 
+impl UntrackedItem {
+    pub fn has_unreadable_identity(&self) -> bool {
+        match self {
+            Self::Path { identity, .. }
+            | Self::NestedRepository { identity, .. }
+            | Self::KeepDirFile { identity, .. } => {
+                identity.as_str().starts_with(UNREADABLE_IDENTITY_PREFIX)
+            }
+            Self::Stash { .. } => false,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub enum UntrackedConsent {
     #[default]
@@ -82,7 +98,9 @@ impl UntrackedConsent {
         match self {
             Self::None => false,
             Self::Any => true,
-            Self::Shown(items) => items.iter().any(|shown| shown == item),
+            Self::Shown(items) => {
+                !item.has_unreadable_identity() && items.iter().any(|shown| shown == item)
+            }
         }
     }
 }
@@ -702,5 +720,49 @@ mod tests {
             )
             .is_err()
         );
+    }
+}
+
+#[cfg(test)]
+mod unreadable_consent_tests {
+    use super::*;
+
+    // Hard-won: #1765: shown consent cannot authorize an unverifiable identity.
+    #[test]
+    fn suspend_consent_unreadable_identities_require_any() {
+        for identity in ["unreadable:missing", "readable"] {
+            let make = || {
+                (
+                    CheckoutKey::default(),
+                    PathBuf::from("file"),
+                    FileIdentity::new(identity.into()),
+                )
+            };
+            let (checkout, path, identity_value) = make();
+            let a = UntrackedItem::Path {
+                checkout,
+                path,
+                identity: identity_value,
+            };
+            let (checkout, path, identity_value) = make();
+            let b = UntrackedItem::NestedRepository {
+                checkout,
+                path,
+                identity: identity_value,
+            };
+            let (checkout, path, identity_value) = make();
+            let c = UntrackedItem::KeepDirFile {
+                checkout,
+                path,
+                identity: identity_value,
+            };
+            for item in [a, b, c] {
+                assert!(UntrackedConsent::Any.covers(&item));
+                assert_eq!(
+                    UntrackedConsent::Shown(vec![item.clone()]).covers(&item),
+                    identity == "readable"
+                );
+            }
+        }
     }
 }

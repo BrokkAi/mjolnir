@@ -75,7 +75,7 @@ pub fn file_identity(metadata: &fs::Metadata) -> Result<FileIdentity> {
     Ok(FileIdentity::new(identity.finalize().to_hex().to_string()))
 }
 
-const UNREADABLE_IDENTITY_PREFIX: &str = "unreadable:";
+use mj_core::suspend_consent::UNREADABLE_IDENTITY_PREFIX;
 
 /// Identify the content and relevant permissions a user consented to discard.
 pub fn untracked_file_identity(path: &Path, metadata: &fs::Metadata) -> Result<FileIdentity> {
@@ -1484,24 +1484,6 @@ fn relative_submodule_url(base: &str, relative: &str, checkout: &Path) -> Result
     Ok(format!("{base}{separator}{suffix}"))
 }
 
-fn item_identity_unreadable(item: &UntrackedItem) -> bool {
-    match item {
-        UntrackedItem::Path { identity, .. }
-        | UntrackedItem::NestedRepository { identity, .. }
-        | UntrackedItem::KeepDirFile { identity, .. } => {
-            identity.as_str().starts_with(UNREADABLE_IDENTITY_PREFIX)
-        }
-        UntrackedItem::Stash { .. } => false,
-    }
-}
-
-fn untracked_covered(consent: &UntrackedConsent, item: &UntrackedItem) -> bool {
-    match consent {
-        UntrackedConsent::None => false,
-        UntrackedConsent::Any => true,
-        UntrackedConsent::Shown(items) => !item_identity_unreadable(item) && items.contains(item),
-    }
-}
 fn check_stash_consent(
     runner: &dyn GitCommandRunner,
     checkout: &Path,
@@ -1517,7 +1499,7 @@ fn check_stash_consent(
                 commit: entry.commit.clone(),
                 message: entry.message.clone(),
             };
-            if !untracked_covered(consent, &item) {
+            if !consent.covers(&item) {
                 missing.push(item);
             }
         }
@@ -1734,7 +1716,7 @@ fn check_consent_inputs(raw: bool, inputs: ConsentInputs, consent: &CaptureConse
     if raw {
         return Ok(());
     }
-    untracked.retain(|entry| !untracked_covered(&consent.untracked, entry));
+    untracked.retain(|entry| !consent.untracked.covers(entry));
     ensure!(untracked.is_empty(), SnapshotRefused::Untracked(untracked));
     for operation in operations {
         let covered = match &consent.operations {
@@ -2828,7 +2810,8 @@ pub fn capture_live_workspace_snapshot_with_cutoff(
         }
     }
     let root = fs::canonicalize(checkout)?;
-    for path in crate::archive::git::registered_worktree_paths_scoped(runner, checkout, scope)? {
+    for path in crate::archive::git::registered_worktree_paths_for_notices(runner, checkout, scope)?
+    {
         let resolved = fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
         if !path.starts_with(checkout)
             && !resolved.starts_with(&root)
@@ -6077,7 +6060,7 @@ mod tests {
                 }
             }));
             assert!(!items.is_empty());
-            assert!(items.iter().any(item_identity_unreadable));
+            assert!(items.iter().any(UntrackedItem::has_unreadable_identity));
             let capture = |untracked| {
                 capture_workspace_snapshot(
                     &FileGit,
