@@ -1575,6 +1575,10 @@ fn hold_repair_is_serialized_with_move_model() {
 struct CompositeState {
     stage: u8, // capture, transfer, restore, ready, owns, retired, admitted, done, cancelled, retry
     source_running: bool,
+    source_reachable: bool,
+    source_partition_seen: bool,
+    destination_reachable: bool,
+    destination_partition_seen: bool,
     destination_running: bool,
     destination_owned: bool,
     queue_started: bool,
@@ -1599,6 +1603,10 @@ struct CompositeState {
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum CompositeAction {
+    SourceUnreachable,
+    SourceReachable,
+    DestinationUnreachable,
+    DestinationReachable,
     Capture,
     CaptureFails,
     Transfer,
@@ -1669,6 +1677,10 @@ impl Model for CompositeModel {
         vec![CompositeState {
             stage: 0,
             source_running: true,
+            source_reachable: true,
+            source_partition_seen: false,
+            destination_reachable: true,
+            destination_partition_seen: false,
             destination_running: false,
             destination_owned: false,
             queue_started: false,
@@ -1693,9 +1705,23 @@ impl Model for CompositeModel {
         }]
     }
     fn actions(&self, s: &Self::State, actions: &mut Vec<Self::Action>) {
+        if !s.source_reachable {
+            actions.push(CompositeAction::SourceReachable);
+        }
+        if !s.destination_reachable {
+            actions.push(CompositeAction::DestinationReachable);
+        }
         if s.recovering {
-            actions.push(CompositeAction::Recover);
+            if s.source_reachable && s.destination_reachable {
+                actions.push(CompositeAction::Recover);
+            }
             return;
+        }
+        if !s.source_partition_seen && s.stage < 3 {
+            actions.push(CompositeAction::SourceUnreachable);
+        }
+        if !s.destination_partition_seen && (1..7).contains(&s.stage) {
+            actions.push(CompositeAction::DestinationUnreachable);
         }
         if !s.crashed && s.stage < 7 {
             actions.push(CompositeAction::Crash);
@@ -1719,22 +1745,26 @@ impl Model for CompositeModel {
             actions.push(CompositeAction::FinishSuspend);
         }
         if s.cancel_requested && s.stage < 4 {
-            actions.push(CompositeAction::CleanupOk);
+            if s.source_reachable && s.destination_reachable {
+                actions.push(CompositeAction::CleanupOk);
+            }
             if s.destination_running {
                 actions.push(CompositeAction::CleanupUncertain);
             }
             return;
         }
         match s.stage {
-            0 => {
+            0 if s.source_reachable => {
                 actions.push(CompositeAction::Capture);
                 actions.push(CompositeAction::CaptureFails);
             }
-            1 => actions.push(CompositeAction::Transfer),
-            2 => actions.push(CompositeAction::Ready),
-            3 => actions.push(CompositeAction::Commit),
-            4 => actions.push(CompositeAction::Retire),
-            5 => {
+            1 if s.source_reachable && s.destination_reachable => {
+                actions.push(CompositeAction::Transfer)
+            }
+            2 if s.destination_reachable => actions.push(CompositeAction::Ready),
+            3 if s.destination_reachable => actions.push(CompositeAction::Commit),
+            4 if s.source_reachable => actions.push(CompositeAction::Retire),
+            5 if s.destination_reachable => {
                 actions.push(CompositeAction::Queue);
                 if !s.queue_ack_lost {
                     actions.push(CompositeAction::QueueAckLost);
@@ -1748,6 +1778,16 @@ impl Model for CompositeModel {
         let mut n = s.clone();
         let mut op = Self::operation(s);
         match action {
+            CompositeAction::SourceUnreachable => {
+                n.source_reachable = false;
+                n.source_partition_seen = true;
+            }
+            CompositeAction::SourceReachable => n.source_reachable = true,
+            CompositeAction::DestinationUnreachable => {
+                n.destination_reachable = false;
+                n.destination_partition_seen = true;
+            }
+            CompositeAction::DestinationReachable => n.destination_reachable = true,
             CompositeAction::Capture => {
                 n.source_running = false;
                 step(&mut op, Event::CapturePublished);
@@ -1961,6 +2001,8 @@ fn composed_destination_changed_after_queue_start_mutant() {
 struct InPlaceState {
     stage: u8, // unfenced, held, committed, handoff, releasing, completed, retry
     hold: bool,
+    reachable: bool,
+    partition_seen: bool,
     worker_reloaded: bool,
     worker_failed: bool,
     destination_applied: bool,
@@ -1981,6 +2023,8 @@ struct InPlaceState {
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum InPlaceAction {
+    Unreachable,
+    Reachable,
     Acquire,
     AcquireAckLost,
     RecordHold,
@@ -2054,6 +2098,8 @@ impl Model for InPlaceModel {
         vec![InPlaceState {
             stage: 0,
             hold: false,
+            reachable: true,
+            partition_seen: false,
             worker_reloaded: false,
             worker_failed: false,
             destination_applied: false,
@@ -2074,12 +2120,20 @@ impl Model for InPlaceModel {
         }]
     }
     fn actions(&self, s: &Self::State, actions: &mut Vec<Self::Action>) {
+        if !s.reachable {
+            actions.push(InPlaceAction::Reachable);
+        }
         if s.recovering {
-            actions.push(InPlaceAction::Recover);
+            if s.reachable {
+                actions.push(InPlaceAction::Recover);
+            }
             if !s.new_store {
                 actions.push(InPlaceAction::RecreateStore);
             }
             return;
+        }
+        if !s.partition_seen && s.stage < 5 {
+            actions.push(InPlaceAction::Unreachable);
         }
         if !s.crashed && (s.stage < 5 || s.stage == 8) {
             actions.push(InPlaceAction::Crash);
@@ -2092,6 +2146,9 @@ impl Model for InPlaceModel {
         }
         if s.restart_waiting && !s.restart_done && matches!(s.stage, 5 | 6) {
             actions.push(InPlaceAction::FinishRestart);
+        }
+        if !s.reachable {
+            return;
         }
         match s.stage {
             0 if !s.hold => {
@@ -2125,6 +2182,11 @@ impl Model for InPlaceModel {
         let mut n = s.clone();
         let mut op = Self::operation(s);
         match action {
+            InPlaceAction::Unreachable => {
+                n.reachable = false;
+                n.partition_seen = true;
+            }
+            InPlaceAction::Reachable => n.reachable = true,
             InPlaceAction::Acquire | InPlaceAction::AcquireAckLost => {
                 n.hold = true;
                 n.child_admission_closed = true;
