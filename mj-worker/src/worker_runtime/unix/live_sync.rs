@@ -197,10 +197,6 @@ pub(super) fn prepare(
                         repository.cutoff,
                         required,
                     )?;
-                anyhow::ensure!(
-                    !required || !snapshot.remote_refs_stale,
-                    "the origin observed at acceptance is unreachable"
-                );
                 Ok((Some(snapshot), subdirectory, checkout))
             }) {
                 Ok((None, _, checkout)) => GitCapture::Retained { checkout },

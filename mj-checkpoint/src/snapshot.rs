@@ -1657,7 +1657,6 @@ fn check_consent_inputs(raw: bool, inputs: ConsentInputs, consent: &CaptureConse
 pub(crate) struct OriginExclusions {
     pub objects: Vec<String>,
     pub stale: bool,
-    pub missing: bool,
     pub notice: Option<String>,
 }
 fn refspec_suffix(pattern: &str, reference: &str) -> Option<String> {
@@ -1793,7 +1792,6 @@ fn origin_exclusions(
     refs: &BTreeMap<String, String>,
     skip_shared_source_refs: &(bool, BTreeSet<String>),
     fetch_missing: bool,
-    strict: bool,
 ) -> Result<OriginExclusions> {
     let fallback = origin_tracking_objects(runner, checkout, refs)?;
     let mut result = remote_objects(
@@ -1810,7 +1808,7 @@ fn origin_exclusions(
         } else {
             "snapshot carries full history because origin was unreachable and no offline refs were available"
         }.to_owned());
-        if fetch_missing && !strict {
+        if fetch_missing {
             result.stale = false;
         }
     }
@@ -1828,7 +1826,6 @@ pub(crate) fn remote_objects(
     let advertised = run_git(runner, checkout, ["ls-remote", remote], &[]);
     let mut objects = Vec::new();
     let mut stale = false;
-    let mut missing_objects = false;
     match advertised {
         Ok(output) if output.status == 0 => {
             let mut tips = Vec::new();
@@ -1883,7 +1880,6 @@ pub(crate) fn remote_objects(
             let unavailable = missing_tips(runner, checkout, &tips)?
                 .into_iter()
                 .collect::<std::collections::BTreeSet<_>>();
-            missing_objects = !unavailable.is_empty();
             // A successful advertisement is authoritative even if downloading
             // a missing tip fails. Stale refs may cover force-pushed-away work.
             objects.extend(tips.into_iter().filter(|tip| !unavailable.contains(tip)));
@@ -1900,7 +1896,6 @@ pub(crate) fn remote_objects(
     Ok(OriginExclusions {
         objects,
         stale,
-        missing: missing_objects,
         notice: None,
     })
 }
@@ -1921,7 +1916,7 @@ pub(crate) fn submodule_selection_has_delta(
             .map(|entry| entry.commit),
     );
     let no_skip = (false, BTreeSet::new());
-    let exclusions = origin_exclusions(runner, checkout, "origin", &refs, &no_skip, true, false)?;
+    let exclusions = origin_exclusions(runner, checkout, "origin", &refs, &no_skip, true)?;
     tips.sort();
     tips.dedup();
     if !missing_tips(runner, checkout, &tips)?.is_empty() {
@@ -1952,7 +1947,7 @@ fn snapshot_exclusions(
     match source {
         ExclusionSource::Origin => {
             let skip_shared = shared_source_skip_refs(runner, checkout, remote, selected_refs)?;
-            origin_exclusions(runner, checkout, remote, refs, &skip_shared, true, false)
+            origin_exclusions(runner, checkout, remote, refs, &skip_shared, true)
         }
         ExclusionSource::Remote(_) => {
             let skip_shared = shared_source_skip_refs(runner, checkout, remote, selected_refs)?;
@@ -1988,7 +1983,6 @@ fn snapshot_exclusions(
             Ok(OriginExclusions {
                 objects,
                 stale: false,
-                missing: false,
                 notice: None,
             })
         }
@@ -2667,8 +2661,17 @@ pub fn capture_live_workspace_snapshot_with_cutoff(
             .context("live capture requires an origin")?,
         )
     };
+    let configured_matches = match (&configured, &origin) {
+        (Some(current), Some(origin)) => {
+            absolute_config_url(checkout, current)? == absolute_config_url(checkout, origin)?
+        }
+        _ => false,
+    };
     let remote = match &origin {
-        Some(_) if (!accepted_origin || origin_override.is_none()) && configured.is_some() => {
+        Some(_)
+            if configured.is_some()
+                && (!accepted_origin || origin_override.is_none() || configured_matches) =>
+        {
             "origin".to_owned()
         }
         Some(origin) => absolute_config_url(checkout, origin)?,
@@ -2691,24 +2694,24 @@ pub fn capture_live_workspace_snapshot_with_cutoff(
         )?
     } else {
         let skip = shared_source_skip_refs(runner, checkout, &remote, &refs)?;
-        origin_exclusions(
-            runner,
-            checkout,
-            &remote,
-            &cut.refs,
-            &skip,
-            accepted_origin,
-            accepted_origin,
-        )?
+        if accepted_origin && remote != "origin" {
+            // Tracking refs can belong to a repointed origin. An unreachable
+            // accepted URL needs a self-contained pack, not those stale refs.
+            remote_objects(runner, checkout, &remote, &[], &skip, false)?
+        } else {
+            origin_exclusions(runner, checkout, &remote, &cut.refs, &skip, false)?
+        }
     };
-    ensure!(
-        !accepted_origin || (!exclusions.stale && !exclusions.missing),
-        "the origin observed at acceptance cannot supply its exclusion refs"
-    );
     let mut notices: Vec<String> = exclusions.notice.clone().into_iter().collect();
     if exclusions.stale {
-        notices
-            .push("Origin was unreachable; exclusions use stale origin tracking refs.".to_owned());
+        notices.push(
+            if accepted_origin && remote != "origin" {
+                "Accepted origin was unreachable; the snapshot carries full history."
+            } else {
+                "Origin was unreachable; exclusions use stale origin tracking refs."
+            }
+            .to_owned(),
+        );
     }
     let root = fs::canonicalize(checkout)?;
     for path in crate::archive::git::registered_worktree_paths(runner, checkout)? {
@@ -5599,6 +5602,56 @@ mod tests {
         )
         .unwrap();
         assert_eq!(changed.origin_url.as_deref(), r.origin.to_str());
+    }
+    #[test]
+    fn live_capture_accepted_origin_handles_offline_repoint_and_unfetched_tips() {
+        let r = Repo::new();
+        r.commit("published work");
+        git(&r.checkout, &["push", "origin", "main"]);
+        let accepted = r.origin.to_string_lossy().into_owned();
+        let upstream = r.temp.path().join("upstream");
+        git(
+            r.temp.path(),
+            &["clone", &accepted, upstream.to_str().unwrap()],
+        );
+        git(&upstream, &["config", "user.name", "Test"]);
+        git(&upstream, &["config", "user.email", "test@example.invalid"]);
+        fs::write(upstream.join("upstream-only"), "new").unwrap();
+        git(&upstream, &["add", "upstream-only"]);
+        git(&upstream, &["commit", "-m", "unfetched"]);
+        git(&upstream, &["push", "origin", "main"]);
+        capture_live_workspace_snapshot_with_cutoff(
+            &FileGit,
+            &r.checkout,
+            &r.temp.path().join("unfetched.pack"),
+            Some(accepted.clone()),
+            None,
+            None,
+            true,
+        )
+        .unwrap();
+
+        let head = git(&r.checkout, &["rev-parse", "HEAD"]);
+        git(
+            &r.checkout,
+            &["remote", "set-url", "origin", "/unrelated-origin"],
+        );
+        fs::rename(&r.origin, r.temp.path().join("offline-origin")).unwrap();
+        let snapshot = capture_live_workspace_snapshot_with_cutoff(
+            &FileGit,
+            &r.checkout,
+            &r.temp.path().join("offline-accepted.pack"),
+            Some(accepted),
+            None,
+            None,
+            true,
+        )
+        .unwrap();
+        assert!(snapshot.prerequisites.is_empty());
+        let restored = r.temp.path().join("offline-restored");
+        git(r.temp.path(), &["init", restored.to_str().unwrap()]);
+        restore_workspace_snapshot(&FileGit, &snapshot, &restored).unwrap();
+        assert_eq!(git(&restored, &["rev-parse", "HEAD"]), head);
     }
     #[test]
     fn live_capture_writer_keeps_pinned_refs() {
