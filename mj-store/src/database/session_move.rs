@@ -578,28 +578,7 @@ pub(super) fn exact_move_close_intent(
     decoded_id == row_id && close_id == Some(row_id)
 }
 
-/// The durable owner of an interrupted Move, shared by startup and intent GC.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum MoveRecoveryOwner {
-    Move,
-    Close,
-}
-
-pub fn move_recovery_owner(
-    state: Option<SessionState>,
-    exact_close_intent: bool,
-) -> Option<MoveRecoveryOwner> {
-    if exact_close_intent {
-        Some(MoveRecoveryOwner::Close)
-    } else if matches!(
-        state,
-        Some(SessionState::Closing | SessionState::Destroying)
-    ) {
-        Some(MoveRecoveryOwner::Move)
-    } else {
-        None
-    }
-}
+pub use mj_core::state::move_machine::{MoveRecoveryOwner, move_recovery_owner};
 
 pub fn load_move_recovery() -> Result<(Vec<MoveOperation>, BTreeSet<String>)> {
     let connection = open_reader(&database_path())?;
