@@ -411,3 +411,49 @@ pub fn outcome_fails_closing_source(
             || (operation.in_place && !operation.queue_admission_started))
         && session_state == SessionState::Closing
 }
+
+/// Recovery after any interrupted source-stop work has settled.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RecoveryContinuation {
+    ResumeCapture,
+    CancelBeforeInterruption,
+    ResumeDestination,
+    AdoptReadyDestination,
+    RollBackDestination,
+    RecoverCapture,
+    ExplicitRetry,
+}
+
+pub fn recovery_continuation(
+    operation: &crate::state::MoveOperation,
+    session_state: SessionState,
+) -> RecoveryContinuation {
+    use crate::state::MovePhase;
+    let source_live = matches!(
+        session_state,
+        SessionState::Running | SessionState::Disconnected
+    );
+    match operation.phase {
+        MovePhase::Capturing
+            if operation.is_active() && source_live && !operation.cancellation_requested =>
+        {
+            RecoveryContinuation::ResumeCapture
+        }
+        MovePhase::Capturing
+            if operation.in_place && source_live && operation.cancellation_requested =>
+        {
+            RecoveryContinuation::CancelBeforeInterruption
+        }
+        MovePhase::DestinationOwns | MovePhase::SourceRetired | MovePhase::QueueAdmitted => {
+            RecoveryContinuation::ResumeDestination
+        }
+        phase if recovery_has_ready_destination(phase, session_state) => {
+            RecoveryContinuation::AdoptReadyDestination
+        }
+        MovePhase::Transferring | MovePhase::Restoring | MovePhase::DestinationStarting => {
+            RecoveryContinuation::RollBackDestination
+        }
+        MovePhase::Capturing => RecoveryContinuation::RecoverCapture,
+        _ => RecoveryContinuation::ExplicitRetry,
+    }
+}

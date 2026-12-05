@@ -3689,14 +3689,9 @@ impl Controller {
                     session = self.state.sessions[&id].clone();
                 }
             }
-            match operation.phase {
-                MovePhase::Capturing
-                    if operation.is_active()
-                        && matches!(
-                            session.state,
-                            SessionState::Running | SessionState::Disconnected
-                        )
-                        && !operation.cancellation_requested =>
+            use mj_core::state::move_machine::RecoveryContinuation;
+            match mj_core::state::move_machine::recovery_continuation(&operation, session.state) {
+                RecoveryContinuation::ResumeCapture =>
                 {
                     let relay = if operation.in_place {
                         MoveSourceRelay::lease(admission, manager, &id).await?
@@ -3713,13 +3708,7 @@ impl Controller {
                     ))
                     .await;
                 }
-                MovePhase::Capturing
-                    if operation.in_place
-                        && matches!(
-                            session.state,
-                            SessionState::Running | SessionState::Disconnected
-                        )
-                        && operation.cancellation_requested =>
+                RecoveryContinuation::CancelBeforeInterruption =>
                 {
                     ensure!(self.state.sessions.contains_key(&id), "move source is missing");
                     if self.source_has_request_queue(&id) {
@@ -3730,16 +3719,14 @@ impl Controller {
                     }
                     bail!("Move was cancelled before source interruption; source retained and sub-agent requests reopened")
                 }
-                MovePhase::DestinationOwns
-                | MovePhase::SourceRetired
-                | MovePhase::QueueAdmitted => {
+                RecoveryContinuation::ResumeDestination => {
                     self.cleanup_move_granted_keys(&mut operation, executor);
                     ensure!(!operation.cancellation_requested, "Move was cancelled; ready destination retained");
                     self.retire_move_source_if_needed(&mut operation, executor)?;
                     restore_move_queue_hold(&operation);
                     self.admit_move_queue(&mut operation, executor).await
                 }
-                phase if mj_core::state::move_machine::recovery_has_ready_destination(phase, session.state) =>
+                RecoveryContinuation::AdoptReadyDestination =>
                 {
                     self.cleanup_move_granted_keys(&mut operation, executor);
                     ensure!(Some(&session.last_profile) == operation.selection.profile_id.as_ref()
@@ -3754,7 +3741,7 @@ impl Controller {
                     ensure!(!operation.cancellation_requested, "Move was cancelled; ready destination retained");
                     self.admit_move_queue(&mut operation, executor).await
                 }
-                MovePhase::Transferring | MovePhase::Restoring | MovePhase::DestinationStarting => {
+                RecoveryContinuation::RollBackDestination => {
                     self.cleanup_move_granted_keys(&mut operation, executor);
                     let previous = operation.recovery_session.clone().context("move lacks its stopped recovery identity; retain resources for inspection")?;
                     if operation.in_place && !operation.cancellation_requested {
@@ -3854,7 +3841,7 @@ impl Controller {
                     };
                     Err(error)
                 }
-                MovePhase::Capturing => {
+                RecoveryContinuation::RecoverCapture => {
                     if matches!(session.state, SessionState::Closing | SessionState::Destroying) {
                         Box::pin(self.recover_move_source_stop(admission, &mut operation, executor, manager)).await?;
                     }
@@ -3884,7 +3871,7 @@ impl Controller {
                         operation.in_place,
                     ))
                 }
-                _ => bail!("Move requires an explicit retry after the daemon restarted"),
+                RecoveryContinuation::ExplicitRetry => bail!("Move requires an explicit retry after the daemon restarted"),
             }
         }.await;
         self.finish_move_result_with_subagent_recovery(admission,

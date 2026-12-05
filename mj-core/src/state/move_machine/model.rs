@@ -454,3 +454,121 @@ fn cancelled_unfenced_move_left_closing_mutant() {
         checker.assert_any_discovery("settled_cancel_not_closing")
     );
 }
+
+#[derive(Clone, Debug, Hash, PartialEq, Eq)]
+struct RecoveryState {
+    phase: u8,
+    ready: bool,
+    crashed: bool,
+    recovered: bool,
+    missing: bool,
+    lost_ready_destination: bool,
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum RecoveryAction {
+    Crash,
+    Recover,
+}
+struct RecoveryModel {
+    mutant: bool,
+}
+impl Model for RecoveryModel {
+    type State = RecoveryState;
+    type Action = RecoveryAction;
+    fn init_states(&self) -> Vec<Self::State> {
+        (0..11)
+            .filter(|phase| *phase != 7)
+            .flat_map(|phase| {
+                [false, true].into_iter().map(move |ready| RecoveryState {
+                    phase,
+                    ready,
+                    crashed: false,
+                    recovered: false,
+                    missing: false,
+                    lost_ready_destination: false,
+                })
+            })
+            .collect()
+    }
+    fn actions(&self, s: &Self::State, actions: &mut Vec<Self::Action>) {
+        if !s.crashed {
+            actions.push(RecoveryAction::Crash);
+        }
+        if s.crashed && !s.recovered {
+            actions.push(RecoveryAction::Recover);
+        }
+    }
+    fn next_state(&self, s: &Self::State, action: Self::Action) -> Option<Self::State> {
+        use crate::state::MovePhase::*;
+        let mut n = s.clone();
+        match action {
+            RecoveryAction::Crash => n.crashed = true,
+            RecoveryAction::Recover => {
+                let mut op = operation("original");
+                op.in_place = false;
+                op.phase = [
+                    Capturing,
+                    Transferring,
+                    Restoring,
+                    DestinationStarting,
+                    DestinationOwns,
+                    SourceRetired,
+                    QueueAdmitted,
+                    DispatchReleased,
+                    Completed,
+                    Failed,
+                    Cancelled,
+                ][s.phase as usize];
+                op.queue_admission_started =
+                    matches!(op.phase, DestinationOwns | SourceRetired | QueueAdmitted);
+                let state = if s.ready {
+                    SessionState::Running
+                } else {
+                    SessionState::Stopped
+                };
+                let continuation = if self.mutant && op.phase == Transferring {
+                    RecoveryContinuation::ExplicitRetry
+                } else {
+                    recovery_continuation(&op, state)
+                };
+                n.missing = matches!(op.phase, Capturing | Transferring)
+                    && continuation == RecoveryContinuation::ExplicitRetry;
+                n.lost_ready_destination = s.ready
+                    && matches!(op.phase, Restoring | DestinationStarting)
+                    && continuation != RecoveryContinuation::AdoptReadyDestination;
+                n.recovered = true;
+            }
+        }
+        Some(n)
+    }
+    fn properties(&self) -> Vec<Property<Self>> {
+        vec![
+            Property::always("every_phase_has_continuation", |_, s: &RecoveryState| {
+                !s.missing
+            }),
+            Property::always("ready_destination_adopted", |_, s: &RecoveryState| {
+                !s.lost_ready_destination
+            }),
+        ]
+    }
+}
+#[test]
+fn cross_target_recovery_phases_model() {
+    let model = RecoveryModel { mutant: false };
+    crate::model_check::assert_acyclic(&model);
+    let checker = model.checker().spawn_bfs().join();
+    println!(
+        "{} states ({} unique)",
+        checker.state_count(),
+        checker.unique_state_count()
+    );
+    checker.assert_properties();
+}
+#[test]
+fn missing_recovery_continuation_mutant() {
+    let checker = RecoveryModel { mutant: true }.checker().spawn_bfs().join();
+    println!(
+        "{:?}",
+        checker.assert_any_discovery("every_phase_has_continuation")
+    );
+}
