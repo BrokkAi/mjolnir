@@ -923,9 +923,9 @@ impl DurableRelay {
                 detail: format!("{count} active task(s)"),
             });
         }
-        if state.background_work_known == Some(false)
-            || (!no_live_harness
-                && self.verdict_harness.is_some_and(|h| {
+        if !no_live_harness
+            && (state.background_work_known == Some(false)
+                || self.verdict_harness.is_some_and(|h| {
                     !state.safe_to_replace_for(h, mj_core::activity::WorkerReplacement::Other)
                         && matches!(
                             mj_core::activity::quiet_at(&facts, now_ms),
