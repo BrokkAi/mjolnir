@@ -82,13 +82,20 @@ fn process_read_bytes() -> u64 {
 }
 
 /// Run a sync while the caller owns the session's sync exclusion.
+#[derive(Clone, Debug)]
+pub struct SyncPublication {
+    pub generation: i64,
+    pub worker_fields_ordinal: u64,
+    pub published_at_ms: i64,
+}
+
 pub async fn run_live_sync(
     target: &RelaySessionTarget,
     _guard: &mj_core::recovery_gate::ProjectMemorySyncGuard,
     trigger: String,
     cancel: CancellationToken,
     inputs: impl Into<SyncInputs>,
-) -> Result<Option<FinalSyncReceipt>> {
+) -> Result<Option<SyncPublication>> {
     run_live_sync_inner(
         target,
         _guard,
@@ -112,7 +119,7 @@ pub(crate) async fn run_final_live_sync(
     inputs: impl Into<SyncInputs>,
     history_only: bool,
     projection: mpsc::UnboundedSender<ProjectionRequest>,
-) -> Result<FinalSyncReceipt> {
+) -> Result<SyncPublication> {
     run_live_sync_inner(
         target,
         guard,
@@ -174,7 +181,7 @@ async fn run_live_sync_inner(
     projection: Option<mpsc::UnboundedSender<ProjectionRequest>>,
     #[cfg(test)] mut measurement: Option<&mut LiveSyncMeasurement>,
     #[cfg(not(test))] _measurement: Option<&mut ()>,
-) -> Result<Option<FinalSyncReceipt>> {
+) -> Result<Option<SyncPublication>> {
     let session_id = target.session_id.clone();
     let is_final = projection.is_some();
     let record = mj_core::runtime::spawn_blocking({
@@ -395,7 +402,7 @@ async fn run_live_sync_inner(
                         tracing::warn!(%session_id, %error, path = %path.display(), "live sync file cleanup failed");
                     }
                 }
-                FinalSyncReceipt { generation, worker_fields_ordinal, published_at_ms }
+                SyncPublication { generation, worker_fields_ordinal, published_at_ms }
             }
             crate::database::PublishOutcome::Stale if !is_final => {
                 tracing::debug!(%session_id, "ordinary live sync publication skipped");

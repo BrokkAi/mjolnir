@@ -838,23 +838,6 @@ impl Controller {
                     .context(LifecycleFailureReason::Checkpoint));
             }
         };
-        let sync_exclusion = match manager.hold_live_sync(session_id).await {
-            Ok(guard) => guard,
-            Err(error) => {
-                return Err(self
-                    .rollback_final_capture(
-                        admission,
-                        session_id,
-                        executor,
-                        Some(manager),
-                        attempt,
-                        previous,
-                        held_relay,
-                        error,
-                    )
-                    .await);
-            }
-        };
         if let Err(error) =
             crate::database::record_suspend_generation(session_id, receipt.generation, history_only)
         {
@@ -923,7 +906,7 @@ impl Controller {
         mj_core::test_hooks::reach_test_hook("live_suspend_worker_stopped")?;
         Ok(FinalCheckpointOutcome::Captured(FinalCheckpoint {
             generation: receipt.generation,
-            sync_exclusion,
+            sync_exclusion: receipt.sync_exclusion,
         }))
     }
 
