@@ -102,3 +102,85 @@ fn mismatched_cancel_identity_mutant() {
     let checker = CancelModel { mutant: true }.checker().spawn_bfs().join();
     println!("{:?}", checker.assert_any_discovery("cancel_stays_scoped"));
 }
+
+#[derive(Clone, Debug, Hash, PartialEq, Eq)]
+struct RetryState {
+    original_start: bool,
+    options_omitted: bool,
+    retried: bool,
+    changed_queue: bool,
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum RetryAction {
+    OmitOptions,
+    Retry,
+}
+struct RetryModel {
+    mutant: bool,
+}
+impl Model for RetryModel {
+    type State = RetryState;
+    type Action = RetryAction;
+    fn init_states(&self) -> Vec<Self::State> {
+        [false, true]
+            .into_iter()
+            .map(|original_start| RetryState {
+                original_start,
+                options_omitted: false,
+                retried: false,
+                changed_queue: false,
+            })
+            .collect()
+    }
+    fn actions(&self, s: &Self::State, actions: &mut Vec<Self::Action>) {
+        if !s.options_omitted && !s.retried {
+            actions.push(RetryAction::OmitOptions);
+        }
+        if !s.retried {
+            actions.push(RetryAction::Retry);
+        }
+    }
+    fn next_state(&self, s: &Self::State, action: Self::Action) -> Option<Self::State> {
+        use crate::state::ResumeQueueDisposition::{Discard, Start};
+        let mut n = s.clone();
+        match action {
+            RetryAction::OmitOptions => n.options_omitted = true,
+            RetryAction::Retry => {
+                let mut op = operation("original");
+                op.queue = if s.original_start { Start } else { Discard };
+                op.queue_admission_started = true;
+                let requested = (!s.options_omitted).then_some(op.queue);
+                let (queue, _) = retry_queue(requested, if self.mutant { None } else { Some(&op) });
+                n.changed_queue = queue != op.queue;
+                n.retried = true;
+            }
+        }
+        Some(n)
+    }
+    fn properties(&self) -> Vec<Property<Self>> {
+        vec![Property::always(
+            "locked_queue_is_unchanged",
+            |_, s: &RetryState| !s.changed_queue,
+        )]
+    }
+}
+#[test]
+fn retry_inherits_locked_queue_model() {
+    let model = RetryModel { mutant: false };
+    crate::model_check::assert_acyclic(&model);
+    let checker = model.checker().spawn_bfs().join();
+    println!(
+        "{} states ({} unique)",
+        checker.state_count(),
+        checker.unique_state_count()
+    );
+    checker.assert_properties();
+}
+#[test]
+fn retry_default_queue_mutant() {
+    let checker = RetryModel { mutant: true }.checker().spawn_bfs().join();
+    println!(
+        "{:?}",
+        checker.assert_any_discovery("locked_queue_is_unchanged")
+    );
+}
