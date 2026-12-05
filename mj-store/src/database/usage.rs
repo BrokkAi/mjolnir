@@ -399,9 +399,21 @@ fn session_summary(connection: &Connection, session: &str) -> Result<UsageSummar
             None => summary.coverage.missing_reports += 1,
         }
     }
-    summary.coverage.unfinished_turns = connection.query_row("SELECT COUNT(*) FROM session_turn_selections s
-        WHERE session_id=?1 AND NOT EXISTS(SELECT 1 FROM session_turn_usage u WHERE u.session_id=s.session_id AND u.command_id=s.command_id)",
-        [session], |row| row.get(0))?;
+    let mut unmatched = connection.prepare("SELECT command_id FROM session_turn_selections s
+        WHERE session_id=?1 AND NOT EXISTS(SELECT 1 FROM session_turn_usage u WHERE u.session_id=s.session_id AND u.command_id=s.command_id)")?
+        .query_map([session], |row| row.get::<_, String>(0))?
+        .collect::<rusqlite::Result<BTreeSet<_>>>()?;
+    if !unmatched.is_empty() {
+        let mut steered = connection.prepare(
+            "SELECT json_extract(body, '$.data.turn.command_id') FROM api_events
+            WHERE session_id=?1 AND json_extract(body, '$.type')='turn_started'
+              AND json_extract(body, '$.data.turn.steered_into') IS NOT NULL",
+        )?;
+        for command in steered.query_map([session], |row| row.get::<_, String>(0))? {
+            unmatched.remove(&command?);
+        }
+    }
+    summary.coverage.unfinished_turns = unmatched.len() as u64;
     summary.by_model = groups
         .into_iter()
         .map(|(selection, totals)| UsageModelTotal { selection, totals })
@@ -1090,6 +1102,139 @@ mod tests {
 
     fn configuration(model: &str, effort: &str) -> mj_core::state::SessionConfiguration {
         serde_json::from_value(serde_json::json!({"model":model,"effort":effort})).unwrap()
+    }
+
+    // Hard-won: #1763: steered wakes left coverage permanently unfinished.
+    #[test]
+    fn steered_wakes_do_not_create_unfinished_turns() -> Result<()> {
+        for ending in ["complete", "cancel", "interrupt"] {
+            let dir = tempfile::tempdir()?;
+            let path = dir.path().join("steering.sqlite");
+            save_session_to(&path, &super::super::tests::session("root", "project"))?;
+            let turn = |id: &str, receiver: Option<&str>, ordinal| MaterializedTurn {
+                command_id: id.into(),
+                accepted_ordinal: None,
+                turn_start_position: ordinal,
+                started_at_ms: ordinal as i64,
+                steered_into: receiver.map(str::to_owned),
+            };
+            let apply = |ordinal: u64, mutation: MaterializedSessionMutation| -> Result<()> {
+                apply_projection_event_test(
+                    &path,
+                    "root",
+                    ordinal,
+                    &format!("{:064x}", ordinal - 1),
+                    &format!("{:064x}", ordinal),
+                    &mutation,
+                )?;
+                Ok(())
+            };
+            for (ordinal, id, receiver) in [
+                (1, "T0", None),
+                (2, "W1", Some("T0")),
+                (3, "W2", Some("T0")),
+            ] {
+                apply(
+                    ordinal,
+                    MaterializedSessionMutation {
+                        active_turn: Some(Some(turn(id, receiver, ordinal))),
+                        ..Default::default()
+                    },
+                )?;
+            }
+            assert_eq!(
+                load_session_usage_from(&path, "root", 0, 100)?
+                    .unwrap()
+                    .coverage
+                    .unfinished_turns,
+                1
+            );
+            let mut outcome = completed("T0", 4, 42);
+            if ending == "cancel" {
+                outcome.usage = None;
+                outcome.outcome = TurnOutcomeKind::Completed {
+                    stop_reason: "Cancelled".into(),
+                };
+            } else if ending == "interrupt" {
+                outcome.usage = None;
+                outcome.outcome = TurnOutcomeKind::Interrupted {
+                    message: "interrupted".into(),
+                    reason: None,
+                };
+            }
+            apply(
+                4,
+                MaterializedSessionMutation {
+                    active_turn: Some(None),
+                    last_turn_outcome: Some(outcome),
+                    ..Default::default()
+                },
+            )?;
+            assert_eq!(
+                load_session_usage_from(&path, "root", 0, 100)?
+                    .unwrap()
+                    .coverage
+                    .unfinished_turns,
+                0
+            );
+            apply(
+                5,
+                MaterializedSessionMutation {
+                    active_turn: Some(Some(turn("T1", None, 5))),
+                    ..Default::default()
+                },
+            )?;
+            assert_eq!(
+                load_session_usage_from(&path, "root", 0, 100)?
+                    .unwrap()
+                    .coverage
+                    .unfinished_turns,
+                1
+            );
+        }
+        Ok(())
+    }
+
+    // Hard-won: #1763: retained legacy wake selections have no usage row.
+    #[test]
+    fn historical_steered_selections_are_excluded_from_session_and_tree() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("historical-steering.sqlite");
+        save_session_to(&path, &super::super::tests::session("root", "project"))?;
+        let connection = open(&path)?;
+        for id in ["W1", "W2"] {
+            connection.execute(
+                "INSERT INTO session_turn_selections(session_id,command_id) VALUES ('root',?1)",
+                [id],
+            )?;
+            let body = serde_json::json!({"type":"turn_started","data":{"turn":{"command_id":id,"turn_start_position":1,"started_at_ms":1,"steered_into":"T0"}}});
+            connection.execute(
+                "INSERT INTO api_events(session_id,recorded_at_ms,body) VALUES ('root',1,?1)",
+                [body.to_string()],
+            )?;
+        }
+        connection.execute(
+            "INSERT INTO session_turn_selections(session_id,command_id) VALUES ('root','T0')",
+            [],
+        )?;
+        connection.execute("INSERT INTO session_turn_usage(session_id,command_id,completed_ordinal,body) VALUES ('root','T0',4,?1)", [serialize_turn_outcome(&completed("T0", 4, 42))?])?;
+        drop(connection);
+        assert_eq!(
+            load_session_usage_from(&path, "root", 0, 100)?
+                .unwrap()
+                .coverage
+                .unfinished_turns,
+            0
+        );
+        assert_eq!(
+            load_usage_tree_from(&path, "root")?
+                .unwrap()
+                .summary
+                .coverage
+                .unfinished_turns,
+            0
+        );
+        Ok(())
     }
 
     #[test]

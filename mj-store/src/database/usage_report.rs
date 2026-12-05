@@ -21,7 +21,8 @@ const REPORT_TURNS_SQL: &str = "SELECT u.session_id, u.body, s.model, s.effort, 
 
 const REPORT_ACTIVE_SQL: &str = "SELECT m.session_id, s.profile FROM materialized_sessions m
     LEFT JOIN session_turn_selections s ON s.session_id=m.session_id
-        AND s.command_id=json_extract(m.active_turn_json, '$.command_id')
+        AND s.command_id=COALESCE(json_extract(m.active_turn_json, '$.steered_into'),
+                                  json_extract(m.active_turn_json, '$.command_id'))
     WHERE m.active_turn_json IS NOT NULL
     AND json_extract(m.active_turn_json, '$.started_at_ms') <= ?1";
 
@@ -789,7 +790,8 @@ mod tests {
         let running: mj_core::state::SessionConfiguration =
             serde_json::from_value(serde_json::json!({"model":"gpt-6-astra"}))?;
         super::super::usage::record_turn_selection(&connection, "root", "running", &running)?;
-        let active = serde_json::json!({"command_id":"running","turn_start_position":9,"started_at_ms":now - 10});
+        // Hard-won: #1763: a steered wake must retain its receiver's profile.
+        let active = serde_json::json!({"command_id":"mailbox-wake-1","steered_into":"running","turn_start_position":9,"started_at_ms":now - 10});
         assert_eq!(
             connection.execute(
                 "UPDATE materialized_sessions SET active_turn_json=?1 WHERE session_id='root'",
@@ -849,6 +851,16 @@ mod tests {
                 .any(|p| p.role == UsageAgentRole::Reviewer)
         );
         let before_destroy = load_from(&path, &SessionUsageQuery::default(), now)?;
+        assert_eq!(
+            before_destroy
+                .profile_usage
+                .iter()
+                .find(|p| p.profile.as_deref() == Some("codex"))
+                .unwrap()
+                .coverage
+                .unfinished_turns,
+            1
+        );
         assert_eq!(
             role_cost(&before_destroy, UsageAgentRole::Primary),
             Ok(1_050_000_000)

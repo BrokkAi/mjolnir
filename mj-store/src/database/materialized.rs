@@ -3000,7 +3000,9 @@ impl ProjectionPage<'_> {
             .config_results
             .extend(mutation.config_results.clone());
         if let Some(active_turn) = &mutation.active_turn {
-            if let Some(turn) = active_turn {
+            if let Some(turn) = active_turn
+                && turn.steered_into.is_none()
+            {
                 super::usage::record_turn_selection(
                     &self.transaction,
                     session_id,
