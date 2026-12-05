@@ -403,7 +403,13 @@ impl Controller {
                     })();
                     match (mj_core::state::worker_restart_machine::pre_stop(pre_stop.is_ok()), pre_stop) {
                         (mj_core::state::worker_restart_machine::Effect::StopWorker, Ok(())) => {},
-                        (mj_core::state::worker_restart_machine::Effect::RetireIntent, Err(error)) => return Err(error),
+                        (mj_core::state::worker_restart_machine::Effect::RetireIntent, Err(error)) => {
+                            if let Err(cleanup) = crate::database::finish_worker_restart(session_id, &operation_id) {
+                                tracing::warn!(%session_id, %cleanup,
+                                    "could not clear worker restart intent after pre-stop failure");
+                            }
+                            return Err(error);
+                        },
                         _ => unreachable!("pre-stop decision disagrees with preparation"),
                     }
                     stop_worker_after_target_recovery(executor, &backend, session_id, &worker_root)
@@ -1171,7 +1177,7 @@ mod tests {
                     assert!(self.discarded.load(Ordering::SeqCst));
                     assert_eq!(
                         crate::database::worker_restart_phase(ID)?,
-                        Some(crate::database::WorkerRestartPhase::Swapping)
+                        Some(crate::database::WorkerRestartPhase::AwaitingReadiness)
                     );
                     self.started.store(true, Ordering::SeqCst);
                 }

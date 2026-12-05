@@ -556,13 +556,13 @@ pub fn start_worker_durably_with_aws_profile(
     if let Some(profile) = staged_aws_profile {
         crate::database::record_worker_restart_aws_profile(id, owner.operation_id(), profile)?;
     }
-    start_worker(owner, executor, locator, worker_root, github)?;
-    match mj_core::state::worker_restart_machine::worker_started() {
+    match mj_core::state::worker_restart_machine::before_start_worker() {
         mj_core::state::worker_restart_machine::Effect::AdvancePhase(phase) => {
-            crate::database::advance_worker_restart(id, owner.operation_id(), phase)
+            crate::database::advance_worker_restart(id, owner.operation_id(), phase)?;
         }
         _ => unreachable!("worker launch returned an unrelated effect"),
     }
+    start_worker(owner, executor, locator, worker_root, github)
 }
 
 pub fn start_worker_command(locator: &targets::TargetLocator, worker_root: &str) -> CommandSpec {

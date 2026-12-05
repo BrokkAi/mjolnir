@@ -99,8 +99,8 @@ pub fn launch(phase: Option<Phase>, same_operation: bool, probe_same_launched: b
     }
 }
 
-/// A successful detached launch publishes its readiness phase.
-pub fn worker_started() -> Effect {
+/// Fence the detached launch before it can leave a live worker behind.
+pub fn before_start_worker() -> Effect {
     Effect::AdvancePhase(Phase::AwaitingReadiness)
 }
 

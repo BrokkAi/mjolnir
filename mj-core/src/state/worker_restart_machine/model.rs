@@ -16,6 +16,7 @@ enum Mutant {
     SameOpStagingDoubleStart,
     ForeignTarget,
     PrematureReady,
+    StartBeforeAwaitingReadiness,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Worker {
@@ -49,6 +50,8 @@ struct State {
     write_failed: bool,
     pre_failure: bool,
     failed_start: bool,
+    ambiguous_start: bool,
+    duplicate_after_ambiguous: bool,
     settled: bool,
     accepted: bool,
     activated: bool,
@@ -82,14 +85,31 @@ enum Action {
     Reconnect,
 }
 struct Restart(Mutant);
+
+impl Restart {
+    /// A successful launch gate records AwaitingReadiness before spawning.
+    fn launch_effect(&self, phase: Option<Phase>, same: bool, probe_launched: bool) -> Effect {
+        let effect = launch(phase, same, probe_launched);
+        if effect == Effect::StartWorker && self.0 != Mutant::StartBeforeAwaitingReadiness {
+            before_start_worker()
+        } else {
+            effect
+        }
+    }
+}
+
 impl Model for Restart {
     type State = State;
     type Action = Action;
     fn init_states(&self) -> Vec<State> {
         (0..128)
-            // Unused identity is meaningful only when it changed. A failed
-            // boot already refuses activation regardless of its build.
-            .filter(|bits| !(bits & 16 == 0 && bits & 32 != 0) && !(bits & 8 != 0 && bits & 2 != 0))
+            // Move refusal has no other inputs. Unused identity matters only
+            // when it changed; a failed boot refuses regardless of build or ID.
+            .filter(|bits| {
+                (bits & 1 == 0 || *bits == 1)
+                    && !(bits & 16 == 0 && bits & 32 != 0)
+                    && !(bits & 8 != 0 && bits & (2 | 16 | 32 | 64) != 0)
+            })
             .map(|bits| {
                 let move_owns = bits & 1 != 0;
                 State {
@@ -117,6 +137,8 @@ impl Model for Restart {
                     write_failed: false,
                     pre_failure: false,
                     failed_start: false,
+                    ambiguous_start: false,
+                    duplicate_after_ambiguous: false,
                     settled: false,
                     accepted: false,
                     activated: false,
@@ -172,7 +194,7 @@ impl Model for Restart {
         {
             a.push(Action::OtherCaller);
         }
-        if s.phase == Some(Phase::AwaitingReadiness)
+        if matches!(s.phase, Some(Phase::Swapping | Phase::AwaitingReadiness))
             && s.effect == Effect::Wait
             && !s.same_retry_used
         {
@@ -220,7 +242,7 @@ impl Model for Restart {
                     Effect::AdvancePhase(Phase::Swapping) => {
                         n.phase = Some(Phase::Swapping);
                         n.effect = if s.worker == Worker::Dead {
-                            launch(n.phase, true, false)
+                            self.launch_effect(n.phase, true, false)
                         } else {
                             pre_stop(true)
                         };
@@ -230,19 +252,29 @@ impl Model for Restart {
                             || (s.attempted_other && s.worker != Worker::Dead && !s.settled);
                         n.stop_after_pre_failure |= s.pre_failure_pending;
                         n.worker = Worker::Dead;
-                        n.effect = launch(n.phase, true, false);
+                        n.ambiguous_start = false;
+                        n.effect = self.launch_effect(n.phase, true, false);
                     }
                     Effect::StartWorker => {
+                        n.duplicate_after_ambiguous |= s.worker == Worker::New && s.ambiguous_start;
                         n.unsafe_effect |= s.move_owns || s.worker == Worker::New;
                         n.worker = Worker::New;
                         n.failure = false;
                         n.ready = false;
                         n.incomplete_seen = false;
-                        n.effect = worker_started();
+                        n.effect = if s.phase == Some(Phase::Swapping) {
+                            before_start_worker()
+                        } else {
+                            Effect::Wait
+                        };
                     }
                     Effect::AdvancePhase(Phase::AwaitingReadiness) => {
                         n.phase = Some(Phase::AwaitingReadiness);
-                        n.effect = Effect::Wait;
+                        n.effect = if s.worker == Worker::New {
+                            Effect::Wait
+                        } else {
+                            Effect::StartWorker
+                        };
                     }
                     Effect::RetireIntent => {
                         n.phase = None;
@@ -309,7 +341,7 @@ impl Model for Restart {
                 n.effect = if self.0 == Mutant::SameOpControllerSkipProbe {
                     Effect::StopWorker
                 } else {
-                    launch(s.phase, true, true)
+                    self.launch_effect(s.phase, true, true)
                 };
             }
             Action::SameOpStagingRetry => {
@@ -317,7 +349,7 @@ impl Model for Restart {
                 let decision = if self.0 == Mutant::SameOpStagingDoubleStart {
                     Effect::StartWorker
                 } else {
-                    launch(s.phase, true, false)
+                    self.launch_effect(s.phase, true, false)
                 };
                 // Refusal returns to the existing worker without settling it.
                 if decision != Effect::Refuse {
@@ -347,6 +379,7 @@ impl Model for Restart {
             Action::PersistMismatch => n.mismatch_persist = true,
             Action::AmbiguousStartFailure => {
                 n.failed_start = true;
+                n.ambiguous_start = true;
                 n.worker = Worker::New;
                 n.failure = false;
                 n.ready = false;
@@ -364,6 +397,7 @@ impl Model for Restart {
                 n.attempted_other = false;
                 n.pre_failure_pending = false;
                 n.worker = Worker::Dead;
+                n.ambiguous_start = false;
                 n.ready = false;
                 n.mismatch = false;
                 n.failed_start = true;
@@ -449,11 +483,14 @@ impl Model for Restart {
         Some(n)
     }
     fn properties(&self) -> Vec<Property<Self>> {
-        vec![
+        let properties = vec![
             Property::always("incomplete readiness", |_, s: &State| {
                 !s.premature_settlement
             }),
             Property::always("safe effects", |_, s: &State| !s.unsafe_effect),
+            Property::always("ambiguous start", |_, s: &State| {
+                !s.duplicate_after_ambiguous
+            }),
             Property::always("build", |_, s: &State| !s.wrong_activation),
             Property::always("foreign target", |_, s: &State| !s.wrong_target_effect),
             Property::always("foreign target retirement", |_, s: &State| {
@@ -467,7 +504,25 @@ impl Model for Restart {
             Property::always("settles", |m, s: &State| {
                 !crate::model_check::is_terminal(m, s) || s.settled || s.mismatch
             }),
-        ]
+        ];
+        let wanted: &[&str] = match self.0 {
+            Mutant::None => return properties,
+            Mutant::Build => &["build"],
+            Mutant::Prepared => &["prepared"],
+            Mutant::Identity | Mutant::RetireMismatch => &["identity"],
+            Mutant::Move
+            | Mutant::SkipProbe
+            | Mutant::SameOpControllerSkipProbe
+            | Mutant::SameOpStagingDoubleStart => &["safe effects"],
+            Mutant::PreFailure => &["pre failure"],
+            Mutant::ForeignTarget => &["foreign target", "foreign target retirement"],
+            Mutant::PrematureReady => &["incomplete readiness"],
+            Mutant::StartBeforeAwaitingReadiness => &["safe effects", "ambiguous start"],
+        };
+        properties
+            .into_iter()
+            .filter(|property| wanted.contains(&property.name))
+            .collect()
     }
 }
 #[test]
@@ -496,9 +551,16 @@ fn worker_restart_machine_mutants() {
         (Mutant::SameOpStagingDoubleStart, "safe effects"),
         (Mutant::ForeignTarget, "foreign target"),
         (Mutant::PrematureReady, "incomplete readiness"),
+        (Mutant::StartBeforeAwaitingReadiness, "safe effects"),
     ] {
         let checker = Restart(mutant).checker().spawn_bfs().join();
         println!("{mutant:?}: {:?}", checker.assert_any_discovery(property));
+        if mutant == Mutant::StartBeforeAwaitingReadiness {
+            println!(
+                "ambiguous start: {:?}",
+                checker.assert_any_discovery("ambiguous start")
+            );
+        }
         if mutant == Mutant::ForeignTarget {
             println!(
                 "foreign target retirement: {:?}",
