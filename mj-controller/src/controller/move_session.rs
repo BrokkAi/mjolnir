@@ -3569,7 +3569,7 @@ impl Controller {
                 .await;
             }
             if recovery_entry == mj_core::state::move_machine::RecoveryEntry::DestinationOwned {
-                ensure!(!operation.cancellation_requested, "Move was cancelled; destination retained without further queue admission");
+                ensure!(mj_core::state::move_machine::destination_queue_may_continue(&operation), "Move was cancelled; destination retained without further queue admission");
                 self.retire_move_source_if_needed(&mut operation, executor)?;
                 return self.admit_move_queue(&mut operation, executor).await;
             }
@@ -3704,7 +3704,7 @@ impl Controller {
                 }
                 RecoveryContinuation::ResumeDestination => {
                     self.cleanup_move_granted_keys(&mut operation, executor);
-                    ensure!(!operation.cancellation_requested, "Move was cancelled; ready destination retained");
+                    ensure!(mj_core::state::move_machine::destination_queue_may_continue(&operation), "Move was cancelled; ready destination retained");
                     self.retire_move_source_if_needed(&mut operation, executor)?;
                     restore_move_queue_hold(&operation);
                     self.admit_move_queue(&mut operation, executor).await
@@ -3721,7 +3721,7 @@ impl Controller {
                     crate::database::commit_move_destination_owns(&operation, &session)?;
                     self.retire_move_source_if_needed(&mut operation, executor)?;
                     restore_move_queue_hold(&operation);
-                    ensure!(!operation.cancellation_requested, "Move was cancelled; ready destination retained");
+                    ensure!(mj_core::state::move_machine::destination_queue_may_continue(&operation), "Move was cancelled; ready destination retained");
                     self.admit_move_queue(&mut operation, executor).await
                 }
                 RecoveryContinuation::RollBackDestination => {

@@ -1536,3 +1536,265 @@ fn hold_repair_is_serialized_with_move_model() {
     );
     checker.assert_properties();
 }
+
+// Composition of cross-target phase changes, startup routing, and a competing
+// Suspend. The source cut remains one abstract verified-or-failed effect.
+// Worker hold/reload faults and child handback remain separate slices above.
+#[derive(Clone, Debug, Hash, PartialEq, Eq)]
+struct CompositeState {
+    stage: u8, // capture, transfer, restore, ready, owns, retired, admitted, done, cancelled, retry
+    source_running: bool,
+    destination_running: bool,
+    destination_owned: bool,
+    queue_started: bool,
+    queue_admitted: bool,
+    changed_queue: bool,
+    cancel_requested: bool,
+    teardown_confirmed: bool,
+    restarted_without_teardown: bool,
+    suspend_waiting: bool,
+    suspend_done: bool,
+    suspend_seen: bool,
+    draining: bool,
+    drain_seen: bool,
+    recovering: bool,
+    crashed: bool,
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum CompositeAction {
+    Capture,
+    CaptureFails,
+    Transfer,
+    Ready,
+    Commit,
+    Retire,
+    Queue,
+    Complete,
+    Cancel,
+    CleanupOk,
+    CleanupUncertain,
+    Suspend,
+    Drain,
+    FinishSuspend,
+    Crash,
+    Recover,
+}
+struct CompositeModel;
+impl CompositeModel {
+    fn operation(s: &CompositeState) -> crate::state::MoveOperation {
+        use crate::state::{MovePhase, ResumeQueueDisposition};
+        let mut op = operation("original");
+        op.in_place = false;
+        op.phase = match s.stage {
+            0 => MovePhase::Capturing,
+            1 => MovePhase::Transferring,
+            2 | 3 => MovePhase::Restoring,
+            4 => MovePhase::DestinationOwns,
+            5 => MovePhase::SourceRetired,
+            6 => MovePhase::QueueAdmitted,
+            7 => MovePhase::Completed,
+            8 => MovePhase::Cancelled,
+            _ => MovePhase::Failed,
+        };
+        op.queue = ResumeQueueDisposition::Start;
+        op.queue_admission_started = s.queue_started;
+        op.cancellation_requested = s.cancel_requested;
+        op
+    }
+}
+impl Model for CompositeModel {
+    type State = CompositeState;
+    type Action = CompositeAction;
+    fn init_states(&self) -> Vec<Self::State> {
+        vec![CompositeState {
+            stage: 0,
+            source_running: true,
+            destination_running: false,
+            destination_owned: false,
+            queue_started: false,
+            queue_admitted: false,
+            changed_queue: false,
+            cancel_requested: false,
+            teardown_confirmed: false,
+            restarted_without_teardown: false,
+            suspend_waiting: false,
+            suspend_done: false,
+            suspend_seen: false,
+            draining: false,
+            drain_seen: false,
+            recovering: false,
+            crashed: false,
+        }]
+    }
+    fn actions(&self, s: &Self::State, actions: &mut Vec<Self::Action>) {
+        if s.recovering {
+            actions.push(CompositeAction::Recover);
+            return;
+        }
+        if !s.crashed && s.stage < 7 {
+            actions.push(CompositeAction::Crash);
+        }
+        if !s.drain_seen && s.stage < 7 {
+            actions.push(CompositeAction::Drain);
+        }
+        if !s.suspend_seen && s.stage < 7 {
+            actions.push(CompositeAction::Suspend);
+        }
+        if !s.cancel_requested && s.stage < 4 {
+            actions.push(CompositeAction::Cancel);
+        }
+        if s.suspend_waiting && !s.suspend_done && s.stage >= 7 {
+            actions.push(CompositeAction::FinishSuspend);
+        }
+        if s.cancel_requested && s.stage < 4 {
+            actions.push(CompositeAction::CleanupOk);
+            if s.destination_running {
+                actions.push(CompositeAction::CleanupUncertain);
+            }
+            return;
+        }
+        match s.stage {
+            0 => {
+                actions.push(CompositeAction::Capture);
+                actions.push(CompositeAction::CaptureFails);
+            }
+            1 => actions.push(CompositeAction::Transfer),
+            2 => actions.push(CompositeAction::Ready),
+            3 => actions.push(CompositeAction::Commit),
+            4 => actions.push(CompositeAction::Retire),
+            5 => actions.push(CompositeAction::Queue),
+            6 => actions.push(CompositeAction::Complete),
+            _ => {}
+        }
+    }
+    fn next_state(&self, s: &Self::State, action: Self::Action) -> Option<Self::State> {
+        let mut n = s.clone();
+        let mut op = Self::operation(s);
+        match action {
+            CompositeAction::Capture => {
+                n.source_running = false;
+                step(&mut op, Event::CapturePublished);
+                n.stage = 1;
+            }
+            CompositeAction::CaptureFails => {
+                step(&mut op, Event::Failed { cancelled: false });
+                n.stage = 9;
+            }
+            CompositeAction::Transfer => n.stage = 2,
+            CompositeAction::Ready => {
+                n.destination_running = true;
+                n.stage = 3;
+            }
+            CompositeAction::Commit => {
+                step(&mut op, Event::DestinationReady);
+                n.queue_started = op.queue_admission_started;
+                n.destination_owned = true;
+                n.stage = 4;
+            }
+            CompositeAction::Retire => {
+                step(&mut op, Event::SourceRetired);
+                n.stage = 5;
+            }
+            CompositeAction::Queue => {
+                let (queue, _) = retry_queue(None, Some(&op));
+                n.changed_queue = queue != op.queue;
+                n.queue_admitted = true;
+                step(&mut op, Event::QueueAdmitted);
+                n.stage = 6;
+            }
+            CompositeAction::Complete => {
+                step(&mut op, Event::Completed);
+                n.stage = 7;
+            }
+            CompositeAction::Cancel => n.cancel_requested = true,
+            CompositeAction::CleanupOk => {
+                n.destination_running = false;
+                let record = retained_source();
+                n.teardown_confirmed = destination_teardown_confirmed(true, Some(&record), &record);
+                n.source_running = n.teardown_confirmed;
+                n.restarted_without_teardown = n.source_running && !n.teardown_confirmed;
+                step(&mut op, Event::Failed { cancelled: true });
+                n.stage = 8;
+            }
+            CompositeAction::CleanupUncertain => {
+                n.stage = 9;
+            }
+            CompositeAction::Suspend => {
+                n.suspend_seen = true;
+                if !s.draining {
+                    let admission = admit_contended(false, true, true, false, false, true);
+                    n.suspend_waiting = admission == ContendedAdmission::Wait;
+                }
+            }
+            CompositeAction::Drain => {
+                n.draining = true;
+                n.drain_seen = true;
+            }
+            CompositeAction::FinishSuspend => n.suspend_done = true,
+            CompositeAction::Crash => {
+                n.crashed = true;
+                n.recovering = true;
+            }
+            CompositeAction::Recover => {
+                let entry = recovery_entry(&op);
+                if s.destination_owned {
+                    assert_eq!(entry, RecoveryEntry::DestinationOwned);
+                }
+                if s.stage == 3 {
+                    assert_eq!(
+                        recovery_continuation(&op, SessionState::Running),
+                        RecoveryContinuation::AdoptReadyDestination
+                    );
+                    step(&mut op, Event::DestinationReady);
+                    n.queue_started = op.queue_admission_started;
+                    n.destination_owned = true;
+                    n.stage = if destination_queue_may_continue(&op) {
+                        4
+                    } else {
+                        9
+                    };
+                } else if s.stage == 2 {
+                    assert_eq!(
+                        recovery_continuation(&op, SessionState::Stopped),
+                        RecoveryContinuation::RollBackDestination
+                    );
+                    n.stage = 1;
+                }
+                n.recovering = false;
+            }
+        }
+        Some(n)
+    }
+    fn properties(&self) -> Vec<Property<Self>> {
+        vec![
+            Property::always("one_harness", |_, s: &CompositeState| {
+                !(s.source_running && s.destination_running)
+            }),
+            Property::always("post_commit_source_stopped", |_, s: &CompositeState| {
+                !s.destination_owned || !s.source_running
+            }),
+            Property::always("safe_rollback", |_, s: &CompositeState| {
+                !s.restarted_without_teardown
+            }),
+            Property::always("locked_queue_unchanged", |_, s: &CompositeState| {
+                !s.changed_queue
+            }),
+            Property::always("terminal_is_settled", |model, s: &CompositeState| {
+                !crate::model_check::is_terminal(model, s)
+                    || (s.stage >= 7 && (!s.suspend_waiting || s.suspend_done))
+            }),
+        ]
+    }
+}
+#[test]
+fn cross_target_recovery_and_lifecycle_composition() {
+    let model = CompositeModel;
+    crate::model_check::assert_acyclic(&model);
+    let checker = model.checker().spawn_bfs().join();
+    println!(
+        "{} states ({} unique)",
+        checker.state_count(),
+        checker.unique_state_count()
+    );
+    checker.assert_properties();
+}

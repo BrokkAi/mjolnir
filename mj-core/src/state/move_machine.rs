@@ -601,3 +601,9 @@ pub fn hold_repair_admission(worker_failed: bool, has_owner: bool) -> HoldRepair
         HoldRepairAdmission::AcquireObservation
     }
 }
+
+/// Cancellation after the destination starts retains it without admitting
+/// more queued commands.
+pub fn destination_queue_may_continue(operation: &crate::state::MoveOperation) -> bool {
+    !operation.cancellation_requested
+}
