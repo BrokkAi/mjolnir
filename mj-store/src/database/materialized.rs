@@ -2716,7 +2716,15 @@ pub(super) fn install_live_session_baseline_with(
     baseline: &mj_core::relay::LiveSessionBaseline,
     expected_generation: u64,
 ) -> Result<bool> {
-    check_generation(tx, &materialized.session_id, expected_generation)?;
+    let durable = generation_if_present_with(tx, &materialized.session_id)?.unwrap_or(0);
+    if durable != expected_generation {
+        return Err(ProjectionSupersededError {
+            session_id: materialized.session_id.clone(),
+            expected_generation,
+            durable_generation: durable,
+        }
+        .into());
+    }
     materialized.validate()?;
     ensure!(
         materialized.session_id == baseline.state.session_id

@@ -3114,6 +3114,58 @@ mod ownership_tests {
         assert!(error.is::<ProjectionSupersededError>());
     }
 
+    #[test]
+    fn adoption_rebuilds_a_missing_projection_row_for_an_existing_session() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("adoption-missing-projection.sqlite3");
+        let mut session = super::super::tests::session("adoption-missing-projection", "project");
+        session.state = SessionState::Disconnected;
+        session.native_session_id = None;
+        session.target = Some(Box::new(TargetLocator::LocalBare {
+            worker_root: PathBuf::from("/workers/adoption-missing-projection"),
+        }));
+        save_session_to(&path, &session).unwrap();
+        let mut connection = open(&path).unwrap();
+        connection
+            .execute(
+                "DELETE FROM materialized_sessions WHERE session_id = ?1",
+                [&session.id],
+            )
+            .unwrap();
+        let mut state = mj_core::relay::RelaySnapshot::new(session.id.clone()).operational_state();
+        state.latest_ordinal = 4;
+        state.latest_digest = super::super::test_fixtures::event_digest(4);
+        let baseline = mj_core::relay::LiveSessionBaseline {
+            delivered_initial_prompts: Vec::new(),
+            state,
+            queue: Vec::new(),
+            questions: Vec::new(),
+            unavailable_questions: 0,
+            native_agent_replay: None,
+            native_use_evidence: None,
+        };
+        let mut projection = MaterializedSession::empty(&session.id);
+        projection.applied_event_ordinal = 4;
+        projection.applied_event_digest = super::super::test_fixtures::event_digest(4);
+        install_adopted_session_with(
+            &mut connection,
+            session.clone(),
+            Some((projection, baseline)),
+            None,
+            "2030-01-01T00:00:00Z".into(),
+            &crate::database::state_io::configured_sessions_root(),
+        )
+        .unwrap();
+        let (ordinal, generation): (u64, u64) = connection
+            .query_row(
+                "SELECT applied_event_ordinal, projection_generation FROM materialized_sessions WHERE session_id = ?1",
+                [&session.id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!((ordinal, generation), (4, 0));
+    }
+
     // The unguarded catch-up must not resurrect a lifecycle that won before publication.
     #[test]
     fn adoption_connection_publication_does_not_resurrect_a_stopped_worker() {
