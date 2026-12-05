@@ -3847,24 +3847,29 @@ async fn stop_daemon(
     fallback: StopFallback,
     cancelled: Option<Arc<AtomicBool>>,
 ) -> Result<bool> {
+    run_cancellable(cancelled.as_deref(), async { Ok(()) }).await?;
     if metadata.pid == 0 {
         return stop_daemon_inner(startup, metadata, fallback).await;
     }
-    let launch = match DaemonClient::connect(metadata.clone()).await {
-        Ok(client) => tokio::time::timeout(
-            Duration::from_secs(2),
-            ManagementClient::new(client).launch_identity(),
-        )
-        .await
-        .ok()
-        .and_then(Result::ok),
-        Err(_) => None,
-    }
-    .filter(|answer| {
-        answer
-            .as_deref()
-            .is_none_or(mj_core::daemon_exit::valid_launch_id)
-    });
+    let launch = run_cancellable(cancelled.as_deref(), async {
+        Ok(match DaemonClient::connect(metadata.clone()).await {
+            Ok(client) => tokio::time::timeout(
+                Duration::from_secs(2),
+                ManagementClient::new(client).launch_identity(),
+            )
+            .await
+            .ok()
+            .and_then(Result::ok),
+            Err(_) => None,
+        }
+        .filter(|answer| {
+            answer
+                .as_deref()
+                .is_none_or(mj_core::daemon_exit::valid_launch_id)
+        }))
+    })
+    .await?;
+    run_cancellable(cancelled.as_deref(), async { Ok(()) }).await?;
     let result = stop_daemon_inner(startup, metadata, fallback).await;
     if matches!(fallback, StopFallback::Graceful) && result.is_err() {
         return result;
@@ -3882,7 +3887,11 @@ async fn stop_daemon(
             mj_core::daemon_launch::StopObservation::StillRunning,
         ) {
             mj_core::daemon_launch::StopDecision::ReportStillRunning => {
-                bail!("daemon process {} is still running", metadata.pid)
+                let message = format!("daemon process {} is still running", metadata.pid);
+                return match result {
+                    Err(error) => Err(error.context(message)),
+                    Ok(_) => bail!("{message}"),
+                };
             }
             _ => unreachable!(),
         }
@@ -4614,6 +4623,78 @@ mod tests {
             0
         );
         drop(store);
+    }
+
+    #[tokio::test]
+    async fn stop_cancels_pending_launch_identity_without_sending_stop() {
+        let (listener, metadata) = fake_daemon(std::process::id()).await;
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let startup = StartLockHeld::already_held();
+        let stop = stop_daemon(
+            &startup,
+            &metadata,
+            StopFallback::Restart,
+            Some(cancelled.clone()),
+        );
+        tokio::pin!(stop);
+        let server = async {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let request: RequestEnvelope = read_frame(&mut stream).await.unwrap();
+            assert!(matches!(request.action, DaemonAction::LaunchIdentity));
+            cancelled.store(true, Ordering::Relaxed);
+            tokio::time::timeout(Duration::from_millis(500), listener.accept()).await
+        };
+        let (result, extra_connection) = tokio::time::timeout(Duration::from_secs(1), async {
+            tokio::join!(&mut stop, server)
+        })
+        .await
+        .expect("stop did not cancel promptly");
+        assert!(format!("{:#}", result.unwrap_err()).contains("daemon restart cancelled"));
+        assert!(extra_connection.is_err(), "stop opened another connection");
+    }
+
+    #[tokio::test]
+    async fn stop_preserves_failure_when_daemon_still_running() {
+        const CHILD: &str = "MJ_TEST_STOP_PRESERVES_FAILURE";
+        const TEST: &str = "daemon::tests::stop_preserves_failure_when_daemon_still_running";
+        if crate::test_support::rerun_in_isolated_child(CHILD, TEST) {
+            return;
+        }
+        let layout = DataLayout::current();
+        fs::write(layout.root().join("daemon-run"), "read line\n").unwrap();
+        fs::write(layout.instance_identity(), b"invalid identity").unwrap();
+        let mut child = tokio::process::Command::new("sh")
+            .arg("daemon-run")
+            .current_dir(layout.root())
+            .stdin(std::process::Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let pid = child.id().unwrap();
+        let (listener, metadata) = fake_daemon(pid).await;
+        let server = mj_core::runtime::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let request: RequestEnvelope = read_frame(&mut stream).await.unwrap();
+            assert!(matches!(request.action, DaemonAction::LaunchIdentity));
+            answer(&mut stream, request, Ok(DaemonReply::LaunchIdentity(None))).await;
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let request: RequestEnvelope = read_frame(&mut stream).await.unwrap();
+            assert!(matches!(request.action, DaemonAction::Stop));
+            answer(&mut stream, request, Err("test stop refusal".into())).await;
+        });
+        let startup = StartLockHeld::already_held();
+        let error = stop_daemon(&startup, &metadata, StopFallback::Restart, None)
+            .await
+            .unwrap_err();
+        let message = format!("{error:#}");
+        assert!(
+            message.contains(&format!("daemon process {pid} is still running")),
+            "{message}"
+        );
+        assert!(message.contains("test stop refusal"), "{message}");
+        server.await.unwrap();
+        child.kill().await.unwrap();
+        child.wait().await.unwrap();
     }
 
     #[cfg(unix)]
