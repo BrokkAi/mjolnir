@@ -433,15 +433,20 @@ fn restart_owned_worker(
             }
         }
     }
+    if let Some(owner) = owner.as_ref() {
+        match mj_core::state::worker_restart_machine::before_start_worker() {
+            mj_core::state::worker_restart_machine::Effect::AdvancePhase(phase) => {
+                crate::database::advance_worker_restart(
+                    owner.session_id(),
+                    owner.operation_id(),
+                    phase,
+                )?;
+            }
+            _ => unreachable!("worker launch returned an unrelated effect"),
+        }
+    }
     plan.restart
         .execute(executor, &mj_worker_staging::worker_binary::ControlWorker)?;
-    if let Some(owner) = owner.as_ref() {
-        crate::database::advance_worker_restart(
-            owner.session_id(),
-            owner.operation_id(),
-            crate::database::WorkerRestartPhase::AwaitingReadiness,
-        )?;
-    }
     Ok(())
 }
 
