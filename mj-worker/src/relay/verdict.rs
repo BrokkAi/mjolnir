@@ -17,6 +17,8 @@ pub(super) struct RepliedVerdictState {
     /// about. The background judgment dies with the process, so a restarted
     /// worker asks once more about a turn it has not asked about itself.
     asked_turn: Option<(String, u64)>,
+    /// Typed ACP evidence belongs to this worker and is never journaled.
+    mcode_stale_turn: Option<String>,
 }
 
 fn blocked(facts: &ActivityFacts) -> Option<&'static str> {
@@ -107,6 +109,9 @@ fn glide_attention(
 }
 
 impl DurableRelay {
+    pub(crate) fn record_mcode_stale_turn(&mut self, command_id: String) {
+        self.replied_verdict.mcode_stale_turn = Some(command_id);
+    }
     pub(crate) fn classifies_turns(&self) -> bool {
         !self.snapshot.managed_subagent
     }
@@ -508,7 +513,35 @@ impl DurableRelay {
             return Ok("stale_turn");
         };
         let answers = serde_json::to_value(&glide).expect("typed probabilities serialize");
-        let action = mj_core::activity::eot_glide::action(&answers);
+        let mut action = mj_core::activity::eot_glide::action(&answers);
+        // Only typed evidence from this worker's ACP response permits recovery;
+        // a replay without that evidence retains the normal Jev decision.
+        if self.verdict_harness == Some(mj_core::config::HarnessKind::Mcode)
+            && action == Action::AwaitInput
+            && self.replied_verdict.mcode_stale_turn.as_deref() == Some(a.turn_id.as_str())
+            && a.completion
+                .diagnostic
+                .as_ref()
+                .and_then(|d| d.code.as_deref())
+                == Some("local_session_busy")
+            && glide.failure.probabilities.other >= mj_core::activity::eot_glide::FAILURE_FLOOR
+            && glide.input.probabilities.none >= mj_core::activity::eot_glide::SAFE_INPUT_NONE
+            && glide.input.probabilities.required < mj_core::activity::eot_glide::REQUIRED_INPUT
+        {
+            action = Action::RetryProvider;
+        } else if self.verdict_harness == Some(mj_core::config::HarnessKind::Mcode)
+            && action == Action::RetryProvider
+            && a.completion
+                .diagnostic
+                .as_ref()
+                .and_then(|d| d.code.as_deref())
+                == Some("local_session_busy")
+            && self.replied_verdict.mcode_stale_turn.as_deref() != Some(a.turn_id.as_str())
+        {
+            // The bridge was not restarted for this failure, so another
+            // provider retry cannot make progress on the local runtime turn.
+            action = Action::AwaitInput;
+        }
         // The quiet judgment is separate from the action: it only ever says
         // whether the listed leftover processes still matter, and only when
         // the request listed some.
@@ -716,6 +749,82 @@ mod tests {
     use super::*;
     use mj_core::activity::{ActivityState, safe_to_replace};
     use mj_core::config::HarnessKind;
+
+    // Hard-won: #1751: a retryable stale MiniMax runtime turn was treated as user input.
+    #[test]
+    fn mcode_stale_turn_retry_requires_current_typed_evidence_and_no_question() {
+        use crate::relay::test_support::{glide_answer, prompt, submit_relay};
+        use mj_core::assessment::Action;
+
+        for (harness, confirmed, required, suppressed, expected) in [
+            (
+                HarnessKind::Mcode,
+                true,
+                false,
+                false,
+                Action::RetryProvider,
+            ),
+            (HarnessKind::Mcode, false, false, false, Action::AwaitInput),
+            (HarnessKind::Mcode, true, true, false, Action::AwaitInput),
+            (HarnessKind::Codex, true, false, false, Action::AwaitInput),
+            (HarnessKind::Mcode, true, false, true, Action::RetryProvider),
+        ] {
+            let temp = tempfile::tempdir().unwrap();
+            let mut relay = DurableRelay::open(temp.path(), "mcode-stale", "test").unwrap();
+            relay.set_acp_ready(true);
+            relay.set_turn_verdict_harness(harness);
+            submit_relay(&mut relay, "turn-0001", prompt("Complete the task"));
+            relay.claim_pending_commands(true).unwrap();
+            if confirmed {
+                relay.record_mcode_stale_turn("turn-0001".into());
+            }
+            relay
+                .record_command_completed(
+                    "turn-0001",
+                    RelayCommandOutcome::Prompt {
+                        stop_reason: "error".into(),
+                        diagnostic: Some(mj_core::diagnostic::TurnDiagnostic::from_acp(
+                            &agent_client_protocol::Error::internal_error().data(
+                                serde_json::json!({
+                                    "code": "local_session_busy", "retryable": confirmed,
+                                    "reason": "turn-wait-timeout"
+                                }),
+                            ),
+                        )),
+                        usage: None,
+                        work_facts: None,
+                    },
+                )
+                .unwrap();
+            relay.prepare_pending_assessment().unwrap();
+            let (revision, _, _) = relay.pending_replied_verdict().unwrap();
+            if suppressed {
+                relay
+                    .snapshot
+                    .assessment_questions
+                    .insert("pending-question".into());
+            }
+            let mut glide = glide_answer("await_input", None);
+            glide.failure.probabilities.other = 1.0;
+            glide.failure.probabilities.none = 0.0;
+            glide.failure.probabilities.transient_provider = 0.0;
+            glide.failure.probabilities.quota = 0.0;
+            glide.input.probabilities.none = if required { 0.0 } else { 1.0 };
+            glide.input.probabilities.required = if required { 1.0 } else { 0.0 };
+            relay.apply_glide_assessment(revision, glide).unwrap();
+            assert_eq!(
+                relay.snapshot.assessment.as_ref().unwrap().action,
+                Some(expected)
+            );
+            if suppressed {
+                assert_eq!(
+                    relay.snapshot.assessment.as_ref().unwrap().status,
+                    mj_core::assessment::Status::Superseded
+                );
+                assert!(relay.capacity_retry_deadline().is_none());
+            }
+        }
+    }
 
     #[tokio::test]
     async fn glide_completed_turn_transport_and_replay_preserve_action_without_continue() {

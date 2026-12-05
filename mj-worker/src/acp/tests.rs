@@ -11426,3 +11426,78 @@ async fn exercise_antigravity_prompt_steering(scenario: u8) {
     driver.await.unwrap().unwrap();
     bridge.abort();
 }
+
+// Hard-won: #1751: a failed MiniMax prompt left its runtime turn active.
+#[tokio::test]
+async fn mcode_failed_prompt_requests_restart_after_publishing_completion() {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    let (client, bridge) = tokio::io::duplex(64 * 1024);
+    let fake = mj_core::runtime::spawn(async move {
+        let (read, mut write) = tokio::io::split(bridge);
+        let mut lines = BufReader::new(read).lines();
+        while let Some(line) = lines.next_line().await.unwrap() {
+            let request: serde_json::Value = serde_json::from_str(&line).unwrap();
+            let Some(id) = request.get("id") else {
+                continue;
+            };
+            let method = request["method"].as_str().unwrap_or_default();
+            let response = match method {
+                "initialize" => {
+                    serde_json::json!({"jsonrpc":"2.0","id":id,"result":{"protocolVersion":1}})
+                }
+                "session/new" => {
+                    serde_json::json!({"jsonrpc":"2.0","id":id,"result":{"sessionId":"native"}})
+                }
+                "session/prompt" => {
+                    serde_json::json!({"jsonrpc":"2.0","id":id,"error":{"code":-32603,"message":"Session already has an active Turn","data":{"code":"local_session_busy","retryable":true,"reason":"turn-wait-timeout"}}})
+                }
+                _ => serde_json::json!({"jsonrpc":"2.0","id":id,"result":{}}),
+            };
+            if write
+                .write_all(format!("{response}\n").as_bytes())
+                .await
+                .is_err()
+            {
+                break;
+            }
+        }
+    });
+    let (read, write) = tokio::io::split(client);
+    let transport = ByteStreams::new(write.compat_write(), read.compat());
+    let (commands, mut requests) = mpsc::channel(4);
+    let (events, mut received) = mpsc::channel(64);
+    let mut spec = silent_bridge_spec(mj_core::activity::StallPolicy {
+        silence: None,
+        tool_call: None,
+    });
+    spec.harness = HarnessKind::Mcode;
+    let shared = spec.operator_away.clone();
+    let driver = mj_core::runtime::spawn(async move {
+        drive(
+            transport,
+            spec,
+            &mut requests,
+            events,
+            Arc::new(Mutex::new(None)),
+            false,
+        )
+        .await
+    });
+    commands
+        .send(CommandRequest::Prompt {
+            request_id: "prompt-0001".into(),
+            prompt: vec![ContentBlock::Text(TextContent::new("work"))],
+        })
+        .await
+        .unwrap();
+    wait_for_runtime_event(&mut received, |event| matches!(event, RuntimeEvent::PromptFinished { request_id, .. } if request_id == "prompt-0001")).await;
+    assert!(shared.take_restart_after_prompt("prompt-0001"));
+    let result = tokio::time::timeout(Duration::from_secs(5), driver)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert!(matches!(result, Some(SessionRestart::Resume(id)) if id == "native"));
+    drop(commands);
+    fake.await.unwrap();
+}

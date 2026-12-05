@@ -35,11 +35,22 @@ pub(super) fn record_child_accounting(
     Ok(())
 }
 
+#[cfg(test)]
 pub(super) fn record_turn_selection(
     connection: &Connection,
     session: &str,
     command: &str,
     configuration: &mj_core::state::SessionConfiguration,
+) -> Result<()> {
+    record_turn_selection_at(connection, session, command, configuration, None)
+}
+
+pub(super) fn record_turn_selection_at(
+    connection: &Connection,
+    session: &str,
+    command: &str,
+    configuration: &mj_core::state::SessionConfiguration,
+    started_at_ms: Option<i64>,
 ) -> Result<()> {
     let surface =
         mj_core::acp::surface::AcpSessionSurface::from_configuration(&configuration.values);
@@ -69,7 +80,7 @@ pub(super) fn record_turn_selection(
     // `primary`. Older writers name columns and leave `category` untouched.
     connection.execute(
         "INSERT INTO session_turn_selections(
-            session_id, command_id, model, effort, profile, category
+            session_id, command_id, model, effort, profile, category, started_at_ms
         ) VALUES (
             ?1, ?2, ?3, ?4,
             (SELECT last_profile FROM sessions WHERE session_id=?1),
@@ -81,10 +92,10 @@ pub(super) fn record_turn_selection(
                     SELECT category FROM subagent_accounting WHERE child_session_id=?1
                 )
                 ELSE 'primary'
-            END
+            END, ?5
         )
         ON CONFLICT(session_id, command_id) DO NOTHING",
-        params![session, command, model, effort],
+        params![session, command, model, effort, started_at_ms],
     )?;
     Ok(())
 }
@@ -95,6 +106,153 @@ pub fn load_session_usage(
     limit: usize,
 ) -> Result<Option<UsagePage>> {
     load_session_usage_from(&database_path(), session_id, after_seq, limit)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LegacyTurnSelectionScan {
+    Found {
+        session_id: String,
+        frontier: i64,
+    },
+    Continue {
+        session_after: String,
+        command_after: String,
+    },
+    Done,
+}
+
+/// Scan one bounded primary-key page of `session_turn_selections` for unmatched
+/// rows written before revision 182 so daemon shutdown stays interruptible.
+pub fn next_legacy_turn_selection_session(
+    session_after: &str,
+    command_after: Option<&str>,
+) -> Result<LegacyTurnSelectionScan> {
+    let connection = open_reader(&database_path())?;
+    next_legacy_turn_selection_session_with(&connection, session_after, command_after, 256)
+}
+
+fn next_legacy_turn_selection_session_with(
+    connection: &Connection,
+    session_after: &str,
+    command_after: Option<&str>,
+    limit: usize,
+) -> Result<LegacyTurnSelectionScan> {
+    let limit = limit.max(1) as i64;
+    let rows = match command_after {
+        Some(command_after) => {
+            let mut query = connection.prepare(
+                "SELECT session_id, command_id, started_at_ms
+                 FROM session_turn_selections
+                 WHERE (session_id, command_id) > (?1, ?2)
+                 ORDER BY session_id, command_id
+                 LIMIT ?3",
+            )?;
+            query
+                .query_map(params![session_after, command_after, limit], |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, Option<i64>>(2)?,
+                    ))
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?
+        }
+        None => {
+            let mut query = connection.prepare(
+                "SELECT session_id, command_id, started_at_ms
+                 FROM session_turn_selections
+                 WHERE session_id > ?1
+                 ORDER BY session_id, command_id
+                 LIMIT ?2",
+            )?;
+            query
+                .query_map(params![session_after, limit], |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, Option<i64>>(2)?,
+                    ))
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?
+        }
+    };
+    for (session_id, command_id, started_at_ms) in &rows {
+        if started_at_ms.is_some() {
+            continue;
+        }
+        let has_usage: bool = connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM session_turn_usage WHERE session_id=?1 AND command_id=?2)",
+            params![session_id, command_id],
+            |row| row.get(0),
+        )?;
+        if !has_usage {
+            let frontier: i64 = connection.query_row(
+                "SELECT COALESCE((SELECT MAX(seq) FROM api_events WHERE session_id=?1), 0)",
+                [session_id],
+                |row| row.get(0),
+            )?;
+            return Ok(LegacyTurnSelectionScan::Found {
+                session_id: session_id.clone(),
+                frontier,
+            });
+        }
+    }
+    if (rows.len() as i64) < limit {
+        return Ok(LegacyTurnSelectionScan::Done);
+    }
+    let Some((last_session, last_command, _)) = rows.last() else {
+        return Ok(LegacyTurnSelectionScan::Done);
+    };
+    Ok(LegacyTurnSelectionScan::Continue {
+        session_after: last_session.clone(),
+        command_after: last_command.clone(),
+    })
+}
+
+/// Reconcile one bounded page of retained events, committing before the next page.
+pub fn reconcile_legacy_turn_selections_batch(
+    session: &str,
+    after: i64,
+    frontier: i64,
+) -> Result<Option<i64>> {
+    let session = session.to_owned();
+    submit_database_write("reconcile legacy turn selections", move |connection| {
+        reconcile_legacy_turn_selections_with(connection, &session, after, frontier)
+    })
+}
+
+fn reconcile_legacy_turn_selections_with(
+    connection: &mut Connection,
+    session: &str,
+    after: i64,
+    frontier: i64,
+) -> Result<Option<i64>> {
+    let tx = connection.transaction()?;
+    let events = {
+        let mut query = tx.prepare(
+            "SELECT seq, CASE WHEN json_extract(body, '$.type')='turn_started' THEN body END
+             FROM api_events WHERE session_id=?1 AND seq>?2 AND seq<=?3 ORDER BY seq LIMIT 128",
+        )?;
+        query
+            .query_map(params![session, after, frontier], |row| {
+                Ok((row.get::<_, i64>(0)?, row.get::<_, Option<String>>(1)?))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?
+    };
+    for (_, body) in &events {
+        let Some(body) = body else { continue };
+        let event: ApiEventData = serde_json::from_str(body)?;
+        if let ApiEventData::TurnStarted { turn } = event {
+            if turn.steered_into.is_some() {
+                tx.execute("DELETE FROM session_turn_selections WHERE session_id=?1 AND command_id=?2 AND started_at_ms IS NULL AND NOT EXISTS (SELECT 1 FROM session_turn_usage u WHERE u.session_id=?1 AND u.command_id=?2)", params![session, turn.command_id])?;
+            } else {
+                tx.execute("UPDATE session_turn_selections SET started_at_ms=?3 WHERE session_id=?1 AND command_id=?2 AND started_at_ms IS NULL AND NOT EXISTS (SELECT 1 FROM session_turn_usage u WHERE u.session_id=?1 AND u.command_id=?2)", params![session, turn.command_id, turn.started_at_ms])?;
+            }
+        }
+    }
+    let next = events.last().map(|(seq, _)| *seq);
+    tx.commit()?;
+    Ok(next)
 }
 
 fn context_exists(connection: &Connection, session: &str) -> Result<bool> {
@@ -399,9 +557,40 @@ fn session_summary(connection: &Connection, session: &str) -> Result<UsageSummar
             None => summary.coverage.missing_reports += 1,
         }
     }
-    summary.coverage.unfinished_turns = connection.query_row("SELECT COUNT(*) FROM session_turn_selections s
-        WHERE session_id=?1 AND NOT EXISTS(SELECT 1 FROM session_turn_usage u WHERE u.session_id=s.session_id AND u.command_id=s.command_id)",
-        [session], |row| row.get(0))?;
+    let unmatched = connection.prepare("SELECT command_id, started_at_ms FROM session_turn_selections s
+        WHERE session_id=?1 AND NOT EXISTS(SELECT 1 FROM session_turn_usage u WHERE u.session_id=s.session_id AND u.command_id=s.command_id)")?
+        .query_map([session], |row| Ok((row.get::<_, String>(0)?, row.get::<_, Option<i64>>(1)?)))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut legacy = BTreeSet::new();
+    for (command, started_at_ms) in unmatched {
+        if started_at_ms.is_some() {
+            summary.coverage.unfinished_turns += 1;
+        } else {
+            legacy.insert(command);
+        }
+    }
+    if !legacy.is_empty() {
+        let active: Option<String> = connection.query_row(
+            "SELECT COALESCE(json_extract(active_turn_json, '$.steered_into'), json_extract(active_turn_json, '$.command_id')) FROM materialized_sessions WHERE session_id=?1",
+            [session], |row| row.get(0),
+        ).optional()?.flatten();
+        if let Some(active) = active
+            && legacy.remove(&active)
+        {
+            summary.coverage.unfinished_turns += 1;
+        }
+    }
+    if !legacy.is_empty() {
+        let mut steered = connection.prepare(
+            "SELECT json_extract(body, '$.data.turn.command_id') FROM api_events
+            WHERE session_id=?1 AND json_extract(body, '$.type')='turn_started'
+              AND json_extract(body, '$.data.turn.steered_into') IS NOT NULL",
+        )?;
+        for command in steered.query_map([session], |row| row.get::<_, String>(0))? {
+            legacy.remove(&command?);
+        }
+    }
+    summary.coverage.unfinished_turns += legacy.len() as u64;
     summary.by_model = groups
         .into_iter()
         .map(|(selection, totals)| UsageModelTotal { selection, totals })
@@ -1090,6 +1279,207 @@ mod tests {
 
     fn configuration(model: &str, effort: &str) -> mj_core::state::SessionConfiguration {
         serde_json::from_value(serde_json::json!({"model":model,"effort":effort})).unwrap()
+    }
+
+    // Hard-won: #1763: legacy wakes must be reconciled without scanning on new turns.
+    #[test]
+    fn legacy_selection_reconciliation_and_new_turn_fast_path() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("reconcile.sqlite");
+        save_session_to(&path, &super::super::tests::session("root", "project"))?;
+        let mut connection = open(&path)?;
+        connection.execute("INSERT INTO session_turn_selections(session_id,command_id,started_at_ms) VALUES ('root','new',123)", [])?;
+        let invalid_event = serde_json::json!({"type":"turn_started","data":{"turn":{"steered_into":"receiver","command_id":null}}});
+        connection.execute(
+            "INSERT INTO api_events(session_id,recorded_at_ms,body) VALUES ('root',1,?1)",
+            [invalid_event.to_string()],
+        )?;
+        assert_eq!(
+            session_summary(&connection, "root")?
+                .coverage
+                .unfinished_turns,
+            1
+        );
+        connection.execute("DELETE FROM api_events", [])?;
+        for (id, receiver, time) in [("old", None, 10), ("wake", Some("old"), 20)] {
+            connection.execute(
+                "INSERT INTO session_turn_selections(session_id,command_id) VALUES ('root',?1)",
+                [id],
+            )?;
+            let event = serde_json::json!({"type":"turn_started","data":{"turn":{"command_id":id,"turn_start_position":time,"started_at_ms":time,"steered_into":receiver}}});
+            connection.execute(
+                "INSERT INTO api_events(session_id,recorded_at_ms,body) VALUES ('root',?1,?2)",
+                params![time, event.to_string()],
+            )?;
+        }
+        let first_page = next_legacy_turn_selection_session_with(&connection, "", None, 1)?;
+        assert_eq!(
+            first_page,
+            LegacyTurnSelectionScan::Continue {
+                session_after: "root".into(),
+                command_after: "new".into(),
+            }
+        );
+        let found = next_legacy_turn_selection_session_with(&connection, "root", Some("new"), 1)?;
+        assert!(matches!(
+            found,
+            LegacyTurnSelectionScan::Found { ref session_id, frontier }
+                if session_id == "root" && frontier > 0
+        ));
+        let cursor =
+            reconcile_legacy_turn_selections_with(&mut connection, "root", 0, i64::MAX)?.unwrap();
+        assert!(
+            reconcile_legacy_turn_selections_with(&mut connection, "root", cursor, i64::MAX)?
+                .is_none()
+        );
+        assert_eq!(
+            next_legacy_turn_selection_session_with(&connection, "", None, 10)?,
+            LegacyTurnSelectionScan::Done
+        );
+        let old: Option<i64> = connection.query_row("SELECT started_at_ms FROM session_turn_selections WHERE session_id='root' AND command_id='old'", [], |r| r.get(0))?;
+        assert_eq!(old, Some(10));
+        let wake: bool = connection.query_row("SELECT EXISTS(SELECT 1 FROM session_turn_selections WHERE session_id='root' AND command_id='wake')", [], |r| r.get(0))?;
+        assert!(!wake);
+        assert_eq!(
+            session_summary(&connection, "root")?
+                .coverage
+                .unfinished_turns,
+            2
+        );
+        Ok(())
+    }
+
+    // Hard-won: #1763: steered wakes left coverage permanently unfinished.
+    #[test]
+    fn steered_wakes_do_not_create_unfinished_turns() -> Result<()> {
+        for ending in ["complete", "cancel", "interrupt"] {
+            let dir = tempfile::tempdir()?;
+            let path = dir.path().join("steering.sqlite");
+            save_session_to(&path, &super::super::tests::session("root", "project"))?;
+            let turn = |id: &str, receiver: Option<&str>, ordinal| MaterializedTurn {
+                command_id: id.into(),
+                accepted_ordinal: None,
+                turn_start_position: ordinal,
+                started_at_ms: ordinal as i64,
+                steered_into: receiver.map(str::to_owned),
+            };
+            let apply = |ordinal: u64, mutation: MaterializedSessionMutation| -> Result<()> {
+                apply_projection_event_test(
+                    &path,
+                    "root",
+                    ordinal,
+                    &format!("{:064x}", ordinal - 1),
+                    &format!("{:064x}", ordinal),
+                    &mutation,
+                )?;
+                Ok(())
+            };
+            for (ordinal, id, receiver) in [
+                (1, "T0", None),
+                (2, "W1", Some("T0")),
+                (3, "W2", Some("T0")),
+            ] {
+                apply(
+                    ordinal,
+                    MaterializedSessionMutation {
+                        active_turn: Some(Some(turn(id, receiver, ordinal))),
+                        ..Default::default()
+                    },
+                )?;
+            }
+            assert_eq!(
+                load_session_usage_from(&path, "root", 0, 100)?
+                    .unwrap()
+                    .coverage
+                    .unfinished_turns,
+                1
+            );
+            let mut outcome = completed("T0", 4, 42);
+            if ending == "cancel" {
+                outcome.usage = None;
+                outcome.outcome = TurnOutcomeKind::Completed {
+                    stop_reason: "Cancelled".into(),
+                };
+            } else if ending == "interrupt" {
+                outcome.usage = None;
+                outcome.outcome = TurnOutcomeKind::Interrupted {
+                    message: "interrupted".into(),
+                    reason: None,
+                };
+            }
+            apply(
+                4,
+                MaterializedSessionMutation {
+                    active_turn: Some(None),
+                    last_turn_outcome: Some(outcome),
+                    ..Default::default()
+                },
+            )?;
+            assert_eq!(
+                load_session_usage_from(&path, "root", 0, 100)?
+                    .unwrap()
+                    .coverage
+                    .unfinished_turns,
+                0
+            );
+            apply(
+                5,
+                MaterializedSessionMutation {
+                    active_turn: Some(Some(turn("T1", None, 5))),
+                    ..Default::default()
+                },
+            )?;
+            assert_eq!(
+                load_session_usage_from(&path, "root", 0, 100)?
+                    .unwrap()
+                    .coverage
+                    .unfinished_turns,
+                1
+            );
+        }
+        Ok(())
+    }
+
+    // Hard-won: #1763: retained legacy wake selections have no usage row.
+    #[test]
+    fn historical_steered_selections_are_excluded_from_session_and_tree() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("historical-steering.sqlite");
+        save_session_to(&path, &super::super::tests::session("root", "project"))?;
+        let connection = open(&path)?;
+        for id in ["W1", "W2"] {
+            connection.execute(
+                "INSERT INTO session_turn_selections(session_id,command_id) VALUES ('root',?1)",
+                [id],
+            )?;
+            let body = serde_json::json!({"type":"turn_started","data":{"turn":{"command_id":id,"turn_start_position":1,"started_at_ms":1,"steered_into":"T0"}}});
+            connection.execute(
+                "INSERT INTO api_events(session_id,recorded_at_ms,body) VALUES ('root',1,?1)",
+                [body.to_string()],
+            )?;
+        }
+        connection.execute(
+            "INSERT INTO session_turn_selections(session_id,command_id) VALUES ('root','T0')",
+            [],
+        )?;
+        connection.execute("INSERT INTO session_turn_usage(session_id,command_id,completed_ordinal,body) VALUES ('root','T0',4,?1)", [serialize_turn_outcome(&completed("T0", 4, 42))?])?;
+        drop(connection);
+        assert_eq!(
+            load_session_usage_from(&path, "root", 0, 100)?
+                .unwrap()
+                .coverage
+                .unfinished_turns,
+            0
+        );
+        assert_eq!(
+            load_usage_tree_from(&path, "root")?
+                .unwrap()
+                .summary
+                .coverage
+                .unfinished_turns,
+            0
+        );
+        Ok(())
     }
 
     #[test]

@@ -1551,6 +1551,7 @@ fn record_runtime_event_with_startup_locked(
         _ => None,
     };
     let configured = matches!(event, RuntimeEvent::SessionConfigured { .. });
+    let prompt_finished = matches!(event, RuntimeEvent::PromptFinished { .. });
     if *session_configuration == SessionConfiguration::OpeningReload
         || (!session_configuration.is_ready() && relay.committed_reload_operation().is_some())
     {
@@ -1599,7 +1600,9 @@ fn record_runtime_event_with_startup_locked(
     if configured {
         relay.finish_committed_reload()?;
         *session_configuration = SessionConfiguration::Ready;
-    } else if restarting && session_configuration.is_ready() {
+    } else if (restarting || (prompt_finished && !relay.is_acp_ready()))
+        && session_configuration.is_ready()
+    {
         // Allow dispatch again only after the fresh bridge configures itself.
         // Its failure is no longer a failure to open this worker's session.
         *session_configuration = SessionConfiguration::Reopening;
@@ -1966,6 +1969,13 @@ fn record_runtime_event_locked(
             usage,
             diagnostic,
         } => {
+            if relay.operator_away.take_restart_after_prompt(&request_id) {
+                relay.clear_acp_readiness();
+                if diagnostic.as_ref().and_then(|d| d.code.as_deref()) == Some("local_session_busy")
+                {
+                    relay.record_mcode_stale_turn(request_id.clone());
+                }
+            }
             in_flight.remove(&request_id);
             relay.record_command_completed(
                 &request_id,
@@ -2727,6 +2737,72 @@ pub(crate) fn wake_dispatch(
 
 #[cfg(test)]
 mod verdict_tests;
+
+#[cfg(test)]
+mod mcode_restart_tests {
+    use super::*;
+    use crate::relay::test_support::{prompt, submit_relay};
+
+    // Hard-won: #1751: a retry could enter the bridge before its failed turn was retired.
+    #[test]
+    fn prompt_completion_closes_admission_before_queued_prompt_can_dispatch() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut relay = DurableRelay::open(dir.path(), "mcode-restart", "test").unwrap();
+        relay.set_acp_ready(true);
+        relay.set_turn_verdict_harness(mj_core::config::HarnessKind::Mcode);
+        let first = prompt("work");
+        submit_relay(&mut relay, "first-0001", first.clone());
+        relay.claim_pending_commands(true).unwrap();
+        submit_relay(&mut relay, "second-0002", prompt("next"));
+        relay
+            .operator_away
+            .restart_after_prompt("first-0001".into());
+        let mut in_flight = BTreeMap::from([("first-0001".to_owned(), first)]);
+        let mut configuration = SessionConfiguration::Ready;
+        record_runtime_event_with_startup_locked(
+            &mut relay,
+            &mut in_flight,
+            RuntimeEvent::PromptFinished {
+                request_id: "first-0001".into(),
+                stop_reason: "error".into(),
+                usage: None,
+                diagnostic: Some(mj_core::diagnostic::TurnDiagnostic::from_acp(
+                    &agent_client_protocol::Error::internal_error().data(serde_json::json!({
+                        "code":"local_session_busy", "retryable":true, "reason":"turn-wait-timeout"
+                    })),
+                )),
+            },
+            &mut configuration,
+            None,
+            None,
+        )
+        .unwrap();
+        assert!(!relay.is_acp_ready());
+        assert!(!configuration.is_ready());
+        assert!(
+            relay
+                .claim_pending_commands(configuration.is_ready())
+                .unwrap()
+                .is_empty()
+        );
+        record_runtime_event_with_startup_locked(
+            &mut relay,
+            &mut in_flight,
+            RuntimeEvent::SessionConfigured {
+                config_options: vec![],
+            },
+            &mut configuration,
+            None,
+            None,
+        )
+        .unwrap();
+        assert!(relay.is_acp_ready());
+        assert_eq!(
+            relay.claim_pending_commands(true).unwrap()[0].command_id,
+            "second-0002"
+        );
+    }
+}
 
 #[cfg(test)]
 mod startup_tests {
