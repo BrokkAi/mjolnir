@@ -2285,6 +2285,7 @@ struct InPlaceState {
     crashed: bool,
     cancelled: bool,
     child_admission_closed: bool,
+    changed_store_reconciled: bool,
     restart_waiting: bool,
     restart_seen: bool,
     restart_done: bool,
@@ -2320,6 +2321,7 @@ enum InPlaceAction {
 }
 struct InPlaceModel {
     promote_failed_reload: bool,
+    skip_reconciliation_reopen: bool,
     operation_id: &'static str,
 }
 impl InPlaceModel {
@@ -2389,6 +2391,7 @@ impl Model for InPlaceModel {
             crashed: false,
             cancelled: false,
             child_admission_closed: false,
+            changed_store_reconciled: false,
             restart_waiting: false,
             restart_seen: false,
             restart_done: false,
@@ -2543,7 +2546,14 @@ impl Model for InPlaceModel {
                             7
                         };
                     }
-                    _ => n.stage = 6,
+                    _ => {
+                        if reconciliation_reopens_child_admission(true, false)
+                            && !self.skip_reconciliation_reopen
+                        {
+                            n.child_admission_closed = false;
+                        }
+                        n.stage = 6;
+                    }
                 }
             }
             InPlaceAction::ReleaseFailedHold | InPlaceAction::ReleaseFailedHoldAckLost => {
@@ -2557,7 +2567,11 @@ impl Model for InPlaceModel {
                 if action == InPlaceAction::ReleaseFailedHoldAckLost {
                     n.release_ack_lost = true;
                 } else {
-                    n.child_admission_closed = false;
+                    if reconciliation_reopens_child_admission(true, false)
+                        && !self.skip_reconciliation_reopen
+                    {
+                        n.child_admission_closed = false;
+                    }
                     n.stage = 6;
                 }
             }
@@ -2616,6 +2630,19 @@ impl Model for InPlaceModel {
             }
             InPlaceAction::Recover => {
                 if s.new_store && !s.fence_new && (1..4).contains(&s.stage) {
+                    let store = hold_release_store(
+                        &op.operation_id,
+                        op.in_place_state.expected_store_id().unwrap(),
+                        Some("new"),
+                        self.hold(s).as_ref(),
+                    );
+                    assert!(matches!(store, HoldReleaseStore::Store(_)));
+                    if reconciliation_reopens_child_admission(true, false)
+                        && !self.skip_reconciliation_reopen
+                    {
+                        n.child_admission_closed = false;
+                    }
+                    n.changed_store_reconciled = true;
                     n.stage = 6;
                 } else if s.stage == 4 {
                     assert_eq!(
@@ -2677,8 +2704,16 @@ impl Model for InPlaceModel {
                 !s.lost_committed_outcome
             }),
             Property::always("child_admission_not_left_closed", |_, s: &InPlaceState| {
-                s.stage != 5 || !s.child_admission_closed
+                !matches!(s.stage, 5 | 6) || !s.child_admission_closed
             }),
+            Property::always(
+                "changed_store_reconciliation_reopens_admission",
+                |_, s: &InPlaceState| !s.changed_store_reconciled || !s.child_admission_closed,
+            ),
+            Property::always(
+                "recreated_store_child_admission_reopened",
+                |_, s: &InPlaceState| !(s.new_store && s.stage == 6 && s.child_admission_closed),
+            ),
             Property::always("terminal_is_settled", |model, s: &InPlaceState| {
                 !crate::model_check::is_terminal(model, s)
                     || (matches!(s.stage, 5 | 6) && (!s.restart_waiting || s.restart_done))
@@ -2690,6 +2725,7 @@ impl Model for InPlaceModel {
 fn in_place_hold_reload_and_restart_composition() {
     let model = InPlaceModel {
         promote_failed_reload: false,
+        skip_reconciliation_reopen: false,
         operation_id: "original",
     };
     crate::model_check::assert_acyclic(&model);
@@ -2703,9 +2739,42 @@ fn in_place_hold_reload_and_restart_composition() {
 }
 
 #[test]
+fn recreated_store_settlement_leaves_child_admission_closed_mutant() {
+    let checker = InPlaceModel {
+        promote_failed_reload: false,
+        skip_reconciliation_reopen: true,
+        operation_id: "original",
+    }
+    .checker()
+    .spawn_bfs()
+    .join();
+    println!(
+        "{:?}",
+        checker.assert_any_discovery("child_admission_not_left_closed")
+    );
+}
+
+#[test]
+fn recreated_store_reconciliation_skips_reopen_mutant() {
+    let checker = InPlaceModel {
+        promote_failed_reload: false,
+        skip_reconciliation_reopen: true,
+        operation_id: "original",
+    }
+    .checker()
+    .spawn_bfs()
+    .join();
+    println!(
+        "{:?}",
+        checker.assert_any_discovery("changed_store_reconciliation_reopens_admission")
+    );
+}
+
+#[test]
 fn failed_reload_promoted_to_started_mutant() {
     let checker = InPlaceModel {
         promote_failed_reload: true,
+        skip_reconciliation_reopen: false,
         operation_id: "original",
     }
     .checker()
@@ -2769,6 +2838,7 @@ impl Model for SequenceModel {
                 cross,
                 inplace: InPlaceModel {
                     promote_failed_reload: false,
+                    skip_reconciliation_reopen: false,
                     operation_id: "successor",
                 }
                 .init_states()
@@ -2889,6 +2959,7 @@ impl Model for SequenceModel {
             let mut candidates = Vec::new();
             InPlaceModel {
                 promote_failed_reload: false,
+                skip_reconciliation_reopen: false,
                 operation_id: "successor",
             }
             .actions(&s.inplace, &mut candidates);
@@ -3004,6 +3075,7 @@ impl Model for SequenceModel {
                 );
                 n.inplace = InPlaceModel {
                     promote_failed_reload: false,
+                    skip_reconciliation_reopen: false,
                     operation_id: "successor",
                 }
                 .next_state(&s.inplace, action)?
@@ -3011,6 +3083,7 @@ impl Model for SequenceModel {
             SequenceAction::StaleCancel => {
                 let op = InPlaceModel {
                     promote_failed_reload: false,
+                    skip_reconciliation_reopen: false,
                     operation_id: "successor",
                 }
                 .operation(&s.inplace);
@@ -3081,7 +3154,7 @@ impl Model for SequenceModel {
                 !s.inplace.failed_reload_accepted && !s.inplace.lost_committed_outcome
             }),
             Property::always("completed_child_admission_open", |_, s: &SequenceState| {
-                s.inplace.stage != 5 || !s.inplace.child_admission_closed
+                !matches!(s.inplace.stage, 5 | 6) || !s.inplace.child_admission_closed
             }),
             Property::always("child_handback_preserved", |_, s: &SequenceState| {
                 !s.cross.handback_lost
@@ -3208,6 +3281,7 @@ enum AcceptanceAction {
 }
 struct AcceptanceModel {
     mutant: bool,
+    drop_no_origin: bool,
 }
 impl Model for AcceptanceModel {
     type State = AcceptanceState;
@@ -3247,7 +3321,10 @@ impl Model for AcceptanceModel {
         let mut n = s.clone();
         match action {
             AcceptanceAction::Accept => {
-                let op = accepted_fixture(s.no_origin, "original");
+                let mut op = accepted_fixture(s.no_origin, "original");
+                if self.drop_no_origin && s.no_origin {
+                    op.accepted_origins.remove("repo");
+                }
                 let json = serde_json::to_string(&op).unwrap();
                 n.accepted_json = Some(json.clone());
                 n.observed_json = Some(json.clone());
@@ -3270,8 +3347,6 @@ impl Model for AcceptanceModel {
             }
             AcceptanceAction::Reload => n.memory_json = s.accepted_json.clone(),
             AcceptanceAction::Capture => {
-                let accepted: crate::state::MoveOperation =
-                    serde_json::from_str(s.accepted_json.as_ref().unwrap()).unwrap();
                 let memory: crate::state::MoveOperation =
                     serde_json::from_str(s.memory_json.as_ref().unwrap()).unwrap();
                 let observed: crate::state::MoveOperation =
@@ -3282,8 +3357,18 @@ impl Model for AcceptanceModel {
                 } else {
                     capture_authorization(&memory, Some(observed))
                 };
-                n.wrong_authorization = actual.consent != &accepted.selection.consent
-                    || actual.origins != &accepted.accepted_origins;
+                let expected_consent = crate::suspend_consent::SuspendConsent {
+                    discard_untracked: crate::suspend_consent::UntrackedConsent::Any,
+                    ..Default::default()
+                };
+                let expected_origin = if s.no_origin {
+                    crate::relay::AcceptedOrigin::NoOrigin
+                } else {
+                    crate::relay::AcceptedOrigin::Url("origin-a".into())
+                };
+                n.wrong_authorization = actual.consent != &expected_consent
+                    || actual.origins.len() != 1
+                    || actual.origins.get("repo") != Some(&expected_origin);
                 n.captured = true;
             }
         }
@@ -3307,7 +3392,10 @@ impl Model for AcceptanceModel {
 }
 #[test]
 fn accepted_move_consent_and_origin_survive_source_change_and_crash() {
-    let model = AcceptanceModel { mutant: false };
+    let model = AcceptanceModel {
+        mutant: false,
+        drop_no_origin: false,
+    };
     crate::model_check::assert_acyclic(&model);
     let checker = model.checker().spawn_bfs().join();
     println!(
@@ -3319,10 +3407,28 @@ fn accepted_move_consent_and_origin_survive_source_change_and_crash() {
 }
 #[test]
 fn accepted_origin_changed_mutant() {
-    let checker = AcceptanceModel { mutant: true }
-        .checker()
-        .spawn_bfs()
-        .join();
+    let checker = AcceptanceModel {
+        mutant: true,
+        drop_no_origin: false,
+    }
+    .checker()
+    .spawn_bfs()
+    .join();
+    println!(
+        "{:?}",
+        checker.assert_any_discovery("capture_uses_accepted_operation_consent_and_origin")
+    );
+}
+
+#[test]
+fn accepted_no_origin_lost_mutant() {
+    let checker = AcceptanceModel {
+        mutant: false,
+        drop_no_origin: true,
+    }
+    .checker()
+    .spawn_bfs()
+    .join();
     println!(
         "{:?}",
         checker.assert_any_discovery("capture_uses_accepted_operation_consent_and_origin")
@@ -3331,10 +3437,13 @@ fn accepted_origin_changed_mutant() {
 
 #[test]
 fn observed_authorization_after_crash_mutant() {
-    let checker = AcceptanceModel { mutant: true }
-        .checker()
-        .spawn_bfs()
-        .join();
+    let checker = AcceptanceModel {
+        mutant: true,
+        drop_no_origin: false,
+    }
+    .checker()
+    .spawn_bfs()
+    .join();
     println!(
         "{:?}",
         checker.assert_any_discovery("capture_after_crash_uses_accepted_authorization")

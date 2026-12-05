@@ -743,6 +743,15 @@ pub fn accepted_stop_failure_recovery(
     accepted.then_some(stop_recorded && !already_quiescent)
 }
 
+/// A live, non-checkpoint-only relay must reopen its closed child admission
+/// when an in-place Move is reconciled.
+pub fn reconciliation_reopens_child_admission(
+    has_request_queue: bool,
+    checkpoint_only: bool,
+) -> bool {
+    has_request_queue && !checkpoint_only
+}
+
 /// A cancelled unfenced Move must reopen a live source's child admission
 /// before its ownership is settled.
 pub fn unfenced_cancel_reopen_state(

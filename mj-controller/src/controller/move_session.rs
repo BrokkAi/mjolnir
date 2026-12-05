@@ -3275,7 +3275,10 @@ impl Controller {
                     .release_in_place_move_dispatch_checked(&operation.operation_id, store_id, None)
                     .await?;
             }
-            if self.source_has_request_queue(&id) && !status.checkpoint_only {
+            if mj_core::state::move_machine::reconciliation_reopens_child_admission(
+                self.source_has_request_queue(&id),
+                status.checkpoint_only,
+            ) {
                 reopen_subagent_admission_tolerating_legacy(conn).await?;
             }
             return Ok(InPlaceMoveReconciliation::FailedAfterCommit {
@@ -3293,7 +3296,10 @@ impl Controller {
             ReloadReconciliation::NotStarted => false,
             ReloadReconciliation::FailedAfterCommit(_) => unreachable!(),
         };
-        let reopen_admission = self.source_has_request_queue(&id) && !status.checkpoint_only;
+        let reopen_admission = mj_core::state::move_machine::reconciliation_reopens_child_admission(
+            self.source_has_request_queue(&id),
+            status.checkpoint_only,
+        );
         if started {
             let destination_id = operation
                 .selection
