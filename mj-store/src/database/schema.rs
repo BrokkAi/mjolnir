@@ -4243,14 +4243,17 @@ PRAGMA user_version=171;"#)?;
              PRAGMA user_version={TURN_SELECTION_START_REVISION};"))?;
         transaction.commit()?;
     }
-    // Compatible: an additive log table and a trigger that feeds it. Older
-    // daemons neither read nor write the table, their session deletes still
-    // cascade into it, and every reader also unions the session row, so a
-    // conversation an older daemon recorded only in the row is still
+    // Compatible: an additive log table and the trigger that is its only
+    // writer. Older daemons neither read nor write the table, their session
+    // deletes still cascade into it, and every reader also unions the session
+    // row, so a conversation an older daemon recorded only in the row is still
     // recognized. The trigger makes "every value the row ever held is in the
     // log" structural: whatever overwrites a row's native identity — this
     // build, an older daemon, the generic session upsert — logs the value it
-    // replaced in the same transaction, so no overwrite can lose it.
+    // replaced in the same transaction, so no overwrite can lose it. It
+    // guards the insert with NOT EXISTS rather than a conflict clause because
+    // an upsert's ABORT policy overrides OR IGNORE inside a trigger: an upsert
+    // that replaced an already-logged value would fail with UNIQUE.
     if version < NATIVE_CONVERSATION_LOG_REVISION {
         let transaction =
             Transaction::new_unchecked(connection, rusqlite::TransactionBehavior::Immediate)?;
@@ -4266,8 +4269,12 @@ PRAGMA user_version=171;"#)?;
             AFTER UPDATE OF native_session_id ON sessions
             WHEN OLD.native_session_id IS NOT NULL AND OLD.native_session_id IS NOT NEW.native_session_id
             BEGIN
-                INSERT OR IGNORE INTO session_native_conversations(session_id, harness_kind, native_session_id)
-                    VALUES (OLD.session_id, OLD.harness_kind, OLD.native_session_id);
+                INSERT INTO session_native_conversations(session_id, harness_kind, native_session_id)
+                    SELECT OLD.session_id, OLD.harness_kind, OLD.native_session_id
+                    WHERE NOT EXISTS (SELECT 1 FROM session_native_conversations
+                        WHERE session_id = OLD.session_id
+                          AND harness_kind = OLD.harness_kind
+                          AND native_session_id = OLD.native_session_id);
             END;
             INSERT INTO schema_migrations(version, applied_at) VALUES ({NATIVE_CONVERSATION_LOG_REVISION}, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
             PRAGMA user_version={NATIVE_CONVERSATION_LOG_REVISION};"))?;

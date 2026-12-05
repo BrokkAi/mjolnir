@@ -2527,8 +2527,8 @@ fn named_like(
 }
 
 /// The sub-agent whose ownership view includes `native_session_id`, read from
-/// the store: each record's native identity plus every conversation the daemon
-/// observed the session in. `None` when a top-level session owns it or no
+/// the store: each record's native identity plus every identity its row has
+/// been overwritten from. `None` when a top-level session owns it or no
 /// Mjolnir session does. This is the classification every wiki listing applies
 /// to a standalone transcript, asked without an index.
 pub fn child_session_owning_native_conversation(native_session_id: &str) -> Result<Option<String>> {
@@ -5815,9 +5815,9 @@ mod tests {
         assert!(child_brief.unwrap_err().to_string().contains("not found"));
 
         // The child ran `/clear`: its record names the conversation from
-        // before, and the daemon observed it in the one it is in now, so the
-        // conversation log holds both. The record alone would leave the second
-        // transcript to be listed as its own.
+        // before, and its row was overwritten with the one it is in now, so
+        // the conversation log holds both. The record alone would leave the
+        // second transcript to be listed as its own.
         let cleared_native_id = "00000000-0000-4000-8000-000000000005";
         let cleared_path = project.join(format!("{cleared_native_id}.jsonl"));
         std::fs::write(
@@ -5857,7 +5857,7 @@ mod tests {
         );
         assert!(
             by_id_with(&cleared, cleared_native_id).is_empty(),
-            "the conversation the daemon observed the child in is the child's too"
+            "the conversation the child's row was overwritten with is the child's too"
         );
         // The union keeps the conversation the record names.
         assert!(by_id_with(&cleared, "00000000-0000-4000-8000-000000000003").is_empty());

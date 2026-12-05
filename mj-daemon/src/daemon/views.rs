@@ -372,21 +372,17 @@ impl RuntimeState {
     }
 
     /// What the resume dialog lists: every inactive session that is not a
-    /// sub-agent, with the import de-duplication data from every record, from
-    /// the store's conversation log, and from the conversations observed since
-    /// that log was read. Only shared map handles cross the owner lock; the
-    /// copies are made after.
+    /// sub-agent, with the import de-duplication data from every record and
+    /// from the store's conversation log. Only shared map handles cross the
+    /// owner lock; the copies are made after.
     pub(super) async fn resume_candidates(&self) -> Result<mj_client::daemon::ResumeCandidates> {
         // Read before the owner lock: the store answers from its own
         // connection, and nothing under the lock may wait on it.
         let logged = blocking(mj_controller::database::session_native_conversations).await?;
-        let (records, subagents, moves, config, local_checkout_roots, observed) = {
+        let (records, subagents, moves, config, local_checkout_roots) = {
             let owner = self.owner();
             let controller = owner.controller();
             let records = owner.projected_records();
-            // Taken after the log was read, so it holds every conversation
-            // observed since, whose log write may not have landed yet.
-            let observed = owner.observed_native_conversations();
             let local_checkout_roots = records
                 .iter()
                 .filter_map(|(id, _)| match controller.state.checkout(id).ok()? {
@@ -407,7 +403,6 @@ impl RuntimeState {
                     .unwrap_or_default(),
                 controller.config.clone(),
                 local_checkout_roots,
-                observed,
             )
         };
         let mut candidates = mj_client::daemon::ResumeCandidates {
@@ -420,17 +415,12 @@ impl RuntimeState {
                 adopted.insert((record.harness_kind, native_session_id.clone()));
             }
             // The record names the conversation as of the last lifecycle
-            // handoff; the log holds every conversation the daemon observed the
-            // session in, including one a `/clear` started without it. Each is
-            // the session's, so the import list must not offer it.
+            // handoff; the log holds every identity the row has been
+            // overwritten from, including one a `/clear` started without the
+            // daemon. Each is the session's, so the import list must not offer
+            // it.
             if let Some(conversations) = logged.get(id) {
                 adopted.extend(conversations.iter().cloned());
-            }
-            // A conversation the daemon observed after the log was read is the
-            // session's already; a write that failed has dropped out of
-            // `observed`, so it stops being hidden until a retry succeeds.
-            if let Some(native_session_id) = observed.get(id) {
-                adopted.insert((record.harness_kind, native_session_id.clone()));
             }
             candidates.adopted_native_sessions.extend(adopted);
             if record.state.is_active()

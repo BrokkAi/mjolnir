@@ -274,54 +274,69 @@ fn compatible_migration_preserves_new_data_through_existing_session_writes() {
     .unwrap();
     schema::advance_test_schema(&database, SCHEMA_VERSION + 1, SCHEMA_VERSION);
 
-    record.title = "updated by older build".into();
-    let updated = record.clone();
-    owner
-        .writer
-        .execute("save session", move |connection| {
-            let tx = connection.transaction()?;
-            insert_session(
-                &tx,
-                &updated,
-                &crate::database::state_io::configured_sessions_root(),
-            )?;
-            tx.commit()?;
-            Ok(())
-        })
-        .unwrap();
-    // The row's identity is the log's business. Setting the session's first
-    // identity logged nothing, and the generic upsert above rewrote that same
-    // identity, so the log is still empty. Replacing it logs the value it
-    // replaced, in the upsert's own transaction.
-    assert!(
+    // The real generic upsert, as a writer that knows nothing of the log runs
+    // it: an older daemon, or this build against a newer store.
+    let upsert = |label: &'static str, record: &SessionRecord| {
+        let record = record.clone();
+        owner
+            .writer
+            .execute(label, move |connection| {
+                let tx = connection.transaction()?;
+                insert_session(
+                    &tx,
+                    &record,
+                    &crate::database::state_io::configured_sessions_root(),
+                )?;
+                tx.commit()?;
+                Ok(())
+            })
+            .unwrap();
+    };
+    let logged = || {
         session_native_conversations_from(&database)
             .unwrap()
-            .is_empty()
-    );
+            .remove(&record.id)
+            .unwrap_or_default()
+    };
+
+    // Setting the session's first identity logged nothing, and rewriting that
+    // same identity adds nothing.
+    record.title = "updated by older build".into();
+    upsert("save session", &record);
+    assert!(logged().is_empty(), "an unchanged rewrite logs nothing");
+
+    // As the backfill leaves every row that already named a conversation, the
+    // log holds the identity the row still carries. Replacing it must succeed
+    // even though the value it replaces is logged: an upsert's ABORT policy
+    // overrides OR IGNORE inside a trigger.
+    raw.execute(
+        "INSERT INTO session_native_conversations(session_id, harness_kind, native_session_id)
+         VALUES (?1, ?2, ?3)",
+        [&record.id, HarnessKind::Codex.id(), "native-1"],
+    )
+    .unwrap();
     record.native_session_id = Some("native-2".into());
-    let replaced = record.clone();
-    owner
-        .writer
-        .execute("replace native session", move |connection| {
-            let tx = connection.transaction()?;
-            insert_session(
-                &tx,
-                &replaced,
-                &crate::database::state_io::configured_sessions_root(),
-            )?;
-            tx.commit()?;
-            Ok(())
-        })
-        .unwrap();
-    owner.shutdown().unwrap();
+    upsert("replace native session", &record);
     assert_eq!(
-        session_native_conversations_from(&database).unwrap(),
-        NativeConversations::from([(
-            record.id.clone(),
-            BTreeSet::from([(HarnessKind::Codex, "native-1".to_owned())])
-        )]),
-        "replacing the row's identity logs the one it replaced"
+        logged(),
+        BTreeSet::from([(HarnessKind::Codex, "native-1".to_owned())]),
+        "replacing an already-logged identity succeeds and logs it once"
     );
+
+    // An upsert that replaces the harness as well logs the old pair under the
+    // harness it ran under.
+    record.harness_kind = HarnessKind::Claude;
+    record.native_session_id = Some("native-3".into());
+    upsert("replace harness and native session", &record);
+    assert_eq!(
+        logged(),
+        BTreeSet::from([
+            (HarnessKind::Codex, "native-1".to_owned()),
+            (HarnessKind::Codex, "native-2".to_owned()),
+        ]),
+        "the replaced pair is logged under the harness it ran under"
+    );
+    owner.shutdown().unwrap();
     assert_eq!(
         load_state_from(&database).unwrap().sessions[&record.id].title,
         record.title
@@ -349,11 +364,11 @@ fn compatible_migration_preserves_new_data_through_existing_session_writes() {
         "keep"
     );
     assert_eq!(
-        session_native_conversations_from(&database).unwrap(),
-        NativeConversations::from([(
-            record.id.clone(),
-            BTreeSet::from([(HarnessKind::Codex, "native-1".to_owned())])
-        )]),
+        logged(),
+        BTreeSet::from([
+            (HarnessKind::Codex, "native-1".to_owned()),
+            (HarnessKind::Codex, "native-2".to_owned()),
+        ]),
         "an upsert that leaves the identity alone logs nothing new"
     );
     assert_eq!(

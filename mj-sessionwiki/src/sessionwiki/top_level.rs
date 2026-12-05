@@ -45,11 +45,13 @@ pub(super) struct ChildPointer {
 }
 
 impl Snapshot {
-    /// The ownership view of `state`, widened by every conversation the
-    /// daemon has observed each session in (`logged`, by session id, as the
-    /// store's conversation log holds it). A record's `native_session_id`
-    /// names the identity as of the last lifecycle handoff, so a session that
-    /// ran `/clear` since owns two conversations, and both belong to it.
+    /// The ownership view of `state`, widened by every identity each session's
+    /// row has been overwritten from (`logged`, by session id, as the store's
+    /// conversation log holds it). A record's `native_session_id` names the
+    /// identity as of the last lifecycle handoff, so a session that ran
+    /// `/clear` and has been handed off since owns two conversations, and both
+    /// belong to it. A running session's current post-clear conversation is
+    /// recognized from its next handoff, which writes the row.
     pub(super) fn from_state(state: &State, logged: &NativeConversations) -> Self {
         let child_session_ids: BTreeSet<String> = state
             .subagents
@@ -252,8 +254,9 @@ pub(super) fn current_snapshot() -> Result<Snapshot> {
 }
 
 /// The native conversations a session owns: the one its record names and
-/// every one the daemon has observed it in. A `/clear` starts a conversation
-/// the record does not carry, so both belong to the session.
+/// every one its row has been overwritten from. A `/clear` starts a
+/// conversation the record does not carry until the next lifecycle handoff, so
+/// both belong to the session.
 fn owned_native_ids<'a>(
     record: &'a mj_core::state::SessionRecord,
     logged: &'a NativeConversations,

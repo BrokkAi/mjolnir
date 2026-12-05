@@ -2373,46 +2373,11 @@ pub(super) fn set_session_notifications_ignored_to(
     Ok(())
 }
 
-/// Every native conversation the daemon has observed each session in, by
-/// session id. A session row's `native_session_id` names only the identity as
-/// of its last lifecycle handoff, so a session that ran `/clear` since owns two
+/// Every native conversation a session's row has been overwritten from, by
+/// session id. A row's `native_session_id` names only the identity as of its
+/// last lifecycle handoff, so a session that ran `/clear` since owns two
 /// conversations; this log keeps both.
 pub type NativeConversations = BTreeMap<String, BTreeSet<(mj_core::config::HarnessKind, String)>>;
-
-/// Record that the daemon observed `session_id` in `native_session_id` under
-/// `harness`. Append-only: a conversation the log already holds is left alone.
-/// The write is queued on the store's async writer, so a caller that must not
-/// wait for it spawns this future instead of awaiting it.
-pub async fn record_native_conversation(
-    session_id: &str,
-    harness: mj_core::config::HarnessKind,
-    native_session_id: &str,
-) -> Result<()> {
-    let session_id = session_id.to_owned();
-    let native_session_id = native_session_id.to_owned();
-    let accepted = enqueue_database_write("record native conversation", (), move |connection| {
-        record_native_conversation_with(connection, &session_id, harness, &native_session_id)
-    })
-    .await?;
-    accepted.finish().await?.0
-}
-
-pub(super) fn record_native_conversation_with(
-    connection: &Connection,
-    session_id: &str,
-    harness: mj_core::config::HarnessKind,
-    native_session_id: &str,
-) -> Result<()> {
-    if native_session_id.trim().is_empty() {
-        bail!("native session id is empty");
-    }
-    connection.execute(
-        "INSERT OR IGNORE INTO session_native_conversations(session_id, harness_kind, native_session_id)
-         VALUES (?1, ?2, ?3)",
-        params![session_id, harness.id(), native_session_id],
-    )?;
-    Ok(())
-}
 
 /// The conversation log, read from the store.
 pub fn session_native_conversations() -> Result<NativeConversations> {

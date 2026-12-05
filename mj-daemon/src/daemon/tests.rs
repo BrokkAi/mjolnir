@@ -15682,7 +15682,7 @@ async fn resume_candidates_are_inactive_top_level_sessions_with_every_adopted_na
     let lost = runtime_test_session("lost", WORKSPACE, SessionState::Lost);
     let child = runtime_test_session("child", WORKSPACE, SessionState::Stopped);
     let mut state = mj_core::state::State::default();
-    for record in [live, stopped, lost, child] {
+    for record in [live.clone(), stopped, lost, child] {
         mj_controller::database::save_session(&record).unwrap();
         state.sessions.insert(record.id.clone(), record);
     }
@@ -15690,24 +15690,13 @@ async fn resume_candidates_are_inactive_top_level_sessions_with_every_adopted_na
         "child".into(),
         runtime_test_subagent("child", "live").into(),
     );
-    // The live session ran `/clear`: its record still names the conversation
-    // from before, and the daemon logged the one it observed the session in
-    // afterwards, as it logs the conversation its record already names.
-    for native_session_id in ["native-live", "native-live-after-clear"] {
-        mj_controller::database::record_native_conversation(
-            "live",
-            mj_core::config::HarnessKind::Codex,
-            native_session_id,
-        )
-        .await
-        .unwrap();
-    }
+    // The live session ran `/clear` and its next lifecycle handoff wrote the
+    // new identity to the row. Overwriting the row is what logs the
+    // conversation it replaced.
+    live.native_session_id = Some("native-live-after-clear".into());
+    mj_controller::database::save_session(&live).unwrap();
+    state.sessions.insert(live.id.clone(), live);
     let runtime = test_runtime_state_holding(state);
-    // The daemon observed the stopped session in another conversation whose
-    // log write has not landed yet.
-    runtime
-        .owner()
-        .observe_native_conversation_for_test("stopped", "native-stopped-pending");
     let candidates = runtime.resume_candidates().await.unwrap();
     let ids = candidates
         .candidates
@@ -15740,117 +15729,8 @@ async fn resume_candidates_are_inactive_top_level_sessions_with_every_adopted_na
                 mj_core::config::HarnessKind::Codex,
                 "native-stopped".to_owned()
             ),
-            (
-                mj_core::config::HarnessKind::Codex,
-                "native-stopped-pending".to_owned()
-            ),
         ],
-        "a conversation observed but not yet logged is adopted under the record's harness, and a logged one once"
-    );
-}
-
-/// Every view the daemon receives passes through one publication, which is
-/// what makes it the single place a session's conversations are observed: a
-/// relay that opened one conversation and cleared into another lands both in
-/// the store's conversation log, without anything waiting on the writer.
-#[tokio::test]
-async fn an_observed_context_clear_lands_in_the_native_conversation_log() {
-    const NAME: &str = "an_observed_context_clear_lands_in_the_native_conversation_log";
-    let Some(_writer) = startup_prompt_test_store(NAME) else {
-        return;
-    };
-    use mj_core::relay::{
-        RelayCommand, RelayCommandOutcome, RelayObservation, RelayRequest, RelayRequestEnvelope,
-    };
-
-    let root = tempfile::tempdir().unwrap();
-    let mut seed = mj_worker::relay::DurableRelay::open(root.path(), "session-1", "1.0.0").unwrap();
-    seed.record_observation(RelayObservation::SessionOpened {
-        native_session_id: "pre-clear-thread".into(),
-        resumed: true,
-        native_continuity_lost: false,
-        replaced_unused_native_session_id: None,
-    })
-    .unwrap();
-    let opened = seed.operational_state();
-    seed.set_turn_verdict_harness(mj_core::config::HarnessKind::Codex);
-    seed.handle(RelayRequestEnvelope {
-        request_id: "clear-context".into(),
-        protocol_version: mj_core::relay::RELAY_PROTOCOL_VERSION,
-        request: RelayRequest::Submit {
-            command_id: "clear-context".into(),
-            command: RelayCommand::ClearContext,
-        },
-    });
-    assert_eq!(seed.claim_pending_commands(true).unwrap().len(), 1);
-    seed.record_command_completed(
-        "clear-context",
-        RelayCommandOutcome::ContextCleared {
-            native_session_id: "post-clear-thread".into(),
-            memory: None,
-        },
-    )
-    .unwrap();
-    let cleared = seed.operational_state();
-    assert_eq!(
-        opened.native_session_id.as_deref(),
-        Some("pre-clear-thread")
-    );
-    assert_eq!(
-        cleared.native_session_id.as_deref(),
-        Some("post-clear-thread")
-    );
-
-    let record = runtime_test_session(
-        "session-1",
-        mj_core::workspace::DEFAULT_WORKSPACE_ID,
-        SessionState::Running,
-    );
-    mj_controller::database::save_session(&record).unwrap();
-    let state = test_runtime_state();
-    state.owner().edit_sessions(|sessions| {
-        sessions.insert(record.id.clone(), record);
-    });
-    state
-        .owner()
-        .install_relay_sessions(["session-1".to_owned()].into());
-    let view_of = |operational: mj_core::relay::RelayOperationalState| {
-        let mut view = ready_startup_view();
-        view.snapshot.as_mut().unwrap().operational = operational.into();
-        view
-    };
-    for operational in [opened, cleared.clone(), cleared] {
-        state
-            .publish_session("session-1".into(), view_of(operational))
-            .await
-            .unwrap();
-    }
-
-    // The write is queued on the store's writer and never awaited by the
-    // publication, so the log is read until it holds what was observed.
-    let logged = tokio::time::timeout(Duration::from_secs(30), async {
-        loop {
-            let logged = mj_controller::database::session_native_conversations().unwrap();
-            if logged.get("session-1").is_some_and(|conversations| {
-                conversations.len() == 2
-                    && conversations
-                        .iter()
-                        .all(|(harness, _)| *harness == mj_core::config::HarnessKind::Codex)
-            }) {
-                return logged;
-            }
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-    })
-    .await
-    .expect("both observed conversations reach the log");
-    assert_eq!(
-        logged["session-1"]
-            .iter()
-            .map(|(_, native_session_id)| native_session_id.as_str())
-            .collect::<BTreeSet<_>>(),
-        BTreeSet::from(["post-clear-thread", "pre-clear-thread"]),
-        "publishing the same projection again logs nothing new"
+        "the identity a row overwrite logged is adopted as well as the record's, and each once"
     );
 }
 
