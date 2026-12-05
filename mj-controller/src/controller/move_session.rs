@@ -501,55 +501,9 @@ pub fn record_finished_move_recovery(
 
 /// Before a destination owns any work, its delegation policy can be changed
 /// independently of the captured files and the agreed placement.
-fn matches_move_retry_selection(operation: &MoveOperation, requested: &MoveSelection) -> bool {
-    if operation.selection == *requested {
-        return true;
-    }
-    failed_move_has_only_its_source(operation)
-        && operation.selection
-            == (MoveSelection {
-                subagents: operation.selection.subagents.clone(),
-                ..requested.clone()
-            })
-}
-
-fn retry_move_operation(
-    operation: &MoveOperation,
-    source: &mj_core::state::SessionRecord,
-    requested: &MoveSelection,
-) -> bool {
-    !move_needs_fresh_capture(operation, source)
-        && matches_move_retry_selection(operation, requested)
-        && (operation.retry_retained() || source.lifecycle_generation_pinned)
-}
-
-fn failed_move_has_only_its_source(operation: &MoveOperation) -> bool {
-    !operation.in_place
-        && operation.holds_source_environment()
-        && matches!(operation.phase, MovePhase::Failed | MovePhase::Cancelled)
-        && operation.destination_target.is_none()
-        && operation
-            .prepared_destination
-            .as_ref()
-            .is_none_or(|destination| !destination.owns_resource())
-}
-
-/// A reopened source can have newer files, prompts and journal entries.
-/// Confirm a fresh Move from that source even if the old snapshot still exists.
-fn move_needs_fresh_capture(
-    operation: &MoveOperation,
-    source: &mj_core::state::SessionRecord,
-) -> bool {
-    operation.source_snapshot.is_some()
-        && failed_move_has_only_its_source(operation)
-        && source.state == SessionState::Running
-        && source.last_profile == operation.source_profile_id
-        && source
-            .target
-            .as_deref()
-            .zip(operation.source_target.as_ref())
-            .is_some_and(|(current, original)| current.same_resource(original))
-}
+use mj_core::state::move_machine::{failed_move_has_only_its_source, retry_move_operation};
+#[cfg(test)]
+use mj_core::state::move_machine::{matches_move_retry_selection, move_needs_fresh_capture};
 
 fn move_checkpoint_retained(operation: &MoveOperation) -> Result<bool> {
     Ok(operation.checkpoint_retained()

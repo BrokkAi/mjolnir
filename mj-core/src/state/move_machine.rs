@@ -328,3 +328,59 @@ pub fn destination_teardown_confirmed(
                 && record.target.as_deref() == previous.target.as_deref()
         })
 }
+
+pub fn matches_move_retry_selection(
+    operation: &crate::state::MoveOperation,
+    requested: &crate::state::MoveSelection,
+) -> bool {
+    if operation.selection == *requested {
+        return true;
+    }
+    failed_move_has_only_its_source(operation)
+        && operation.selection
+            == (crate::state::MoveSelection {
+                subagents: operation.selection.subagents.clone(),
+                ..requested.clone()
+            })
+}
+
+pub fn retry_move_operation(
+    operation: &crate::state::MoveOperation,
+    source: &crate::state::SessionRecord,
+    requested: &crate::state::MoveSelection,
+) -> bool {
+    !move_needs_fresh_capture(operation, source)
+        && matches_move_retry_selection(operation, requested)
+        && (operation.retry_retained() || source.lifecycle_generation_pinned)
+}
+
+pub fn failed_move_has_only_its_source(operation: &crate::state::MoveOperation) -> bool {
+    !operation.in_place
+        && operation.holds_source_environment()
+        && matches!(
+            operation.phase,
+            crate::state::MovePhase::Failed | crate::state::MovePhase::Cancelled
+        )
+        && operation.destination_target.is_none()
+        && operation
+            .prepared_destination
+            .as_ref()
+            .is_none_or(|destination| !destination.owns_resource())
+}
+
+/// A reopened source can have newer files, prompts and journal entries.
+/// Confirm a fresh Move from that source even if the old snapshot still exists.
+pub fn move_needs_fresh_capture(
+    operation: &crate::state::MoveOperation,
+    source: &crate::state::SessionRecord,
+) -> bool {
+    operation.source_snapshot.is_some()
+        && failed_move_has_only_its_source(operation)
+        && source.state == SessionState::Running
+        && source.last_profile == operation.source_profile_id
+        && source
+            .target
+            .as_deref()
+            .zip(operation.source_target.as_ref())
+            .is_some_and(|(current, original)| current.same_resource(original))
+}
