@@ -502,6 +502,7 @@ enum RecoveryAction {
 struct RecoveryModel {
     mutant: bool,
     ignore_identity: bool,
+    drop_destination_starting: bool,
 }
 impl Model for RecoveryModel {
     type State = RecoveryState;
@@ -596,6 +597,11 @@ impl Model for RecoveryModel {
                 n.wrong_owner = plan.owner != Some(expected_owner);
                 let continuation = if self.mutant && op.phase == Transferring {
                     RecoveryContinuation::ExplicitRetry
+                } else if self.drop_destination_starting
+                    && op.phase == DestinationStarting
+                    && plan.continuation == Some(RecoveryContinuation::AdoptReadyDestination)
+                {
+                    RecoveryContinuation::RollBackDestination
                 } else if self.ignore_identity
                     && plan.continuation == Some(RecoveryContinuation::ReadyDestinationMismatch)
                 {
@@ -644,6 +650,7 @@ fn cross_target_recovery_phases_model() {
     let model = RecoveryModel {
         mutant: false,
         ignore_identity: false,
+        drop_destination_starting: false,
     };
     crate::model_check::assert_acyclic(&model);
     let checker = model.checker().spawn_bfs().join();
@@ -659,6 +666,7 @@ fn missing_recovery_continuation_mutant() {
     let checker = RecoveryModel {
         mutant: true,
         ignore_identity: false,
+        drop_destination_starting: false,
     }
     .checker()
     .spawn_bfs()
@@ -674,6 +682,7 @@ fn wrong_ready_destination_adopted_mutant() {
     let checker = RecoveryModel {
         mutant: false,
         ignore_identity: true,
+        drop_destination_starting: false,
     }
     .checker()
     .spawn_bfs()
@@ -1700,6 +1709,7 @@ struct CompositeModel {
     unlock_destination: bool,
     ignore_queue_refusal: bool,
     allow_pending_lifecycle: bool,
+    ignore_teardown_confirmation: bool,
 }
 impl CompositeModel {
     fn stage(phase: crate::state::MovePhase) -> u8 {
@@ -1708,6 +1718,7 @@ impl CompositeModel {
             MovePhase::Capturing => 0,
             MovePhase::Transferring => 1,
             MovePhase::Restoring => 2,
+            MovePhase::DestinationStarting => 3,
             MovePhase::DestinationOwns => 4,
             MovePhase::SourceRetired => 5,
             MovePhase::QueueAdmitted => 6,
@@ -1725,7 +1736,8 @@ impl CompositeModel {
         op.phase = match s.stage {
             0 => MovePhase::Capturing,
             1 => MovePhase::Transferring,
-            2 | 3 => MovePhase::Restoring,
+            2 => MovePhase::Restoring,
+            3 => MovePhase::DestinationStarting,
             4 => MovePhase::DestinationOwns,
             5 => MovePhase::SourceRetired,
             6 => MovePhase::QueueAdmitted,
@@ -1915,10 +1927,14 @@ impl Model for CompositeModel {
                 step(&mut op, Event::Failed { cancelled: false });
                 n.stage = Self::stage(op.phase);
             }
-            CompositeAction::Transfer => n.stage = 2,
+            CompositeAction::Transfer => {
+                step(&mut op, Event::RestoreStarted);
+                n.stage = Self::stage(op.phase);
+            }
             CompositeAction::Ready => {
+                step(&mut op, Event::DestinationStarting);
                 n.destination_running = true;
-                n.stage = 3;
+                n.stage = Self::stage(op.phase);
             }
             CompositeAction::Commit => {
                 step(&mut op, Event::DestinationReady);
@@ -2003,17 +2019,33 @@ impl Model for CompositeModel {
                     n.cancel_requested = op.cancellation_requested;
                 }
             }
-            CompositeAction::CleanupOk => {
-                n.destination_running = false;
-                let record = retained_source();
-                n.teardown_confirmed = destination_teardown_confirmed(true, Some(&record), &record);
-                n.source_running = n.teardown_confirmed;
-                n.restarted_without_teardown = n.source_running && !n.teardown_confirmed;
-                step(&mut op, Event::Failed { cancelled: true });
-                n.stage = Self::stage(op.phase);
-            }
-            CompositeAction::CleanupUncertain => {
-                n.stage = 9;
+            CompositeAction::CleanupOk | CompositeAction::CleanupUncertain => {
+                let cleanup_succeeded = action == CompositeAction::CleanupOk;
+                if cleanup_succeeded {
+                    n.destination_running = false;
+                }
+                let source_record = retained_source();
+                let current_record = source_record.clone();
+                let observed = destination_teardown_confirmed(
+                    cleanup_succeeded,
+                    Some(&current_record),
+                    &source_record,
+                );
+                n.teardown_confirmed = observed;
+                if observed || self.ignore_teardown_confirmation {
+                    n.source_running = true;
+                }
+                // This records the environment fact, independently of the
+                // decision's return value (including a mutated return).
+                let actually_torn_down = cleanup_succeeded && !n.destination_running;
+                n.restarted_without_teardown =
+                    !s.source_running && n.source_running && !actually_torn_down;
+                if cleanup_succeeded {
+                    step(&mut op, Event::Failed { cancelled: true });
+                    n.stage = Self::stage(op.phase);
+                } else {
+                    n.stage = 9;
+                }
             }
             CompositeAction::Suspend
             | CompositeAction::Restart
@@ -2187,6 +2219,7 @@ fn cross_target_recovery_and_lifecycle_composition() {
         unlock_destination: false,
         ignore_queue_refusal: false,
         allow_pending_lifecycle: false,
+        ignore_teardown_confirmation: false,
     };
     crate::model_check::assert_acyclic(&model);
     let checker = model.checker().spawn_bfs().join();
@@ -2205,6 +2238,7 @@ fn composed_missing_queue_lock_mutant() {
         unlock_destination: false,
         ignore_queue_refusal: false,
         allow_pending_lifecycle: false,
+        ignore_teardown_confirmation: false,
     }
     .checker()
     .spawn_bfs()
@@ -2222,6 +2256,7 @@ fn composed_destination_changed_after_queue_start_mutant() {
         unlock_destination: true,
         ignore_queue_refusal: false,
         allow_pending_lifecycle: false,
+        ignore_teardown_confirmation: false,
     }
     .checker()
     .spawn_bfs()
@@ -2717,6 +2752,7 @@ impl Model for SequenceModel {
             unlock_destination: false,
             ignore_queue_refusal: false,
             allow_pending_lifecycle: false,
+            ignore_teardown_confirmation: false,
         }
         .init_states()
         .into_iter()
@@ -2771,6 +2807,7 @@ impl Model for SequenceModel {
                 unlock_destination: false,
                 ignore_queue_refusal: false,
                 allow_pending_lifecycle: false,
+                ignore_teardown_confirmation: false,
             }
             .actions(&s.cross, &mut candidates);
             for candidate in candidates {
@@ -2937,6 +2974,7 @@ impl Model for SequenceModel {
                     unlock_destination: false,
                     ignore_queue_refusal: false,
                     allow_pending_lifecycle: false,
+                    ignore_teardown_confirmation: false,
                 }
                 .next_state(&s.cross, action)?
             }
@@ -3098,6 +3136,7 @@ fn composed_explicit_queue_change_mutant() {
         unlock_destination: false,
         ignore_queue_refusal: true,
         allow_pending_lifecycle: false,
+        ignore_teardown_confirmation: false,
     }
     .checker()
     .spawn_bfs()
@@ -3611,6 +3650,7 @@ fn pending_queue_admits_disallowed_lifecycle_mutant() {
         unlock_destination: false,
         ignore_queue_refusal: false,
         allow_pending_lifecycle: true,
+        ignore_teardown_confirmation: false,
     }
     .checker()
     .spawn_bfs()
@@ -3618,5 +3658,36 @@ fn pending_queue_admits_disallowed_lifecycle_mutant() {
     println!(
         "{:?}",
         checker.assert_any_discovery("pending_queue_blocks_disallowed_lifecycle")
+    );
+}
+
+#[test]
+fn composed_unconfirmed_teardown_restart_mutant() {
+    let checker = CompositeModel {
+        omit_queue_lock: false,
+        unlock_destination: false,
+        ignore_queue_refusal: false,
+        allow_pending_lifecycle: false,
+        ignore_teardown_confirmation: true,
+    }
+    .checker()
+    .spawn_bfs()
+    .join();
+    println!("{:?}", checker.assert_any_discovery("safe_rollback"));
+}
+
+#[test]
+fn destination_starting_ready_destination_rollback_mutant() {
+    let checker = RecoveryModel {
+        mutant: false,
+        ignore_identity: false,
+        drop_destination_starting: true,
+    }
+    .checker()
+    .spawn_bfs()
+    .join();
+    println!(
+        "{:?}",
+        checker.assert_any_discovery("ready_destination_adopted")
     );
 }
