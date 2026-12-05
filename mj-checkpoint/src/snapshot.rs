@@ -3485,57 +3485,296 @@ fn verify_relocated_worktree(
     Ok(())
 }
 
-fn copy_worktree_entries(source: &Path, destination: &Path) -> Result<()> {
-    for entry in fs::read_dir(source)? {
-        let entry = entry?;
-        let from = entry.path();
-        let to = destination.join(entry.file_name());
-        let metadata = fs::symlink_metadata(&from)?;
-        if metadata.file_type().is_symlink() {
-            let target = fs::read_link(&from)?;
+#[cfg(target_os = "linux")]
+fn check_worktree_mountinfo(source: &Path, contents: &[u8]) -> Result<()> {
+    let source = fs::canonicalize(source)?;
+    for line in contents
+        .split(|byte| *byte == b'\n')
+        .filter(|line| !line.is_empty())
+    {
+        let field = line
+            .split(|byte| *byte == b' ')
+            .nth(4)
+            .context("invalid mountinfo entry")?;
+        let mut decoded = Vec::with_capacity(field.len());
+        let mut index = 0;
+        while index < field.len() {
+            if field[index] == b'\\' {
+                ensure!(
+                    index + 3 < field.len()
+                        && field[index + 1..index + 4]
+                            .iter()
+                            .all(|b| (b'0'..=b'7').contains(b)),
+                    "invalid mountinfo escape"
+                );
+                let value = (field[index + 1] - b'0') as u16 * 64
+                    + (field[index + 2] - b'0') as u16 * 8
+                    + (field[index + 3] - b'0') as u16;
+                decoded.push(u8::try_from(value).context("invalid mountinfo escape")?);
+                index += 4;
+            } else {
+                decoded.push(field[index]);
+                index += 1;
+            }
+        }
+        let path = mj_core::path_input::from_git_bytes(&decoded)?;
+        if path.starts_with(&source) {
+            let path = fs::canonicalize(&path)
+                .with_context(|| format!("resolve mount point {}", path.display()))?;
+            ensure!(
+                !path.starts_with(&source),
+                "worktree contains mounted directory {}",
+                path.display()
+            );
+        }
+    }
+    Ok(())
+}
+
+fn check_worktree_mounts(source: &Path) -> Result<()> {
+    #[cfg(target_os = "linux")]
+    check_worktree_mountinfo(
+        source,
+        &fs::read("/proc/self/mountinfo").context("read mountinfo")?,
+    )?;
+    #[cfg(not(target_os = "linux"))]
+    let _ = source;
+    Ok(())
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum WorktreeEntryKind {
+    Directory,
+    Symlink(PathBuf),
+    File { length: u64, hash: blake3::Hash },
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct WorktreeEntry {
+    kind: WorktreeEntryKind,
+    #[cfg(unix)]
+    mode: u32,
+    #[cfg(unix)]
+    inode: (u64, u64, u64),
+    #[cfg(not(unix))]
+    readonly: bool,
+}
+
+fn scan_worktree_entries(
+    source: &Path,
+    destination: Option<&Path>,
+    relative: &Path,
+    manifest: &mut BTreeMap<PathBuf, WorktreeEntry>,
+    #[cfg(unix)] root_device: u64,
+    #[cfg(unix)] seen_inodes: &mut std::collections::HashMap<(u64, u64), (PathBuf, blake3::Hash)>,
+) -> Result<()> {
+    use std::io::Write;
+    #[cfg(unix)]
+    use std::os::unix::fs::MetadataExt;
+
+    let from = source.join(relative);
+    let metadata = fs::symlink_metadata(&from)
+        .with_context(|| format!("inspect worktree path {}", from.display()))?;
+    let to = destination.map(|root| root.join(relative));
+    #[cfg(unix)]
+    if metadata.is_dir() {
+        ensure!(
+            metadata.dev() == root_device,
+            "worktree contains mounted directory {}",
+            from.display()
+        );
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        if metadata.file_attributes() & 0x400 != 0 && !metadata.file_type().is_symlink() {
+            anyhow::bail!(
+                "worktree contains directory reparse point {}",
+                from.display()
+            );
+        }
+    }
+    let kind = if metadata.file_type().is_symlink() {
+        let target = fs::read_link(&from)?;
+        if let Some(to) = &to {
             #[cfg(unix)]
-            std::os::unix::fs::symlink(target, &to)?;
+            std::os::unix::fs::symlink(&target, to)?;
             #[cfg(windows)]
             {
                 use std::os::windows::fs::FileTypeExt;
                 if metadata.file_type().is_symlink_dir() {
-                    std::os::windows::fs::symlink_dir(target, &to)?;
+                    std::os::windows::fs::symlink_dir(&target, to)?;
                 } else {
-                    std::os::windows::fs::symlink_file(target, &to)?;
+                    std::os::windows::fs::symlink_file(&target, to)?;
                 }
             }
-        } else if metadata.is_dir() {
-            fs::create_dir(&to)?;
-            copy_worktree_entries(&from, &to)?;
-            fs::set_permissions(&to, metadata.permissions())?;
-        } else if metadata.is_file() {
-            fs::copy(&from, &to)?;
-            fs::set_permissions(&to, metadata.permissions())?;
-        } else {
-            anyhow::bail!("unsupported special file {}", from.display());
         }
+        WorktreeEntryKind::Symlink(target)
+    } else if metadata.is_dir() {
+        if let Some(to) = &to
+            && !relative.as_os_str().is_empty()
+        {
+            fs::create_dir(to)?;
+        }
+        for child in fs::read_dir(&from)? {
+            let child = child?;
+            scan_worktree_entries(
+                source,
+                destination,
+                &relative.join(child.file_name()),
+                manifest,
+                #[cfg(unix)]
+                root_device,
+                #[cfg(unix)]
+                seen_inodes,
+            )?;
+        }
+        if let Some(to) = &to
+            && !relative.as_os_str().is_empty()
+        {
+            fs::set_permissions(to, metadata.permissions())?;
+        }
+        WorktreeEntryKind::Directory
+    } else if metadata.is_file() {
+        #[cfg(unix)]
+        let previous = if metadata.nlink() > 1 {
+            seen_inodes.get(&(metadata.dev(), metadata.ino()))
+        } else {
+            None
+        };
+        #[cfg(unix)]
+        if let (Some(to), Some((existing, _))) = (&to, previous) {
+            fs::hard_link(existing, to)?;
+        }
+        let mut output = if let Some(to) = &to {
+            #[cfg(unix)]
+            let already_linked = previous.is_some();
+            #[cfg(not(unix))]
+            let already_linked = false;
+            if already_linked {
+                None
+            } else {
+                Some(fs::File::create(to)?)
+            }
+        } else {
+            None
+        };
+        let mut input = fs::File::open(&from)?;
+        let mut hasher = blake3::Hasher::new();
+        let mut length = 0u64;
+        let mut buffer = [0u8; 65536];
+        loop {
+            let read = input.read(&mut buffer)?;
+            if read == 0 {
+                break;
+            }
+            hasher.update(&buffer[..read]);
+            if let Some(file) = &mut output {
+                file.write_all(&buffer[..read])?;
+            }
+            length += read as u64;
+        }
+        let hash = hasher.finalize();
+        #[cfg(unix)]
+        if let (Some(_), Some((_, previous_hash))) = (&to, previous) {
+            ensure!(
+                *previous_hash == hash,
+                "worktree file changed during copy: {}",
+                from.display()
+            );
+        }
+        if let Some(to) = &to {
+            fs::set_permissions(to, metadata.permissions())?;
+            #[cfg(unix)]
+            if metadata.nlink() > 1 {
+                seen_inodes
+                    .entry((metadata.dev(), metadata.ino()))
+                    .or_insert((to.clone(), hash));
+            }
+        }
+        WorktreeEntryKind::File { length, hash }
+    } else {
+        anyhow::bail!("unsupported special file {}", from.display());
+    };
+    manifest.insert(
+        relative.to_path_buf(),
+        WorktreeEntry {
+            kind,
+            #[cfg(unix)]
+            mode: metadata.mode(),
+            #[cfg(unix)]
+            inode: (metadata.dev(), metadata.ino(), metadata.nlink()),
+            #[cfg(not(unix))]
+            readonly: metadata.permissions().readonly(),
+        },
+    );
+    Ok(())
+}
+
+fn worktree_manifest(
+    source: &Path,
+    destination: Option<&Path>,
+) -> Result<BTreeMap<PathBuf, WorktreeEntry>> {
+    let mut manifest = BTreeMap::new();
+    #[cfg(unix)]
+    let root_device = {
+        use std::os::unix::fs::MetadataExt;
+        fs::symlink_metadata(source)?.dev()
+    };
+    scan_worktree_entries(
+        source,
+        destination,
+        Path::new(""),
+        &mut manifest,
+        #[cfg(unix)]
+        root_device,
+        #[cfg(unix)]
+        &mut std::collections::HashMap::new(),
+    )?;
+    Ok(manifest)
+}
+
+fn verify_worktree_manifest(
+    source: &Path,
+    expected: &BTreeMap<PathBuf, WorktreeEntry>,
+) -> Result<()> {
+    let actual = worktree_manifest(source, None)?;
+    for path in expected.keys().chain(actual.keys()) {
+        ensure!(
+            expected.get(path) == actual.get(path),
+            "worktree path changed during relocation: {}",
+            source.join(path).display()
+        );
     }
     Ok(())
 }
 
 fn remove_relocated_tree(path: &Path) -> Result<()> {
     #[cfg(unix)]
-    fn make_writable(path: &Path) -> Result<()> {
-        use std::os::unix::fs::PermissionsExt;
+    fn make_writable(path: &Path, root_dev: u64) -> Result<()> {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
         let metadata = fs::symlink_metadata(path)?;
         if metadata.is_dir() {
+            ensure!(
+                metadata.dev() == root_dev,
+                "worktree contains mounted directory {}",
+                path.display()
+            );
             fs::set_permissions(
                 path,
                 fs::Permissions::from_mode(metadata.permissions().mode() | 0o700),
             )?;
             for entry in fs::read_dir(path)? {
-                make_writable(&entry?.path())?;
+                make_writable(&entry?.path(), root_dev)?;
             }
         }
         Ok(())
     }
     #[cfg(unix)]
-    make_writable(path)?;
+    {
+        use std::os::unix::fs::MetadataExt;
+        make_writable(path, fs::symlink_metadata(path)?.dev())?;
+    }
     mj_core::remove_tree::remove_dir_all_checked(path)?;
     Ok(())
 }
@@ -3547,7 +3786,26 @@ fn copy_relocate_worktree(
     destination: &Path,
     verify: impl FnOnce(&dyn GitCommandRunner, &Path, &Path) -> Result<()>,
 ) -> Result<()> {
+    copy_relocate_worktree_with_mount_check(
+        runner,
+        checkout,
+        source,
+        destination,
+        verify,
+        check_worktree_mounts,
+    )
+}
+
+fn copy_relocate_worktree_with_mount_check(
+    runner: &dyn GitCommandRunner,
+    checkout: &Path,
+    source: &Path,
+    destination: &Path,
+    verify: impl FnOnce(&dyn GitCommandRunner, &Path, &Path) -> Result<()>,
+    check_mounts: impl Fn(&Path) -> Result<()>,
+) -> Result<()> {
     let prepared = (|| -> Result<_> {
+        check_mounts(source)?;
         let modules = crate::checkpoint::inspect_snapshot_submodules(runner, source, None, false)?;
         ensure!(
             modules.initialized.is_empty(),
@@ -3565,12 +3823,24 @@ fn copy_relocate_worktree(
             return Err(error);
         }
     };
-    let copied = (|| -> Result<()> {
+    let copied = (|| -> Result<_> {
         ensure!(
             fs::symlink_metadata(source.join(".git"))?.is_file(),
             "worktree .git is not a regular file"
         );
-        copy_worktree_entries(source, destination)?;
+        let manifest = worktree_manifest(source, Some(destination))?;
+        #[cfg(unix)]
+        if let Some(git_entry) = manifest.get(Path::new(".git")) {
+            ensure!(
+                !manifest.iter().any(|(path, entry)| {
+                    path != Path::new(".git")
+                        && matches!(entry.kind, WorktreeEntryKind::File { .. })
+                        && entry.inode.0 == git_entry.inode.0
+                        && entry.inode.1 == git_entry.inode.1
+                }),
+                "worktree .git is hard-linked to another file"
+            );
+        }
         // Git-generated absolute gitdir pointers remain valid. Rewrite relative pointers.
         let dot_git = fs::read(destination.join(".git"))?;
         let value = dot_git
@@ -3611,17 +3881,20 @@ fn copy_relocate_worktree(
             write_result?;
             restore_result?;
         }
-        Ok(())
+        Ok(manifest)
     })();
-    if let Err(error) = copied {
-        if let Err(cleanup) = remove_relocated_tree(destination) {
-            anyhow::bail!(
-                "copy failed: {error:#}; cleanup {} failed: {cleanup:#}",
-                destination.display()
-            );
+    let manifest = match copied {
+        Ok(manifest) => manifest,
+        Err(error) => {
+            if let Err(cleanup) = remove_relocated_tree(destination) {
+                anyhow::bail!(
+                    "copy failed: {error:#}; cleanup {} failed: {cleanup:#}",
+                    destination.display()
+                );
+            }
+            return Err(error);
         }
-        return Err(error);
-    }
+    };
     let repaired = (|| -> Result<()> {
         repair_relocated_worktree(runner, checkout, destination)?;
         fs::set_permissions(destination, fs::metadata(source)?.permissions())?;
@@ -3631,6 +3904,8 @@ fn copy_relocate_worktree(
             "worktree status changed during relocation"
         );
         verify(runner, destination, &admin)?;
+        verify_worktree_manifest(source, &manifest)?;
+        check_mounts(source)?;
         Ok(())
     })();
     if let Err(error) = repaired {
@@ -5322,7 +5597,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn cross_device_worktree_copy_preserves_state_and_rolls_back() {
-        use std::os::unix::fs::{PermissionsExt, symlink};
+        use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
         let repo = Repo::new();
         let external = repo.temp.path().join("external");
         git(
@@ -5341,6 +5616,8 @@ mod tests {
         fs::write(external.join("untracked"), "data").unwrap();
         fs::write(external.join(".gitignore"), "ignored\n").unwrap();
         fs::write(external.join("ignored"), "ignored data").unwrap();
+        fs::write(external.join("hard-a"), "shared data").unwrap();
+        fs::hard_link(external.join("hard-a"), external.join("hard-b")).unwrap();
         fs::create_dir(external.join("empty")).unwrap();
         fs::create_dir(external.join("readonly")).unwrap();
         fs::write(external.join("readonly/executable"), "content").unwrap();
@@ -5407,6 +5684,12 @@ mod tests {
             fs::read(destination.join("ignored")).unwrap(),
             b"ignored data"
         );
+        assert_eq!(
+            fs::metadata(destination.join("hard-a")).unwrap().ino(),
+            fs::metadata(destination.join("hard-b")).unwrap().ino()
+        );
+        fs::write(destination.join("hard-a"), "updated").unwrap();
+        assert_eq!(fs::read(destination.join("hard-b")).unwrap(), b"updated");
         assert!(destination.join("empty").is_dir());
         assert_eq!(
             fs::read_link(destination.join("dangling")).unwrap(),
@@ -5428,6 +5711,85 @@ mod tests {
                 & 0o777,
             0o755
         );
+    }
+
+    // Hard-won: #1762: concurrent ignored-file writes must survive relocation.
+    #[test]
+    fn cross_device_worktree_copy_rolls_back_on_ignored_file_change() {
+        let repo = Repo::new();
+        let external = repo.temp.path().join("external");
+        git(
+            &repo.checkout,
+            &[
+                "worktree",
+                "add",
+                "--detach",
+                external.to_str().unwrap(),
+                "HEAD",
+            ],
+        );
+        fs::write(external.join(".gitignore"), "ignored\n").unwrap();
+        fs::write(external.join("ignored"), "old").unwrap();
+        let admin = worktree_git_path(&FileGit, &external, "--git-dir").unwrap();
+        let destination = repo.checkout.join("relocated");
+        fs::create_dir(&destination).unwrap();
+        let error = copy_relocate_worktree(
+            &FileGit,
+            &repo.checkout,
+            &external,
+            &destination,
+            |_, _, _| {
+                fs::write(external.join("ignored"), "new data")?;
+                Ok(())
+            },
+        )
+        .unwrap_err();
+        assert!(format!("{error:#}").contains("ignored"));
+        assert_eq!(fs::read(external.join("ignored")).unwrap(), b"new data");
+        assert!(!destination.exists());
+        verify_relocated_worktree(&FileGit, &external, &admin).unwrap();
+    }
+
+    // Hard-won: #1762: deleting a worktree must not traverse a bind mount.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn cross_device_worktree_copy_refuses_mounts() {
+        let repo = Repo::new();
+        let external = repo.temp.path().join("external");
+        git(
+            &repo.checkout,
+            &[
+                "worktree",
+                "add",
+                "--detach",
+                external.to_str().unwrap(),
+                "HEAD",
+            ],
+        );
+        let nested = external.join("mounted space");
+        fs::create_dir(&nested).unwrap();
+        fs::write(nested.join("sentinel"), "preserve").unwrap();
+        let admin = worktree_git_path(&FileGit, &external, "--git-dir").unwrap();
+        for mount in [&external, &nested] {
+            let mount = fs::canonicalize(mount).unwrap();
+            let escaped = mount.to_str().unwrap().replace(' ', "\\040");
+            let mountinfo = format!("1 0 0:1 / {escaped} rw - tmpfs tmpfs rw\n");
+            let destination = repo.checkout.join("relocated");
+            fs::create_dir(&destination).unwrap();
+            let error = copy_relocate_worktree_with_mount_check(
+                &FileGit,
+                &repo.checkout,
+                &external,
+                &destination,
+                |_, _, _| Ok(()),
+                |source| check_worktree_mountinfo(source, mountinfo.as_bytes()),
+            )
+            .unwrap_err();
+            assert!(format!("{error:#}").contains("mounted directory"));
+            assert_eq!(fs::read(nested.join("sentinel")).unwrap(), b"preserve");
+            assert!(!destination.exists());
+            verify_relocated_worktree(&FileGit, &external, &admin).unwrap();
+        }
     }
 
     // Hard-won: #1762: unsupported worktree entries must never be dropped.
