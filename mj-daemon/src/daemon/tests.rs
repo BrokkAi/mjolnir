@@ -20477,6 +20477,54 @@ async fn parent_invoked_suspend_leaves_owned_grandchildren_running() {
     );
 }
 
+// Hard-won: #1765: mail queued after the suspend cut must survive recovery.
+#[cfg(unix)]
+#[tokio::test]
+async fn close_recovery_with_published_generation_preserves_pending_mail() {
+    const NAME: &str = "close_recovery_with_published_generation_preserves_pending_mail";
+    if !in_isolated_parked_test(NAME) {
+        return;
+    }
+    let _writer = mj_controller::database::install_isolated_test_writer();
+    let workspace = mj_controller::database::create_workspace("Recovery mail").unwrap();
+    let id = "11111111111111111111111111111111";
+    let mut session = runtime_test_session(id, &workspace.id, SessionState::Closing);
+    session.target = None;
+    mj_controller::database::save_session(&session).unwrap();
+    let connection = rusqlite::Connection::open(mj_controller::database::database_path()).unwrap();
+    connection
+        .execute(
+            "UPDATE sessions SET closing_consent=?1 WHERE session_id=?2",
+            rusqlite::params![
+                serde_json::to_string(&mj_core::suspend_consent::SuspendConsent::default())
+                    .unwrap(),
+                id
+            ],
+        )
+        .unwrap();
+    connection
+        .execute(
+            "INSERT INTO session_suspend_generations(session_id,generation) VALUES (?1,1)",
+            [id],
+        )
+        .unwrap();
+    connection.execute("INSERT INTO mailbox_outbox(event_key,target_session_id,event_json,wake,created_at) VALUES ('pending',?1,'{}',0,'now')", [id]).unwrap();
+    let state = test_runtime_state_loading_the_store();
+    state.recover_suspension(id.into()).await.unwrap();
+    assert_eq!(
+        mj_controller::database::load_session_state(id).unwrap(),
+        Some(SessionState::Stopped)
+    );
+    let count: i64 = connection
+        .query_row(
+            "SELECT count(*) FROM mailbox_outbox WHERE event_key='pending' AND accepted_at IS NULL",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(count, 1);
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn interrupted_parent_suspend_recovery_cascades_to_owned_children_and_keeps_resume_flag() {

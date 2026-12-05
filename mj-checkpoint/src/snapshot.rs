@@ -79,7 +79,6 @@ pub fn file_identity(metadata: &fs::Metadata) -> Result<FileIdentity> {
 pub fn untracked_file_identity(path: &Path, metadata: &fs::Metadata) -> Result<FileIdentity> {
     let mut hasher = blake3::Hasher::new();
     if metadata.file_type().is_file() {
-        hasher.update(b"file\0");
         let mut options = fs::OpenOptions::new();
         options.read(true);
         #[cfg(unix)]
@@ -87,9 +86,19 @@ pub fn untracked_file_identity(path: &Path, metadata: &fs::Metadata) -> Result<F
             use std::os::unix::fs::OpenOptionsExt;
             options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
         }
-        let mut file = options
-            .open(path)
-            .with_context(|| format!("open untracked file {}", path.display()))?;
+        let mut file = match options.open(path) {
+            Ok(file) => file,
+            Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
+                hasher.update(b"unreadable\0");
+                hash_file_metadata(&mut hasher, metadata)?;
+                return Ok(FileIdentity::new(hasher.finalize().to_hex().to_string()));
+            }
+            Err(error) => {
+                return Err(error)
+                    .with_context(|| format!("open untracked file {}", path.display()));
+            }
+        };
+        hasher.update(b"file\0");
         let opened = file
             .metadata()
             .with_context(|| format!("stat open untracked file {}", path.display()))?;
@@ -5938,6 +5947,71 @@ mod tests {
                 .to_string()
                 .contains("Git cannot list newline worktree paths")
         );
+    }
+
+    // Hard-won: #1765: unreadable untracked files must be discardable with explicit consent.
+    #[cfg(unix)]
+    #[test]
+    fn untracked_unreadable_file_requires_and_invalidates_consent() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = Repo::new();
+        let path = root.checkout.join("unreadable");
+        fs::write(&path, "secret").unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o000)).unwrap();
+        if fs::File::open(&path).is_ok() {
+            return;
+        }
+        let inventory =
+            workspace_inventory(&FileGit, &root.checkout, &CheckoutOwnership::Managed).unwrap();
+        let item = &inventory.untracked[0];
+        let shown = CaptureConsent {
+            untracked: UntrackedConsent::Shown(vec![UntrackedItem::Path {
+                checkout: item.checkout.clone(),
+                path: item.path.clone(),
+                identity: item.identity.clone(),
+            }]),
+            operations: OperationConsent::None,
+            move_keep: None,
+        };
+        let none = CaptureConsent {
+            untracked: UntrackedConsent::None,
+            operations: OperationConsent::None,
+            move_keep: None,
+        };
+        let any = CaptureConsent {
+            untracked: UntrackedConsent::Any,
+            operations: OperationConsent::None,
+            move_keep: None,
+        };
+        let capture = |consent: &CaptureConsent| {
+            capture_workspace_snapshot(
+                &FileGit,
+                &root.checkout,
+                &CheckoutOwnership::Managed,
+                &root.temp.path().join("unreadable-pack"),
+                consent,
+                None,
+            )
+        };
+        assert!(matches!(
+            capture(&none)
+                .unwrap_err()
+                .downcast_ref::<SnapshotRefused>(),
+            Some(SnapshotRefused::Untracked(_))
+        ));
+        capture(&any).unwrap();
+        let before = untracked_file_identity(&path, &fs::symlink_metadata(&path).unwrap()).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+        assert_ne!(
+            before,
+            untracked_file_identity(&path, &fs::symlink_metadata(&path).unwrap()).unwrap()
+        );
+        assert!(matches!(
+            capture(&shown)
+                .unwrap_err()
+                .downcast_ref::<SnapshotRefused>(),
+            Some(SnapshotRefused::Untracked(_))
+        ));
     }
 
     // Hard-won: #1765: equal-length restored-mtime untracked edits must invalidate shown discard consent.

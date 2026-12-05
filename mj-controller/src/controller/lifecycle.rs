@@ -1914,8 +1914,18 @@ impl Controller {
         session_id: &str,
         executor: &(impl CommandExecutor + Sync),
     ) -> Result<bool> {
+        if !matches!(
+            self.state.checkout(session_id)?,
+            mj_core::state::Checkout::ManagedWorktree { .. }
+                | mj_core::state::Checkout::ManagedWorkspace
+                | mj_core::state::Checkout::Attached { .. }
+        ) {
+            return Ok(false);
+        }
         let attempt = OriginDeltaSuspend::load(self, session_id, executor)?;
-        Ok(attempt.already_quiescent() || attempt.live_worker_mode(executor)?.is_none())
+        Ok(attempt.already_quiescent()
+            || attempt.request_recorded()
+            || attempt.live_worker_mode(executor)?.is_none())
     }
 
     #[allow(clippy::too_many_arguments)] // Session ownership is an explicit capability.

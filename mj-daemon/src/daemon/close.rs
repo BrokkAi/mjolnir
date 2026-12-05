@@ -507,8 +507,20 @@ impl RuntimeState {
                             .sessions
                             .get(&session_id)
                             .context("unknown session")?;
+                        let recovery_past_admission = if invocation == SuspendInvocation::Recovery {
+                            let id = session_id.clone();
+                            if record.target.is_none() || blocking(move || mj_controller::database::load_suspend_generation(&id)).await?.is_some() {
+                                true
+                            } else if owns_environment {
+                                let executor = DaemonStageReportingExecutor::new(control.executor(), state.clone(), session_id.clone());
+                                executor.begin_resumable_work()?;
+                                let result = mj_core::runtime::off_async_worker(|| controller.suspend_recovery_worker_stopped(&session_id, &executor));
+                                executor.end_resumable_work("check suspend recovery worker state")?;
+                                result?
+                            } else { false }
+                        } else { false };
                         let mut held_reservation = None;
-                        if !consent.interrupt && !matches!(record.state, SessionState::Stopped) {
+                        if !consent.interrupt && !recovery_past_admission && !matches!(record.state, SessionState::Stopped) {
                             if state.has_pending_startup_work(&session_id).await? {
                                 return Err(mj_core::refusal::Refusal::precondition("cannot suspend: session has queued startup prompts; retry later or pass --interrupt").into());
                             }
@@ -517,11 +529,7 @@ impl RuntimeState {
                                 return Err(mj_core::refusal::Refusal::precondition("cannot suspend: session has undelivered mailbox events; retry later or pass --interrupt").into());
                             }
                             let needs_worker = record.target.is_some() && matches!(record.state, SessionState::Running | SessionState::Disconnected | SessionState::Checkpointing | SessionState::Closing);
-                            let published = if invocation == SuspendInvocation::Recovery {
-                                let id = session_id.clone();
-                                blocking(move || mj_controller::database::load_suspend_generation(&id)).await?.is_some()
-                            } else { false };
-                            if needs_worker && !published {
+                            if needs_worker {
                                 match mj_controller::controller::checkpoint::reserve_suspend_idle(&session_admission, &state.session_manager, &session_id).await {
                                     Ok(reservation) => held_reservation = Some(reservation),
                                     Err(error) => {
