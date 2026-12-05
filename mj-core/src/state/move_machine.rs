@@ -200,3 +200,34 @@ pub fn step(operation: &mut crate::state::MoveOperation, event: Event) {
         Event::QueueAdmitted => operation.phase = MovePhase::QueueAdmitted,
     }
 }
+
+/// Decision for a queued lifecycle request while another owner is running.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ContendedAdmission {
+    Join,
+    Refuse,
+    Preempt,
+    CancelAutomaticAndWait,
+    Wait,
+}
+
+pub fn admit_contended(
+    identical: bool,
+    person: bool,
+    first: bool,
+    preempt: bool,
+    active_automatic: bool,
+    active_committed: bool,
+) -> ContendedAdmission {
+    if identical {
+        ContendedAdmission::Join
+    } else if !person {
+        ContendedAdmission::Refuse
+    } else if first && preempt {
+        ContendedAdmission::Preempt
+    } else if active_automatic && !active_committed {
+        ContendedAdmission::CancelAutomaticAndWait
+    } else {
+        ContendedAdmission::Wait
+    }
+}

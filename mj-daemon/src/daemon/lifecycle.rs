@@ -355,7 +355,16 @@ impl RuntimeState {
                                     child_close,
                                 )
                                 .is_ok();
-                        if identical {
+                        use mj_core::state::move_machine::{ContendedAdmission, admit_contended};
+                        let decision = admit_contended(
+                            identical,
+                            start.origin == LifecycleOrigin::Person,
+                            first,
+                            preempt,
+                            active.origin == LifecycleOrigin::Automatic,
+                            active.control.is_committed(),
+                        );
+                        if decision == ContendedAdmission::Join {
                             return self.admit_lifecycle_locked(
                                 &mut owner,
                                 session_id,
@@ -375,10 +384,10 @@ impl RuntimeState {
                                 mode = AdmissionMode::FreshRequest;
                             }
                             ensure!(
-                                start.origin == LifecycleOrigin::Person,
+                                decision != ContendedAdmission::Refuse,
                                 "another lifecycle operation is already running for session {session_id}"
                             );
-                            if first && preempt {
+                            if decision == ContendedAdmission::Preempt {
                                 (
                                     None,
                                     None,
@@ -388,9 +397,7 @@ impl RuntimeState {
                                     )),
                                 )
                             } else {
-                                if active.origin == LifecycleOrigin::Automatic
-                                    && !active.control.is_committed()
-                                {
+                                if decision == ContendedAdmission::CancelAutomaticAndWait {
                                     active.request_cancel(
                                         &session_id,
                                         "person's lifecycle request superseded automatic work",
