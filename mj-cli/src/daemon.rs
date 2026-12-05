@@ -512,7 +512,7 @@ async fn connect_or_start_local() -> Result<DaemonClient> {
 /// requirement is visible at every call site.
 pub(crate) async fn connect_or_start_holding(startup: &DaemonStartGuard) -> Result<DaemonClient> {
     let mut prepared = PreparedDaemonLaunch::default();
-    connect_or_start_prepared(&StartLockHeld::from(startup), &mut prepared).await
+    connect_or_start_prepared(&StartLockHeld::from(startup), &mut prepared, None).await
 }
 
 /// The migration receiver holds this instance's exclusive start lock across
@@ -520,13 +520,22 @@ pub(crate) async fn connect_or_start_holding(startup: &DaemonStartGuard) -> Resu
 #[cfg(unix)]
 pub(crate) async fn connect_or_start_with_held_start_lock() -> Result<DaemonClient> {
     let mut prepared = PreparedDaemonLaunch::default();
-    connect_or_start_prepared(&StartLockHeld::already_held(), &mut prepared).await
+    connect_or_start_prepared(&StartLockHeld::already_held(), &mut prepared, None).await
 }
 
 async fn connect_or_start_prepared(
     startup: &StartLockHeld<'_>,
     prepared: &mut PreparedDaemonLaunch,
+    cancelled: Option<&AtomicBool>,
 ) -> Result<DaemonClient> {
+    let check_cancelled = || -> Result<()> {
+        ensure!(
+            !cancelled.is_some_and(|flag| flag.load(Ordering::Relaxed)),
+            "daemon restart cancelled"
+        );
+        Ok(())
+    };
+    check_cancelled()?;
     maybe_replace_stale_development_daemon(startup, prepared).await?;
     let mut prior_unpublished = match prepare_existing_daemon(startup, prepared).await? {
         PreparedDaemon::Ready(client) => return Ok(client),
@@ -548,7 +557,9 @@ async fn connect_or_start_prepared(
         // a client that waited for the fence sees it here instead of spawning.
         ensure_store_not_fenced().await?;
         let deadline = Instant::now() + START_TIMEOUT;
+        check_cancelled()?;
         loop {
+            check_cancelled()?;
             match prepare_existing_daemon(startup, prepared).await? {
                 PreparedDaemon::Ready(client) => {
                     match mj_core::daemon_launch::launch_preflight(
@@ -583,18 +594,22 @@ async fn connect_or_start_prepared(
                     _ => unreachable!(),
                 }
             }
+            check_cancelled()?;
             tokio::time::sleep(RETRY_DELAY).await;
+            check_cancelled()?;
         }
     }
 
     // A timed-out launch can still be starting, as with ordinary daemon start;
     // releasing admission fences contenders that have not acquired the store yet.
+    check_cancelled()?;
     let admission = if host_launch {
         Some(LaunchAdmission::create()?)
     } else {
         None
     };
     let log_path = DataLayout::current().daemon_log();
+    check_cancelled()?;
     let launched = launch_daemon(
         &log_path,
         prior_unpublished.as_ref(),
@@ -2865,7 +2880,12 @@ where
                 "daemon restart cancelled"
             );
         }
-        let mut client = connect_or_start_prepared(&held, &mut prepared).await?;
+        let mut client = connect_or_start_prepared(
+            &held,
+            &mut prepared,
+            (!stopped_existing).then_some(cancelled.as_ref()),
+        )
+        .await?;
         let status = client.status().await?;
         let identity = client.identity().await?;
         let runs_this_build = daemon_runs_this_build(&identity)?;
@@ -3194,23 +3214,24 @@ fn launch_diagnostics(
     if pid == 0 {
         return Ok((None, None));
     }
-    if let Some(path) = daemon_log_path(directory, pid)? {
-        return Ok((Some(path), None));
-    }
-    // Failed children have already been reaped by the waiter. Their record
-    // links the launch PID to the PID used in the daemon's log filename.
-    if let Ok(entries) = fs::read_dir(daemon_exits_dir(directory)) {
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path
-                .extension()
-                .is_some_and(|extension| extension == "json")
-                && !entry.file_name().as_encoded_bytes().starts_with(b".")
-                && entry.file_type().is_ok_and(|kind| kind.is_file())
-                && let Ok(record) = read_daemon_exit_record(&path)
-                && record.waiter_pid == Some(pid)
-            {
-                return Ok((daemon_log_path(directory, record.pid)?, Some(record)));
+    if launch_id.is_none() {
+        if let Some(path) = daemon_log_path(directory, pid)? {
+            return Ok((Some(path), None));
+        }
+        // Legacy records link the waiter PID to the daemon's log filename.
+        if let Ok(entries) = fs::read_dir(daemon_exits_dir(directory)) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path
+                    .extension()
+                    .is_some_and(|extension| extension == "json")
+                    && !entry.file_name().as_encoded_bytes().starts_with(b".")
+                    && entry.file_type().is_ok_and(|kind| kind.is_file())
+                    && let Ok(record) = read_daemon_exit_record(&path)
+                    && record.waiter_pid == Some(pid)
+                {
+                    return Ok((daemon_log_path(directory, record.pid)?, Some(record)));
+                }
             }
         }
     }
@@ -4437,6 +4458,45 @@ mod tests {
         assert!(format!("{error:#}").contains("daemon restart cancelled"));
         assert!(!DataLayout::current().daemon_json().exists());
         assert!(!DataLayout::current().daemon_launches_dir().exists());
+    }
+
+    #[tokio::test]
+    async fn restart_cancelled_while_unpublished_daemon_owns_store_does_not_launch() {
+        const CHILD: &str = "MJ_TEST_CANCEL_RESTART_PREFLIGHT";
+        const TEST: &str =
+            "daemon::tests::restart_cancelled_while_unpublished_daemon_owns_store_does_not_launch";
+        if crate::test_support::rerun_in_isolated_child(CHILD, TEST) {
+            return;
+        }
+        fs::write(mj_core::config::config_path(), "version = 1\n").unwrap();
+        let store = ControllerStoreGuard::acquire().unwrap();
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let restart =
+            mj_core::runtime::spawn(restart_daemon_cancellable_with(cancelled.clone(), || {
+                Ok(None)
+            }));
+        let layout = DataLayout::current();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !layout.daemon_launches_dir().exists() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("restart did not enter store preflight");
+        assert!(!restart.is_finished());
+        cancelled.store(true, Ordering::Relaxed);
+        let error = tokio::time::timeout(Duration::from_secs(2), restart)
+            .await
+            .expect("restart did not cancel its preflight")
+            .unwrap()
+            .unwrap_err();
+        assert!(format!("{error:#}").contains("daemon restart cancelled"));
+        assert!(!layout.daemon_json().exists());
+        assert_eq!(
+            fs::read_dir(layout.daemon_launches_dir()).unwrap().count(),
+            0
+        );
+        drop(store);
     }
 
     #[cfg(unix)]
@@ -6496,24 +6556,16 @@ esac
     #[cfg(target_os = "linux")]
     #[test]
     fn bounded_command_drains_pipes_and_kills_a_stalled_client() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
-        let script = dir.path().join("stall");
         let pid_file = dir.path().join("pid");
-        fs::write(
-            &script,
-            format!(
-                "#!/bin/sh\n\
-                 printf '%s' \"$$\" > \"{}\"\n\
+        let mut command = std::process::Command::new("/bin/sh");
+        command.arg("-c").arg(format!(
+            "printf '%s' \"$$\" > \"{}\"\n\
                  head -c 131072 /dev/zero\n\
                  head -c 131072 /dev/zero >&2\n\
                  exec /bin/sleep 30\n",
-                pid_file.display()
-            ),
-        )
-        .unwrap();
-        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
-        let mut command = std::process::Command::new(&script);
+            pid_file.display()
+        ));
         let started = Instant::now();
         let output = run_bounded(&mut command, Duration::from_secs(2)).unwrap();
         assert!(started.elapsed() < Duration::from_secs(5));
@@ -7417,6 +7469,39 @@ esac
         assert_eq!(
             launch_diagnostics(directory.path(), Some(&id), 0).unwrap(),
             (None, None)
+        );
+    }
+
+    #[test]
+    fn launch_diagnostics_does_not_match_old_records_or_logs_by_reused_waiter_pid() {
+        let directory = tempfile::tempdir().unwrap();
+        let logs = directory.path().join("logs");
+        fs::create_dir(&logs).unwrap();
+        let pid = u32::MAX;
+        let old_log = logs.join(format!("mj-daemon-20260930T000000.000Z-{pid}.log"));
+        fs::write(&old_log, "old daemon").unwrap();
+        let exit_dir = daemon_exits_dir(directory.path());
+        let mut record = DaemonExitRecord {
+            schema: mj_core::daemon_exit::DAEMON_EXIT_SCHEMA,
+            pid: 42,
+            waiter_pid: Some(pid),
+            launch_id: None,
+            exited_at: String::new(),
+            exit_code: Some(3),
+            signal: None,
+            signal_name: None,
+            core_dumped: None,
+        };
+        mj_core::daemon_exit::write_daemon_exit_record(&exit_dir, &record).unwrap();
+        record.launch_id = Some("a".repeat(64));
+        mj_core::daemon_exit::write_daemon_exit_record(&exit_dir, &record).unwrap();
+        assert_eq!(
+            launch_diagnostics(directory.path(), Some(&"b".repeat(64)), pid).unwrap(),
+            (None, None)
+        );
+        assert_eq!(
+            launch_diagnostics(directory.path(), None, pid).unwrap(),
+            (Some(old_log), None)
         );
     }
 
