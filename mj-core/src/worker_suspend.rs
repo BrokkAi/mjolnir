@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 
 pub const ACCEPTED: &str = "suspend-operation.json";
@@ -54,6 +54,36 @@ impl AcceptedSuspend {
             Self::Legacy(_) => None,
         }
     }
+}
+
+/// Validate the durable acceptance before stopping or acknowledging its receipt.
+pub fn validate_accepted_scope(
+    root: &Path,
+    operation: &str,
+    checkout: &Path,
+    child_sessions: &[String],
+    required: bool,
+) -> Result<()> {
+    let accepted = read::<AcceptedSuspend>(root, ACCEPTED)?;
+    if required {
+        ensure!(
+            accepted.as_ref().and_then(AcceptedSuspend::scope).is_some(),
+            "scoped suspend acceptance is required for quiescence"
+        );
+    }
+    if let Some(accepted) = accepted {
+        ensure!(
+            accepted.operation() == operation,
+            "suspend operation does not match acceptance"
+        );
+        if let Some(scope) = accepted.scope() {
+            ensure!(
+                scope.matches_scope(checkout, child_sessions),
+                "suspend scope does not match acceptance"
+            );
+        }
+    }
+    Ok(())
 }
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Serialize, Deserialize)]

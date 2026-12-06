@@ -92,6 +92,13 @@ pub(crate) fn request_with_gate(
     wake: bool,
     mut set_quiesced: impl FnMut(bool),
 ) -> Result<Option<SuspendRequest>> {
+    wire::validate_accepted_scope(
+        root,
+        operation,
+        checkout,
+        &child_sessions,
+        require_accepted_scope,
+    )?;
     if wire::read::<SuspendReceipt>(root, wire::RECEIPT)?
         .is_some_and(|receipt| receipt.operation == operation)
     {
@@ -110,13 +117,6 @@ pub(crate) fn request_with_gate(
         super::holder(root)? == Some(worker.pid),
         "worker no longer owns the requested checkout"
     );
-    validate_scope(
-        root,
-        operation,
-        checkout,
-        &child_sessions,
-        require_accepted_scope,
-    )?;
     let existing = wire::read::<SuspendRequest>(root, wire::REQUEST)?
         .filter(|request| request.operation == operation && request.worker == identity);
     let request = if let Some(existing) = existing {
@@ -162,38 +162,6 @@ pub(crate) fn request_with_gate(
         request
     };
     Ok(Some(request))
-}
-
-fn validate_scope(
-    root: &Path,
-    operation: &str,
-    checkout: &Path,
-    children: &[String],
-    required: bool,
-) -> Result<()> {
-    let accepted = wire::read::<wire::AcceptedSuspend>(root, wire::ACCEPTED)?;
-    if required {
-        ensure!(
-            accepted
-                .as_ref()
-                .and_then(wire::AcceptedSuspend::scope)
-                .is_some(),
-            "scoped suspend acceptance is required for quiescence"
-        );
-    }
-    if let Some(accepted) = accepted {
-        ensure!(
-            accepted.operation() == operation,
-            "suspend operation does not match acceptance"
-        );
-        if let Some(scope) = accepted.scope() {
-            ensure!(
-                scope.matches_scope(checkout, children),
-                "suspend scope does not match acceptance"
-            );
-        }
-    }
-    Ok(())
 }
 
 fn wake_worker(worker: &ProcessEntry) {
@@ -618,6 +586,50 @@ mod publication_tests {
                 }
             );
         }
+    }
+
+    #[test]
+    fn suspension_completed_receipt_requires_the_accepted_scope() {
+        let root = tempfile::tempdir().unwrap();
+        let scope = SuspendCapture {
+            operation: "op".into(),
+            checkout: root.path().into(),
+            child_sessions: vec!["child".into()],
+        };
+        wire::write(
+            root.path(),
+            wire::RECEIPT,
+            &SuspendReceipt {
+                operation: "op".into(),
+                error: None,
+            },
+        )
+        .unwrap();
+        let call = |checkout: &Path, children: Vec<String>, required| {
+            request_with_gate(
+                root.path(),
+                "op",
+                checkout,
+                children,
+                required,
+                false,
+                |_| panic!("receipt must not fence"),
+            )
+        };
+        wire::write(root.path(), wire::ACCEPTED, &scope).unwrap();
+        assert!(
+            call(root.path(), vec!["child".into()], true)
+                .unwrap()
+                .is_none()
+        );
+        assert!(call(&root.path().join("wrong"), vec!["child".into()], true).is_err());
+        assert!(call(root.path(), vec!["wrong".into()], true).is_err());
+        std::fs::remove_file(root.path().join(wire::ACCEPTED)).unwrap();
+        assert!(call(root.path(), vec![], true).is_err());
+        assert!(call(root.path(), vec![], false).unwrap().is_none());
+        wire::write(root.path(), wire::ACCEPTED, &"op").unwrap();
+        assert!(call(root.path(), vec![], true).is_err());
+        assert!(call(root.path(), vec![], false).unwrap().is_none());
     }
 
     #[test]

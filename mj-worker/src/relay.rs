@@ -3257,6 +3257,15 @@ pub(crate) mod test_support {
         relay.record_checkpoint_ready(command_id).unwrap();
         relay.operational_state().checkpoint_ready.unwrap()
     }
+
+    pub(crate) fn consume_test_claude_stop(relay: &mut DurableRelay, session_id: &str) -> bool {
+        let update = serde_json::from_value(serde_json::json!({
+            "sessionUpdate": "agent_message_chunk",
+            "content": {"type": "text", "text": "**Task stopped by user:** sleeper."}
+        }))
+        .unwrap();
+        relay.consume_claude_stop_acknowledgement(Some(session_id), &update)
+    }
 }
 
 #[cfg(test)]

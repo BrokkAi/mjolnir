@@ -113,9 +113,10 @@ fn goal_journal(relay: Arc<RelayCell>) -> mj_core::goal::GoalJournal {
 fn quiesce_precheck(relay: &DurableRelay, request: &RelayRequest) -> Option<RelayResponseBody> {
     let RelayRequest::RequestQuiesce {
         operation,
+        checkout,
+        child_sessions,
         barrier_command_id,
         expected,
-        ..
     } = request
     else {
         unreachable!("quiesce requests only")
@@ -147,6 +148,18 @@ fn quiesce_precheck(relay: &DurableRelay, request: &RelayRequest) -> Option<Rela
                 relay.close_cut_refusal(barrier_command_id, expected)
             };
             if complete {
+                if let Err(error) = mj_core::worker_suspend::validate_accepted_scope(
+                    relay.root(),
+                    operation,
+                    checkout,
+                    child_sessions,
+                    true,
+                ) {
+                    return Some(compaction_error(
+                        RelayErrorCode::Internal,
+                        &format!("{error:#}"),
+                    ));
+                }
                 Some(RelayResponseBody::Ok {
                     payload: RelayResponsePayload::QuiesceAccepted,
                 })
@@ -2469,6 +2482,31 @@ async fn finish_accepted_suspend(
     }
 }
 
+async fn finish_signal_shutdown(
+    relay: &RelayCell,
+    client_task: tokio::task::JoinHandle<Result<()>>,
+    root: PathBuf,
+    session_id: String,
+    preparation: Option<(
+        &CancellationToken,
+        &mut tokio::task::JoinHandle<PreparationOutcome>,
+    )>,
+) -> Result<()> {
+    let accepted = relay.quiesce_shutdown.close_and_wait().await;
+    if let Some((cancel, task)) = preparation {
+        stop_preparation(cancel, task).await;
+    }
+    if let Some(request) = accepted {
+        return finish_accepted_suspend(relay, client_task, root, session_id, request).await;
+    }
+    client_task.abort();
+    let _ = client_task.await;
+    relay
+        .write(|relay| relay.flush_for_clean_shutdown())
+        .await?;
+    Ok(())
+}
+
 pub async fn run_daemon(root: PathBuf, config: WorkerLaunchConfig) -> Result<()> {
     let owner = super::WorkerRootOwner::acquire(&root)?;
     run_daemon_owned(&owner, config).await
@@ -2903,20 +2941,10 @@ pub async fn run_daemon_owned(
             return Err(error);
         }
         _ = &mut ctrl_c => {
-            relay.quiesce_shutdown.close();
-            stop_preparation(&preparation_cancel, &mut prep_task).await;
-            client_task.abort();
-            let _ = client_task.await;
-            relay.write(|relay| relay.flush_for_clean_shutdown()).await?;
-            return Ok(());
+            return finish_signal_shutdown(&relay, client_task, root, suspend_session_id, Some((&preparation_cancel, &mut prep_task))).await;
         }
         _ = terminate.recv() => {
-            relay.quiesce_shutdown.close();
-            stop_preparation(&preparation_cancel, &mut prep_task).await;
-            client_task.abort();
-            let _ = client_task.await;
-            relay.write(|relay| relay.flush_for_clean_shutdown()).await?;
-            return Ok(());
+            return finish_signal_shutdown(&relay, client_task, root, suspend_session_id, Some((&preparation_cancel, &mut prep_task))).await;
         }
     };
 
@@ -2968,18 +2996,10 @@ pub async fn run_daemon_owned(
                     return Err(error);
                 }
                 _ = &mut ctrl_c => {
-                    relay.quiesce_shutdown.close();
-                    client_task.abort();
-                    let _ = client_task.await;
-                    relay.write(|relay| relay.flush_for_clean_shutdown()).await?;
-                    return Ok(());
+                    return finish_signal_shutdown(&relay, client_task, root, suspend_session_id, None).await;
                 }
                 _ = terminate.recv() => {
-                    relay.quiesce_shutdown.close();
-                    client_task.abort();
-                    let _ = client_task.await;
-                    relay.write(|relay| relay.flush_for_clean_shutdown()).await?;
-                    return Ok(());
+                    return finish_signal_shutdown(&relay, client_task, root, suspend_session_id, None).await;
                 }
             }
         }
@@ -3090,14 +3110,14 @@ pub async fn run_daemon_owned(
                 None
             }
             _ = &mut ctrl_c => {
-                relay.quiesce_shutdown.close();
+                suspend_request = relay.quiesce_shutdown.close_and_wait().await;
                 acp_shutdown.cancel();
                 stop_failed_coordinator(&mut event_task).await;
                 let _ = acp_task.await;
                 None
             }
             _ = terminate.recv() => {
-                relay.quiesce_shutdown.close();
+                suspend_request = relay.quiesce_shutdown.close_and_wait().await;
                 acp_shutdown.cancel();
                 stop_failed_coordinator(&mut event_task).await;
                 let _ = acp_task.await;
@@ -6038,6 +6058,68 @@ mod preparation_tests {
     }
 
     #[test]
+    fn quiescence_completed_receipt_validates_the_accepted_scope() {
+        let root = tempfile::tempdir().unwrap();
+        let relay = DurableRelay::open(root.path(), "quiesce-test", "1.0.0").unwrap();
+        let scope = mj_core::worker_suspend::SuspendCapture {
+            operation: "op".into(),
+            checkout: root.path().into(),
+            child_sessions: vec!["child".into()],
+        };
+        mj_core::worker_suspend::write(
+            root.path(),
+            mj_core::worker_suspend::RECEIPT,
+            &mj_core::worker_suspend::SuspendReceipt {
+                operation: "op".into(),
+                error: None,
+            },
+        )
+        .unwrap();
+        let request = |checkout: PathBuf, child_sessions| RelayRequest::RequestQuiesce {
+            operation: "op".into(),
+            checkout,
+            child_sessions,
+            barrier_command_id: "barrier".into(),
+            expected: mj_core::relay::RelayCursor {
+                ordinal: 0,
+                digest: String::new(),
+            },
+        };
+        let accepted = |request| {
+            matches!(
+                quiesce_precheck(&relay, &request),
+                Some(RelayResponseBody::Ok {
+                    payload: RelayResponsePayload::QuiesceAccepted
+                })
+            )
+        };
+        let rejected = |request| {
+            matches!(
+                quiesce_precheck(&relay, &request),
+                Some(RelayResponseBody::Error {
+                    error: RelayProtocolError {
+                        code: RelayErrorCode::Internal,
+                        ..
+                    }
+                })
+            )
+        };
+        mj_core::worker_suspend::write(root.path(), mj_core::worker_suspend::ACCEPTED, &scope)
+            .unwrap();
+        assert!(accepted(request(root.path().into(), vec!["child".into()])));
+        assert!(rejected(request(
+            root.path().join("wrong"),
+            vec!["child".into()]
+        )));
+        assert!(rejected(request(root.path().into(), vec!["wrong".into()])));
+        std::fs::remove_file(root.path().join(mj_core::worker_suspend::ACCEPTED)).unwrap();
+        assert!(rejected(request(root.path().into(), vec!["child".into()])));
+        mj_core::worker_suspend::write(root.path(), mj_core::worker_suspend::ACCEPTED, &"op")
+            .unwrap();
+        assert!(rejected(request(root.path().into(), vec!["child".into()])));
+    }
+
+    #[test]
     fn quiescence_refuses_a_spoiled_cut_without_recording_a_request() {
         let root = tempfile::tempdir().unwrap();
         let mut relay = DurableRelay::open(root.path(), "quiesce-test", "1.0.0").unwrap();
@@ -7117,6 +7199,83 @@ mod preparation_tests {
         }
         teardown.await.unwrap();
         assert!(handler.await.unwrap_err().is_cancelled());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn quiescence_signal_shutdown_waits_for_reply_and_finishes_accepted_stop() {
+        const CHILD: &str = "MJ_TEST_QUIESCE_SIGNAL_SHUTDOWN";
+        if std::env::var_os(CHILD).is_none() {
+            for mode in ["accepted", "empty"] {
+                let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+                command.args(["--exact", "worker_runtime::unix::preparation_tests::quiescence_signal_shutdown_waits_for_reply_and_finishes_accepted_stop", "--nocapture"]).env(CHILD, mode);
+                let output = mj_core::subprocess::run_with_input(&mut command, &[]).unwrap();
+                assert!(
+                    output.status.success(),
+                    "{mode}: {}",
+                    String::from_utf8_lossy(&output.stderr)
+                );
+            }
+            return;
+        }
+        mj_core::subprocess::orphans::become_subreaper().unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let checkout = root.path().join("checkout");
+        std::fs::create_dir(&checkout).unwrap();
+        let relay = test_relay(root.path());
+        let accepted = std::env::var(CHILD).unwrap() == "accepted";
+        let guard = accepted.then(|| relay.quiesce_shutdown.try_begin_reply().unwrap());
+        if accepted {
+            relay
+                .quiesce_shutdown
+                .record_accepted(mj_core::worker_suspend::SuspendRequest {
+                    operation: "signal-stop".into(),
+                    worker: mj_core::worker_suspend::WorkerIdentity {
+                        pid: std::process::id(),
+                        start: 1,
+                    },
+                    checkout,
+                    child_sessions: vec![],
+                });
+        }
+        let client = mj_core::runtime::spawn(async { std::future::pending::<Result<()>>().await });
+        let task_relay = relay.clone();
+        let path = root.path().to_owned();
+        let mut shutdown = mj_core::runtime::spawn(async move {
+            finish_signal_shutdown(
+                &task_relay,
+                client,
+                path,
+                "test-isolated-signal-session".into(),
+                None,
+            )
+            .await
+        });
+        if accepted {
+            assert!(
+                tokio::time::timeout(Duration::from_millis(50), &mut shutdown)
+                    .await
+                    .is_err()
+            );
+            drop(guard);
+        }
+        tokio::time::timeout(Duration::from_secs(10), shutdown)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        let receipt = mj_core::worker_suspend::read::<mj_core::worker_suspend::SuspendReceipt>(
+            root.path(),
+            mj_core::worker_suspend::RECEIPT,
+        )
+        .unwrap();
+        assert_eq!(
+            receipt.as_ref().map(|r| r.operation.as_str()),
+            accepted.then_some("signal-stop")
+        );
+        if let Some(receipt) = receipt {
+            assert!(receipt.error.is_none(), "{:?}", receipt.error);
+        }
     }
 
     #[cfg(target_os = "linux")]

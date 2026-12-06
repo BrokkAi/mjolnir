@@ -488,7 +488,6 @@ pub(crate) async fn background_task_stop_response(
                     .write(move |relay| -> Result<_> {
                         anyhow::ensure!(!relay.is_quiesced(), "relay session is quiescing");
                         let target = relay.background_task_stop_target(&task_id)?;
-                        relay.spoil_checkpoint_cut()?;
                         let claude_task_id = match &target {
                             mj_core::relay::BackgroundTaskStopTarget::AirAsyncTask {
                                 session_id,
@@ -496,6 +495,12 @@ pub(crate) async fn background_task_stop_response(
                             } => Some((session_id.clone(), task_id.clone())),
                             _ => None,
                         };
+                        if let Err(error) = relay.spoil_checkpoint_cut() {
+                            if let Some((session_id, task_id)) = &claude_task_id {
+                                relay.claude_stop_not_sent(session_id, task_id);
+                            }
+                            return Err(error);
+                        }
                         permit.send(CommandRequest::StopBackgroundTask { target, resolved });
                         Ok(claude_task_id)
                     })
@@ -1527,6 +1532,59 @@ fn internal_relay_error(error: anyhow::Error) -> RelayProtocolError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn stop_background_task_rolls_back_claude_ack_when_cut_replay_fails() {
+        let root = tempfile::tempdir().unwrap();
+        let mut durable =
+            DurableRelay::open(root.path(), "018f9dd2-a3b4-7c8d-9000-123456789abc", "1.0.0")
+                .unwrap();
+        durable.set_harness_turn_policy(crate::relay::HarnessTurnPolicy::ClaudeAdapter);
+        durable.set_background_work_policy(crate::relay::BackgroundWorkPolicy::AirTasks);
+        durable
+            .air_task_changed(
+                "root".into(),
+                crate::acp::AirTaskUpdate::Spawned {
+                    task_id: "sleeper".into(),
+                    description: "sleeper".into(),
+                    can_stop: true,
+                },
+            )
+            .unwrap();
+        crate::relay::test_support::ready_checkpoint(&mut durable, "barrier-1");
+        durable
+            .record_observation(RelayObservation::Warning {
+                message: "held".into(),
+            })
+            .unwrap();
+        durable.inject_commit_write_fault();
+        let relay = Arc::new(RelayCell::new(durable));
+        let (commands, mut received) = mpsc::channel(1);
+        let answer = background_task_stop_response(
+            crate::relay::test_support::relay_request(
+                "stop",
+                RelayRequest::StopBackgroundTask {
+                    background_task_id: "air:4:root:sleeper".into(),
+                },
+            ),
+            Some(&commands),
+            &relay,
+        )
+        .await;
+        let RelayResponseBody::Error { error } = answer.body else {
+            panic!("failed replay must reject the stop");
+        };
+        assert!(
+            error.message.contains("injected write failure"),
+            "{error:?}"
+        );
+        assert!(received.try_recv().is_err());
+        assert!(
+            !relay
+                .write(|state| crate::relay::test_support::consume_test_claude_stop(state, "root"))
+                .await
+        );
+    }
 
     // Hard-won: 1e7e59c0d: snapshot recovery could overwrite a foreground tool's edit.
     #[test]
