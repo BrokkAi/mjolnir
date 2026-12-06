@@ -5982,7 +5982,13 @@ mod preparation_tests {
         const CHILD: &str = "MJ_SOCKET_GUARD_TEST_CHILD";
         if std::env::var_os(CHILD).is_none() {
             let mut command = std::process::Command::new(std::env::current_exe().unwrap());
-            command.args(["--exact", "worker_runtime::unix::preparation_tests::control_socket_mode_and_long_path_guard_cleanup"]).env(CHILD, "1");
+            command
+                .args([
+                    "--exact",
+                    "worker_runtime::unix::preparation_tests::\
+                     control_socket_mode_and_long_path_guard_cleanup",
+                ])
+                .env(CHILD, "1");
             let output = mj_core::subprocess::run_with_input(&mut command, &[]).unwrap();
             assert!(
                 output.status.success(),

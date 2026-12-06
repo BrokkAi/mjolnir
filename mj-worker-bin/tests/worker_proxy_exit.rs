@@ -147,12 +147,18 @@ fn proxy_stdin_eof_half_closes_worker_socket() {
     let mut byte = [0; 1];
     assert_eq!(worker.read(&mut byte).unwrap(), 0);
     // A half-close, not a full close: the reply written after EOF still
-    // reaches the client.
-    worker.write_all(b"reply").unwrap();
+    // reaches the client whole, across more than one 64 KiB pipe buffer.
+    let reply: Vec<u8> = (0..256 * 1024).map(|index| (index % 251) as u8).collect();
+    worker.write_all(&reply).unwrap();
     drop(worker);
     let output = output
         .recv_timeout(EXIT_WAIT)
         .expect("the proxy closes stdout after its worker closes")
         .unwrap();
-    assert_eq!(output, b"reply");
+    assert!(
+        output == reply,
+        "received {} of {} reply bytes",
+        output.len(),
+        reply.len()
+    );
 }
