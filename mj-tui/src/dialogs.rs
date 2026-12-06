@@ -1906,7 +1906,6 @@ impl DashboardState {
                     confirming_history_only: true,
                     confirming_discard_all_untracked: false,
                     session_id,
-                    preflight,
                     ..
                 },
                 1,
@@ -1916,7 +1915,6 @@ impl DashboardState {
                     session_id,
                     consent: mj_core::suspend_consent::SuspendConsent {
                         history_only: true,
-                        interrupt: preflight.as_ref().is_some_and(|p| p.interrupting),
                         ..Default::default()
                     },
                 }

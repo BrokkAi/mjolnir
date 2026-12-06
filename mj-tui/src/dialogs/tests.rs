@@ -2788,7 +2788,6 @@ fn suspend_history_only_requires_second_confirmation_and_back_returns_to_blocker
             session_id: "session-1".into(),
             consent: mj_core::suspend_consent::SuspendConsent {
                 history_only: true,
-                interrupt: true,
                 ..Default::default()
             },
         }
@@ -3250,9 +3249,9 @@ fn suspend_interrupt_confirmation_preserves_consent_and_shortcuts() {
     );
 }
 
-// Hard-won: #1765: history-only confirmation must retain interrupt consent.
+// Hard-won: #1765: history-only confirmation leaves interrupt unset so active work prompts explicitly.
 #[test]
-fn suspend_history_only_confirmation_preserves_interrupt() {
+fn suspend_history_only_confirmation_requires_explicit_interrupt() {
     let mut dashboard = dashboard_with_session(running_session());
     dashboard.mode = Mode::Confirm(ConfirmDialog::new(Confirmation::SuspendSession {
         session_id: "session-1".into(),
@@ -3274,7 +3273,7 @@ fn suspend_history_only_confirmation_preserves_interrupt() {
         DashboardAction::Suspend {
             session_id: "session-1".into(),
             consent: mj_core::suspend_consent::SuspendConsent {
-                interrupt: true,
+                interrupt: false,
                 history_only: true,
                 ..Default::default()
             },
