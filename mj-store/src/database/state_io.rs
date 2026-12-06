@@ -415,6 +415,14 @@ pub(super) fn write_materialized_session(
     preserve_queue: bool,
     advance_generation: bool,
 ) -> Result<()> {
+    let previous_frontier: Option<(u64, String)> = tx
+        .query_row(
+            "SELECT applied_event_ordinal, applied_event_digest
+             FROM materialized_sessions WHERE session_id = ?1",
+            [&materialized.session_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?;
     let (execution, running_started_at_ms) = materialized_execution_columns(materialized.execution);
     tx.execute(
         "INSERT INTO materialized_sessions(
@@ -466,6 +474,18 @@ pub(super) fn write_materialized_session(
         "DELETE FROM session_steering WHERE session_id = ?1",
         [&materialized.session_id],
     )?;
+    // Replacing the projection at a different frontier (for example restoring
+    // an older checkpoint after `--without-checkpoint`) invalidates command
+    // results recorded for the discarded relay history.
+    if previous_frontier.as_ref().is_some_and(|(ordinal, digest)| {
+        *ordinal != materialized.applied_event_ordinal
+            || digest != &materialized.applied_event_digest
+    }) {
+        tx.execute(
+            "DELETE FROM session_command_results WHERE session_id = ?1",
+            [&materialized.session_id],
+        )?;
+    }
     // Repair and restore can reinstall the exact compact summary from an archive.
     // Keep that row unchanged so its already-persisted full detail remains reachable.
     let mut matched_spills = BTreeSet::new();

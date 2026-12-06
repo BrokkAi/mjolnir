@@ -2069,4 +2069,115 @@ mod tests {
                 .is_none()
         );
     }
+
+    #[test]
+    fn restoring_an_older_projection_invalidates_discarded_command_results() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("events.sqlite");
+        save_session_to(
+            &path,
+            &super::super::tests::session("session-1", "project-1"),
+        )
+        .unwrap();
+        page_for(
+            &path,
+            "session-1",
+            vec![RelayObservation::CommandQueued {
+                command_id: "prompt-1".into(),
+                command: RelayCommand::Prompt { prompt: vec![] },
+                created_at_ms: 1,
+                insert_at_front: false,
+            }],
+            false,
+        )
+        .unwrap();
+        let older_checkpoint = load_materialized_session_from(&path, "session-1")
+            .unwrap()
+            .unwrap();
+        assert_eq!(older_checkpoint.applied_event_ordinal, 1);
+
+        page_for(
+            &path,
+            "session-1",
+            vec![
+                RelayObservation::CommandQueued {
+                    command_id: "clear-discarded".into(),
+                    command: RelayCommand::ClearContext,
+                    created_at_ms: 2,
+                    insert_at_front: false,
+                },
+                RelayObservation::CommandCompleted {
+                    barrier_command_id: None,
+                    command: Some(mj_core::relay::RelayCommandKind::ClearContext),
+                    command_id: "clear-discarded".into(),
+                    outcome: RelayCommandOutcome::ContextCleared {
+                        native_session_id: "discarded".into(),
+                        memory: None,
+                    },
+                },
+            ],
+            false,
+        )
+        .unwrap();
+        let before_restore = load_materialized_session_from(&path, "session-1")
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            load_command_result_for_accepted_ordinal_from(&path, "session-1", 2)
+                .unwrap()
+                .unwrap()
+                .command_id,
+            "clear-discarded"
+        );
+
+        // Re-saving at the exact same frontier (normal Move/Resume) keeps valid results.
+        save_materialized_session_to(&path, &before_restore).unwrap();
+        assert_eq!(
+            load_command_result_for_accepted_ordinal_from(&path, "session-1", 2)
+                .unwrap()
+                .unwrap()
+                .command_id,
+            "clear-discarded"
+        );
+
+        // Restoring an older checkpoint frontier discards results from the abandoned suffix.
+        save_materialized_session_to(&path, &older_checkpoint).unwrap();
+        assert!(
+            load_command_result_for_accepted_ordinal_from(&path, "session-1", 2)
+                .unwrap()
+                .is_none()
+        );
+
+        // Reusing acceptance ordinal 2 on the restored timeline records the new clear's result.
+        page_for(
+            &path,
+            "session-1",
+            vec![
+                RelayObservation::CommandQueued {
+                    command_id: "clear-restored".into(),
+                    command: RelayCommand::ClearContext,
+                    created_at_ms: 20,
+                    insert_at_front: false,
+                },
+                RelayObservation::CommandCompleted {
+                    barrier_command_id: None,
+                    command: Some(mj_core::relay::RelayCommandKind::ClearContext),
+                    command_id: "clear-restored".into(),
+                    outcome: RelayCommandOutcome::ContextCleared {
+                        native_session_id: "restored".into(),
+                        memory: None,
+                    },
+                },
+            ],
+            false,
+        )
+        .unwrap();
+        assert_eq!(
+            load_command_result_for_accepted_ordinal_from(&path, "session-1", 2)
+                .unwrap()
+                .unwrap()
+                .command_id,
+            "clear-restored"
+        );
+    }
 }
