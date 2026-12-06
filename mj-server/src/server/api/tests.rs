@@ -4994,6 +4994,7 @@ async fn cancel_turn_is_refused_when_there_is_no_turn_to_cancel() {
 async fn wait_for_an_earlier_turn_names_the_later_turn_it_answers_about() {
     let backend = Arc::new(FakeBackend {
         turn_states: Mutex::new(vec![Some(TurnState {
+            latest_command_result_ordinal: None,
             queued_command_ids: Vec::new(),
             execution: MaterializedExecutionState::Idle,
             active_turn: None,
@@ -5050,6 +5051,7 @@ async fn wait_preserves_quota_diagnostic_without_scheduling_retry() {
     turn.answered_through = Some(9);
     let backend = Arc::new(FakeBackend {
         turn_states: Mutex::new(vec![Some(TurnState {
+            latest_command_result_ordinal: None,
             queued_command_ids: Vec::new(),
             execution: MaterializedExecutionState::Idle,
             active_turn: None,
@@ -5098,6 +5100,7 @@ async fn wait_preserves_quota_diagnostic_without_scheduling_retry() {
 async fn wait_reports_a_timeout_rather_than_guessing_at_a_running_turn() {
     let backend = Arc::new(FakeBackend {
         turn_states: Mutex::new(vec![Some(TurnState {
+            latest_command_result_ordinal: None,
             queued_command_ids: Vec::new(),
             execution: MaterializedExecutionState::Running { started_at_ms: 10 },
             active_turn: Some(MaterializedTurn {
@@ -5141,6 +5144,7 @@ async fn a_wait_ended_by_an_upgrade_handoff_tells_its_client_to_ask_the_next_dae
     for handoff in [true, false] {
         let backend = Arc::new(FakeBackend {
             turn_states: Mutex::new(vec![Some(TurnState {
+                latest_command_result_ordinal: None,
                 queued_command_ids: Vec::new(),
                 execution: MaterializedExecutionState::Running { started_at_ms: 10 },
                 active_turn: Some(MaterializedTurn {
@@ -5201,6 +5205,7 @@ async fn a_wait_ended_by_an_upgrade_handoff_tells_its_client_to_ask_the_next_dae
 async fn a_wait_whose_feed_closes_during_a_handoff_still_sends_its_client_on() {
     let backend = Arc::new(FakeBackend {
         turn_states: Mutex::new(vec![Some(TurnState {
+            latest_command_result_ordinal: None,
             queued_command_ids: Vec::new(),
             execution: MaterializedExecutionState::Running { started_at_ms: 10 },
             active_turn: Some(MaterializedTurn {
@@ -5397,6 +5402,7 @@ fn a_wait_never_concludes_finished_while_the_session_is_unaccounted_for() {
         Some(1),
     ));
     let durable = TurnState {
+        latest_command_result_ordinal: None,
         queued_command_ids: Vec::new(),
         execution: MaterializedExecutionState::Running { started_at_ms: 1 },
         active_turn: Some(MaterializedTurn {
@@ -5480,6 +5486,7 @@ fn a_wait_without_a_turn_waits_until_the_session_can_take_a_prompt() {
 async fn a_wait_right_after_creating_with_a_prompt_waits_for_that_prompt() {
     let idle_session = || {
         Some(TurnState {
+            latest_command_result_ordinal: None,
             queued_command_ids: Vec::new(),
             execution: MaterializedExecutionState::Idle,
             active_turn: None,
@@ -5920,6 +5927,7 @@ fn a_wait_on_a_turn_follows_the_workers_retry_of_it() {
             let viewer = ViewerSnapshot::from_config_state(&config, &state, 1);
             let session = &viewer.sessions[0];
             let mut durable = TurnState {
+                latest_command_result_ordinal: None,
                 execution: MaterializedExecutionState::Idle,
                 active_turn: None,
                 last_turn_outcome: Some(refused.clone()),
@@ -8729,6 +8737,7 @@ async fn a_waiter_reads_nothing_for_other_sessions_revisions_and_answers_its_own
     let backend = Arc::new(FakeBackend {
         live_view: Some(actor_without_projection()),
         turn_states: Mutex::new(vec![Some(TurnState {
+            latest_command_result_ordinal: None,
             queued_command_ids: Vec::new(),
             execution: MaterializedExecutionState::Running { started_at_ms: 10 },
             active_turn: Some(MaterializedTurn {
@@ -8820,6 +8829,7 @@ async fn a_waiter_answers_a_durable_turn_change_before_the_viewer_row_changes() 
     let backend = Arc::new(FakeBackend {
         live_view: Some(actor_without_projection()),
         turn_states: Mutex::new(vec![Some(TurnState {
+            latest_command_result_ordinal: None,
             queued_command_ids: Vec::new(),
             execution: MaterializedExecutionState::Running { started_at_ms: 10 },
             active_turn: Some(MaterializedTurn {
@@ -8845,6 +8855,7 @@ async fn a_waiter_answers_a_durable_turn_change_before_the_viewer_row_changes() 
     tokio::time::sleep(Duration::from_millis(10)).await;
     assert!(!waiter.is_finished());
     *backend.turn_states.lock().unwrap() = vec![Some(TurnState {
+        latest_command_result_ordinal: None,
         queued_command_ids: Vec::new(),
         execution: MaterializedExecutionState::Idle,
         active_turn: None,
@@ -8876,6 +8887,7 @@ async fn a_waiter_answers_when_its_child_s_report_lands() {
     let backend = Arc::new(FakeBackend {
         live_view: Some(actor_without_projection()),
         turn_states: Mutex::new(vec![Some(TurnState {
+            latest_command_result_ordinal: None,
             queued_command_ids: Vec::new(),
             execution: MaterializedExecutionState::Idle,
             active_turn: None,
@@ -9523,6 +9535,7 @@ fn harness_completion_answers_started_prompts_but_not_queued_prompts() {
     let (config, state) = sample_config_state();
     let snapshot = ViewerSnapshot::from_config_state(&config, &state, 1);
     let durable = TurnState {
+        latest_command_result_ordinal: None,
         queued_command_ids: Vec::new(),
         execution: MaterializedExecutionState::Idle,
         active_turn: None,
@@ -10628,6 +10641,7 @@ fn a_wait_on_a_cleared_context_answers_from_its_command_result() {
 async fn a_wait_on_a_cleared_context_reads_its_result_by_acceptance_ordinal() {
     let idle_session = || {
         Some(TurnState {
+            latest_command_result_ordinal: Some(6),
             queued_command_ids: Vec::new(),
             execution: MaterializedExecutionState::Idle,
             active_turn: None,
@@ -10692,6 +10706,7 @@ async fn a_wait_on_a_cleared_context_reads_its_result_by_acceptance_ordinal() {
     // and the wait keeps waiting without reading the event log.
     let running = Arc::new(FakeBackend {
         turn_states: Mutex::new(vec![Some(TurnState {
+            latest_command_result_ordinal: None,
             queued_command_ids: Vec::new(),
             execution: MaterializedExecutionState::Running { started_at_ms: 1 },
             active_turn: Some(MaterializedTurn {
@@ -10818,4 +10833,84 @@ async fn wait_for_clear_waits_for_live_snapshot_to_reach_completion_frontier() {
         body["session"]["last_turn_outcome"].is_null(),
         "stale pre-clear last_turn_outcome must not leak into the response: {body}"
     );
+}
+
+#[tokio::test]
+async fn wait_for_clear_during_reconnect_waits_for_durable_frontier() {
+    let prior_prompt = MaterializedTurnOutcome {
+        command_id: "prior-prompt".into(),
+        accepted_ordinal: Some(1),
+        turn_start_position: Some(2),
+        completed_ordinal: 3,
+        completed_at_ms: 3,
+        outcome: TurnOutcomeKind::Completed {
+            stop_reason: "end_turn".into(),
+        },
+        answered_through: None,
+        diagnostic: None,
+        usage: None,
+        work_facts: None,
+    };
+    let backend = Arc::new(FakeBackend {
+        live_view: Some(actor_without_projection()),
+        turn_states: Mutex::new(vec![Some(TurnState {
+            execution: MaterializedExecutionState::Running { started_at_ms: 1 },
+            active_turn: None,
+            last_turn_outcome: Some(prior_prompt),
+            queued_command_ids: Vec::new(),
+            latest_command_result_ordinal: None,
+        })]),
+        command_results: Mutex::new(vec![(
+            5,
+            6,
+            cleared_context(
+                5,
+                mj_core::event_outcome::CommandResultKind::Succeeded,
+                None,
+            ),
+        )]),
+        ..FakeBackend::default()
+    });
+    let (app, _actions, snapshot_tx, _bundles) = api_app(backend.clone(), |snapshot| {
+        let session = &mut snapshot.sessions[0];
+        session.capabilities.prompt = true;
+        session.chat_phase = crate::server::ViewerChatPhase::Running;
+        session.activity_state = Some(mj_core::activity::ActivityState::Turn {
+            started_at_ms: Some(1),
+            last_activity_at_ms: None,
+        });
+    });
+    let mut waiting = spawn_wait(app, r#"{"turn_id":5,"timeout_secs":5}"#);
+    assert!(
+        tokio::time::timeout(Duration::from_millis(150), &mut waiting)
+            .await
+            .is_err()
+    );
+    *backend.turn_states.lock().unwrap() = vec![Some(TurnState {
+        execution: MaterializedExecutionState::Idle,
+        active_turn: None,
+        last_turn_outcome: None,
+        queued_command_ids: Vec::new(),
+        latest_command_result_ordinal: Some(6),
+    })];
+    backend
+        .wait_revision
+        .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    snapshot_tx.send_modify(|snapshot| snapshot.revision += 1);
+    let response = tokio::time::timeout(Duration::from_secs(5), waiting)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = json_body(response).await;
+    assert_eq!(body["outcome"], "finished", "{body}");
+    assert_eq!(body["turn_id"], 5, "{body}");
+    assert!(body["session"]["last_turn_outcome"].is_null(), "{body}");
+    assert_eq!(body["session"]["chat_phase"], "idle", "{body}");
+    assert_eq!(
+        body["session"]["activity_state"]["state"], "unknown",
+        "{body}"
+    );
+    assert_ne!(body["next"]["state"], "turn", "{body}");
 }

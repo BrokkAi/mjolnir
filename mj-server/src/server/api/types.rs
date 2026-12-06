@@ -747,6 +747,7 @@ pub struct TranscriptResponse {
 /// no live actor holds the session.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TurnState {
+    pub latest_command_result_ordinal: Option<u64>,
     pub execution: MaterializedExecutionState,
     pub active_turn: Option<MaterializedTurn>,
     pub last_turn_outcome: Option<MaterializedTurnOutcome>,

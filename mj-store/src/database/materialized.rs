@@ -637,24 +637,38 @@ pub fn load_materialized_turn_outcome(session_id: &str) -> Result<Option<Materia
     load_materialized_turn_outcome_from(&database_path(), session_id)
 }
 
+pub type MaterializedTurnWithQueue = (MaterializedTurnState, Vec<String>, Option<u64>);
+
 /// Read the turn and its queued continuations from the same committed projection.
 pub fn load_materialized_turn_with_queue(
     session_id: &str,
-) -> Result<Option<(MaterializedTurnState, Vec<String>)>> {
+) -> Result<Option<MaterializedTurnWithQueue>> {
     load_materialized_turn_with_queue_from(&database_path(), session_id)
 }
 
 pub(super) fn load_materialized_turn_with_queue_from(
     path: &Path,
     session_id: &str,
-) -> Result<Option<(MaterializedTurnState, Vec<String>)>> {
+) -> Result<Option<MaterializedTurnWithQueue>> {
     let mut reader = open_reader(path)?;
     let transaction = reader.transaction_with_behavior(rusqlite::TransactionBehavior::Deferred)?;
     let Some(state) = read_materialized_turn_state(&transaction, session_id)? else {
         return Ok(None);
     };
     let queued_command_ids = read_materialized_queued_command_ids(&transaction, session_id)?;
-    Ok(Some((state, queued_command_ids)))
+    let latest = read_latest_command_result_ordinal(&transaction, session_id)?;
+    Ok(Some((state, queued_command_ids, latest)))
+}
+
+pub(super) fn read_latest_command_result_ordinal(
+    connection: &Connection,
+    session_id: &str,
+) -> Result<Option<u64>> {
+    Ok(connection.query_row(
+        "SELECT MAX(completed_ordinal) FROM session_command_results WHERE session_id = ?1",
+        [session_id],
+        |row| row.get(0),
+    )?)
 }
 
 /// Reconcile a replayed input after the worker has collected its command ledger.

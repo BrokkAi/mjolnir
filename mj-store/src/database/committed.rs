@@ -67,6 +67,7 @@ pub(super) fn observe_connection(connection: &Connection, path: &Path) -> Result
         ("subagent_handbacks", "report", "child_session_id"),
         ("materialized_sessions", "turn", "session_id"),
         ("materialized_queued_prompts", "turn", "session_id"),
+        ("session_command_results", "turn", "session_id"),
         ("api_events", "turn", "session_id"),
     ] {
         // Observe tables that exist; opening a connection must not depend on
@@ -159,6 +160,7 @@ pub struct CommittedState {
 pub struct CommittedTurn {
     pub state: materialized::MaterializedTurnState,
     pub queued_command_ids: Vec<String>,
+    pub latest_command_result_ordinal: Option<u64>,
     /// Read once when a failed turn changes, never on each observation.
     pub failed_message: Option<String>,
     pub pending_form_times: BTreeMap<String, i64>,
@@ -219,6 +221,9 @@ impl CommittedTurn {
         Ok(Some(Self {
             state,
             queued_command_ids: materialized::read_materialized_queued_command_ids(connection, id)?,
+            latest_command_result_ordinal: materialized::read_latest_command_result_ordinal(
+                connection, id,
+            )?,
             failed_message,
             pending_form_times,
         }))
@@ -890,6 +895,54 @@ mod tests {
             Arc::ptr_eq(&before, &owner.writer.committed_state().unwrap()),
             "transcript updates do not change compact wait facts"
         );
+        owner.writer.execute("insert command result", |connection| {
+            connection.execute("INSERT INTO session_command_results (session_id, accepted_ordinal, completed_ordinal, result_json) VALUES ('first', 5, 6, '{}')", [])?;
+            Ok(())
+        }).unwrap();
+        let inserted = owner.writer.committed_state().unwrap();
+        assert_eq!(
+            inserted.turns["first"].latest_command_result_ordinal,
+            Some(6)
+        );
+        assert_eq!(inserted.turns["first"].state, before.turns["first"].state);
+        assert_eq!(
+            inserted.turns["first"].queued_command_ids,
+            before.turns["first"].queued_command_ids
+        );
+        assert_ne!(
+            inserted.wait_revisions.get("first"),
+            before.wait_revisions.get("first")
+        );
+        assert_eq!(
+            inserted.wait_revisions.get("second"),
+            before.wait_revisions.get("second")
+        );
+        owner
+            .writer
+            .execute("delete command result", |connection| {
+                connection.execute(
+                    "DELETE FROM session_command_results WHERE session_id='first'",
+                    [],
+                )?;
+                Ok(())
+            })
+            .unwrap();
+        let deleted = owner.writer.committed_state().unwrap();
+        assert_eq!(deleted.turns["first"].latest_command_result_ordinal, None);
+        assert_eq!(deleted.turns["first"].state, before.turns["first"].state);
+        assert_eq!(
+            deleted.turns["first"].queued_command_ids,
+            before.turns["first"].queued_command_ids
+        );
+        assert_ne!(
+            deleted.wait_revisions.get("first"),
+            inserted.wait_revisions.get("first")
+        );
+        assert_eq!(
+            deleted.wait_revisions.get("second"),
+            inserted.wait_revisions.get("second")
+        );
+        let before = deleted;
         let rollback: Result<()> = owner.writer.execute("rollback turn", |connection| {
             let transaction = connection.transaction()?;
             transaction.execute("UPDATE materialized_sessions SET execution_state='running',running_started_at_ms=7 WHERE session_id='first'", [])?;
@@ -985,6 +1038,7 @@ mod tests {
                     Some(interrupted)
                 ),
                 vec![continuation],
+                None,
             ))
         );
         let owner = start_database_writer_at(&path, false).unwrap();

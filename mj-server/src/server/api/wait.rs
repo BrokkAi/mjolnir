@@ -210,6 +210,7 @@ async fn wait_for_turn(
                     &request,
                     &observation,
                     live.as_ref(),
+                    durable.as_ref(),
                 )
                 .await?;
                 observation.targeted_command_result = targeted;
@@ -293,6 +294,7 @@ async fn targeted_command_result(
     request: &WaitRequest,
     observation: &WaitObservation,
     live: Option<&mj_client::session::ManagedSessionView>,
+    durable: Option<&TurnState>,
 ) -> Result<Option<mj_core::event_outcome::CommandResult>, ApiFailure> {
     let Some(target) = request.turn_id else {
         return Ok(None);
@@ -313,10 +315,14 @@ async fn targeted_command_result(
     {
         return Ok(None);
     }
-    let observed_ordinal = live
+    let Some(observed_ordinal) = live
         .and_then(|view| view.snapshot.as_ref())
-        .map(|snapshot| snapshot.materialized.applied_event_ordinal);
-    if observed_ordinal.is_some_and(|ordinal| ordinal < target)
+        .map(|snapshot| snapshot.materialized.applied_event_ordinal)
+        .or_else(|| durable.and_then(|state| state.latest_command_result_ordinal))
+    else {
+        return Ok(None);
+    };
+    if observed_ordinal < target
         || live
             .and_then(|view| view.snapshot.as_ref())
             .is_some_and(|snapshot| {
@@ -336,9 +342,10 @@ async fn targeted_command_result(
         return Ok(None);
     };
     // Projection commits the sidecar row before the session actor publishes
-    // the matching snapshot; wait for the actor to reach `completed_ordinal`
-    // so `finish_wait` reports the post-clear state from the same frontier.
-    if observed_ordinal.is_some_and(|ordinal| recorded.completed_ordinal > ordinal) {
+    // the matching snapshot or the committed turn state updates; wait for the
+    // observed frontier to reach `completed_ordinal` so `finish_wait` reports
+    // the post-clear state from the same frontier.
+    if recorded.completed_ordinal > observed_ordinal {
         return Ok(None);
     }
     Ok(Some(recorded.result))
@@ -517,6 +524,17 @@ pub(super) fn build_observation(
             .clone_from(&snapshot.materialized.pending_elicitations);
         observation.observe_worker_turn(snapshot);
     } else if let Some(durable) = durable {
+        let stale_turn_activity = match &observation.activity {
+            mj_core::activity::ActivityState::Turn { .. } => true,
+            mj_core::activity::ActivityState::Unknown { last_known, .. } => matches!(
+                last_known.as_ref(),
+                mj_core::activity::ActivityState::Turn { .. }
+            ),
+            _ => false,
+        };
+        if durable.execution == MaterializedExecutionState::Idle && stale_turn_activity {
+            observation.activity = mj_core::activity::while_disconnected(durable.execution, None);
+        }
         observation.observe_turn(
             durable.execution,
             durable.active_turn.clone(),
