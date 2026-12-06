@@ -543,8 +543,9 @@ impl DashboardState {
     ///
     /// The request places the session in the source's provider with no pinned
     /// profile, so the daemon chooses a profile that is usable now. It pins a
-    /// profile only where no provider can be named: a source profile that is
-    /// gone or switched off, or whose provider discovery has not finished.
+    /// profile only where no provider can be named or used: a source profile
+    /// that is gone, whose provider discovery has not
+    /// finished, or whose provider has no offered profile left.
     pub(crate) fn new_session_like_request(
         &self,
         source: &mj_core::state::SessionRecord,
@@ -591,21 +592,26 @@ impl DashboardState {
         let mut changes = Vec::new();
         // The daemon picks the profile inside the source's provider, exactly as
         // a wizard "Auto (<provider>)" launch does, so a source profile that is
-        // exhausted or has lost its login no longer forces a replacement. A
-        // profile that is gone or switched off names no provider to launch in,
-        // and a provider still being discovered is not one the daemon can
-        // resolve: both pin a profile, as before.
+        // exhausted, has lost its login or is switched off no longer forces a
+        // replacement: the daemon draws only from enabled profiles. A profile
+        // that is gone names no provider to launch in, a provider still being
+        // discovered is not one the daemon can resolve, and a provider with no
+        // offered profile cannot launch at all: these pin a profile, replacing
+        // the source's with a notice when needed.
+        let provider_of = |id: &str, profile| {
+            crate::render::quota_pools::profile_provider(id, profile, &self.quota_providers)
+        };
         let provider = self
             .config
-            .enabled_profile(&source.last_profile)
-            .map(|profile| {
-                crate::render::quota_pools::profile_provider(
-                    &source.last_profile,
-                    profile,
-                    &self.quota_providers,
-                )
-            })
-            .filter(|provider| !NewWizard::is_resolving_provider(provider));
+            .profiles
+            .get(&source.last_profile)
+            .map(|profile| provider_of(&source.last_profile, profile))
+            .filter(|provider| {
+                !NewWizard::is_resolving_provider(provider)
+                    && self
+                        .offered_profiles()
+                        .any(|(id, profile)| provider_of(id, profile) == *provider)
+            });
         let (profile_id, provider) = match provider {
             Some(provider) => (String::new(), Some(provider)),
             None => {
@@ -648,14 +654,22 @@ impl DashboardState {
         let policy = chooser.subagents.clone().unwrap_or_default();
         let mut delegation = subagents::SubagentDraft::new(policy.clone())
             .with_oracle(chooser.oracle, chooser.oracle_choice.as_deref().cloned());
-        // The wizard computes sub-agent availability from the profile the daemon
-        // resolved inside the provider. This launch asks for no resolution, so
-        // the source's own profile stands in; the daemon re-checks the choice
-        // it makes against the policy sent here.
-        let availability_profile = if provider.is_some() {
-            source.last_profile.as_str()
-        } else {
-            profile_id.as_str()
+        // The daemon picks the profile later and, for a Mjolnir policy, draws
+        // only from profiles that can delegate. So the policy is kept whenever
+        // some offered profile in the provider can run it (an empty profile
+        // checks configuration alone), and is judged against the source's own
+        // profile otherwise.
+        let availability_profile = match &provider {
+            Some(provider)
+                if self.offered_profiles().any(|(id, profile)| {
+                    profile.kind.supports_delegation_tools()
+                        && provider_of(id, profile) == *provider
+                }) =>
+            {
+                ""
+            }
+            Some(_) => source.last_profile.as_str(),
+            None => profile_id.as_str(),
         };
         delegation.refresh_create(
             availability_profile,
