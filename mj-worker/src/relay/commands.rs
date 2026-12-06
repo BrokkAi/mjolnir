@@ -4036,8 +4036,13 @@ impl DurableRelay {
     }
 
     pub(super) fn pending_checkpoint_barrier(&self) -> bool {
-        self.snapshot.dispatches.values().any(|dispatch| {
-            matches!(dispatch.command, RelayCommand::BeginCheckpoint { .. })
+        self.pending_checkpoint_barrier_other_than(None)
+    }
+
+    pub(super) fn pending_checkpoint_barrier_other_than(&self, command_id: Option<&str>) -> bool {
+        self.snapshot.dispatches.iter().any(|(id, dispatch)| {
+            command_id != Some(id.as_str())
+                && matches!(dispatch.command, RelayCommand::BeginCheckpoint { .. })
                 && matches!(
                     dispatch.state,
                     RelayDispatchState::Queued

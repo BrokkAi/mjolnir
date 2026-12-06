@@ -15074,6 +15074,38 @@ fn reserve_suspend_idle_is_idempotent() {
     assert!(relay.snapshot.checkpoint_barrier.is_none());
 }
 
+#[test]
+fn reserve_suspend_recheck_refuses_buffered_turn_before_barrier_ready() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut relay = ready_suspend_relay(temp.path());
+    let request = RelayRequest::ReserveSuspendIdle {
+        command_id: "suspend-command".into(),
+    };
+    let first = relay.handle(relay_request("first", request.clone()));
+    assert!(matches!(
+        first.body,
+        RelayResponseBody::Ok {
+            payload: RelayResponsePayload::SuspendReservation {
+                ordinal: Some(_),
+                ..
+            }
+        }
+    ));
+    relay
+        .record_observation(RelayObservation::HarnessTurnStarted { started_at_ms: 1 })
+        .unwrap();
+    let second = relay.handle(relay_request("second", request));
+    assert!(matches!(
+        second.body,
+        RelayResponseBody::Ok {
+            payload: RelayResponsePayload::SuspendReservation {
+                ordinal: None,
+                refused: Some(mj_core::relay::SuspendBusyReason::RunningOrStartingTurn)
+            }
+        }
+    ));
+}
+
 // Hard-won: #1765: suspend must refuse work instead of interrupting it.
 #[test]
 fn reserve_suspend_refuses_each_busy_state_without_mutation() {

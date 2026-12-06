@@ -6846,6 +6846,112 @@ async fn idle_suspend_old_worker_refuses_and_keeps_connection_usable() {
 
 #[tokio::test]
 #[cfg(unix)]
+async fn idle_suspend_refuses_buffered_turn_before_barrier_ready() {
+    use mj_core::test_hooks::latch_relay::*;
+    const CHILD: &str = "MJ_TEST_IDLE_SUSPEND_BUFFERED_TURN";
+    if std::env::var_os(CHILD).is_none() {
+        run_in_isolated_child(
+            CHILD,
+            "idle_suspend_refuses_buffered_turn_before_barrier_ready",
+        );
+        return;
+    }
+    let _writer = crate::database::install_isolated_test_writer();
+    let record = crate::database::test_fixtures::checkpoint_test_session(LATCH_RELAY_SESSION);
+    crate::database::save_session(&record).unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let script = format!("\"$0\" --exact {CHILD_TEST} --nocapture | grep --line-buffered '^{{'");
+    let mut spec = CommandSpec::new(
+        "sh",
+        [
+            "-c".to_owned(),
+            script,
+            std::env::current_exe()
+                .unwrap()
+                .to_string_lossy()
+                .into_owned(),
+        ],
+    );
+    spec.env.insert(
+        LATCH_RELAY_ROOT.into(),
+        root.path().to_string_lossy().into_owned(),
+    );
+    spec.env.insert(
+        LATCH_RELAY_MAX_PROTOCOL.into(),
+        mj_core::relay::RELAY_PROTOCOL_VERSION.to_string(),
+    );
+    std::fs::write(root.path().join("idle-suspend-buffered-turn"), b"race").unwrap();
+    let target = RelaySessionTarget {
+        session_id: LATCH_RELAY_SESSION.into(),
+        spec,
+        worker_recovery: None,
+        project_memory: None,
+    };
+    let (commands, receiver) = mpsc::channel(4);
+    let (returns, releases) = mpsc::unbounded_channel();
+    let (retirement, retired) = watch::channel(false);
+    let (view, views) = watch::channel(ManagedSessionView::default());
+    let (updates, _updates_rx) = coalesced_update_channel();
+    let actor = mj_core::runtime::spawn(run_session_actor(
+        target, receiver, releases, retired, view, updates,
+    ));
+    let handle = ManagedSessionHandle {
+        session_id: LATCH_RELAY_SESSION.into(),
+        commands,
+        releases: returns,
+        view: views,
+    };
+    let gate = Arc::new(crate::recovery_gate::RecoveryGate::default());
+    let cancelled = std::sync::atomic::AtomicBool::new(false);
+    let admission = gate
+        .enter_foreground(
+            LATCH_RELAY_SESSION,
+            "suspend",
+            crate::recovery_gate::LifecycleOrigin::Person,
+            &cancelled,
+            &crate::targets::ProcessExecutor,
+        )
+        .await
+        .unwrap();
+    let error = handle
+        .lease_connection_for_idle_suspend(&admission, "barrier-command".into())
+        .await
+        .err()
+        .unwrap();
+    let message = format!("{error:#}");
+    assert!(message.contains("turn is running or starting"), "{message}");
+    assert!(message.contains("--interrupt"), "{message}");
+    let mut lease = handle.lease_connection(&admission).await.unwrap();
+    assert_eq!(
+        lease.connection_mut().snapshot().operational.execution,
+        mj_core::relay::RelayExecutionState::Running
+    );
+    assert!(
+        lease
+            .connection_mut()
+            .snapshot()
+            .operational
+            .checkpoint_barrier
+            .is_none()
+    );
+    let reason = lease
+        .connection_mut()
+        .reserve_suspend_idle("next-barrier".into())
+        .await
+        .unwrap()
+        .unwrap_err();
+    assert!(matches!(
+        reason,
+        mj_core::relay::SuspendBusyReason::RunningOrStartingTurn
+    ));
+    lease.release();
+    drop(admission);
+    retirement.send(true).unwrap();
+    actor.await.unwrap();
+}
+
+#[tokio::test]
+#[cfg(unix)]
 async fn final_live_sync_old_worker_fails_waiter() {
     use mj_core::test_hooks::latch_relay::*;
 

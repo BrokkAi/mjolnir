@@ -2099,7 +2099,7 @@ async fn run_session_actor_inner(
                         admission,
                         returns,
                         mode,
-                        reply,
+                        mut reply,
                     } => {
                         // Cancelled callers must not create relay work behind
                         // the request that is currently holding the actor.
@@ -2198,6 +2198,47 @@ async fn run_session_actor_inner(
                                 .await
                             {
                                 Ok(Ok(_)) => {
+                                    const IDLE_SUSPEND_BARRIER_TIMEOUT: Duration =
+                                        Duration::from_secs(30); // matches IDLE_WORKER_RESERVATION_TIMEOUT
+                                    let deadline =
+                                        tokio::time::Instant::now() + IDLE_SUSPEND_BARRIER_TIMEOUT;
+                                    let result = loop {
+                                        if reply.is_closed() {
+                                            break Err(None);
+                                        }
+                                        let conn = connection.as_mut().expect("synced connection");
+                                        let snapshot = match conn.sync().await {
+                                            Ok(snapshot) => snapshot,
+                                            Err(error) => break Err(Some(error)),
+                                        };
+                                        let ready = snapshot.operational.execution
+                                            == mj_core::relay::RelayExecutionState::Closed
+                                            || (snapshot.operational.checkpoint_barrier.as_deref()
+                                                == Some(command_id.as_str())
+                                                && snapshot.operational.checkpoint_ready.is_some());
+                                        match conn.reserve_suspend_idle(command_id.clone()).await {
+                                            Ok(Ok(_)) if ready => break Ok(()),
+                                            Ok(Ok(_)) => {},
+                                            Ok(Err(reason)) => break Err(Some(mj_core::refusal::Refusal::precondition(format!("cannot suspend: {reason}; retry later or pass --interrupt")).into())),
+                                            Err(error) => break Err(Some(error)),
+                                        }
+                                        if tokio::time::Instant::now() >= deadline {
+                                            break Err(Some(anyhow::anyhow!(
+                                                "idle suspend reservation timed out waiting for worker checkpoint barrier; worker was left running"
+                                            )));
+                                        }
+                                        tokio::select! {
+                                            _ = reply.closed() => break Err(None),
+                                            _ = tokio::time::sleep(Duration::from_millis(25)) => {}
+                                        }
+                                    };
+                                    if let Err(error) = result {
+                                        connection = None;
+                                        if let Some(error) = error {
+                                            let _ = reply.send(Err(error));
+                                        }
+                                        continue;
+                                    }
                                     if reply.is_closed() {
                                         connection = None;
                                         continue;

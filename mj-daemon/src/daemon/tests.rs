@@ -22152,7 +22152,7 @@ async fn atomic_suspend_stand_in_case(name: &'static str, scenario: &str) {
                 mj_core::runtime::spawn(async move {
                     let (reader, mut writer) = stream.into_split();
                     let mut lines = BufReader::new(reader).lines();
-                    let mut owns_barrier = false;
+                    let mut owns_barrier: Option<String> = None;
                     let mut reserved = false;
                     while let Ok(Some(line)) = lines.next_line().await {
                         let request: mj_core::relay::RelayRequestEnvelope =
@@ -22160,76 +22160,108 @@ async fn atomic_suspend_stand_in_case(name: &'static str, scenario: &str) {
                         if matches!(request.request, RelayRequest::Attach { .. }) {
                             sync_connection.store(connection_id, Ordering::SeqCst);
                         }
-                        let response =
-                            if matches!(request.request, RelayRequest::ReserveSuspendIdle { .. }) {
-                                reservation_connection.store(connection_id, Ordering::SeqCst);
-                                reserved = true;
+                        let response = if let RelayRequest::ReserveSuspendIdle { command_id } =
+                            &request.request
+                        {
+                            reservation_connection.store(connection_id, Ordering::SeqCst);
+                            if !reserved {
                                 reserves.fetch_add(1, Ordering::SeqCst);
-                                let refused = if monitor {
-                                    Some(SuspendBusyReason::LiveMonitor {
-                                        count: 1,
-                                        description: Some("fixture monitor".into()),
-                                    })
-                                } else {
-                                    None
-                                };
-                                if refused.is_none() {
-                                    owns_barrier = true;
-                                    held.store(true, Ordering::SeqCst);
-                                }
-                                RelayResponseEnvelope {
-                                    request_id: request.request_id,
-                                    protocol_version: mj_core::relay::RELAY_PROTOCOL_VERSION,
-                                    body: RelayResponseBody::Ok {
-                                        payload: RelayResponsePayload::SuspendReservation {
-                                            ordinal: if monitor { None } else { Some(1) },
-                                            refused,
-                                        },
-                                    },
-                                }
-                            } else if matches!(
-                                request.request,
-                                RelayRequest::SetOperatorAway { .. }
-                            ) {
-                                RelayResponseEnvelope {
-                                    request_id: request.request_id,
-                                    protocol_version: mj_core::relay::RELAY_PROTOCOL_VERSION,
-                                    body: RelayResponseBody::Ok {
-                                        payload: RelayResponsePayload::Status(
-                                            relay.lock().unwrap().operational_state(),
-                                        ),
-                                    },
-                                }
-                            } else if let RelayRequest::SetSubagentAdmission { open } =
-                                &request.request
-                            {
-                                RelayResponseEnvelope {
-                                    request_id: request.request_id,
-                                    protocol_version: mj_core::relay::RELAY_PROTOCOL_VERSION,
-                                    body: RelayResponseBody::Ok {
-                                        payload: RelayResponsePayload::SubagentAdmissionChanged {
-                                            open: *open,
-                                        },
-                                    },
-                                }
-                            } else if matches!(
-                                request.request,
-                                RelayRequest::ReadRetiredLogins { .. }
-                            ) {
-                                RelayResponseEnvelope {
-                                    request_id: request.request_id,
-                                    protocol_version: mj_core::relay::RELAY_PROTOCOL_VERSION,
-                                    body: RelayResponseBody::Ok {
-                                        payload: RelayResponsePayload::RetiredLogins {
-                                            logins: Vec::new(),
-                                            has_more: false,
-                                            deferred: false,
-                                        },
-                                    },
-                                }
+                            }
+                            reserved = true;
+                            let refused = if monitor {
+                                Some(SuspendBusyReason::LiveMonitor {
+                                    count: 1,
+                                    description: Some("fixture monitor".into()),
+                                })
                             } else {
-                                relay.lock().unwrap().handle(request)
+                                None
                             };
+                            if refused.is_none() {
+                                if owns_barrier.is_none() {
+                                    let mut relay = relay.lock().unwrap();
+                                    if relay.operational_state().execution
+                                        != mj_core::relay::RelayExecutionState::Closed
+                                    {
+                                        let mut submit = request.clone();
+                                        submit.request = RelayRequest::Submit {
+                                            command_id: command_id.clone(),
+                                            command:
+                                                mj_core::relay::RelayCommand::BeginCheckpoint {
+                                                    reason: Some(
+                                                        "atomic suspend reservation".into(),
+                                                    ),
+                                                    preserves_uncertain_steering: true,
+                                                },
+                                        };
+                                        let response = relay.handle(submit);
+                                        assert!(
+                                            matches!(
+                                                response.body,
+                                                RelayResponseBody::Ok {
+                                                    payload: RelayResponsePayload::Accepted { .. }
+                                                }
+                                            ),
+                                            "{response:?}"
+                                        );
+                                        let claimed = relay.claim_pending_commands(true).unwrap();
+                                        assert!(
+                                            claimed
+                                                .iter()
+                                                .any(|item| item.command_id == *command_id)
+                                        );
+                                        relay.record_checkpoint_ready(command_id).unwrap();
+                                    }
+                                    owns_barrier = Some(command_id.clone());
+                                }
+                                held.store(true, Ordering::SeqCst);
+                            }
+                            RelayResponseEnvelope {
+                                request_id: request.request_id,
+                                protocol_version: mj_core::relay::RELAY_PROTOCOL_VERSION,
+                                body: RelayResponseBody::Ok {
+                                    payload: RelayResponsePayload::SuspendReservation {
+                                        ordinal: if monitor { None } else { Some(1) },
+                                        refused,
+                                    },
+                                },
+                            }
+                        } else if matches!(request.request, RelayRequest::SetOperatorAway { .. }) {
+                            RelayResponseEnvelope {
+                                request_id: request.request_id,
+                                protocol_version: mj_core::relay::RELAY_PROTOCOL_VERSION,
+                                body: RelayResponseBody::Ok {
+                                    payload: RelayResponsePayload::Status(
+                                        relay.lock().unwrap().operational_state(),
+                                    ),
+                                },
+                            }
+                        } else if let RelayRequest::SetSubagentAdmission { open } = &request.request
+                        {
+                            RelayResponseEnvelope {
+                                request_id: request.request_id,
+                                protocol_version: mj_core::relay::RELAY_PROTOCOL_VERSION,
+                                body: RelayResponseBody::Ok {
+                                    payload: RelayResponsePayload::SubagentAdmissionChanged {
+                                        open: *open,
+                                    },
+                                },
+                            }
+                        } else if matches!(request.request, RelayRequest::ReadRetiredLogins { .. })
+                        {
+                            RelayResponseEnvelope {
+                                request_id: request.request_id,
+                                protocol_version: mj_core::relay::RELAY_PROTOCOL_VERSION,
+                                body: RelayResponseBody::Ok {
+                                    payload: RelayResponsePayload::RetiredLogins {
+                                        logins: Vec::new(),
+                                        has_more: false,
+                                        deferred: false,
+                                    },
+                                },
+                            }
+                        } else {
+                            relay.lock().unwrap().handle(request)
+                        };
                         let mut bytes = serde_json::to_vec(&response).unwrap();
                         bytes.push(b'\n');
                         if writer.write_all(&bytes).await.is_err() {
@@ -22239,7 +22271,12 @@ async fn atomic_suspend_stand_in_case(name: &'static str, scenario: &str) {
                     if reserved {
                         reservation_connection_closed.store(true, Ordering::SeqCst);
                     }
-                    if owns_barrier {
+                    if let Some(command_id) = owns_barrier {
+                        relay
+                            .lock()
+                            .unwrap()
+                            .cancel_checkpoint_barrier_on_disconnect(&command_id)
+                            .unwrap();
                         held.store(false, Ordering::SeqCst);
                     }
                 });

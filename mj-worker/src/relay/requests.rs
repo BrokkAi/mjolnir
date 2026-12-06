@@ -614,9 +614,15 @@ impl DurableRelay {
                     .get(command_id)
                     .filter(|d| matches!(d.command, RelayCommand::BeginCheckpoint { .. }))
                     .map(|d| d.command.clone());
-                if !already_accepted
-                    && let Some(reason) = self.suspend_busy_reason(harness_preparation.as_ref())
-                {
+                let ignore_barrier = (already_accepted
+                    && (prior.is_some()
+                        || self.snapshot.checkpoint_barrier.as_deref()
+                            == Some(command_id.as_str())))
+                .then_some(command_id.as_str());
+                if let Some(reason) = self.suspend_busy_reason_ignoring_barrier(
+                    harness_preparation.as_ref(),
+                    ignore_barrier,
+                ) {
                     RelayResponsePayload::SuspendReservation {
                         ordinal: None,
                         refused: Some(reason),
@@ -880,6 +886,14 @@ impl DurableRelay {
         &self,
         preparation: Option<&HarnessPreparation>,
     ) -> Option<mj_core::relay::SuspendBusyReason> {
+        self.suspend_busy_reason_ignoring_barrier(preparation, None)
+    }
+
+    fn suspend_busy_reason_ignoring_barrier(
+        &self,
+        preparation: Option<&HarnessPreparation>,
+        ignore_barrier: Option<&str>,
+    ) -> Option<mj_core::relay::SuspendBusyReason> {
         use mj_core::relay::SuspendBusyReason as R;
         if !self.active_monitors.is_empty() {
             return Some(R::LiveMonitor {
@@ -894,9 +908,16 @@ impl DurableRelay {
         if !self.reviewer_admissions.is_empty() || self.snapshot.review_open {
             return Some(R::ReviewInProgress);
         }
-        let state = self.operational_state();
-        if state.checkpoint_barrier.is_some() || self.pending_checkpoint_barrier() {
+        let mut state = self.operational_state();
+        let other_active_barrier = state
+            .checkpoint_barrier
+            .as_deref()
+            .is_some_and(|active| ignore_barrier != Some(active));
+        if other_active_barrier || self.pending_checkpoint_barrier_other_than(ignore_barrier) {
             return Some(R::ActiveCheckpointBarrier);
+        }
+        if ignore_barrier.is_some() && state.checkpoint_barrier.as_deref() == ignore_barrier {
+            state.checkpoint_barrier = None;
         }
         let no_live_harness = self.has_no_live_harness(preparation);
         let facts = state.facts();

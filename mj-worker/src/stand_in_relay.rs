@@ -636,6 +636,25 @@ impl LatchRelayState {
             response
         };
         let disconnected = mj_core::relay::write_relay_frame(writer, &response).is_err();
+        let buffered_turn = root.join("idle-suspend-buffered-turn");
+        if buffered_turn.exists()
+            && matches!(
+                response.body,
+                mj_core::relay::RelayResponseBody::Ok {
+                    payload: mj_core::relay::RelayResponsePayload::SuspendReservation {
+                        ordinal: Some(_),
+                        ..
+                    }
+                }
+            )
+        {
+            std::fs::remove_file(buffered_turn).unwrap();
+            relay
+                .record_observation(mj_core::relay::RelayObservation::HarnessTurnStarted {
+                    started_at_ms: mj_core::clock::epoch_millis(),
+                })
+                .unwrap();
+        }
         if checkpoint_only {
             relay.dispatch_checkpoint_only().unwrap();
         }
@@ -1057,7 +1076,19 @@ fn run_latch_relay_daemon(root: PathBuf) {
                 {
                     return;
                 }
+                let mut race_barrier = None;
                 while let Ok(Some(peer_req)) = mj_core::relay::read_relay_frame(&mut peer_reader) {
+                    if let mj_core::relay::RelayRequest::ReserveSuspendIdle { command_id } =
+                        &peer_req.request
+                        && state
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .root
+                            .join("idle-suspend-buffered-turn")
+                            .exists()
+                    {
+                        race_barrier = Some(command_id.clone());
+                    }
                     let outcome = state
                         .lock()
                         .unwrap_or_else(|e| e.into_inner())
@@ -1089,6 +1120,17 @@ fn run_latch_relay_daemon(root: PathBuf) {
                             break;
                         }
                     }
+                }
+                if let Some(command_id) = race_barrier
+                    && let Some((_, relay)) = state
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .relay
+                        .as_mut()
+                {
+                    relay
+                        .cancel_checkpoint_barrier_on_disconnect(&command_id)
+                        .unwrap();
                 }
             });
         }
