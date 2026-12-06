@@ -1127,6 +1127,7 @@ async fn automatic_move_settles_before_any_wait_and_releases_failed_placement() 
         "cancelled",
         "unchanged",
         "profile-changed",
+        "interrupted",
     ] {
         let mut remote = spawn_remote_session_manager().unwrap();
         remote.targets.send_replace(vec![RelaySessionTarget {
@@ -1289,7 +1290,7 @@ async fn automatic_move_settles_before_any_wait_and_releases_failed_placement() 
             moved.store(true, Ordering::Release);
         }
         finish.notify_one();
-        if !matches!(outcome, "completed" | "profile-changed") {
+        if !matches!(outcome, "completed" | "profile-changed" | "interrupted") {
             let RemoteSessionRequest::Submit {
                 command_id,
                 command,
@@ -1356,7 +1357,9 @@ async fn automatic_move_settles_before_any_wait_and_releases_failed_placement() 
         // Advance past the planning backoff while the same quota assessment is live.
         receive(&mut updates).await;
         tokio::time::pause();
-        tokio::time::advance(Duration::from_secs(31)).await;
+        // Interrupted Moves must back off rather than immediately replan.
+        let elapsed = if outcome == "interrupted" { 1 } else { 31 };
+        tokio::time::advance(Duration::from_secs(elapsed)).await;
         for _ in 0..64 {
             tokio::task::yield_now().await;
         }
@@ -1366,7 +1369,7 @@ async fn automatic_move_settles_before_any_wait_and_releases_failed_placement() 
             remote.requests.recv().now_or_never().is_none(),
             "{outcome}: extra relay request"
         );
-        if outcome == "profile-changed" {
+        if matches!(outcome, "profile-changed" | "interrupted") {
             assert!(
                 draw(&telemetry).is_some(),
                 "cancelled Move retains no capacity"
@@ -1376,6 +1379,65 @@ async fn automatic_move_settles_before_any_wait_and_releases_failed_placement() 
         task.await.unwrap().unwrap();
         remote.shutdown.shutdown().await.unwrap();
     }
+}
+
+#[tokio::test]
+async fn automatic_move_interrupted_returns_error_without_waiting() {
+    use futures::FutureExt;
+    let mut remote = spawn_remote_session_manager().unwrap();
+    let environment = Environment {
+        child_switch_runtime: None,
+        move_recovery: None,
+        session_gate: Arc::new(mj_controller::recovery_gate::RecoveryGate::default()),
+        schedules: Default::default(),
+        log: None,
+        control: remote.control.clone(),
+        claim: Arc::new(|_| Claim::Allowed),
+        live: Arc::new(|| live_sessions(&["one"])),
+        review: Arc::new(|_, _| {}),
+        profile: Arc::new(|_| Some("test".into())),
+        quota: Arc::new(|_, _| unreachable!()),
+        start_quota_move: Arc::new(|request, _, _, _| {
+            Box::pin(async move {
+                Ok(mj_core::state::MoveOutcome {
+                    session_id: "one".into(),
+                    operation_id: request.preparation.operation_id,
+                    outcome: "interrupted".into(),
+                    error: None,
+                    public_error: None,
+                    recovery: None,
+                    profile_id: "destination".into(),
+                    target_template_id: "local".into(),
+                })
+            })
+        }),
+    };
+    let mut blocked = view("one", true);
+    quota_assessed(&mut blocked);
+    let fallback = recovery_for(&blocked, None);
+    let gate = Arc::new(mj_controller::upgrade::Gate::default());
+    let work = gate.enter_unless_draining("quota assessment").unwrap();
+    let result = quota::schedule(
+        &environment,
+        "one",
+        blocked,
+        quota::Plan::Move {
+            request: Box::new(quota_move_request()),
+            destination: "destination".into(),
+            reservation: None,
+            reason: "quota".into(),
+            fallback,
+        },
+        &gate,
+        Some(work),
+    )
+    .await;
+    assert!(format!("{:#}", result.unwrap_err()).contains("is awaiting recovery"));
+    assert!(
+        remote.requests.recv().now_or_never().is_none(),
+        "interrupted Move must not submit Wait"
+    );
+    remote.shutdown.shutdown().await.unwrap();
 }
 
 #[test]
@@ -2851,6 +2913,42 @@ async fn quota_prepare_ignores_stale_profile_for_all_session_kinds() {
             .unwrap()
             .is_none()
     );
+
+    // A failed Move belongs to one completed turn, and must settle before
+    // planning another automatic switch for that same quota stop.
+    let mut operation =
+        mj_controller::controller::move_session::test_fixtures::source_recovery_operation(&session);
+    operation.quota_stop_reason = Some("quota".into());
+    operation.quota_completed_command_id = Some("request".into());
+    mj_controller::database::save_move_operation(&operation).unwrap();
+    let error = quota::prepare(&state, "one", &blocked).await.unwrap_err();
+    assert!(format!("{error:#}").contains("still awaiting recovery"));
+    for phase in [
+        mj_core::state::MovePhase::Failed,
+        mj_core::state::MovePhase::Cancelled,
+    ] {
+        operation.phase = phase;
+        operation.error = Some("source stop failed".into());
+        mj_controller::database::save_move_operation(&operation).unwrap();
+        let quota::Plan::Wait(wait) = quota::prepare(&state, "one", &blocked).await.unwrap() else {
+            panic!("terminal quota Move must fall back to Wait");
+        };
+        assert!(
+            wait.notice.contains(
+                "The automatic switch to profile destination after the quota stop failed"
+            )
+        );
+    }
+    operation.quota_completed_command_id = Some("different-turn".into());
+    mj_controller::database::save_move_operation(&operation).unwrap();
+    let quota::Plan::Wait(wait) = quota::prepare(&state, "one", &old_worker).await.unwrap() else {
+        panic!("a different turn must proceed to the ordinary planner");
+    };
+    assert!(
+        wait.notice
+            .contains("worker predates credential-preserving in-place Move")
+    );
+    mj_controller::database::delete_move_operation("one").unwrap();
 
     // Recording that the stopped turn ran on profile-a makes planning on
     // profile-b obsolete for a top-level session.

@@ -314,6 +314,7 @@ pub struct RuntimeState {
     /// Automatic recovery attempts for fenced in-place Moves, keyed by
     /// session. See `maybe_recover_fenced_in_place_move`.
     fenced_move_recovery: Mutex<BTreeMap<String, FencedMoveRecoveryState>>,
+    source_stop_recovery: Mutex<BTreeMap<String, session_move::SourceStopRecoveryState>>,
     /// Archive refusals for unchanged session records, reset on daemon restart.
     workspace_closes: Mutex<BTreeMap<String, Arc<AtomicBool>>>,
     login_terminals: Mutex<BTreeMap<String, terminal_streams::LoginInput>>,

@@ -1230,6 +1230,9 @@ fn serve_latch_relay_unix(
         mj_core::relay::read_relay_frame(reader).expect("read a relay request")
     {
         let max_protocol = latch_max_protocol();
+        if cut_quiescence_test_hook(&request, writer) || move_recovery_test_hook(&request, writer) {
+            continue;
+        }
         if handle_pre_relay_request(&root, &request, max_protocol, writer) {
             continue;
         }
@@ -1260,6 +1263,144 @@ fn serve_latch_relay_unix(
             }
         }
     }
+}
+
+// Emulate a stop published by a decision serialized just before barrier release.
+#[cfg(unix)]
+fn move_recovery_test_hook(
+    request: &mj_core::relay::RelayRequestEnvelope,
+    writer: &mut impl std::io::Write,
+) -> bool {
+    let Some(root) = std::env::var_os("MJ_TEST_MOVE_RECOVERY_WIRE_ROOT").map(PathBuf::from) else {
+        return false;
+    };
+    let mode = std::env::var("MJ_TEST_MOVE_RECOVERY_MODE").unwrap();
+    let disconnect = mode == "late_disconnect"
+        && root.join("test-arm-disconnect").exists()
+        && matches!(request.request, mj_core::relay::RelayRequest::Status);
+    if !requests_checkpoint_release(request) && !disconnect {
+        return false;
+    }
+    if mode == "stays_open" {
+        let mj_core::relay::RelayRequest::Submit { command_id, .. } = &request.request else {
+            unreachable!()
+        };
+        let response = mj_core::relay::RelayResponseEnvelope {
+            request_id: request.request_id.clone(),
+            protocol_version: request.protocol_version,
+            body: mj_core::relay::RelayResponseBody::Ok {
+                payload: mj_core::relay::RelayResponsePayload::Accepted {
+                    command_id: command_id.clone(),
+                    ordinal: 0,
+                },
+            },
+        };
+        serde_json::to_writer(&mut *writer, &response).unwrap();
+        writeln!(writer).unwrap();
+        writer.flush().unwrap();
+        return true;
+    }
+    if mode == "late_request" || mode == "late_reject" || mode == "late_disconnect" {
+        let operation = mj_core::worker_suspend::read::<mj_core::worker_suspend::AcceptedSuspend>(
+            &root,
+            mj_core::worker_suspend::ACCEPTED,
+        )
+        .unwrap()
+        .unwrap()
+        .operation()
+        .to_owned();
+        let request = mj_core::worker_suspend::SuspendRequest {
+            operation,
+            worker: if mode == "late_disconnect" {
+                mj_core::worker_suspend::read(&root, "test-draining-worker.json")
+                    .unwrap()
+                    .unwrap()
+            } else {
+                mj_core::worker_suspend::WorkerIdentity {
+                    pid: 999_999_999,
+                    start: 1,
+                }
+            },
+            checkout: root
+                .join("origin")
+                .join(".mj/clones")
+                .join(LATCH_RELAY_SESSION),
+            child_sessions: vec![],
+        };
+        mj_core::worker_suspend::write(&root, mj_core::worker_suspend::REQUEST, &request).unwrap();
+        if mode == "late_disconnect" {
+            std::process::exit(0);
+        }
+    }
+    if mode == "reject" || mode == "late_reject" {
+        let response = mj_core::relay::RelayResponseEnvelope {
+            request_id: request.request_id.clone(),
+            protocol_version: request.protocol_version,
+            body: mj_core::relay::relay_error(
+                mj_core::relay::RelayErrorCode::InvalidState,
+                "injected release refusal",
+                false,
+                None,
+            ),
+        };
+        serde_json::to_writer(&mut *writer, &response).unwrap();
+        writeln!(writer).unwrap();
+        writer.flush().unwrap();
+        return true;
+    }
+    false
+}
+
+// Test-only proxy fault points: a held RPC or a held reconnect after a refusal.
+#[cfg(unix)]
+fn cut_quiescence_test_hook(
+    request: &mj_core::relay::RelayRequestEnvelope,
+    writer: &mut impl std::io::Write,
+) -> bool {
+    use mj_core::relay::{RelayErrorCode, RelayRequest};
+    let Some(path) = std::env::var_os("MJ_TEST_CUT_QUIESCE_HOOK").map(PathBuf::from) else {
+        return false;
+    };
+    let mode = std::env::var("MJ_TEST_CUT_QUIESCE_MODE").unwrap();
+    if matches!(request.request, RelayRequest::RequestQuiesce { .. }) {
+        std::fs::write(path.with_extension("requested"), b"requested").unwrap();
+        if mode == "rpc"
+            || mode == "invalid"
+            || mode == "readmission"
+            || mode == "user_empty"
+            || mode == "user_recorded"
+        {
+            let deadline = Instant::now() + Duration::from_secs(30);
+            while !path.with_extension("release").exists() && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+        let code = if mode == "invalid" || mode == "readmission" {
+            RelayErrorCode::InvalidState
+        } else {
+            RelayErrorCode::Internal
+        };
+        let response = mj_core::relay::RelayResponseEnvelope {
+            request_id: request.request_id.clone(),
+            protocol_version: request.protocol_version,
+            body: mj_core::relay::relay_error(code, "injected quiesce refusal", false, None),
+        };
+        serde_json::to_writer(&mut *writer, &response).unwrap();
+        writeln!(writer).unwrap();
+        writer.flush().unwrap();
+        return true;
+    }
+    if mode == "confirm"
+        && path.with_extension("requested").exists()
+        && matches!(request.request, RelayRequest::Status)
+    {
+        std::fs::write(path.with_extension("confirm"), b"confirm").unwrap();
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while !path.with_extension("release").exists() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+    false
 }
 
 /// See [`LATCH_RELAY_HOLD_COMMAND`]. Only the first matching request waits.

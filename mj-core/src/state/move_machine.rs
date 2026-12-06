@@ -995,6 +995,7 @@ pub fn accept(image: Acceptance<'_>) -> crate::state::MoveOperation {
             .map(|preflight| preflight.accepted_origins.as_ref().clone())
             .unwrap_or_default(),
         quota_stop_reason: None,
+        quota_completed_command_id: None,
         quota_continuation: None,
         prepared_destination: None,
         accepted_preparation: None,

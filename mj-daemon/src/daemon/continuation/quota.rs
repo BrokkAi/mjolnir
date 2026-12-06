@@ -401,6 +401,55 @@ pub(super) async fn prepare(
             now_ms / 1000,
         )
     {
+        let committed = state.owner().committed().map(|c| c.moves.get(id).cloned());
+        let operation = if let Some(operation) = committed {
+            operation
+        } else {
+            let session_id = id.to_owned();
+            mj_core::runtime::spawn_blocking(move || {
+                mj_controller::database::load_move_operation(&session_id)
+            })
+            .await
+            .context("load quota Move")??
+        };
+        if let Some(operation) = operation
+            && operation.quota_stop_reason.is_some()
+            && operation.source_profile_id == fallback.profile_id
+            && operation.quota_completed_command_id.as_deref()
+                == Some(fallback.completed_command_id.as_str())
+        {
+            if operation.is_active() || operation.awaits_worker_reload() {
+                anyhow::bail!(
+                    "quota Move {} is still awaiting recovery",
+                    operation.operation_id
+                );
+            }
+            if matches!(
+                operation.phase,
+                mj_core::state::MovePhase::Failed | mj_core::state::MovePhase::Cancelled
+            ) {
+                let destination = operation
+                    .selection
+                    .profile_id
+                    .as_deref()
+                    .unwrap_or("unknown");
+                let error = anyhow::anyhow!(
+                    operation
+                        .error
+                        .clone()
+                        .unwrap_or_else(|| "Move was cancelled".to_owned())
+                );
+                let failure = format!(
+                    " The automatic switch to profile {destination} after the quota stop failed: {}.",
+                    crate::daemon::session_move::public_quota_failure(
+                        &error,
+                        &operation.operation_id
+                    )
+                );
+                append_bounded(&mut fallback.notice, &failure);
+                return Ok(Plan::Wait(fallback));
+            }
+        }
         if let Err(error) =
             mj_controller::controller::move_session::in_place::ensure_worker_supports_in_place_move(
                 id,
@@ -835,6 +884,13 @@ pub(super) async fn schedule(
                         reservation.commit(Some(id.to_owned()));
                     }
                     return Ok(None);
+                }
+                Ok(outcome) if outcome.outcome == "interrupted" => {
+                    drop(reservation);
+                    tracing::info!(session=id, %reference, "quota Move source stop is awaiting recovery");
+                    return Err(anyhow::anyhow!(
+                        "quota Move {reference} is awaiting recovery"
+                    ));
                 }
                 Ok(outcome) => (
                     anyhow::anyhow!("Move {}: {:?}", outcome.outcome, outcome.error),

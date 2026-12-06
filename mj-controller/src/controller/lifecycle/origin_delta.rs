@@ -12,7 +12,7 @@ enum WorkerPoll {
     Alive(Option<wire::SuspendProgress>),
 }
 
-pub(super) struct OriginDeltaSuspend {
+pub(in crate::controller) struct OriginDeltaSuspend {
     session_id: String,
     backend: targets::TargetLocator,
     root: String,
@@ -21,6 +21,34 @@ pub(super) struct OriginDeltaSuspend {
     operation: String,
     request_recorded: bool,
     accepted: bool,
+}
+
+fn quiesce_rejection(error: anyhow::Error) -> Result<anyhow::Error> {
+    if error
+        .downcast_ref::<crate::worker_client::RelayRejected>()
+        .is_some_and(|rejected| rejected.0.code == mj_core::relay::RelayErrorCode::InvalidState)
+    {
+        Err(super::super::checkpoint::CheckpointDeferred::harness_busy().into())
+    } else {
+        Ok(error)
+    }
+}
+
+pub(in crate::controller) async fn until_shutdown(executor: &(impl CommandExecutor + Sync)) {
+    while !executor.shutdown_interrupted() {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+async fn until_interrupted(executor: &(impl CommandExecutor + Sync)) {
+    while !(executor.cancellation_requested() || executor.shutdown_interrupted()) {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+fn quiescence_handed_off() -> anyhow::Error {
+    anyhow::anyhow!("cut-checked quiescence was handed off")
+        .context(LifecycleFailureReason::SuspendPending)
 }
 
 /// Shell function the batched wire reads probe through: print the file, or
@@ -488,7 +516,7 @@ impl OriginDeltaSuspend {
     /// workspace) with an `origin` remote or local source repository to delta
     /// against; if the running worker predates `suspend-worker.json`, suspend
     /// upgrades it in place instead of falling back to version-2 capture.
-    pub(super) fn applies(
+    pub(in crate::controller) fn applies(
         controller: &Controller,
         session_id: &str,
         executor: &(impl CommandExecutor + Sync),
@@ -557,7 +585,7 @@ impl OriginDeltaSuspend {
         }
     }
 
-    pub(super) fn load(
+    pub(in crate::controller) fn load(
         controller: &Controller,
         session_id: &str,
         executor: &(impl CommandExecutor + Sync),
@@ -583,12 +611,12 @@ impl OriginDeltaSuspend {
             mj_core::state::Checkout::Attached { path } => path.to_path_buf(),
             _ => bail!("managed checkout is missing"),
         };
-        let [accepted, request] = read_wire_batch(
+        let [accepted, request, receipt] = read_wire_batch(
             &backend,
             session_id,
             &root,
-            &[wire::ACCEPTED, wire::REQUEST],
-            "read suspend acceptance and request",
+            &[wire::ACCEPTED, wire::REQUEST, wire::RECEIPT],
+            "read suspend acceptance, request and receipt",
             executor,
         )?
         .try_into()
@@ -600,7 +628,12 @@ impl OriginDeltaSuspend {
                     .as_ref()
                     .is_some_and(|accepted| accepted.operation() == request.operation)
             });
-        let request_recorded = request.is_some();
+        let receipt = decode_wire::<SuspendReceipt>(&root, wire::RECEIPT, receipt)?.filter(|r| {
+            accepted
+                .as_ref()
+                .is_some_and(|a| a.operation() == r.operation)
+        });
+        let request_recorded = request.is_some() || receipt.is_some();
         // Fail closed on any same-operation scope disagreement rather than
         // discarding REQUEST: normal execution derives REQUEST from ACCEPTED,
         // and failing closed avoids assuming whether an older worker acted on it.
@@ -649,7 +682,7 @@ impl OriginDeltaSuspend {
         })
     }
 
-    pub(super) fn accepted(&self) -> bool {
+    pub(in crate::controller) fn accepted(&self) -> bool {
         self.accepted
     }
 
@@ -680,7 +713,7 @@ impl OriginDeltaSuspend {
         Ok(())
     }
 
-    pub(super) fn request_recorded(&self) -> bool {
+    pub(in crate::controller) fn request_recorded(&self) -> bool {
         self.request_recorded
     }
 
@@ -759,7 +792,7 @@ impl OriginDeltaSuspend {
         )
     }
 
-    pub(super) fn clear_after_restart(
+    pub(in crate::controller) fn clear_after_restart(
         &self,
         executor: &(impl CommandExecutor + Sync),
     ) -> Result<()> {
@@ -838,16 +871,146 @@ impl OriginDeltaSuspend {
         Ok(())
     }
 
-    /// The accepted request and the restart record, read together.
-    fn request_and_restart(
-        &self,
+    pub(super) async fn request_cut_checked_stop(
+        &mut self,
+        admission: &crate::recovery_gate::SessionAdmission,
+        relay: &mut ControllerRelayLease,
+        barrier_command_id: String,
+        expected: mj_core::relay::RelayCursor,
         executor: &(impl CommandExecutor + Sync),
-    ) -> Result<(Option<SuspendRequest>, bool)> {
-        let [request, restart] = read_wire_batch(
+    ) -> Result<()> {
+        executor.begin_resumable_work()?;
+        let outcome = async {
+            if executor.shutdown_interrupted() {
+                return Err(quiescence_handed_off());
+            }
+            let cleanup = executor.shutdown_only();
+            let receipt = if executor.cancellation_requested() {
+                self.receipt(&cleanup)?
+            } else {
+                self.receipt(executor)?
+            };
+            if receipt.is_some() {
+                return Ok(());
+            }
+            if executor.shutdown_interrupted() {
+                return Err(quiescence_handed_off());
+            }
+            if executor.cancellation_requested() {
+                bail!("Move was cancelled before requesting quiescence");
+            }
+            let request = mj_core::relay::RelayRequest::RequestQuiesce {
+                operation: self.operation.clone(),
+                checkout: self.checkout.clone(),
+                child_sessions: self.child_sessions.clone(),
+                barrier_command_id: barrier_command_id.clone(),
+                expected,
+            };
+            let error = match relay.connection_mut().client
+                .call_until(until_interrupted(executor), async |client| client.call(request).await)
+                .await
+            {
+                Ok(Some(mj_core::relay::RelayResponsePayload::QuiesceAccepted)) => {
+                    self.request_recorded = true;
+                    return Ok(());
+                }
+                Ok(Some(other)) => anyhow::anyhow!("unexpected cut-checked quiescence response: {other:?}"),
+                Ok(None) if executor.shutdown_interrupted() => return Err(quiescence_handed_off()),
+                Ok(None) => anyhow::anyhow!("Move was cancelled while waiting for quiescence"),
+                Err(error) => quiesce_rejection(error)?,
+            };
+            if executor.shutdown_interrupted() {
+                return Err(quiescence_handed_off());
+            }
+            let barrier_closed = tokio::select! {
+                () = until_shutdown(executor) => return Err(quiescence_handed_off()),
+                result = relay.confirm_barrier_closed(admission, &barrier_command_id) => match result {
+                    Ok(closed) => closed,
+                    Err(close_error) => {
+                        tracing::warn!(session_id = %self.session_id, %close_error, "could not confirm cut barrier closure");
+                        false
+                    }
+                },
+            };
+            if executor.shutdown_interrupted() {
+                return Err(quiescence_handed_off());
+            }
+            if executor.cancellation_requested() {
+                self.confirm_cut_checked_stop(error, barrier_closed, &cleanup)
+            } else {
+                self.confirm_cut_checked_stop(error, barrier_closed, executor)
+            }
+        }.await;
+        executor
+            .end_resumable_work("record cut-checked quiescence outcome")
+            .context(LifecycleFailureReason::SuspendPending)?;
+        outcome
+    }
+
+    fn confirm_cut_checked_stop(
+        &mut self,
+        error: anyhow::Error,
+        barrier_closed: bool,
+        executor: &(impl CommandExecutor + Sync),
+    ) -> Result<()> {
+        let readback = self.stop_record_present(executor);
+        match readback {
+            Ok(true) => {
+                self.request_recorded = true;
+                Ok(())
+            }
+            Ok(false) if barrier_closed => Err(error),
+            Ok(false) => Err(error
+                .context("could not confirm cut barrier closed before rollback")
+                .context(LifecycleFailureReason::SuspendPending)),
+            Err(readback) => Err(error
+                .context(format!(
+                    "could not confirm delivery of the stop request: {readback:#}"
+                ))
+                .context(LifecycleFailureReason::SuspendPending)),
+        }
+    }
+
+    fn stop_record_present(&mut self, executor: &(impl CommandExecutor + Sync)) -> Result<bool> {
+        let [request, receipt] = read_wire_batch(
             &self.backend,
             &self.session_id,
             &self.root,
-            &[wire::REQUEST, wire::RESTART],
+            &[wire::REQUEST, wire::RECEIPT],
+            "read cut-checked stop delivery",
+            executor,
+        )?
+        .try_into()
+        .map_err(|_| anyhow::anyhow!("stop delivery read returned an unexpected count"))?;
+        let request = decode_wire::<SuspendRequest>(&self.root, wire::REQUEST, request)?;
+        let receipt = decode_wire::<SuspendReceipt>(&self.root, wire::RECEIPT, receipt)?;
+        let expected = self.capture_scope();
+        let request_matches = match request {
+            Some(request) if request.operation == self.operation => {
+                ensure!(
+                    request.matches_capture(&expected),
+                    "accepted suspend request belongs to a different scope"
+                );
+                true
+            }
+            _ => false,
+        };
+        if request_matches {
+            self.request_recorded = true;
+        }
+        Ok(request_matches || receipt.is_some_and(|receipt| receipt.operation == self.operation))
+    }
+
+    /// The accepted request, restart intent, and receipt, read together.
+    fn request_and_restart(
+        &self,
+        executor: &(impl CommandExecutor + Sync),
+    ) -> Result<(Option<SuspendRequest>, bool, bool)> {
+        let [request, restart, receipt] = read_wire_batch(
+            &self.backend,
+            &self.session_id,
+            &self.root,
+            &[wire::REQUEST, wire::RESTART, wire::RECEIPT],
             "read suspend request and restart",
             executor,
         )?
@@ -860,7 +1023,12 @@ impl OriginDeltaSuspend {
         let expected = self.capture_scope();
         let request = decode_wire::<SuspendRequest>(&self.root, wire::REQUEST, request)?
             .filter(|request| request.matches_capture(&expected));
-        Ok((request, restart))
+        Ok((
+            request,
+            restart,
+            decode_wire::<SuspendReceipt>(&self.root, wire::RECEIPT, receipt)?
+                .is_some_and(|r| r.operation == self.operation),
+        ))
     }
 
     /// Wait for the original worker to exit, or for the next progress report.
@@ -953,7 +1121,7 @@ impl OriginDeltaSuspend {
     /// person cancels, the wait still has to read and write the stop's
     /// records, so it runs on the shutdown-only view: only daemon shutdown
     /// interrupts those commands.
-    pub(super) async fn wait_for_stop(
+    pub(in crate::controller) async fn wait_for_stop(
         &self,
         executor: &(impl CommandExecutor + Sync),
     ) -> Result<()> {
@@ -962,14 +1130,28 @@ impl OriginDeltaSuspend {
         let outcome = async {
             let initial_cancelled =
                 executor.cancellation_requested() && !executor.shutdown_interrupted();
-            let (request, restart_recorded) = if initial_cancelled {
+            let (request, restart_recorded, receipt_present) = if initial_cancelled {
                 self.request_and_restart(&cleanup)?
             } else {
                 self.request_and_restart(executor)?
             };
-            let worker = request
-                .context("worker did not record the suspend request")?
-                .worker;
+            ensure!(
+                !executor.shutdown_interrupted(),
+                "suspend process wait was handed off"
+            );
+            let worker = match request {
+                Some(request) => request.worker,
+                None if receipt_present => {
+                    if executor.cancellation_requested()
+                        && !executor.shutdown_interrupted()
+                        && !restart_recorded
+                    {
+                        self.record_restart(&anyhow::anyhow!("suspend was cancelled"), &cleanup)?;
+                    }
+                    return Ok(());
+                }
+                None => bail!("worker did not record the suspend request"),
+            };
             let mut cancellation_recorded = restart_recorded;
             let mut displayed_notice = String::new();
             loop {
@@ -1033,7 +1215,7 @@ impl OriginDeltaSuspend {
             .context(LifecycleFailureReason::SuspendPending)
     }
 
-    pub(super) fn live_worker_mode(
+    pub(in crate::controller) fn live_worker_mode(
         &self,
         executor: &(impl CommandExecutor + Sync),
     ) -> Result<Option<WorkerRunMode>> {
@@ -1166,6 +1348,27 @@ mod tests {
     const SESSION: &str = "0123456789abcdef0123456789abcdef";
     const OPERATION: &str = "origin-delta-suspend-test";
 
+    #[test]
+    fn cut_checked_quiescence_refusal_defers_quota_move() {
+        let rejection = |code| {
+            anyhow::Error::new(crate::worker_client::RelayRejected(
+                mj_core::relay::RelayProtocolError {
+                    code,
+                    message: "cut changed".into(),
+                    retryable: false,
+                    detail: None,
+                },
+            ))
+        };
+        assert!(super::super::super::checkpoint::checkpoint_was_deferred(
+            &quiesce_rejection(rejection(mj_core::relay::RelayErrorCode::InvalidState))
+                .unwrap_err()
+        ));
+        assert!(!super::super::super::checkpoint::checkpoint_was_deferred(
+            &quiesce_rejection(rejection(mj_core::relay::RelayErrorCode::Internal)).unwrap()
+        ));
+    }
+
     /// A target's shell: runs the remote command line an SSH command carries in
     /// a local `sh`, as the SSH daemon would, and records each command's
     /// purpose.
@@ -1175,6 +1378,7 @@ mod tests {
         notices: Mutex<Vec<String>>,
         /// Reported as the operation's cancellation.
         cancelled: AtomicBool,
+        fail_stop_readback: AtomicBool,
         /// A cancellation kills the first wait, as it kills its SSH process.
         cancel_during_first_wait: bool,
         after_wait: Option<Box<dyn Fn() + Send + Sync>>,
@@ -1194,6 +1398,11 @@ mod tests {
     impl CommandExecutor for RemoteShell {
         fn execute(&self, command: &CommandSpec) -> Result<CommandOutput> {
             self.purposes.lock().unwrap().push(command.purpose.clone());
+            if command.purpose == "read cut-checked stop delivery"
+                && self.fail_stop_readback.load(Ordering::SeqCst)
+            {
+                anyhow::bail!("source temporarily unreachable");
+            }
             if self.cancelled.load(Ordering::SeqCst) && !command.is_shutdown_only() {
                 anyhow::bail!("a cancelled operation must run on the shutdown-only view");
             }
@@ -1306,6 +1515,666 @@ if [ "$asked" -ge "$(cat "$root/dead_after")" ]; then echo dead; else echo alive
             .unwrap(),
         )
         .unwrap();
+    }
+
+    #[tokio::test]
+    async fn cut_checked_quiescence_handoff_yields_admission_and_preserves_pending() {
+        use crate::controller::checkpoint::stand_in::{
+            LATCH_RELAY_SESSION, ReleaseSupport, latch_relay_target,
+        };
+        use crate::controller::test_support::{
+            IsolatedTest, checkpoint_test_session, session_admission, test_name,
+        };
+        use std::sync::atomic::AtomicUsize;
+        const CHILD: &str = "MJ_TEST_CUT_HANDOFF_CHILD";
+        const NAME: &str = "cut_checked_quiescence_handoff_yields_admission_and_preserves_pending";
+        if std::env::var_os(CHILD).is_none() {
+            for mode in [
+                "rpc",
+                "confirm",
+                "invalid",
+                "readmission",
+                "user_empty",
+                "user_recorded",
+            ] {
+                let directory = tempfile::tempdir().unwrap();
+                IsolatedTest::new(test_name(module_path!(), NAME))
+                    .env(CHILD, mode)
+                    .isolated_store(directory.path())
+                    .run();
+            }
+            return;
+        }
+        struct Probe {
+            active: AtomicBool,
+            shutdown: AtomicBool,
+            cancelled: AtomicBool,
+            begun: AtomicUsize,
+            ended: AtomicUsize,
+            reject_readmission: bool,
+        }
+        impl CommandExecutor for Probe {
+            fn execute(&self, command: &CommandSpec) -> Result<CommandOutput> {
+                ProcessExecutor.execute(command)
+            }
+            fn execute_without_deadline(&self, command: &CommandSpec) -> Result<CommandOutput> {
+                ProcessExecutor.execute_without_deadline(command)
+            }
+            fn execute_with_stdin_without_deadline(
+                &self,
+                command: &CommandSpec,
+                input: &mut (dyn std::io::Read + Send),
+            ) -> Result<CommandOutput> {
+                ProcessExecutor.execute_with_stdin_without_deadline(command, input)
+            }
+            fn cancellation_requested(&self) -> bool {
+                self.cancelled.load(Ordering::SeqCst)
+            }
+            fn cancellation_requested_without_deadline(&self) -> bool {
+                self.cancellation_requested()
+            }
+            fn shutdown_interrupted(&self) -> bool {
+                self.shutdown.load(Ordering::SeqCst)
+            }
+            fn begin_resumable_work(&self) -> Result<()> {
+                assert!(!self.active.swap(true, Ordering::SeqCst));
+                self.begun.fetch_add(1, Ordering::SeqCst);
+                Ok(())
+            }
+            fn end_resumable_work(&self, _: &'static str) -> Result<()> {
+                assert!(self.active.swap(false, Ordering::SeqCst));
+                self.ended.fetch_add(1, Ordering::SeqCst);
+                if self.reject_readmission {
+                    anyhow::bail!("handoff closed admission");
+                }
+                Ok(())
+            }
+            fn pause_deadline(&self) -> targets::DeadlinePause {
+                targets::DeadlinePause::none()
+            }
+        }
+        let _writer = crate::database::install_isolated_test_writer();
+        crate::database::save_session(&checkpoint_test_session(LATCH_RELAY_SESSION)).unwrap();
+        let root = PathBuf::from(std::env::var_os("MJ_DATA_DIR").unwrap());
+        let relay_root = root.join("relay");
+        std::fs::create_dir_all(&relay_root).unwrap();
+        let hook = root.join("cut-hook");
+        let mode = std::env::var(CHILD).unwrap();
+        let mut target = latch_relay_target(&relay_root, None, ReleaseSupport::Supported, false);
+        target.spec.env.insert(
+            "MJ_TEST_CUT_QUIESCE_HOOK".into(),
+            hook.to_string_lossy().into_owned(),
+        );
+        target
+            .spec
+            .env
+            .insert("MJ_TEST_CUT_QUIESCE_MODE".into(), mode.clone());
+        target.spec.env.insert(
+            "MJ_TEST_LATCH_RELAY_MAX_PROTOCOL".into(),
+            mj_core::relay::RELAY_PROTOCOL_VERSION.to_string(),
+        );
+        let channels = crate::session_manager::spawn_session_manager().unwrap();
+        channels.targets.send(vec![target]).unwrap();
+        let handle = channels
+            .control
+            .wait_for_session(LATCH_RELAY_SESSION, Duration::from_secs(10))
+            .await
+            .unwrap();
+        let admission = session_admission(LATCH_RELAY_SESSION);
+        let lease = handle.lease_connection(&admission).await.unwrap();
+        let mut relay = ControllerRelayLease::Managed {
+            handle,
+            lease: Some(lease),
+        };
+        let snapshot = relay.connection_mut().sync().await.unwrap();
+        let cursor = mj_core::relay::RelayCursor {
+            ordinal: snapshot.operational.latest_ordinal,
+            digest: snapshot.operational.latest_digest.clone(),
+        };
+        std::fs::create_dir_all(root.join("worker")).unwrap();
+        let mut attempt = OriginDeltaSuspend {
+            session_id: LATCH_RELAY_SESSION.into(),
+            backend: targets::TargetLocator::LocalBare {
+                worker_root: root.join("worker").to_string_lossy().into_owned(),
+            },
+            root: root.join("worker").to_string_lossy().into_owned(),
+            checkout: root.join("checkout"),
+            child_sessions: vec![],
+            operation: OPERATION.into(),
+            request_recorded: false,
+            accepted: false,
+        };
+        let probe = Probe {
+            active: AtomicBool::new(false),
+            shutdown: AtomicBool::new(false),
+            cancelled: AtomicBool::new(false),
+            begun: AtomicUsize::new(0),
+            ended: AtomicUsize::new(0),
+            reject_readmission: mode == "readmission",
+        };
+        let signal = async {
+            let marker = if mode == "confirm" {
+                hook.with_extension("confirm")
+            } else {
+                hook.with_extension("requested")
+            };
+            tokio::time::timeout(Duration::from_secs(10), async {
+                while !marker.exists() {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .unwrap();
+            assert!(
+                probe.active.load(Ordering::SeqCst),
+                "upgrade admission must be yielded before the worker reaches {mode}"
+            );
+            if mode == "rpc" || mode == "confirm" {
+                probe.shutdown.store(true, Ordering::SeqCst);
+            } else if mode == "user_empty" || mode == "user_recorded" {
+                if mode == "user_recorded" {
+                    wire::write(
+                        &root.join("worker"),
+                        wire::REQUEST,
+                        &SuspendRequest {
+                            operation: OPERATION.into(),
+                            worker: wire::WorkerIdentity {
+                                pid: 999_999_999,
+                                start: 1,
+                            },
+                            checkout: root.join("checkout"),
+                            child_sessions: vec![],
+                        },
+                    )
+                    .unwrap();
+                }
+                probe.cancelled.store(true, Ordering::SeqCst);
+            } else {
+                std::fs::write(hook.with_extension("release"), b"release").unwrap();
+            }
+        };
+        let (result, ()) = tokio::time::timeout(Duration::from_secs(15), async {
+            tokio::join!(
+                attempt.request_cut_checked_stop(
+                    &admission,
+                    &mut relay,
+                    "barrier-command".into(),
+                    cursor,
+                    &probe
+                ),
+                signal
+            )
+        })
+        .await
+        .unwrap();
+        std::fs::write(hook.with_extension("release"), b"release").unwrap();
+        assert_eq!(probe.begun.load(Ordering::SeqCst), 1);
+        assert_eq!(probe.ended.load(Ordering::SeqCst), 1);
+        assert!(!probe.active.load(Ordering::SeqCst));
+        if mode == "user_recorded" {
+            result.unwrap();
+            assert!(attempt.request_recorded);
+            attempt.wait_for_stop(&probe).await.unwrap();
+            let restart: SuspendReceipt = wire::read(&root.join("worker"), wire::RESTART)
+                .unwrap()
+                .unwrap();
+            assert_eq!(restart.operation, OPERATION);
+            assert!(restart.error.is_some());
+        } else {
+            let error = result.unwrap_err();
+            if mode == "invalid" {
+                assert!(super::super::super::checkpoint::checkpoint_was_deferred(
+                    &error
+                ));
+                assert_ne!(
+                    error.downcast_ref::<LifecycleFailureReason>(),
+                    Some(&LifecycleFailureReason::SuspendPending)
+                );
+            } else if mode == "user_empty" {
+                assert!(
+                    format!("{error:#}")
+                        .contains("Move was cancelled while waiting for quiescence")
+                );
+                assert_ne!(
+                    error.downcast_ref::<LifecycleFailureReason>(),
+                    Some(&LifecycleFailureReason::SuspendPending)
+                );
+                assert!(!attempt.request_recorded);
+            } else {
+                assert_eq!(
+                    error.downcast_ref::<LifecycleFailureReason>(),
+                    Some(&LifecycleFailureReason::SuspendPending)
+                );
+                assert!(!attempt.request_recorded);
+                if mode == "rpc" {
+                    assert!(
+                        matches!(relay, ControllerRelayLease::Managed { lease: Some(_), .. }),
+                        "handoff must not try to confirm or release the barrier"
+                    );
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn quota_cancelled_unrequested_stop_restores_the_live_session() {
+        use crate::controller::checkpoint::stand_in::{
+            LATCH_RELAY_SESSION, close_cut_controller_with,
+        };
+        use crate::controller::test_support::{IsolatedTest, session_admission, test_name};
+        use mj_core::relay::{
+            RelayCommand, RelayCommandOutcome, RelayCursor, RelayObservation, RelayRequest,
+            RelayRequestEnvelope, RelayResponseBody, RelayResponsePayload,
+        };
+        use std::sync::Arc;
+        const CHILD: &str = "MJ_TEST_QUOTA_UNREQUESTED_CANCEL_CHILD";
+        const NAME: &str = "quota_cancelled_unrequested_stop_restores_the_live_session";
+        if std::env::var_os(CHILD).is_none() {
+            let directory = tempfile::tempdir().unwrap();
+            let data = directory.path().join("data");
+            IsolatedTest::new(test_name(module_path!(), NAME))
+                .env(CHILD, "1")
+                .env("MJ_TEST_CUT_QUIESCE_HOOK", data.join("hook"))
+                .env("MJ_TEST_CUT_QUIESCE_MODE", "user_empty")
+                .env(
+                    "MJ_TEST_LATCH_RELAY_MAX_PROTOCOL",
+                    mj_core::relay::RELAY_PROTOCOL_VERSION.to_string(),
+                )
+                .isolated_store(directory.path())
+                .run();
+            return;
+        }
+        #[derive(Default)]
+        struct CancelProbe {
+            cancelled: AtomicBool,
+            after: Mutex<Vec<(String, bool)>>,
+        }
+        impl CommandExecutor for CancelProbe {
+            fn execute(&self, command: &CommandSpec) -> Result<CommandOutput> {
+                if self.cancelled.load(Ordering::SeqCst) {
+                    self.after
+                        .lock()
+                        .unwrap()
+                        .push((command.purpose.clone(), command.is_shutdown_only()));
+                    anyhow::ensure!(
+                        command.is_shutdown_only(),
+                        "cancelled executor refused non-cleanup command: {}",
+                        command.purpose
+                    );
+                }
+                let mut local =
+                    CommandSpec::new("sh", ["-c", command.args.last().unwrap().as_str()]);
+                if let Some(input) = command.sensitive_stdin() {
+                    local = local.with_sensitive_stdin(input.to_vec());
+                }
+                ProcessExecutor.execute(&local)
+            }
+            fn execute_without_deadline(&self, command: &CommandSpec) -> Result<CommandOutput> {
+                self.execute(command)
+            }
+            fn execute_with_stdin_without_deadline(
+                &self,
+                command: &CommandSpec,
+                _input: &mut (dyn std::io::Read + Send),
+            ) -> Result<CommandOutput> {
+                self.execute(command)
+            }
+            fn cancellation_requested(&self) -> bool {
+                self.cancelled.load(Ordering::SeqCst)
+            }
+            fn cancellation_requested_without_deadline(&self) -> bool {
+                self.cancellation_requested()
+            }
+            fn pause_deadline(&self) -> targets::DeadlinePause {
+                targets::DeadlinePause::none()
+            }
+        }
+        let _writer = crate::database::install_isolated_test_writer();
+        let data = PathBuf::from(std::env::var_os("MJ_DATA_DIR").unwrap());
+        let relay_root = data.join("relay");
+        std::fs::create_dir_all(&relay_root).unwrap();
+        let mut seed =
+            mj_worker::relay::DurableRelay::open(&relay_root, LATCH_RELAY_SESSION, "test").unwrap();
+        seed.record_observation(RelayObservation::SessionOpened {
+            native_session_id: "native-session".into(),
+            resumed: true,
+            native_continuity_lost: false,
+            replaced_unused_native_session_id: None,
+        })
+        .unwrap();
+        seed.record_observation(RelayObservation::SessionConfigured {
+            config_options: vec![],
+        })
+        .unwrap();
+        let submit = |relay: &mut mj_worker::relay::DurableRelay, id: &str, command| {
+            let answer = relay.handle(RelayRequestEnvelope {
+                request_id: format!("req-{id}"),
+                protocol_version: mj_core::relay::RELAY_PROTOCOL_VERSION,
+                request: RelayRequest::Submit {
+                    command_id: id.into(),
+                    command,
+                },
+            });
+            assert!(
+                matches!(
+                    answer.body,
+                    RelayResponseBody::Ok {
+                        payload: RelayResponsePayload::Accepted { .. }
+                    }
+                ),
+                "{answer:?}"
+            );
+        };
+        submit(
+            &mut seed,
+            "user-prompt",
+            RelayCommand::Prompt {
+                prompt: vec!["work".into()],
+            },
+        );
+        seed.claim_pending_commands(true).unwrap();
+        seed.record_command_completed(
+            "user-prompt",
+            RelayCommandOutcome::Prompt {
+                work_facts: None,
+                diagnostic: None,
+                stop_reason: "QuotaLimit".into(),
+                usage: None,
+            },
+        )
+        .unwrap();
+        if let Some(assessment) = seed.operational_state().assessment {
+            let mut assessment = (*assessment).clone();
+            assessment.action = Some(mj_core::assessment::Action::RecoverQuota);
+            assessment.status = mj_core::assessment::Status::Deferred;
+            seed.record_observation(RelayObservation::TurnAssessmentUpdated {
+                assessment: Box::new(assessment),
+            })
+            .unwrap();
+        }
+        let state = seed.operational_state();
+        submit(
+            &mut seed,
+            "quota-record",
+            RelayCommand::SetQuotaRecovery {
+                expected: RelayCursor {
+                    ordinal: state.latest_ordinal,
+                    digest: state.latest_digest,
+                },
+                recovery: Some(Box::new(mj_core::continuation::QuotaRecovery {
+                    user_command_id: state.continuation.user_command_id.unwrap(),
+                    completed_command_id: state.continuation.completed_command_id.unwrap(),
+                    profile_id: "profile".into(),
+                    reset_at_ms: None,
+                    retry_at_ms: None,
+                    notice: "quota".into(),
+                    submitted: false,
+                })),
+            },
+        );
+        drop(seed);
+        let (mut controller, channels, handle) =
+            close_cut_controller_with(SessionState::Running, false).await;
+        let root = data.join("remote-worker");
+        std::fs::create_dir_all(&root).unwrap();
+        mj_core::test_hooks::install_script_only_fake(
+            &root,
+            "hel",
+            "case \"$1 $2\" in 'worker identity-alive'|'worker liveness') echo alive;; *) exit 1;; esac\n",
+        );
+        wire::write(&root, wire::ACCEPTED, &OPERATION.to_owned()).unwrap();
+        wire::write(
+            &root,
+            wire::CAPABILITY,
+            &wire::WorkerIdentity {
+                pid: 1234,
+                start: 1,
+            },
+        )
+        .unwrap();
+        let checkout = data.join("checkout");
+        std::fs::create_dir_all(&checkout).unwrap();
+        controller
+            .state
+            .sessions
+            .get_mut(LATCH_RELAY_SESSION)
+            .unwrap()
+            .project_directory = Some(checkout);
+        let local_backend = controller.worker_placement(LATCH_RELAY_SESSION).unwrap().0;
+        let launch = controller
+            .current_worker_launch_config(LATCH_RELAY_SESSION, &local_backend)
+            .unwrap();
+        launch.write(&root.join("launch.json")).unwrap();
+        let mut attempt = attempt(root.to_str().unwrap());
+        attempt.session_id = LATCH_RELAY_SESSION.into();
+        if let targets::TargetLocator::SshBare { worker_id, .. } = &mut attempt.backend {
+            *worker_id = Some(LATCH_RELAY_SESSION.into());
+        }
+        attempt.request_recorded = false;
+        let mut origin = Some(attempt);
+        let previous = controller.state.sessions[LATCH_RELAY_SESSION].clone();
+        let admission = session_admission(LATCH_RELAY_SESSION);
+        let lease = handle.lease_connection(&admission).await.unwrap();
+        let mut held = Some(ControllerRelayLease::Managed {
+            handle,
+            lease: Some(lease),
+        });
+        let cancelled = Arc::new(CancelProbe::default());
+        assert_eq!(
+            origin
+                .as_ref()
+                .unwrap()
+                .live_worker_mode(cancelled.as_ref())
+                .unwrap(),
+            Some(WorkerRunMode::Harness)
+        );
+        assert!(
+            origin
+                .as_ref()
+                .unwrap()
+                .worker_capable(cancelled.as_ref())
+                .unwrap()
+        );
+        let driver = async {
+            let reached = data.join("hook.requested");
+            let found = tokio::time::timeout(Duration::from_secs(3), async {
+                while !reached.exists() {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .is_ok();
+            if found {
+                cancelled.cancelled.store(true, Ordering::SeqCst);
+            }
+            found
+        };
+        let mut sealed = false;
+        let (result, reached) = tokio::time::timeout(Duration::from_secs(20), async {
+            tokio::join!(
+                controller.prepare_checkpoint_stop(
+                    &admission,
+                    LATCH_RELAY_SESSION,
+                    cancelled.as_ref(),
+                    Some(&channels.control),
+                    &mut origin,
+                    &previous,
+                    &mut held,
+                    false,
+                    None,
+                    false,
+                    false,
+                    super::super::super::checkpoint::LatchExclusivity::Quota,
+                    &mut sealed
+                ),
+                driver
+            )
+        })
+        .await
+        .unwrap();
+        std::fs::write(data.join("hook.release"), b"release").unwrap();
+        assert!(reached, "quiescence RPC was never reached: {result:?}");
+        let error = result.unwrap_err();
+        assert!(
+            format!("{error:#}").contains("cancelled while waiting for quiescence"),
+            "{error:#}"
+        );
+        assert_eq!(
+            controller.state.sessions[LATCH_RELAY_SESSION].state,
+            SessionState::Running
+        );
+        assert!(!root.join(wire::ACCEPTED).exists());
+        let commands = cancelled.after.lock().unwrap();
+        assert!(
+            commands.iter().any(|(purpose, cleanup)| purpose
+                == "probe Mjolnir worker daemon liveness"
+                && *cleanup),
+            "{commands:?}"
+        );
+        assert!(
+            commands
+                .iter()
+                .any(|(purpose, cleanup)| purpose == "clear worker suspend records" && *cleanup),
+            "{commands:?}"
+        );
+        assert!(commands.iter().all(|(_, cleanup)| *cleanup));
+    }
+
+    #[test]
+    fn cut_checked_stop_readback_recognizes_request_or_receipt_after_internal_rejection() {
+        let (_directory, root) = worker_root(1);
+        let executor = RemoteShell::default();
+        let rejected = || {
+            anyhow::Error::new(crate::worker_client::RelayRejected(
+                mj_core::relay::RelayProtocolError {
+                    code: mj_core::relay::RelayErrorCode::Internal,
+                    message: "quiesce coordinator stopped".into(),
+                    retryable: false,
+                    detail: None,
+                },
+            ))
+        };
+        let mut pending = attempt(&root);
+        pending.request_recorded = false;
+        assert!(
+            pending
+                .confirm_cut_checked_stop(rejected(), true, &executor)
+                .is_err()
+        );
+        assert!(!pending.request_recorded);
+        let error = pending
+            .confirm_cut_checked_stop(rejected(), false, &executor)
+            .unwrap_err();
+        assert_eq!(
+            error.downcast_ref::<LifecycleFailureReason>(),
+            Some(&LifecycleFailureReason::SuspendPending)
+        );
+
+        record_request(&root);
+        executor.fail_stop_readback.store(true, Ordering::SeqCst);
+        let error = pending
+            .confirm_cut_checked_stop(anyhow::anyhow!("lost quiescence reply"), false, &executor)
+            .unwrap_err();
+        assert_eq!(
+            error.downcast_ref::<LifecycleFailureReason>(),
+            Some(&LifecycleFailureReason::SuspendPending)
+        );
+        assert!(!pending.request_recorded);
+        executor.fail_stop_readback.store(false, Ordering::SeqCst);
+        pending.operation = "other-operation".into();
+        assert!(
+            pending
+                .confirm_cut_checked_stop(rejected(), true, &executor)
+                .is_err()
+        );
+        assert!(!pending.request_recorded);
+        pending.operation = OPERATION.into();
+        pending
+            .confirm_cut_checked_stop(rejected(), false, &executor)
+            .unwrap();
+        assert!(pending.request_recorded);
+
+        std::fs::remove_file(Path::new(&root).join(wire::REQUEST)).unwrap();
+        std::fs::write(
+            Path::new(&root).join(wire::RECEIPT),
+            serde_json::to_vec(&SuspendReceipt {
+                operation: OPERATION.into(),
+                error: None,
+            })
+            .unwrap(),
+        )
+        .unwrap();
+        pending.request_recorded = false;
+        pending
+            .confirm_cut_checked_stop(rejected(), false, &executor)
+            .unwrap();
+        assert!(pending.request_recorded);
+
+        std::fs::write(Path::new(&root).join(wire::RECEIPT), b"invalid JSON").unwrap();
+        let unreadable = pending
+            .confirm_cut_checked_stop(rejected(), true, &executor)
+            .unwrap_err();
+        assert_eq!(
+            unreadable.downcast_ref::<LifecycleFailureReason>(),
+            Some(&LifecycleFailureReason::SuspendPending)
+        );
+    }
+
+    #[tokio::test]
+    async fn receipt_only_cut_checked_stop_settles_and_preserves_cancellation() {
+        for mode in ["receipt", "cancelled", "both", "mismatch", "missing"] {
+            let (_directory, root) = worker_root(1);
+            let executor = RemoteShell::default();
+            let mut attempt = attempt(&root);
+            attempt.request_recorded = false;
+            if mode != "missing" {
+                wire::write(
+                    Path::new(&root),
+                    wire::RECEIPT,
+                    &SuspendReceipt {
+                        operation: if mode == "mismatch" {
+                            "other"
+                        } else {
+                            OPERATION
+                        }
+                        .into(),
+                        error: None,
+                    },
+                )
+                .unwrap();
+            }
+            if mode == "both" {
+                record_request(&root);
+            }
+            if mode == "receipt" || mode == "cancelled" || mode == "both" {
+                attempt
+                    .confirm_cut_checked_stop(anyhow::anyhow!("lost reply"), true, &executor)
+                    .unwrap();
+                if mode == "cancelled" {
+                    executor.cancelled.store(true, Ordering::SeqCst);
+                }
+                attempt.wait_for_stop(&executor).await.unwrap();
+                assert_eq!(executor.count("read suspend request and restart"), 1);
+                assert_eq!(
+                    executor.count("wait for suspend worker exit"),
+                    usize::from(mode == "both")
+                );
+                let restart: Option<SuspendReceipt> =
+                    wire::read(Path::new(&root), wire::RESTART).unwrap();
+                assert_eq!(restart.is_some(), mode == "cancelled");
+                if let Some(restart) = restart {
+                    assert_eq!(restart.operation, OPERATION);
+                    assert!(restart.error.is_some());
+                }
+            } else {
+                let error = attempt.wait_for_stop(&executor).await.unwrap_err();
+                assert_eq!(
+                    error.downcast_ref::<LifecycleFailureReason>(),
+                    Some(&LifecycleFailureReason::SuspendPending)
+                );
+                assert_eq!(executor.count("read suspend request and restart"), 1);
+            }
+        }
     }
 
     fn asked(root: &str) -> u32 {
