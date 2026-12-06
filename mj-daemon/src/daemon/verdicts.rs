@@ -2093,6 +2093,7 @@ mod tests {
         committed.turns.insert_shared(
             "child".into(),
             mj_controller::database::CommittedTurn {
+                last_command_result: None,
                 queued_command_ids: Vec::new(),
                 state: (
                     mj_core::state::MaterializedExecutionState::Idle,

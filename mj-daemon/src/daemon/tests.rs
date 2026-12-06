@@ -10945,7 +10945,9 @@ fn in_isolated_live_parent_test(name: &str) -> bool {
             | "legacy_archive_restore_preserves_a_published_clones_durable_review_refs"
             | "a_failed_final_sync_reports_the_stopped_borrowed_sub_agent"
             | "a_failed_suspend_tells_a_live_parent_at_once_which_sub_agents_were_stopped"
+            | "accepted_stop_observation_failure_stays_closing_until_recovery"
             | "accepted_suspend_failure_is_published_without_an_observer"
+            | "discarding_changes_since_a_checkpoint_stops_the_sub_agents"
             | "repeated_error_close_preserves_error_and_resume_repairs"
             | "close_refuses_worker_prompt_without_holding_barrier"
     ) {
@@ -12099,13 +12101,23 @@ async fn old_checkpoint_worker_upgrade_refusal_offers_without_checkpoint() {
     let parent = live_parent_with_a_working_sub_agent(ParentRecoveryCopy::Missing).await;
     let error = tokio::time::timeout(
         Duration::from_secs(60),
-        parent.state.suspend_session(LATCH_RELAY_SESSION.to_owned()),
+        parent.state.suspend_session_with_consent(
+            LATCH_RELAY_SESSION.to_owned(),
+            mj_core::suspend_consent::SuspendConsent {
+                interrupt: true,
+                ..Default::default()
+            },
+        ),
     )
     .await
     .unwrap()
     .unwrap_err();
     let refusal = mj_core::refusal::Refusal::of(&error).expect("old checkpoint worker refusal");
-    assert!(refusal.message().contains("--without-checkpoint"));
+    assert!(
+        refusal.message().contains("--without-checkpoint"),
+        "{}",
+        refusal.message()
+    );
     parent.channels.shutdown.shutdown().await.unwrap();
 }
 
@@ -12139,7 +12151,10 @@ async fn discarding_changes_since_a_checkpoint_stops_the_sub_agents() {
         })
         .await
         .unwrap_err();
-    assert!(format!("{rejected:#}").contains("No verified checkpoint exists"));
+    assert!(
+        format!("{rejected:#}").contains("No verified checkpoint exists"),
+        "{rejected:#}"
+    );
     let unchanged = mj_controller::database::load_state().unwrap();
     assert_eq!(
         unchanged.sessions[LATCH_RELAY_SESSION].state,

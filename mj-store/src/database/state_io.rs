@@ -420,9 +420,9 @@ pub(super) fn write_materialized_session(
         "INSERT INTO materialized_sessions(
              session_id, applied_event_ordinal, applied_event_digest, execution_state,
              running_started_at_ms, session_title, configuration_json, last_activity_at_ms,
-             pending_elicitations_json, active_turn_json, last_turn_outcome_json,
+             pending_elicitations_json, active_turn_json, last_turn_outcome_json, last_command_result_json,
              input_required_event_frontier
-         ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?2)
+         ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?13,?2)
          ON CONFLICT(session_id) DO UPDATE SET
              projection_generation = materialized_sessions.projection_generation + ?12,
              input_required_event_frontier = max(materialized_sessions.input_required_event_frontier,
@@ -436,7 +436,8 @@ pub(super) fn write_materialized_session(
              last_activity_at_ms = excluded.last_activity_at_ms,
              pending_elicitations_json = excluded.pending_elicitations_json,
              active_turn_json = excluded.active_turn_json,
-             last_turn_outcome_json = excluded.last_turn_outcome_json",
+             last_turn_outcome_json = excluded.last_turn_outcome_json,
+             last_command_result_json = excluded.last_command_result_json",
         params![
             materialized.session_id,
             materialized.applied_event_ordinal,
@@ -458,6 +459,7 @@ pub(super) fn write_materialized_session(
                 .map(serialize_turn_outcome)
                 .transpose()?,
             advance_generation,
+            materialized.last_command_result.as_ref().map(serde_json::to_string).transpose()?,
         ],
     )?;
     // A full replacement invalidates the steering state projected with the old

@@ -4,8 +4,13 @@ use mj_core::relay::RelayCommandOutcome;
 use mj_core::storage::ApiEventData;
 
 /// Retain transitions before the database page coalesces its final projection.
+///
+/// `index` is the projection's lookup state *before* this event. A command's
+/// completion reads its queued row from it to name the acceptance ordinal the
+/// result answers, so a caller that waited on that ordinal can find the result.
 pub(super) fn derive(
     current: &MaterializedSession,
+    index: &ProjectionIndex,
     event: &RelayEvent,
     mutation: &MaterializedSessionMutation,
 ) -> Vec<ApiEventData> {
@@ -42,6 +47,9 @@ pub(super) fn derive(
             reason,
             ..
         } if *command != RelayCommandKind::Prompt => {
+            let accepted_ordinal = (*command == RelayCommandKind::ClearContext)
+                .then(|| clear_accepted_ordinal(index, command_id))
+                .flatten();
             if let Some(reason) = reason
                 && *reason != OutcomeReason::LegacyUnclassified
             {
@@ -52,15 +60,28 @@ pub(super) fn derive(
                 } else {
                     CommandResultKind::Failed
                 };
-                events.push(ApiEventData::CommandEnded {
-                    result: CommandResult::worker(
-                        command_id,
-                        *command,
-                        outcome,
-                        Some(*reason),
-                        Some(message.clone()),
-                    ),
-                });
+                let mut result = CommandResult::worker(
+                    command_id,
+                    *command,
+                    outcome,
+                    Some(*reason),
+                    Some(message.clone()),
+                );
+                result.accepted_ordinal = accepted_ordinal;
+                events.push(ApiEventData::CommandEnded { result });
+            } else if *command == RelayCommandKind::ClearContext {
+                // A `/clear` ends a turn the caller is waiting on, so it always
+                // leaves a result. An unclassified reason must not downgrade it
+                // to a notice nobody can answer a wait with.
+                let mut result = CommandResult::worker(
+                    command_id,
+                    *command,
+                    CommandResultKind::Failed,
+                    (*reason).filter(|reason| *reason != OutcomeReason::LegacyUnclassified),
+                    Some(message.clone()),
+                );
+                result.accepted_ordinal = accepted_ordinal;
+                events.push(ApiEventData::CommandEnded { result });
             } else {
                 events.push(ApiEventData::LegacyNotice {
                     original_type: "error".into(),
@@ -72,24 +93,39 @@ pub(super) fn derive(
         RelayObservation::CommandCompleted {
             command_id,
             barrier_command_id,
-            command: Some(command),
+            command,
             outcome,
             ..
-        } if *command != RelayCommandKind::Prompt => {
-            if let Some(barrier) = barrier_command_id {
-                events.push(ApiEventData::CommandEnded {
-                    result: CommandResult::worker(
-                        barrier,
-                        RelayCommandKind::BeginCheckpoint,
-                        CommandResultKind::Succeeded,
-                        None,
-                        None,
-                    ),
-                });
+        } => {
+            // A worker that predates the typed command on this observation still
+            // says what it did through the outcome; the clear must answer the
+            // caller's wait either way.
+            let effective_command = (*command).or(matches!(
+                outcome,
+                RelayCommandOutcome::ContextCleared { .. }
+            )
+            .then_some(RelayCommandKind::ClearContext));
+            match effective_command {
+                Some(command) if command != RelayCommandKind::Prompt => {
+                    if let Some(barrier) = barrier_command_id {
+                        events.push(ApiEventData::CommandEnded {
+                            result: CommandResult::worker(
+                                barrier,
+                                RelayCommandKind::BeginCheckpoint,
+                                CommandResultKind::Succeeded,
+                                None,
+                                None,
+                            ),
+                        });
+                    }
+                    let mut result = CommandResult::completed(command_id, command, outcome);
+                    if command == RelayCommandKind::ClearContext {
+                        result.accepted_ordinal = clear_accepted_ordinal(index, command_id);
+                    }
+                    events.push(ApiEventData::CommandEnded { result });
+                }
+                _ => {}
             }
-            events.push(ApiEventData::CommandEnded {
-                result: CommandResult::completed(command_id, *command, outcome),
-            });
         }
         RelayObservation::MailboxEventsDelivered {
             steering: Some(steering),
@@ -154,6 +190,15 @@ pub(super) fn derive(
     events
 }
 
+/// The relay acceptance ordinal of a queued `/clear`, read from the keyed
+/// transcript row its queue event created. `None` when the clear was never
+/// queued by this build or when the row is absent.
+fn clear_accepted_ordinal(index: &ProjectionIndex, command_id: &str) -> Option<u64> {
+    index
+        .get(&clear_context_queued_item_id(command_id))
+        .map(|item| item.position)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -189,7 +234,8 @@ mod tests {
             }),
             ..Default::default()
         };
-        let events = derive(&current, &event, &mutation);
+        let index = ProjectionIndex::new(&current);
+        let events = derive(&current, &index, &event, &mutation);
         assert!(matches!(
             events.as_slice(),
             [
@@ -235,7 +281,8 @@ mod tests {
             }),
             ..Default::default()
         };
-        let events = derive(&current, &event, &mutation);
+        let index = ProjectionIndex::new(&current);
+        let events = derive(&current, &index, &event, &mutation);
         assert!(matches!(
             events.as_slice(),
             [ApiEventData::TurnEnded { .. }]

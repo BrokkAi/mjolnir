@@ -747,6 +747,7 @@ pub struct TranscriptResponse {
 /// no live actor holds the session.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TurnState {
+    pub last_command_result: Option<mj_core::event_outcome::CommandResult>,
     pub execution: MaterializedExecutionState,
     pub active_turn: Option<MaterializedTurn>,
     pub last_turn_outcome: Option<MaterializedTurnOutcome>,

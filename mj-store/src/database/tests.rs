@@ -3054,6 +3054,7 @@ fn projection_event_application_is_atomic_ordered_and_idempotent() {
         provider_cost: None,
         active_turn: None,
         last_turn_outcome: None,
+        last_command_result: None,
         last_activity_at_ms: Some(105),
         execution: Some(MaterializedExecutionState::Running { started_at_ms: 90 }),
         session_title: Some(Some("Testing".into())),

@@ -262,6 +262,7 @@ pub struct MaterializedSessionMutation {
     /// Discard pending mailbox delivery when a new conversation is adopted.
     pub clear_mailbox: bool,
     pub last_turn_outcome: Option<MaterializedTurnOutcome>,
+    pub last_command_result: Option<crate::event_outcome::CommandResult>,
     pub config_results: Vec<(String, Option<String>)>,
     pub provider_cost: Option<crate::usage::ProviderCost>,
     pub api_events: Vec<ApiEventData>,

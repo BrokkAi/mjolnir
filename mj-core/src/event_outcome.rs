@@ -181,6 +181,14 @@ pub struct CommandResult {
     pub message: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub related_command_ids: Vec<String>,
+    /// The relay acceptance ordinal of the command this result answers, when
+    /// the command was accepted into the relay queue. A caller that submitted
+    /// the command and was handed that ordinal (`mj prompt /clear`, which waits
+    /// on the ordinal the relay accepted) can then find this result by it
+    /// instead of by command id. Absent for commands that were never accepted,
+    /// and for results written before this field existed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub accepted_ordinal: Option<u64>,
 }
 
 impl CommandResult {
@@ -199,6 +207,7 @@ impl CommandResult {
             reason,
             message,
             related_command_ids: Vec::new(),
+            accepted_ordinal: None,
         }
     }
 

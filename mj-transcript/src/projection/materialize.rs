@@ -224,6 +224,7 @@ pub fn materialized_session_from_entries(
         // identity can be reconstructed for them.
         active_turn: None,
         last_turn_outcome: None,
+        last_command_result: None,
     }
 }
 
@@ -541,10 +542,10 @@ pub fn materialized_session_from_canonical(
         transcript,
         queued_prompts: materialized_queued_prompts_from_canonical(&canonical.queued_prompts),
         pending_elicitations: Vec::new(),
-        // The checkpoint archive does not carry turn identity, so a resumed
-        // session starts with no active turn and no last outcome.
+        // Checkpoint archives carry neither turn nor command-result identity.
         active_turn: None,
         last_turn_outcome: None,
+        last_command_result: None,
     })
 }
 

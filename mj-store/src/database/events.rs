@@ -364,6 +364,7 @@ pub(super) fn finish_checkpoint_operation(
                     reason,
                     message,
                     related_command_ids: serde_json::from_str(&related)?,
+                    accepted_ordinal: None,
                 },
             },
         )?;

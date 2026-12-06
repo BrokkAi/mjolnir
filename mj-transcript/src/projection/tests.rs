@@ -4777,3 +4777,220 @@ fn mirror_canonical_restart_closes_an_idle_orphaned_stream() {
         .validate()
         .unwrap();
 }
+
+/// A `/clear` completes without leaving a turn outcome, so the caller that
+/// waited on the ordinal the relay accepted has nothing to answer from unless
+/// the command's result names that ordinal. `mj prompt /clear` hangs until its
+/// timeout otherwise.
+#[test]
+fn a_cleared_context_answers_the_ordinal_its_caller_waits_on() {
+    let mut session = MaterializedSession::empty("session");
+    let queued = event(
+        &session,
+        RelayObservation::CommandQueued {
+            command_id: "clear-request".into(),
+            command: RelayCommand::ClearContext,
+            created_at_ms: 200,
+            insert_at_front: false,
+        },
+    );
+    let accepted_ordinal = queued.ordinal;
+    apply(&mut session, queued);
+
+    // A worker that predates the typed command on this observation still says
+    // what it did through the outcome.
+    let completed = event(
+        &session,
+        RelayObservation::CommandCompleted {
+            barrier_command_id: None,
+            command: None,
+            command_id: "clear-request".into(),
+            outcome: RelayCommandOutcome::ContextCleared {
+                native_session_id: "new".into(),
+                memory: None,
+            },
+        },
+    );
+    let mutation = project_relay_event(&session, &completed).unwrap().mutation;
+    let [mj_core::storage::ApiEventData::CommandEnded { result }] = mutation.api_events.as_slice()
+    else {
+        panic!("expected one command result: {:?}", mutation.api_events);
+    };
+    assert_eq!(result.command_kind, "clear_context");
+    assert_eq!(
+        result.outcome,
+        mj_core::event_outcome::CommandResultKind::Succeeded
+    );
+    assert_eq!(result.accepted_ordinal, Some(accepted_ordinal));
+    apply(&mut session, completed);
+    assert_eq!(
+        session
+            .last_command_result
+            .as_ref()
+            .unwrap()
+            .accepted_ordinal,
+        Some(accepted_ordinal)
+    );
+    // Attention, quota and the TUI read the turn outcome; the clear still
+    // leaves none.
+    assert!(session.last_turn_outcome.is_none());
+    let first_result = session.last_command_result.clone();
+    start_prompt_and_queue_a_steer(&mut session);
+    apply_observation(
+        &mut session,
+        RelayObservation::CommandCompleted {
+            barrier_command_id: None,
+            command: None,
+            command_id: "prompt-1".into(),
+            outcome: RelayCommandOutcome::Prompt {
+                work_facts: None,
+                diagnostic: None,
+                stop_reason: "EndTurn".into(),
+                usage: None,
+            },
+        },
+    );
+    assert_eq!(session.last_command_result, first_result);
+    apply_observation(
+        &mut session,
+        RelayObservation::CommandQueued {
+            command_id: "clear-2".into(),
+            command: RelayCommand::ClearContext,
+            created_at_ms: 300,
+            insert_at_front: false,
+        },
+    );
+    let next_ordinal = session.applied_event_ordinal;
+    apply_observation(
+        &mut session,
+        RelayObservation::CommandRejected {
+            reason: None,
+            command_id: "clear-2".into(),
+            command: RelayCommandKind::ClearContext,
+            message: "rejected".into(),
+        },
+    );
+    assert_eq!(
+        session
+            .last_command_result
+            .as_ref()
+            .unwrap()
+            .accepted_ordinal,
+        Some(next_ordinal)
+    );
+}
+
+/// A clear that never ran still ends the caller's wait, and says why.
+#[test]
+fn a_refused_or_interrupted_clear_answers_the_ordinal_its_caller_waits_on() {
+    for (ending, expected) in [
+        (
+            RelayObservation::CommandRejected {
+                reason: Some(mj_core::event_outcome::OutcomeReason::AdmissionRejected),
+                command_id: "clear-request".into(),
+                command: mj_core::relay::RelayCommandKind::ClearContext,
+                message: "the session is busy".into(),
+            },
+            mj_core::event_outcome::CommandResultKind::Rejected,
+        ),
+        (
+            RelayObservation::CommandInterrupted {
+                continuation_id: None,
+                reason: Some(mj_core::event_outcome::OutcomeReason::RequestedCancellation),
+                command_id: "clear-request".into(),
+                command: mj_core::relay::RelayCommandKind::ClearContext,
+                message: "clear was cancelled".into(),
+            },
+            mj_core::event_outcome::CommandResultKind::Cancelled,
+        ),
+        (
+            RelayObservation::CommandInterrupted {
+                continuation_id: None,
+                reason: Some(mj_core::event_outcome::OutcomeReason::WorkerRestarted),
+                command_id: "clear-request".into(),
+                command: mj_core::relay::RelayCommandKind::ClearContext,
+                message: "the worker restarted".into(),
+            },
+            mj_core::event_outcome::CommandResultKind::Failed,
+        ),
+        // An unclassified reason must not downgrade the clear to a notice that
+        // no wait can answer.
+        (
+            RelayObservation::CommandRejected {
+                reason: None,
+                command_id: "clear-request".into(),
+                command: mj_core::relay::RelayCommandKind::ClearContext,
+                message: "older adapter".into(),
+            },
+            mj_core::event_outcome::CommandResultKind::Failed,
+        ),
+    ] {
+        let mut session = MaterializedSession::empty("session");
+        let queued = event(
+            &session,
+            RelayObservation::CommandQueued {
+                command_id: "clear-request".into(),
+                command: RelayCommand::ClearContext,
+                created_at_ms: 200,
+                insert_at_front: false,
+            },
+        );
+        let accepted_ordinal = queued.ordinal;
+        apply(&mut session, queued);
+
+        let ended = event(&session, ending);
+        let mutation = project_relay_event(&session, &ended).unwrap().mutation;
+        let result = mutation
+            .api_events
+            .iter()
+            .find_map(|event| match event {
+                mj_core::storage::ApiEventData::CommandEnded { result } => Some(result),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("no command result: {:?}", mutation.api_events));
+        assert_eq!(result.command_kind, "clear_context");
+        assert_eq!(result.outcome, expected);
+        assert_eq!(result.accepted_ordinal, Some(accepted_ordinal));
+        apply(&mut session, ended);
+        let result = session.last_command_result.as_ref().unwrap();
+        assert_eq!(result.accepted_ordinal, Some(accepted_ordinal));
+        assert_eq!(result.outcome, expected);
+        assert!(session.last_turn_outcome.is_none());
+    }
+}
+
+#[test]
+fn unqueued_clear_rejection_leaves_accepted_ordinal_none() {
+    let mut session = MaterializedSession::empty("session");
+    session.transcript.push(Arc::new(TranscriptItem {
+        stable_id: "system:5".into(),
+        position: 5,
+        latest_content_event_ordinal: None,
+        created_at_ms: 0,
+        last_changed_at_ms: 0,
+        body: TranscriptBody::System {
+            text: "Clearing context…".into(),
+        },
+    }));
+    session.execution = MaterializedExecutionState::Running { started_at_ms: 0 };
+    session.applied_event_ordinal = 5;
+    let ended = event(
+        &session,
+        RelayObservation::CommandRejected {
+            command_id: "unqueued-clear".into(),
+            command: mj_core::relay::RelayCommandKind::ClearContext,
+            message: "rejected".into(),
+            reason: None,
+        },
+    );
+    let mutation = project_relay_event(&session, &ended).unwrap().mutation;
+    let result = mutation
+        .api_events
+        .iter()
+        .find_map(|event| match event {
+            mj_core::storage::ApiEventData::CommandEnded { result } => Some(result),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(result.accepted_ordinal, None);
+}

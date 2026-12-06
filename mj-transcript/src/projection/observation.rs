@@ -255,7 +255,22 @@ pub(super) fn project_observation(
                 mutation.execution = Some(MaterializedExecutionState::Running {
                     started_at_ms: *created_at_ms,
                 });
-                push_system(mutation, event, "Clearing context…");
+                // Keyed by command id, not by ordinal: the command's completion
+                // reads this row's position as the acceptance ordinal that
+                // answers a caller waiting on it.
+                upsert(
+                    mutation,
+                    TranscriptItem {
+                        stable_id: clear_context_queued_item_id(command_id),
+                        position: event.ordinal,
+                        latest_content_event_ordinal: None,
+                        created_at_ms: *created_at_ms,
+                        last_changed_at_ms: *created_at_ms,
+                        body: TranscriptBody::System {
+                            text: "Clearing context…".into(),
+                        },
+                    },
+                );
             }
             // Every command that carries a prompt starts a user turn, so the
             // transcript shows what the harness was told. Mjolnir's own
@@ -1304,6 +1319,14 @@ fn delivered_messages(
 
 pub(super) fn user_shell_item_id(command_id: &str) -> String {
     format!("shell:{command_id}")
+}
+
+/// Stable id of the transcript row that records a queued `/clear`. Unlike the
+/// generic system rows, it is keyed by command id, so the command's own
+/// completion can read back the acceptance ordinal the row's position carries
+/// without a full transcript walk.
+pub(super) fn clear_context_queued_item_id(command_id: &str) -> String {
+    format!("clear-queued:{command_id}")
 }
 
 /// Stable id of the captured plan proposal created by the relay event at

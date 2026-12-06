@@ -33,6 +33,80 @@ const WORKER_RESTART_TIMEOUT: Duration = Duration::from_secs(300);
 /// How long a quiet session's upgrade waits for its actor and its lease.
 const UPGRADE_LEASE_TIMEOUT: Duration = Duration::from_secs(5);
 
+#[derive(Clone, Copy)]
+struct WorkerSwap {
+    purpose: WorkerSwapPurpose,
+    interrupt: bool,
+}
+
+#[derive(Clone, Copy)]
+enum WorkerSwapPurpose {
+    Restart,
+    SuspendUpgrade,
+}
+
+impl WorkerSwapPurpose {
+    fn action_phrase(self) -> &'static str {
+        match self {
+            Self::Restart => "restart session worker",
+            Self::SuspendUpgrade => "upgrade older worker before suspend",
+        }
+    }
+
+    fn prepare_admission_label(self) -> &'static str {
+        match self {
+            Self::Restart => "prepare worker restart",
+            Self::SuspendUpgrade => "prepare worker upgrade for suspend",
+        }
+    }
+
+    fn swap_admission_label(self) -> &'static str {
+        match self {
+            Self::Restart => "worker swap for restart",
+            Self::SuspendUpgrade => "worker swap for suspend",
+        }
+    }
+
+    fn interrupt_command_prefix(self) -> &'static str {
+        match self {
+            Self::Restart => "worker-restart-interrupt",
+            Self::SuspendUpgrade => "suspend-upgrade-interrupt",
+        }
+    }
+
+    fn busy_refusal_message(self, session_id: &str, state: &str) -> String {
+        match self {
+            Self::Restart => format!(
+                "cannot restart session worker: {state}; wait for active work to finish (or run `mj interrupt-turn --session {session_id}`) and retry `mj restart --session {session_id}`"
+            ),
+            Self::SuspendUpgrade => format!(
+                "cannot upgrade older worker before suspend: {state}; wait for active work to finish (or run `mj interrupt-turn --session {session_id}`) and retry"
+            ),
+        }
+    }
+
+    fn container_upgrade_refusal(self) -> String {
+        format!(
+            "cannot {}: container upgrade owns target; wait for the container upgrade to finish and retry",
+            self.action_phrase()
+        )
+    }
+
+    fn restart_in_progress_refusal(self) -> String {
+        format!(
+            "cannot {}: another worker restart is already in progress; wait for it to finish and retry",
+            self.action_phrase()
+        )
+    }
+
+    fn draining_context(self) -> String {
+        format!(
+            "cannot {} while daemon is draining; wait for the daemon upgrade or restart to finish and retry",
+            self.action_phrase()
+        )
+    }
+}
+
 /// The worker was stopped so it could be replaced, and no worker came back:
 /// the binary swap, start, connect, or ACP readiness after it failed. The
 /// session has no live worker until something restarts one.
@@ -492,6 +566,29 @@ impl Controller {
         interrupt: bool,
         on_accepted: impl FnOnce() + Send + 'a,
     ) -> std::pin::Pin<Box<impl Future<Output = Result<()>> + 'a>> {
+        self.replace_session_worker_for(
+            admission,
+            session_id,
+            executor,
+            manager,
+            WorkerSwap {
+                purpose: WorkerSwapPurpose::SuspendUpgrade,
+                interrupt,
+            },
+            on_accepted,
+        )
+    }
+
+    fn replace_session_worker_for<'a>(
+        &'a self,
+        admission: &'a crate::recovery_gate::SessionAdmission,
+        session_id: &'a str,
+        executor: &'a (impl CommandExecutor + Sync),
+        manager: &'a SessionManagerControl,
+        swap_options: WorkerSwap,
+        on_accepted: impl FnOnce() + Send + 'a,
+    ) -> std::pin::Pin<Box<impl Future<Output = Result<()>> + 'a>> {
+        let WorkerSwap { purpose, interrupt } = swap_options;
         // Construct the upgrade future here: embedding it in checkpoint capture
         // exhausted the daemon's debug thread stack during suspend.
         Box::pin(async move {
@@ -503,9 +600,10 @@ impl Controller {
                 .context("reconnect plan is empty")?;
             let installed = mj_core::worker_build::worker_build_id().to_owned();
             if crate::database::container_upgrade_owns_target(session_id)? {
-                anyhow::bail!(
-                    "cannot upgrade older worker before suspend: container upgrade owns target"
-                );
+                return Err(mj_core::refusal::Refusal::precondition(
+                    purpose.container_upgrade_refusal(),
+                )
+                .into());
             }
             // Worker-upgrade preparation can download a managed harness and take
             // minutes; release daemon handoff admission until the swap itself.
@@ -533,7 +631,7 @@ impl Controller {
                         )?;
                 Ok((launch, staging))
             })();
-            executor.end_resumable_work("prepare worker upgrade for suspend")?;
+            executor.end_resumable_work(purpose.prepare_admission_label())?;
             let (launch, staging) = prepared?;
 
             let owner = crate::worker_lifecycle::require(session_id)?;
@@ -543,18 +641,20 @@ impl Controller {
                 .context("worker upgrade has no target")?;
             owner.verify_target(target)?;
             if crate::database::container_upgrade_owns_target(session_id)? {
-                anyhow::bail!(
-                    "cannot upgrade older worker before suspend: container upgrade owns target"
-                );
+                return Err(mj_core::refusal::Refusal::precondition(
+                    purpose.container_upgrade_refusal(),
+                )
+                .into());
             }
             if mj_core::state::worker_restart_machine::admission(
                 false,
                 crate::database::load_worker_restart(session_id)?.is_some(),
             ) == mj_core::state::worker_restart_machine::Effect::Refuse
             {
-                anyhow::bail!(
-                    "cannot upgrade older worker before suspend: another worker restart is already in progress"
-                );
+                return Err(mj_core::refusal::Refusal::precondition(
+                    purpose.restart_in_progress_refusal(),
+                )
+                .into());
             }
 
             let handle = manager
@@ -569,7 +669,9 @@ impl Controller {
                     lease
                         .connection_mut()
                         .submit(
-                            crate::session_manager::new_command_id("suspend-upgrade-interrupt")?,
+                            crate::session_manager::new_command_id(
+                                purpose.interrupt_command_prefix(),
+                            )?,
                             mj_core::relay::RelayCommand::CancelTurn,
                         )
                         .await?;
@@ -587,8 +689,8 @@ impl Controller {
             }
 
             let harness = self.state.sessions[session_id].harness_kind;
-            let swap = crate::upgrade::activity_unless_draining("worker swap for suspend")
-                .context("cannot upgrade older worker before suspend while daemon is draining")?;
+            let swap = crate::upgrade::activity_unless_draining(purpose.swap_admission_label())
+                .with_context(|| purpose.draining_context())?;
             let Some(mut lease) = super::IdleWorkspaceLease::acquire_for_replacement(
                 admission,
                 &handle,
@@ -600,15 +702,19 @@ impl Controller {
                 if !interrupt {
                     return Err(super::checkpoint::CheckpointDeferred::harness_busy().into());
                 }
-                anyhow::bail!("cannot upgrade older worker before suspend: worker is not idle");
+                return Err(mj_core::refusal::Refusal::precondition(
+                    purpose.busy_refusal_message(session_id, "worker is not idle"),
+                )
+                .into());
             };
             if !lease.verify_for_upgrade().await? {
                 if !interrupt {
                     return Err(super::checkpoint::CheckpointDeferred::harness_busy().into());
                 }
-                anyhow::bail!(
-                    "cannot upgrade older worker before suspend: worker is no longer idle"
-                );
+                return Err(mj_core::refusal::Refusal::precondition(
+                    purpose.busy_refusal_message(session_id, "worker is no longer idle"),
+                )
+                .into());
             }
 
             let operation_id = owner.operation_id().to_owned();
@@ -737,12 +843,15 @@ impl Controller {
         crate::worker_lifecycle::run_admitted(
             admission,
             session_id,
-            self.upgrade_session_worker_for_suspend(
+            self.replace_session_worker_for(
                 admission,
                 session_id,
                 executor,
                 manager,
-                interrupt,
+                WorkerSwap {
+                    purpose: WorkerSwapPurpose::Restart,
+                    interrupt,
+                },
                 on_accepted,
             ),
         )

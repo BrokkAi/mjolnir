@@ -6867,18 +6867,24 @@ impl SubagentBackend for ApiBackend {
                         active_turn,
                         last_turn_outcome,
                         queued_command_ids: turn.queued_command_ids.clone(),
+                        last_command_result: turn.last_command_result.clone(),
                     }
                 }));
             }
             blocking("load turn outcome", move || {
                 Ok(
                     mj_controller::database::load_materialized_turn_with_queue(&session_id)?.map(
-                        |((execution, active_turn, last_turn_outcome), queued_command_ids)| {
+                        |(
+                            (execution, active_turn, last_turn_outcome),
+                            queued_command_ids,
+                            last_command_result,
+                        )| {
                             TurnState {
                                 execution,
                                 active_turn,
                                 last_turn_outcome,
                                 queued_command_ids,
+                                last_command_result,
                             }
                         },
                     ),

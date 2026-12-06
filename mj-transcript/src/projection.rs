@@ -119,6 +119,7 @@ pub fn historical_references(events: &[RelayEvent]) -> Result<HistoricalReferenc
             | RelayObservation::CommandInterrupted { command_id, .. }
             | RelayObservation::UserShellOutput { command_id, .. } => {
                 ids.insert(user_shell_item_id(command_id));
+                ids.insert(clear_context_queued_item_id(command_id));
                 ids.insert(format!("user:{command_id}"));
             }
             RelayObservation::Notice { .. } => {
@@ -445,7 +446,15 @@ pub fn project_relay_event_indexed(
         ..MaterializedSessionMutation::default()
     };
     project_observation(current, index, event, &mut mutation)?;
-    mutation.api_events = api_events::derive(current, event, &mutation);
+    mutation.api_events = api_events::derive(current, index, event, &mutation);
+    mutation.last_command_result = mutation.api_events.iter().find_map(|event| match event {
+        mj_core::storage::ApiEventData::CommandEnded { result }
+            if result.accepted_ordinal.is_some() =>
+        {
+            Some(result.clone())
+        }
+        _ => None,
+    });
     Ok(ProjectedRelayEvent { mutation })
 }
 
@@ -603,6 +612,9 @@ fn apply_committed_projection_event_inner(
     }
     if let Some(last_turn_outcome) = mutation.last_turn_outcome {
         current.last_turn_outcome = Some(last_turn_outcome);
+    }
+    if let Some(last_command_result) = mutation.last_command_result {
+        current.last_command_result = Some(last_command_result);
     }
     if let Some(activity) = mutation.last_activity_at_ms {
         current.last_activity_at_ms = Some(

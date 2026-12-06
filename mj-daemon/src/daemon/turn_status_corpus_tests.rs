@@ -187,6 +187,7 @@ fn build(case: &Case) -> (RuntimeProjection, CommittedState) {
         turns.insert(
             id.clone(),
             CommittedTurn {
+                last_command_result: None,
                 state: (
                     materialized.execution,
                     materialized.active_turn,
