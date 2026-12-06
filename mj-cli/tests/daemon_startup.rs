@@ -3549,3 +3549,47 @@ fn a_client_waiting_on_the_start_lock_sees_the_fence_instead_of_spawning() {
     assert!(output.contains("was moved to ssh://b"), "{output}");
     assert!(!data.join("daemon.json").exists(), "a daemon was started");
 }
+
+// Hard-won: #1766: stop returned before the metadata-free daemon's waiter exited.
+#[test]
+fn daemon_stop_waits_for_metadata_free_store_owners_waiter() {
+    use std::time::{Duration, Instant};
+    let storage = upgrade_storage();
+    let layout = mj_core::config::DataLayout::at(storage.path().join("data"));
+    fs::create_dir_all(layout.daemon_launches_dir()).unwrap();
+    let id = "a".repeat(64);
+    fs::write(layout.daemon_store_owner(), &id).unwrap();
+    let store = mj_core::file_lock::FileLock::acquire_blocking(&layout.controller_lock()).unwrap();
+    let waiter =
+        mj_core::file_lock::FileLock::acquire_blocking(&layout.daemon_launch_waiter_lock(&id))
+            .unwrap();
+    let mut stop = upgrade_command(&storage)
+        .args(["daemon", "stop"])
+        .spawn()
+        .unwrap();
+    std::thread::sleep(Duration::from_millis(250));
+    assert!(
+        stop.try_wait().unwrap().is_none(),
+        "stop did not wait for store"
+    );
+    drop(store);
+    std::thread::sleep(Duration::from_millis(250));
+    assert!(
+        stop.try_wait().unwrap().is_none(),
+        "stop did not wait for waiter"
+    );
+    drop(waiter);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        if let Some(status) = stop.try_wait().unwrap() {
+            assert!(status.success(), "{status}");
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "stop did not finish after waiter exited"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(!layout.daemon_store_owner().exists());
+}

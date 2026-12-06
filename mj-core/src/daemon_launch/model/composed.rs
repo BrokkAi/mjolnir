@@ -95,6 +95,8 @@ struct State {
     waiter_started_before_stop_return: [bool; 4],
     waiter_launch: [usize; 4],
     store: Option<usize>,
+    store_owner: Option<usize>,
+    absent_owner: Option<usize>,
     fence_owner: Option<FenceOwner>,
     probe_store_held: bool,
     stop_store_held: bool,
@@ -234,6 +236,7 @@ enum Action {
     KillWaiter(usize),
     CrashDaemon(usize),
     HangBoot(usize),
+    SelfShutdown(usize),
     ReleaseStore(usize),
     DaemonExits(usize),
     BeginStop,
@@ -268,6 +271,7 @@ enum Mutant {
     NoStopFence,
     StopHung,
     Sidecar,
+    SkipAbsentOwnerWaiter,
 }
 
 #[derive(Clone, Debug)]
@@ -317,6 +321,8 @@ impl Model for Composed {
             waiter_started_before_stop_return: [false; 4],
             waiter_launch: [0, 0, 0, 0],
             store: None,
+            store_owner: None,
+            absent_owner: None,
             fence_owner: None,
             probe_store_held: false,
             stop_store_held: false,
@@ -630,6 +636,12 @@ impl Model for Composed {
                 && state.daemon[i] == Daemon::Booting
             {
                 actions.push(Action::HangBoot(i));
+            }
+            if state.daemon[i] == Daemon::Serving
+                && state.client == Client::Ready
+                && state.stop == Stop::NotStarted
+            {
+                actions.push(Action::SelfShutdown(i));
             }
             if state.daemon[i] == Daemon::ShuttingDown {
                 actions.push(Action::ReleaseStore(i));
@@ -1028,6 +1040,7 @@ impl Model for Composed {
                 };
                 match daemon_at_fence(observation) {
                     DaemonDecision::Start => {
+                        state.store_owner = Some(launch);
                         state.admitted[i] = admission;
                         state.daemon[i] = Daemon::Booting;
                     }
@@ -1133,6 +1146,13 @@ impl Model for Composed {
                 if state.waiter_lock[self.lock_index(launch)] == Some(i) {
                     state.waiter_lock[self.lock_index(launch)] = None;
                 }
+            }
+            Action::SelfShutdown(i) => {
+                if state.metadata_source == Some(i) {
+                    state.metadata = None;
+                    state.metadata_source = None;
+                }
+                state.daemon[i] = Daemon::ShuttingDown;
             }
             Action::ReleaseStore(i) => {
                 if state.metadata_source == Some(i) {
@@ -1261,15 +1281,28 @@ impl Model for Composed {
                 state.stop = Stop::ProbeFenceOnly;
             }
             Action::StopReleaseFence => {
-                assert_eq!(
-                    stop_after_probe(StopProbeObservation::StoreFree),
-                    StopProbeDecision::ReportAbsent
-                );
                 state.fence_owner = None;
-                state.stop = Stop::Returned;
-                state.stop_result = Some(StopResult::Absent);
-                state.startup_held = false;
-                state.absent_mask = state.stop_launch_mask;
+                state.absent_owner = state.store_owner;
+                if let Some(id) = state
+                    .store_owner
+                    .filter(|_| self.mutant != Mutant::SkipAbsentOwnerWaiter)
+                {
+                    assert_eq!(
+                        stop_after_probe(StopProbeObservation::StoreFreeWithOwner),
+                        StopProbeDecision::WaitForWaiter
+                    );
+                    state.stop_launch = Some(id);
+                    state.stop = Stop::Wait;
+                } else {
+                    assert_eq!(
+                        stop_after_probe(StopProbeObservation::StoreFree),
+                        StopProbeDecision::ReportAbsent
+                    );
+                    state.stop = Stop::Returned;
+                    state.stop_result = Some(StopResult::Absent);
+                    state.startup_held = false;
+                    state.absent_mask = state.stop_launch_mask;
+                }
             }
             Action::AnswerStop => {
                 state.stop_launch = state.stop_metadata.map(|(_, launch)| launch);
@@ -1362,7 +1395,14 @@ impl Model for Composed {
                 }
             }
             Action::WaitForWaiter => {
-                state.stop_result = Some(StopResult::Stopped);
+                state.stop_result = Some(if state.absent_owner.is_some() {
+                    StopResult::Absent
+                } else {
+                    StopResult::Stopped
+                });
+                if state.absent_owner.is_some() {
+                    state.absent_mask = state.stop_launch_mask;
+                }
                 state.stop = Stop::Returned;
                 state.startup_held = false;
             }
@@ -1416,6 +1456,12 @@ impl Model for Composed {
                     state.absent_mask & (1 << state.waiter_launch[i]) == 0
                         || state.daemon[i] != Daemon::Serving
                 })
+            }),
+            Property::<Self>::always("no_live_owner_waiter_after_absent_stop", |_, state| {
+                state.stop_result != Some(StopResult::Absent)
+                    || state
+                        .absent_owner
+                        .is_none_or(|id| state.waiter_lock[id].is_none())
             }),
             Property::<Self>::always("one_server", |_, state| {
                 state
@@ -1723,6 +1769,15 @@ candidate!(
 #[test]
 fn daemon_launch_historical_mutants_are_detected() {
     for (mutant, outcome, accepted, reachable, ignores_signal, fault_mask, property) in [
+        (
+            Mutant::SkipAbsentOwnerWaiter,
+            ServiceOutcome::Accepted,
+            true,
+            true,
+            false,
+            0,
+            "no_live_owner_waiter_after_absent_stop",
+        ),
         (
             Mutant::QueueFallback,
             ServiceOutcome::Unknown,

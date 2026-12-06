@@ -201,6 +201,8 @@ pub enum StopProbeObservation {
     StoreBusy,
     /// The fenced store probe found no owner.
     StoreFree,
+    /// The store is free but its last managed owner has an exit waiter.
+    StoreFreeWithOwner,
     /// The bounded wait expired while a daemon still owns the store.
     StoreBusyTimedOut,
 }
@@ -212,6 +214,8 @@ pub enum StopProbeDecision {
     ContactDaemon,
     /// Wait for metadata or for the store to become free.
     Wait,
+    /// Wait for the last store owner's exit waiter.
+    WaitForWaiter,
     /// Report that no daemon is present.
     ReportAbsent,
     /// Report that a daemon is still holding the store.
@@ -224,6 +228,7 @@ pub fn stop_after_probe(observation: StopProbeObservation) -> StopProbeDecision 
         StopProbeObservation::MetadataAvailable => StopProbeDecision::ContactDaemon,
         StopProbeObservation::StoreBusy => StopProbeDecision::Wait,
         StopProbeObservation::StoreFree => StopProbeDecision::ReportAbsent,
+        StopProbeObservation::StoreFreeWithOwner => StopProbeDecision::WaitForWaiter,
         StopProbeObservation::StoreBusyTimedOut => StopProbeDecision::ReportStillRunning,
     }
 }

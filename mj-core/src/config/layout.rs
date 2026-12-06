@@ -423,6 +423,9 @@ impl DataLayout {
     pub fn daemon_store_fence_lock(&self) -> PathBuf {
         self.entry(DAEMON_STORE_FENCE_LOCK)
     }
+    pub fn daemon_store_owner(&self) -> PathBuf {
+        self.root.join("daemon-store-owner")
+    }
     pub fn daemon_launches_dir(&self) -> PathBuf {
         self.entry(DAEMON_LAUNCHES)
     }
