@@ -132,6 +132,12 @@ fn proxy_stdin_eof_half_closes_worker_socket() {
         .stderr(Stdio::piped());
     let mut proxy = ReapChild(command.spawn().unwrap());
     let mut stdin = proxy.0.stdin.take().unwrap();
+    let mut stdout = proxy.0.stdout.take().unwrap();
+    let (output_sender, output) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        let _ = output_sender.send(stdout.read_to_end(&mut bytes).map(|_| bytes));
+    });
     let mut worker = accept_within(&listener, ACCEPT_WAIT);
     worker.set_read_timeout(Some(ACCEPT_WAIT)).unwrap();
     stdin.write_all(b"request").unwrap();
@@ -140,4 +146,13 @@ fn proxy_stdin_eof_half_closes_worker_socket() {
     drop(stdin);
     let mut byte = [0; 1];
     assert_eq!(worker.read(&mut byte).unwrap(), 0);
+    // A half-close, not a full close: the reply written after EOF still
+    // reaches the client.
+    worker.write_all(b"reply").unwrap();
+    drop(worker);
+    let output = output
+        .recv_timeout(EXIT_WAIT)
+        .expect("the proxy closes stdout after its worker closes")
+        .unwrap();
+    assert_eq!(output, b"reply");
 }

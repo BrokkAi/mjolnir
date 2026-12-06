@@ -3748,34 +3748,6 @@ async fn cancel_turn_interrupts_a_running_prompt_without_steering_or_cutting_a_c
     coordinator.await.unwrap().unwrap();
 }
 
-#[tokio::test]
-async fn proxy_half_close_reaches_worker_socket() {
-    let (mut controller, proxy_client) = tokio::io::duplex(1024);
-    let (proxy_relay, mut worker) = tokio::net::UnixStream::pair().unwrap();
-    let (client_read, client_write) = tokio::io::split(proxy_client);
-    let (relay_read, relay_write) = proxy_relay.into_split();
-    let proxy = mj_core::runtime::spawn(unix::forward_proxy_streams(
-        client_read,
-        client_write,
-        relay_read,
-        relay_write,
-    ));
-    controller.write_all(b"request").await.unwrap();
-    let mut request = [0; 7];
-    worker.read_exact(&mut request).await.unwrap();
-    controller.shutdown().await.unwrap();
-    let mut byte = [0; 1];
-    assert_eq!(
-        tokio::time::timeout(crate::test_support::IO_TIMEOUT, worker.read(&mut byte))
-            .await
-            .unwrap()
-            .unwrap(),
-        0
-    );
-    drop(worker);
-    proxy.await.unwrap().unwrap();
-}
-
 #[tokio::test(start_paused = true)]
 async fn proxy_transport_does_not_expire_an_idle_connection() {
     let (mut controller, proxy_client) = tokio::io::duplex(1024);
