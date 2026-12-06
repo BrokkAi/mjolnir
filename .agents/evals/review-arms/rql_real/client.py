@@ -5,6 +5,8 @@ import json
 import os
 from pathlib import Path
 import re
+import selectors
+import time
 import subprocess
 import sys
 
@@ -54,13 +56,39 @@ def preflight(command, expected_tools):
         {"id": 2, "method": "tools/list"},
     ]
     request = "".join(json.dumps({"jsonrpc": "2.0", **message}) + "\n" for message in messages)
-    completed = subprocess.run(
-        command, input=request, capture_output=True, encoding="utf-8", timeout=STARTUP_SECONDS,
-    )
-    if completed.returncode:
-        raise ValueError(completed.stderr.strip() or f"MCP process exited {completed.returncode}")
-    replies = {response["id"]: response["result"]
-               for response in map(json.loads, completed.stdout.splitlines())}
+    process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+    selector = selectors.DefaultSelector()
+    selector.register(process.stdout, selectors.EVENT_READ)
+    replies = {}
+    buffer = b""
+    deadline = time.monotonic() + STARTUP_SECONDS
+    try:
+        process.stdin.write(request.encode())
+        process.stdin.flush()
+        while not {1, 2, 3} <= replies.keys():
+            remaining = deadline - time.monotonic()
+            if remaining <= 0 or not selector.select(remaining):
+                raise ValueError("MCP preflight timed out")
+            chunk = os.read(process.stdout.fileno(), 65536)
+            if not chunk:
+                raise ValueError("MCP process exited during preflight")
+            buffer += chunk
+            while b"\n" in buffer:
+                line, buffer = buffer.split(b"\n", 1)
+                response = json.loads(line)
+                if "id" in response:
+                    replies[response["id"]] = response["result"]
+    finally:
+        process.stdin.close()
+        try:
+            process.wait(timeout=STARTUP_SECONDS)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait()
+        process.stdout.close()
+        selector.close()
+    if process.returncode:
+        raise ValueError(f"MCP process exited {process.returncode}")
     tools = [tool["name"] for tool in replies[2]["tools"]]
     if (set(tools) != set(expected_tools) or replies[3] != {}
             or (not expected_tools and replies[1]["serverInfo"]["name"] != "rql_mock")):

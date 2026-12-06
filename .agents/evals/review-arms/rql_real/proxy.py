@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 import queue
+import signal
 import subprocess
 import sys
 import threading
@@ -26,8 +27,9 @@ def main():
     env = dict(os.environ, BIFROST_CACHE_DIR=args.cache, BIFROST_CACHE_GC='0',
                BIFROST_OPEN_PACKS_OFFLINE='1', BIFROST_SEMANTIC_PACK_DOWNLOAD='off')
     child = subprocess.Popen([args.binary, '--root', args.root, '--mcp', 'extended|symbol|diff'],
-                             stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=env)
+                             stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=env, start_new_session=True)
     pending = {}
+    queued = {}
     lock = threading.Lock()
     child_lock = threading.Lock()
     output_lock = threading.Lock()
@@ -66,7 +68,8 @@ def main():
                             raise RuntimeError('readiness probe failed: ' + encoded(message))
                         ready.set()
                     else:
-                        time.sleep(1)
+                        if closing.wait(1):
+                            break
                         send_child({'jsonrpc':'2.0','id':probe_id,'method':'tools/call','params':{'name':'query_code','arguments':{'match':{'kind':'function'},'limit':1}}})
                     continue
                 with lock:
@@ -129,15 +132,30 @@ def main():
             message, record = item
             if not probed:
                 start = time.monotonic()
-                send_child({'jsonrpc':'2.0','id':probe_id,'method':'tools/call','params':{'name':'query_code','arguments':{'match':{'kind':'function'},'limit':1}}})
+                try:
+                    send_child({'jsonrpc':'2.0','id':probe_id,'method':'tools/call','params':{'name':'query_code','arguments':{'match':{'kind':'function'},'limit':1}}})
+                except BrokenPipeError:
+                    if not closing.is_set():
+                        raise
+                    return
                 ready.wait()
-                if stopped.is_set():
+                if stopped.is_set() or closing.is_set():
                     return
                 log(event='ready', wall_ms=round((time.monotonic()-start)*1000))
                 probed = True
-            with lock:
-                pending[message['id']] = record
-            send_child(message)
+            if closing.is_set():
+                return
+            with child_lock:
+                with lock:
+                    if queued.pop(message['id'], None) is None:
+                        continue
+                    pending[message['id']] = record
+                try:
+                    child.stdin.write((encoded(message) + '\n').encode())
+                    child.stdin.flush()
+                except BrokenPipeError:
+                    if not closing.is_set():
+                        raise
 
     sender = threading.Thread(target=call_sender)
     sender.start()
@@ -154,6 +172,18 @@ def main():
                 if 'id' in message:
                     send_client(rejected)
                 log(rpc_id=identifier, method=method, status='rejected', delivered='id' in message)
+                continue
+            if method == 'notifications/cancelled':
+                request_id = message.get('params', {}).get('requestId')
+                with child_lock:
+                    with lock:
+                        cancelled = queued.pop(request_id, None)
+                    if cancelled is None:
+                        child.stdin.write((encoded(message) + '\n').encode())
+                        child.stdin.flush()
+                if cancelled is not None:
+                    log(rpc_id=request_id, tool=cancelled['tool'], arguments=cancelled['arguments'],
+                        status='cancelled', delivered=False)
                 continue
             if method == 'tools/call':
                 params = message.get('params', {})
@@ -173,6 +203,8 @@ def main():
                     arguments.update(base=args.base,target=args.intro)
                     params['arguments'] = arguments
                 record = dict(method=method, tool=name, arguments=arguments, start=time.monotonic())
+                with lock:
+                    queued[identifier] = record
                 calls.put((message, record))
                 continue
             else:
@@ -182,13 +214,31 @@ def main():
                     pending[identifier] = record
             send_child(message)
     finally:
-        calls.put(None)
-        sender.join()
         closing.set()
-        child.stdin.close()
+        ready.set()
+        calls.put(None)
+        # EOF cancels the connection, including a child blocked in a tool call.
+        terminated = False
+        try:
+            os.killpg(child.pid, signal.SIGTERM)
+            terminated = True
+        except ProcessLookupError:
+            pass
+        try:
+            code = child.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            os.killpg(child.pid, signal.SIGKILL)
+            terminated = True
+            code = child.wait()
+        sender.join()
+        try:
+            child.stdin.close()
+        except BrokenPipeError:
+            pass
         reader.join()
-        code = child.wait()
         log(event='exit', code=code)
+        if code and not (terminated and code in (-signal.SIGTERM, -signal.SIGKILL)):
+            sys.exit(1)
 
 
 if __name__ == '__main__':

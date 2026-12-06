@@ -74,8 +74,8 @@ class ProxyIntegration(unittest.TestCase):
                 self.assertEqual(process.returncode, 0, process.stderr.read().decode())
             rows = [json.loads(line) for line in log.read_text().splitlines()]
             self.assertTrue(any(row.get('event') == 'ready' for row in rows))
-            self.assertEqual([row['rpc_id'] for row in rows if row.get('status')], [8,3,4,5,6,7])
-            self.assertEqual(rows[-2]['arguments'], {'base':base,'target':intro})
+            self.assertEqual({row['rpc_id'] for row in rows if row.get('status')}, {8,3,4,5,6,7})
+            self.assertEqual(next(row for row in rows if row.get('rpc_id') == 7)['arguments'], {'base':base,'target':intro})
             first_row = next(row for row in rows if row.get('rpc_id') == 3)
             self.assertEqual(first_row['status'], 'is_error' if first['result'].get('isError') else 'ok')
             self.assertTrue(first_row['delivered'])
@@ -114,11 +114,118 @@ for line in sys.stdin:
                 {'jsonrpc':'2.0','id':1,'method':'tools/call','params':{'name':'query_code','arguments':{}}},
                 {'jsonrpc':'2.0','method':'notifications/progress','params':{}},
             ]
-            output, error = process.communicate(('\n'.join(map(json.dumps, messages)) + '\n').encode(), timeout=15)
-            self.assertEqual(process.returncode, 0, error.decode())
-            response = json.loads(output)
+            process.stdin.write(('\n'.join(map(json.dumps, messages)) + '\n').encode())
+            process.stdin.flush()
+            selector = selectors.DefaultSelector()
+            selector.register(process.stdout, selectors.EVENT_READ)
+            self.assertTrue(selector.select(15), 'proxy did not respond')
+            response = json.loads(process.stdout.readline())
+            process.stdin.close()
+            process.wait(timeout=15)
+            self.assertEqual(process.returncode, 0, process.stderr.read().decode())
             self.assertEqual(len(response['result']['structuredContent']['results'][0]), 131072)
             rows = [json.loads(line) for line in log.read_text().splitlines()]
             row = next(x for x in rows if x.get('rpc_id') == 1)
             self.assertGreater(row['response_bytes'], 65536)
             self.assertTrue(row['delivered'])
+
+    def test_disconnect_cancels_a_never_ready_child(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            fake = root / 'fake'
+            pidfile = root / 'pid'
+            fake.write_text(f'''#!/usr/bin/env python3
+import os, pathlib, sys
+pathlib.Path({str(pidfile)!r}).write_text(str(os.getpid()))
+for line in sys.stdin:
+    pass
+''')
+            fake.chmod(0o755)
+            args = [sys.executable, '-B', str(Path(__file__).with_name('proxy.py')),
+                    '--binary', str(fake), '--root', str(root), '--cache', str(root / 'cache'),
+                    '--log', str(root / 'log'), '--session', 'test', '--diff', 'test', '--base', 'base',
+                    '--intro', 'intro', '--binary-sha256', 'test', '--binary-version', 'test']
+            process = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            process.stdin.write(b'{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"query_code"}}\n')
+            process.stdin.flush()
+            import time
+            deadline = time.monotonic() + 5
+            while not pidfile.exists() and time.monotonic() < deadline:
+                time.sleep(0.01)
+            self.assertTrue(pidfile.exists())
+            pid = int(pidfile.read_text())
+            process.stdin.close()
+            process.wait(timeout=10)
+            with self.assertRaises(ProcessLookupError):
+                os.kill(pid, 0)
+
+    def test_cancelled_call_is_not_forwarded_after_readiness(self):
+        import time
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            fake = root / 'fake'
+            forwarded = root / 'forwarded'
+            probe_seen = root / 'probe'
+            fake.write_text(f'''#!/usr/bin/env python3
+import json, pathlib, sys
+probe = None
+for line in sys.stdin:
+    m = json.loads(line)
+    if m.get("id") == "__review_arms_readiness__":
+        probe = m["id"]
+        pathlib.Path({str(probe_seen)!r}).write_text("ready")
+    elif m.get("method") == "notifications/go":
+        print(json.dumps({{"jsonrpc":"2.0","id":probe,"result":{{"structuredContent":{{"results":[]}}}}}}), flush=True)
+    elif m.get("method") == "tools/call":
+        pathlib.Path({str(forwarded)!r}).write_text(json.dumps(m))
+''')
+            fake.chmod(0o755)
+            log = root / 'log'
+            args = [sys.executable, '-B', str(Path(__file__).with_name('proxy.py')),
+                    '--binary', str(fake), '--root', str(root), '--cache', str(root / 'cache'),
+                    '--log', str(log), '--session', 'test', '--diff', 'test', '--base', 'base',
+                    '--intro', 'intro', '--binary-sha256', 'test', '--binary-version', 'test']
+            process = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            try:
+                message = {'jsonrpc':'2.0','id':11,'method':'tools/call','params':{'name':'query_code'}}
+                process.stdin.write((json.dumps(message) + '\n').encode())
+                process.stdin.flush()
+                deadline = time.monotonic() + 5
+                while not probe_seen.exists() and time.monotonic() < deadline:
+                    time.sleep(0.01)
+                self.assertTrue(probe_seen.exists())
+                cancel = {'jsonrpc':'2.0','method':'notifications/cancelled','params':{'requestId':11}}
+                process.stdin.write((json.dumps(cancel) + '\n').encode())
+                process.stdin.flush()
+                deadline = time.monotonic() + 5
+                while '"status":"cancelled"' not in log.read_text() and time.monotonic() < deadline:
+                    time.sleep(0.01)
+                self.assertIn('"status":"cancelled"', log.read_text())
+                process.stdin.write(b'{"jsonrpc":"2.0","method":"notifications/go"}\n')
+                process.stdin.flush()
+                deadline = time.monotonic() + 5
+                while '"event":"ready"' not in log.read_text() and time.monotonic() < deadline:
+                    time.sleep(0.01)
+                self.assertIn('"event":"ready"', log.read_text())
+                self.assertFalse(forwarded.exists())
+            finally:
+                process.stdin.close()
+                process.wait(timeout=10)
+                process.stdout.close()
+                process.stderr.close()
+
+    def test_child_failure_is_reported(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            fake = root / 'fake'
+            fake.write_text('#!/bin/sh\nexit 42\n')
+            fake.chmod(0o755)
+            args = [sys.executable, '-B', str(Path(__file__).with_name('proxy.py')),
+                    '--binary', str(fake), '--root', str(root), '--cache', str(root / 'cache'),
+                    '--log', str(root / 'log'), '--session', 'test', '--diff', 'test', '--base', 'base',
+                    '--intro', 'intro', '--binary-sha256', 'test', '--binary-version', 'test']
+            process = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            self.assertNotEqual(process.wait(timeout=10), 0)
+            process.stdin.close()
+            process.stdout.close()
+            process.stderr.close()
