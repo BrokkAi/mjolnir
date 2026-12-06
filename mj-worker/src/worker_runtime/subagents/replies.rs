@@ -64,6 +64,10 @@ impl SubagentEndpoint {
     }
 
     pub(super) fn acknowledge_replies(&self, ids: &[String], caller: bool) -> Result<()> {
+        if ids.is_empty() {
+            return Ok(());
+        }
+        let _mutation_guard = self.try_enter_quiesce_mutation()?;
         let mut state = self.state.lock().expect("sub-agent queue lock poisoned");
         let mut next = state.clone();
         let mut changed = false;

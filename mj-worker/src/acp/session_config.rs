@@ -108,7 +108,7 @@ pub(super) async fn resolve_session_config_recovery(
     connection: &ConnectionTo<Agent>,
     session_id: &SessionId,
     spec: &LaunchSpec,
-    events: &mpsc::Sender<RuntimeEvent>,
+    events: &crate::runtime_event_channel::RuntimeEventSender,
     config_options: &mut Vec<SessionConfigOption>,
     pending: &mut Option<CommandLoopQuestion>,
     idle: bool,
@@ -936,7 +936,7 @@ pub(super) async fn reconcile_execution_policy(
     enforcement: Option<ExecutionEnforcement>,
     config_options: &mut Vec<SessionConfigOption>,
     modes: &mut Option<SessionModeState>,
-    events: &mpsc::Sender<RuntimeEvent>,
+    events: &crate::runtime_event_channel::RuntimeEventSender,
 ) -> Result<()> {
     let sync = if current_session_mode(config_options, modes).as_deref() == Some("plan") {
         PolicySync::IfDrifted

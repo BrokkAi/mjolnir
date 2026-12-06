@@ -405,6 +405,13 @@ pub fn relay_transfer_chunk_capacity(envelope: &impl Serialize) -> Result<usize>
     deny_unknown_fields
 )]
 pub enum RelayRequest {
+    RequestQuiesce {
+        operation: String,
+        checkout: std::path::PathBuf,
+        child_sessions: Vec<String>,
+        barrier_command_id: String,
+        expected: super::RelayCursor,
+    },
     PrepareSync {
         known: Vec<KnownFile>,
         repositories: Vec<SyncRepository>,
@@ -873,6 +880,7 @@ impl ReviewerRequest {
 impl RelayRequest {
     pub const fn method_name(&self) -> &'static str {
         match self {
+            Self::RequestQuiesce { .. } => "request_quiesce",
             Self::SubmitPeerMailbox { .. } => "submit_peer_mailbox",
             Self::ClaimSubagentRequests { .. } => "claim_subagent_requests",
             Self::Hello { .. } => "hello",
@@ -957,6 +965,7 @@ impl RelayRequest {
     /// protocol 31.
     pub fn minimum_protocol(&self) -> u32 {
         match self {
+            Self::RequestQuiesce { .. } => super::RELAY_CUT_CHECKED_QUIESCE_PROTOCOL,
             Self::ReadRetiredLogins { .. } | Self::AckRetiredLogin { .. } => {
                 super::RELAY_RETIRED_LOGIN_AND_CONTINUITY_PROTOCOL
             }
@@ -1318,6 +1327,7 @@ pub struct SyncWorkerFields {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", content = "data", rename_all = "snake_case")]
 pub enum RelayResponsePayload {
+    QuiesceAccepted,
     SyncPrepared {
         prepare_id: String,
         files: Vec<SyncFile>,
@@ -1898,6 +1908,28 @@ mod project_memory_wire_tests {
                 request
             );
         }
+    }
+
+    #[test]
+    fn quiescence_request_requires_protocol_107() {
+        use super::*;
+        let request = RelayRequest::RequestQuiesce {
+            operation: "operation".into(),
+            checkout: "/checkout".into(),
+            child_sessions: vec!["child".into()],
+            barrier_command_id: "barrier".into(),
+            expected: crate::relay::RelayCursor {
+                ordinal: 7,
+                digest: "digest".into(),
+            },
+        };
+        assert!(!request.supported_at(106));
+        assert!(request.supported_at(107));
+        let encoded = serde_json::to_vec(&request).unwrap();
+        assert_eq!(
+            serde_json::from_slice::<RelayRequest>(&encoded).unwrap(),
+            request
+        );
     }
 
     #[test]

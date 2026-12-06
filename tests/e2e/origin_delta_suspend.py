@@ -479,7 +479,8 @@ with open(sys.argv[2], "r+b", buffering=0) as tracked:
                 if dead_capture:
                     # A recovered cancellation may still have a durable restart
                     # intent, but the relay has already committed Close.
-                    operation = json.loads((root / "suspend-operation.json").read_text())
+                    accepted = json.loads((root / "suspend-operation.json").read_text())
+                    operation = accepted["operation"] if isinstance(accepted, dict) else accepted
                     (root / "suspend-restart.json").write_text(json.dumps({
                         "operation": operation,
                         "error": "suspend was cancelled",

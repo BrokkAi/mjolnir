@@ -6,7 +6,7 @@ pub use mj_core::session_instructions::InstructionRole;
 pub(super) async fn compose(
     spec: &LaunchSpec,
     mcp_available: bool,
-    events: &mpsc::Sender<RuntimeEvent>,
+    events: &crate::runtime_event_channel::RuntimeEventSender,
 ) -> Result<String> {
     if mj_core::session_instructions::delivered_by_staging(spec.harness) {
         return Ok(String::new());
@@ -75,7 +75,7 @@ pub(super) async fn deliver(
     capabilities: &agent_client_protocol::v1::schema::AgentCapabilities,
     adapter_version: Option<&str>,
     text: String,
-    events: &mpsc::Sender<RuntimeEvent>,
+    events: &crate::runtime_event_channel::RuntimeEventSender,
 ) -> Result<Option<SystemPromptAppend>> {
     if spec.harness == HarnessKind::Mcode
         || mj_core::session_instructions::delivered_by_staging(spec.harness)
@@ -110,7 +110,7 @@ pub(super) async fn deliver(
 
 async fn unsupported_channel(
     spec: &LaunchSpec,
-    events: &mpsc::Sender<RuntimeEvent>,
+    events: &crate::runtime_event_channel::RuntimeEventSender,
     message: String,
 ) -> Result<()> {
     match spec.instruction_role {
@@ -181,7 +181,7 @@ mod tests {
                 profile_registration: false,
             });
             let (events, _rx) = mpsc::channel(256);
-            let text = compose(&spec, true, &events)
+            let text = compose(&spec, true, &events.clone().into())
                 .await
                 .unwrap()
                 .replace(&*temp.path().to_string_lossy(), "/memory");

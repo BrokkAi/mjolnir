@@ -7194,7 +7194,8 @@ fn create_delegation_tracks_config_availability_without_overwriting_explicit_cho
 /// worktree of its own in the parent's source directory (never the parent's
 /// worktree path), takes delegation and review from the owning session (the
 /// child's own are fixed by the launch), and replaces a profile that can no
-/// longer be used instead of refusing.
+/// longer be used instead of refusing. A profile that is still configured
+/// names its provider instead, so the daemon picks the profile inside it.
 #[test]
 fn new_session_like_a_child_in_a_managed_worktree_is_top_level_with_its_own_worktree() {
     let mut parent = legacy_managed_session(running_session());
@@ -7287,6 +7288,41 @@ fn new_session_like_a_child_in_a_managed_worktree_is_top_level_with_its_own_work
         note.contains("Oracle is not available") && note.contains("starts without it."),
         "{note}"
     );
+
+    // The parent's own profile is still configured, so the copy asks for its
+    // provider and lets the daemon choose the profile inside it.
+    let copy_of_parent = |dashboard: &mut DashboardState| {
+        let DashboardAction::CreateSession {
+            profile_id,
+            provider,
+            carried,
+            ..
+        } = dashboard.begin_new_session_like(&parent.id)
+        else {
+            panic!("the copy creates a session without a dialog");
+        };
+        assert!(profile_id.is_empty(), "{profile_id:?}");
+        assert_eq!(
+            provider,
+            Some(dashboard.config.profiles[&parent.last_profile].quota_provider())
+        );
+        let note = carried.note.unwrap_or_default();
+        assert!(!note.contains(&parent.last_profile), "{note}");
+    };
+    copy_of_parent(&mut dashboard);
+    // An exhausted or logged-out source profile no longer forces a replacement
+    // either: its provider still has profiles the daemon can choose from.
+    crate::test_support::answer_availability(&mut dashboard, |dashboard| {
+        let mut answer = crate::test_support::availability_answer(dashboard, &[], &[]);
+        answer.profiles.insert(
+            parent.last_profile.clone(),
+            mj_client::availability::AvailabilityVerdict::Missing {
+                reason: "gone".into(),
+            },
+        );
+        answer
+    });
+    copy_of_parent(&mut dashboard);
 }
 
 /// "New session with these settings" carries the owner's requested allocation,

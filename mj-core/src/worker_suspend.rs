@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 
 pub const ACCEPTED: &str = "suspend-operation.json";
@@ -18,6 +18,86 @@ pub struct SuspendCapture {
     pub operation: String,
     pub checkout: PathBuf,
     pub child_sessions: Vec<String>,
+}
+
+impl SuspendCapture {
+    pub fn matches_scope(&self, checkout: &Path, child_sessions: &[String]) -> bool {
+        self.checkout == checkout
+            && self
+                .child_sessions
+                .iter()
+                .collect::<std::collections::BTreeSet<_>>()
+                == child_sessions
+                    .iter()
+                    .collect::<std::collections::BTreeSet<_>>()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum AcceptedSuspend {
+    Scoped(SuspendCapture),
+    Legacy(String),
+}
+
+impl AcceptedSuspend {
+    pub fn operation(&self) -> &str {
+        match self {
+            Self::Scoped(scope) => &scope.operation,
+            Self::Legacy(operation) => operation,
+        }
+    }
+
+    pub fn scope(&self) -> Option<&SuspendCapture> {
+        match self {
+            Self::Scoped(scope) => Some(scope),
+            Self::Legacy(_) => None,
+        }
+    }
+}
+
+/// Validate checkpoint-only capture before accessing its checkout or stopping writers.
+pub fn validate_capture_acceptance(root: &Path, capture: &SuspendCapture) -> Result<()> {
+    validate_accepted_scope(
+        root,
+        &capture.operation,
+        &capture.checkout,
+        &capture.child_sessions,
+        false,
+    )
+}
+
+/// Validate the durable acceptance before stopping writers or acknowledging its receipt.
+///
+/// Always requires `suspend-operation.json` to exist and match `operation`.
+/// Scoped acceptances must also match `checkout` and `child_sessions`; when
+/// `require_scoped` is true, legacy string-only acceptances are also rejected.
+pub fn validate_accepted_scope(
+    root: &Path,
+    operation: &str,
+    checkout: &Path,
+    child_sessions: &[String],
+    require_scoped: bool,
+) -> Result<()> {
+    let accepted: AcceptedSuspend =
+        read(root, ACCEPTED)?.context("managed clone suspend has no accepted operation")?;
+    ensure!(
+        accepted.operation() == operation,
+        "suspend operation does not match acceptance"
+    );
+    match accepted.scope() {
+        Some(scope) => {
+            ensure!(
+                scope.matches_scope(checkout, child_sessions),
+                "suspend scope does not match acceptance"
+            );
+        }
+        None if require_scoped => {
+            anyhow::bail!("scoped suspend acceptance is required for quiescence");
+        }
+        None => {}
+    }
+    Ok(())
 }
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -84,13 +164,20 @@ impl WorkerIdentity {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SuspendRequest {
     pub operation: String,
     pub worker: WorkerIdentity,
     pub checkout: PathBuf,
     #[serde(default)]
     pub child_sessions: Vec<String>,
+}
+
+impl SuspendRequest {
+    pub fn matches_capture(&self, capture: &SuspendCapture) -> bool {
+        self.operation == capture.operation
+            && capture.matches_scope(&self.checkout, &self.child_sessions)
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

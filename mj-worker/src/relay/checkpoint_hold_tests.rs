@@ -57,6 +57,54 @@ fn configured(temp: &tempfile::TempDir) -> DurableRelay {
     relay
 }
 
+#[test]
+fn clean_shutdown_persists_held_output_unless_close_sealed_the_cut() {
+    for sealed in [false, true] {
+        let temp = tempfile::tempdir().unwrap();
+        let mut relay = configured(&temp);
+        let cut = ready_checkpoint(&mut relay, "shutdown-barrier");
+        relay
+            .record_session_update(notification("held title"))
+            .unwrap();
+        relay
+            .record_observation(RelayObservation::Warning {
+                message: "held warning".into(),
+            })
+            .unwrap();
+        relay
+            .record_observation(RelayObservation::NativeAgent {
+                event: mj_core::native_agent::NativeAgentEvent::Update {
+                    session_id: "child".into(),
+                    update: Box::new(notification("held child output")),
+                },
+            })
+            .unwrap();
+        assert_eq!(relay.operational_state().latest_ordinal, cut.ordinal);
+        if sealed {
+            submit_relay(
+                &mut relay,
+                "shutdown-close",
+                RelayCommand::Close {
+                    barrier_command_id: "shutdown-barrier".into(),
+                    expected: cut,
+                },
+            );
+        }
+        relay.flush_for_clean_shutdown().unwrap();
+        drop(relay);
+        let reopened = DurableRelay::open(temp.path(), SESSION, "1.0.0").unwrap();
+        let events = journal(&reopened);
+        let text = serde_json::to_string(&events).unwrap();
+        for expected in ["held title", "held warning", "held child output"] {
+            assert_eq!(
+                text.contains(expected),
+                !sealed,
+                "{expected}, sealed={sealed}: {text}"
+            );
+        }
+    }
+}
+
 /// I2-3: the harness spoke after the close's cut and the worker refused the
 /// Close. Output that changes no work now waits, so the Close matches its cut,
 /// and a sealed relay drops what waited instead of writing it past the seal.
@@ -437,4 +485,90 @@ fn checkpoint_hold_replayed_text_precedes_event_that_ends_hold() {
         .position(|event| matches!(&event.observation, RelayObservation::SessionRestarted))
         .unwrap();
     assert!(text < restart);
+}
+
+#[cfg(unix)]
+#[test]
+fn checkpoint_hold_refuses_in_memory_native_goal_reservation_without_journal_change() {
+    let root = tempfile::tempdir().unwrap();
+    let mut relay = configured(&root);
+    let cut = ready_checkpoint(&mut relay, "goal-barrier");
+    relay.pending_native_resumes.push(PendingNativeResume {
+        resume_id: 7,
+        goal: None,
+    });
+    assert_eq!(relay.operational_state().latest_ordinal, cut.ordinal);
+    assert_eq!(
+        relay.close_cut_refusal("goal-barrier", &cut),
+        Some("in-flight session work started after the checkpoint cut")
+    );
+    relay.pending_native_resumes.clear();
+    assert!(relay.close_cut_refusal("goal-barrier", &cut).is_none());
+    relay.set_quiesced_operation(Some("operation".into()));
+    assert!(
+        relay
+            .native_goal_resume_sent(8, None)
+            .unwrap_err()
+            .to_string()
+            .contains("relay session is quiescing")
+    );
+    assert!(relay.pending_native_resumes.is_empty());
+}
+
+#[cfg(unix)]
+#[test]
+fn checkpoint_hold_native_goal_resume_spoils_cut_before_acknowledgement() {
+    let root = tempfile::tempdir().unwrap();
+    let relay = Arc::new(RelayCell::new(configured(&root)));
+    let cut = relay.write_blocking(|state| ready_checkpoint(state, "goal-barrier"));
+    let (applied, mut acknowledged) = mj_core::acp::NativeGoalResumeAck::new_pair();
+    crate::worker_runtime::record_runtime_event(
+        &relay,
+        &mut BTreeMap::new(),
+        RuntimeEvent::NativeGoalResumeSent {
+            resume_id: 7,
+            goal: None,
+            applied,
+        },
+    )
+    .unwrap();
+    assert!(acknowledged.try_recv().is_ok());
+    let original = cut.clone();
+    relay.write_blocking(move |state| {
+        assert_eq!(state.operational_state().latest_ordinal, original.ordinal);
+        assert!(state.close_cut_refusal("goal-barrier", &original).is_some());
+        state.native_goal_resume_rejected(7);
+        assert!(
+            state.close_cut_refusal("goal-barrier", &original).is_some(),
+            "cut must remain spoiled after reservation clears"
+        );
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn checkpoint_hold_native_goal_resume_failure_does_not_ack_or_keep_reservation() {
+    let root = tempfile::tempdir().unwrap();
+    let mut state = configured(&root);
+    ready_checkpoint(&mut state, "goal-barrier");
+    state
+        .record_observation(RelayObservation::Warning {
+            message: "held".into(),
+        })
+        .unwrap();
+    state.inject_commit_write_fault();
+    let relay = Arc::new(RelayCell::new(state));
+    let (applied, mut acknowledged) = mj_core::acp::NativeGoalResumeAck::new_pair();
+    let result = crate::worker_runtime::record_runtime_event(
+        &relay,
+        &mut BTreeMap::new(),
+        RuntimeEvent::NativeGoalResumeSent {
+            resume_id: 7,
+            goal: None,
+            applied,
+        },
+    );
+    assert!(result.is_err());
+    assert!(acknowledged.try_recv().is_err());
+    assert!(!relay.read_blocking(|state| state.has_pending_goal_resume()));
 }

@@ -1941,7 +1941,8 @@ async fn a_settled_antigravity_turn_takes_its_reportable_finish() {
             assert!(state.has_pending_antigravity_turn_settle());
         })
         .await;
-    let (_events, mut queued) = mpsc::channel(1);
+    let (_events, queued) = mpsc::channel(1);
+    let mut queued = queued.into();
     let (_shell_events, shell_events_rx) = mpsc::channel(1);
     drop(shell_events_rx);
     let mut shells = crate::user_shell::UserShellRegistry::new(

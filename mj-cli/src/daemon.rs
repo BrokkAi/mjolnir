@@ -66,6 +66,8 @@ pub(crate) async fn run_where_daemon_lives(args: &[String], interactive: bool) -
             Ok(endpoint) => {
                 let remote = BuildIdentity::parse(&endpoint.build_version)?;
                 println!("Daemon build: {}", remote.published());
+                println!("Daemon protocol: {}", endpoint.protocol_version);
+                println!("Client protocol: {}", PROTOCOL_VERSION);
                 println!("same_source: {}", client.same_source(&remote));
             }
             Err(error) => discovery_error = Some(error),
@@ -96,7 +98,7 @@ pub(crate) async fn run_where_daemon_lives(args: &[String], interactive: bool) -
     let status = run_remote_inherited(&placement, host, &argv, interactive).await?;
     if status.code() == Some(127) {
         eprintln!(
-            "[daemon] remote_command {:?} was not found on {host}; install mj remotely with scripts/install.sh (or install the same release)",
+            "[daemon] remote_command {:?} was not found on {host}; install mj on that host through its own installation channel",
             placement.remote_command()
         );
     }

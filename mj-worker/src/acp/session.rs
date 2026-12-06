@@ -61,7 +61,7 @@ fn mcode_restart_after_prompt(
 }
 
 async fn fold_antigravity_segment(
-    events: &mpsc::Sender<RuntimeEvent>,
+    events: &crate::runtime_event_channel::RuntimeEventSender,
     accumulated: &mut Option<mj_core::usage::TokenUsage>,
     response: &PromptResponse,
     whole_turn: bool,
@@ -114,7 +114,7 @@ enum SteerOutcome {
 }
 
 async fn settle_prompt_steer_response(
-    events: &mpsc::Sender<RuntimeEvent>,
+    events: &crate::runtime_event_channel::RuntimeEventSender,
     request_id: String,
     queued_command_id: String,
     response: &PromptResponse,
@@ -146,7 +146,7 @@ async fn settle_prompt_steer_response(
 }
 
 async fn return_preparing_steer(
-    events: &mpsc::Sender<RuntimeEvent>,
+    events: &crate::runtime_event_channel::RuntimeEventSender,
     pending_steer: &mut Option<PendingSteer>,
     steering_deadline: &mut Option<tokio::time::Instant>,
 ) -> Result<()> {
@@ -169,7 +169,7 @@ async fn return_preparing_steer(
 }
 
 async fn report_prompt_steer_error(
-    events: &mpsc::Sender<RuntimeEvent>,
+    events: &crate::runtime_event_channel::RuntimeEventSender,
     request_id: String,
     error: &agent_client_protocol::Error,
 ) -> Result<()> {
@@ -200,7 +200,7 @@ async fn report_prompt_steer_error(
 }
 
 async fn report_previous_prompt(
-    events: &mpsc::Sender<RuntimeEvent>,
+    events: &crate::runtime_event_channel::RuntimeEventSender,
     accumulated: &mut Option<mj_core::usage::TokenUsage>,
     response: &std::result::Result<PromptResponse, agent_client_protocol::Error>,
     whole_turn: bool,
@@ -256,7 +256,7 @@ pub(super) const CLIENT_NAME: &str = "brokk-mj-worker";
 /// Record possible native history only when the prompt is ready to be sent.
 async fn record_prompt_use(
     opened: &Arc<Mutex<Option<OpenedSession>>>,
-    events: &mpsc::Sender<RuntimeEvent>,
+    events: &crate::runtime_event_channel::RuntimeEventSender,
 ) -> Result<()> {
     // Mark before sending: even a failed reply cannot prove the
     // agent did not receive and persist this prompt.
@@ -300,7 +300,7 @@ pub(super) fn accept_live_history(live_history_enabled: &AtomicBool) {
 async fn load_at_replay_boundary(
     connection: &ConnectionTo<Agent>,
     request: LoadSessionRequest,
-    events: &mpsc::Sender<RuntimeEvent>,
+    events: &crate::runtime_event_channel::RuntimeEventSender,
     native_children: bool,
     live_history_enabled: &Arc<AtomicBool>,
 ) -> std::result::Result<
@@ -374,7 +374,7 @@ pub(super) async fn serve_session(
     connection: &ConnectionTo<Agent>,
     spec: &LaunchSpec,
     requests: &mut mpsc::Receiver<CommandRequest>,
-    events: &mpsc::Sender<RuntimeEvent>,
+    events: &crate::runtime_event_channel::RuntimeEventSender,
     terminals: &TerminalRegistry,
     pending_elicitations: &PendingElicitations,
     plan_implementation_slot: &PlanImplementationSlot,

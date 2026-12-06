@@ -31,7 +31,7 @@ fn decode_inventory(value: Value) -> Result<Inventory> {
 pub(super) async fn refresh_availability(
     connection: &super::ConnectionTo<super::Agent>,
     session_id: &super::SessionId,
-    events: &super::mpsc::Sender<super::RuntimeEvent>,
+    events: &crate::runtime_event_channel::RuntimeEventSender,
 ) -> Result<()> {
     let request = super::UntypedMessage {
         method: "_session/subagents/availability".into(),

@@ -1,5 +1,198 @@
 use super::*;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum QuiescedRequest {
+    Inspect,
+    Retry,
+    MutateHousekeeping,
+    MutateArchivedState,
+}
+
+/// Whether a transfer action changes the shared project-memory tree.
+pub(crate) fn project_memory_transfer_mutates(action: &ProjectMemoryTransferAction) -> bool {
+    match action {
+        ProjectMemoryTransferAction::CommitUpload { .. }
+        | ProjectMemoryTransferAction::BeginTurnSnapshot { .. } => true,
+        ProjectMemoryTransferAction::BeginSnapshot
+        | ProjectMemoryTransferAction::ReadSnapshotPage { .. }
+        | ProjectMemoryTransferAction::BeginUpload { .. }
+        | ProjectMemoryTransferAction::AppendUpload { .. }
+        | ProjectMemoryTransferAction::Abort { .. } => false,
+    }
+}
+
+/// Classify every wire request so new variants must choose an admission rule.
+pub(crate) fn quiesced_request(request: &RelayRequest) -> QuiescedRequest {
+    use QuiescedRequest as Q;
+    match request {
+        RelayRequest::ProjectMemoryTransfer { action } => {
+            if project_memory_transfer_mutates(action) {
+                Q::MutateArchivedState
+            } else {
+                Q::Inspect
+            }
+        }
+        RelayRequest::RequestQuiesce { .. }
+        | RelayRequest::Submit { .. }
+        | RelayRequest::SubmitPeerMailbox { .. } => Q::Retry,
+        RelayRequest::Hello { .. }
+        | RelayRequest::Status
+        | RelayRequest::Attach { .. }
+        | RelayRequest::Acknowledge { .. }
+        | RelayRequest::ReadSyncRange { .. }
+        | RelayRequest::PrepareSync { .. }
+        | RelayRequest::ReleaseSync { .. }
+        | RelayRequest::CommandRetentionStatus
+        | RelayRequest::BeginLiveBaseline
+        | RelayRequest::ReadLiveBaselinePage { .. }
+        | RelayRequest::AbortLiveBaseline
+        | RelayRequest::ReadQueuedCommand { .. }
+        | RelayRequest::ReadCheckpointMailbox { .. }
+        | RelayRequest::ReadCheckpointQuotaInput { .. }
+        | RelayRequest::ReadCheckpointMailboxPage { .. }
+        | RelayRequest::ReadCheckpointNativeUse { .. }
+        | RelayRequest::ReadPendingElicitation { .. }
+        | RelayRequest::AttachmentPresent { .. }
+        | RelayRequest::ReadAttachment { .. }
+        | RelayRequest::FileAttachmentPresent { .. }
+        | RelayRequest::ReadFileAttachment { .. }
+        | RelayRequest::ProjectMemorySnapshot
+        | RelayRequest::CpuUsage
+        | RelayRequest::CredentialState
+        | RelayRequest::ReadCredentials
+        | RelayRequest::ReadRetiredLogins { .. }
+        | RelayRequest::SkillsState
+        | RelayRequest::GithubTokenState
+        | RelayRequest::AwsCredentialsState
+        | RelayRequest::AwsCredentialsScope
+        | RelayRequest::SlopcopLoginState
+        | RelayRequest::SubagentRequests
+        | RelayRequest::PollSubagentQueue { acknowledged: None }
+        | RelayRequest::WaitForChange { .. }
+        | RelayRequest::HistoryQuery { .. }
+        | RelayRequest::HistoryRequests
+        | RelayRequest::GuardianRequests => Q::Inspect,
+        RelayRequest::PollSubagentQueue {
+            acknowledged: Some(_),
+        }
+        | RelayRequest::ClaimSubagentRequests { .. }
+        | RelayRequest::AntigravityStop { .. }
+        | RelayRequest::HoldInPlaceMoveDispatch { .. }
+        | RelayRequest::DiscardHeldMoveCommands { .. }
+        | RelayRequest::SubmitFront { .. }
+        | RelayRequest::ReleaseInPlaceMoveDispatch { .. }
+        | RelayRequest::RestartHarnessInPlace { .. }
+        | RelayRequest::UpdateCommandRetention { .. }
+        | RelayRequest::DrainMailbox { .. }
+        | RelayRequest::AckMailbox { .. }
+        | RelayRequest::ReserveIdle { .. }
+        | RelayRequest::ReserveSuspendIdle { .. }
+        | RelayRequest::AckRetiredLogin { .. }
+        | RelayRequest::InstallCredentials { .. }
+        | RelayRequest::InstallSkills { .. }
+        | RelayRequest::InstallGithubToken { .. }
+        | RelayRequest::RemoveGithubToken
+        | RelayRequest::InstallAwsCredentials { .. }
+        | RelayRequest::RemoveAwsCredentials
+        | RelayRequest::InstallSlopcopLogin { .. }
+        | RelayRequest::RemoveSlopcopLogin
+        | RelayRequest::RespondElicitation { .. }
+        | RelayRequest::StopBackgroundTask { .. }
+        | RelayRequest::SetOperatorAway { .. }
+        | RelayRequest::SetSubagentAdmission { .. } => Q::MutateHousekeeping,
+        RelayRequest::InstallAttachment { .. }
+        | RelayRequest::InstallFileAttachment { .. }
+        | RelayRequest::InstallPromptContext { .. }
+        | RelayRequest::InstallProjectMemorySnapshot { .. }
+        | RelayRequest::ReplaceProjectMemoryTree { .. }
+        | RelayRequest::CompleteHistoryRequest { .. }
+        | RelayRequest::CompleteGuardianRequest { .. }
+        | RelayRequest::CompleteSubagentRequest { .. } => Q::MutateArchivedState,
+        RelayRequest::Reviewer { request, .. } => match request {
+            mj_core::relay::ReviewerRequest::ResolveRepositories { .. } => Q::Inspect,
+            mj_core::relay::ReviewerRequest::CaptureDelta { .. }
+            | mj_core::relay::ReviewerRequest::RecordReviewed { .. }
+            | mj_core::relay::ReviewerRequest::RecordOverridden { .. }
+            | mj_core::relay::ReviewerRequest::SetReviewBase { .. } => Q::MutateArchivedState,
+        },
+    }
+}
+
+#[cfg(unix)]
+pub(crate) struct RequestMutationGuard {
+    guard: Option<Arc<crate::runtime_event_channel::QuiesceMutationGuard>>,
+    spoil_on_drop: Option<Arc<RelayCell>>,
+}
+
+#[cfg(unix)]
+impl Drop for RequestMutationGuard {
+    fn drop(&mut self) {
+        if let (Some(relay), Some(guard)) = (self.spoil_on_drop.take(), self.guard.take()) {
+            relay.write_detached(move |state| {
+                let _guard = guard;
+                if let Err(error) = state.spoil_checkpoint_cut() {
+                    tracing::warn!(%error, "could not invalidate checkpoint cut after archived-state mutation");
+                }
+            });
+        }
+    }
+}
+
+#[cfg(unix)]
+impl RelayCell {
+    /// Admit a non-relay archived-state mutation under `mutation_gate` and
+    /// invalidate any live checkpoint cut on drop before releasing the gate.
+    pub(crate) fn enter_archived_mutation(self: &Arc<Self>) -> Option<Arc<RequestMutationGuard>> {
+        let guard = self.mutation_gate.try_enter()?;
+        Some(Arc::new(RequestMutationGuard {
+            guard: Some(guard),
+            spoil_on_drop: Some(self.clone()),
+        }))
+    }
+
+    pub(crate) async fn admit_request_mutation(
+        self: &Arc<Self>,
+        spoil_cut: bool,
+    ) -> Result<Arc<RequestMutationGuard>, Box<RelayResponseBody>> {
+        let error_body = |code, message: String| {
+            Box::new(RelayResponseBody::Error {
+                error: RelayProtocolError {
+                    code,
+                    message,
+                    retryable: false,
+                    detail: None,
+                },
+            })
+        };
+        let guard = self.mutation_gate.try_enter().ok_or_else(|| {
+            error_body(
+                RelayErrorCode::InvalidState,
+                "relay session is quiescing".into(),
+            )
+        })?;
+        if spoil_cut {
+            let held = guard.clone();
+            self.write(move |relay| {
+                let _held = held;
+                if relay.is_quiesced() {
+                    return Err(error_body(
+                        RelayErrorCode::InvalidState,
+                        "relay session is quiescing".into(),
+                    ));
+                }
+                relay
+                    .spoil_checkpoint_cut()
+                    .map_err(|error| error_body(RelayErrorCode::Internal, format!("{error:#}")))
+            })
+            .await?;
+        }
+        Ok(Arc::new(RequestMutationGuard {
+            guard: Some(guard),
+            spoil_on_drop: spoil_cut.then(|| self.clone()),
+        }))
+    }
+}
+
 impl DurableRelay {
     /// Validate the authoritative scan and reserve its idle state under one lock.
     #[cfg(unix)]
@@ -21,6 +214,9 @@ impl DurableRelay {
         else {
             unreachable!("idle reservation only")
         };
+        if self.is_quiesced() {
+            return self.handle(envelope);
+        }
         if !self.has_handled_command(command_id)
             && (synced_epoch.is_none()
                 || (self.background_work == BackgroundWorkPolicy::AntigravityTasks
@@ -165,6 +361,19 @@ impl DurableRelay {
     ) -> Result<RelayResponseBody> {
         if let Some(body) = self.envelope_rejection(envelope) {
             return Ok(body);
+        }
+        if self.is_quiesced()
+            && matches!(
+                quiesced_request(&envelope.request),
+                QuiescedRequest::MutateHousekeeping | QuiescedRequest::MutateArchivedState
+            )
+        {
+            return Ok(relay_error(
+                RelayErrorCode::InvalidState,
+                "relay session is quiescing",
+                false,
+                None,
+            ));
         }
 
         let payload = match &envelope.request {
@@ -705,7 +914,8 @@ impl DurableRelay {
                 self.install_prompt_context(text.clone())?;
                 RelayResponsePayload::PromptContextInstalled
             }
-            RelayRequest::PrepareSync { .. }
+            RelayRequest::RequestQuiesce { .. }
+            | RelayRequest::PrepareSync { .. }
             | RelayRequest::ReadSyncRange { .. }
             | RelayRequest::ReleaseSync { .. }
             | RelayRequest::AttachmentPresent { .. }
@@ -797,6 +1007,7 @@ impl DurableRelay {
     }
 
     pub fn install_prompt_context(&mut self, text: String) -> Result<()> {
+        anyhow::ensure!(!self.is_quiesced(), "relay session is quiescing");
         if text.trim().is_empty() {
             bail!("pending prompt context is empty");
         }

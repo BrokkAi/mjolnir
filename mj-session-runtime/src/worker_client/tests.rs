@@ -7660,6 +7660,8 @@ while True:
     let manifest: mj_checkpoint::mirror::Manifest =
         serde_json::from_str(&current.manifest_json).unwrap();
     assert_eq!(manifest.trigger, "after-periodic");
+    assert!(actor_slot.start_turn().is_none());
+    drop(receipt);
 
     // Return a freshly attached connection after a final request was queued.
     // Its ordinary attach trigger must not displace the final trigger.
@@ -7716,12 +7718,16 @@ while True:
     let manifest: mj_checkpoint::mirror::Manifest =
         serde_json::from_str(&record.manifest_json).unwrap();
     assert_eq!(manifest.trigger, "survives-attach");
+    let generation = receipt.generation;
+    let worker_fields_ordinal = receipt.worker_fields_ordinal;
+    assert!(actor_slot.start_turn().is_none());
+    drop(receipt);
     tokio::time::timeout(Duration::from_secs(10), async {
         loop {
             let record = crate::database::load_published_generation(SESSION_ID)
                 .unwrap()
                 .unwrap();
-            if record.generation > receipt.generation {
+            if record.generation > generation {
                 let manifest: mj_checkpoint::mirror::Manifest =
                     serde_json::from_str(&record.manifest_json).unwrap();
                 assert_eq!(manifest.trigger, "attach");
@@ -7741,7 +7747,7 @@ while True:
     let (projection, _) = crate::database::load_materialized_actor_projection(SESSION_ID)
         .unwrap()
         .unwrap();
-    assert!(projection.applied_event_ordinal >= receipt.worker_fields_ordinal);
+    assert!(projection.applied_event_ordinal >= worker_fields_ordinal);
 
     // Distinct selections queued before either run must each get a later generation.
     let hold = actor_slot.checkpoint().await;
@@ -7777,18 +7783,22 @@ while True:
         .unwrap()
         .unwrap()
         .unwrap();
+    let first_generation = first.generation;
+    assert!(actor_slot.start_turn().is_none());
+    drop(first);
     let second = tokio::time::timeout(Duration::from_secs(10), second_response)
         .await
         .unwrap()
         .unwrap()
         .unwrap();
-    assert!(second.generation > first.generation);
+    assert!(second.generation > first_generation);
     let current = crate::database::load_published_generation(SESSION_ID)
         .unwrap()
         .unwrap();
     let manifest: mj_checkpoint::mirror::Manifest =
         serde_json::from_str(&current.manifest_json).unwrap();
     assert_eq!(manifest.trigger, "empty-selection");
+    drop(second);
     // A history-only final generation followed by a retained worker reattach
     // must be replaced by the ordinary attach sync with Git included.
     let (reply, response) = tokio::sync::oneshot::channel();
@@ -7818,6 +7828,8 @@ while True:
             .iter()
             .all(|file| !file.path.starts_with("git/"))
     );
+    let history_generation = history.generation;
+    drop(history);
     let hold = actor_slot.checkpoint().await;
     let (lease_reply, lease_response) = tokio::sync::oneshot::channel();
     commands
@@ -7842,7 +7854,7 @@ while True:
             let record = crate::database::load_published_generation(SESSION_ID)
                 .unwrap()
                 .unwrap();
-            if record.generation > history.generation {
+            if record.generation > history_generation {
                 let manifest: mj_checkpoint::mirror::Manifest =
                     serde_json::from_str(&record.manifest_json).unwrap();
                 assert_eq!(manifest.trigger, "attach");
@@ -8363,4 +8375,52 @@ async fn final_live_sync_failed_repository_does_not_publish() {
         before
     );
     responder.abort();
+}
+
+#[tokio::test(start_paused = true)]
+async fn request_quiescence_waits_past_the_ordinary_rpc_timeout() {
+    let (controller, worker) = tokio::io::duplex(4096);
+    let mut client = duplex_relay_client(controller, SESSION_ID);
+    client.request_timeout = Duration::from_millis(100);
+    let peer = mj_core::runtime::spawn(async move {
+        let (reader, mut writer) = tokio::io::split(worker);
+        let mut reader = BufReader::new(reader);
+        let mut line = String::new();
+        reader.read_line(&mut line).await.unwrap();
+        let request: RelayRequestEnvelope = serde_json::from_str(&line).unwrap();
+        assert!(matches!(
+            request.request,
+            RelayRequest::RequestQuiesce { .. }
+        ));
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let mut frame = serde_json::to_vec(&RelayResponseEnvelope {
+            request_id: request.request_id,
+            protocol_version: request.protocol_version,
+            body: RelayResponseBody::Ok {
+                payload: RelayResponsePayload::QuiesceAccepted,
+            },
+        })
+        .unwrap();
+        frame.push(b'\n');
+        writer.write_all(&frame).await.unwrap();
+    });
+    let reply = tokio::time::timeout(
+        Duration::from_secs(1),
+        client.call(RelayRequest::RequestQuiesce {
+            operation: "operation".into(),
+            checkout: "/checkout".into(),
+            child_sessions: vec![],
+            barrier_command_id: "barrier".into(),
+            expected: mj_core::relay::RelayCursor {
+                ordinal: 0,
+                digest: RELAY_EVENT_GENESIS_DIGEST.into(),
+            },
+        }),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert!(matches!(reply, RelayResponsePayload::QuiesceAccepted));
+    assert!(client.abandoned.is_none());
+    peer.await.unwrap();
 }

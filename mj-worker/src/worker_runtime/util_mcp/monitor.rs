@@ -45,6 +45,11 @@ pub(super) fn list(s: &Service) -> Value {
     json!({"monitors":s.monitors.lock().unwrap().values().map(|m|{let mut v=m.view.clone();v["events_emitted"]=json!(m.events.load(Ordering::Relaxed));v}).collect::<Vec<_>>()})
 }
 pub(super) fn start(s: &Arc<Service>, a: Value) -> Result<Value> {
+    let _guard = s
+        .relay
+        .mutation_gate
+        .try_enter()
+        .context("relay session is quiescing")?;
     let description = required(&a, "description")?;
     let command = required(&a, "command")?;
     let timeout = if a["persistent"].as_bool().unwrap_or(false) {
@@ -62,6 +67,11 @@ pub(super) fn start(s: &Arc<Service>, a: Value) -> Result<Value> {
             .write_blocking(move |relay| relay.register_monitor(monitor_id, monitor_description))?,
         "checkpoint barrier is active"
     );
+    #[cfg(test)]
+    if let Some((started, release)) = s.monitor_before_spawn.lock().unwrap().take() {
+        let _ = started.send(());
+        release.recv().context("monitor test gate closed")?;
+    }
     let mut cmd = tokio::process::Command::new("sh");
     cmd.arg("-c")
         .arg(&command)
@@ -83,6 +93,11 @@ pub(super) fn start(s: &Arc<Service>, a: Value) -> Result<Value> {
             return Err(error.into());
         }
     };
+    s.relay.write_blocking(|relay| {
+        if let Err(error) = relay.spoil_checkpoint_cut() {
+            tracing::warn!(%error, "could not invalidate checkpoint cut after starting monitor");
+        }
+    });
     let group = mj_core::subprocess::ProcessGroupGuard::new(child.id());
     let cancel = s.cancel.child_token();
     let events = Arc::new(AtomicU64::new(0));
@@ -327,6 +342,144 @@ mod tests {
         assert_eq!(take_utf8_chunk(&mut batch, false).unwrap(), "�");
         batch.extend_from_slice(&[0x98, 0x80]);
         assert_eq!(take_utf8_chunk(&mut batch, true).unwrap(), "😀");
+    }
+
+    #[tokio::test]
+    async fn quiescence_monitor_spawn_crossing_cut_waits_and_spoils_it() {
+        let root = tempfile::tempdir().unwrap();
+        let relay = Arc::new(RelayCell::new(
+            crate::relay::DurableRelay::open(root.path(), "test-session", "test").unwrap(),
+        ));
+        let (tx, _rx) = mpsc::channel(1);
+        let service_guard = start_util_mcp_service(
+            root.path(),
+            root.path().into(),
+            std::env::vars().collect(),
+            HarnessKind::Codex,
+            relay.clone(),
+            tx,
+            &tokio::runtime::Handle::current(),
+        )
+        .unwrap();
+        let (reached, waiting) = tokio::sync::oneshot::channel();
+        let (release, released) = std::sync::mpsc::channel();
+        *service_guard.service.monitor_before_spawn.lock().unwrap() = Some((reached, released));
+        let service = service_guard.service.clone();
+        let started = mj_core::runtime::spawn_blocking(move || {
+            start(
+                &service,
+                json!({"description":"cut race", "command":"sleep 30", "persistent":true}),
+            )
+        });
+        tokio::time::timeout(Duration::from_secs(5), waiting)
+            .await
+            .unwrap()
+            .unwrap();
+        let cut = relay
+            .write(|state| crate::relay::test_support::ready_checkpoint(state, "barrier-1"))
+            .await;
+        let (_events, receiver) = crate::runtime_event_channel::channel(1);
+        let gate = receiver.gate.as_ref().unwrap().clone();
+        let mutation = relay.mutation_gate.clone();
+        let checkout = root.path().to_owned();
+        let request = crate::relay::RelayRequest::RequestQuiesce {
+            operation: "operation".into(),
+            checkout,
+            child_sessions: vec![],
+            barrier_command_id: "barrier-1".into(),
+            expected: cut,
+        };
+        let event_gate = gate.clone();
+        let request_gate = mutation.clone();
+        let attempt = request.clone();
+        assert!(matches!(
+            relay
+                .write(
+                    move |state| crate::worker_runtime::unix::try_accept_quiesce(
+                        state,
+                        &event_gate,
+                        &request_gate,
+                        attempt
+                    )
+                )
+                .await,
+            crate::worker_runtime::unix::QuiesceAttempt::DrainMore
+        ));
+        release.send(()).unwrap();
+        let result = tokio::time::timeout(Duration::from_secs(5), started)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        let decision = relay
+            .write(move |state| {
+                crate::worker_runtime::unix::try_accept_quiesce(state, &gate, &mutation, request)
+            })
+            .await;
+        assert!(
+            matches!(decision, crate::worker_runtime::unix::QuiesceAttempt::Answer(answer, None) if matches!(*answer, crate::relay::RelayResponseBody::Error { error: crate::relay::RelayProtocolError { code: crate::relay::RelayErrorCode::InvalidState, .. } }))
+        );
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            stop(&service_guard.service, result["task_id"].as_str().unwrap()),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn quiescence_monitor_refuses_existing_barrier_and_closed_gate() {
+        let root = tempfile::tempdir().unwrap();
+        let relay = Arc::new(RelayCell::new(
+            crate::relay::DurableRelay::open(root.path(), "test-session", "test").unwrap(),
+        ));
+        let (tx, _rx) = mpsc::channel(1);
+        let service_guard = start_util_mcp_service(
+            root.path(),
+            root.path().into(),
+            std::env::vars().collect(),
+            HarnessKind::Codex,
+            relay.clone(),
+            tx,
+            &tokio::runtime::Handle::current(),
+        )
+        .unwrap();
+        let cut = relay
+            .write(|state| crate::relay::test_support::ready_checkpoint(state, "barrier-1"))
+            .await;
+        let args =
+            json!({"description":"refused", "command":"touch should-not-exist", "persistent":true});
+        assert!(
+            start(&service_guard.service, args.clone())
+                .unwrap_err()
+                .to_string()
+                .contains("checkpoint barrier is active")
+        );
+        let current = cut.clone();
+        assert!(
+            relay
+                .read(move |state| state.close_cut_refusal("barrier-1", &current).is_none())
+                .await
+        );
+        relay.mutation_gate.state.lock().unwrap().quiesced = true;
+        relay
+            .write(|state| state.set_quiesced_operation(Some("operation".into())))
+            .await;
+        assert!(
+            start(&service_guard.service, args)
+                .unwrap_err()
+                .to_string()
+                .contains("relay session is quiescing")
+        );
+        assert!(!root.path().join("should-not-exist").exists());
+        assert!(service_guard.service.monitors.lock().unwrap().is_empty());
+        assert!(
+            relay
+                .write(|state| state.register_monitor("late".into(), "late".into()))
+                .await
+                .is_err()
+        );
     }
 
     #[tokio::test]

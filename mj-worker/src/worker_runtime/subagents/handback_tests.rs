@@ -104,7 +104,7 @@ async fn pending_handback_check_withholds_publication_and_repeat_is_forwarded_wi
         excluded.subagent_kind = kind;
         assert!(
             excluded
-                .check_handback(&mut report("excluded"))
+                .check_handback(&mut report("excluded"), &None)
                 .await
                 .unwrap()
                 .is_none()
@@ -321,7 +321,9 @@ async fn slow_handback_glide_delivers_unchecked_and_consumes_check() {
     );
     let repeat_endpoint = endpoint.clone();
     let repeat = mj_core::runtime::spawn(async move {
-        repeat_endpoint.check_handback(&mut report("repeat")).await
+        repeat_endpoint
+            .check_handback(&mut report("repeat"), &None)
+            .await
     });
     wait_for("the consumed check", || repeat.is_finished()).await;
     assert!(repeat.await.unwrap().unwrap().is_none());

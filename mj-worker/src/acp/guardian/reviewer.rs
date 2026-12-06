@@ -351,7 +351,7 @@ impl Guardian {
     pub(in crate::acp) fn record_settled_review(
         &self,
         review: PriorGuardianReview,
-        journal: mpsc::Permit<'_, RuntimeEvent>,
+        journal: crate::runtime_event_channel::RuntimeEventPermit<'_>,
     ) -> bool {
         let denied = review.outcome == Outcome::Deny;
         self.record_escalated_review(review, journal);
@@ -361,7 +361,7 @@ impl Guardian {
     pub(in crate::acp) fn record_escalated_review(
         &self,
         review: PriorGuardianReview,
-        journal: mpsc::Permit<'_, RuntimeEvent>,
+        journal: crate::runtime_event_channel::RuntimeEventPermit<'_>,
     ) {
         self.spec
             .turn_context

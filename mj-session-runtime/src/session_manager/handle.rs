@@ -1,10 +1,21 @@
 use super::*;
 
-#[derive(Clone, Debug)]
 pub struct FinalSyncReceipt {
+    pub sync_exclusion: mj_core::recovery_gate::ProjectMemorySyncGuard,
     pub generation: i64,
     pub worker_fields_ordinal: u64,
     pub published_at_ms: i64,
+}
+
+impl std::fmt::Debug for FinalSyncReceipt {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("FinalSyncReceipt")
+            .field("generation", &self.generation)
+            .field("worker_fields_ordinal", &self.worker_fields_ordinal)
+            .field("published_at_ms", &self.published_at_ms)
+            .finish_non_exhaustive()
+    }
 }
 
 #[derive(Clone)]

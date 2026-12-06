@@ -31,7 +31,7 @@ pub(crate) async fn handle_request(
     harness_preparation: Option<mj_core::relay::HarnessPreparation>,
 ) -> Result<RelayResponseEnvelope> {
     let empty_drain = is_empty_drain(relay, &envelope);
-    handle_request_with_gate(relay, envelope, harness_preparation, empty_drain).await
+    handle_request_with_gate(relay, envelope, harness_preparation, empty_drain, None).await
 }
 
 pub(super) async fn live_sync_response(
@@ -176,10 +176,18 @@ pub(crate) async fn handle_request_with_gate(
     envelope: RelayRequestEnvelope,
     harness_preparation: Option<mj_core::relay::HarnessPreparation>,
     empty_drain: bool,
+    mutation_guard: Option<Arc<crate::relay::RequestMutationGuard>>,
 ) -> Result<RelayResponseEnvelope> {
     let started = std::time::Instant::now();
     let method = envelope.request.method_name();
     if empty_drain {
+        if relay.read(|relay| relay.is_quiesced()).await {
+            return Ok(RelayResponseEnvelope {
+                request_id: envelope.request_id,
+                protocol_version: envelope.protocol_version,
+                body: compaction_error(RelayErrorCode::InvalidState, "relay session is quiescing"),
+            });
+        }
         tracing::debug!(
             method,
             lock_wait_us = 0u64,
@@ -204,6 +212,7 @@ pub(crate) async fn handle_request_with_gate(
     let lock_started = std::time::Instant::now();
     let (lock_wait_us, raw, response, before, after) = relay
         .write(move |guard| {
+            let _mutation_guard = mutation_guard;
             let waited_us = lock_started.elapsed().as_micros() as u64;
             let before = guard.timing;
             match guard.take_raw_attach(&envelope, harness_preparation.clone()) {
@@ -373,6 +382,7 @@ pub(crate) fn compaction_error(code: RelayErrorCode, message: &str) -> RelayResp
 pub(crate) async fn elicitation_response(
     envelope: RelayRequestEnvelope,
     commands: Option<&mpsc::Sender<CommandRequest>>,
+    relay: &Arc<RelayCell>,
 ) -> RelayResponseEnvelope {
     let protocol_version = envelope.protocol_version;
     let request_id = envelope.request_id;
@@ -383,6 +393,13 @@ pub(crate) async fn elicitation_response(
     else {
         unreachable!("elicitation_response only serves form answers")
     };
+    if relay.read(|relay| relay.is_quiesced()).await {
+        return RelayResponseEnvelope {
+            request_id,
+            protocol_version,
+            body: compaction_error(RelayErrorCode::InvalidState, "relay session is quiescing"),
+        };
+    }
     let body = match commands {
         None => compaction_error(
             RelayErrorCode::InvalidState,
@@ -390,14 +407,36 @@ pub(crate) async fn elicitation_response(
         ),
         Some(commands) => {
             let (resolved, resolution) = tokio::sync::oneshot::channel();
-            match commands
-                .send(CommandRequest::ResolveElicitation {
-                    elicitation_id: elicitation_id.clone(),
-                    response,
-                    resolved,
-                })
-                .await
-            {
+            let admitted_id = elicitation_id.clone();
+            let permit = commands.clone().reserve_owned().await;
+            let accepted = match permit {
+                Ok(permit) => {
+                    relay
+                        .write(move |relay| {
+                            if relay.is_quiesced() {
+                                return Err((
+                                    RelayErrorCode::InvalidState,
+                                    "relay session is quiescing".to_owned(),
+                                ));
+                            }
+                            relay.spoil_checkpoint_cut().map_err(|error| {
+                                (RelayErrorCode::Internal, format!("{error:#}"))
+                            })?;
+                            permit.send(CommandRequest::ResolveElicitation {
+                                elicitation_id: admitted_id,
+                                response,
+                                resolved,
+                            });
+                            Ok(())
+                        })
+                        .await
+                }
+                Err(_) => Err((
+                    RelayErrorCode::Internal,
+                    "ACP runtime stopped before accepting the elicitation answer".to_owned(),
+                )),
+            };
+            match accepted {
                 Ok(()) => match resolution.await {
                     Ok(Ok(())) => RelayResponseBody::Ok {
                         payload: RelayResponsePayload::ElicitationResolved { elicitation_id },
@@ -408,10 +447,7 @@ pub(crate) async fn elicitation_response(
                         "ACP runtime stopped before resolving the elicitation",
                     ),
                 },
-                Err(_) => compaction_error(
-                    RelayErrorCode::Internal,
-                    "ACP runtime stopped before accepting the elicitation answer",
-                ),
+                Err((code, message)) => compaction_error(code, &message),
             }
         }
     };
@@ -432,65 +468,81 @@ pub(crate) async fn background_task_stop_response(
     let RelayRequest::StopBackgroundTask { background_task_id } = envelope.request else {
         unreachable!("background_task_stop_response only serves task stops")
     };
-    let task_id = background_task_id.clone();
-    let target = relay
-        .write(move |relay| relay.background_task_stop_target(&task_id))
-        .await;
-    let body = match (commands, target) {
-        (None, _) => compaction_error(
-            RelayErrorCode::InvalidState,
-            "session is closed; no ACP runtime can stop the background task",
-        ),
-        (_, Err(error)) => compaction_error(RelayErrorCode::InvalidState, &format!("{error:#}")),
-        (Some(commands), Ok(target)) => {
-            // The relay expects the adapter's acknowledgement once a Claude
-            // stop is requested; forget it if the stop never gets there.
-            let claude_task_id = match &target {
-                mj_core::relay::BackgroundTaskStopTarget::AirAsyncTask {
-                    session_id,
-                    task_id,
-                } => Some((session_id.clone(), task_id.clone())),
-                _ => None,
-            };
-            let stop_not_sent = || async {
-                if let Some((session_id, task_id)) = claude_task_id.clone() {
-                    relay
-                        .write(move |relay| relay.claude_stop_not_sent(&session_id, &task_id))
-                        .await;
-                }
-            };
-            let (resolved, resolution) = tokio::sync::oneshot::channel();
-            match commands
-                .send(CommandRequest::StopBackgroundTask { target, resolved })
-                .await
-            {
-                Ok(()) => match resolution.await {
-                    Ok(Ok(())) => RelayResponseBody::Ok {
-                        payload: RelayResponsePayload::BackgroundTaskStopRequested {
-                            background_task_id,
+    if relay.read(|relay| relay.is_quiesced()).await {
+        return RelayResponseEnvelope {
+            request_id,
+            protocol_version,
+            body: compaction_error(RelayErrorCode::InvalidState, "relay session is quiescing"),
+        };
+    }
+    let body = if let Some(commands) = commands {
+        match commands.clone().reserve_owned().await {
+            Err(_) => compaction_error(
+                RelayErrorCode::Internal,
+                "ACP runtime stopped before accepting the background task stop",
+            ),
+            Ok(permit) => {
+                let task_id = background_task_id.clone();
+                let (resolved, resolution) = tokio::sync::oneshot::channel();
+                let admitted = relay
+                    .write(move |relay| -> Result<_> {
+                        anyhow::ensure!(!relay.is_quiesced(), "relay session is quiescing");
+                        let target = relay.background_task_stop_target(&task_id)?;
+                        let claude_task_id = match &target {
+                            mj_core::relay::BackgroundTaskStopTarget::AirAsyncTask {
+                                session_id,
+                                task_id,
+                            } => Some((session_id.clone(), task_id.clone())),
+                            _ => None,
+                        };
+                        if let Err(error) = relay.spoil_checkpoint_cut() {
+                            if let Some((session_id, task_id)) = &claude_task_id {
+                                relay.claude_stop_not_sent(session_id, task_id);
+                            }
+                            return Err(error);
+                        }
+                        permit.send(CommandRequest::StopBackgroundTask { target, resolved });
+                        Ok(claude_task_id)
+                    })
+                    .await;
+                match admitted {
+                    Err(error) => {
+                        compaction_error(RelayErrorCode::InvalidState, &format!("{error:#}"))
+                    }
+                    Ok(claude_task_id) => match resolution.await {
+                        Ok(Ok(())) => RelayResponseBody::Ok {
+                            payload: RelayResponsePayload::BackgroundTaskStopRequested {
+                                background_task_id,
+                            },
                         },
+                        other => {
+                            if let Some((session_id, task_id)) = claude_task_id {
+                                relay
+                                    .write(move |relay| {
+                                        relay.claude_stop_not_sent(&session_id, &task_id)
+                                    })
+                                    .await;
+                            }
+                            match other {
+                                Ok(Err(message)) => {
+                                    compaction_error(RelayErrorCode::InvalidState, &message)
+                                }
+                                Err(_) => compaction_error(
+                                    RelayErrorCode::Internal,
+                                    "ACP runtime stopped before resolving the background task stop",
+                                ),
+                                Ok(Ok(())) => unreachable!(),
+                            }
+                        }
                     },
-                    Ok(Err(message)) => {
-                        stop_not_sent().await;
-                        compaction_error(RelayErrorCode::InvalidState, &message)
-                    }
-                    Err(_) => {
-                        stop_not_sent().await;
-                        compaction_error(
-                            RelayErrorCode::Internal,
-                            "ACP runtime stopped before resolving the background task stop",
-                        )
-                    }
-                },
-                Err(_) => {
-                    stop_not_sent().await;
-                    compaction_error(
-                        RelayErrorCode::Internal,
-                        "ACP runtime stopped before accepting the background task stop",
-                    )
                 }
             }
         }
+    } else {
+        compaction_error(
+            RelayErrorCode::InvalidState,
+            "session is closed; no ACP runtime can stop the background task",
+        )
     };
     RelayResponseEnvelope {
         request_id,
@@ -710,23 +762,21 @@ pub(super) async fn project_memory_response(
     session_id: &str,
     tools: mj_core::activity::ToolsInFlight,
     cancel: CancellationToken,
+    mutation_guard: Option<Arc<crate::relay::RequestMutationGuard>>,
 ) -> Option<RelayResponseEnvelope> {
     let body = {
         let request = envelope.request.clone();
         let request_id = envelope.request_id.clone();
         let protocol_version = envelope.protocol_version;
         let mut connection_transfer = std::mem::take(transfer);
-        let mutates_memory = matches!(
-            &request,
+        let mutates_memory = match &request {
             RelayRequest::InstallProjectMemorySnapshot { .. }
-                | RelayRequest::ReplaceProjectMemoryTree { .. }
-                | RelayRequest::ProjectMemoryTransfer {
-                    action: mj_core::relay::ProjectMemoryTransferAction::CommitUpload { .. }
-                }
-                | RelayRequest::ProjectMemoryTransfer {
-                    action: mj_core::relay::ProjectMemoryTransferAction::BeginTurnSnapshot { .. }
-                }
-        );
+            | RelayRequest::ReplaceProjectMemoryTree { .. } => true,
+            RelayRequest::ProjectMemoryTransfer { action } => {
+                crate::relay::project_memory_transfer_mutates(action)
+            }
+            _ => false,
+        };
         #[cfg(test)]
         endpoint.io_requested.notify_one();
         #[cfg(test)]
@@ -735,6 +785,7 @@ pub(super) async fn project_memory_response(
         let io_span = tracing::info_span!("project_memory_io", %session_id, operation = request.method_name());
         let result =
             run_serialized_project_memory_io(&endpoint.io, &cancel, mutates_memory, move || {
+                let _guard = mutation_guard;
                 #[cfg(test)]
                 if let Some(block) = io_block {
                     block.started.notify_one();
@@ -1400,14 +1451,19 @@ pub(crate) async fn write_response(
     writer: &mut tokio::net::unix::OwnedWriteHalf,
     response: &RelayResponseEnvelope,
 ) -> Result<()> {
+    let encoded = encode_response(response)?;
+    writer.write_all(&encoded).await?;
+    writer.flush().await?;
+    Ok(())
+}
+
+fn encode_response(response: &RelayResponseEnvelope) -> Result<Vec<u8>> {
     let mut encoded = serde_json::to_vec(response)?;
     if encoded.len().saturating_add(1) > mj_core::relay::MAX_FRAME_BYTES {
         bail!("relay response frame is too large");
     }
     encoded.push(b'\n');
-    writer.write_all(&encoded).await?;
-    writer.flush().await?;
-    Ok(())
+    Ok(encoded)
 }
 
 /// Protocol rejections are ordinary responses rather than Rust errors, so
@@ -1420,6 +1476,36 @@ pub(crate) async fn write_logged_response(
     session_id: &str,
     operation: &str,
 ) -> Result<()> {
+    log_response_error(response, session_id, operation);
+    write_response(writer, response).await
+}
+
+pub(crate) fn try_write_logged_response(
+    writer: &tokio::net::unix::OwnedWriteHalf,
+    response: &RelayResponseEnvelope,
+    session_id: &str,
+    operation: &str,
+) -> Result<bool> {
+    log_response_error(response, session_id, operation);
+    let encoded = encode_response(response)?;
+    let mut written = 0;
+    while written < encoded.len() {
+        match writer.try_write(&encoded[written..]) {
+            Ok(0) => bail!("peer closed relay connection before accepting {operation} reply"),
+            Ok(count) => written += count,
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                tracing::warn!(%session_id, %operation, request_id = %response.request_id,
+                    written, total = encoded.len(), "relay reply blocked by peer");
+                return Ok(false);
+            }
+            Err(error) => return Err(error.into()),
+        }
+    }
+    Ok(true)
+}
+
+fn log_response_error(response: &RelayResponseEnvelope, session_id: &str, operation: &str) {
     if let RelayResponseBody::Error { error } = &response.body {
         tracing::warn!(
             %session_id,
@@ -1432,7 +1518,6 @@ pub(crate) async fn write_logged_response(
             "relay request returned an error"
         );
     }
-    write_response(writer, response).await
 }
 
 fn internal_relay_error(error: anyhow::Error) -> RelayProtocolError {
@@ -1447,6 +1532,59 @@ fn internal_relay_error(error: anyhow::Error) -> RelayProtocolError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn stop_background_task_rolls_back_claude_ack_when_cut_replay_fails() {
+        let root = tempfile::tempdir().unwrap();
+        let mut durable =
+            DurableRelay::open(root.path(), "018f9dd2-a3b4-7c8d-9000-123456789abc", "1.0.0")
+                .unwrap();
+        durable.set_harness_turn_policy(crate::relay::HarnessTurnPolicy::ClaudeAdapter);
+        durable.set_background_work_policy(crate::relay::BackgroundWorkPolicy::AirTasks);
+        durable
+            .air_task_changed(
+                "root".into(),
+                crate::acp::AirTaskUpdate::Spawned {
+                    task_id: "sleeper".into(),
+                    description: "sleeper".into(),
+                    can_stop: true,
+                },
+            )
+            .unwrap();
+        crate::relay::test_support::ready_checkpoint(&mut durable, "barrier-1");
+        durable
+            .record_observation(RelayObservation::Warning {
+                message: "held".into(),
+            })
+            .unwrap();
+        durable.inject_commit_write_fault();
+        let relay = Arc::new(RelayCell::new(durable));
+        let (commands, mut received) = mpsc::channel(1);
+        let answer = background_task_stop_response(
+            crate::relay::test_support::relay_request(
+                "stop",
+                RelayRequest::StopBackgroundTask {
+                    background_task_id: "air:4:root:sleeper".into(),
+                },
+            ),
+            Some(&commands),
+            &relay,
+        )
+        .await;
+        let RelayResponseBody::Error { error } = answer.body else {
+            panic!("failed replay must reject the stop");
+        };
+        assert!(
+            error.message.contains("injected write failure"),
+            "{error:?}"
+        );
+        assert!(received.try_recv().is_err());
+        assert!(
+            !relay
+                .write(|state| crate::relay::test_support::consume_test_claude_stop(state, "root"))
+                .await
+        );
+    }
 
     // Hard-won: 1e7e59c0d: snapshot recovery could overwrite a foreground tool's edit.
     #[test]
