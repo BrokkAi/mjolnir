@@ -1610,8 +1610,8 @@ fn installed_checkpoint_gate_reopens_and_checks_sha() {
     );
 }
 #[cfg(unix)]
-#[tokio::test]
-async fn workspace_lease_blocks_prompts_and_releases_without_advancing_recovery() {
+#[test]
+fn workspace_lease_blocks_prompts_and_releases_without_advancing_recovery() {
     if std::env::var_os(LATCH_TEST_CHILD).is_none() {
         let directory = tempfile::tempdir().unwrap();
         let name = format!(
@@ -1646,92 +1646,99 @@ async fn workspace_lease_blocks_prompts_and_releases_without_advancing_recovery(
         );
         return;
     }
-    let _writer = crate::database::install_isolated_test_writer();
-    let root = tempfile::tempdir().unwrap();
-    let (_channels, handle, mut relay, barrier, _cursor) =
-        latch_a_live_checkpoint(root.path(), None, ReleaseSupport::Supported, false).await;
-    relay
-        .connection_mut()
-        .submit(
-            new_command_id("release-initial").unwrap(),
-            RelayCommand::ReleaseCheckpoint {
-                barrier_command_id: barrier,
-            },
-        )
-        .await
-        .unwrap();
-    relay.release();
-    wait_until_the_actor_serves_again(&handle).await;
-    let before = handle
-        .view()
-        .snapshot
-        .unwrap()
-        .operational
-        .recovery_floor_ordinal;
-    let mut workspace = IdleWorkspaceLease::acquire(
-        &crate::controller::test_support::session_admission(handle.session_id()),
-        &handle,
-        HarnessKind::Codex,
-    )
-    .await
-    .unwrap();
-    workspace.verify().await.unwrap();
-    drop(workspace);
-    wait_until_the_actor_serves_again(&handle).await;
-    assert!(
-        handle
-            .view()
-            .snapshot
-            .unwrap()
-            .operational
-            .checkpoint_barrier
-            .is_none()
-    );
-    let mut workspace = IdleWorkspaceLease::acquire(
-        &crate::controller::test_support::session_admission(handle.session_id()),
-        &handle,
-        HarnessKind::Codex,
-    )
-    .await
-    .unwrap();
-    let submitting = handle.clone();
-    let mut prompt = mj_core::runtime::spawn(async move {
-        submitting
-            .submit(
-                new_command_id("after-write").unwrap(),
-                RelayCommand::Prompt {
-                    prompt: vec![ContentBlock::Text(TextContent::new("go"))],
-                },
+    let runtime = mj_core::runtime::daemon_runtime_builder(1).build().unwrap();
+    runtime.block_on(async {
+        mj_core::runtime::spawn(async {
+            let _writer = crate::database::install_isolated_test_writer();
+            let root = tempfile::tempdir().unwrap();
+            let (_channels, handle, mut relay, barrier, _cursor) =
+                latch_a_live_checkpoint(root.path(), None, ReleaseSupport::Supported, false).await;
+            relay
+                .connection_mut()
+                .submit(
+                    new_command_id("release-initial").unwrap(),
+                    RelayCommand::ReleaseCheckpoint {
+                        barrier_command_id: barrier,
+                    },
+                )
+                .await
+                .unwrap();
+            relay.release();
+            wait_until_the_actor_serves_again(&handle).await;
+            let before = handle
+                .view()
+                .snapshot
+                .unwrap()
+                .operational
+                .recovery_floor_ordinal;
+            let mut workspace = IdleWorkspaceLease::acquire(
+                &crate::controller::test_support::session_admission(handle.session_id()),
+                &handle,
+                HarnessKind::Codex,
             )
             .await
-    });
-    assert!(
-        tokio::time::timeout(Duration::from_millis(50), &mut prompt)
+            .unwrap();
+            workspace.verify().await.unwrap();
+            drop(workspace);
+            wait_until_the_actor_serves_again(&handle).await;
+            assert!(
+                handle
+                    .view()
+                    .snapshot
+                    .unwrap()
+                    .operational
+                    .checkpoint_barrier
+                    .is_none()
+            );
+            let mut workspace = IdleWorkspaceLease::acquire(
+                &crate::controller::test_support::session_admission(handle.session_id()),
+                &handle,
+                HarnessKind::Codex,
+            )
             .await
-            .is_err(),
-        "prompt must wait for the workspace owner"
-    );
-    workspace.verify().await.unwrap();
-    workspace.release().await.unwrap();
-    tokio::time::timeout(Duration::from_secs(10), prompt)
+            .unwrap();
+            let submitting = handle.clone();
+            let mut prompt = mj_core::runtime::spawn(async move {
+                submitting
+                    .submit(
+                        new_command_id("after-write").unwrap(),
+                        RelayCommand::Prompt {
+                            prompt: vec![ContentBlock::Text(TextContent::new("go"))],
+                        },
+                    )
+                    .await
+            });
+            assert!(
+                tokio::time::timeout(Duration::from_millis(50), &mut prompt)
+                    .await
+                    .is_err(),
+                "prompt must wait for the workspace owner"
+            );
+            workspace.verify().await.unwrap();
+            workspace.release().await.unwrap();
+            tokio::time::timeout(Duration::from_secs(10), prompt)
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap();
+            wait_until_the_actor_serves_again(&handle).await;
+            let after = handle.view().snapshot.unwrap();
+            assert!(after.operational.checkpoint_barrier.is_none());
+            assert_eq!(after.operational.recovery_floor_ordinal, before);
+            assert!(
+                IdleWorkspaceLease::acquire(
+                    &crate::controller::test_support::session_admission(handle.session_id()),
+                    &handle,
+                    HarnessKind::Codex
+                )
+                .await
+                .is_err(),
+                "a queued or running prompt must prevent file injection"
+            );
+        })
         .await
-        .unwrap()
-        .unwrap()
         .unwrap();
-    wait_until_the_actor_serves_again(&handle).await;
-    let after = handle.view().snapshot.unwrap();
-    assert!(after.operational.checkpoint_barrier.is_none());
-    assert_eq!(after.operational.recovery_floor_ordinal, before);
-    assert!(
-        IdleWorkspaceLease::acquire(
-            &crate::controller::test_support::session_admission(handle.session_id()),
-            &handle,
-            HarnessKind::Codex
-        )
-        .await
-        .is_err(),
-        "a queued or running prompt must prevent file injection"
-    );
+    });
 }
 
 #[cfg(unix)]
@@ -1805,7 +1812,7 @@ for line in sys.stdin:
     else:
         child.stdin.write(line); child.stdin.flush(); continue
     with output_lock:
-        print(json.dumps({'request_id':req['request_id'],'protocol_version':105,'result':'ok','payload':payload}),flush=True)
+        print(json.dumps({'request_id':req['request_id'],'protocol_version':req['protocol_version'],'result':'ok','payload':payload}),flush=True)
 "#).unwrap();
     let executable = std::env::current_exe().unwrap();
     let proxy = format!("python3 -u '{}' '{}' '{}'", peer.display(), executable.display(), relay_root.display());
@@ -2098,8 +2105,11 @@ fn in_close_cut_child(test_name: &str, late_write: &str) -> bool {
         test_name,
         "an_automatic_restart_stands_down_instead_of_cancelling_a_running_turn"
             | "a_failed_final_sync_returns_the_session_to_running_and_releases_its_barrier"
+            | "restart_session_worker_uses_restart_admission_and_busy_refusal"
             | "suspended_archive_serializes_compact_tool_and_terminal_bodies"
     );
+    let needs_worker_binary =
+        test_name == "restart_session_worker_uses_restart_admission_and_busy_refusal";
     let test_name = format!(
         "{}::{test_name}",
         module_path!()
@@ -2116,6 +2126,11 @@ fn in_close_cut_child(test_name: &str, late_write: &str) -> bool {
             mj_core::relay::RELAY_PROTOCOL_VERSION.to_string(),
         );
     }
+    if needs_worker_binary {
+        let worker = directory.path().join("worker-source");
+        std::fs::write(&worker, mj_core::worker_build::worker_build_stamp()).unwrap();
+        test = test.env("MJ_WORKER_BINARY", worker);
+    }
     test.run();
     false
 }
@@ -2124,6 +2139,8 @@ fn in_close_cut_child(test_name: &str, late_write: &str) -> bool {
 #[derive(Default)]
 struct RestartCheckpointExecutor {
     purposes: std::sync::Mutex<Vec<String>>,
+    end_resumable_labels: std::sync::Mutex<Vec<&'static str>>,
+    succeed_harness_prepare: bool,
     archive_directory: PathBuf,
 }
 
@@ -2131,6 +2148,10 @@ struct RestartCheckpointExecutor {
 impl RestartCheckpointExecutor {
     fn purposes(&self) -> Vec<String> {
         self.purposes.lock().unwrap().clone()
+    }
+
+    fn end_resumable_labels(&self) -> Vec<&'static str> {
+        self.end_resumable_labels.lock().unwrap().clone()
     }
 }
 
@@ -2161,7 +2182,19 @@ impl CommandExecutor for RestartCheckpointExecutor {
 
     fn execute(&self, command: &CommandSpec) -> Result<CommandOutput> {
         self.purposes.lock().unwrap().push(command.purpose.clone());
+        if self.succeed_harness_prepare && command.purpose == "prepare exact managed harness" {
+            return Ok(CommandOutput {
+                status: 0,
+                stdout: Vec::new(),
+                stderr: Vec::new(),
+            });
+        }
         targets::ProcessExecutor.execute(command)
+    }
+
+    fn end_resumable_work(&self, label: &'static str) -> Result<()> {
+        self.end_resumable_labels.lock().unwrap().push(label);
+        Ok(())
     }
 
     fn execute_with_stdin(
@@ -2561,6 +2594,190 @@ async fn restart_retains_an_error_session_when_worker_is_unavailable() {
         }),
         "failed Restart must retain the target: {purposes:?}"
     );
+}
+
+// Hard-won: #1769: `mj restart` refused busy workers with suspend-upgrade wording
+// and reused suspend's swap admission label.
+#[cfg(unix)]
+#[tokio::test]
+async fn restart_session_worker_uses_restart_admission_and_busy_refusal() {
+    if !in_close_cut_child(
+        "restart_session_worker_uses_restart_admission_and_busy_refusal",
+        LATE_HARNESS_NOTIFICATION,
+    ) {
+        return;
+    }
+    let _writer = crate::database::install_isolated_test_writer();
+    let (mut controller, channels, handle) =
+        close_cut_controller_with(SessionState::Running, false).await;
+    wait_until_the_actor_serves_again(&handle).await;
+    let data_directory = PathBuf::from(std::env::var_os("MJ_DATA_DIR").unwrap());
+    let project_directory = data_directory.join("project");
+    std::fs::create_dir_all(&project_directory).unwrap();
+    let session = controller
+        .state
+        .sessions
+        .get_mut(LATCH_RELAY_SESSION)
+        .unwrap();
+    session.project_directory = Some(project_directory);
+    crate::database::save_session(session).unwrap();
+    let admission = crate::controller::test_support::session_admission(LATCH_RELAY_SESSION);
+
+    // Keep the stand-in worker non-idle while execution stays idle so the
+    // interrupt path reaches the busy refusal without waiting on CancelTurn.
+    let mut barrier_lease = handle.lease_connection(&admission).await.unwrap();
+    let barrier_id = crate::session_manager::new_command_id("checkpoint").unwrap();
+    barrier_lease
+        .connection_mut()
+        .submit(
+            barrier_id.clone(),
+            RelayCommand::BeginCheckpoint {
+                reason: None,
+                preserves_uncertain_steering: false,
+            },
+        )
+        .await
+        .unwrap();
+    wait_for_checkpoint_barrier(
+        barrier_lease.connection_mut(),
+        LATCH_RELAY_SESSION,
+        &barrier_id,
+        CHECKPOINT_BARRIER_TIMEOUT,
+        BarrierBusyPolicy::InterruptWhileRunning,
+        controller.state.sessions[LATCH_RELAY_SESSION].harness_kind,
+    )
+    .await
+    .unwrap();
+    barrier_lease.release();
+
+    let executor = RestartCheckpointExecutor {
+        succeed_harness_prepare: true,
+        ..Default::default()
+    };
+    let restart_error = controller
+        .restart_session_worker(
+            &admission,
+            LATCH_RELAY_SESSION,
+            &executor,
+            &channels.control,
+            true,
+            || panic!("busy worker must not accept restart"),
+        )
+        .await
+        .expect_err("busy worker must refuse restart");
+    let restart_refusal = mj_core::refusal::Refusal::of(&restart_error)
+        .unwrap_or_else(|| panic!("busy restart must return a typed refusal: {restart_error:#}"));
+    assert_eq!(
+        restart_refusal.kind(),
+        mj_core::refusal::RefusalKind::Precondition
+    );
+    assert!(
+        restart_refusal
+            .message()
+            .contains("cannot restart session worker: worker is not idle"),
+        "{}",
+        restart_refusal.message()
+    );
+    assert!(
+        restart_refusal.message().contains(&format!(
+            "mj interrupt-turn --session {LATCH_RELAY_SESSION}"
+        )),
+        "{}",
+        restart_refusal.message()
+    );
+    assert!(
+        restart_refusal
+            .message()
+            .contains(&format!("mj restart --session {LATCH_RELAY_SESSION}")),
+        "{}",
+        restart_refusal.message()
+    );
+    assert!(
+        !restart_refusal.message().contains("suspend")
+            && !restart_refusal.message().contains("upgrade older worker"),
+        "{}",
+        restart_refusal.message()
+    );
+    assert_eq!(
+        executor.end_resumable_labels(),
+        vec!["prepare worker restart"]
+    );
+
+    // Hold the session lease across an interrupt=false restart call so the
+    // caller pauses inside idle acquisition while holding the swap admission.
+    let held_lease = handle.lease_connection(&admission).await.unwrap();
+    let swap_check = controller.restart_session_worker(
+        &admission,
+        LATCH_RELAY_SESSION,
+        &executor,
+        &channels.control,
+        false,
+        || panic!("busy worker must not accept restart"),
+    );
+    tokio::pin!(swap_check);
+    let mut saw_restart_swap = false;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    while tokio::time::Instant::now() < deadline {
+        tokio::select! {
+            result = &mut swap_check => {
+                panic!("restart returned before the held lease was dropped: {result:?}");
+            }
+            () = tokio::time::sleep(Duration::from_millis(10)) => {
+                let labels = crate::upgrade::active_labels();
+                if labels.iter().any(|label| label == "worker swap for restart") {
+                    assert!(
+                        !labels.iter().any(|label| label == "worker swap for suspend"),
+                        "restart must not reuse suspend's swap admission label: {labels:?}"
+                    );
+                    saw_restart_swap = true;
+                    break;
+                }
+            }
+        }
+    }
+    assert!(
+        saw_restart_swap,
+        "restart never acquired the restart swap admission label"
+    );
+    held_lease.release();
+    let deferred = swap_check
+        .await
+        .expect_err("non-interrupt restart over a busy worker must defer");
+    assert!(checkpoint_was_deferred(&deferred), "{deferred:#}");
+
+    let suspend_error = crate::worker_lifecycle::run_admitted(
+        &admission,
+        LATCH_RELAY_SESSION,
+        controller.upgrade_session_worker_for_suspend(
+            &admission,
+            LATCH_RELAY_SESSION,
+            &executor,
+            &channels.control,
+            true,
+            || panic!("busy worker must not accept suspend upgrade"),
+        ),
+    )
+    .await
+    .expect_err("busy worker must refuse suspend upgrade");
+    let suspend_refusal = mj_core::refusal::Refusal::of(&suspend_error).unwrap_or_else(|| {
+        panic!("busy suspend upgrade must return a typed refusal: {suspend_error:#}")
+    });
+    assert!(
+        suspend_refusal
+            .message()
+            .contains("cannot upgrade older worker before suspend: worker is not idle"),
+        "{}",
+        suspend_refusal.message()
+    );
+    assert_eq!(
+        executor.end_resumable_labels(),
+        vec![
+            "prepare worker restart",
+            "prepare worker restart",
+            "prepare worker upgrade for suspend",
+        ]
+    );
+    channels.shutdown.shutdown().await.unwrap();
 }
 
 // A failed final sync must give the running session its connection and sync slot back.

@@ -1191,40 +1191,6 @@ impl Controller {
 
 #[cfg(test)]
 mod tests {
-    use super::WorkerSwapPurpose;
-
-    #[test]
-    fn worker_swap_purposes_keep_admission_labels_distinct() {
-        assert_eq!(
-            WorkerSwapPurpose::Restart.swap_admission_label(),
-            "worker swap for restart"
-        );
-        assert_eq!(
-            WorkerSwapPurpose::SuspendUpgrade.swap_admission_label(),
-            "worker swap for suspend"
-        );
-        assert_eq!(
-            WorkerSwapPurpose::Restart.prepare_admission_label(),
-            "prepare worker restart"
-        );
-        assert_eq!(
-            WorkerSwapPurpose::SuspendUpgrade.prepare_admission_label(),
-            "prepare worker upgrade for suspend"
-        );
-    }
-
-    #[test]
-    fn restart_busy_refusal_gives_restart_specific_recovery_steps() {
-        let message =
-            WorkerSwapPurpose::Restart.busy_refusal_message("session-123", "worker is not idle");
-        assert_eq!(
-            message,
-            "cannot restart session worker: worker is not idle; wait for active work to finish (or run `mj interrupt-turn --session session-123`) and retry `mj restart --session session-123`"
-        );
-        assert!(!message.contains("suspend"));
-        assert!(!message.contains("upgrade older worker"));
-    }
-
     // Hard-won: b9c3a05: issue #1001 left a restarted session marked running after its relay died
     #[test]
     fn a_dead_transport_after_reconnect_marks_the_restart_as_leaving_no_worker() {

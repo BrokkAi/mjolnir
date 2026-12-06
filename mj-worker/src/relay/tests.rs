@@ -11186,14 +11186,31 @@ fn mailbox_wake_waits_for_checkpoint_close_and_cancellation() {
         },
     );
     let event = mailbox_fixture_event("barrier-wake-event", true);
-    submit_relay(
-        &mut relay,
-        "barrier-wake-event-command",
-        RelayCommand::DeliverMailboxEvent {
-            event: event.clone(),
+    let refused = relay.handle(relay_request(
+        "request-barrier-wake-event-command",
+        RelayRequest::Submit {
+            command_id: "barrier-wake-event-command".into(),
+            command: RelayCommand::DeliverMailboxEvent {
+                event: event.clone(),
+            },
         },
+    ));
+    assert!(
+        matches!(
+            refused.body,
+            RelayResponseBody::Error {
+                error: RelayProtocolError {
+                    code: RelayErrorCode::InvalidState,
+                    retryable: true,
+                    ref message,
+                    ..
+                }
+            } if message.contains("checkpoint barrier")
+        ),
+        "expected retryable barrier refusal, got {:?}",
+        refused.body
     );
-    assert!(relay.snapshot.pending_mailbox_events.contains(&event));
+    assert!(!relay.snapshot.pending_mailbox_events.contains(&event));
     assert!(
         !relay
             .snapshot
@@ -11228,6 +11245,63 @@ fn mailbox_wake_waits_for_checkpoint_close_and_cancellation() {
             .dispatches
             .values()
             .any(|dispatch| matches!(&dispatch.command, RelayCommand::MailboxWake { .. }))
+    );
+
+    // Releasing the checkpoint barrier allows the durable outbox retry to land and wake.
+    let retry_root = tempfile::tempdir().unwrap();
+    let mut retry_relay = DurableRelay::open(retry_root.path(), SESSION, "test").unwrap();
+    retry_relay
+        .record_observation(RelayObservation::SessionConfigured {
+            config_options: Vec::new(),
+        })
+        .unwrap();
+    submit_relay(
+        &mut retry_relay,
+        "retry-checkpoint",
+        RelayCommand::BeginCheckpoint {
+            reason: None,
+            preserves_uncertain_steering: false,
+        },
+    );
+    let retry_refused = retry_relay.handle(relay_request(
+        "request-retry-wake-event-command",
+        RelayRequest::Submit {
+            command_id: "retry-wake-event-command".into(),
+            command: RelayCommand::DeliverMailboxEvent {
+                event: event.clone(),
+            },
+        },
+    ));
+    assert!(matches!(
+        retry_refused.body,
+        RelayResponseBody::Error {
+            error: RelayProtocolError {
+                code: RelayErrorCode::InvalidState,
+                retryable: true,
+                ..
+            }
+        }
+    ));
+    let _ = crate::relay::test_support::ready_checkpoint(&mut retry_relay, "retry-checkpoint");
+    submit_relay(
+        &mut retry_relay,
+        "retry-release",
+        RelayCommand::ReleaseCheckpoint {
+            barrier_command_id: "retry-checkpoint".into(),
+        },
+    );
+    let _ = retry_relay.claim_pending_commands(true).unwrap();
+    submit_relay(
+        &mut retry_relay,
+        "retry-wake-event-command",
+        RelayCommand::DeliverMailboxEvent {
+            event: event.clone(),
+        },
+    );
+    let claimed = retry_relay.claim_pending_commands(true).unwrap();
+    assert_eq!(claimed.len(), 1);
+    assert!(
+        matches!(&claimed[0].command, RelayCommand::MailboxWake { events } if events == &[event])
     );
 
     let cancel_root = tempfile::tempdir().unwrap();
