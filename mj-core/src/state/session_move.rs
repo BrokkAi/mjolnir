@@ -598,6 +598,7 @@ impl LegacyMoveOperation {
         MoveOperation {
             accepted_origins: Default::default(),
             quota_stop_reason: self.quota_stop_reason.clone(),
+            quota_completed_command_id: None,
             quota_continuation: self.quota_continuation,
             prepared_destination: self.prepared_destination.clone(),
             accepted_preparation: None,
@@ -955,6 +956,8 @@ pub struct MoveOperation {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quota_stop_reason: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quota_completed_command_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quota_continuation: Option<QuotaMoveContinuation>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prepared_destination: Option<PreparedMoveDestination>,
@@ -1038,6 +1041,8 @@ struct MoveOperationWire {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     quota_stop_reason: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    quota_completed_command_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     quota_continuation: Option<QuotaMoveContinuation>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     prepared_destination: Option<PreparedMoveDestination>,
@@ -1109,6 +1114,8 @@ struct MoveOperationSerialize<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     quota_stop_reason: &'a Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    quota_completed_command_id: &'a Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     quota_continuation: &'a Option<QuotaMoveContinuation>,
     #[serde(skip_serializing_if = "Option::is_none")]
     prepared_destination: &'a Option<PreparedMoveDestination>,
@@ -1176,6 +1183,7 @@ impl<'a> From<&'a MoveOperation> for MoveOperationSerialize<'a> {
         Self {
             accepted_origins: &op.accepted_origins,
             quota_stop_reason: &op.quota_stop_reason,
+            quota_completed_command_id: &op.quota_completed_command_id,
             quota_continuation: &op.quota_continuation,
             prepared_destination: &op.prepared_destination,
             accepted_preparation: &op.accepted_preparation,
@@ -1264,6 +1272,7 @@ impl TryFrom<MoveOperationWire> for MoveOperation {
         Ok(MoveOperation {
             accepted_origins: wire.accepted_origins,
             quota_stop_reason: wire.quota_stop_reason,
+            quota_completed_command_id: wire.quota_completed_command_id,
             quota_continuation: wire.quota_continuation,
             prepared_destination: wire.prepared_destination,
             accepted_preparation: wire.accepted_preparation,

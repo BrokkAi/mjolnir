@@ -147,31 +147,35 @@ fn quiesce_precheck(relay: &DurableRelay, request: &RelayRequest) -> Option<Rela
             } else {
                 relay.close_cut_refusal(barrier_command_id, expected)
             };
-            if complete {
-                if let Err(error) = mj_core::worker_suspend::validate_accepted_scope(
-                    relay.root(),
-                    operation,
-                    checkout,
-                    child_sessions,
-                    true,
-                ) {
-                    return Some(compaction_error(
-                        RelayErrorCode::Internal,
-                        &format!("{error:#}"),
-                    ));
+            match mj_core::state::source_cut_machine::quiescence(complete, refusal) {
+                mj_core::state::source_cut_machine::Quiescence::AlreadyComplete => {
+                    if let Err(error) = mj_core::worker_suspend::validate_accepted_scope(
+                        relay.root(),
+                        operation,
+                        checkout,
+                        child_sessions,
+                        true,
+                    ) {
+                        return Some(compaction_error(
+                            RelayErrorCode::Internal,
+                            &format!("{error:#}"),
+                        ));
+                    }
+                    Some(RelayResponseBody::Ok {
+                        payload: RelayResponsePayload::QuiesceAccepted,
+                    })
                 }
-                Some(RelayResponseBody::Ok {
-                    payload: RelayResponsePayload::QuiesceAccepted,
-                })
-            } else {
-                refusal.map(|message| RelayResponseBody::Error {
-                    error: RelayProtocolError {
-                        code: RelayErrorCode::InvalidState,
-                        message: message.into(),
-                        retryable: false,
-                        detail: None,
-                    },
-                })
+                mj_core::state::source_cut_machine::Quiescence::Refuse(message) => {
+                    Some(RelayResponseBody::Error {
+                        error: RelayProtocolError {
+                            code: RelayErrorCode::InvalidState,
+                            message: message.into(),
+                            retryable: false,
+                            detail: None,
+                        },
+                    })
+                }
+                mj_core::state::source_cut_machine::Quiescence::RequestStop => None,
             }
         }
     }

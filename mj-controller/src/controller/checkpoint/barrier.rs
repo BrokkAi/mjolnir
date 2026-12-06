@@ -224,20 +224,8 @@ fn validate_quota_move_recovery(
 fn quota_move_recovery(
     operational: &mj_core::relay::RelayOperationalState,
 ) -> Result<&mj_core::continuation::QuotaRecovery> {
-    let continuation = &operational.continuation;
-    let recovery = continuation
-        .quota_recovery
-        .as_ref()
-        .context("quota Move recovery was superseded")?;
-    ensure!(
-        !continuation.quota_suppressed
-            && !recovery.submitted
-            && continuation.user_command_id.as_deref() == Some(recovery.user_command_id.as_str())
-            && continuation.completed_command_id.as_deref()
-                == Some(recovery.completed_command_id.as_str()),
-        "quota Move recovery was superseded"
-    );
-    Ok(recovery)
+    mj_core::state::source_cut_machine::quota_recovery(operational)
+        .context("quota Move recovery was superseded")
 }
 
 #[cfg(test)]

@@ -9854,6 +9854,7 @@ esac
         let mut operation = mj_core::state::MoveOperation {
             accepted_origins: Default::default(),
             quota_stop_reason: None,
+            quota_completed_command_id: None,
             quota_continuation: None,
             prepared_destination: has_prepared_destination.then(|| {
                 let mut runtime = mj_core::state::TargetRuntimeSettings::from(
@@ -14675,6 +14676,7 @@ async fn retry_admission_reserves_only_the_matching_move_destination() {
     let operation = mj_core::state::MoveOperation {
         accepted_origins: Default::default(),
         quota_stop_reason: None,
+        quota_completed_command_id: None,
         quota_continuation: None,
         prepared_destination: None,
         accepted_preparation: None,
@@ -16266,6 +16268,7 @@ pub(super) fn retained_startup_test_move(
     mj_core::state::MoveOperation {
         accepted_origins: Default::default(),
         quota_stop_reason: None,
+        quota_completed_command_id: None,
         quota_continuation: None,
         prepared_destination: None,
         accepted_preparation: None,

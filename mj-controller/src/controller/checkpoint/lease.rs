@@ -34,6 +34,35 @@ pub(in crate::controller) enum ControllerRelayLease {
     Standalone(StandaloneSession),
 }
 
+/// Close the old cut before trusting stop records read after it.
+pub(in crate::controller) async fn close_checkpoint_barrier(
+    connection: &mut StandaloneSession,
+    expected_barrier: Option<&str>,
+) -> Result<(ManagedSessionSnapshot, bool)> {
+    let mut snapshot = connection.sync().await?;
+    let barrier = snapshot.operational.checkpoint_barrier.clone();
+    let matching = barrier
+        .as_deref()
+        .filter(|id| expected_barrier.is_none_or(|expected| *id == expected));
+    if let Some(id) = matching {
+        connection
+            .submit(
+                new_command_id("abandon-cut")?,
+                RelayCommand::ReleaseCheckpoint {
+                    barrier_command_id: id.to_owned(),
+                },
+            )
+            .await?;
+        snapshot = connection.sync().await?;
+        let closed = match expected_barrier {
+            Some(expected) => snapshot.operational.checkpoint_barrier.as_deref() != Some(expected),
+            None => snapshot.operational.checkpoint_barrier.is_none(),
+        };
+        return Ok((snapshot, closed));
+    }
+    Ok((snapshot, true))
+}
+
 impl ControllerRelayLease {
     /// The exclusively held connection. Only a latch phase, or an operation
     /// that deliberately holds its lease to the end, may use this.
@@ -120,6 +149,29 @@ impl ControllerRelayLease {
             }
         }
         Ok(())
+    }
+
+    /// Confirm that a timed-out cut can no longer admit a stop request.
+    pub(in crate::controller) async fn confirm_barrier_closed(
+        &mut self,
+        admission: &crate::recovery_gate::SessionAdmission,
+        barrier_command_id: &str,
+    ) -> Result<bool> {
+        if !matches!(self, Self::Managed { .. }) {
+            return Ok(false);
+        }
+        self.cancel_abandoned_barrier(admission).await?;
+        let Self::Managed { handle, lease } = self else {
+            unreachable!("managed lease checked above")
+        };
+        let mut fresh = handle.lease_connection(admission).await?;
+        let result = close_checkpoint_barrier(fresh.connection_mut(), Some(barrier_command_id))
+            .await
+            .map(|(_, closed)| closed);
+        if result.is_ok() {
+            *lease = Some(fresh);
+        }
+        result
     }
 
     pub(in crate::controller) fn release(self) {

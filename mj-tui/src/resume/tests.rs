@@ -218,6 +218,7 @@ fn incomplete_move() -> MoveOperation {
     MoveOperation {
         accepted_origins: Default::default(),
         quota_stop_reason: None,
+        quota_completed_command_id: None,
         quota_continuation: None,
         prepared_destination: None,
         accepted_preparation: None,

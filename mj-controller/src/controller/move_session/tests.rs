@@ -334,6 +334,7 @@ fn cross_target_move_route_preview_and_commit_point_ownership() {
     let mut op = MoveOperation {
         accepted_origins: Default::default(),
         quota_stop_reason: None,
+        quota_completed_command_id: None,
         quota_continuation: None,
         prepared_destination: None,
         accepted_preparation: None,
@@ -4542,6 +4543,7 @@ fn move_session_sealed_continuity_survives_config_changes_and_absent_native_iden
     let mut op = MoveOperation {
         accepted_origins: Default::default(),
         quota_stop_reason: None,
+        quota_completed_command_id: None,
         quota_continuation: None,
         prepared_destination: None,
         accepted_preparation: None,
@@ -4745,4 +4747,1182 @@ fn move_outcome_missing_session_returns_error() {
         format!("{error:#}").contains("Move session missing from controller"),
         "{error:#}"
     );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn recover_move_source_stop_fences_pending_worker_quiescence() {
+    use crate::controller::checkpoint::stand_in::{LATCH_RELAY_SESSION, close_cut_controller_with};
+    use crate::controller::test_support::{IsolatedTest, session_admission, test_name};
+    use crate::targets::ProcessExecutor;
+    use mj_core::worker_suspend as wire;
+    const CHILD: &str = "MJ_TEST_MOVE_STOP_RECOVERY_CHILD";
+    const NAME: &str = "recover_move_source_stop_fences_pending_worker_quiescence";
+    if std::env::var_os(CHILD).is_none() {
+        for mode in [
+            "empty",
+            "late_request",
+            "late_reject",
+            "reject",
+            "stays_open",
+            "pre_request",
+            "non_origin_checkpoint_only",
+            "retry_stale",
+            "running_failed",
+            "running_cancelled",
+            "empty_failed",
+            "empty_cancelled",
+            "recorded_failed",
+            "recorded_cancelled",
+            "recorded_cancel_during_restart",
+            "restart_failure",
+            "late_disconnect",
+            "dead_cancelled",
+            "live_disconnected",
+            "handoff_wait",
+            "handoff_readmission",
+        ] {
+            if mode == "late_disconnect" && !cfg!(target_os = "linux") {
+                continue;
+            }
+            let dir = tempfile::tempdir().unwrap();
+            let worker = dir
+                .path()
+                .join("data")
+                .join("workers")
+                .join(LATCH_RELAY_SESSION);
+            let mut test = IsolatedTest::new(test_name(module_path!(), NAME))
+                .env(CHILD, mode)
+                .env("MJ_TEST_MOVE_RECOVERY_MODE", mode)
+                .env("MJ_TEST_MOVE_RECOVERY_WIRE_ROOT", &worker)
+                .env(
+                    "MJ_TEST_LATCH_RELAY_MAX_PROTOCOL",
+                    mj_core::relay::RELAY_PROTOCOL_VERSION.to_string(),
+                )
+                .isolated_store(dir.path());
+            if mode == "non_origin_checkpoint_only" {
+                test = test.env(mj_core::test_hooks::latch_relay::LATCH_CHECKPOINT_ONLY, "1");
+            }
+            test.run();
+        }
+        return;
+    }
+    let mode = std::env::var(CHILD).unwrap();
+    let _writer = crate::database::install_isolated_test_writer();
+    if mode == "non_origin_checkpoint_only" {
+        let relay_root = PathBuf::from(std::env::var_os("MJ_DATA_DIR").unwrap()).join("relay");
+        std::fs::create_dir_all(&relay_root).unwrap();
+        drop(
+            mj_worker::relay::DurableRelay::open(&relay_root, LATCH_RELAY_SESSION, "test").unwrap(),
+        );
+    }
+    let (mut controller, channels, handle) =
+        close_cut_controller_with(SessionState::Closing, false).await;
+    let id = LATCH_RELAY_SESSION;
+    let root = PathBuf::from(std::env::var_os("MJ_TEST_MOVE_RECOVERY_WIRE_ROOT").unwrap());
+    let checkout = root.join("origin").join(".mj/clones").join(id);
+    std::fs::create_dir_all(&checkout).unwrap();
+    let session = controller.state.sessions.get_mut(id).unwrap();
+    session.project_directory = Some(checkout.clone());
+    session.managed_worktree = Some(Box::new(mj_core::state::ManagedWorktree {
+        source_repository: root.join("origin"),
+        source_project_directory: root.join("origin"),
+        worktree_root: checkout.clone(),
+        branch: "main".into(),
+        base_commit: None,
+        kind: mj_core::state::ManagedCheckoutKind::Clone,
+        target: mj_core::state::ManagedWorktreeTarget::Local,
+    }));
+    crate::database::save_lifecycle_session(session).unwrap();
+    let mut operation = super::test_fixtures::source_recovery_operation(session);
+    operation.cancellation_requested = mode != "late_disconnect";
+    let admission = session_admission(id);
+    if matches!(mode.as_str(), "running_failed" | "running_cancelled") {
+        let session = controller.state.sessions.get_mut(id).unwrap();
+        session.state = SessionState::Running;
+        crate::database::save_lifecycle_session(session).unwrap();
+        operation.cancellation_requested = mode == "running_cancelled";
+        operation.error = Some("source temporarily unreachable".into());
+        crate::database::save_move_operation(&operation).unwrap();
+        let outcome = controller
+            .recover_move_managed_controlled(
+                &admission,
+                operation,
+                &ProcessExecutor,
+                &channels.control,
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            outcome.outcome,
+            if mode == "running_cancelled" {
+                "cancelled"
+            } else {
+                "failed"
+            }
+        );
+        assert_eq!(controller.state.sessions[id].state, SessionState::Running);
+        let saved = crate::database::load_move_operation(id).unwrap().unwrap();
+        assert_eq!(
+            saved.phase,
+            if mode == "running_cancelled" {
+                MovePhase::Cancelled
+            } else {
+                MovePhase::Failed
+            }
+        );
+        assert_eq!(
+            saved.error.as_deref(),
+            Some("source temporarily unreachable")
+        );
+        if mode == "running_cancelled" {
+            assert!(saved.is_resolved());
+        }
+        return;
+    }
+    if mode == "non_origin_checkpoint_only" {
+        crate::controller::test_support::test_git(&checkout, &["init", "-b", "main"]);
+        assert!(
+            !super::super::lifecycle::origin_delta::OriginDeltaSuspend::applies(
+                &controller,
+                id,
+                &ProcessExecutor
+            )
+            .unwrap()
+        );
+        let mut probe = handle.lease_connection(&admission).await.unwrap();
+        let observed = probe.connection_mut().sync().await.unwrap();
+        assert!(
+            observed.operational.checkpoint_only,
+            "fixture is not checkpoint-only: {:?}",
+            observed.operational
+        );
+        probe.release();
+        controller
+            .recover_move_source_stop(
+                &admission,
+                &mut operation,
+                &ProcessExecutor,
+                &channels.control,
+            )
+            .await
+            .unwrap();
+        assert_eq!(controller.state.sessions[id].state, SessionState::Running);
+        assert!(operation.source_checkpoint_only);
+        assert!(!operation.checkpoint_retained());
+        return;
+    }
+    wire::write(&root, wire::ACCEPTED, &"suspend-operation".to_owned()).unwrap();
+    if matches!(mode.as_str(), "reject" | "stays_open") {
+        mj_core::test_hooks::install_script_only_fake(
+            &root,
+            "hel",
+            "case \"$1 $2\" in\n'worker liveness') echo alive;;\n*) exit 1;;\nesac\n",
+        );
+        std::fs::write(
+            root.join("launch.json"),
+            serde_json::json!({
+                "session_id": id, "harness": "codex", "bridge_command": "/usr/bin/false",
+                "bridge_args": [], "environment": {}, "cwd": "workspace", "execution_policy": true
+            })
+            .to_string(),
+        )
+        .unwrap();
+    }
+    let mut lease = handle.lease_connection(&admission).await.unwrap();
+    let barrier = "recovery-barrier-command".to_owned();
+    lease
+        .connection_mut()
+        .submit(
+            barrier.clone(),
+            mj_core::relay::RelayCommand::BeginCheckpoint {
+                reason: None,
+                preserves_uncertain_steering: false,
+            },
+        )
+        .await
+        .unwrap();
+    super::super::checkpoint::wait_for_checkpoint_barrier(
+        lease.connection_mut(),
+        id,
+        &barrier,
+        std::time::Duration::from_secs(10),
+        super::super::checkpoint::BarrierBusyPolicy::InterruptWhileRunning,
+        mj_core::config::HarnessKind::Codex,
+    )
+    .await
+    .unwrap();
+    lease.release();
+    if matches!(mode.as_str(), "handoff_wait" | "handoff_readmission") {
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        struct Probe {
+            active: AtomicBool,
+            shutdown: AtomicBool,
+            began: AtomicUsize,
+            ended: AtomicUsize,
+            refuse: bool,
+        }
+        impl crate::targets::CommandExecutor for Probe {
+            fn execute(
+                &self,
+                command: &crate::targets::CommandSpec,
+            ) -> anyhow::Result<crate::targets::CommandOutput> {
+                ProcessExecutor.execute(command)
+            }
+            fn execute_without_deadline(
+                &self,
+                command: &crate::targets::CommandSpec,
+            ) -> anyhow::Result<crate::targets::CommandOutput> {
+                ProcessExecutor.execute_without_deadline(command)
+            }
+            fn execute_with_stdin_without_deadline(
+                &self,
+                command: &crate::targets::CommandSpec,
+                input: &mut (dyn std::io::Read + Send),
+            ) -> anyhow::Result<crate::targets::CommandOutput> {
+                ProcessExecutor.execute_with_stdin_without_deadline(command, input)
+            }
+            fn cancellation_requested_without_deadline(&self) -> bool {
+                self.shutdown_interrupted()
+            }
+            fn shutdown_interrupted(&self) -> bool {
+                self.shutdown.load(Ordering::SeqCst)
+            }
+            fn begin_resumable_work(&self) -> anyhow::Result<()> {
+                assert!(
+                    !self.active.swap(true, Ordering::SeqCst),
+                    "resumable work must not nest"
+                );
+                self.began.fetch_add(1, Ordering::SeqCst);
+                Ok(())
+            }
+            fn end_resumable_work(&self, _: &'static str) -> anyhow::Result<()> {
+                assert!(self.active.swap(false, Ordering::SeqCst));
+                self.ended.fetch_add(1, Ordering::SeqCst);
+                anyhow::ensure!(!self.refuse, "handoff closed admission");
+                Ok(())
+            }
+            fn pause_deadline(&self) -> crate::targets::DeadlinePause {
+                crate::targets::DeadlinePause::none()
+            }
+        }
+        let probe = Probe {
+            active: AtomicBool::new(false),
+            shutdown: AtomicBool::new(false),
+            began: AtomicUsize::new(0),
+            ended: AtomicUsize::new(0),
+            refuse: mode == "handoff_readmission",
+        };
+        let result = if mode == "handoff_wait" {
+            channels.targets.send(Vec::new()).unwrap();
+            tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                while channels.control.find_session(id).await.unwrap().is_some() {
+                    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .unwrap();
+            let started = std::time::Instant::now();
+            let (result, ()) = tokio::time::timeout(std::time::Duration::from_secs(1), async {
+                tokio::join!(
+                    controller.recover_move_source_stop(
+                        &admission,
+                        &mut operation,
+                        &probe,
+                        &channels.control
+                    ),
+                    async {
+                        while !probe.active.load(Ordering::SeqCst) {
+                            tokio::task::yield_now().await;
+                        }
+                        probe.shutdown.store(true, Ordering::SeqCst);
+                    },
+                )
+            })
+            .await
+            .expect("handoff must interrupt the stalled relay probe");
+            assert!(started.elapsed() < std::time::Duration::from_secs(1));
+            result
+        } else {
+            controller
+                .recover_move_source_stop(&admission, &mut operation, &probe, &channels.control)
+                .await
+        };
+        let error = result.unwrap_err();
+        assert!(format!("{error:#}").contains(if mode == "handoff_wait" {
+            "handed off"
+        } else {
+            "handoff closed admission"
+        }));
+        assert_eq!(probe.began.load(Ordering::SeqCst), 1);
+        assert_eq!(probe.ended.load(Ordering::SeqCst), 1);
+        assert!(!probe.active.load(Ordering::SeqCst));
+        assert_eq!(controller.state.sessions[id].state, SessionState::Closing);
+        assert!(root.join(wire::ACCEPTED).exists());
+        assert!(!root.join(wire::REQUEST).exists());
+        return;
+    }
+    #[cfg(target_os = "linux")]
+    let mut draining_child =
+        if mode == "late_disconnect" {
+            let mut command = std::process::Command::new("sh");
+            command.args([
+            "-c",
+            "n=0; while [ ! -e \"$1\" ] && [ \"$n\" -lt 200 ]; do n=$((n+1)); sleep 0.05; done",
+            "sh",
+        ]).arg(root.join("test-drain-release"));
+            let child = mj_core::subprocess::spawn_child(&mut command).unwrap();
+            let stat = std::fs::read_to_string(format!("/proc/{}/stat", child.id())).unwrap();
+            let start = stat
+                .rsplit_once(')')
+                .unwrap()
+                .1
+                .split_whitespace()
+                .nth(19)
+                .unwrap()
+                .parse()
+                .unwrap();
+            wire::write(
+                &root,
+                "test-draining-worker.json",
+                &wire::WorkerIdentity {
+                    pid: child.id(),
+                    start,
+                },
+            )
+            .unwrap();
+            let release_root = root.clone();
+            mj_core::runtime::spawn(async move {
+                let request = release_root.join(wire::REQUEST);
+                tokio::time::timeout(std::time::Duration::from_secs(10), async {
+                    while !request.exists() {
+                        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                    }
+                })
+                .await
+                .unwrap();
+                tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+                std::fs::write(release_root.join("test-drain-release"), b"release").unwrap();
+            });
+            std::fs::write(root.join("test-arm-disconnect"), b"armed").unwrap();
+            Some(child)
+        } else {
+            None
+        };
+    if matches!(
+        mode.as_str(),
+        "pre_request"
+            | "retry_stale"
+            | "recorded_failed"
+            | "recorded_cancelled"
+            | "recorded_cancel_during_restart"
+            | "restart_failure"
+    ) {
+        wire::write(
+            &root,
+            wire::REQUEST,
+            &wire::SuspendRequest {
+                operation: "suspend-operation".into(),
+                worker: wire::WorkerIdentity {
+                    pid: 999_999_999,
+                    start: 1,
+                },
+                checkout: checkout.clone(),
+                child_sessions: vec![],
+            },
+        )
+        .unwrap();
+    }
+    if matches!(mode.as_str(), "recorded_failed" | "recorded_cancelled") {
+        wire::write(
+            &root,
+            wire::RECEIPT,
+            &wire::SuspendReceipt {
+                operation: "suspend-operation".into(),
+                error: None,
+            },
+        )
+        .unwrap();
+    }
+    if mode == "retry_stale" {
+        struct StopBeforeCapture;
+        impl crate::targets::CommandExecutor for StopBeforeCapture {
+            fn execute(
+                &self,
+                command: &crate::targets::CommandSpec,
+            ) -> anyhow::Result<crate::targets::CommandOutput> {
+                ProcessExecutor.execute(command)
+            }
+            fn execute_without_deadline(
+                &self,
+                command: &crate::targets::CommandSpec,
+            ) -> anyhow::Result<crate::targets::CommandOutput> {
+                ProcessExecutor.execute_without_deadline(command)
+            }
+            fn execute_with_stdin_without_deadline(
+                &self,
+                command: &crate::targets::CommandSpec,
+                input: &mut (dyn std::io::Read + Send),
+            ) -> anyhow::Result<crate::targets::CommandOutput> {
+                ProcessExecutor.execute_with_stdin_without_deadline(command, input)
+            }
+            fn cancellation_requested_without_deadline(&self) -> bool {
+                false
+            }
+            fn pause_deadline(&self) -> crate::targets::DeadlinePause {
+                crate::targets::DeadlinePause::none()
+            }
+            fn stop_borrowed_workers_before_quiesce(
+                &self,
+            ) -> std::pin::Pin<Box<dyn std::future::Future<Output = anyhow::Result<()>> + Send + '_>>
+            {
+                Box::pin(async { anyhow::bail!("fresh capture required") })
+            }
+        }
+        controller.config.targets.insert(
+            "removed-local".into(),
+            mj_core::config::TargetTemplate::LocalBare,
+        );
+        let marker = root.join("source-restarted");
+        let data = PathBuf::from(std::env::var_os("MJ_DATA_DIR").unwrap());
+        let proxy =
+            crate::controller::checkpoint::stand_in::latch_relay_proxy_command(&data.join("relay"));
+        mj_core::test_hooks::install_fake_worker(
+            &root,
+            "hel",
+            &format!(
+                "case \"$1 $2\" in\n'worker liveness') if [ -e '{0}' ]; then echo alive; else echo dead; fi;;\n'worker run') touch '{0}';;\n'worker proxy') {1};;\n*) exit 1;;\nesac\n",
+                marker.display(),
+                proxy
+            ),
+        );
+        operation.cancellation_requested = false;
+        assert!(
+            controller.state.sessions[id].checkpoint.is_some(),
+            "the source starts with a stale checkpoint"
+        );
+        assert!(
+            crate::database::load_suspend_generation(id)
+                .unwrap()
+                .is_none()
+        );
+        let result = controller
+            .execute_move(
+                &admission,
+                &mut operation,
+                None,
+                &StopBeforeCapture,
+                &channels.control,
+                super::MoveSourceRelay::default(),
+            )
+            .await;
+        assert!(format!("{:#}", result.unwrap_err()).contains("fresh capture required"));
+        assert!(marker.exists(), "retained source must be restarted");
+        assert_eq!(controller.state.sessions[id].state, SessionState::Running);
+        assert!(
+            operation.checkpoint.is_none(),
+            "old session checkpoint must not become this Move's capture"
+        );
+        assert!(!operation.checkpoint_retained());
+        return;
+    }
+    if matches!(mode.as_str(), "dead_cancelled" | "live_disconnected") {
+        let marker = root.join("source-restarted");
+        let data = PathBuf::from(std::env::var_os("MJ_DATA_DIR").unwrap());
+        let proxy =
+            crate::controller::checkpoint::stand_in::latch_relay_proxy_command(&data.join("relay"));
+        let live = mode == "live_disconnected";
+        let script = format!(
+            "case \"$1 $2\" in\n'worker liveness') if {live} || [ -e '{0}' ]; then echo alive; else echo dead; fi;;\n'worker run') touch '{0}';;\n'worker proxy') {proxy};;\n*) exit 1;;\nesac\n",
+            marker.display(),
+            live = if live { "true" } else { "false" },
+        );
+        if live {
+            mj_core::test_hooks::install_script_only_fake(&root, "hel", &script);
+        } else {
+            mj_core::test_hooks::install_fake_worker(&root, "hel", &script);
+        }
+        if live {
+            std::fs::write(root.join("launch.json"), serde_json::json!({
+                "session_id": id, "harness": "codex", "bridge_command": "/usr/bin/false",
+                "bridge_args": [], "environment": {}, "cwd": "workspace", "execution_policy": true
+            }).to_string()).unwrap();
+        }
+        let probe = super::super::lifecycle::origin_delta::OriginDeltaSuspend::load(
+            &controller,
+            id,
+            &ProcessExecutor,
+        )
+        .unwrap();
+        assert_eq!(
+            probe.live_worker_mode(&ProcessExecutor).unwrap(),
+            if live {
+                Some(mj_core::worker_launch::WorkerRunMode::Harness)
+            } else {
+                None
+            }
+        );
+        channels.targets.send(Vec::new()).unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while channels.control.find_session(id).await.unwrap().is_some() {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        if live {
+            let error = tokio::time::timeout(
+                std::time::Duration::from_secs(15),
+                controller.recover_move_source_stop(
+                    &admission,
+                    &mut operation,
+                    &ProcessExecutor,
+                    &channels.control,
+                ),
+            )
+            .await
+            .unwrap()
+            .unwrap_err();
+            assert!(!format!("{error:#}").is_empty());
+            assert_eq!(controller.state.sessions[id].state, SessionState::Closing);
+            assert!(!marker.exists(), "live worker must never be replaced");
+            assert!(root.join(wire::ACCEPTED).exists());
+        } else {
+            controller.config.targets.insert(
+                "removed-local".into(),
+                mj_core::config::TargetTemplate::LocalBare,
+            );
+            operation.error = Some("source stop was interrupted".into());
+            crate::database::save_move_operation(&operation).unwrap();
+            let outcome = tokio::time::timeout(
+                std::time::Duration::from_secs(15),
+                controller.recover_move_managed_controlled(
+                    &admission,
+                    operation,
+                    &ProcessExecutor,
+                    &channels.control,
+                ),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+            assert_eq!(outcome.outcome, "cancelled", "{outcome:?}");
+            assert_eq!(controller.state.sessions[id].state, SessionState::Running);
+            assert!(marker.exists(), "dead source must restart");
+            assert!(!root.join(wire::ACCEPTED).exists());
+            assert!(
+                crate::database::load_move_operation(id)
+                    .unwrap()
+                    .unwrap()
+                    .is_resolved()
+            );
+        }
+        return;
+    }
+    if matches!(
+        mode.as_str(),
+        "empty_failed"
+            | "empty_cancelled"
+            | "recorded_failed"
+            | "recorded_cancelled"
+            | "recorded_cancel_during_restart"
+            | "restart_failure"
+    ) {
+        operation.cancellation_requested = mode.ends_with("cancelled");
+        crate::database::save_move_operation(&operation).unwrap();
+        let outcome = controller
+            .finish_move_result(
+                &mut operation,
+                Err(anyhow::anyhow!("stop readback unavailable")),
+                &ProcessExecutor,
+            )
+            .unwrap();
+        assert_eq!(outcome.outcome, "interrupted");
+        assert_eq!(operation.phase, MovePhase::Capturing);
+        assert_eq!(controller.state.sessions[id].state, SessionState::Closing);
+        let catalog =
+            crate::profile_catalog::ProfileCatalog::new(tokio_util::sync::CancellationToken::new());
+        let refusal = controller
+            .prepare_move_session_controlled(
+                &catalog,
+                operation.selection.clone(),
+                &ProcessExecutor,
+            )
+            .await
+            .unwrap_err();
+        assert!(format!("{refusal:#}").contains("source stop is still being reconciled"));
+        if mode.starts_with("recorded") || mode == "restart_failure" {
+            controller.config.targets.insert(
+                "removed-local".into(),
+                mj_core::config::TargetTemplate::LocalBare,
+            );
+            let marker = root.join("source-restarted");
+            let data = PathBuf::from(std::env::var_os("MJ_DATA_DIR").unwrap());
+            let proxy = if mode == "restart_failure" {
+                "exit 1".to_owned()
+            } else {
+                crate::controller::checkpoint::stand_in::latch_relay_proxy_command(
+                    &data.join("relay"),
+                )
+            };
+            let run = if mode == "restart_failure" {
+                "exit 1".to_owned()
+            } else {
+                format!("touch '{}'; sleep 0.3", marker.display())
+            };
+            let liveness = if mode == "restart_failure" {
+                "exit 1".to_owned()
+            } else {
+                format!(
+                    "if [ -e '{}' ]; then echo alive; else echo dead; fi",
+                    marker.display()
+                )
+            };
+            mj_core::test_hooks::install_fake_worker(
+                &root,
+                "hel",
+                &format!(
+                    "case \"$1 $2\" in\n'worker liveness') {liveness};;\n'worker run') {run};;\n'worker proxy') {proxy};;\n*) exit 1;;\nesac\n"
+                ),
+            );
+        }
+        if mode == "restart_failure" {
+            controller.config.profiles.clear();
+        }
+        let cancelled = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let executor = mj_core::targets::CancellableProcessExecutor::new(cancelled.clone());
+        let canceller = (mode == "recorded_cancel_during_restart").then(|| {
+            let marker = root.join("source-restarted");
+            std::thread::spawn(move || {
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+                while !marker.exists() && std::time::Instant::now() < deadline {
+                    std::thread::sleep(std::time::Duration::from_millis(1));
+                }
+                assert!(marker.exists(), "restart did not begin");
+                cancelled.store(true, std::sync::atomic::Ordering::Release);
+            })
+        });
+        let recovered = tokio::time::timeout(
+            std::time::Duration::from_secs(15),
+            controller.recover_move_managed_controlled(
+                &admission,
+                operation,
+                &executor,
+                &channels.control,
+            ),
+        )
+        .await
+        .unwrap_or_else(|error| panic!("{mode}: source-stop reconciliation must finish: {error}"))
+        .unwrap();
+        if let Some(canceller) = canceller {
+            canceller.join().unwrap();
+        }
+        if mode == "restart_failure" {
+            assert_eq!(
+                recovered.outcome, "interrupted",
+                "mode={mode} outcome={recovered:?} state={:?}",
+                controller.state.sessions[id].state
+            );
+            assert_eq!(controller.state.sessions[id].state, SessionState::Closing);
+            assert!(
+                crate::database::load_move_operation(id)
+                    .unwrap()
+                    .unwrap()
+                    .recovery_session
+                    .is_none()
+            );
+        } else {
+            assert_eq!(
+                recovered.outcome,
+                if mode.ends_with("cancelled") || mode == "recorded_cancel_during_restart" {
+                    "cancelled"
+                } else {
+                    "failed"
+                }
+            );
+            assert_eq!(controller.state.sessions[id].state, SessionState::Running);
+            let saved = crate::database::load_move_operation(id).unwrap().unwrap();
+            if mode.ends_with("cancelled") || mode == "recorded_cancel_during_restart" {
+                assert!(saved.is_resolved());
+                assert!(
+                    !controller
+                        .settle_superseded_move_for_close(
+                            &admission,
+                            id,
+                            &ProcessExecutor,
+                            &channels.control,
+                            None,
+                            super::super::lifecycle::SuspendSettlement::Suspend,
+                        )
+                        .await
+                        .unwrap()
+                );
+            }
+            let destination_home = root.join("destination-home");
+            std::fs::create_dir_all(&destination_home).unwrap();
+            controller.config.profiles.insert(
+                "destination".into(),
+                mj_core::config::HarnessProfile::new(
+                    mj_core::config::HarnessKind::Codex,
+                    destination_home,
+                ),
+            );
+            controller.config.targets.insert(
+                "local-bare".into(),
+                mj_core::config::TargetTemplate::LocalBare,
+            );
+            controller
+                .prepare_move_session_controlled(
+                    &catalog,
+                    saved.selection.clone(),
+                    &ProcessExecutor,
+                )
+                .await
+                .expect("the restored source must admit an ordinary Move");
+        }
+        return;
+    }
+    let result = tokio::time::timeout(
+        std::time::Duration::from_secs(15),
+        controller.recover_move_source_stop(
+            &admission,
+            &mut operation,
+            &ProcessExecutor,
+            &channels.control,
+        ),
+    )
+    .await
+    .unwrap();
+    #[cfg(target_os = "linux")]
+    if let Some(child) = draining_child.as_mut() {
+        assert!(
+            child.try_wait().unwrap().is_some(),
+            "recovery did not wait for the draining worker"
+        );
+        assert!(
+            !operation.source_checkpoint_only,
+            "the draining worker must not be replaced by a checkpoint worker"
+        );
+        child.wait().unwrap();
+    }
+    if mode == "reject" || mode == "stays_open" {
+        let error = result.unwrap_err();
+        if mode == "stays_open" {
+            assert!(format!("{error:#}").contains("could not confirm cut barrier closed"));
+        }
+        assert_eq!(
+            controller.state.sessions[id].state,
+            SessionState::Closing,
+            "mode={mode}"
+        );
+    } else {
+        result.unwrap();
+        if mode == "empty" {
+            assert_eq!(controller.state.sessions[id].state, SessionState::Running);
+            assert!(!root.join(wire::ACCEPTED).exists());
+        } else {
+            assert_eq!(
+                controller.state.sessions[id].state,
+                SessionState::Closing,
+                "mode={mode}"
+            );
+            assert!(root.join(wire::ACCEPTED).exists());
+        }
+    }
+    if matches!(mode.as_str(), "empty" | "late_request") {
+        let mut lease = handle.lease_connection(&admission).await.unwrap();
+        let snapshot = lease.connection_mut().sync().await.unwrap();
+        assert!(snapshot.operational.checkpoint_barrier.is_none());
+        lease.release();
+    }
+    if mode == "late_disconnect" {
+        std::fs::remove_file(root.join("test-arm-disconnect")).unwrap();
+        controller.config.targets.insert(
+            "removed-local".into(),
+            mj_core::config::TargetTemplate::LocalBare,
+        );
+        let marker = root.join("source-restarted");
+        let data = PathBuf::from(std::env::var_os("MJ_DATA_DIR").unwrap());
+        let proxy =
+            crate::controller::checkpoint::stand_in::latch_relay_proxy_command(&data.join("relay"));
+        mj_core::test_hooks::install_fake_worker(
+            &root,
+            "hel",
+            &format!(
+                "case \"$1 $2\" in\n'worker run') touch '{}';;\n'worker proxy') {proxy};;\n*) exit 1;;\nesac\n",
+                marker.display()
+            ),
+        );
+        let previous = controller.state.sessions[id].clone();
+        assert!(
+            crate::worker_lifecycle::run_admitted(&admission, id, async {
+                controller
+                    .restart_retained_move_source(&admission, id, &previous, &ProcessExecutor)
+                    .await
+            })
+            .await
+            .unwrap()
+        );
+        assert!(
+            marker.exists(),
+            "the source is restarted only after the worker exits"
+        );
+        assert_eq!(controller.state.sessions[id].state, SessionState::Running);
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn recover_move_source_stop_remote_probe_yields_admission() {
+    source_stop_remote_probe_case(
+        "recover_move_source_stop_remote_probe_yields_admission",
+        false,
+    )
+    .await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn restart_retained_move_source_remote_probe_yields_admission() {
+    source_stop_remote_probe_case(
+        "restart_retained_move_source_remote_probe_yields_admission",
+        true,
+    )
+    .await;
+}
+
+#[cfg(unix)]
+async fn source_stop_remote_probe_case(name: &str, restart: bool) {
+    use crate::controller::checkpoint::stand_in::{LATCH_RELAY_SESSION, close_cut_controller_with};
+    use crate::controller::test_support::{IsolatedTest, session_admission, test_name};
+    use crate::targets::{CommandExecutor, CommandOutput, CommandSpec};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    const CHILD: &str = "MJ_TEST_MOVE_REMOTE_PROBE_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        for mode in if restart {
+            vec!["origin", "liveness"]
+        } else {
+            vec!["origin", "non_origin"]
+        } {
+            let root = tempfile::tempdir().unwrap();
+            IsolatedTest::new(test_name(module_path!(), name))
+                .env(CHILD, mode)
+                .isolated_store(root.path())
+                .run();
+        }
+        return;
+    }
+    struct Probe {
+        active: AtomicBool,
+        begun: AtomicUsize,
+        ended: AtomicUsize,
+        applies: AtomicUsize,
+        loads: AtomicUsize,
+        origin: bool,
+        liveness_mode: bool,
+        liveness: AtomicUsize,
+        checkout: PathBuf,
+    }
+    fn frame(name: &str, value: &str, status: u8) -> String {
+        format!(
+            "__mj_probe_begin__ {name}.stderr\n\n__mj_probe_end__\n__mj_probe_begin__ {name}.stdout\n{value}\n__mj_probe_end__\n__mj_probe_status__ {name} {status}\n"
+        )
+    }
+    impl CommandExecutor for Probe {
+        fn execute(&self, command: &CommandSpec) -> anyhow::Result<CommandOutput> {
+            let stdout = match command.purpose.as_str() {
+                "read suspend acceptance and checkout origins" => {
+                    assert!(
+                        self.active.load(Ordering::SeqCst),
+                        "remote applicability probe held admission"
+                    );
+                    self.applies.fetch_add(1, Ordering::SeqCst);
+                    if self.origin {
+                        frame("accepted", "\"test-stop\"", 0)
+                    } else {
+                        frame("accepted", "", 44) + &frame("origin0", "", 1)
+                    }
+                }
+                "read suspend acceptance and request" => {
+                    assert!(
+                        self.active.load(Ordering::SeqCst),
+                        "remote wire load held admission"
+                    );
+                    self.loads.fetch_add(1, Ordering::SeqCst);
+                    let request = mj_core::worker_suspend::SuspendRequest {
+                        operation: "test-stop".into(),
+                        worker: mj_core::worker_suspend::WorkerIdentity {
+                            pid: 999_999_999,
+                            start: 1,
+                        },
+                        checkout: self.checkout.clone(),
+                        child_sessions: vec![],
+                    };
+                    frame(mj_core::worker_suspend::ACCEPTED, "\"test-stop\"", 0)
+                        + &frame(
+                            mj_core::worker_suspend::REQUEST,
+                            &serde_json::to_string(&request)?,
+                            0,
+                        )
+                }
+                "probe Mjolnir worker daemon liveness" if self.liveness_mode => {
+                    assert!(
+                        self.active.load(Ordering::SeqCst),
+                        "liveness probe held admission"
+                    );
+                    self.liveness.fetch_add(1, Ordering::SeqCst);
+                    "dead\n".into()
+                }
+                _ => anyhow::bail!("non-origin fallback reached: {}", command.purpose),
+            };
+            Ok(CommandOutput {
+                status: 0,
+                stdout: stdout.into_bytes(),
+                stderr: vec![],
+            })
+        }
+        fn execute_without_deadline(&self, command: &CommandSpec) -> anyhow::Result<CommandOutput> {
+            self.execute(command)
+        }
+        fn execute_with_stdin_without_deadline(
+            &self,
+            command: &CommandSpec,
+            _: &mut (dyn std::io::Read + Send),
+        ) -> anyhow::Result<CommandOutput> {
+            self.execute(command)
+        }
+        fn cancellation_requested_without_deadline(&self) -> bool {
+            false
+        }
+        fn begin_resumable_work(&self) -> anyhow::Result<()> {
+            assert!(
+                !self.active.swap(true, Ordering::SeqCst),
+                "probe spans must not nest"
+            );
+            self.begun.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }
+        fn end_resumable_work(&self, _: &'static str) -> anyhow::Result<()> {
+            assert!(self.active.swap(false, Ordering::SeqCst));
+            let ended = self.ended.fetch_add(1, Ordering::SeqCst) + 1;
+            anyhow::ensure!(
+                !self.origin || (self.liveness_mode && ended == 1),
+                "injected readmission refusal"
+            );
+            Ok(())
+        }
+        fn pause_deadline(&self) -> crate::targets::DeadlinePause {
+            crate::targets::DeadlinePause::none()
+        }
+    }
+    let mode = std::env::var(CHILD).unwrap();
+    let liveness_mode = mode == "liveness";
+    let origin = mode != "non_origin";
+    let _writer = crate::database::install_isolated_test_writer();
+    let (mut controller, channels, _) =
+        close_cut_controller_with(SessionState::Closing, false).await;
+    let id = LATCH_RELAY_SESSION;
+    let checkout = PathBuf::from("/remote/origin/.mj/clones").join(id);
+    let template = mj_core::config::TargetTemplate::SshBare {
+        ssh: mj_core::config::SshConnection {
+            host: "test.example".into(),
+            user: None,
+            identity_file: None,
+            extra_args: vec![],
+        },
+        permissions: mj_core::config::PermissionMode::Guardian,
+        workspace_prefix: "/remote".into(),
+    };
+    let session = controller.state.sessions.get_mut(id).unwrap();
+    session.target_template_id = "remote".into();
+    session.target_runtime = Some((&template).into());
+    session.target = Some(Box::new(mj_core::state::TargetLocator::SshBare {
+        host: "test.example".into(),
+        workspace: checkout.clone(),
+        worker_id: Some(id.into()),
+    }));
+    session.project_directory = Some(checkout.clone());
+    session.managed_worktree = Some(Box::new(mj_core::state::ManagedWorktree {
+        source_repository: "/remote/origin".into(),
+        source_project_directory: "/remote/origin".into(),
+        worktree_root: checkout.clone(),
+        branch: "main".into(),
+        base_commit: None,
+        kind: mj_core::state::ManagedCheckoutKind::Clone,
+        target: mj_core::state::ManagedWorktreeTarget::Ssh {
+            destination: "test.example".into(),
+            ssh_args: vec![],
+        },
+    }));
+    crate::database::save_lifecycle_session(session).unwrap();
+    let previous = session.clone();
+    let mut operation = super::test_fixtures::source_recovery_operation(session);
+    controller.config.targets.insert("remote".into(), template);
+    let admission = session_admission(id);
+    let probe = Probe {
+        active: AtomicBool::new(false),
+        begun: AtomicUsize::new(0),
+        ended: AtomicUsize::new(0),
+        applies: AtomicUsize::new(0),
+        loads: AtomicUsize::new(0),
+        origin,
+        liveness_mode,
+        liveness: AtomicUsize::new(0),
+        checkout,
+    };
+    let result = if restart {
+        controller
+            .restart_retained_move_source(&admission, id, &previous, &probe)
+            .await
+            .map(|_| ())
+    } else {
+        controller
+            .recover_move_source_stop(&admission, &mut operation, &probe, &channels.control)
+            .await
+    };
+    if origin {
+        assert!(format!("{:#}", result.unwrap_err()).contains("injected readmission refusal"));
+    } else {
+        result.expect("non-OriginDelta recovery must fall through after readmission");
+    }
+    assert_eq!(probe.applies.load(Ordering::SeqCst), 1);
+    assert_eq!(probe.loads.load(Ordering::SeqCst), usize::from(origin));
+    assert_eq!(
+        probe.begun.load(Ordering::SeqCst),
+        probe.ended.load(Ordering::SeqCst)
+    );
+    if liveness_mode {
+        assert_eq!(probe.liveness.load(Ordering::SeqCst), 1);
+        assert_eq!(probe.begun.load(Ordering::SeqCst), 2);
+        assert_eq!(probe.ended.load(Ordering::SeqCst), 2);
+    } else {
+        assert!(probe.begun.load(Ordering::SeqCst) >= 1);
+    }
+    assert!(!probe.active.load(Ordering::SeqCst));
+    if origin {
+        assert_eq!(controller.state.sessions[id].state, SessionState::Closing);
+    }
+    channels.shutdown.shutdown().await.unwrap();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn legacy_cancelled_source_stop_settles_dead_and_live_workers() {
+    use crate::controller::checkpoint::stand_in::{LATCH_RELAY_SESSION, close_cut_controller_with};
+    use crate::controller::test_support::{IsolatedTest, session_admission, test_name};
+    use crate::targets::ProcessExecutor;
+    const CHILD: &str = "MJ_TEST_LEGACY_CANCELLED_SOURCE";
+    if std::env::var_os(CHILD).is_none() {
+        for mode in ["dead", "live"] {
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path().join("data/workers").join(LATCH_RELAY_SESSION);
+            let test = IsolatedTest::new(test_name(
+                module_path!(),
+                "legacy_cancelled_source_stop_settles_dead_and_live_workers",
+            ))
+            .env(CHILD, mode)
+            .env("MJ_TEST_MOVE_RECOVERY_MODE", "legacy_disconnect")
+            .env("MJ_TEST_MOVE_RECOVERY_WIRE_ROOT", &root)
+            .env(
+                "MJ_TEST_LATCH_RELAY_MAX_PROTOCOL",
+                mj_core::relay::RELAY_PROTOCOL_VERSION.to_string(),
+            )
+            .isolated_store(dir.path());
+            test.run();
+        }
+        return;
+    }
+    let dead = std::env::var(CHILD).unwrap() == "dead";
+    let _writer = crate::database::install_isolated_test_writer();
+    if !dead {
+        let relay_root = PathBuf::from(std::env::var_os("MJ_DATA_DIR").unwrap()).join("relay");
+        std::fs::create_dir_all(&relay_root).unwrap();
+        std::fs::write(relay_root.join("test-native-not-ready"), b"not ready").unwrap();
+    }
+    let (mut controller, channels, handle) =
+        close_cut_controller_with(SessionState::Closing, false).await;
+    let id = LATCH_RELAY_SESSION;
+    let root = PathBuf::from(std::env::var_os("MJ_TEST_MOVE_RECOVERY_WIRE_ROOT").unwrap());
+    std::fs::create_dir_all(&root).unwrap();
+    let checkout = root.join("plain-checkout");
+    std::fs::create_dir_all(&checkout).unwrap();
+    let session = controller.state.sessions.get_mut(id).unwrap();
+    session.project_directory = Some(checkout);
+    session.managed_worktree = None;
+    session.checkpoint = None;
+    crate::database::save_lifecycle_session(session).unwrap();
+    let mut operation = super::test_fixtures::source_recovery_operation(session);
+    operation.cancellation_requested = true;
+    operation.checkpoint = None;
+    assert!(!operation.in_place && operation.retains_source_environment());
+    crate::database::save_move_operation(&operation).unwrap();
+    assert!(
+        crate::database::load_suspend_generation(id)
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        !super::super::lifecycle::origin_delta::OriginDeltaSuspend::applies(
+            &controller,
+            id,
+            &ProcessExecutor
+        )
+        .unwrap()
+    );
+    if dead {
+        mj_core::test_hooks::install_fake_worker(
+            &root,
+            "hel",
+            "case \"$1 $2\" in 'worker liveness') echo dead;; *) exit 1;; esac",
+        );
+        std::fs::write(root.join("test-arm-disconnect"), b"armed").unwrap();
+    }
+    let admission = session_admission(id);
+    if !dead {
+        let mut lease = handle.lease_connection(&admission).await.unwrap();
+        let snapshot = lease.connection_mut().sync().await.unwrap();
+        assert!(!snapshot.operational.native_session_is_ready());
+        lease.release();
+    }
+    let outcome = tokio::time::timeout(
+        std::time::Duration::from_secs(20),
+        controller.recover_move_managed_controlled(
+            &admission,
+            operation,
+            &ProcessExecutor,
+            &channels.control,
+        ),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(outcome.outcome, "cancelled", "{outcome:?}");
+    let saved = crate::database::load_move_operation(id).unwrap().unwrap();
+    assert_eq!(saved.phase, MovePhase::Cancelled);
+    let session = crate::database::load_state().unwrap().sessions[id].clone();
+    assert_eq!(
+        session.state,
+        if dead {
+            SessionState::Error
+        } else {
+            SessionState::Running
+        }
+    );
+    if dead {
+        assert!(saved.recovery_session.is_some());
+    }
+    assert!(
+        !mj_core::state::source_cut_machine::move_awaits_source_stop_reconciliation(
+            saved.in_place,
+            saved.phase,
+            saved.queue_admission_started,
+            session.state,
+            saved.recovery_session.is_some(),
+            saved.checkpoint.is_some(),
+            crate::database::load_suspend_generation(id)
+                .unwrap()
+                .is_some(),
+        )
+    );
+    channels.shutdown.shutdown().await.unwrap();
 }
