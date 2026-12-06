@@ -3370,6 +3370,6 @@ fn suspend_unreadable_requires_discard_all_confirmation() {
         consent.abort_operations,
         OperationConsent::Shown(vec![operation])
     );
-    assert!(consent.interrupt);
+    assert!(!consent.interrupt);
     assert!(!consent.without_checkpoint && !consent.history_only);
 }

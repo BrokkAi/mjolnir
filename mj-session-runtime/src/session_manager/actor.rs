@@ -1637,7 +1637,7 @@ async fn run_session_actor_inner(
                     && !matches!(
                         command,
                         ActorCommand::Lease {
-                            idle_replacement: None,
+                            mode: LeaseMode::Normal | LeaseMode::IdleSuspend { .. },
                             ..
                         }
                     )
@@ -2098,7 +2098,7 @@ async fn run_session_actor_inner(
                     ActorCommand::Lease {
                         admission,
                         returns,
-                        idle_replacement,
+                        mode,
                         reply,
                     } => {
                         // Cancelled callers must not create relay work behind
@@ -2106,12 +2106,15 @@ async fn run_session_actor_inner(
                         if reply.is_closed() {
                             continue;
                         }
-                        if idle_replacement.is_some()
+                        if !matches!(mode, LeaseMode::Normal)
                             && !lifecycle.is_leased()
                             && !reviewer_tasks.is_empty()
                         {
                             if reply
-                                .send(Err(super::handle::SessionNotIdle.into()))
+                                .send(Err(match &mode {
+                                    LeaseMode::IdleSuspend { .. } => mj_core::refusal::Refusal::precondition("cannot suspend: session has a review in progress; retry later or pass --interrupt").into(),
+                                    _ => super::handle::SessionNotIdle.into(),
+                                }))
                                 .is_err()
                             {
                                 tracing::debug!(session_id = %target.session_id, "idle lease requester disconnected");
@@ -2162,13 +2165,13 @@ async fn run_session_actor_inner(
                         }
                         // Decide before taking the control channel or cancelling
                         // reviewers. A stale idle observation must not hold steering.
-                        if idle_replacement.is_some_and(|(harness, replacement)| {
+                        if matches!(&mode, LeaseMode::IdleReplacement(harness, replacement) if {
                             !connection
                                 .as_ref()
                                 .expect("synced connection")
                                 .snapshot()
                                 .operational
-                                .safe_to_replace_for(harness, replacement)
+                                .safe_to_replace_for(*harness, *replacement)
                         }) {
                             if reply
                                 .send(Err(super::handle::SessionNotIdle.into()))
@@ -2177,6 +2180,39 @@ async fn run_session_actor_inner(
                                 tracing::debug!(session_id = %target.session_id, "idle lease requester disconnected");
                             }
                             continue;
+                        }
+                        if let LeaseMode::IdleSuspend { command_id } = &mode {
+                            if connection
+                                .as_ref()
+                                .expect("synced connection")
+                                .protocol_version()
+                                < mj_core::relay::RELAY_ATOMIC_SUSPEND_PROTOCOL
+                            {
+                                let _ = reply.send(Err(mj_core::refusal::Refusal::precondition("cannot suspend atomically: worker predates atomic suspend refusal; restart or upgrade the worker, or pass --interrupt").into()));
+                                continue;
+                            }
+                            match connection
+                                .as_mut()
+                                .expect("synced connection")
+                                .reserve_suspend_idle(command_id.clone())
+                                .await
+                            {
+                                Ok(Ok(_)) => {
+                                    if reply.is_closed() {
+                                        connection = None;
+                                        continue;
+                                    }
+                                }
+                                Ok(Err(reason)) => {
+                                    let _ = reply.send(Err(mj_core::refusal::Refusal::precondition(format!("cannot suspend: {reason}; retry later or pass --interrupt")).into()));
+                                    continue;
+                                }
+                                Err(error) => {
+                                    connection = None;
+                                    let _ = reply.send(Err(error));
+                                    continue;
+                                }
+                            }
                         }
                         reviewer_cancellation.cancel();
                         reviewer_cancellation = tokio_util::sync::CancellationToken::new();
@@ -2199,7 +2235,11 @@ async fn run_session_actor_inner(
                             Ok(()) => lifecycle.activate_lease(lease_id, admission),
                             Err(Ok(mut returned)) => {
                                 returned.lease_id.take();
-                                connection = returned.connection.take();
+                                if matches!(mode, LeaseMode::IdleSuspend { .. }) {
+                                    drop(returned.connection.take());
+                                } else {
+                                    connection = returned.connection.take();
+                                }
                             }
                             Err(Err(_)) => {}
                         }

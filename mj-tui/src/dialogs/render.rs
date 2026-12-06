@@ -1781,7 +1781,9 @@ pub(crate) fn confirmation_body(
                     ));
                 }
                 if preflight.interrupting {
-                    lines.push(Line::raw("The current turn will be interrupted."));
+                    lines.push(Line::raw(
+                        "A turn is currently running; suspend will ask before interrupting.",
+                    ));
                 }
                 if let Some(warning) =
                     mj_core::subagent::suspend_warning_naming(child_warning_titles)

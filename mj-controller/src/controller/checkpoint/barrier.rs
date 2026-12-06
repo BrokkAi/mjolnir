@@ -39,33 +39,17 @@ pub async fn reserve_suspend_idle(
             .await
     }
     .map_err(|error| anyhow::Error::new(SuspendActorUnavailable).context(error))?;
-    let mut lease = handle.lease_connection(admission).await?;
-    if lease.connection_mut().protocol_version() < mj_core::relay::RELAY_ATOMIC_SUSPEND_PROTOCOL {
-        lease.release();
-        return Err(mj_core::refusal::Refusal::precondition("cannot suspend atomically: worker predates atomic suspend refusal; restart or upgrade the worker, or pass --interrupt").into());
-    }
     let command_id = new_command_id("suspend-barrier")?;
-    match lease
-        .connection_mut()
-        .reserve_suspend_idle(command_id.clone())
-        .await
-    {
-        Ok(Ok(_)) => Ok(SuspendRelayReservation {
-            lease: ControllerRelayLease::Managed {
-                handle,
-                lease: Some(lease),
-            },
-            barrier_command_id: command_id,
-        }),
-        Ok(Err(reason)) => {
-            lease.release();
-            Err(mj_core::refusal::Refusal::precondition(format!(
-                "cannot suspend: {reason}; retry later or pass --interrupt"
-            ))
-            .into())
-        }
-        Err(error) => Err(error),
-    }
+    let lease = handle
+        .lease_connection_for_idle_suspend(admission, command_id.clone())
+        .await?;
+    Ok(SuspendRelayReservation {
+        lease: ControllerRelayLease::Managed {
+            handle,
+            lease: Some(lease),
+        },
+        barrier_command_id: command_id,
+    })
 }
 
 pub(in crate::controller) async fn connect_checkpoint_relay(

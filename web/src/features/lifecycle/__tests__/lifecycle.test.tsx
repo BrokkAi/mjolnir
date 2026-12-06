@@ -133,7 +133,7 @@ describe('Session lifecycle dialogs', () => {
     expect(await screen.findByText('scratch.txt')).toBeInTheDocument();
     expect(screen.getByText(/1 untracked item will stay in the raw checkout/)).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Suspend session' }));
-    await waitFor(() => expect(actions).toEqual([{ action: 'suspend', session_id: 's1', interrupt: true }]));
+    await waitFor(() => expect(actions).toEqual([{ action: 'suspend', session_id: 's1' }]));
   });
 
   it('runs suspend preflight and sends PascalCase shown consent', async () => {
@@ -179,7 +179,6 @@ describe('Session lifecycle dialogs', () => {
     expect(actions[0]).toEqual({
       action: 'suspend',
       session_id: 's1',
-      interrupt: true,
       discard_untracked: {
         Shown: [
           {
@@ -277,6 +276,7 @@ describe('Session lifecycle dialogs', () => {
     expect(screen.getByText('.mj/keep/scratch.txt (unreadable)')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('checkbox', { name: /all untracked files, nested repositories/ }));
     fireEvent.click(screen.getByRole('checkbox', { name: /these Git operations will be aborted/ }));
+    fireEvent.click(screen.getByRole('checkbox', { name: /Interrupt active work/ }));
     fireEvent.click(screen.getByRole('button', { name: 'Discard all untracked and suspend' }));
     await waitFor(() => expect(actions).toHaveLength(1));
     expect(actions[0]).toMatchObject({ interrupt: true, discard_untracked: 'Any', abort_operations: { Shown: preflight.operations } });
@@ -300,7 +300,7 @@ describe('Session lifecycle dialogs', () => {
     openModal('suspend');
     await screen.findByText('scratch.txt (unreadable)');
     fireEvent.click(screen.getByRole('button', { name: 'Suspend session' }));
-    await waitFor(() => expect(actions).toEqual([{ action: 'suspend', session_id: 's1', interrupt: true }]));
+    await waitFor(() => expect(actions).toEqual([{ action: 'suspend', session_id: 's1' }]));
   });
 
   it('serializes mounts, previews a container upgrade, then confirms writable-layer loss', async () => {

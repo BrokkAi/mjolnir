@@ -248,7 +248,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 │             │Session: session-1                                                    │             │
 │             │Save a recovery copy and release the environment.                     │             │
 │             │You can resume this session later.                                    │             │
-╰───────────  │The current turn will be interrupted.                                 │  ───────────╯
+╰───────────  │A turn is currently running; suspend will ask before interrupting.    │  ───────────╯
 ╭ Workspaces  │Sub-agent "native-child" has not handed back; suspending stops it.    │  ── ◇   ⋯───╮
 │ default     │                                                                      │             │
 ╰───────────  │c Cancel  ·  a Continue anyway                                        │             │

@@ -121,7 +121,7 @@ mod model_policy;
 #[doc(hidden)]
 pub mod test_internals {
     pub use super::actor::{publish_view, run_session_actor, sync_actor_connection};
-    pub use super::actor_types::ActorCommand;
+    pub use super::actor_types::{ActorCommand, LeaseMode};
     pub use super::model_policy::SessionModelPolicy;
     pub use super::readiness::HARNESS_READINESS_TIMEOUT;
 }

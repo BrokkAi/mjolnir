@@ -551,7 +551,7 @@ impl SuspendPreflight {
 
     pub fn shown_consent(&self) -> SuspendConsent {
         SuspendConsent {
-            interrupt: self.interrupting,
+            interrupt: false,
             discard_untracked: self.shown_untracked_consent(),
             abort_operations: self.shown_operation_consent(),
             without_checkpoint: false,
@@ -679,7 +679,7 @@ mod tests {
         let mut preflight = super::SuspendPreflight::default();
         assert!(!preflight.shown_consent().interrupt);
         preflight.interrupting = true;
-        assert!(preflight.shown_consent().interrupt);
+        assert!(!preflight.shown_consent().interrupt);
         assert!(super::is_interrupt_suspend_refusal(
             "retry later or pass --interrupt"
         ));

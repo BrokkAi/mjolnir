@@ -443,7 +443,8 @@ impl ManagedSessionHandle {
         &self,
         admission: &impl crate::recovery_gate::HoldsSession,
     ) -> Result<ManagedSessionLease> {
-        self.lease_connection_for(None, admission).await
+        self.lease_connection_for(LeaseMode::Normal, admission)
+            .await
     }
 
     /// Reserve a worker's control channel only once it is safe to replace.
@@ -454,7 +455,7 @@ impl ManagedSessionHandle {
         admission: &impl crate::recovery_gate::HoldsSession,
     ) -> Result<Option<ManagedSessionLease>> {
         match self
-            .lease_connection_for(Some((harness, replacement)), admission)
+            .lease_connection_for(LeaseMode::IdleReplacement(harness, replacement), admission)
             .await
         {
             Ok(lease) => Ok(Some(lease)),
@@ -463,12 +464,18 @@ impl ManagedSessionHandle {
         }
     }
 
+    pub async fn lease_connection_for_idle_suspend(
+        &self,
+        admission: &impl crate::recovery_gate::HoldsSession,
+        command_id: String,
+    ) -> Result<ManagedSessionLease> {
+        self.lease_connection_for(LeaseMode::IdleSuspend { command_id }, admission)
+            .await
+    }
+
     async fn lease_connection_for(
         &self,
-        idle_replacement: Option<(
-            mj_core::config::HarnessKind,
-            mj_core::activity::WorkerReplacement,
-        )>,
+        mode: LeaseMode,
         admission: &impl crate::recovery_gate::HoldsSession,
     ) -> Result<ManagedSessionLease> {
         let (reply, response) = oneshot::channel();
@@ -476,7 +483,7 @@ impl ManagedSessionHandle {
             .send(ActorCommand::Lease {
                 admission: admission.admission().lease(&self.session_id).await?,
                 returns: self.releases.clone(),
-                idle_replacement,
+                mode,
                 reply,
             })
             .await

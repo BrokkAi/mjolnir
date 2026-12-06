@@ -7669,7 +7669,7 @@ while True:
         .send(ActorCommand::Lease {
             admission: crate::database::test_fixtures::relay_admission(SESSION_ID),
             returns: returns.clone(),
-            idle_replacement: None,
+            mode: crate::session_manager::test_internals::LeaseMode::Normal,
             reply: lease_reply,
         })
         .await
@@ -7824,7 +7824,7 @@ while True:
         .send(ActorCommand::Lease {
             admission: crate::database::test_fixtures::relay_admission(SESSION_ID),
             returns: returns.clone(),
-            idle_replacement: None,
+            mode: crate::session_manager::test_internals::LeaseMode::Normal,
             reply: lease_reply,
         })
         .await

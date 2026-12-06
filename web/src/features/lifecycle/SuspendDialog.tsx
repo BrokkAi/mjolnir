@@ -114,6 +114,7 @@ export function SuspendDialog({
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [interruptActiveWork, setInterruptActiveWork] = useState(false);
   const [reloadKey, setReloadKey] = useState(0);
   const [withoutCheckpoint, setWithoutCheckpoint] = useState(false);
   const [historyOnly, setHistoryOnly] = useState(false);
@@ -126,6 +127,7 @@ export function SuspendDialog({
     const controller = new AbortController();
     let cancelled = false;
     setLoading(true);
+    setInterruptActiveWork(false);
     setError(null);
     setLastSubmittedInterrupt(false);
     setAcknowledgeDiscardAllUntracked(false);
@@ -137,6 +139,7 @@ export function SuspendDialog({
       .then(result => {
         if (cancelled) return;
         setPreflight(result);
+        setInterruptActiveWork(false);
         setAcknowledgeUntracked(false);
         setAcknowledgeDiscardAllUntracked(false);
         setLastSubmittedInterrupt(false);
@@ -167,7 +170,7 @@ export function SuspendDialog({
 
   const submit = async (options?: { interrupt?: boolean }) => {
     if (!canSubmit) return;
-    const shouldInterrupt = Boolean(options?.interrupt || preflight?.interrupting);
+    const shouldInterrupt = Boolean(options?.interrupt || interruptActiveWork);
     setLastSubmittedInterrupt(shouldInterrupt);
     setBusy(true);
     setError(null);
@@ -251,7 +254,7 @@ export function SuspendDialog({
             )}
 
             {preflight.interrupting && (
-              <p className="text-xs text-warn">The current turn will be interrupted.</p>
+              <p className="text-xs text-warn">A turn was running when this check ran. Select "Interrupt active work" below to stop active work, or leave it unchecked to suspend only if idle.</p>
             )}
 
             {preflight.existing_checkpoint && (
@@ -408,6 +411,10 @@ export function SuspendDialog({
 
             <div className="flex flex-col gap-2 rounded-lg border border-line p-2.5">
               <p className="text-xs font-semibold text-fg">Options</p>
+              <label className="flex items-start gap-2 text-xs text-fg">
+                <input type="checkbox" checked={interruptActiveWork} disabled={busy || loading} onChange={event => setInterruptActiveWork(event.target.checked)} className="mt-0.5 size-4 shrink-0" />
+                <span>Interrupt active work<span className="mt-0.5 block text-muted">Stop running turns, monitors, or queued work instead of refusing.</span></span>
+              </label>
               <label className="flex items-start gap-2 text-xs text-fg">
                 <input
                   type="checkbox"

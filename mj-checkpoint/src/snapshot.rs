@@ -4165,7 +4165,12 @@ fn workspace_inventory_scoped(
             }
             let directory = checkout.join(path);
             if directory.try_exists()? {
-                let (bytes, identity) = nested_repository_inventory(&directory)?;
+                let (bytes, identity) = if raw {
+                    let metadata = fs::symlink_metadata(&directory)?;
+                    (metadata.len(), file_identity(&metadata)?)
+                } else {
+                    nested_repository_inventory(&directory)?
+                };
                 nested_repositories.push(UntrackedPath {
                     checkout: key.clone(),
                     path: path.clone(),
@@ -4203,7 +4208,9 @@ fn workspace_inventory_scoped(
             let full_path = checkout.join(&path);
             let metadata = fs::symlink_metadata(&full_path)
                 .with_context(|| format!("inspect {}", path.display()))?;
-            let (bytes, identity) = if metadata.is_dir() {
+            let (bytes, identity) = if raw {
+                (metadata.len(), file_identity(&metadata)?)
+            } else if metadata.is_dir() {
                 // Git collapses an embedded untracked repository to one path.
                 // Consent must cover its files, not just the directory inode.
                 nested_repository_inventory(&checkout.join(&path))?
@@ -6051,6 +6058,54 @@ mod tests {
                 .to_string()
                 .contains("Git cannot list newline worktree paths")
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn untracked_raw_inventory_uses_metadata_for_unreadable_entries() {
+        use std::os::unix::fs::PermissionsExt;
+        struct Restore(Vec<PathBuf>);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                for path in &self.0 {
+                    let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o700));
+                }
+            }
+        }
+        let root = Repo::new();
+        let file = root.checkout.join("unreadable");
+        fs::write(&file, "secret").unwrap();
+        let nested = root.checkout.join("nested");
+        fs::create_dir(&nested).unwrap();
+        git(&nested, &["init"]);
+        let locked = nested.join("locked");
+        fs::create_dir(&locked).unwrap();
+        fs::write(locked.join("secret"), "secret").unwrap();
+        let _restore = Restore(vec![file.clone(), locked.clone()]);
+        for path in [&file, &locked] {
+            fs::set_permissions(path, fs::Permissions::from_mode(0o000)).unwrap();
+        }
+        let inventory = workspace_inventory(
+            &FileGit,
+            &root.checkout,
+            &CheckoutOwnership::Raw { launch: None },
+        )
+        .unwrap();
+        let entries: Vec<_> = inventory
+            .untracked
+            .iter()
+            .chain(&inventory.nested_repositories)
+            .collect();
+        for path in [&file, &nested] {
+            let item = entries
+                .iter()
+                .find(|item| root.checkout.join(&item.path) == *path)
+                .unwrap();
+            assert_eq!(
+                item.identity,
+                file_identity(&fs::symlink_metadata(path).unwrap()).unwrap()
+            );
+        }
     }
 
     // Hard-won: #1765: unreadable untracked files must be discardable with explicit consent.
