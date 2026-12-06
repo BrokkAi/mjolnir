@@ -498,8 +498,11 @@ impl DashboardState {
     /// worktree (a new worktree is requested when the source had one).
     ///
     /// A choice that cannot apply now is replaced and the launch notice says
-    /// so. When the runtime or the project cannot apply, nothing sensible
-    /// replaces it, so the ordinary new-session wizard opens instead.
+    /// so. The profile is not one of them: the launch asks for the source's
+    /// provider and lets the daemon pick the profile inside it, like a wizard
+    /// "Auto (<provider>)" launch. When the runtime or the project cannot
+    /// apply, nothing sensible replaces it, so the ordinary new-session wizard
+    /// opens instead.
     pub(crate) fn begin_new_session_like(&mut self, source_id: &str) -> DashboardAction {
         let Some(source) = self.state.sessions.get(source_id).cloned() else {
             self.notices.set("This session is no longer available.");
@@ -537,6 +540,11 @@ impl DashboardState {
 
     /// The creation request for [`Self::begin_new_session_like`], or why the
     /// source's runtime or project cannot be used.
+    ///
+    /// The request places the session in the source's provider with no pinned
+    /// profile, so the daemon chooses a profile that is usable now. It pins a
+    /// profile only where no provider can be named: a source profile that is
+    /// gone or switched off, or whose provider discovery has not finished.
     pub(crate) fn new_session_like_request(
         &self,
         source: &mj_core::state::SessionRecord,
@@ -581,25 +589,48 @@ impl DashboardState {
             }
         };
         let mut changes = Vec::new();
-        let profile_id = if self.profile_offered(&source.last_profile) {
-            source.last_profile.clone()
-        } else {
-            let reason = match self.config.enabled_profile(&source.last_profile) {
-                None => "it is disabled or no longer configured".to_owned(),
-                Some(_) => self
-                    .profile_missing(&source.last_profile)
-                    .unwrap_or("it is not available")
-                    .to_owned(),
-            };
-            let replacement = self
-                .default_offered_profile_id()
-                .ok_or_else(|| "No profile is available here.".to_owned())?;
-            changes.push(format!(
-                "Profile {} is not available ({}), so this session uses {replacement}.",
-                source.last_profile,
-                reason.trim_end_matches('.')
-            ));
-            replacement
+        // The daemon picks the profile inside the source's provider, exactly as
+        // a wizard "Auto (<provider>)" launch does, so a source profile that is
+        // exhausted or has lost its login no longer forces a replacement. A
+        // profile that is gone or switched off names no provider to launch in,
+        // and a provider still being discovered is not one the daemon can
+        // resolve: both pin a profile, as before.
+        let provider = self
+            .config
+            .enabled_profile(&source.last_profile)
+            .map(|profile| {
+                crate::render::quota_pools::profile_provider(
+                    &source.last_profile,
+                    profile,
+                    &self.quota_providers,
+                )
+            })
+            .filter(|provider| !NewWizard::is_resolving_provider(provider));
+        let (profile_id, provider) = match provider {
+            Some(provider) => (String::new(), Some(provider)),
+            None => {
+                let profile_id = if self.profile_offered(&source.last_profile) {
+                    source.last_profile.clone()
+                } else {
+                    let reason = match self.config.enabled_profile(&source.last_profile) {
+                        None => "it is disabled or no longer configured".to_owned(),
+                        Some(_) => self
+                            .profile_missing(&source.last_profile)
+                            .unwrap_or("it is not available")
+                            .to_owned(),
+                    };
+                    let replacement = self
+                        .default_offered_profile_id()
+                        .ok_or_else(|| "No profile is available here.".to_owned())?;
+                    changes.push(format!(
+                        "Profile {} is not available ({}), so this session uses {replacement}.",
+                        source.last_profile,
+                        reason.trim_end_matches('.')
+                    ));
+                    replacement
+                };
+                (profile_id, None)
+            }
         };
         let workspace_id = if self.workspace_ids().contains(&source.workspace_id) {
             source.workspace_id.clone()
@@ -617,9 +648,20 @@ impl DashboardState {
         let policy = chooser.subagents.clone().unwrap_or_default();
         let mut delegation = subagents::SubagentDraft::new(policy.clone())
             .with_oracle(chooser.oracle, chooser.oracle_choice.as_deref().cloned());
+        // The wizard computes sub-agent availability from the profile the daemon
+        // resolved inside the provider. This launch asks for no resolution, so
+        // the source's own profile stands in; the daemon re-checks the choice
+        // it makes against the policy sent here.
+        let availability_profile = if provider.is_some() {
+            source.last_profile.as_str()
+        } else {
+            profile_id.as_str()
+        };
         delegation.refresh_create(
-            &profile_id,
-            None,
+            availability_profile,
+            provider
+                .as_ref()
+                .and_then(mj_core::config::QuotaProvider::launch_preference_key),
             &self.config,
             Some(&policy),
             chooser.oracle,
@@ -657,7 +699,7 @@ impl DashboardState {
             create_managed_worktree: Some(raw_project && source_had_worktree),
             workspace_id,
             profile_id,
-            provider: None,
+            provider,
             bundle_id,
             project_directory: directory,
             target_template_id,
