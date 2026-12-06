@@ -4903,3 +4903,69 @@ fn a_refused_or_interrupted_clear_answers_the_ordinal_its_caller_waits_on() {
         assert!(session.last_turn_outcome.is_none());
     }
 }
+
+#[test]
+fn clear_recovers_legacy_acceptance_without_crossing_context_boundary() {
+    for boundary in [false, true] {
+        for rejected in [false, true] {
+            let mut session = MaterializedSession::empty("session");
+            let position = if boundary { 2 } else { 5 };
+            session.transcript.push(Arc::new(TranscriptItem {
+                stable_id: format!("system:{position}"),
+                position,
+                latest_content_event_ordinal: None,
+                created_at_ms: 0,
+                last_changed_at_ms: 0,
+                body: TranscriptBody::System {
+                    text: "Clearing context…".into(),
+                },
+            }));
+            if boundary {
+                session.transcript.push(Arc::new(TranscriptItem {
+                    stable_id: "context-cleared:old".into(),
+                    position: 4,
+                    latest_content_event_ordinal: None,
+                    created_at_ms: 0,
+                    last_changed_at_ms: 0,
+                    body: TranscriptBody::System {
+                        text: "boundary".into(),
+                    },
+                }));
+            }
+            session.applied_event_ordinal = 5;
+            let ending = if rejected {
+                RelayObservation::CommandRejected {
+                    command_id: "clear-request".into(),
+                    command: mj_core::relay::RelayCommandKind::ClearContext,
+                    message: "rejected".into(),
+                    reason: None,
+                }
+            } else {
+                RelayObservation::CommandCompleted {
+                    barrier_command_id: None,
+                    command: None,
+                    command_id: "clear-request".into(),
+                    outcome: RelayCommandOutcome::ContextCleared {
+                        native_session_id: "new".into(),
+                        memory: None,
+                    },
+                }
+            };
+            let mutation = project_relay_event(&session, &event(&session, ending))
+                .unwrap()
+                .mutation;
+            let result = mutation
+                .api_events
+                .iter()
+                .find_map(|event| match event {
+                    mj_core::storage::ApiEventData::CommandEnded { result } => Some(result),
+                    _ => None,
+                })
+                .unwrap();
+            assert_eq!(
+                result.accepted_ordinal,
+                if boundary { None } else { Some(5) }
+            );
+        }
+    }
+}

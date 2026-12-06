@@ -91,6 +91,9 @@ pub fn load_command_result_for_accepted_ordinal_from(
     session_id: &str,
     accepted_ordinal: u64,
 ) -> Result<Option<CommandResult>> {
+    let Ok(ordinal) = i64::try_from(accepted_ordinal) else {
+        return Ok(None);
+    };
     let connection = open_reader(path)?;
     // `CommandResult` is flattened into the event's `data` object.
     let body: Option<String> = connection
@@ -99,8 +102,9 @@ pub fn load_command_result_for_accepted_ordinal_from(
              WHERE session_id = ?1
                AND json_extract(body, '$.type') = 'command_ended'
                AND json_extract(body, '$.data.accepted_ordinal') = ?2
+               AND json_extract(body, '$.data.accepted_ordinal') IS NOT NULL
              ORDER BY seq DESC LIMIT 1",
-            params![session_id, accepted_ordinal],
+            params![session_id, ordinal],
             |row| row.get(0),
         )
         .optional()?;
@@ -1995,5 +1999,45 @@ mod tests {
                 "ordinal {other} is not the clear's acceptance"
             );
         }
+    }
+    #[test]
+    fn command_result_ordinal_lookup_uses_index_and_handles_u64_max() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("events.sqlite");
+        save_session_to(
+            &path,
+            &super::super::tests::session("session-1", "project-1"),
+        )
+        .unwrap();
+        let connection = open_reader(&path).unwrap();
+        let mut statement = connection
+            .prepare(
+                "EXPLAIN QUERY PLAN SELECT body FROM api_events
+             WHERE session_id = ?1
+               AND json_extract(body, '$.type') = 'command_ended'
+               AND json_extract(body, '$.data.accepted_ordinal') = ?2
+               AND json_extract(body, '$.data.accepted_ordinal') IS NOT NULL
+             ORDER BY seq DESC LIMIT 1",
+            )
+            .unwrap();
+        let plan: Vec<String> = statement
+            .query_map(params!["session-1", 5_i64], |row| row.get(3))
+            .unwrap()
+            .map(|row| row.unwrap())
+            .collect();
+        assert!(
+            plan.iter()
+                .any(|line| line.contains("api_events_command_accepted_ordinal")),
+            "{plan:?}"
+        );
+        assert!(
+            !plan.iter().any(|line| line.contains("SCAN api_events")),
+            "{plan:?}"
+        );
+        assert!(
+            load_command_result_for_accepted_ordinal_from(&path, "session-1", u64::MAX)
+                .unwrap()
+                .is_none()
+        );
     }
 }

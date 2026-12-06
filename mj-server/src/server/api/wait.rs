@@ -316,11 +316,12 @@ async fn targeted_command_result(
     if live
         .and_then(|view| view.snapshot.as_ref())
         .is_some_and(|snapshot| {
-            snapshot
-                .materialized
-                .queued_prompts
-                .iter()
-                .any(|queued| queued.accepted_ordinal == Some(target))
+            snapshot.materialized.applied_event_ordinal < target
+                || snapshot
+                    .materialized
+                    .queued_prompts
+                    .iter()
+                    .any(|queued| queued.accepted_ordinal == Some(target))
         })
     {
         return Ok(None);

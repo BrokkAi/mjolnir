@@ -4317,6 +4317,20 @@ PRAGMA user_version=171;"#)?;
              PRAGMA user_version={INTERRUPT_CONSENT_REVISION};"))?;
         transaction.commit()?;
     }
+    // Compatible: partial expression index for command-result lookup (#1768).
+    if version < COMMAND_ACCEPTED_ORDINAL_INDEX_REVISION {
+        let transaction =
+            Transaction::new_unchecked(connection, rusqlite::TransactionBehavior::Immediate)?;
+        transaction.execute_batch(&format!(
+            "CREATE INDEX IF NOT EXISTS api_events_command_accepted_ordinal
+                ON api_events(session_id, json_extract(body, '$.data.accepted_ordinal'))
+                WHERE json_extract(body, '$.type') = 'command_ended'
+                  AND json_extract(body, '$.data.accepted_ordinal') IS NOT NULL;
+             INSERT INTO schema_migrations(version, applied_at) VALUES ({COMMAND_ACCEPTED_ORDINAL_INDEX_REVISION}, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
+             PRAGMA user_version={COMMAND_ACCEPTED_ORDINAL_INDEX_REVISION};"
+        ))?;
+        transaction.commit()?;
+    }
     let recorded: Option<i64> =
         connection.query_row("SELECT max(version) FROM schema_migrations", [], |row| {
             row.get(0)
@@ -9363,6 +9377,9 @@ mod reader_tests {
         assert_eq!(state.revision, SCHEMA_VERSION);
         assert!(state.ensure_supported_by(175).is_err());
         state.ensure_supported_by(SCHEMA_VERSION).unwrap();
+        state
+            .ensure_supported_by(INTERRUPT_CONSENT_REVISION)
+            .unwrap();
         let json: String = connection
             .query_row(
                 "SELECT record_json FROM subagent_sessions WHERE child_session_id=?1",
