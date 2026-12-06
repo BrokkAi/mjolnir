@@ -2711,22 +2711,21 @@ enum FencedStoreProbe {
     Free { owner_launch_id: Option<String> },
 }
 
-fn read_store_owner_unchecked(layout: &DataLayout) -> Option<String> {
-    match fs::read(layout.daemon_store_owner()) {
+fn read_store_owner(layout: &DataLayout) -> Result<Option<String>> {
+    let path = layout.daemon_store_owner();
+    match fs::read(&path) {
         Ok(bytes) => match std::str::from_utf8(&bytes) {
             Ok(value) if mj_core::daemon_exit::valid_launch_id(value.trim()) => {
-                Some(value.trim().to_owned())
+                Ok(Some(value.trim().to_owned()))
             }
             _ => {
-                tracing::warn!("invalid daemon store owner identity");
-                None
+                tracing::warn!(path = %path.display(), "invalid daemon store owner identity");
+                Ok(None)
             }
         },
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-        Err(error) => {
-            tracing::warn!(%error, "could not read daemon store owner identity");
-            None
-        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error)
+            .with_context(|| format!("could not read daemon store owner {}", path.display())),
     }
 }
 
@@ -2743,7 +2742,7 @@ async fn probe_fenced_store() -> Result<FencedStoreProbe> {
             return Ok(FencedStoreProbe::Busy);
         }
         Ok(FencedStoreProbe::Free {
-            owner_launch_id: read_store_owner_unchecked(&layout),
+            owner_launch_id: read_store_owner(&layout)?,
         })
     })
     .await
@@ -2751,10 +2750,18 @@ async fn probe_fenced_store() -> Result<FencedStoreProbe> {
 }
 
 async fn fenced_store_is_free() -> Result<bool> {
-    Ok(matches!(
-        probe_fenced_store().await?,
-        FencedStoreProbe::Free { .. }
-    ))
+    mj_core::runtime::spawn_blocking(|| {
+        let layout = DataLayout::current();
+        mj_core::config::create_owner_only_directory(layout.root())?;
+        let Some(_fence) =
+            mj_core::file_lock::FileLock::try_acquire(&layout.daemon_store_fence_lock())?
+        else {
+            return Ok(false);
+        };
+        ControllerStoreGuard::lock_is_free()
+    })
+    .await
+    .context("probe fenced store task failed")?
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2773,7 +2780,7 @@ async fn cleanup_store_owner(id: String) -> Result<StoreOwnerCleanup> {
             return Ok(StoreOwnerCleanup::StoreChanged);
         };
         if !ControllerStoreGuard::lock_is_free()?
-            || read_store_owner_unchecked(&layout).as_deref() != Some(id.as_str())
+            || read_store_owner(&layout)?.as_deref() != Some(id.as_str())
         {
             return Ok(StoreOwnerCleanup::StoreChanged);
         }
@@ -4637,6 +4644,11 @@ mod tests {
                 }
             );
         }
+        fs::remove_file(layout.daemon_store_owner()).unwrap();
+        fs::create_dir(layout.daemon_store_owner()).unwrap();
+        assert!(probe_fenced_store().await.is_err());
+        assert!(stop_instance(false).await.is_err());
+        assert!(fenced_store_is_free().await.unwrap());
     }
 
     // Hard-won: #1766: stop returned while the metadata-free daemon's waiter lived.
