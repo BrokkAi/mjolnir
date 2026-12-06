@@ -4905,143 +4905,37 @@ fn a_refused_or_interrupted_clear_answers_the_ordinal_its_caller_waits_on() {
 }
 
 #[test]
-fn clear_recovers_legacy_acceptance_without_crossing_context_boundary() {
-    for boundary in [false, true] {
-        for rejected in [false, true] {
-            let mut session = MaterializedSession::empty("session");
-            session.execution = MaterializedExecutionState::Running { started_at_ms: 0 };
-            let position = if boundary { 2 } else { 5 };
-            session.transcript.push(Arc::new(TranscriptItem {
-                stable_id: format!("system:{position}"),
-                position,
-                latest_content_event_ordinal: None,
-                created_at_ms: 0,
-                last_changed_at_ms: 0,
-                body: TranscriptBody::System {
-                    text: "Clearing context…".into(),
-                },
-            }));
-            if boundary {
-                session.transcript.push(Arc::new(TranscriptItem {
-                    stable_id: "context-cleared:old".into(),
-                    position: 4,
-                    latest_content_event_ordinal: None,
-                    created_at_ms: 0,
-                    last_changed_at_ms: 0,
-                    body: TranscriptBody::System {
-                        text: "boundary".into(),
-                    },
-                }));
-            }
-            session.applied_event_ordinal = 5;
-            let ending = if rejected {
-                RelayObservation::CommandRejected {
-                    command_id: "clear-request".into(),
-                    command: mj_core::relay::RelayCommandKind::ClearContext,
-                    message: "rejected".into(),
-                    reason: None,
-                }
-            } else {
-                RelayObservation::CommandCompleted {
-                    barrier_command_id: None,
-                    command: None,
-                    command_id: "clear-request".into(),
-                    outcome: RelayCommandOutcome::ContextCleared {
-                        native_session_id: "new".into(),
-                        memory: None,
-                    },
-                }
-            };
-            let mutation = project_relay_event(&session, &event(&session, ending))
-                .unwrap()
-                .mutation;
-            let result = mutation
-                .api_events
-                .iter()
-                .find_map(|event| match event {
-                    mj_core::storage::ApiEventData::CommandEnded { result } => Some(result),
-                    _ => None,
-                })
-                .unwrap();
-            assert_eq!(
-                result.accepted_ordinal,
-                if boundary { None } else { Some(5) }
-            );
-        }
-    }
-}
-
-#[test]
-fn clear_rejection_does_not_steal_legacy_ordinal_after_other_work() {
-    for case in 0..4 {
-        let mut session = MaterializedSession::empty("session");
-        session.transcript.push(Arc::new(TranscriptItem {
-            stable_id: "system:5".into(),
-            position: 5,
-            latest_content_event_ordinal: None,
-            created_at_ms: 0,
-            last_changed_at_ms: 0,
-            body: TranscriptBody::System {
-                text: "Clearing context…".into(),
-            },
-        }));
-        session.applied_event_ordinal = 8;
-        if case != 0 {
-            session.execution = MaterializedExecutionState::Running { started_at_ms: 0 };
-        }
-        if case == 1 {
-            session.active_turn = Some(MaterializedTurn {
-                command_id: "prompt".into(),
-                accepted_ordinal: Some(6),
-                turn_start_position: 7,
-                started_at_ms: 0,
-                steered_into: None,
-            });
-        }
-        if case == 2 {
-            session.transcript.push(Arc::new(TranscriptItem {
-                stable_id: "user:6".into(),
-                position: 6,
-                latest_content_event_ordinal: None,
-                created_at_ms: 0,
-                last_changed_at_ms: 0,
-                body: TranscriptBody::User { content: vec![] },
-            }));
-        }
-        if case == 3 {
-            session.last_turn_outcome = Some(MaterializedTurnOutcome {
-                answered_through: None,
-                diagnostic: None,
-                usage: None,
-                command_id: "prompt".into(),
-                accepted_ordinal: Some(6),
-                turn_start_position: Some(7),
-                completed_ordinal: 8,
-                completed_at_ms: 0,
-                outcome: TurnOutcomeKind::Completed {
-                    stop_reason: "end_turn".into(),
-                },
-                work_facts: None,
-            });
-        }
-        let ended = event(
-            &session,
-            RelayObservation::CommandRejected {
-                command_id: "later-clear".into(),
-                command: mj_core::relay::RelayCommandKind::ClearContext,
-                message: "rejected".into(),
-                reason: None,
-            },
-        );
-        let mutation = project_relay_event(&session, &ended).unwrap().mutation;
-        let result = mutation
-            .api_events
-            .iter()
-            .find_map(|event| match event {
-                mj_core::storage::ApiEventData::CommandEnded { result } => Some(result),
-                _ => None,
-            })
-            .unwrap();
-        assert_eq!(result.accepted_ordinal, None, "case {case}");
-    }
+fn unqueued_clear_rejection_leaves_accepted_ordinal_none() {
+    let mut session = MaterializedSession::empty("session");
+    session.transcript.push(Arc::new(TranscriptItem {
+        stable_id: "system:5".into(),
+        position: 5,
+        latest_content_event_ordinal: None,
+        created_at_ms: 0,
+        last_changed_at_ms: 0,
+        body: TranscriptBody::System {
+            text: "Clearing context…".into(),
+        },
+    }));
+    session.execution = MaterializedExecutionState::Running { started_at_ms: 0 };
+    session.applied_event_ordinal = 5;
+    let ended = event(
+        &session,
+        RelayObservation::CommandRejected {
+            command_id: "unqueued-clear".into(),
+            command: mj_core::relay::RelayCommandKind::ClearContext,
+            message: "rejected".into(),
+            reason: None,
+        },
+    );
+    let mutation = project_relay_event(&session, &ended).unwrap().mutation;
+    let result = mutation
+        .api_events
+        .iter()
+        .find_map(|event| match event {
+            mj_core::storage::ApiEventData::CommandEnded { result } => Some(result),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(result.accepted_ordinal, None);
 }

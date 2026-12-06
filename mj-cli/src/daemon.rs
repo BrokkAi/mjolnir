@@ -2628,8 +2628,14 @@ pub(crate) async fn stop_instance_holding(startup: &DaemonStartGuard, force: boo
                             unreachable!()
                         };
                         wait_for_exit_waiter(&id, None).await?;
-                        cleanup_store_owner(id).await?;
-                        break stopped_any;
+                        match cleanup_store_owner(id).await? {
+                            StoreOwnerCleanup::Cleared | StoreOwnerCleanup::StoreChanged => {
+                                absent_deadline = None;
+                                continue;
+                            }
+                            // Store was verified free and unchanged under the fence; avoid spinning if unlink fails.
+                            StoreOwnerCleanup::RemoveFailed => break stopped_any,
+                        }
                     }
 
                     mj_core::daemon_launch::StopProbeDecision::Wait => {
@@ -2751,16 +2757,32 @@ async fn fenced_store_is_free() -> Result<bool> {
     ))
 }
 
-async fn cleanup_store_owner(id: String) -> Result<()> {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StoreOwnerCleanup {
+    Cleared,
+    StoreChanged,
+    RemoveFailed,
+}
+
+async fn cleanup_store_owner(id: String) -> Result<StoreOwnerCleanup> {
     mj_core::runtime::spawn_blocking(move || {
         let layout = DataLayout::current();
-        let Some(_fence) = mj_core::file_lock::FileLock::try_acquire(&layout.daemon_store_fence_lock())? else { return Ok(()); };
-        if !ControllerStoreGuard::lock_is_free()? || read_store_owner_unchecked(&layout).as_deref() != Some(id.as_str()) {
-            return Ok(());
+        let Some(_fence) =
+            mj_core::file_lock::FileLock::try_acquire(&layout.daemon_store_fence_lock())?
+        else {
+            return Ok(StoreOwnerCleanup::StoreChanged);
+        };
+        if !ControllerStoreGuard::lock_is_free()?
+            || read_store_owner_unchecked(&layout).as_deref() != Some(id.as_str())
+        {
+            return Ok(StoreOwnerCleanup::StoreChanged);
         }
+        let mut outcome = StoreOwnerCleanup::Cleared;
         if let Err(error) = fs::remove_file(layout.daemon_store_owner())
-            && error.kind() != std::io::ErrorKind::NotFound {
+            && error.kind() != std::io::ErrorKind::NotFound
+        {
             tracing::warn!(%error, "could not remove daemon store owner");
+            outcome = StoreOwnerCleanup::RemoveFailed;
         }
         let path = layout.daemon_launch_waiter_lock(&id);
         if let Ok(file) = OpenOptions::new().read(true).write(true).open(&path)
@@ -2774,8 +2796,10 @@ async fn cleanup_store_owner(id: String) -> Result<()> {
             }
             lock.release()?;
         }
-        Ok(())
-    }).await.context("cleanup daemon store owner task failed")?
+        Ok(outcome)
+    })
+    .await
+    .context("cleanup daemon store owner task failed")?
 }
 
 // Only this launch holds its unique admission lock. The startup lock remains
@@ -4634,6 +4658,62 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(200)).await;
         assert!(!task.is_finished());
         drop(lock);
+        assert!(
+            !tokio::time::timeout(Duration::from_secs(5), task)
+                .await
+                .unwrap()
+                .unwrap()
+        );
+        assert!(!layout.daemon_store_owner().exists());
+    }
+
+    // A direct `mj daemon-run` starting during the waiter wait must be
+    // observed when stop rechecks store ownership after the waiter exits.
+    #[tokio::test]
+    async fn absent_stop_rechecks_store_ownership_after_waiter_exits() {
+        const CHILD: &str = "MJ_TEST_STOP_RECHECKS_OWNER";
+        const TEST: &str = "daemon::tests::absent_stop_rechecks_store_ownership_after_waiter_exits";
+        if crate::test_support::rerun_in_isolated_child(CHILD, TEST) {
+            return;
+        }
+        let layout = DataLayout::current();
+        fs::create_dir_all(layout.daemon_launches_dir()).unwrap();
+        let first_id = "a".repeat(64);
+        let second_id = "b".repeat(64);
+        fs::write(layout.daemon_store_owner(), &first_id).unwrap();
+        let first_waiter = mj_core::file_lock::FileLock::acquire_blocking(
+            &layout.daemon_launch_waiter_lock(&first_id),
+        )
+        .unwrap();
+        let task = mj_core::runtime::spawn(async { stop_instance(false).await.unwrap() });
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert!(!task.is_finished());
+
+        // Simulate a direct daemon acquiring the store while stop waits on the first waiter.
+        let second_store =
+            mj_core::file_lock::FileLock::acquire_blocking(&layout.controller_lock()).unwrap();
+        fs::write(layout.daemon_store_owner(), &second_id).unwrap();
+        let second_waiter = mj_core::file_lock::FileLock::acquire_blocking(
+            &layout.daemon_launch_waiter_lock(&second_id),
+        )
+        .unwrap();
+
+        // First waiter exits: stop must NOT return absent while the second daemon holds the store.
+        drop(first_waiter);
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert!(
+            !task.is_finished(),
+            "stop returned absent while a new daemon owned the store"
+        );
+
+        // Second daemon releases the store, then its waiter exits.
+        drop(second_store);
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert!(
+            !task.is_finished(),
+            "stop returned before the replacement daemon's waiter exited"
+        );
+        drop(second_waiter);
         assert!(
             !tokio::time::timeout(Duration::from_secs(5), task)
                 .await

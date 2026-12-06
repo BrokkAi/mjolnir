@@ -48,7 +48,7 @@ pub(super) fn derive(
             ..
         } if *command != RelayCommandKind::Prompt => {
             let accepted_ordinal = (*command == RelayCommandKind::ClearContext)
-                .then(|| clear_accepted_ordinal(current, index, command_id, event.ordinal))
+                .then(|| clear_accepted_ordinal(index, command_id))
                 .flatten();
             if let Some(reason) = reason
                 && *reason != OutcomeReason::LegacyUnclassified
@@ -120,8 +120,7 @@ pub(super) fn derive(
                     }
                     let mut result = CommandResult::completed(command_id, command, outcome);
                     if command == RelayCommandKind::ClearContext {
-                        result.accepted_ordinal =
-                            clear_accepted_ordinal(current, index, command_id, event.ordinal);
+                        result.accepted_ordinal = clear_accepted_ordinal(index, command_id);
                     }
                     events.push(ApiEventData::CommandEnded { result });
                 }
@@ -191,53 +190,13 @@ pub(super) fn derive(
     events
 }
 
-/// The relay acceptance ordinal of a queued `/clear`, read from the transcript
-/// row its queue event created. `None` when the clear was never accepted, or
-/// when the row fell outside the loaded projection window.
-fn clear_accepted_ordinal(
-    current: &MaterializedSession,
-    index: &ProjectionIndex,
-    command_id: &str,
-    event_ordinal: u64,
-) -> Option<u64> {
-    if let Some(item) = index.get(&clear_context_queued_item_id(command_id)) {
-        return Some(item.position);
-    }
-    if !matches!(
-        current.execution,
-        MaterializedExecutionState::Running { .. }
-    ) || current.active_turn.is_some()
-    {
-        return None;
-    }
-    let floor = current
-        .last_turn_outcome
-        .as_ref()
-        .map(|outcome| outcome.completed_ordinal);
-    for item in current.transcript.iter().rev() {
-        if item.position >= event_ordinal {
-            continue;
-        }
-        if floor.is_some_and(|completed| item.position <= completed)
-            || mj_core::archive::is_context_boundary(&item.stable_id)
-            || item.stable_id.starts_with("clear-queued:")
-            || matches!(
-                item.body,
-                TranscriptBody::User { .. }
-                    | TranscriptBody::Agent { .. }
-                    | TranscriptBody::Thought { .. }
-                    | TranscriptBody::Tool { .. }
-            )
-        {
-            break;
-        }
-        if item.stable_id == format!("system:{}", item.position)
-            && matches!(&item.body, TranscriptBody::System { text } if text == "Clearing context…")
-        {
-            return Some(item.position);
-        }
-    }
-    None
+/// The relay acceptance ordinal of a queued `/clear`, read from the keyed
+/// transcript row its queue event created. `None` when the clear was never
+/// queued by this build or when the row is absent.
+fn clear_accepted_ordinal(index: &ProjectionIndex, command_id: &str) -> Option<u64> {
+    index
+        .get(&clear_context_queued_item_id(command_id))
+        .map(|item| item.position)
 }
 
 #[cfg(test)]
