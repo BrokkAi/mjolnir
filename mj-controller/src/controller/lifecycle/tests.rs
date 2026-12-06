@@ -7450,10 +7450,12 @@ async fn ssh_bare_origin_delta_quiescence_routes_all_wire_and_process_ops_throug
         .unwrap()
         .insert(wire::ACCEPTED.into(), serde_json::to_vec(&scope).unwrap());
     let reloaded = OriginDeltaSuspend::load(&controller, session_id, &fake).unwrap();
+    assert!(reloaded.request_recorded());
     assert_eq!(
         reloaded.capture_scope().child_sessions,
-        persisted.child_sessions
+        scope.child_sessions
     );
+    // Same-operation scope disagreements fail closed for both scoped and legacy acceptances.
     persisted.child_sessions.pop();
     store_request(&persisted);
     let error = OriginDeltaSuspend::load(&controller, session_id, &fake)

@@ -601,6 +601,9 @@ impl OriginDeltaSuspend {
                     .is_some_and(|accepted| accepted.operation() == request.operation)
             });
         let request_recorded = request.is_some();
+        // Fail closed on any same-operation scope disagreement rather than
+        // discarding REQUEST: normal execution derives REQUEST from ACCEPTED,
+        // and failing closed avoids assuming whether an older worker acted on it.
         if let Some(scope) = accepted.as_ref().and_then(wire::AcceptedSuspend::scope) {
             ensure!(
                 scope.checkout == checkout_path,
@@ -617,19 +620,20 @@ impl OriginDeltaSuspend {
                 );
             }
         }
-        let child_sessions = if let Some(request) = request {
-            ensure!(
-                request.checkout == checkout_path,
-                "accepted suspend request belongs to a different checkout"
-            );
-            // A stopped borrower can still have detached writers. Keep the
-            // scope of the original stop after its worker has exited.
-            request.child_sessions
-        } else if let Some(scope) = accepted.as_ref().and_then(wire::AcceptedSuspend::scope) {
-            scope.child_sessions.clone()
-        } else {
-            crate::database::environment_quiescence_session_ids(session_id)?
-        };
+        let child_sessions =
+            if let Some(scope) = accepted.as_ref().and_then(wire::AcceptedSuspend::scope) {
+                scope.child_sessions.clone()
+            } else if let Some(request) = request {
+                ensure!(
+                    request.checkout == checkout_path,
+                    "accepted suspend request belongs to a different checkout"
+                );
+                // A stopped borrower can still have detached writers. Keep the
+                // scope of the original stop after its worker has exited.
+                request.child_sessions
+            } else {
+                crate::database::environment_quiescence_session_ids(session_id)?
+            };
         Ok(Self {
             session_id: session_id.to_owned(),
             backend,
@@ -810,6 +814,7 @@ impl OriginDeltaSuspend {
         if let Err(error) =
             mj_core::runtime::off_async_worker(|| super::super::execute_checked(executor, command))
         {
+            let expected = self.capture_scope();
             // Delivery can fail after the worker's durable request is written.
             match read_wire::<SuspendRequest>(
                 &self.backend,
@@ -818,7 +823,7 @@ impl OriginDeltaSuspend {
                 wire::REQUEST,
                 executor,
             ) {
-                Ok(Some(request)) if request.operation == self.operation => {}
+                Ok(Some(request)) if request.matches_capture(&expected) => {}
                 Ok(_) => return Err(error),
                 Err(readback) => {
                     return Err(error
@@ -852,10 +857,10 @@ impl OriginDeltaSuspend {
             .filter(|receipt| receipt.operation == self.operation)
             .and_then(|receipt| receipt.error)
             .is_some();
-        Ok((
-            decode_wire::<SuspendRequest>(&self.root, wire::REQUEST, request)?,
-            restart,
-        ))
+        let expected = self.capture_scope();
+        let request = decode_wire::<SuspendRequest>(&self.root, wire::REQUEST, request)?
+            .filter(|request| request.matches_capture(&expected));
+        Ok((request, restart))
     }
 
     /// Wait for the original worker to exit, or for the next progress report.
