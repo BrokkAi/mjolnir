@@ -608,21 +608,35 @@ impl DurableRelay {
             RelayRequest::AckMailbox { lease_id } => self.ack_mailbox(lease_id)?,
             RelayRequest::ReserveSuspendIdle { command_id } => {
                 let already_accepted = self.snapshot.handled_commands.contains_key(command_id);
-                let prior = self
+                let prior_dispatch = self
                     .snapshot
                     .dispatches
                     .get(command_id)
-                    .filter(|d| matches!(d.command, RelayCommand::BeginCheckpoint { .. }))
-                    .map(|d| d.command.clone());
-                let ignore_barrier = (already_accepted
-                    && (prior.is_some()
-                        || self.snapshot.checkpoint_barrier.as_deref()
-                            == Some(command_id.as_str())))
-                .then_some(command_id.as_str());
-                if let Some(reason) = self.suspend_busy_reason_ignoring_barrier(
-                    harness_preparation.as_ref(),
-                    ignore_barrier,
-                ) {
+                    .filter(|d| matches!(d.command, RelayCommand::BeginCheckpoint { .. }));
+                let prior = prior_dispatch.map(|d| d.command.clone());
+                let barrier_live = self.snapshot.checkpoint_barrier.as_deref()
+                    == Some(command_id.as_str())
+                    || prior_dispatch.is_some_and(|d| {
+                        matches!(
+                            d.state,
+                            RelayDispatchState::Queued
+                                | RelayDispatchState::Pending
+                                | RelayDispatchState::InFlight
+                        )
+                    })
+                    || self.snapshot.execution == RelayExecutionState::Closed;
+                let ignore_barrier =
+                    (already_accepted && barrier_live).then_some(command_id.as_str());
+                let refused = self
+                    .suspend_busy_reason_ignoring_barrier(
+                        harness_preparation.as_ref(),
+                        ignore_barrier,
+                    )
+                    .or_else(|| {
+                        (already_accepted && !barrier_live)
+                            .then_some(mj_core::relay::SuspendBusyReason::ActiveCheckpointBarrier)
+                    });
+                if let Some(reason) = refused {
                     RelayResponsePayload::SuspendReservation {
                         ordinal: None,
                         refused: Some(reason),
@@ -983,11 +997,19 @@ impl DurableRelay {
             });
         }
         if !no_live_harness {
-            return match mj_core::activity::quiet_at(&facts, now_ms) {
-                mj_core::activity::Quiet::Barrier => Some(R::ActiveCheckpointBarrier),
-                mj_core::activity::Quiet::No(_) => Some(R::RunningOrStartingTurn),
-                mj_core::activity::Quiet::Yes => None,
-            };
+            match mj_core::activity::quiet_at(&facts, now_ms) {
+                mj_core::activity::Quiet::Barrier => return Some(R::ActiveCheckpointBarrier),
+                mj_core::activity::Quiet::No(_) => return Some(R::RunningOrStartingTurn),
+                mj_core::activity::Quiet::Yes => {}
+            }
+        }
+        if ignore_barrier.is_some() && self.cut_spoiled_for.as_deref() == ignore_barrier {
+            return Some(R::BackgroundTask {
+                detail: "background work started after suspend reservation".into(),
+            });
+        }
+        if ignore_barrier.is_some() && self.hold_ended_for.as_deref() == ignore_barrier {
+            return Some(R::RunningOrStartingTurn);
         }
         None
     }

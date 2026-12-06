@@ -17,6 +17,20 @@ pub struct SuspendRelayReservation {
 }
 
 impl SuspendRelayReservation {
+    pub async fn confirm_idle(&mut self) -> Result<()> {
+        self.lease
+            .connection_mut()
+            .reserve_suspend_idle(self.barrier_command_id.clone())
+            .await?
+            .map(|_| ())
+            .map_err(|reason| {
+                mj_core::refusal::Refusal::precondition(format!(
+                    "cannot suspend: {reason}; retry later or pass --interrupt"
+                ))
+                .into()
+            })
+    }
+
     pub async fn cancel(
         mut self,
         admission: &crate::recovery_gate::SessionAdmission,

@@ -624,10 +624,19 @@ impl RuntimeState {
                         }
                         #[cfg(all(test, unix))]
                         super::tests::suspend_before_enqueue_test_hook().await;
+                        if fresh_admission && let Some(reservation) = &mut held_reservation {
+                            reservation.confirm_idle().await?;
+                        }
                         let _startup_enqueue = state.startup_enqueue.lock().await;
                         if fresh_admission
                             && state.has_pending_startup_work(&session_id).await? {
                             return Err(mj_core::refusal::Refusal::precondition("cannot suspend: session has queued startup prompts; retry later or pass --interrupt").into());
+                        }
+                        if fresh_admission {
+                            let id = session_id.clone();
+                            if blocking(move || mj_controller::database::session_has_undelivered_mailbox_events(&id)).await? {
+                                return Err(mj_core::refusal::Refusal::precondition("cannot suspend: session has undelivered mailbox events; retry later or pass --interrupt").into());
+                            }
                         }
                         let resume_with_parent = if invocation == SuspendInvocation::Parent {
                             Some(true)

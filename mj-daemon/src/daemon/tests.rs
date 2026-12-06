@@ -22132,8 +22132,10 @@ async fn atomic_suspend_stand_in_case(name: &'static str, scenario: &str) {
     let sync_connection = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let listener = tokio::net::UnixListener::bind(root.join("control.sock")).unwrap();
     let monitor = matches!(scenario, "monitor" | "borrow-monitor" | "error-monitor");
+    let spoiled = Arc::new(AtomicBool::new(false));
     let server = mj_core::runtime::spawn({
         let held = held.clone();
+        let spoiled = spoiled.clone();
         let reserves = reserves.clone();
         let connections = connections.clone();
         let reservation_connection_closed = reservation_connection_closed.clone();
@@ -22145,6 +22147,7 @@ async fn atomic_suspend_stand_in_case(name: &'static str, scenario: &str) {
                 let connection_id = connections.fetch_add(1, Ordering::SeqCst) + 1;
                 let relay = relay.clone();
                 let held = held.clone();
+                let spoiled = spoiled.clone();
                 let reserves = reserves.clone();
                 let reservation_connection_closed = reservation_connection_closed.clone();
                 let reservation_connection = reservation_connection.clone();
@@ -22173,6 +22176,8 @@ async fn atomic_suspend_stand_in_case(name: &'static str, scenario: &str) {
                                     count: 1,
                                     description: Some("fixture monitor".into()),
                                 })
+                            } else if spoiled.load(Ordering::SeqCst) {
+                                Some(SuspendBusyReason::RunningOrStartingTurn)
                             } else {
                                 None
                             };
@@ -22220,7 +22225,7 @@ async fn atomic_suspend_stand_in_case(name: &'static str, scenario: &str) {
                                 protocol_version: mj_core::relay::RELAY_PROTOCOL_VERSION,
                                 body: RelayResponseBody::Ok {
                                     payload: RelayResponsePayload::SuspendReservation {
-                                        ordinal: if monitor { None } else { Some(1) },
+                                        ordinal: if refused.is_some() { None } else { Some(1) },
                                         refused,
                                     },
                                 },
@@ -22418,7 +22423,7 @@ async fn atomic_suspend_stand_in_case(name: &'static str, scenario: &str) {
     if scenario == "closing" {
         *SUSPEND_AFTER_CLOSING_HOOK.lock().unwrap() = Some((reached.clone(), resume.clone()));
     }
-    if scenario == "startup" || scenario == "late-mail" {
+    if scenario == "startup" || scenario == "late-mail" || scenario == "spoiled" {
         *SUSPEND_BEFORE_ENQUEUE_HOOK.lock().unwrap() = Some((reached.clone(), resume.clone()));
     }
     let shown = if scenario == "unreadable" {
@@ -22452,11 +22457,13 @@ async fn atomic_suspend_stand_in_case(name: &'static str, scenario: &str) {
     };
     let consent = mj_core::suspend_consent::SuspendConsent {
         discard_untracked: shown,
-        without_checkpoint: scenario == "startup"
+        without_checkpoint: scenario == "spoiled"
+            || scenario == "startup"
             || scenario == "closing"
             || scenario == "late-mail"
             || scenario == "error-monitor",
-        confirm_no_checkpoint: scenario == "startup"
+        confirm_no_checkpoint: scenario == "spoiled"
+            || scenario == "startup"
             || scenario == "closing"
             || scenario == "late-mail"
             || scenario == "error-monitor",
@@ -22489,6 +22496,14 @@ async fn atomic_suspend_stand_in_case(name: &'static str, scenario: &str) {
             false,
         )
         .unwrap();
+        resume.notify_one();
+    }
+    if scenario == "spoiled" {
+        tokio::time::timeout(Duration::from_secs(10), reached.notified())
+            .await
+            .unwrap();
+        assert!(held.load(Ordering::SeqCst));
+        spoiled.store(true, Ordering::SeqCst);
         resume.notify_one();
     }
     if scenario == "closing" {
@@ -22608,6 +22623,7 @@ async fn atomic_suspend_stand_in_case(name: &'static str, scenario: &str) {
             assert!(!state.close_is_requested(ID));
             assert!(mj_controller::database::mailbox_event_exists("race-event").unwrap());
         }
+        "spoiled" => assert!(message.contains("--interrupt"), "{message}"),
         "startup" => {
             assert!(
                 message.contains("queued startup prompts") && message.contains("--interrupt"),
@@ -22670,6 +22686,16 @@ async fn atomic_suspend_stand_in_case(name: &'static str, scenario: &str) {
     server.abort();
     let _ = server.await;
     drop(remote_parent);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn suspend_refuses_reservation_spoiled_before_intent() {
+    atomic_suspend_stand_in_case(
+        "suspend_refuses_reservation_spoiled_before_intent",
+        "spoiled",
+    )
+    .await;
 }
 
 // Hard-won: #1765: a sealed borrower relay must not be reserved again during recovery.

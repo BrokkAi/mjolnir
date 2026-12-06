@@ -15075,6 +15075,49 @@ fn reserve_suspend_idle_is_idempotent() {
 }
 
 #[test]
+fn reserve_suspend_recheck_rejects_spoiled_or_cancelled_cut() {
+    use mj_core::relay::SuspendBusyReason as R;
+    for case in 0..3 {
+        let temp = tempfile::tempdir().unwrap();
+        let mut relay = ready_suspend_relay(temp.path());
+        let request = RelayRequest::ReserveSuspendIdle {
+            command_id: "reservation".into(),
+        };
+        relay.handle(relay_request("first", request.clone()));
+        relay.claim_pending_commands(true).unwrap();
+        relay.record_checkpoint_ready("reservation").unwrap();
+        match case {
+            0 => relay.end_checkpoint_hold().unwrap(),
+            1 => relay.spoil_checkpoint_cut().unwrap(),
+            _ => {
+                relay
+                    .cancel_checkpoint_barrier_on_disconnect("reservation")
+                    .unwrap();
+            }
+        }
+        let response = relay.handle(relay_request("again", request));
+        let RelayResponseBody::Ok {
+            payload:
+                RelayResponsePayload::SuspendReservation {
+                    ordinal: None,
+                    refused: Some(reason),
+                },
+        } = response.body
+        else {
+            panic!("{response:?}")
+        };
+        assert!(
+            match case {
+                0 => matches!(reason, R::RunningOrStartingTurn),
+                1 => matches!(reason, R::BackgroundTask { .. }),
+                _ => matches!(reason, R::ActiveCheckpointBarrier),
+            },
+            "{reason:?}"
+        );
+    }
+}
+
+#[test]
 fn reserve_suspend_recheck_refuses_buffered_turn_before_barrier_ready() {
     let temp = tempfile::tempdir().unwrap();
     let mut relay = ready_suspend_relay(temp.path());

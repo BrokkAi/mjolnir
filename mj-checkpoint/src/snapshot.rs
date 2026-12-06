@@ -2832,6 +2832,13 @@ pub fn capture_live_workspace_snapshot_with_cutoff(
             module.path.display()
         ));
     }
+    let inspect_submodules = managed && !history_cutoff;
+    let modules = if inspect_submodules {
+        crate::checkpoint::inspect_snapshot_submodules(runner, checkout, None, false)?
+    } else {
+        Default::default()
+    };
+    let primary_gitlink_changes = inspect_submodules && staged_gitlink_changes(runner, checkout)?;
     let mut skipped = operation(runner, checkout)?.is_some();
     let mut working = working_state(runner, checkout, skipped)?;
     let mut worktrees = Vec::new();
@@ -2839,14 +2846,20 @@ pub fn capture_live_workspace_snapshot_with_cutoff(
         let directory = tree.source_directory.clone();
         let tree_skipped = operation(runner, &directory)?.is_some();
         let state = working_state(runner, &directory, tree_skipped)?;
+        let modules = if inspect_submodules {
+            crate::checkpoint::inspect_snapshot_submodules(runner, &directory, None, false)?
+        } else {
+            Default::default()
+        };
+        let gitlink_changes = inspect_submodules && staged_gitlink_changes(runner, &directory)?;
         worktrees.push(SnapshotWorktree {
             relative_path: tree.relative_path.clone(),
             head: tree.head.clone(),
-            has_uncommitted_state: state.is_some() || tree_skipped,
+            has_uncommitted_state: state.is_some() || tree_skipped || gitlink_changes,
             working_state: state,
             working_state_skipped: tree_skipped,
-            initialized_submodules: Vec::new(),
-            index_gitlinks: Vec::new(),
+            initialized_submodules: modules.initialized,
+            index_gitlinks: modules.index_gitlinks,
         });
     }
     let moved = read_all_refs(runner, checkout)? != cut.refs
@@ -2916,12 +2929,12 @@ pub fn capture_live_workspace_snapshot_with_cutoff(
         },
         refs,
         stash,
-        has_uncommitted_state: working.is_some() || skipped,
+        has_uncommitted_state: working.is_some() || skipped || primary_gitlink_changes,
         working_state: working,
         working_state_skipped: skipped,
         worktrees,
-        initialized_submodules: Vec::new(),
-        index_gitlinks: Vec::new(),
+        initialized_submodules: modules.initialized,
+        index_gitlinks: modules.index_gitlinks,
         remote_refs_stale: exclusions.stale,
         prerequisites,
         history_cutoff,
@@ -6417,6 +6430,71 @@ mod tests {
             .unwrap()
             .0;
         assert_ne!(first[0].identity, second[0].identity);
+    }
+
+    #[test]
+    fn live_capture_managed_submodules_restore_in_external_worktree() {
+        let root = Repo::new();
+        let module = Repo::new();
+        add_submodule(&root, &module);
+        let commit = git(&root.checkout.join("sub"), &["rev-parse", "HEAD"]);
+        let outside = root.temp.path().join("outside-submodule");
+        git(
+            &root.checkout,
+            &[
+                "worktree",
+                "add",
+                "--detach",
+                outside.to_str().unwrap(),
+                "HEAD",
+            ],
+        );
+        git(&outside, &["submodule", "update", "--init"]);
+        let snapshot = capture_live_workspace_snapshot_with_cutoff(
+            &FileGit,
+            &root.checkout,
+            &root.temp.path().join("managed-live"),
+            None,
+            None,
+            None,
+            false,
+            true,
+        )
+        .unwrap();
+        assert!(!snapshot.initialized_submodules.is_empty());
+        assert!(!snapshot.index_gitlinks.is_empty());
+        assert!(!snapshot.worktrees[0].initialized_submodules.is_empty());
+        assert!(!snapshot.worktrees[0].index_gitlinks.is_empty());
+        let restored = root.provision("managed-live-restored");
+        restore_workspace_snapshot(&FileGit, &snapshot, &restored).unwrap();
+        assert_eq!(git(&restored.join("sub"), &["rev-parse", "HEAD"]), commit);
+        assert_eq!(
+            git(
+                &restored
+                    .join(&snapshot.worktrees[0].relative_path)
+                    .join("sub"),
+                &["rev-parse", "HEAD"]
+            ),
+            commit
+        );
+        let cutoff = capture_live_workspace_snapshot_with_cutoff(
+            &FileGit,
+            &root.checkout,
+            &root.temp.path().join("managed-cutoff"),
+            None,
+            None,
+            Some(Vec::new()),
+            false,
+            true,
+        )
+        .unwrap();
+        assert!(cutoff.initialized_submodules.is_empty());
+        assert!(
+            cutoff
+                .worktrees
+                .iter()
+                .all(|tree| tree.initialized_submodules.is_empty())
+        );
     }
 
     #[test]
