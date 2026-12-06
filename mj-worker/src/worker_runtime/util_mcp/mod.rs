@@ -99,7 +99,14 @@ impl Service {
                 Ok(serde_json::from_str(&result.message).unwrap_or(Value::String(result.message)))
             }
             "web_fetch" => web_fetch::fetch(&self.fetch_cache, a).await,
-            "monitor" => monitor::start(self, a),
+            "monitor" => {
+                let _guard = self
+                    .relay
+                    .mutation_gate
+                    .try_enter()
+                    .context("relay session is quiescing")?;
+                monitor::start(self, a)
+            }
             "monitor_stop" => monitor::stop(self, &required(&a, "task_id")?).await,
             "monitor_list" => Ok(monitor::list(self)),
             "cron_create" => cron::create(self, a).await,

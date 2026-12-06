@@ -5790,6 +5790,39 @@ mod terminals {
             .to_owned()
     }
 
+    #[tokio::test]
+    async fn quiescence_terminal_create_refuses_before_registration_and_fork() {
+        let root = tempfile::tempdir().unwrap();
+        let marker = root.path().join("spawned");
+        let owner = Arc::new(crate::relay::RelayCell::new(
+            crate::relay::DurableRelay::open(root.path(), "terminal-fence", "test").unwrap(),
+        ));
+        let mut runtime = start_scripted_runtime_with_owner(Some(Arc::downgrade(&owner)));
+        let _ = runtime
+            .agent
+            .call("terminal/output", terminal_params("missing"))
+            .await;
+        owner.mutation_gate.state.lock().unwrap().quiesced = true;
+        let answer = runtime
+            .agent
+            .call(
+                "terminal/create",
+                serde_json::json!({
+                    "sessionId": "scripted", "command": "/bin/sh",
+                    "args": ["-c", format!("touch '{}'", marker.display())]
+                }),
+            )
+            .await;
+        assert!(answer.get("error").is_some(), "{answer}");
+        assert!(!marker.exists());
+        assert!(
+            owner
+                .read(|relay| relay.operational_state().active_agent_terminals.is_empty())
+                .await
+        );
+        runtime.stop().await;
+    }
+
     // Hard-won: 1f0ee89: synchronous terminal card admission overtook an earlier ACP chunk.
     #[tokio::test]
     async fn terminal_admission_preserves_queued_assistant_output_order() {

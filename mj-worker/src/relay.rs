@@ -1999,6 +1999,11 @@ impl DurableRelay {
     /// that can wait is held until the barrier ends and the current frontier
     /// is returned (see `checkpoint_hold`).
     pub fn record_observation(&mut self, observation: RelayObservation) -> Result<u64> {
+        anyhow::ensure!(!self.is_quiesced(), "relay session is quiescing");
+        self.record_admitted_observation(observation)
+    }
+
+    fn record_admitted_observation(&mut self, observation: RelayObservation) -> Result<u64> {
         let Some(observation) = self.hold_observation(observation)? else {
             return Ok(self.snapshot.latest_ordinal);
         };
@@ -2145,7 +2150,12 @@ impl DurableRelay {
         Ok(())
     }
 
-    pub fn record_session_update(&mut self, mut update: SessionUpdate) -> Result<u64> {
+    pub fn record_session_update(&mut self, update: SessionUpdate) -> Result<u64> {
+        anyhow::ensure!(!self.is_quiesced(), "relay session is quiescing");
+        self.record_admitted_session_update(update)
+    }
+
+    fn record_admitted_session_update(&mut self, mut update: SessionUpdate) -> Result<u64> {
         // An ACP file edit arrives as the whole file before and the whole file
         // after. Store the patch between them instead: nothing downstream
         // reconstructs a file from those copies, and the patch is proportional
@@ -2234,12 +2244,12 @@ impl DurableRelay {
             && !ack
             && let Some(message) = self.notice_outside_any_turn(&update)
         {
-            return self.record_observation(RelayObservation::Notice { message });
+            return self.record_admitted_observation(RelayObservation::Notice { message });
         }
         if claude && !ack && self.opens_harness_turn(&update) {
             self.open_harness_turn_if_allowed()?;
         }
-        let ordinal = self.record_observation(RelayObservation::SessionUpdate {
+        let ordinal = self.record_admitted_observation(RelayObservation::SessionUpdate {
             update: Box::new(update),
         })?;
         // A Claude turn settles on its SDK result instead, in

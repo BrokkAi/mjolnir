@@ -99,6 +99,17 @@ enum PreparationQuiesce {
     ),
 }
 
+fn goal_journal(relay: Arc<RelayCell>) -> mj_core::goal::GoalJournal {
+    mj_core::goal::GoalJournal(Arc::new(move |update| {
+        let _guard = relay
+            .mutation_gate
+            .try_enter()
+            .context("relay session is quiescing")?;
+        relay.write_blocking(move |relay| relay.record_session_update(update))?;
+        Ok(())
+    }))
+}
+
 fn quiesce_precheck(relay: &DurableRelay, request: &RelayRequest) -> Option<RelayResponseBody> {
     let RelayRequest::RequestQuiesce {
         operation,
@@ -707,6 +718,10 @@ fn build_acp_setup(setup: AcpPreparationSetup) -> Result<PreparedAcpSetup> {
     });
     let shell_cleanup = user_shells.completion_tracker();
     if let Some(request) = config.goal_resume_request.clone() {
+        let _guard = relay
+            .mutation_gate
+            .try_enter()
+            .context("relay session is quiescing")?;
         relay.write_blocking(move |state| -> Result<()> {
             if state.operational_state().goal.answered_resume.as_ref() != Some(&request) {
                 state.record_session_update(serde_json::from_value(serde_json::json!({
@@ -720,13 +735,7 @@ fn build_acp_setup(setup: AcpPreparationSetup) -> Result<PreparedAcpSetup> {
     let goal_recovery = Arc::new(Mutex::new(mj_core::goal::GoalRecoveryContext {
         state: relay.read_blocking(|relay| relay.operational_state().goal),
         request: config.goal_resume_request.clone(),
-        journal: Some(mj_core::goal::GoalJournal({
-            let relay = relay.clone();
-            Arc::new(move |update| {
-                relay.write_blocking(move |relay| relay.record_session_update(update))?;
-                Ok(())
-            })
-        })),
+        journal: Some(goal_journal(relay.clone())),
     }));
     let additional_directories = super::acp_session_directories(&config, &session_environment);
     let instruction_role = crate::acp::InstructionRole::from_launch(&config);
@@ -5927,6 +5936,98 @@ mod preparation_tests {
         Arc::new(RelayCell::new(
             DurableRelay::open(root, "preparation-test", "1.0.0").unwrap(),
         ))
+    }
+
+    #[test]
+    fn quiescence_goal_journal_and_terminal_admission_fence_the_cut() {
+        let root = tempfile::tempdir().unwrap();
+        let relay = test_relay(root.path());
+        let cut = relay.write_blocking(|state| {
+            crate::relay::test_support::ready_checkpoint(state, "barrier-1")
+        });
+        let (_events, receiver) = crate::runtime_event_channel::channel(1);
+        let gate = receiver.gate.as_ref().unwrap().clone();
+        let request = RelayRequest::RequestQuiesce {
+            operation: "operation".into(),
+            checkout: root.path().into(),
+            child_sessions: vec![],
+            barrier_command_id: "barrier-1".into(),
+            expected: cut.clone(),
+        };
+        let admitted = relay.mutation_gate.try_enter().unwrap();
+        let event_gate = gate.clone();
+        let mutation_gate = relay.mutation_gate.clone();
+        let next = request.clone();
+        assert!(matches!(
+            relay.write_blocking(move |state| try_accept_quiesce(
+                state,
+                &event_gate,
+                &mutation_gate,
+                next
+            )),
+            QuiesceAttempt::DrainMore
+        ));
+        let update = || {
+            serde_json::from_value(serde_json::json!({"sessionUpdate":"session_info_update", "_meta":{"mjGoalResumePending":"resume"}})).unwrap()
+        };
+        (goal_journal(relay.clone()).0)(update()).unwrap();
+        drop(admitted);
+        let event_gate = gate.clone();
+        let mutation_gate = relay.mutation_gate.clone();
+        let next = request.clone();
+        assert!(matches!(
+            relay.write_blocking(move |state| try_accept_quiesce(
+                state,
+                &event_gate,
+                &mutation_gate,
+                next
+            )),
+            QuiesceAttempt::Answer(_, None)
+        ));
+        let cut = relay.write_blocking(|state| {
+            state
+                .cancel_checkpoint_barrier_on_disconnect("barrier-1")
+                .unwrap();
+            crate::relay::test_support::ready_checkpoint(state, "barrier-2")
+        });
+        let mutation_gate = relay.mutation_gate.clone();
+        relay.write_blocking(move |state| {
+            mutation_gate.state.lock().unwrap().quiesced = true;
+            state.set_quiesced_operation(Some("operation".into()));
+        });
+        let error = (goal_journal(relay.clone()).0)(update()).unwrap_err();
+        assert!(format!("{error:#}").contains("relay session is quiescing"));
+        relay.write_blocking(move |state| {
+            assert!(
+                state
+                    .record_session_update(update())
+                    .unwrap_err()
+                    .to_string()
+                    .contains("relay session is quiescing")
+            );
+            assert!(
+                state
+                    .record_observation(RelayObservation::SessionRestarted)
+                    .unwrap_err()
+                    .to_string()
+                    .contains("relay session is quiescing")
+            );
+            assert!(
+                state
+                    .agent_terminal_started(mj_core::relay::ActiveAgentTerminal {
+                        terminal_id: "terminal".into(),
+                        command: "false".into(),
+                        started_at_ms: 1
+                    })
+                    .unwrap_err()
+                    .to_string()
+                    .contains("relay session is quiescing")
+            );
+            let current = state.operational_state();
+            assert_eq!(current.latest_ordinal, cut.ordinal);
+            assert_eq!(current.checkpoint_barrier.as_deref(), Some("barrier-2"));
+            assert!(current.active_agent_terminals.is_empty());
+        });
     }
 
     #[test]

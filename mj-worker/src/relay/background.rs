@@ -1144,6 +1144,7 @@ impl DurableRelay {
     }
 
     pub fn agent_terminal_started(&mut self, terminal: ActiveAgentTerminal) -> Result<()> {
+        anyhow::ensure!(!self.is_quiesced(), "relay session is quiescing");
         self.register_agent_terminal(terminal)?;
         Ok(())
     }

@@ -2172,6 +2172,9 @@ impl SubagentEndpoint {
                 // owes this report.
                 return;
             };
+            let Ok(_guard) = endpoint.try_enter_quiesce_mutation() else {
+                return;
+            };
             endpoint.confirm_parent_predecessors(&parent_id, &after_event_keys);
             if let Some(relay) = &endpoint.relay
                 && let Err(error) = relay
@@ -3680,6 +3683,7 @@ impl SubagentEndpoint {
     }
 
     fn persist(&self, state: &mut QueueState) -> Result<()> {
+        let _mutation_guard = self.try_enter_quiesce_mutation()?;
         let body = serde_json::to_vec_pretty(state)?;
         mj_core::config::atomic_write(&self.path, &body)
             .with_context(|| format!("write sub-agent queue {}", self.path.display()))?;
@@ -3827,6 +3831,11 @@ mod tests {
             assert!(!state.caller_acknowledged.contains(&id));
             assert!(state.daemon_acknowledged.contains(&id));
             assert!(endpoint.result_path(&id).exists());
+            let before = std::fs::read(&endpoint.path).unwrap();
+            let mut changed = state.clone();
+            changed.caller_acknowledged.insert(id.clone());
+            assert!(endpoint.persist(&mut changed).is_err());
+            assert_eq!(std::fs::read(&endpoint.path).unwrap(), before);
         }
         use tokio::io::AsyncWriteExt;
         let (mut client, server) = UnixStream::pair().unwrap();

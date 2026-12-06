@@ -521,13 +521,14 @@ impl DurableRelay {
     }
 
     fn replay_held_writes(&mut self) -> Result<()> {
+        // These writes entered before the cut and were held for ordered replay.
         for write in std::mem::take(&mut self.held_writes) {
             match write {
                 HeldWrite::SessionUpdate(update) => {
-                    self.record_session_update(*update)?;
+                    self.record_admitted_session_update(*update)?;
                 }
                 HeldWrite::Observation(observation) => {
-                    self.record_observation(*observation)?;
+                    self.record_admitted_observation(*observation)?;
                 }
             }
         }

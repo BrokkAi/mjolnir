@@ -909,13 +909,17 @@ where
                 let owner = create_terminal_owner.as_ref().map(|owner| owner.upgrade().ok_or_else(|| anyhow::anyhow!("the relay owner is gone; refusing to spawn an unregistered terminal"))).transpose();
                 let mut registered = false;
                 let mut announced = false;
+                #[cfg(unix)]
+                let mut _mutation_guard = None;
                 let spawned = async {
                     if let Some(owner) = owner.as_ref().map_err(|error| anyhow::anyhow!("{error:#}"))? {
-                        registered = true;
+                        #[cfg(unix)]
+                        { _mutation_guard = Some(owner.mutation_gate.try_enter().context("relay session is quiescing")?); }
                         let terminal = mj_core::relay::ActiveAgentTerminal {
                             terminal_id: terminal_id.clone(), command: command.clone(), started_at_ms,
                         };
                         owner.write(move |relay| relay.agent_terminal_started(terminal)).await?;
+                        registered = true;
                     }
                     create_events.send(RuntimeEvent::TerminalStarted {
                         terminal_id: terminal_id.clone(), command, started_at_ms,
