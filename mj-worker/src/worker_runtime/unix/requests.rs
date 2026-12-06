@@ -1446,14 +1446,19 @@ pub(crate) async fn write_response(
     writer: &mut tokio::net::unix::OwnedWriteHalf,
     response: &RelayResponseEnvelope,
 ) -> Result<()> {
+    let encoded = encode_response(response)?;
+    writer.write_all(&encoded).await?;
+    writer.flush().await?;
+    Ok(())
+}
+
+fn encode_response(response: &RelayResponseEnvelope) -> Result<Vec<u8>> {
     let mut encoded = serde_json::to_vec(response)?;
     if encoded.len().saturating_add(1) > mj_core::relay::MAX_FRAME_BYTES {
         bail!("relay response frame is too large");
     }
     encoded.push(b'\n');
-    writer.write_all(&encoded).await?;
-    writer.flush().await?;
-    Ok(())
+    Ok(encoded)
 }
 
 /// Protocol rejections are ordinary responses rather than Rust errors, so
@@ -1466,6 +1471,36 @@ pub(crate) async fn write_logged_response(
     session_id: &str,
     operation: &str,
 ) -> Result<()> {
+    log_response_error(response, session_id, operation);
+    write_response(writer, response).await
+}
+
+pub(crate) fn try_write_logged_response(
+    writer: &tokio::net::unix::OwnedWriteHalf,
+    response: &RelayResponseEnvelope,
+    session_id: &str,
+    operation: &str,
+) -> Result<bool> {
+    log_response_error(response, session_id, operation);
+    let encoded = encode_response(response)?;
+    let mut written = 0;
+    while written < encoded.len() {
+        match writer.try_write(&encoded[written..]) {
+            Ok(0) => bail!("peer closed relay connection before accepting {operation} reply"),
+            Ok(count) => written += count,
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                tracing::warn!(%session_id, %operation, request_id = %response.request_id,
+                    written, total = encoded.len(), "relay reply blocked by peer");
+                return Ok(false);
+            }
+            Err(error) => return Err(error.into()),
+        }
+    }
+    Ok(true)
+}
+
+fn log_response_error(response: &RelayResponseEnvelope, session_id: &str, operation: &str) {
     if let RelayResponseBody::Error { error } = &response.body {
         tracing::warn!(
             %session_id,
@@ -1478,7 +1513,6 @@ pub(crate) async fn write_logged_response(
             "relay request returned an error"
         );
     }
-    write_response(writer, response).await
 }
 
 fn internal_relay_error(error: anyhow::Error) -> RelayProtocolError {

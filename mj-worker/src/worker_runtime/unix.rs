@@ -4970,9 +4970,13 @@ pub(super) async fn serve_client_with_shared_credentials(
                 };
                 let response = RelayResponseEnvelope { request_id: envelope.request_id, protocol_version: envelope.protocol_version, body };
                 drop(mutation_guard.take());
-                let result = write_logged_response(&mut writer, &response, &session_id, "request_quiesce").await;
-                drop(reply_guard);
-                result?;
+                if reply_guard.is_some() {
+                    let delivered = try_write_logged_response(&writer, &response, &session_id, "request_quiesce");
+                    drop(reply_guard);
+                    if !delivered? { return Ok(()); }
+                } else {
+                    write_logged_response(&mut writer, &response, &session_id, "request_quiesce").await?;
+                }
                 continue;
             }
             let prepared_services = prep_snapshot.services.clone();
@@ -6610,6 +6614,99 @@ mod preparation_tests {
         assert!(relay.mutation_gate.try_enter().is_none());
         server.abort();
         let _ = server.await;
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn quiescence_backpressured_reply_releases_shutdown() {
+        const CHILD: &str = "MJ_TEST_QUIESCE_BACKPRESSURE_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+            command.args(["--exact", "worker_runtime::unix::preparation_tests::quiescence_backpressured_reply_releases_shutdown", "--nocapture"]).env(CHILD, "1");
+            let output = mj_core::subprocess::run_with_input(&mut command, &[]).unwrap();
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        }
+        mj_core::subprocess::orphans::become_subreaper().unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let _owner = super::super::WorkerRootOwner::acquire(root.path()).unwrap();
+        super::super::record_startup_step(root.path(), "test");
+        let _signal = crate::worker_stop::suspension::SuspendSignal::install(root.path()).unwrap();
+        mj_core::worker_suspend::write(
+            root.path(),
+            mj_core::worker_suspend::ACCEPTED,
+            &mj_core::worker_suspend::SuspendCapture {
+                operation: "operation".into(),
+                checkout: root.path().into(),
+                child_sessions: vec![],
+            },
+        )
+        .unwrap();
+        let relay = test_relay(root.path());
+        let cut = relay
+            .write(|state| crate::relay::test_support::ready_checkpoint(state, "barrier-1"))
+            .await;
+        let (mut client, server) = UnixStream::pair().unwrap();
+        server.writable().await.unwrap();
+        let filler = [0u8; 65536];
+        let mut filled = 0;
+        loop {
+            match server.try_write(&filler) {
+                Ok(0) => panic!("socket closed while filling"),
+                Ok(n) => filled += n,
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => break,
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(error) => panic!("fill socket: {error}"),
+            }
+        }
+        assert!(filled > 65536);
+        let (wake, _wakes) = mpsc::channel(1);
+        let (fatal, _fatal) = mpsc::channel(1);
+        let handler = mj_core::runtime::spawn(serve_client_with_shared_credentials(
+            server,
+            relay.clone(),
+            wake,
+            SharedCredentials::new(Err("no login".into())),
+            ConnectionRuntime::default(),
+            fatal,
+        ));
+        let envelope = RelayRequestEnvelope {
+            request_id: "quiesce".into(),
+            protocol_version: mj_core::relay::RELAY_PROTOCOL_VERSION,
+            request: RelayRequest::RequestQuiesce {
+                operation: "operation".into(),
+                checkout: root.path().into(),
+                child_sessions: vec![],
+                barrier_command_id: "barrier-1".into(),
+                expected: cut,
+            },
+        };
+        let mut encoded = serde_json::to_vec(&envelope).unwrap();
+        encoded.push(b'\n');
+        client.write_all(&encoded).await.unwrap();
+        tokio::time::timeout(
+            Duration::from_secs(2),
+            relay.quiesce_shutdown.wait_for_accepted(),
+        )
+        .await
+        .unwrap();
+        tokio::time::timeout(
+            Duration::from_secs(2),
+            relay.quiesce_shutdown.wait_until_replies_delivered(),
+        )
+        .await
+        .unwrap();
+        assert!(relay.quiesce_shutdown.accepted_request().is_some());
+        tokio::time::timeout(Duration::from_secs(2), handler)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        drop(client);
     }
 
     #[cfg(target_os = "linux")]
