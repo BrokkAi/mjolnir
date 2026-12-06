@@ -114,6 +114,32 @@ pub(super) fn insert_api_event(
     recorded_at_ms: i64,
     event: &ApiEventData,
 ) -> Result<()> {
+    insert_api_event_inner(tx, session_id, recorded_at_ms, None, event)
+}
+
+pub(super) fn insert_projected_api_event(
+    tx: &Transaction<'_>,
+    session_id: &str,
+    recorded_at_ms: i64,
+    completed_ordinal: u64,
+    event: &ApiEventData,
+) -> Result<()> {
+    insert_api_event_inner(
+        tx,
+        session_id,
+        recorded_at_ms,
+        Some(completed_ordinal),
+        event,
+    )
+}
+
+fn insert_api_event_inner(
+    tx: &Transaction<'_>,
+    session_id: &str,
+    recorded_at_ms: i64,
+    completed_ordinal: Option<u64>,
+    event: &ApiEventData,
+) -> Result<()> {
     tx.execute(
         "INSERT INTO api_events(session_id, recorded_at_ms, body) VALUES (?1, ?2, ?3)",
         params![session_id, recorded_at_ms, serde_json::to_string(event)?],
@@ -122,11 +148,12 @@ pub(super) fn insert_api_event(
     if let ApiEventData::CommandEnded { result } = event
         && let Some(accepted_ordinal) = result.accepted_ordinal
         && let Ok(ordinal) = i64::try_from(accepted_ordinal)
+        && let Ok(completed) = i64::try_from(completed_ordinal.unwrap_or(accepted_ordinal))
     {
         tx.execute(
-            "INSERT OR IGNORE INTO session_command_results(session_id, accepted_ordinal, result_json)
-             VALUES (?1, ?2, ?3)",
-            params![session_id, ordinal, serde_json::to_string(result)?],
+            "INSERT OR IGNORE INTO session_command_results(session_id, accepted_ordinal, completed_ordinal, result_json)
+             VALUES (?1, ?2, ?3, ?4)",
+            params![session_id, ordinal, completed, serde_json::to_string(result)?],
         )?;
     }
     super::operator_away::project_event(tx, session_id, seq, recorded_at_ms, event)?;
@@ -2079,23 +2106,42 @@ mod tests {
             &super::super::tests::session("session-1", "project-1"),
         )
         .unwrap();
+        // Ordinals 1-2 complete a clear before the checkpoint; ordinal 3 is the cut.
         page_for(
             &path,
             "session-1",
-            vec![RelayObservation::CommandQueued {
-                command_id: "prompt-1".into(),
-                command: RelayCommand::Prompt { prompt: vec![] },
-                created_at_ms: 1,
-                insert_at_front: false,
-            }],
+            vec![
+                RelayObservation::CommandQueued {
+                    command_id: "clear-before".into(),
+                    command: RelayCommand::ClearContext,
+                    created_at_ms: 1,
+                    insert_at_front: false,
+                },
+                RelayObservation::CommandCompleted {
+                    barrier_command_id: None,
+                    command: Some(mj_core::relay::RelayCommandKind::ClearContext),
+                    command_id: "clear-before".into(),
+                    outcome: RelayCommandOutcome::ContextCleared {
+                        native_session_id: "before".into(),
+                        memory: None,
+                    },
+                },
+                RelayObservation::CommandQueued {
+                    command_id: "prompt-1".into(),
+                    command: RelayCommand::Prompt { prompt: vec![] },
+                    created_at_ms: 2,
+                    insert_at_front: false,
+                },
+            ],
             false,
         )
         .unwrap();
         let older_checkpoint = load_materialized_session_from(&path, "session-1")
             .unwrap()
             .unwrap();
-        assert_eq!(older_checkpoint.applied_event_ordinal, 1);
+        assert_eq!(older_checkpoint.applied_event_ordinal, 3);
 
+        // Ordinals 4-5 complete a clear after the checkpoint.
         page_for(
             &path,
             "session-1",
@@ -2103,7 +2149,7 @@ mod tests {
                 RelayObservation::CommandQueued {
                     command_id: "clear-discarded".into(),
                     command: RelayCommand::ClearContext,
-                    created_at_ms: 2,
+                    created_at_ms: 3,
                     insert_at_front: false,
                 },
                 RelayObservation::CommandCompleted {
@@ -2123,32 +2169,65 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(
-            load_command_result_for_accepted_ordinal_from(&path, "session-1", 2)
+            load_command_result_for_accepted_ordinal_from(&path, "session-1", 1)
                 .unwrap()
                 .unwrap()
                 .command_id,
-            "clear-discarded"
+            "clear-before"
         );
-
-        // Re-saving at the exact same frontier (normal Move/Resume) keeps valid results.
-        save_materialized_session_to(&path, &before_restore).unwrap();
         assert_eq!(
-            load_command_result_for_accepted_ordinal_from(&path, "session-1", 2)
+            load_command_result_for_accepted_ordinal_from(&path, "session-1", 4)
                 .unwrap()
                 .unwrap()
                 .command_id,
             "clear-discarded"
         );
 
-        // Restoring an older checkpoint frontier discards results from the abandoned suffix.
-        save_materialized_session_to(&path, &older_checkpoint).unwrap();
+        // Forward projection repair keeps already-recorded results intact.
+        let mut repaired = before_restore.clone();
+        repaired.applied_event_ordinal = 6;
+        repaired.applied_event_digest = "f".repeat(64);
         assert!(
-            load_command_result_for_accepted_ordinal_from(&path, "session-1", 2)
+            super::super::materialized::repair_materialized_session_if_current_to(
+                &path,
+                &repaired,
+                0,
+                before_restore.applied_event_ordinal,
+                &before_restore.applied_event_digest,
+            )
+            .unwrap()
+        );
+        assert_eq!(
+            load_command_result_for_accepted_ordinal_from(&path, "session-1", 1)
+                .unwrap()
+                .unwrap()
+                .command_id,
+            "clear-before"
+        );
+        assert_eq!(
+            load_command_result_for_accepted_ordinal_from(&path, "session-1", 4)
+                .unwrap()
+                .unwrap()
+                .command_id,
+            "clear-discarded"
+        );
+
+        // Restoring an older checkpoint preserves pre-checkpoint results and discards the suffix.
+        save_materialized_session_to(&path, &older_checkpoint).unwrap();
+        assert_eq!(
+            load_command_result_for_accepted_ordinal_from(&path, "session-1", 1)
+                .unwrap()
+                .unwrap()
+                .command_id,
+            "clear-before"
+        );
+        assert!(
+            load_command_result_for_accepted_ordinal_from(&path, "session-1", 4)
                 .unwrap()
                 .is_none()
         );
 
-        // Reusing acceptance ordinal 2 on the restored timeline records the new clear's result.
+        // Reusing acceptance ordinal 4 on the restored timeline records the new clear's result.
         page_for(
             &path,
             "session-1",
@@ -2173,11 +2252,65 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            load_command_result_for_accepted_ordinal_from(&path, "session-1", 2)
+            load_command_result_for_accepted_ordinal_from(&path, "session-1", 1)
+                .unwrap()
+                .unwrap()
+                .command_id,
+            "clear-before"
+        );
+        assert_eq!(
+            load_command_result_for_accepted_ordinal_from(&path, "session-1", 4)
                 .unwrap()
                 .unwrap()
                 .command_id,
             "clear-restored"
+        );
+
+        // A command accepted before the restored cut whose completion happened
+        // after the cut is invalidated by its completed_ordinal.
+        let mut straddling = load_materialized_session_from(&path, "session-1")
+            .unwrap()
+            .unwrap();
+        straddling.transcript.retain(|item| item.position <= 2);
+        straddling.queued_prompts.clear();
+        straddling.applied_event_ordinal = 2;
+        straddling.applied_event_digest = "e".repeat(64);
+        let mut connection = open(&path).unwrap();
+        let tx = connection.transaction().unwrap();
+        let mut cross_cut = load_command_result_for_accepted_ordinal_from(&path, "session-1", 1)
+            .unwrap()
+            .unwrap();
+        cross_cut.command_id = "clear-cross-cut".into();
+        cross_cut.accepted_ordinal = Some(0);
+        insert_projected_api_event(
+            &tx,
+            "session-1",
+            30,
+            3,
+            &ApiEventData::CommandEnded { result: cross_cut },
+        )
+        .unwrap();
+        tx.commit().unwrap();
+        assert_eq!(
+            load_command_result_for_accepted_ordinal_from(&path, "session-1", 0)
+                .unwrap()
+                .unwrap()
+                .command_id,
+            "clear-cross-cut"
+        );
+        save_materialized_session_to(&path, &straddling).unwrap();
+        assert!(
+            load_command_result_for_accepted_ordinal_from(&path, "session-1", 0)
+                .unwrap()
+                .is_none(),
+            "result completed at ordinal 3 must be invalidated when rewinding to ordinal 2"
+        );
+        assert_eq!(
+            load_command_result_for_accepted_ordinal_from(&path, "session-1", 1)
+                .unwrap()
+                .unwrap()
+                .command_id,
+            "clear-before"
         );
     }
 }

@@ -7,7 +7,7 @@ const COMPATIBILITY_METADATA_VERSION: i64 = 30;
 /// Expected compatibility floor shared by migration regressions. Compatible
 /// migrations advance the revision without changing this contract.
 #[cfg(test)]
-pub(super) const MINIMUM_COMPATIBLE_VERSION: i64 = INTERRUPT_CONSENT_REVISION;
+pub(super) const MINIMUM_COMPATIBLE_VERSION: i64 = COMMAND_RESULTS_REVISION;
 
 fn migrate_orchestrator_policies(transaction: &Transaction<'_>) -> Result<()> {
     use mj_core::subagent::{SubagentPolicy, parse_stored_policy};
@@ -4317,7 +4317,9 @@ PRAGMA user_version=171;"#)?;
              PRAGMA user_version={INTERRUPT_CONSENT_REVISION};"))?;
         transaction.commit()?;
     }
-    // Compatible, O(1): narrow sidecar for command-result lookup (#1768).
+    // Breaking, O(1): older writers update materialized_sessions on checkpoint
+    // rewind without invalidating session_command_results, which could leave
+    // discarded results behind when acceptance ordinals are reused (#1768).
     if version < COMMAND_RESULTS_REVISION {
         let transaction =
             Transaction::new_unchecked(connection, rusqlite::TransactionBehavior::Immediate)?;
@@ -4325,9 +4327,11 @@ PRAGMA user_version=171;"#)?;
             "CREATE TABLE IF NOT EXISTS session_command_results (
                 session_id TEXT NOT NULL REFERENCES materialized_sessions(session_id) ON DELETE CASCADE,
                 accepted_ordinal INTEGER NOT NULL CHECK(accepted_ordinal >= 0),
+                completed_ordinal INTEGER NOT NULL CHECK(completed_ordinal >= 0),
                 result_json TEXT NOT NULL CHECK(json_valid(result_json)),
                 PRIMARY KEY (session_id, accepted_ordinal)
             ) WITHOUT ROWID, STRICT;
+             UPDATE schema_compatibility SET minimum_compatible_version = {COMMAND_RESULTS_REVISION} WHERE singleton = 1;
              INSERT INTO schema_migrations(version, applied_at) VALUES ({COMMAND_RESULTS_REVISION}, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
              PRAGMA user_version={COMMAND_RESULTS_REVISION};"
         ))?;
@@ -9378,10 +9382,12 @@ mod reader_tests {
         let state = read_schema_state(&connection).unwrap();
         assert_eq!(state.revision, SCHEMA_VERSION);
         assert!(state.ensure_supported_by(175).is_err());
+        assert!(
+            state
+                .ensure_supported_by(INTERRUPT_CONSENT_REVISION)
+                .is_err()
+        );
         state.ensure_supported_by(SCHEMA_VERSION).unwrap();
-        state
-            .ensure_supported_by(INTERRUPT_CONSENT_REVISION)
-            .unwrap();
         let json: String = connection
             .query_row(
                 "SELECT record_json FROM subagent_sessions WHERE child_session_id=?1",

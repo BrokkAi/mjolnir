@@ -2825,7 +2825,7 @@ pub struct ProjectionPage<'a> {
     /// Configuration changes are coalesced for the session, but selection is
     /// captured at each turn start before later events can overwrite it.
     usage_configuration: mj_core::state::SessionConfiguration,
-    pub(super) pending_events: Vec<(i64, ApiEventData)>,
+    pub(super) pending_events: Vec<(i64, u64, ApiEventData)>,
     /// The worker-owned steering state at this page's committed frontier, and
     /// the queue the fold uses to resolve a hold whose prompt is gone. Until a
     /// page has observed a steering lifecycle, the projection does not know
@@ -3035,7 +3035,13 @@ impl ProjectionPage<'_> {
                             || event_ordinal > self.operator_away_event_frontier)
                 })
                 .cloned()
-                .map(|event| (mutation.last_activity_at_ms.unwrap_or(0), event)),
+                .map(|event| {
+                    (
+                        mutation.last_activity_at_ms.unwrap_or(0),
+                        event_ordinal,
+                        event,
+                    )
+                }),
         );
         self.applied_ordinal = event_ordinal;
         event_digest.clone_into(&mut self.applied_digest);
@@ -3145,8 +3151,14 @@ impl ProjectionPage<'_> {
                 params![session_id, serde_json::to_string(pending_elicitations)?],
             )?;
         }
-        for (recorded_at_ms, event) in &self.pending_events {
-            events::insert_api_event(tx, session_id, *recorded_at_ms, event)?;
+        for (recorded_at_ms, event_ordinal, event) in &self.pending_events {
+            events::insert_projected_api_event(
+                tx,
+                session_id,
+                *recorded_at_ms,
+                *event_ordinal,
+                event,
+            )?;
         }
         for turn in &self.pending_turns {
             tx.execute("INSERT OR REPLACE INTO session_turn_usage(session_id, command_id, completed_ordinal, turn_start_position, body) VALUES (?1, ?2, ?3, ?4, ?5)", params![session_id, turn.command_id, turn.completed_ordinal, turn.turn_start_position, serialize_turn_outcome(turn)?])?;
@@ -3268,7 +3280,7 @@ pub(super) fn apply_projection_page_with<T>(
 }
 
 fn commit_projection_page(page: ProjectionPage<'_>) -> Result<()> {
-    let questions = page.pending_events.iter().any(|(_, event)| {
+    let questions = page.pending_events.iter().any(|(_, _, event)| {
         matches!(
             event,
             ApiEventData::InputRequired {

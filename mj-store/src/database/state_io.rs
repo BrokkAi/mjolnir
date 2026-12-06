@@ -474,17 +474,29 @@ pub(super) fn write_materialized_session(
         "DELETE FROM session_steering WHERE session_id = ?1",
         [&materialized.session_id],
     )?;
-    // Replacing the projection at a different frontier (for example restoring
-    // an older checkpoint after `--without-checkpoint`) invalidates command
-    // results recorded for the discarded relay history.
-    if previous_frontier.as_ref().is_some_and(|(ordinal, digest)| {
-        *ordinal != materialized.applied_event_ordinal
-            || digest != &materialized.applied_event_digest
-    }) {
-        tx.execute(
-            "DELETE FROM session_command_results WHERE session_id = ?1",
-            [&materialized.session_id],
-        )?;
+    // Rewinding a projection to an older checkpoint invalidates command results
+    // from the discarded suffix (accepted at/after the cut or completed after
+    // the cut), while preserving results already completed at or before the
+    // restored cut and leaving forward repairs intact. A different digest at
+    // the same ordinal indicates a divergent history, so clear all results.
+    if let Some((previous_ordinal, previous_digest)) = previous_frontier {
+        if materialized.applied_event_ordinal < previous_ordinal {
+            if let Ok(cut) = i64::try_from(materialized.applied_event_ordinal) {
+                tx.execute(
+                    "DELETE FROM session_command_results
+                     WHERE session_id = ?1
+                       AND (accepted_ordinal >= ?2 OR completed_ordinal > ?2)",
+                    params![&materialized.session_id, cut],
+                )?;
+            }
+        } else if materialized.applied_event_ordinal == previous_ordinal
+            && materialized.applied_event_digest != previous_digest
+        {
+            tx.execute(
+                "DELETE FROM session_command_results WHERE session_id = ?1",
+                [&materialized.session_id],
+            )?;
+        }
     }
     // Repair and restore can reinstall the exact compact summary from an archive.
     // Keep that row unchanged so its already-persisted full detail remains reachable.
