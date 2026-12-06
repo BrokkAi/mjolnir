@@ -217,6 +217,12 @@ async fn run_live_sync_inner(
         "worker does not support live sync"
     );
     let repositories = inputs.repositories;
+    if projection.is_some() && !history_only && repositories.iter().any(|repo| repo.managed) {
+        ensure!(
+            client.protocol_version() >= mj_core::relay::RELAY_MANAGED_WORKTREE_SYNC_PROTOCOL,
+            "worker does not support managed linked-worktree capture for final sync"
+        );
+    }
     let report_directories = Some(inputs.report_directories);
     let bulk = &mut client;
     let expected_ids: Vec<String> = repositories

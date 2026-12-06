@@ -33,6 +33,7 @@ fn phone_move_action(session_id: &str) -> ControllerAction {
 fn web_suspend_restart_resume_and_move_use_the_lifecycle_cancellation_control() {
     for action in [
         ControllerAction::Suspend {
+            interrupt: false,
             session_id: "suspend-web-session".into(),
             discard_untracked: mj_core::suspend_consent::UntrackedConsent::Any,
             abort_operations: mj_core::suspend_consent::OperationConsent::None,
@@ -2490,6 +2491,7 @@ fn actions_on_other_sessions_do_not_block_admission_but_same_session_actions_do(
         Err(ActionOutcome::SessionBusy)
     );
     let close = ControllerAction::Suspend {
+        interrupt: false,
         session_id: "session-1".into(),
         discard_untracked: mj_core::suspend_consent::UntrackedConsent::None,
         abort_operations: mj_core::suspend_consent::OperationConsent::None,

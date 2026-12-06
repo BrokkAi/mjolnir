@@ -1365,8 +1365,9 @@ fn collect_checkpoint_repositories_with_policy(
             };
             reject_dirty_submodules(git, &path)
                 .with_context(|| format!("repository '{}'", repository.id))?;
-            for worktree in crate::archive::linked_worktree_directories(git, &path)
-                .with_context(|| format!("repository '{}'", repository.id))?
+            for worktree in
+                crate::archive::linked_worktree_directories_for_history(git, &path, &history)
+                    .with_context(|| format!("repository '{}'", repository.id))?
             {
                 reject_dirty_submodules(git, &worktree).with_context(|| {
                     format!(
@@ -1685,5 +1686,82 @@ mod suspend_scope_tests {
             wire::write(root.path(), wire::ACCEPTED, &bad).unwrap();
             assert!(check().is_err(), "{field}");
         }
+    }
+}
+
+#[cfg(test)]
+mod external_worktree_audit_tests {
+    use super::*;
+
+    #[test]
+    fn legacy_clone_refuses_dirty_submodule_in_external_worktree() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("root");
+        let module = temp.path().join("module");
+        let external = temp.path().join("external");
+        fs::create_dir(&root).unwrap();
+        fs::create_dir(&module).unwrap();
+        let git = |path: &Path, args: &[&str]| {
+            let command = GitCommand {
+                arguments: [
+                    "-c",
+                    "protocol.file.allow=always",
+                    "-c",
+                    "user.name=Test",
+                    "-c",
+                    "user.email=test@example.invalid",
+                ]
+                .into_iter()
+                .chain(args.iter().copied())
+                .map(Into::into)
+                .collect(),
+                ..Default::default()
+            };
+            let output = SystemGit.run(path, &command).unwrap();
+            assert_eq!(
+                output.status,
+                0,
+                "git {args:?}: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            String::from_utf8(output.stdout).unwrap().trim().to_owned()
+        };
+        git(&module, &["init"]);
+        fs::write(module.join("file"), "clean\n").unwrap();
+        git(&module, &["add", "file"]);
+        git(&module, &["commit", "-m", "module"]);
+        git(&root, &["init"]);
+        git(
+            &root,
+            &["submodule", "add", module.to_str().unwrap(), "sub"],
+        );
+        git(&root, &["commit", "-am", "root"]);
+        let base = git(&root, &["rev-parse", "HEAD"]);
+        git(
+            &root,
+            &[
+                "worktree",
+                "add",
+                "--detach",
+                external.to_str().unwrap(),
+                "HEAD",
+            ],
+        );
+        git(&external, &["submodule", "update", "--init", "sub"]);
+        fs::write(external.join("sub/file"), "dirty\n").unwrap();
+        let repository = CheckpointRepositorySpec {
+            id: "root".into(),
+            relative_destination: "root".into(),
+            capture: CheckpointRepositoryCapture::ManagedClone { base_commit: base },
+            origin_override: None,
+        };
+        let error =
+            collect_checkpoint_repositories(temp.path(), &[repository], &SystemGit, temp.path())
+                .unwrap_err();
+        assert!(
+            format!("{error:#}").contains("submodule sub has uncommitted changes")
+                && format!("{error:#}").contains(&external.display().to_string()),
+            "{error:#}"
+        );
     }
 }

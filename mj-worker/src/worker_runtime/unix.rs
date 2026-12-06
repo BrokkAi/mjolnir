@@ -5727,6 +5727,7 @@ pub(super) async fn serve_client_with_shared_credentials(
                 RelayRequest::Submit { .. }
                     | RelayRequest::SubmitPeerMailbox { .. }
                     | RelayRequest::ReserveIdle { .. }
+                    | RelayRequest::ReserveSuspendIdle { .. }
                     | RelayRequest::ReleaseInPlaceMoveDispatch { .. }
             );
             let hook_activity_changed = matches!(
@@ -5746,23 +5747,29 @@ pub(super) async fn serve_client_with_shared_credentials(
             let attach_preparation = preparation
                 .as_ref()
                 .and_then(|receiver| receiver.borrow().state.clone());
-            let reservation_response = if let RelayRequest::ReserveIdle { command_id } = &envelope.request {
+            let reservation_response = if let RelayRequest::ReserveIdle { command_id } | RelayRequest::ReserveSuspendIdle { command_id } = &envelope.request {
                 use crate::relay::ReserveIdleAntigravityCheck;
                 let command_id = command_id.clone();
                 let request = envelope.clone();
                 let guard = mutation_guard.clone();
                 let relay = relay.clone();
                 let refresh = antigravity_refresh.clone();
+                let reservation_preparation = attach_preparation.clone();
                 Some(mj_core::runtime::spawn(async move {
                     let _guard = guard;
                     let first = request.clone();
+                    let first_preparation = reservation_preparation.clone();
                     let immediate = relay.write(move |state| {
                         if let Some(body) = state.envelope_rejection(&first) {
                             Some(RelayResponseEnvelope { request_id: first.request_id.clone(), protocol_version: first.protocol_version, body })
                         } else if state.is_quiesced() { Some(state.handle(first)) }
-                        else { match state.reserve_idle_antigravity_check(&command_id) {
-                            ReserveIdleAntigravityCheck::ProceedDirectly => Some(state.handle(first)),
-                            ReserveIdleAntigravityCheck::RejectNow => Some(state.reserve_idle_after_antigravity_refresh(first, None)),
+                        else { match state.reserve_idle_antigravity_check(&command_id, matches!(first.request, RelayRequest::ReserveSuspendIdle { .. }), first_preparation.as_ref()) {
+                            ReserveIdleAntigravityCheck::ProceedDirectly => Some(state.handle_with_preparation(first, None, first_preparation)),
+                            ReserveIdleAntigravityCheck::RejectNow => Some(state.reserve_idle_after_antigravity_refresh(first, None, first_preparation)),
+                            ReserveIdleAntigravityCheck::RefuseSuspend(reason) => Some(RelayResponseEnvelope {
+                                request_id: first.request_id, protocol_version: first.protocol_version,
+                                body: RelayResponseBody::Ok { payload: RelayResponsePayload::SuspendReservation { ordinal: None, refused: Some(reason) } },
+                            }),
                             ReserveIdleAntigravityCheck::RefreshFirst => None,
                         } }
                     }).await;
@@ -5771,7 +5778,7 @@ pub(super) async fn serve_client_with_shared_credentials(
                             let (reply, result) = oneshot::channel();
                             if tx.send(reply).await.is_ok() { result.await.ok().flatten() } else { None }
                         } else { None };
-                        relay.write(move |relay| relay.reserve_idle_after_antigravity_refresh(request, synced_epoch)).await
+                        relay.write(move |relay| relay.reserve_idle_after_antigravity_refresh(request, synced_epoch, reservation_preparation)).await
                     }
                 }).await.context("idle reservation task stopped")?)
             } else { None };
@@ -5848,6 +5855,7 @@ pub(super) async fn serve_client_with_shared_credentials(
                     payload: RelayResponsePayload::Accepted { .. }
                         | RelayResponsePayload::PeerMailboxAccepted { .. }
                         | RelayResponsePayload::IdleReservation { ordinal: Some(_) }
+                        | RelayResponsePayload::SuspendReservation { ordinal: Some(_), .. }
                         | RelayResponsePayload::InPlaceMoveDispatchReleased
                 }
             );

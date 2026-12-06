@@ -2,6 +2,22 @@
 
 use super::*;
 
+/// Whether an event still needs delivery or its acceptance is uncertain.
+pub fn session_has_undelivered_mailbox_events(session_id: &str) -> Result<bool> {
+    let connection = open_reader(&database_path())?;
+    session_has_undelivered_mailbox_events_with(&connection, session_id)
+}
+
+pub(super) fn session_has_undelivered_mailbox_events_with(
+    connection: &Connection,
+    session_id: &str,
+) -> Result<bool> {
+    Ok(connection.query_row(
+        "SELECT EXISTS(SELECT 1 FROM mailbox_outbox o WHERE o.target_session_id = ?1 AND o.failure IS NULL AND (o.accepted_at IS NULL OR EXISTS (SELECT 1 FROM mailbox_delivery_attempts a WHERE a.event_key = o.event_key AND a.uncertain_reason IS NOT NULL)))",
+        [session_id], |row| row.get(0),
+    )?)
+}
+
 pub const MAILBOX_CLEARED_REASON: &str = mj_core::mailbox::delivery_machine::CLEARED_REASON;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -233,6 +249,55 @@ pub fn enqueue_mailbox_event_with(
         event.key == event_key && event.wake == wake,
         "mailbox event JSON does not match its outbox key and wake value"
     );
+    let exists: bool = connection.query_row(
+        "SELECT EXISTS(SELECT 1 FROM mailbox_outbox WHERE event_key=?1)",
+        [event_key],
+        |row| row.get(0),
+    )?;
+    if !exists
+        && matches!(
+            event.body,
+            mj_core::mailbox::MailboxEventBody::SessionMessage { .. }
+                | mj_core::mailbox::MailboxEventBody::ParentMessage { .. }
+        )
+    {
+        let state: Option<String> = connection
+            .query_row(
+                "SELECT state FROM sessions WHERE session_id=?1",
+                [target_session_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let moving = super::session_move::load_move_operation_with(connection, target_session_id)?
+            .is_some_and(|op| op.is_active());
+        if !moving {
+            let state = state
+                .as_deref()
+                .and_then(mj_core::state::SessionState::from_stored);
+            let reason = match (&event.body, state) {
+                (
+                    mj_core::mailbox::MailboxEventBody::SessionMessage { .. },
+                    Some(SessionState::Closing),
+                ) => Some(
+                    "target session is Closing and cannot receive messages. Wait for cleanup to finish (check list_agents) before replacing it.",
+                ),
+                (
+                    mj_core::mailbox::MailboxEventBody::SessionMessage { .. },
+                    Some(SessionState::Stopped),
+                ) => Some(
+                    "target session is stopped (suspended); resume it before sending a message",
+                ),
+                (
+                    mj_core::mailbox::MailboxEventBody::ParentMessage { .. },
+                    Some(SessionState::Closing),
+                ) => Some("child session is closing; queued message was not delivered"),
+                _ => None,
+            };
+            if let Some(reason) = reason {
+                return Err(mj_core::refusal::Refusal::precondition(reason).into());
+            }
+        }
+    }
     // The producer holds the writer transaction: a sender with an older
     // runtime view cannot enqueue pending work after the durable failure.
     let failure = if matches!(
@@ -852,6 +917,182 @@ mod tests {
     use mj_core::relay::{
         RelayCommandKind, RelayCommandOutcome, RelayEvent, RelayObservation, relay_event_digest,
     };
+
+    // Hard-won: #1765: uncertain accepted mail must prevent suspend.
+    #[test]
+    fn mailbox_suspend_admission_tracks_pending_and_uncertain_rows() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("store.sqlite3");
+        save_session_to(&path, &super::super::tests::session("session", "project")).unwrap();
+        let connection = open(&path).unwrap();
+        let pending =
+            || session_has_undelivered_mailbox_events_with(&connection, "session").unwrap();
+        assert!(!pending());
+        connection.execute("INSERT INTO mailbox_outbox(event_key, target_session_id, event_json, wake, unpark, created_at) VALUES ('event', 'session', '{}', 1, 0, 'now')", []).unwrap();
+        assert!(pending());
+        connection
+            .execute(
+                "UPDATE mailbox_outbox SET failure='failed' WHERE event_key='event'",
+                [],
+            )
+            .unwrap();
+        assert!(!pending());
+        connection
+            .execute(
+                "UPDATE mailbox_outbox SET failure=NULL, accepted_at='now' WHERE event_key='event'",
+                [],
+            )
+            .unwrap();
+        assert!(!pending());
+        connection.execute("INSERT INTO mailbox_delivery_attempts(event_key, attempt_id, command_id, uncertain_reason) VALUES ('event', 'attempt', 'command', 'unknown')", []).unwrap();
+        assert!(pending());
+        assert!(!session_has_undelivered_mailbox_events_with(&connection, "other").unwrap());
+    }
+
+    // Hard-won: #1765: suspend intent and queued work must serialize in SQLite.
+    #[test]
+    fn suspend_intent_atomically_checks_mailbox_and_startup() {
+        use crate::test_isolation::{IsolatedTest, test_name};
+        const CHILD: &str = "MJ_TEST_ATOMIC_SUSPEND_QUEUES";
+        if std::env::var_os(CHILD).is_none() {
+            let root = tempfile::tempdir().unwrap();
+            IsolatedTest::new(test_name(
+                module_path!(),
+                "suspend_intent_atomically_checks_mailbox_and_startup",
+            ))
+            .env(CHILD, "1")
+            .env("MJ_INSTANCE", "atomic-suspend-queues")
+            .isolated_store(root.path())
+            .run();
+            return;
+        }
+        let _writer = install_isolated_test_writer();
+        let mut session = super::super::tests::session("target", "project");
+        session.state = SessionState::Running;
+        save_session(&session).unwrap();
+        let parent = super::super::tests::session("parent", "project");
+        save_session(&parent).unwrap();
+        let connection = open(&database_path()).unwrap();
+        let mut relation = super::super::tests::test_subagent("parent", "target");
+        relation.resume_with_parent = true;
+        connection.execute("INSERT INTO subagent_sessions(child_session_id,parent_session_id,request_key,record_json) VALUES ('target','parent','key',?1)", [serde_json::to_string(&relation).unwrap()]).unwrap();
+        let resume = || {
+            connection.query_row("SELECT json_extract(record_json, '$.resume_with_parent') FROM subagent_sessions WHERE child_session_id='target'", [], |row| row.get::<_, Option<bool>>(0)).unwrap().unwrap_or(false)
+        };
+        let mut closing = session.clone();
+        closing.state = SessionState::Closing;
+        let save = |required| {
+            save_suspension_intent_with_origins(
+                &closing,
+                None,
+                None,
+                Default::default(),
+                required,
+                Some(false),
+            )
+        };
+        connection.execute("INSERT INTO mailbox_outbox(event_key,target_session_id,event_json,wake,unpark,created_at) VALUES ('event','target','{}',1,0,'now')", []).unwrap();
+        assert!(save(true).is_err());
+        assert_eq!(
+            load_session_state("target").unwrap().unwrap(),
+            SessionState::Running
+        );
+        assert!(resume());
+        connection
+            .execute("DELETE FROM mailbox_outbox", [])
+            .unwrap();
+        connection.execute("INSERT INTO startup_steps(session_id,command_id,step_json,phase,group_id) VALUES ('target','cmd','{}','pending','group')", []).unwrap();
+        assert!(save(true).is_err());
+        assert_eq!(
+            load_session_state("target").unwrap().unwrap(),
+            SessionState::Running
+        );
+        assert!(resume());
+        connection.execute("DELETE FROM startup_steps", []).unwrap();
+        save(true).unwrap();
+        assert!(!resume());
+        assert_eq!(
+            load_session_state("target").unwrap().unwrap(),
+            SessionState::Closing
+        );
+    }
+
+    // Hard-won: #1765: closing and mailbox admission must share the writer transaction.
+    #[test]
+    fn mailbox_closing_refuses_new_messages_but_preserves_retries() {
+        use mj_core::mailbox::{MailboxEvent, MailboxEventBody, Sender};
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("store.sqlite3");
+        let mut session = super::super::tests::session("target", "project");
+        session.state = SessionState::Running;
+        save_session_to(&path, &session).unwrap();
+        let connection = open(&path).unwrap();
+        let message = |key: &str, body| MailboxEvent {
+            key: key.into(),
+            source: "sender".into(),
+            wake: true,
+            created_at_ms: 1,
+            body,
+        };
+        let body = || MailboxEventBody::SessionMessage {
+            from: Sender::Session {
+                id: "sender".into(),
+                title: "sender".into(),
+            },
+            text: "hello".into(),
+        };
+        let enqueue = |event: &MailboxEvent| {
+            enqueue_mailbox_event_with(
+                &connection,
+                &event.key,
+                &session.id,
+                &serde_json::to_string(event).unwrap(),
+                true,
+                false,
+            )
+        };
+        let first = message("first", body());
+        assert_eq!(enqueue(&first).unwrap(), Enqueued::Inserted);
+        connection
+            .execute(
+                "UPDATE sessions SET state='closing' WHERE session_id='target'",
+                [],
+            )
+            .unwrap();
+        assert_eq!(enqueue(&first).unwrap(), Enqueued::AlreadyQueued);
+        for event in [
+            message("new", body()),
+            message(
+                "parent",
+                MailboxEventBody::ParentMessage {
+                    text: "hello".into(),
+                },
+            ),
+        ] {
+            assert!(enqueue(&event).is_err());
+            let exists: bool = connection
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM mailbox_outbox WHERE event_key=?1)",
+                    [&event.key],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert!(!exists);
+        }
+        let notification = message(
+            "notification",
+            MailboxEventBody::OperatorAway {
+                request: "away".into(),
+            },
+        );
+        assert_eq!(enqueue(&notification).unwrap(), Enqueued::Inserted);
+        let operation = super::super::session_move::tests::operation(&session);
+        super::super::session_move::save_move_operation_with(&connection, &operation).unwrap();
+        assert_eq!(
+            enqueue(&message("during-move", body())).unwrap(),
+            Enqueued::Inserted
+        );
+    }
 
     #[test]
     fn stopped_child_pruning_preserves_outstanding_attempt_for_receipt() {

@@ -7,7 +7,7 @@ const COMPATIBILITY_METADATA_VERSION: i64 = 30;
 /// Expected compatibility floor shared by migration regressions. Compatible
 /// migrations advance the revision without changing this contract.
 #[cfg(test)]
-pub(super) const MINIMUM_COMPATIBLE_VERSION: i64 = PROJECTION_GENERATION_REVISION;
+pub(super) const MINIMUM_COMPATIBLE_VERSION: i64 = INTERRUPT_CONSENT_REVISION;
 
 fn migrate_orchestrator_policies(transaction: &Transaction<'_>) -> Result<()> {
     use mj_core::subagent::{SubagentPolicy, parse_stored_policy};
@@ -4307,6 +4307,16 @@ PRAGMA user_version=171;"#)?;
             PRAGMA user_version={NATIVE_CONVERSATION_LOG_REVISION};"))?;
         transaction.commit()?;
     }
+    // Breaking, O(1): closing_consent JSON may contain interrupt, which older
+    // daemons reject via deny_unknown_fields during crash recovery.
+    if version < INTERRUPT_CONSENT_REVISION {
+        let transaction =
+            Transaction::new_unchecked(connection, rusqlite::TransactionBehavior::Immediate)?;
+        transaction.execute_batch(&format!("UPDATE schema_compatibility SET minimum_compatible_version = {INTERRUPT_CONSENT_REVISION} WHERE singleton = 1;
+             INSERT INTO schema_migrations(version, applied_at) VALUES ({INTERRUPT_CONSENT_REVISION}, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
+             PRAGMA user_version={INTERRUPT_CONSENT_REVISION};"))?;
+        transaction.commit()?;
+    }
     let recorded: Option<i64> =
         connection.query_row("SELECT max(version) FROM schema_migrations", [], |row| {
             row.get(0)
@@ -7495,6 +7505,44 @@ mod reader_tests {
     }
 
     #[test]
+    fn revision_184_interrupt_consent_round_trips_and_refuses_revision_183() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("mj.sqlite3");
+        save_session_to(&path, &super::super::tests::session("history", "project")).unwrap();
+        stamp_schema_version(&path, NATIVE_CONVERSATION_LOG_REVISION);
+        let connection = open_writer(&path).unwrap();
+        let state = read_schema_state(&connection).unwrap();
+        assert_eq!(state.revision, SCHEMA_VERSION);
+        assert_eq!(state.minimum_compatible, Some(MINIMUM_COMPATIBLE_VERSION));
+        assert!(
+            state
+                .ensure_supported_by(NATIVE_CONVERSATION_LOG_REVISION)
+                .is_err()
+        );
+        let consent = mj_core::suspend_consent::SuspendConsent {
+            interrupt: true,
+            ..Default::default()
+        };
+        connection
+            .execute(
+                "UPDATE sessions SET closing_consent = ?1 WHERE session_id = 'history'",
+                [serde_json::to_string(&consent).unwrap()],
+            )
+            .unwrap();
+        let json: String = connection
+            .query_row(
+                "SELECT closing_consent FROM sessions WHERE session_id = 'history'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            serde_json::from_str::<mj_core::suspend_consent::SuspendConsent>(&json).unwrap(),
+            consent
+        );
+    }
+
+    #[test]
     fn revision_159_history_only_consent_round_trips_and_refuses_revision_158() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("mj.sqlite3");
@@ -9377,10 +9425,7 @@ mod reader_tests {
         assert_eq!(generation, 0);
         let state = read_schema_state(&connection).unwrap();
         assert_eq!(state.revision, SCHEMA_VERSION);
-        assert_eq!(
-            state.minimum_compatible,
-            Some(PROJECTION_GENERATION_REVISION)
-        );
+        assert_eq!(state.minimum_compatible, Some(MINIMUM_COMPATIBLE_VERSION));
         assert!(
             state
                 .ensure_supported_by(LIFECYCLE_MIRROR_INTENT_REVISION)
@@ -9389,7 +9434,7 @@ mod reader_tests {
     }
 
     #[test]
-    fn turn_selection_start_migration_preserves_revision_181_compatibility() {
+    fn turn_selection_start_migration_preserves_legacy_writes() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("selection-start.sqlite");
         let mut record = super::super::tests::session("root", "project");
@@ -9402,9 +9447,12 @@ mod reader_tests {
         let connection = open_writer(&path).unwrap();
         let state = read_schema_state(&connection).unwrap();
         assert_eq!(state.revision, SCHEMA_VERSION);
-        state
-            .ensure_supported_by(PROJECTION_GENERATION_REVISION)
-            .unwrap();
+        assert_eq!(state.minimum_compatible, Some(MINIMUM_COMPATIBLE_VERSION));
+        assert!(
+            state
+                .ensure_supported_by(PROJECTION_GENERATION_REVISION)
+                .is_err()
+        );
         let start: Option<i64> = connection.query_row("SELECT started_at_ms FROM session_turn_selections WHERE session_id='root' AND command_id='legacy'", [], |row| row.get(0)).unwrap();
         assert_eq!(start, None);
         // The conversation log is backfilled from the rows that already named

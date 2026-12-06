@@ -235,6 +235,8 @@ pub enum ControllerAction {
     },
     Suspend {
         session_id: String,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        interrupt: bool,
         #[serde(default)]
         discard_untracked: mj_core::suspend_consent::UntrackedConsent,
         #[serde(default)]

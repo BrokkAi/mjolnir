@@ -3994,7 +3994,7 @@ async fn final_sync_failure_retains_the_stopped_checkout() {
         .env("MJ_INSTANCE", "final-suspend-failure")
         .env(
             mj_core::test_hooks::latch_relay::LATCH_RELAY_MAX_PROTOCOL,
-            mj_core::relay::RELAY_SYNC_REPORT_DIRECTORIES_PROTOCOL.to_string(),
+            mj_core::relay::RELAY_MANAGED_WORKTREE_SYNC_PROTOCOL.to_string(),
         )
         .isolated_store(directory.path())
         .run();
@@ -4967,6 +4967,7 @@ fn move_keep_preflight_and_capture_share_source_selection() {
         assert!(output.status.success(), "git {args:?}: {:?}", output.stderr);
     };
     git(&["worktree", "add", "--detach", outside.to_str().unwrap()]);
+    git(&["worktree", "lock", outside.to_str().unwrap()]);
     std::fs::write(repo.join(".git/info/exclude"), "/.mj/keep/\n").unwrap();
     std::fs::create_dir_all(source_root.join("excluded")).unwrap();
     std::fs::write(source_root.join("evidence.txt"), "carry this").unwrap();
@@ -5030,7 +5031,7 @@ fn move_keep_preflight_and_capture_share_source_selection() {
         .unwrap();
     let blocker = &blocked.blockers[0].remedy;
     assert!(blocker.contains("unrepresented worktree"), "{blocker}");
-    assert!(blocker.contains("or move it inside the clone"), "{blocker}");
+    assert!(blocker.contains("worktree unlock"), "{blocker}");
     let refusal = controller
         .check_origin_delta_preflight(
             name,
@@ -5042,6 +5043,7 @@ fn move_keep_preflight_and_capture_share_source_selection() {
         .unwrap_err();
     assert!(format!("{refusal:#}").contains(blocker));
     assert!(format!("{:#}", capture(CaptureConsent::default()).unwrap_err()).contains(blocker));
+    git(&["worktree", "unlock", outside.to_str().unwrap()]);
     git(&["worktree", "remove", outside.to_str().unwrap()]);
 
     let (preflight, skips) = controller
@@ -5142,6 +5144,10 @@ fn suspend_refusal_includes_paths_for_grouped_external_worktrees() {
             "git worktree add failed: {}",
             String::from_utf8_lossy(&output.stderr)
         );
+    }
+
+    for worktree in &worktrees {
+        std::fs::remove_dir_all(worktree).unwrap();
     }
 
     let mut session = checkpoint_test_session(name);
@@ -6210,7 +6216,7 @@ async fn origin_delta_move_reuses_the_source_lease_until_quiescence() {
         .env(CHILD, "1")
         .env(
             mj_core::test_hooks::latch_relay::LATCH_RELAY_MAX_PROTOCOL,
-            mj_core::relay::RELAY_SYNC_REPORT_DIRECTORIES_PROTOCOL.to_string(),
+            mj_core::relay::RELAY_MANAGED_WORKTREE_SYNC_PROTOCOL.to_string(),
         )
         .env("MJ_INSTANCE", "origin-delta-move-lease")
         .isolated_store(directory.path())
@@ -6290,7 +6296,7 @@ exit 2
     let mut held_relay = source_relay.take().expect("Move holds the live relay");
     assert_eq!(
         held_relay.connection_mut().protocol_version(),
-        mj_core::relay::RELAY_SYNC_REPORT_DIRECTORIES_PROTOCOL
+        mj_core::relay::RELAY_MANAGED_WORKTREE_SYNC_PROTOCOL
     );
     let pending = "hidden context before origin-delta stop";
     held_relay
@@ -6442,7 +6448,7 @@ async fn older_worker_suspend_fails_clearly_when_lease_cannot_be_acquired_withou
         .env("MJ_INSTANCE", "older-worker-busy-lease")
         .env(
             mj_core::test_hooks::latch_relay::LATCH_RELAY_MAX_PROTOCOL,
-            (mj_core::relay::RELAY_SYNC_REPORT_DIRECTORIES_PROTOCOL - 1).to_string(),
+            (mj_core::relay::RELAY_MANAGED_WORKTREE_SYNC_PROTOCOL - 1).to_string(),
         )
         .env("MJ_WORKER_BINARY", &worker_bin)
         .isolated_store(directory.path())

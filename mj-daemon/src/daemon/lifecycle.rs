@@ -765,6 +765,7 @@ impl RuntimeState {
                 let operation_control = control.clone();
                 let cancelled = control.cancelled.clone();
                 let (result_tx, result_rx) = tokio::sync::watch::channel(None);
+                let immediate_acceptance = acceptance.is_none();
                 let acceptance =
                     acceptance.unwrap_or_else(|| tokio::sync::watch::channel(Some(Ok(()))).1);
                 let stall_progress_changed = (watch_create_stall || kind == LifecycleKind::Unpark)
@@ -797,7 +798,10 @@ impl RuntimeState {
                         acceptance: acceptance.clone(),
                     },
                 );
-                if mode == AdmissionMode::FreshRequest && matches!(kind, LifecycleKind::Suspend) {
+                if mode == AdmissionMode::FreshRequest
+                    && matches!(kind, LifecycleKind::Suspend)
+                    && immediate_acceptance
+                {
                     lifecycle_owner.close_requested.insert(session_id.clone());
                 }
                 self.publish_revision();

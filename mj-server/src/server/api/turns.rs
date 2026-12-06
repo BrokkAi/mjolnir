@@ -629,6 +629,7 @@ pub(super) async fn suspend(
             abort_operations: body.abort_operations,
             ..Default::default()
         });
+    consent.interrupt |= body.interrupt;
     consent.without_checkpoint |= body.without_checkpoint;
     consent.history_only |= body.history_only;
     consent.confirm_no_checkpoint |= body.confirm_no_checkpoint;
@@ -671,11 +672,14 @@ pub(super) async fn suspend(
             not_handed_back += 1;
         }
     }
-    backend.cancel_start(session_id.clone()).await?;
+    if consent.interrupt {
+        backend.cancel_start(session_id.clone()).await?;
+    }
     let status = send_action(
         &state,
         ControllerAction::Suspend {
             session_id: session_id.clone(),
+            interrupt: consent.interrupt,
             discard_untracked: consent.discard_untracked,
             abort_operations: consent.abort_operations,
             without_checkpoint: consent.without_checkpoint,
@@ -705,6 +709,8 @@ pub(super) async fn suspend(
 #[derive(Debug, Default, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct SuspendRequest {
+    #[serde(default)]
+    pub(super) interrupt: bool,
     /// Older clients send this to suspend a parent with active sub-agents.
     /// A suspend now always stops them, so it is accepted and ignored.
     #[serde(default, rename = "acknowledge_active_subagents")]

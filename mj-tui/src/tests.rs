@@ -3803,7 +3803,7 @@ fn idle_suspension_runs_immediately_and_working_suspension_warns() {
         }
     );
     assert!(matches!(dashboard.mode, Mode::Dashboard));
-    // Working suspension also explains that it interrupts the turn.
+    // A running turn is informational until interruption is explicitly accepted.
     assert_eq!(
         dashboard.attention_level("session-1"),
         AttentionLevel::Working
@@ -3826,9 +3826,8 @@ fn idle_suspension_runs_immediately_and_working_suspension_warns() {
     assert!(matches!(dashboard.mode, Mode::Confirm(_)));
     let lines = drawn(&mut dashboard, 120, 40);
     assert!(
-        lines
-            .iter()
-            .any(|line| line.contains("The current turn will be interrupted.")),
+        lines.iter().any(|line| line
+            .contains("A turn is currently running; suspend will ask before interrupting.")),
         "{lines:#?}"
     );
     assert!(
@@ -3898,9 +3897,8 @@ fn idle_managed_clone_suspension_preflights_untracked_inventory() {
     let lines = drawn(&mut dashboard, 120, 40);
     assert!(lines.iter().any(|line| line.contains("notes.txt")));
     assert!(
-        lines
-            .iter()
-            .any(|line| line.contains("The current turn will be interrupted.")),
+        lines.iter().any(|line| line
+            .contains("A turn is currently running; suspend will ask before interrupting.")),
         "{lines:#?}"
     );
     assert_eq!(
@@ -4805,7 +4803,7 @@ fn parent_suspension_warns_only_about_subagents_still_at_their_task() {
     );
     let dialog = drawn(&mut dashboard, 120, 40).join("\n");
     assert!(
-        !dialog.contains("The current turn will be interrupted."),
+        !dialog.contains("A turn is currently running; suspend will ask before interrupting."),
         "{dialog}"
     );
     assert!(dialog.contains("a Continue anyway"), "{dialog}");

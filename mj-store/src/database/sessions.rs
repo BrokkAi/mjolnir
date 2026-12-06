@@ -362,17 +362,25 @@ pub fn set_subagent_resume_with_parent(
 ) -> Result<()> {
     let child_session_id = child_session_id.to_owned();
     submit_database_write("set_subagent_resume_with_parent", move |connection| {
-        let changed = connection.execute(
-            "UPDATE subagent_sessions
+        set_subagent_resume_with_parent_with(connection, &child_session_id, resume_with_parent)
+    })
+}
+
+fn set_subagent_resume_with_parent_with(
+    connection: &Connection,
+    child_session_id: &str,
+    resume_with_parent: bool,
+) -> Result<()> {
+    let changed = connection.execute(
+        "UPDATE subagent_sessions
              SET record_json = CASE WHEN ?2
                  THEN json_set(record_json, '$.resume_with_parent', json('true'))
                  ELSE json_remove(record_json, '$.resume_with_parent')
              END WHERE child_session_id = ?1",
-            params![child_session_id, resume_with_parent],
-        )?;
-        ensure!(changed == 1, "unknown sub-agent session {child_session_id}");
-        Ok(())
-    })
+        params![child_session_id, resume_with_parent],
+    )?;
+    ensure!(changed == 1, "unknown sub-agent session {child_session_id}");
+    Ok(())
 }
 
 /// Whether a sub-agent child has handed back its report for its parent's
@@ -1646,7 +1654,14 @@ pub fn save_suspension_intent(
     ready_move: Option<&mj_core::state::MoveOperation>,
     consent: Option<&mj_core::suspend_consent::SuspendConsent>,
 ) -> Result<()> {
-    save_suspension_intent_with_origins(session, ready_move, consent, Default::default())
+    save_suspension_intent_with_origins(
+        session,
+        ready_move,
+        consent,
+        Default::default(),
+        false,
+        None,
+    )
 }
 
 pub fn save_suspension_intent_with_origins(
@@ -1654,6 +1669,8 @@ pub fn save_suspension_intent_with_origins(
     ready_move: Option<&mj_core::state::MoveOperation>,
     consent: Option<&mj_core::suspend_consent::SuspendConsent>,
     accepted_origins: std::collections::BTreeMap<String, mj_core::relay::protocol::AcceptedOrigin>,
+    require_idle_queues: bool,
+    resume_with_parent: Option<bool>,
 ) -> Result<()> {
     let mut session = session.clone();
     let ready_move = ready_move.cloned();
@@ -1670,6 +1687,14 @@ pub fn save_suspension_intent_with_origins(
         .transpose()?;
     submit_database_write("save suspension intent", move |connection| {
         let tx = connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        if require_idle_queues {
+            if super::startup::has_pending_startup_delivery_with(&tx, &session.id)? {
+                return Err(mj_core::refusal::Refusal::precondition("cannot suspend: session has queued startup prompts; retry later or pass --interrupt").into());
+            }
+            if super::mailbox::session_has_undelivered_mailbox_events_with(&tx, &session.id)? {
+                return Err(mj_core::refusal::Refusal::precondition("cannot suspend: session has undelivered mailbox events; retry later or pass --interrupt").into());
+            }
+        }
         let mut operation = super::session_move::load_move_operation_with(&tx, &session.id)?;
         if let Some(operation) = operation.as_mut() {
             if operation.is_resolved() {
@@ -1695,6 +1720,9 @@ pub fn save_suspension_intent_with_origins(
         }
         validate_session_record(&session)?;
         update_lifecycle_fields(&tx, &session)?;
+        if let Some(resume_with_parent) = resume_with_parent {
+            set_subagent_resume_with_parent_with(&tx, &session.id, resume_with_parent)?;
+        }
         tx.execute(
             "UPDATE sessions SET closing_consent = ?2 WHERE session_id = ?1",
             params![session.id, consent_json],

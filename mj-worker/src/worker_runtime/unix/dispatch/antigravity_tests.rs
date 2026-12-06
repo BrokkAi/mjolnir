@@ -1526,7 +1526,7 @@ async fn antigravity_reserve_idle_rejects_ineligible_and_stale_epoch_decisions()
     relay
         .write(move |state| {
             assert!(matches!(
-                state.reserve_idle_antigravity_check("test-reserve"),
+                state.reserve_idle_antigravity_check("test-reserve", false, None),
                 ReserveIdleAntigravityCheck::RefreshFirst
             ));
             let scanned_epoch = state.antigravity_hook_epoch();
@@ -1534,6 +1534,7 @@ async fn antigravity_reserve_idle_rejects_ineligible_and_stale_epoch_decisions()
             let rejected = state.reserve_idle_after_antigravity_refresh(
                 rejected_envelope.clone(),
                 Some(scanned_epoch),
+                None,
             );
             assert!(matches!(
                 rejected.body,
@@ -1543,11 +1544,11 @@ async fn antigravity_reserve_idle_rejects_ineligible_and_stale_epoch_decisions()
             ));
             state.antigravity_tasks_unavailable().unwrap();
             assert!(matches!(
-                state.reserve_idle_antigravity_check("test-reserve"),
+                state.reserve_idle_antigravity_check("test-reserve", false, None),
                 ReserveIdleAntigravityCheck::RejectNow
             ));
             let rejected =
-                state.reserve_idle_after_antigravity_refresh(rejected_envelope.clone(), None);
+                state.reserve_idle_after_antigravity_refresh(rejected_envelope.clone(), None, None);
             assert!(matches!(
                 rejected.body,
                 RelayResponseBody::Ok {
@@ -1561,20 +1562,131 @@ async fn antigravity_reserve_idle_rejects_ineligible_and_stale_epoch_decisions()
         .write(move |state| {
             let epoch = state.antigravity_hook_epoch();
             let accepted =
-                state.reserve_idle_after_antigravity_refresh(envelope.clone(), Some(epoch));
+                state.reserve_idle_after_antigravity_refresh(envelope.clone(), Some(epoch), None);
             assert!(matches!(
                 accepted.body,
                 RelayResponseBody::Ok {
                     payload: RelayResponsePayload::IdleReservation { ordinal: Some(_) }
                 }
             ));
-            let duplicate = state.reserve_idle_after_antigravity_refresh(envelope, None);
+            let duplicate = state.reserve_idle_after_antigravity_refresh(envelope, None, None);
             assert_eq!(
                 serde_json::to_value(accepted).unwrap(),
                 serde_json::to_value(duplicate).unwrap()
             );
         })
         .await;
+}
+
+#[tokio::test]
+async fn antigravity_reserve_suspend_preserves_transient_busy_decision() {
+    use crate::relay::ReserveIdleAntigravityCheck;
+    use mj_core::relay::SuspendBusyReason;
+    let temp = tempfile::tempdir().unwrap();
+    let _databases = Databases::create(temp.path());
+    let relay = antigravity_relay(&temp.path().join("relay"));
+    let mut monitor = attach_monitor(temp.path(), &relay).await;
+    relay
+        .write(|state| {
+            state.antigravity_tasks_unavailable().unwrap();
+            assert!(matches!(
+                state.reserve_idle_antigravity_check("suspend-command", true, None),
+                ReserveIdleAntigravityCheck::RefreshFirst
+            ))
+        })
+        .await;
+    monitor.refresh(&relay, true).await.unwrap();
+    relay
+        .write(|state| {
+            assert!(matches!(
+                state.reserve_idle_antigravity_check("suspend-command", true, None),
+                ReserveIdleAntigravityCheck::RefreshFirst
+            ));
+            state.test_note_task_settled();
+            assert!(matches!(
+                state.reserve_idle_antigravity_check("suspend-command", true, None),
+                ReserveIdleAntigravityCheck::RefuseSuspend(
+                    SuspendBusyReason::RunningOrStartingTurn
+                )
+            ));
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn antigravity_reserve_suspend_skips_refresh_without_live_harness() {
+    use crate::relay::ReserveIdleAntigravityCheck;
+    use mj_core::relay::{
+        HarnessPreparation, RelayRequest, RelayRequestEnvelope, RelayResponseBody,
+        RelayResponsePayload,
+    };
+    let failed = HarnessPreparation::Failed {
+        step: "start-bridge".into(),
+        error: "bridge failed to open".into(),
+        at_ms: 1,
+    };
+    for checkpoint_only in [true, false] {
+        let temp = tempfile::tempdir().unwrap();
+        let relay_root = temp.path().join("relay");
+        let mut inner = if checkpoint_only {
+            DurableRelay::open(&relay_root, crate::relay::test_support::SESSION, "test")
+                .unwrap()
+                .flush_for_clean_shutdown()
+                .unwrap();
+            DurableRelay::open_for_checkpoint(
+                &relay_root,
+                crate::relay::test_support::SESSION,
+                "test",
+            )
+            .unwrap()
+        } else {
+            DurableRelay::open(&relay_root, crate::relay::test_support::SESSION, "test").unwrap()
+        };
+        inner.set_turn_verdict_harness(HarnessKind::Antigravity);
+        inner.set_harness_turn_policy(HarnessTurnPolicy::Antigravity);
+        inner.set_background_work_policy(BackgroundWorkPolicy::AntigravityTasks);
+        let relay = Arc::new(RelayCell::new(inner));
+        let preparation = (!checkpoint_only).then(|| failed.clone());
+        relay
+            .write(move |state| {
+                state.set_acp_ready(false);
+                state.antigravity_tasks_unavailable().unwrap();
+                for suspend in [true, false] {
+                    assert!(matches!(
+                        state.reserve_idle_antigravity_check(
+                            "suspend-command",
+                            suspend,
+                            preparation.as_ref(),
+                        ),
+                        ReserveIdleAntigravityCheck::ProceedDirectly
+                    ));
+                }
+                let response = state.handle_with_preparation(
+                    RelayRequestEnvelope {
+                        request_id: "reserve".into(),
+                        protocol_version: mj_core::relay::RELAY_PROTOCOL_VERSION,
+                        request: RelayRequest::ReserveSuspendIdle {
+                            command_id: "suspend-command".into(),
+                        },
+                    },
+                    None,
+                    preparation,
+                );
+                assert!(
+                    matches!(
+                        response.body,
+                        RelayResponseBody::Ok {
+                            payload: RelayResponsePayload::SuspendReservation {
+                                ordinal: Some(_),
+                                refused: None,
+                            }
+                        }
+                    ),
+                    "checkpoint_only={checkpoint_only}: {response:?}"
+                );
+            })
+            .await;
+    }
 }
 
 #[tokio::test]
@@ -1724,6 +1836,7 @@ async fn antigravity_reserve_idle_arrivals_require_a_scan_started_after_the_requ
                         },
                     },
                     second,
+                    None,
                 );
                 assert!(matches!(
                     response.body,
@@ -1780,7 +1893,7 @@ async fn antigravity_reserve_idle_rejects_invalid_envelopes_before_scanning() {
             let direct_envelope = envelope.clone();
             let direct = relay
                 .write(move |relay| {
-                    relay.reserve_idle_after_antigravity_refresh(direct_envelope, None)
+                    relay.reserve_idle_after_antigravity_refresh(direct_envelope, None, None)
                 })
                 .await;
             assert!(matches!(direct.body, RelayResponseBody::Error { .. }));

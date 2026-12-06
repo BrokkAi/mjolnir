@@ -1089,6 +1089,8 @@ pub(in crate::database) mod tests {
             )]
             .into_iter()
             .collect(),
+            false,
+            None,
         )
         .unwrap();
         assert!(move_has_close_request(&session.id, "move-second").unwrap());

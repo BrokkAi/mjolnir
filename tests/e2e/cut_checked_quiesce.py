@@ -69,7 +69,7 @@ def main():
         run("daemon", "stop")
         with Relay(root / "control.sock") as relay:
             relay.hello()
-            assert relay.protocol >= 106, relay.protocol
+            assert relay.protocol >= 107, relay.protocol
             barrier = "quiesce-e2e-barrier"
             relay.submit(barrier, "begin_checkpoint", {"reason": "cut-checked e2e"})
             state = wait_for(lambda: state if (state := relay.request("status")["data"]).get("checkpoint_barrier") == barrier and state.get("checkpoint_ready") else None, "ready checkpoint")
@@ -106,7 +106,7 @@ def main():
         receipt = wait_for(lambda: json.loads(receipt_path.read_text()) if receipt_path.exists() else None, "quiescence receipt")
         assert receipt["operation"] == "quiesce-e2e-operation" and not receipt.get("error"), receipt
         wait_for(lambda: not reliability_lab.process_is_running(worker_pid), "worker exit")
-        print(json.dumps({"result": "passed", "instance": args.instance, "protocol": 106, "quiescence": "accepted", "spoiled_cut": "refused"}))
+        print(json.dumps({"result": "passed", "instance": args.instance, "protocol": 107, "quiescence": "accepted", "spoiled_cut": "refused"}))
     finally:
         cleanup_errors = []
         try:

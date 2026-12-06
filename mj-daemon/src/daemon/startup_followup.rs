@@ -15,6 +15,27 @@ impl std::fmt::Display for StartupRejected {
 impl std::error::Error for StartupRejected {}
 
 impl RuntimeState {
+    pub(crate) async fn has_pending_startup_work(
+        self: &Arc<Self>,
+        session_id: &str,
+    ) -> Result<bool> {
+        let active = self
+            .startup_prompts
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(session_id)
+            .is_some_and(|queue| !queue.cancel.is_cancelled());
+        if active {
+            return Ok(true);
+        }
+        let id = session_id.to_owned();
+        Ok(
+            blocking(move || mj_controller::database::next_startup_delivery(&id))
+                .await?
+                .is_some(),
+        )
+    }
+
     pub(crate) async fn queue_api_followup(
         self: &Arc<Self>,
         session_id: &str,

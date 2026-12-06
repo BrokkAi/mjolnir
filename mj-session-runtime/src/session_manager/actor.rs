@@ -1634,7 +1634,7 @@ async fn run_session_actor_inner(
                     && !matches!(
                         command,
                         ActorCommand::Lease {
-                            idle_replacement: None,
+                            mode: LeaseMode::Normal | LeaseMode::IdleSuspend { .. },
                             ..
                         }
                     )
@@ -2088,20 +2088,23 @@ async fn run_session_actor_inner(
                     ActorCommand::Lease {
                         admission,
                         returns,
-                        idle_replacement,
-                        reply,
+                        mode,
+                        mut reply,
                     } => {
                         // Cancelled callers must not create relay work behind
                         // the request that is currently holding the actor.
                         if reply.is_closed() {
                             continue;
                         }
-                        if idle_replacement.is_some()
+                        if !matches!(mode, LeaseMode::Normal)
                             && !lifecycle.is_leased()
                             && !reviewer_tasks.is_empty()
                         {
                             if reply
-                                .send(Err(super::handle::SessionNotIdle.into()))
+                                .send(Err(match &mode {
+                                    LeaseMode::IdleSuspend { .. } => mj_core::refusal::Refusal::precondition("cannot suspend: session has a review in progress; retry later or pass --interrupt").into(),
+                                    _ => super::handle::SessionNotIdle.into(),
+                                }))
                                 .is_err()
                             {
                                 tracing::debug!(session_id = %target.session_id, "idle lease requester disconnected");
@@ -2152,13 +2155,13 @@ async fn run_session_actor_inner(
                         }
                         // Decide before taking the control channel or cancelling
                         // reviewers. A stale idle observation must not hold steering.
-                        if idle_replacement.is_some_and(|(harness, replacement)| {
+                        if matches!(&mode, LeaseMode::IdleReplacement(harness, replacement) if {
                             !connection
                                 .as_ref()
                                 .expect("synced connection")
                                 .snapshot()
                                 .operational
-                                .safe_to_replace_for(harness, replacement)
+                                .safe_to_replace_for(*harness, *replacement)
                         }) {
                             if reply
                                 .send(Err(super::handle::SessionNotIdle.into()))
@@ -2167,6 +2170,80 @@ async fn run_session_actor_inner(
                                 tracing::debug!(session_id = %target.session_id, "idle lease requester disconnected");
                             }
                             continue;
+                        }
+                        if let LeaseMode::IdleSuspend { command_id } = &mode {
+                            if connection
+                                .as_ref()
+                                .expect("synced connection")
+                                .protocol_version()
+                                < mj_core::relay::RELAY_ATOMIC_SUSPEND_PROTOCOL
+                            {
+                                let _ = reply.send(Err(mj_core::refusal::Refusal::precondition("cannot suspend atomically: worker predates atomic suspend refusal; restart or upgrade the worker, or pass --interrupt").into()));
+                                continue;
+                            }
+                            match connection
+                                .as_mut()
+                                .expect("synced connection")
+                                .reserve_suspend_idle(command_id.clone())
+                                .await
+                            {
+                                Ok(Ok(_)) => {
+                                    const IDLE_SUSPEND_BARRIER_TIMEOUT: Duration =
+                                        Duration::from_secs(30); // matches IDLE_WORKER_RESERVATION_TIMEOUT
+                                    let deadline =
+                                        tokio::time::Instant::now() + IDLE_SUSPEND_BARRIER_TIMEOUT;
+                                    let result = loop {
+                                        if reply.is_closed() {
+                                            break Err(None);
+                                        }
+                                        let conn = connection.as_mut().expect("synced connection");
+                                        let snapshot = match conn.sync().await {
+                                            Ok(snapshot) => snapshot,
+                                            Err(error) => break Err(Some(error)),
+                                        };
+                                        let ready = snapshot.operational.execution
+                                            == mj_core::relay::RelayExecutionState::Closed
+                                            || (snapshot.operational.checkpoint_barrier.as_deref()
+                                                == Some(command_id.as_str())
+                                                && snapshot.operational.checkpoint_ready.is_some());
+                                        match conn.reserve_suspend_idle(command_id.clone()).await {
+                                            Ok(Ok(_)) if ready => break Ok(()),
+                                            Ok(Ok(_)) => {},
+                                            Ok(Err(reason)) => break Err(Some(mj_core::refusal::Refusal::precondition(format!("cannot suspend: {reason}; retry later or pass --interrupt")).into())),
+                                            Err(error) => break Err(Some(error)),
+                                        }
+                                        if tokio::time::Instant::now() >= deadline {
+                                            break Err(Some(anyhow::anyhow!(
+                                                "idle suspend reservation timed out waiting for worker checkpoint barrier; worker was left running"
+                                            )));
+                                        }
+                                        tokio::select! {
+                                            _ = reply.closed() => break Err(None),
+                                            _ = tokio::time::sleep(Duration::from_millis(25)) => {}
+                                        }
+                                    };
+                                    if let Err(error) = result {
+                                        connection = None;
+                                        if let Some(error) = error {
+                                            let _ = reply.send(Err(error));
+                                        }
+                                        continue;
+                                    }
+                                    if reply.is_closed() {
+                                        connection = None;
+                                        continue;
+                                    }
+                                }
+                                Ok(Err(reason)) => {
+                                    let _ = reply.send(Err(mj_core::refusal::Refusal::precondition(format!("cannot suspend: {reason}; retry later or pass --interrupt")).into()));
+                                    continue;
+                                }
+                                Err(error) => {
+                                    connection = None;
+                                    let _ = reply.send(Err(error));
+                                    continue;
+                                }
+                            }
                         }
                         reviewer_cancellation.cancel();
                         reviewer_cancellation = tokio_util::sync::CancellationToken::new();
@@ -2189,7 +2266,11 @@ async fn run_session_actor_inner(
                             Ok(()) => lifecycle.activate_lease(lease_id, admission),
                             Err(Ok(mut returned)) => {
                                 returned.lease_id.take();
-                                connection = returned.connection.take();
+                                if matches!(mode, LeaseMode::IdleSuspend { .. }) {
+                                    drop(returned.connection.take());
+                                } else {
+                                    connection = returned.connection.take();
+                                }
                             }
                             Err(Err(_)) => {}
                         }

@@ -617,7 +617,7 @@ async fn a_failed_lease_keeps_the_cause_that_decides_a_worker_restart() {
             returns: _releases_tx.clone(),
             admission: crate::database::test_fixtures::relay_admission(LEASED_RELAY_SESSION),
             reply,
-            idle_replacement: None,
+            mode: LeaseMode::Normal,
         })
         .await
         .unwrap();
@@ -4499,7 +4499,7 @@ async fn lease_a_live_actor() -> (LeasedActor, u64, StandaloneSession) {
             returns: releases_tx.clone(),
             admission: crate::database::test_fixtures::relay_admission(LEASED_RELAY_SESSION),
             reply,
-            idle_replacement: None,
+            mode: LeaseMode::Normal,
         })
         .await
         .unwrap();
@@ -4700,7 +4700,7 @@ async fn released_connection_can_be_leased_again_immediately() {
             returns: actor.releases.clone(),
             admission: crate::database::test_fixtures::relay_admission(LEASED_RELAY_SESSION),
             reply,
-            idle_replacement: None,
+            mode: LeaseMode::Normal,
         })
         .unwrap();
     assert!(
@@ -4724,7 +4724,7 @@ async fn released_connection_can_be_leased_again_immediately() {
                 returns: actor.releases.clone(),
                 admission: crate::database::test_fixtures::relay_admission(LEASED_RELAY_SESSION),
                 reply,
-                idle_replacement: None,
+                mode: LeaseMode::Normal,
             })
             .unwrap();
         let mut granted = response
@@ -4782,7 +4782,7 @@ async fn cancelled_lease_request_is_skipped_before_sync() {
             returns: actor.releases.clone(),
             admission: crate::database::test_fixtures::relay_admission(LEASED_RELAY_SESSION),
             reply,
-            idle_replacement: None,
+            mode: LeaseMode::Normal,
         })
         .unwrap();
     let (reply, response) = oneshot::channel();
@@ -4804,7 +4804,7 @@ async fn cancelled_lease_request_is_skipped_before_sync() {
         .send(ActorCommand::Lease {
             returns: actor.releases.clone(),
             admission: crate::database::test_fixtures::relay_admission(LEASED_RELAY_SESSION),
-            idle_replacement: None,
+            mode: LeaseMode::Normal,
             reply,
         })
         .await
@@ -6282,7 +6282,7 @@ async fn lifecycle_lease_stops_delegation_dials_until_control_returns() {
         .send(ActorCommand::Lease {
             returns: actor.releases.clone(),
             admission: crate::database::test_fixtures::relay_admission(LEASED_RELAY_SESSION),
-            idle_replacement: None,
+            mode: LeaseMode::Normal,
             reply,
         })
         .await
@@ -6745,6 +6745,295 @@ async fn tick_reads_pipeline_without_lifecycle_guardian_consumption_and_retry_ac
 
 #[tokio::test]
 #[cfg(unix)]
+async fn idle_suspend_preserves_active_reviewer() {
+    use mj_core::test_hooks::latch_relay::*;
+    const CHILD: &str = "MJ_TEST_IDLE_SUSPEND_REVIEWER";
+    if std::env::var_os(CHILD).is_none() {
+        run_in_isolated_child(CHILD, "idle_suspend_preserves_active_reviewer");
+        return;
+    }
+    let _writer = crate::database::install_isolated_test_writer();
+    let record = crate::database::test_fixtures::checkpoint_test_session(LATCH_RELAY_SESSION);
+    crate::database::save_session(&record).unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let script = format!(
+        "if [ -e \"$MJ_TEST_LATCH_RELAY_ROOT/block\" ]; then touch \"$MJ_TEST_LATCH_RELAY_ROOT/reviewer-started\"; while [ ! -e \"$MJ_TEST_LATCH_RELAY_ROOT/release\" ]; do sleep 0.01; done; fi; \"$0\" --exact {CHILD_TEST} --nocapture | grep --line-buffered '^{{'"
+    );
+    let mut spec = CommandSpec::new(
+        "sh",
+        [
+            "-c".to_owned(),
+            script,
+            std::env::current_exe()
+                .unwrap()
+                .to_string_lossy()
+                .into_owned(),
+        ],
+    );
+    spec.env.insert(
+        LATCH_RELAY_ROOT.into(),
+        root.path().to_string_lossy().into_owned(),
+    );
+    let target = RelaySessionTarget {
+        session_id: LATCH_RELAY_SESSION.into(),
+        spec,
+        worker_recovery: None,
+        project_memory: None,
+    };
+    let (commands, receiver) = mpsc::channel(4);
+    let (returns, releases) = mpsc::unbounded_channel();
+    let (retirement, retired) = watch::channel(false);
+    let (view, views) = watch::channel(ManagedSessionView::default());
+    let (updates, _updates_rx) = coalesced_update_channel();
+    let actor = mj_core::runtime::spawn(run_session_actor(
+        target, receiver, releases, retired, view, updates,
+    ));
+    let handle = ManagedSessionHandle {
+        session_id: LATCH_RELAY_SESSION.into(),
+        commands,
+        releases: returns,
+        view: views,
+    };
+    handle.sync_now().await.unwrap();
+    std::fs::write(root.path().join("block"), b"block").unwrap();
+    let reviewer_handle = handle.clone();
+    let reviewer = mj_core::runtime::spawn(async move {
+        reviewer_handle
+            .reviewer(ReviewerAction::CaptureDelta { repositories: None })
+            .await
+    });
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while !root.path().join("reviewer-started").exists() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let gate = Arc::new(crate::recovery_gate::RecoveryGate::default());
+    let cancelled = std::sync::atomic::AtomicBool::new(false);
+    let admission = gate
+        .enter_foreground(
+            LATCH_RELAY_SESSION,
+            "suspend",
+            crate::recovery_gate::LifecycleOrigin::Person,
+            &cancelled,
+            &crate::targets::ProcessExecutor,
+        )
+        .await
+        .unwrap();
+    let error = handle
+        .lease_connection_for_idle_suspend(&admission, "barrier".into())
+        .await
+        .err()
+        .unwrap();
+    assert!(format!("{error:#}").contains("review in progress"));
+    assert!(
+        !reviewer.is_finished(),
+        "suspend must not cancel the reviewer"
+    );
+    std::fs::write(root.path().join("release"), b"release").unwrap();
+    let result = tokio::time::timeout(Duration::from_secs(10), reviewer)
+        .await
+        .unwrap()
+        .unwrap();
+    if let Err(error) = result {
+        assert!(!format!("{error:#}").contains("cancelled for session lifecycle"));
+    }
+    handle.sync_now().await.unwrap();
+    drop(admission);
+    retirement.send(true).unwrap();
+    actor.await.unwrap();
+}
+
+#[tokio::test]
+#[cfg(unix)]
+async fn idle_suspend_old_worker_refuses_and_keeps_connection_usable() {
+    use mj_core::test_hooks::latch_relay::*;
+    const CHILD: &str = "MJ_TEST_IDLE_SUSPEND_OLD_WORKER";
+    if std::env::var_os(CHILD).is_none() {
+        run_in_isolated_child(
+            CHILD,
+            "idle_suspend_old_worker_refuses_and_keeps_connection_usable",
+        );
+        return;
+    }
+    let _writer = crate::database::install_isolated_test_writer();
+    let record = crate::database::test_fixtures::checkpoint_test_session(LATCH_RELAY_SESSION);
+    crate::database::save_session(&record).unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let script = format!("\"$0\" --exact {CHILD_TEST} --nocapture | grep --line-buffered '^{{'");
+    let mut spec = CommandSpec::new(
+        "sh",
+        [
+            "-c".to_owned(),
+            script,
+            std::env::current_exe()
+                .unwrap()
+                .to_string_lossy()
+                .into_owned(),
+        ],
+    );
+    spec.env.insert(
+        LATCH_RELAY_ROOT.into(),
+        root.path().to_string_lossy().into_owned(),
+    );
+    spec.env.insert(
+        LATCH_RELAY_MAX_PROTOCOL.into(),
+        (mj_core::relay::RELAY_ATOMIC_SUSPEND_PROTOCOL - 1).to_string(),
+    );
+    let target = RelaySessionTarget {
+        session_id: LATCH_RELAY_SESSION.into(),
+        spec,
+        worker_recovery: None,
+        project_memory: None,
+    };
+    let (commands, receiver) = mpsc::channel(4);
+    let (returns, releases) = mpsc::unbounded_channel();
+    let (retirement, retired) = watch::channel(false);
+    let (view, views) = watch::channel(ManagedSessionView::default());
+    let (updates, _updates_rx) = coalesced_update_channel();
+    let actor = mj_core::runtime::spawn(run_session_actor(
+        target, receiver, releases, retired, view, updates,
+    ));
+    let handle = ManagedSessionHandle {
+        session_id: LATCH_RELAY_SESSION.into(),
+        commands,
+        releases: returns,
+        view: views,
+    };
+    let gate = Arc::new(crate::recovery_gate::RecoveryGate::default());
+    let cancelled = std::sync::atomic::AtomicBool::new(false);
+    let admission = gate
+        .enter_foreground(
+            LATCH_RELAY_SESSION,
+            "suspend",
+            crate::recovery_gate::LifecycleOrigin::Person,
+            &cancelled,
+            &crate::targets::ProcessExecutor,
+        )
+        .await
+        .unwrap();
+    let error = handle
+        .lease_connection_for_idle_suspend(&admission, "barrier".into())
+        .await
+        .err()
+        .unwrap();
+    assert!(format!("{error:#}").contains("worker predates atomic suspend"));
+    let lease = handle.lease_connection(&admission).await.unwrap();
+    lease.release();
+    drop(admission);
+    retirement.send(true).unwrap();
+    actor.await.unwrap();
+}
+
+#[tokio::test]
+#[cfg(unix)]
+async fn idle_suspend_refuses_buffered_turn_before_barrier_ready() {
+    use mj_core::test_hooks::latch_relay::*;
+    const CHILD: &str = "MJ_TEST_IDLE_SUSPEND_BUFFERED_TURN";
+    if std::env::var_os(CHILD).is_none() {
+        run_in_isolated_child(
+            CHILD,
+            "idle_suspend_refuses_buffered_turn_before_barrier_ready",
+        );
+        return;
+    }
+    let _writer = crate::database::install_isolated_test_writer();
+    let record = crate::database::test_fixtures::checkpoint_test_session(LATCH_RELAY_SESSION);
+    crate::database::save_session(&record).unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let script = format!("\"$0\" --exact {CHILD_TEST} --nocapture | grep --line-buffered '^{{'");
+    let mut spec = CommandSpec::new(
+        "sh",
+        [
+            "-c".to_owned(),
+            script,
+            std::env::current_exe()
+                .unwrap()
+                .to_string_lossy()
+                .into_owned(),
+        ],
+    );
+    spec.env.insert(
+        LATCH_RELAY_ROOT.into(),
+        root.path().to_string_lossy().into_owned(),
+    );
+    spec.env.insert(
+        LATCH_RELAY_MAX_PROTOCOL.into(),
+        mj_core::relay::RELAY_PROTOCOL_VERSION.to_string(),
+    );
+    std::fs::write(root.path().join("idle-suspend-buffered-turn"), b"race").unwrap();
+    let target = RelaySessionTarget {
+        session_id: LATCH_RELAY_SESSION.into(),
+        spec,
+        worker_recovery: None,
+        project_memory: None,
+    };
+    let (commands, receiver) = mpsc::channel(4);
+    let (returns, releases) = mpsc::unbounded_channel();
+    let (retirement, retired) = watch::channel(false);
+    let (view, views) = watch::channel(ManagedSessionView::default());
+    let (updates, _updates_rx) = coalesced_update_channel();
+    let actor = mj_core::runtime::spawn(run_session_actor(
+        target, receiver, releases, retired, view, updates,
+    ));
+    let handle = ManagedSessionHandle {
+        session_id: LATCH_RELAY_SESSION.into(),
+        commands,
+        releases: returns,
+        view: views,
+    };
+    let gate = Arc::new(crate::recovery_gate::RecoveryGate::default());
+    let cancelled = std::sync::atomic::AtomicBool::new(false);
+    let admission = gate
+        .enter_foreground(
+            LATCH_RELAY_SESSION,
+            "suspend",
+            crate::recovery_gate::LifecycleOrigin::Person,
+            &cancelled,
+            &crate::targets::ProcessExecutor,
+        )
+        .await
+        .unwrap();
+    let error = handle
+        .lease_connection_for_idle_suspend(&admission, "barrier-command".into())
+        .await
+        .err()
+        .unwrap();
+    let message = format!("{error:#}");
+    assert!(message.contains("turn is running or starting"), "{message}");
+    assert!(message.contains("--interrupt"), "{message}");
+    let mut lease = handle.lease_connection(&admission).await.unwrap();
+    assert_eq!(
+        lease.connection_mut().snapshot().operational.execution,
+        mj_core::relay::RelayExecutionState::Running
+    );
+    assert!(
+        lease
+            .connection_mut()
+            .snapshot()
+            .operational
+            .checkpoint_barrier
+            .is_none()
+    );
+    let reason = lease
+        .connection_mut()
+        .reserve_suspend_idle("next-barrier".into())
+        .await
+        .unwrap()
+        .unwrap_err();
+    assert!(matches!(
+        reason,
+        mj_core::relay::SuspendBusyReason::RunningOrStartingTurn
+    ));
+    lease.release();
+    drop(admission);
+    retirement.send(true).unwrap();
+    actor.await.unwrap();
+}
+
+#[tokio::test]
+#[cfg(unix)]
 async fn final_live_sync_old_worker_fails_waiter() {
     use mj_core::test_hooks::latch_relay::*;
 
@@ -6815,6 +7104,100 @@ async fn final_live_sync_old_worker_fails_waiter() {
         .unwrap_err();
     assert!(
         format!("{error:#}").contains("protocol too old"),
+        "{error:#}"
+    );
+    retirement.send(true).unwrap();
+    actor.await.unwrap();
+}
+
+#[tokio::test]
+#[cfg(unix)]
+async fn final_live_sync_managed_worker_105_fails_waiter() {
+    use mj_core::test_hooks::latch_relay::*;
+
+    const CHILD: &str = "MJ_TEST_FINAL_SYNC_MANAGED_105";
+    if std::env::var_os(CHILD).is_none() {
+        run_in_isolated_child(CHILD, "final_live_sync_managed_worker_105_fails_waiter");
+        return;
+    }
+    let _writer = crate::database::install_isolated_test_writer();
+    let record = crate::database::test_fixtures::checkpoint_test_session(LATCH_RELAY_SESSION);
+    crate::database::save_session(&record).unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let script = format!("\"$0\" --exact {CHILD_TEST} --nocapture | grep --line-buffered '^{{'");
+    let mut spec = CommandSpec::new(
+        "sh",
+        [
+            "-c".to_owned(),
+            script,
+            std::env::current_exe()
+                .unwrap()
+                .to_string_lossy()
+                .into_owned(),
+        ],
+    );
+    spec.env.insert(
+        LATCH_RELAY_ROOT.into(),
+        root.path().to_string_lossy().into_owned(),
+    );
+    spec.env.insert(
+        LATCH_RELAY_MAX_PROTOCOL.into(),
+        (mj_core::relay::RELAY_MANAGED_WORKTREE_SYNC_PROTOCOL - 1).to_string(),
+    );
+    let target = RelaySessionTarget {
+        session_id: LATCH_RELAY_SESSION.into(),
+        spec,
+        worker_recovery: None,
+        project_memory: None,
+    };
+    let (commands, receiver) = mpsc::channel(4);
+    let (_releases, releases) = mpsc::unbounded_channel();
+    let (retirement, retired) = watch::channel(false);
+    let (view, mut views) = watch::channel(ManagedSessionView::default());
+    let (updates, _updates_rx) = coalesced_update_channel();
+    updates
+        .sync_repositories
+        .set(Arc::new(|_, _| {
+            Ok(vec![mj_core::relay::SyncRepository {
+                id: "repo".into(),
+                checkout: "/repo".into(),
+                primary: true,
+                managed: true,
+                origin_override: None,
+                accepted_origin: Default::default(),
+                cutoff: None,
+            }]
+            .into())
+        }))
+        .unwrap_or_else(|_| panic!("install provider"));
+    let actor = mj_core::runtime::spawn(run_session_actor(
+        target, receiver, releases, retired, view, updates,
+    ));
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while !views.borrow().connected {
+            views.changed().await.unwrap();
+        }
+    })
+    .await
+    .expect("old worker connection");
+    let (reply, response) = oneshot::channel();
+    commands
+        .send(ActorCommand::FinalLiveSync {
+            trigger: "test",
+            history_only: false,
+            repositories: None,
+            reply,
+        })
+        .await
+        .unwrap();
+    let error = tokio::time::timeout(Duration::from_secs(10), response)
+        .await
+        .expect("final waiter must finish")
+        .unwrap()
+        .unwrap_err();
+    assert!(
+        format!("{error:#}")
+            .contains("worker does not support managed linked-worktree capture for final sync"),
         "{error:#}"
     );
     retirement.send(true).unwrap();

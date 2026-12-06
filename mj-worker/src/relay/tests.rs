@@ -14855,3 +14855,385 @@ fn ack_mailbox_releases_active_lease_only_after_journal_commit() {
     assert_eq!(next_count, 1);
     assert!(next_lease.is_some());
 }
+
+fn ready_suspend_relay(path: &std::path::Path) -> DurableRelay {
+    let mut relay = DurableRelay::open(path, SESSION, "test").unwrap();
+    relay.set_turn_verdict_harness(HarnessKind::Claude);
+    relay
+        .record_observation(RelayObservation::SessionConfigured {
+            config_options: Vec::new(),
+        })
+        .unwrap();
+    assert_eq!(relay.operational_state().acp_ready, Some(true));
+    relay
+}
+
+// Hard-won: #1765: a monitor exit must not leave a gap before its wake is durable.
+#[test]
+fn reserve_suspend_monitor_exit_has_no_unprotected_gap() {
+    use mj_core::relay::SuspendBusyReason;
+    let temp = tempfile::tempdir().unwrap();
+    let mut relay = ready_suspend_relay(temp.path());
+    relay
+        .register_monitor("monitor".into(), "watching".into())
+        .unwrap();
+    assert!(matches!(
+        relay.suspend_busy_reason(None),
+        Some(SuspendBusyReason::LiveMonitor { count: 1, .. })
+    ));
+    let upgrade = relay.handle(relay_request(
+        "idle",
+        RelayRequest::ReserveIdle {
+            command_id: "upgrade".into(),
+        },
+    ));
+    assert!(matches!(
+        upgrade.body,
+        RelayResponseBody::Ok {
+            payload: RelayResponsePayload::IdleReservation { ordinal: None }
+        }
+    ));
+    relay.snapshot.checkpoint_barrier = Some("barrier".into());
+    assert!(
+        !relay
+            .register_monitor("other".into(), "other".into())
+            .unwrap()
+    );
+    assert_eq!(
+        relay
+            .finish_monitor_with_wake("monitor", "done".into())
+            .unwrap(),
+        MonitorFinishOutcome::Retry
+    );
+    assert!(relay.active_monitors.contains_key("monitor"));
+    relay.snapshot.checkpoint_barrier = None;
+    // Hold mailbox dispatch so the durable wake remains pending for inspection.
+    relay.active_hook_lease = Some(MailboxHookLease {
+        lease_id: "existing-lease".into(),
+        events: vec![],
+        hook_event: "test".into(),
+        expires_at_ms: i64::MAX,
+        steering: None,
+    });
+    assert_eq!(
+        relay
+            .finish_monitor_with_wake("monitor", "done".into())
+            .unwrap(),
+        MonitorFinishOutcome::Delivered
+    );
+    assert!(!relay.cancel_monitor("monitor"));
+    relay.active_hook_lease = None;
+    assert!(
+        matches!(
+            relay.suspend_busy_reason(None),
+            Some(SuspendBusyReason::UndeliveredMailbox { count: 1 })
+        ),
+        "state: {:#?}",
+        relay.operational_state()
+    );
+}
+
+#[test]
+fn reserve_suspend_cancelled_monitor_suppresses_retried_wake() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut relay = ready_suspend_relay(temp.path());
+    assert!(
+        relay
+            .register_monitor("monitor".into(), "watching".into())
+            .unwrap()
+    );
+    relay.snapshot.checkpoint_barrier = Some("barrier".into());
+    assert_eq!(
+        relay
+            .finish_monitor_with_wake("monitor", "done".into())
+            .unwrap(),
+        MonitorFinishOutcome::Retry
+    );
+    // Cancelling under the relay lock keeps the monitor registered until exit
+    // while preventing retried stdout or completion wakes once the barrier clears.
+    assert!(relay.cancel_monitor("monitor"));
+    assert!(relay.active_monitors.contains_key("monitor"));
+    relay.snapshot.checkpoint_barrier = None;
+    assert_eq!(
+        relay
+            .deliver_monitor_output_wake("monitor", "monitor-out", "line".into())
+            .unwrap(),
+        MonitorFinishOutcome::Cancelled
+    );
+    assert_eq!(
+        relay
+            .finish_monitor_with_wake("monitor", "done".into())
+            .unwrap(),
+        MonitorFinishOutcome::Cancelled
+    );
+    assert!(!relay.active_monitors.contains_key("monitor"));
+    assert_eq!(relay.suspend_busy_reason(None), None);
+}
+
+// Hard-won: #1765: checkpoint-only workers must accept idle suspension while refusing queued work.
+#[test]
+fn reserve_suspend_checkpoint_only_accepts_idle_and_refuses_queued_work() {
+    for kimi in [false, true] {
+        for queued in [false, true] {
+            let temp = tempfile::tempdir().unwrap();
+            let mut relay = ready_suspend_relay(temp.path());
+            if kimi {
+                relay.set_harness_turn_policy(HarnessTurnPolicy::KimiNative);
+                relay.set_background_work_policy(BackgroundWorkPolicy::KimiTasks);
+                relay.set_turn_verdict_harness(HarnessKind::Kimi);
+                assert_eq!(relay.operational_state().background_work_known, Some(false));
+            }
+            relay.checkpoint_only = true;
+            relay.set_acp_ready(false);
+            if queued {
+                relay.snapshot.queued_prompts.push(QueuedRelayPrompt {
+                    command_id: "queued".into(),
+                    created_at_ms: 1,
+                });
+            }
+            let response = relay.handle(relay_request(
+                "reserve",
+                RelayRequest::ReserveSuspendIdle {
+                    command_id: "suspend-command".into(),
+                },
+            ));
+            assert!(
+                matches!(
+                    response.body,
+                    RelayResponseBody::Ok {
+                        payload: RelayResponsePayload::SuspendReservation {
+                            ordinal: Some(_),
+                            refused: None
+                        }
+                    }
+                ) && !queued
+                    || matches!(
+                        response.body,
+                        RelayResponseBody::Ok {
+                            payload: RelayResponsePayload::SuspendReservation {
+                                ordinal: None,
+                                refused: Some(
+                                    mj_core::relay::SuspendBusyReason::QueuedPrompts { .. }
+                                )
+                            }
+                        }
+                    ) && queued,
+                "kimi={kimi} queued={queued}: {response:?}"
+            );
+        }
+    }
+}
+
+// Hard-won: #1765: an idle suspend reservation must be idempotent and hold the barrier.
+#[test]
+fn reserve_suspend_idle_is_idempotent() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut relay = ready_suspend_relay(temp.path());
+    assert!(relay.operational_state().clear_context);
+    let request = RelayRequest::ReserveSuspendIdle {
+        command_id: "suspend-command".into(),
+    };
+    let response = relay.handle(relay_request("first", request.clone()));
+    let RelayResponseBody::Ok {
+        payload:
+            RelayResponsePayload::SuspendReservation {
+                ordinal: Some(first),
+                refused: None,
+            },
+    } = response.body
+    else {
+        panic!("{response:?}")
+    };
+    assert!(
+        !relay
+            .register_monitor("late-monitor".into(), "late".into())
+            .unwrap()
+    );
+    assert!(
+        relay
+            .deliver_agent_wake("test", "late-wake", "late".into())
+            .is_err()
+    );
+    let response = relay.handle(relay_request("second", request.clone()));
+    assert!(
+        matches!(response.body, RelayResponseBody::Ok { payload: RelayResponsePayload::SuspendReservation { ordinal: Some(ordinal), refused: None } } if ordinal == first)
+    );
+    relay.claim_pending_commands(true).unwrap();
+    relay.record_checkpoint_ready("suspend-command").unwrap();
+    let response = relay.handle(relay_request("third", request));
+    assert!(
+        matches!(response.body, RelayResponseBody::Ok { payload: RelayResponsePayload::SuspendReservation { ordinal: Some(ordinal), refused: None } } if ordinal == first)
+    );
+    assert_eq!(
+        relay.snapshot.checkpoint_barrier.as_deref(),
+        Some("suspend-command")
+    );
+    relay
+        .cancel_checkpoint_barrier_on_disconnect("suspend-command")
+        .unwrap();
+    assert!(relay.snapshot.checkpoint_barrier.is_none());
+}
+
+#[test]
+fn reserve_suspend_recheck_rejects_spoiled_or_cancelled_cut() {
+    use mj_core::relay::SuspendBusyReason as R;
+    for case in 0..3 {
+        let temp = tempfile::tempdir().unwrap();
+        let mut relay = ready_suspend_relay(temp.path());
+        let request = RelayRequest::ReserveSuspendIdle {
+            command_id: "reservation".into(),
+        };
+        relay.handle(relay_request("first", request.clone()));
+        relay.claim_pending_commands(true).unwrap();
+        relay.record_checkpoint_ready("reservation").unwrap();
+        match case {
+            0 => relay.end_checkpoint_hold().unwrap(),
+            1 => relay.spoil_checkpoint_cut().unwrap(),
+            _ => {
+                relay
+                    .cancel_checkpoint_barrier_on_disconnect("reservation")
+                    .unwrap();
+            }
+        }
+        let response = relay.handle(relay_request("again", request));
+        let RelayResponseBody::Ok {
+            payload:
+                RelayResponsePayload::SuspendReservation {
+                    ordinal: None,
+                    refused: Some(reason),
+                },
+        } = response.body
+        else {
+            panic!("{response:?}")
+        };
+        assert!(
+            match case {
+                0 => matches!(reason, R::RunningOrStartingTurn),
+                1 => matches!(reason, R::BackgroundTask { .. }),
+                _ => matches!(reason, R::ActiveCheckpointBarrier),
+            },
+            "{reason:?}"
+        );
+    }
+}
+
+#[test]
+fn reserve_suspend_recheck_refuses_buffered_turn_before_barrier_ready() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut relay = ready_suspend_relay(temp.path());
+    let request = RelayRequest::ReserveSuspendIdle {
+        command_id: "suspend-command".into(),
+    };
+    let first = relay.handle(relay_request("first", request.clone()));
+    assert!(matches!(
+        first.body,
+        RelayResponseBody::Ok {
+            payload: RelayResponsePayload::SuspendReservation {
+                ordinal: Some(_),
+                ..
+            }
+        }
+    ));
+    relay
+        .record_observation(RelayObservation::HarnessTurnStarted { started_at_ms: 1 })
+        .unwrap();
+    let second = relay.handle(relay_request("second", request));
+    assert!(matches!(
+        second.body,
+        RelayResponseBody::Ok {
+            payload: RelayResponsePayload::SuspendReservation {
+                ordinal: None,
+                refused: Some(mj_core::relay::SuspendBusyReason::RunningOrStartingTurn)
+            }
+        }
+    ));
+}
+
+// Hard-won: #1765: suspend must refuse work instead of interrupting it.
+#[test]
+fn reserve_suspend_refuses_each_busy_state_without_mutation() {
+    use mj_core::relay::SuspendBusyReason as R;
+    for case in 0..11 {
+        let temp = tempfile::tempdir().unwrap();
+        let mut relay = ready_suspend_relay(temp.path());
+        match case {
+            0 => relay.snapshot.execution = RelayExecutionState::Running,
+            1 => {
+                relay
+                    .agent_terminal_started(ActiveAgentTerminal {
+                        terminal_id: "terminal".into(),
+                        command: "sleep".into(),
+                        started_at_ms: 1,
+                    })
+                    .unwrap();
+            }
+            2 => relay.set_background_work_policy(BackgroundWorkPolicy::KimiTasks),
+            3 => {
+                relay.snapshot.queued_prompts.push(QueuedRelayPrompt {
+                    command_id: "prompt-command".into(),
+                    created_at_ms: 1,
+                });
+            }
+            4 => {
+                submit_relay(
+                    &mut relay,
+                    "mailbox-event-command",
+                    RelayCommand::DeliverMailboxEvent {
+                        event: mailbox_fixture_event("pending-key", false),
+                    },
+                );
+            }
+            5 => {
+                relay.reviewer_admissions.insert(1, "review".into());
+            }
+            6 => relay.set_acp_ready(false),
+            7 => relay.snapshot.review_open = true,
+            8 => {
+                relay.active_hook_lease = Some(MailboxHookLease {
+                    lease_id: "lease".into(),
+                    events: vec![mailbox_fixture_event("leased-key", true)],
+                    hook_event: "test".into(),
+                    expires_at_ms: i64::MAX,
+                    steering: None,
+                })
+            }
+            9 => relay.task_settled_at_ms = Some(epoch_millis()),
+            10 => relay.set_turn_verdict_harness(HarnessKind::Codex),
+            _ => unreachable!(),
+        }
+        let before = relay.operational_state().latest_ordinal;
+        let response = relay.handle(relay_request(
+            "reserve",
+            RelayRequest::ReserveSuspendIdle {
+                command_id: "suspend-command".into(),
+            },
+        ));
+        let RelayResponseBody::Ok {
+            payload:
+                RelayResponsePayload::SuspendReservation {
+                    ordinal: None,
+                    refused: Some(reason),
+                },
+        } = response.body
+        else {
+            panic!("{response:?}")
+        };
+        assert!(
+            match case {
+                0 => matches!(reason, R::RunningOrStartingTurn),
+                1 => matches!(reason, R::BackgroundTask { .. }),
+                2 => matches!(reason, R::UnknownBackgroundWork),
+                3 => matches!(reason, R::QueuedPrompts { .. }),
+                4 => matches!(reason, R::UndeliveredMailbox { .. }),
+                5 | 7 => matches!(reason, R::ReviewInProgress),
+                6 | 9 => matches!(reason, R::RunningOrStartingTurn),
+                8 => matches!(reason, R::UndeliveredMailbox { count: 1 }),
+                10 => matches!(reason, R::UnknownBackgroundWork),
+                _ => unreachable!(),
+            },
+            "case {case}: {reason:?}, state: {:#?}",
+            relay.operational_state()
+        );
+        assert_eq!(relay.operational_state().latest_ordinal, before);
+    }
+}

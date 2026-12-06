@@ -1,5 +1,71 @@
 use super::*;
 
+#[derive(Debug)]
+pub struct SuspendActorUnavailable;
+impl std::fmt::Display for SuspendActorUnavailable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("session actor is unavailable")
+    }
+}
+impl std::error::Error for SuspendActorUnavailable {}
+
+/// An exclusive worker connection holding the suspend barrier. Dropping it
+/// disconnects the lease and cancels any abandoned worker barrier.
+pub struct SuspendRelayReservation {
+    pub(in crate::controller) lease: ControllerRelayLease,
+    pub(in crate::controller) barrier_command_id: String,
+}
+
+impl SuspendRelayReservation {
+    pub async fn confirm_idle(&mut self) -> Result<()> {
+        self.lease
+            .connection_mut()
+            .reserve_suspend_idle(self.barrier_command_id.clone())
+            .await?
+            .map(|_| ())
+            .map_err(|reason| {
+                mj_core::refusal::Refusal::precondition(format!(
+                    "cannot suspend: {reason}; retry later or pass --interrupt"
+                ))
+                .into()
+            })
+    }
+
+    pub async fn cancel(
+        mut self,
+        admission: &crate::recovery_gate::SessionAdmission,
+    ) -> Result<()> {
+        self.lease.cancel_abandoned_barrier(admission).await
+    }
+}
+
+pub async fn reserve_suspend_idle(
+    admission: &crate::recovery_gate::SessionAdmission,
+    manager: &SessionManagerControl,
+    session_id: &str,
+    disconnected: bool,
+) -> Result<SuspendRelayReservation> {
+    let handle = if disconnected {
+        manager.session(session_id.to_owned()).await
+    } else {
+        manager
+            .wait_for_session(session_id, Duration::from_secs(5))
+            .await
+    }
+    .map_err(|error| anyhow::Error::new(SuspendActorUnavailable).context(error))?;
+    let command_id = new_command_id("suspend-barrier")?;
+    let lease = handle
+        .lease_connection_for_idle_suspend(admission, command_id.clone())
+        .await?;
+    Ok(SuspendRelayReservation {
+        lease: ControllerRelayLease::Managed {
+            handle,
+            lease: Some(lease),
+        },
+        barrier_command_id: command_id,
+    })
+}
+
 pub(in crate::controller) async fn connect_checkpoint_relay(
     admission: &crate::recovery_gate::SessionAdmission,
     session_id: &str,
@@ -10,7 +76,8 @@ pub(in crate::controller) async fn connect_checkpoint_relay(
     if let Some(manager) = manager {
         let handle = manager
             .wait_for_session(session_id, Duration::from_secs(5))
-            .await?;
+            .await
+            .map_err(|error| anyhow::Error::new(SuspendActorUnavailable).context(error))?;
         let mut lease = handle.lease_connection(admission).await?;
         lease
             .connection_mut()

@@ -416,6 +416,7 @@ pub struct DurableRelay {
     in_place_harness_restart_in_flight: Option<String>,
     /// Live reviewer leases share this owner's atomic checkpoint decision.
     reviewer_admissions: BTreeMap<u64, String>,
+    active_monitors: BTreeMap<String, ActiveMonitor>,
     /// Reviewer leases exist only around the Unix reviewer runtime, so this
     /// stays compiled on Windows with the field it feeds.
     #[cfg_attr(not(unix), allow(dead_code))]
@@ -1044,6 +1045,7 @@ impl DurableRelay {
                 })
                 .cloned(),
             reviewer_admissions: BTreeMap::new(),
+            active_monitors: BTreeMap::new(),
             next_reviewer_admission: 0,
             steering_supported: None,
             initial_commands: if checkpoint_only {
@@ -3629,5 +3631,96 @@ fn seed_missing_notification_time(snapshot: &mut RelaySnapshot) {
     {
         Arc::make_mut(&mut snapshot.notification_stack).entries[index].completed_at_ms =
             assessment.completed_at_ms;
+    }
+}
+
+#[cfg_attr(not(any(unix, test)), allow(dead_code))]
+#[derive(Debug, Clone)]
+pub(super) struct ActiveMonitor {
+    pub(super) description: String,
+    pub(super) cancelled: bool,
+}
+
+#[cfg_attr(not(any(unix, test)), allow(dead_code))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum MonitorFinishOutcome {
+    Delivered,
+    Cancelled,
+    Retry,
+}
+
+#[cfg_attr(not(any(unix, test)), allow(dead_code))]
+impl DurableRelay {
+    pub(crate) fn register_monitor(
+        &mut self,
+        task_id: String,
+        description: String,
+    ) -> Result<bool> {
+        if self.snapshot.checkpoint_barrier.is_some() || self.pending_checkpoint_barrier() {
+            return Ok(false);
+        }
+        self.active_monitors.insert(
+            task_id,
+            ActiveMonitor {
+                description,
+                cancelled: false,
+            },
+        );
+        Ok(true)
+    }
+    pub(crate) fn cancel_monitor(&mut self, task_id: &str) -> bool {
+        let Some(monitor) = self.active_monitors.get_mut(task_id) else {
+            return false;
+        };
+        monitor.cancelled = true;
+        true
+    }
+    pub(crate) fn unregister_monitor(&mut self, task_id: &str) {
+        self.active_monitors.remove(task_id);
+    }
+    pub(crate) fn deliver_monitor_output_wake(
+        &mut self,
+        task_id: &str,
+        key: &str,
+        text: String,
+    ) -> Result<MonitorFinishOutcome> {
+        if !self
+            .active_monitors
+            .get(task_id)
+            .is_some_and(|monitor| !monitor.cancelled)
+        {
+            return Ok(MonitorFinishOutcome::Cancelled);
+        }
+        if let Err(error) = self.deliver_agent_wake(mj_core::util_mcp::UTIL_MCP_SERVER, key, text) {
+            tracing::error!(%error, "utility wake delivery failed");
+            return Ok(MonitorFinishOutcome::Retry);
+        }
+        Ok(MonitorFinishOutcome::Delivered)
+    }
+    pub(crate) fn finish_monitor_with_wake(
+        &mut self,
+        task_id: &str,
+        text: String,
+    ) -> Result<MonitorFinishOutcome> {
+        let Some(monitor) = self.active_monitors.get(task_id) else {
+            return Ok(MonitorFinishOutcome::Cancelled);
+        };
+        if monitor.cancelled {
+            self.active_monitors.remove(task_id);
+            return Ok(MonitorFinishOutcome::Cancelled);
+        }
+        if self.snapshot.checkpoint_barrier.is_some() || self.pending_checkpoint_barrier() {
+            return Ok(MonitorFinishOutcome::Retry);
+        }
+        if let Err(error) = self.deliver_agent_wake(
+            mj_core::util_mcp::UTIL_MCP_SERVER,
+            &format!("monitor-finish-{task_id}"),
+            text,
+        ) {
+            tracing::warn!(%error, "monitor completion wake not accepted");
+            return Ok(MonitorFinishOutcome::Retry);
+        }
+        self.active_monitors.remove(task_id);
+        Ok(MonitorFinishOutcome::Delivered)
     }
 }
