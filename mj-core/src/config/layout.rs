@@ -70,7 +70,6 @@ const SSH: &str = "ssh";
 const CONTROLLER_LOCK: &str = "controller.lock";
 const DAEMON_START_LOCK: &str = "daemon-start.lock";
 const DAEMON_STORE_FENCE_LOCK: &str = "daemon-store-fence.lock";
-const DAEMON_STORE_OWNER: &str = "daemon-store-owner";
 const DAEMON_WAITER_LOCK: &str = "daemon-waiter.lock";
 const DAEMON_LAUNCH_SIDECAR: &str = "daemon-launch";
 const DAEMON_LAUNCHES: &str = "daemon-launches";
@@ -138,7 +137,6 @@ const DATA_ENTRIES: &[(&str, MigrateAction)] = &[
     (CONTROLLER_LOCK, MigrateAction::Skip),
     (DAEMON_START_LOCK, MigrateAction::Skip),
     (DAEMON_STORE_FENCE_LOCK, MigrateAction::Skip),
-    (DAEMON_STORE_OWNER, MigrateAction::Skip),
     (DAEMON_WAITER_LOCK, MigrateAction::Skip),
     (DAEMON_LAUNCH_SIDECAR, MigrateAction::Skip),
     (DAEMON_LAUNCHES, MigrateAction::Skip),
@@ -301,10 +299,6 @@ mod migration_classification_tests {
             ),
             ("node.log", Classification::Known(MigrateAction::Skip)),
             (
-                "daemon-store-owner",
-                Classification::Known(MigrateAction::Skip),
-            ),
-            (
                 ".mj-migrate-stage/raw/data/mj.sqlite3",
                 Classification::Known(MigrateAction::Skip),
             ),
@@ -428,9 +422,6 @@ impl DataLayout {
     }
     pub fn daemon_store_fence_lock(&self) -> PathBuf {
         self.entry(DAEMON_STORE_FENCE_LOCK)
-    }
-    pub fn daemon_store_owner(&self) -> PathBuf {
-        self.entry(DAEMON_STORE_OWNER)
     }
     pub fn daemon_launches_dir(&self) -> PathBuf {
         self.entry(DAEMON_LAUNCHES)

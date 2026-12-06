@@ -395,23 +395,6 @@ fn maintain_daemon_launch_sidecar(
     }
 }
 
-// Called while holding both the store fence and controller lock.
-fn update_store_owner(layout: &mj_core::config::DataLayout, launch_id: Option<&str>) -> Result<()> {
-    let path = layout.daemon_store_owner();
-    if let Some(id) = launch_id {
-        anyhow::ensure!(
-            mj_core::daemon_exit::valid_launch_id(id),
-            "invalid daemon launch ID"
-        );
-        mj_core::config::atomic_write(&path, id.as_bytes())?;
-    } else if let Err(error) = std::fs::remove_file(&path)
-        && error.kind() != std::io::ErrorKind::NotFound
-    {
-        return Err(error).context("clear daemon store owner");
-    }
-    Ok(())
-}
-
 pub async fn run_daemon_process(launch_id: Option<&str>, log_file: Option<&str>) -> Result<()> {
     if let Some(worker) = mj_core::daemon_ancestry::worker_ancestor(std::process::id()) {
         tracing::warn!(worker_root = %worker.root.display(), "{}", mj_core::daemon_ancestry::warning(&worker));
@@ -449,7 +432,6 @@ pub async fn run_daemon_process(launch_id: Option<&str>, log_file: Option<&str>)
         mj_core::daemon_launch::DaemonDecision::Start => {}
         _ => unreachable!("admitted launch decision"),
     }
-    update_store_owner(&layout, launch_id)?;
     drop(fence);
     let sidecar = mj_core::config::DataLayout::current().daemon_launch_sidecar();
     let previous_launch = match std::fs::read(&sidecar) {
@@ -2493,21 +2475,6 @@ pub(super) async fn refresh_runtime_controller(state: &RuntimeState) {
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn manual_store_owner_clears_previous_managed_launch() {
-        let dir = tempfile::tempdir().unwrap();
-        let layout = mj_core::config::DataLayout::at(dir.path());
-        std::fs::write(layout.daemon_store_owner(), "a".repeat(64)).unwrap();
-        let _fence =
-            mj_core::file_lock::FileLock::acquire_blocking(&layout.daemon_store_fence_lock())
-                .unwrap();
-        // The test exercises the update under an exclusive store lock as startup does.
-        let _store =
-            mj_core::file_lock::FileLock::acquire_blocking(&layout.controller_lock()).unwrap();
-        super::update_store_owner(&layout, None).unwrap();
-        assert!(!layout.daemon_store_owner().exists());
-    }
-
     use super::*;
 
     #[test]

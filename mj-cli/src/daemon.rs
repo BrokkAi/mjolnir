@@ -2603,41 +2603,16 @@ pub(crate) async fn stop_instance_holding(startup: &DaemonStartGuard, force: boo
                     Err(error) => return Err(error.context(UNREADABLE_CONTAINER_OWNER_RECOVERY)),
                     Ok(None) => {}
                 }
-                let probe = probe_fenced_store().await?;
-                let observation = match &probe {
-                    FencedStoreProbe::Free {
-                        owner_launch_id: Some(_),
-                    } => mj_core::daemon_launch::StopProbeObservation::StoreFreeWithOwner,
-                    FencedStoreProbe::Free {
-                        owner_launch_id: None,
-                    } => mj_core::daemon_launch::StopProbeObservation::StoreFree,
-                    FencedStoreProbe::Busy if Instant::now() >= deadline => {
-                        mj_core::daemon_launch::StopProbeObservation::StoreBusyTimedOut
-                    }
-                    FencedStoreProbe::Busy => {
-                        mj_core::daemon_launch::StopProbeObservation::StoreBusy
-                    }
+                let free = fenced_store_is_free().await?;
+                let observation = if free {
+                    mj_core::daemon_launch::StopProbeObservation::StoreFree
+                } else if Instant::now() >= deadline {
+                    mj_core::daemon_launch::StopProbeObservation::StoreBusyTimedOut
+                } else {
+                    mj_core::daemon_launch::StopProbeObservation::StoreBusy
                 };
                 match mj_core::daemon_launch::stop_after_probe(observation) {
                     mj_core::daemon_launch::StopProbeDecision::ReportAbsent => break stopped_any,
-                    mj_core::daemon_launch::StopProbeDecision::WaitForWaiter => {
-                        let FencedStoreProbe::Free {
-                            owner_launch_id: Some(id),
-                        } = probe
-                        else {
-                            unreachable!()
-                        };
-                        wait_for_exit_waiter(&id, None).await?;
-                        match cleanup_store_owner(id).await? {
-                            StoreOwnerCleanup::Cleared | StoreOwnerCleanup::StoreChanged => {
-                                absent_deadline = None;
-                                continue;
-                            }
-                            // Store was verified free and unchanged under the fence; avoid spinning if unlink fails.
-                            StoreOwnerCleanup::RemoveFailed => break stopped_any,
-                        }
-                    }
-
                     mj_core::daemon_launch::StopProbeDecision::Wait => {
                         tokio::time::sleep(RETRY_DELAY).await
                     }
@@ -2705,108 +2680,21 @@ fn cleanup_launch_files() -> Result<()> {
     Ok(())
 }
 
-#[derive(Debug, PartialEq, Eq)]
-enum FencedStoreProbe {
-    Busy,
-    Free { owner_launch_id: Option<String> },
-}
-
-fn read_store_owner(layout: &DataLayout) -> Result<Option<String>> {
-    let path = layout.daemon_store_owner();
-    match fs::read(&path) {
-        Ok(bytes) => match std::str::from_utf8(&bytes) {
-            Ok(value) if mj_core::daemon_exit::valid_launch_id(value.trim()) => {
-                Ok(Some(value.trim().to_owned()))
-            }
-            _ => {
-                tracing::warn!(path = %path.display(), "invalid daemon store owner identity");
-                Ok(None)
-            }
-        },
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(error)
-            .with_context(|| format!("could not read daemon store owner {}", path.display())),
-    }
-}
-
-async fn probe_fenced_store() -> Result<FencedStoreProbe> {
-    mj_core::runtime::spawn_blocking(|| {
-        let layout = DataLayout::current();
-        mj_core::config::create_owner_only_directory(layout.root())?;
-        let Some(_fence) =
-            mj_core::file_lock::FileLock::try_acquire(&layout.daemon_store_fence_lock())?
-        else {
-            return Ok(FencedStoreProbe::Busy);
-        };
-        if !ControllerStoreGuard::lock_is_free()? {
-            return Ok(FencedStoreProbe::Busy);
-        }
-        Ok(FencedStoreProbe::Free {
-            owner_launch_id: read_store_owner(&layout)?,
-        })
-    })
-    .await
-    .context("probe fenced store task failed")?
-}
-
 async fn fenced_store_is_free() -> Result<bool> {
     mj_core::runtime::spawn_blocking(|| {
         let layout = DataLayout::current();
         mj_core::config::create_owner_only_directory(layout.root())?;
-        let Some(_fence) =
+        let Some(fence) =
             mj_core::file_lock::FileLock::try_acquire(&layout.daemon_store_fence_lock())?
         else {
             return Ok(false);
         };
-        ControllerStoreGuard::lock_is_free()
+        let free = ControllerStoreGuard::lock_is_free()?;
+        drop(fence);
+        Ok(free)
     })
     .await
     .context("probe fenced store task failed")?
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum StoreOwnerCleanup {
-    Cleared,
-    StoreChanged,
-    RemoveFailed,
-}
-
-async fn cleanup_store_owner(id: String) -> Result<StoreOwnerCleanup> {
-    mj_core::runtime::spawn_blocking(move || {
-        let layout = DataLayout::current();
-        let Some(_fence) =
-            mj_core::file_lock::FileLock::try_acquire(&layout.daemon_store_fence_lock())?
-        else {
-            return Ok(StoreOwnerCleanup::StoreChanged);
-        };
-        if !ControllerStoreGuard::lock_is_free()?
-            || read_store_owner(&layout)?.as_deref() != Some(id.as_str())
-        {
-            return Ok(StoreOwnerCleanup::StoreChanged);
-        }
-        let mut outcome = StoreOwnerCleanup::Cleared;
-        if let Err(error) = fs::remove_file(layout.daemon_store_owner())
-            && error.kind() != std::io::ErrorKind::NotFound
-        {
-            tracing::warn!(%error, "could not remove daemon store owner");
-            outcome = StoreOwnerCleanup::RemoveFailed;
-        }
-        let path = layout.daemon_launch_waiter_lock(&id);
-        if let Ok(file) = OpenOptions::new().read(true).write(true).open(&path)
-            && file.try_lock().is_ok()
-        {
-            let lock = mj_core::file_lock::FileLock::new(file);
-            if let Err(error) = fs::remove_file(&path)
-                && error.kind() != std::io::ErrorKind::NotFound
-            {
-                tracing::warn!(%error, path = %path.display(), "could not remove old daemon waiter lock");
-            }
-            lock.release()?;
-        }
-        Ok(outcome)
-    })
-    .await
-    .context("cleanup daemon store owner task failed")?
 }
 
 // Only this launch holds its unique admission lock. The startup lock remains
@@ -4583,7 +4471,6 @@ mod tests {
         let layout = DataLayout::current();
         assert!(!stop_instance(false).await.unwrap());
         assert!(!layout.instance_identity().exists());
-        assert!(!layout.daemon_store_owner().exists());
         assert!(!layout.controller_lock().exists());
     }
 
@@ -4610,129 +4497,6 @@ mod tests {
         drop(guard);
         assert!(fenced_store_is_free().await.unwrap());
         assert_eq!(fs::read(identity).unwrap(), b"invalid identity");
-    }
-
-    #[tokio::test]
-    async fn fenced_probe_reads_and_validates_store_owner() {
-        const CHILD: &str = "MJ_TEST_PROBE_STORE_OWNER";
-        const TEST: &str = "daemon::tests::fenced_probe_reads_and_validates_store_owner";
-        if crate::test_support::rerun_in_isolated_child(CHILD, TEST) {
-            return;
-        }
-        let layout = DataLayout::current();
-        assert_eq!(
-            probe_fenced_store().await.unwrap(),
-            FencedStoreProbe::Free {
-                owner_launch_id: None
-            }
-        );
-        assert!(!layout.daemon_store_owner().exists());
-        let id = "a".repeat(64);
-        fs::write(layout.daemon_store_owner(), format!("{id}\n")).unwrap();
-        assert_eq!(
-            probe_fenced_store().await.unwrap(),
-            FencedStoreProbe::Free {
-                owner_launch_id: Some(id)
-            }
-        );
-        for invalid in [b"../bad".as_slice(), b"\xff".as_slice()] {
-            fs::write(layout.daemon_store_owner(), invalid).unwrap();
-            assert_eq!(
-                probe_fenced_store().await.unwrap(),
-                FencedStoreProbe::Free {
-                    owner_launch_id: None
-                }
-            );
-        }
-        fs::remove_file(layout.daemon_store_owner()).unwrap();
-        fs::create_dir(layout.daemon_store_owner()).unwrap();
-        assert!(probe_fenced_store().await.is_err());
-        assert!(stop_instance(false).await.is_err());
-        assert!(fenced_store_is_free().await.unwrap());
-    }
-
-    // Hard-won: #1766: stop returned while the metadata-free daemon's waiter lived.
-    #[tokio::test]
-    async fn absent_stop_waits_for_store_owner_waiter() {
-        const CHILD: &str = "MJ_TEST_STOP_OWNER_WAITER";
-        const TEST: &str = "daemon::tests::absent_stop_waits_for_store_owner_waiter";
-        if crate::test_support::rerun_in_isolated_child(CHILD, TEST) {
-            return;
-        }
-        let layout = DataLayout::current();
-        fs::create_dir_all(layout.daemon_launches_dir()).unwrap();
-        let id = "a".repeat(64);
-        fs::write(layout.daemon_store_owner(), &id).unwrap();
-        let lock =
-            mj_core::file_lock::FileLock::acquire_blocking(&layout.daemon_launch_waiter_lock(&id))
-                .unwrap();
-        let task = mj_core::runtime::spawn(async { stop_instance(false).await.unwrap() });
-        tokio::time::sleep(Duration::from_millis(200)).await;
-        assert!(!task.is_finished());
-        drop(lock);
-        assert!(
-            !tokio::time::timeout(Duration::from_secs(5), task)
-                .await
-                .unwrap()
-                .unwrap()
-        );
-        assert!(!layout.daemon_store_owner().exists());
-    }
-
-    // A direct `mj daemon-run` starting during the waiter wait must be
-    // observed when stop rechecks store ownership after the waiter exits.
-    #[tokio::test]
-    async fn absent_stop_rechecks_store_ownership_after_waiter_exits() {
-        const CHILD: &str = "MJ_TEST_STOP_RECHECKS_OWNER";
-        const TEST: &str = "daemon::tests::absent_stop_rechecks_store_ownership_after_waiter_exits";
-        if crate::test_support::rerun_in_isolated_child(CHILD, TEST) {
-            return;
-        }
-        let layout = DataLayout::current();
-        fs::create_dir_all(layout.daemon_launches_dir()).unwrap();
-        let first_id = "a".repeat(64);
-        let second_id = "b".repeat(64);
-        fs::write(layout.daemon_store_owner(), &first_id).unwrap();
-        let first_waiter = mj_core::file_lock::FileLock::acquire_blocking(
-            &layout.daemon_launch_waiter_lock(&first_id),
-        )
-        .unwrap();
-        let task = mj_core::runtime::spawn(async { stop_instance(false).await.unwrap() });
-        tokio::time::sleep(Duration::from_millis(200)).await;
-        assert!(!task.is_finished());
-
-        // Simulate a direct daemon acquiring the store while stop waits on the first waiter.
-        let second_store =
-            mj_core::file_lock::FileLock::acquire_blocking(&layout.controller_lock()).unwrap();
-        fs::write(layout.daemon_store_owner(), &second_id).unwrap();
-        let second_waiter = mj_core::file_lock::FileLock::acquire_blocking(
-            &layout.daemon_launch_waiter_lock(&second_id),
-        )
-        .unwrap();
-
-        // First waiter exits: stop must NOT return absent while the second daemon holds the store.
-        drop(first_waiter);
-        tokio::time::sleep(Duration::from_millis(200)).await;
-        assert!(
-            !task.is_finished(),
-            "stop returned absent while a new daemon owned the store"
-        );
-
-        // Second daemon releases the store, then its waiter exits.
-        drop(second_store);
-        tokio::time::sleep(Duration::from_millis(200)).await;
-        assert!(
-            !task.is_finished(),
-            "stop returned before the replacement daemon's waiter exited"
-        );
-        drop(second_waiter);
-        assert!(
-            !tokio::time::timeout(Duration::from_secs(5), task)
-                .await
-                .unwrap()
-                .unwrap()
-        );
-        assert!(!layout.daemon_store_owner().exists());
     }
 
     #[tokio::test]
