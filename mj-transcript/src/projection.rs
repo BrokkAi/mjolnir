@@ -119,6 +119,7 @@ pub fn historical_references(events: &[RelayEvent]) -> Result<HistoricalReferenc
             | RelayObservation::CommandInterrupted { command_id, .. }
             | RelayObservation::UserShellOutput { command_id, .. } => {
                 ids.insert(user_shell_item_id(command_id));
+                ids.insert(clear_context_queued_item_id(command_id));
                 ids.insert(format!("user:{command_id}"));
             }
             RelayObservation::Notice { .. } => {
@@ -445,7 +446,7 @@ pub fn project_relay_event_indexed(
         ..MaterializedSessionMutation::default()
     };
     project_observation(current, index, event, &mut mutation)?;
-    mutation.api_events = api_events::derive(current, event, &mutation);
+    mutation.api_events = api_events::derive(current, index, event, &mutation);
     Ok(ProjectedRelayEvent { mutation })
 }
 

@@ -204,6 +204,15 @@ async fn wait_for_turn(
                     }
                     session
                 };
+                let targeted = targeted_command_result(
+                    &backend,
+                    &session_id,
+                    &request,
+                    &observation,
+                    live.as_ref(),
+                )
+                .await?;
+                observation.targeted_command_result = targeted;
                 if let Some(decision) = resolve_wait(&observation, &request) {
                     let mut response = finish_wait(
                         &backend,
@@ -268,6 +277,57 @@ async fn wait_for_turn(
             }
         }
     }
+}
+
+/// The durable result of the command this wait targets, read by the relay
+/// acceptance ordinal the caller was handed.
+///
+/// A `/clear` completes without leaving a turn outcome, so a wait on its
+/// ordinal has nothing else to answer from. The read is skipped while that
+/// ordinal names a command that cannot have ended — the running turn, or one
+/// still queued — so an ordinary prompt wait does not read the session's event
+/// log on every pass.
+async fn targeted_command_result(
+    backend: &Arc<dyn SubagentBackend>,
+    session_id: &str,
+    request: &WaitRequest,
+    observation: &WaitObservation,
+    live: Option<&mj_client::session::ManagedSessionView>,
+) -> Result<Option<mj_core::event_outcome::CommandResult>, ApiFailure> {
+    let Some(target) = request.turn_id else {
+        return Ok(None);
+    };
+    // The turn that ended is the one the caller asked about; its own outcome
+    // answers, and no command result carries that ordinal.
+    if observation
+        .last_turn_outcome
+        .as_ref()
+        .is_some_and(|outcome| outcome.accepted_ordinal == Some(target))
+    {
+        return Ok(None);
+    }
+    if observation
+        .active_turn
+        .as_ref()
+        .is_some_and(|turn| turn.accepted_ordinal == Some(target))
+    {
+        return Ok(None);
+    }
+    if live
+        .and_then(|view| view.snapshot.as_ref())
+        .is_some_and(|snapshot| {
+            snapshot
+                .materialized
+                .queued_prompts
+                .iter()
+                .any(|queued| queued.accepted_ordinal == Some(target))
+        })
+    {
+        return Ok(None);
+    }
+    Ok(backend
+        .command_result_for_ordinal(session_id.to_owned(), target)
+        .await?)
 }
 
 /// When a child's pending report stops waiting on the reminder it was sent.

@@ -241,6 +241,17 @@ pub trait SubagentBackend: Send + Sync {
         Ok(None)
     }
 
+    /// The durable result of the command the relay accepted at
+    /// `accepted_ordinal`, when one was recorded. Backends without a store
+    /// answer `None`, which leaves a targeted wait on its turn outcome.
+    fn command_result_for_ordinal(
+        &self,
+        _session_id: String,
+        _accepted_ordinal: u64,
+    ) -> BoxFuture<'_, AnyResult<Option<mj_core::event_outcome::CommandResult>>> {
+        Box::pin(async { Ok(None) })
+    }
+
     /// Confirm before session admission that the configured bundle selects at
     /// most one GitHub App installation.
     fn validate_github_bundle(

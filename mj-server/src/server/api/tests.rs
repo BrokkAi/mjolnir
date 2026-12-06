@@ -1583,6 +1583,10 @@ struct FakeBackend {
     wait_revision: std::sync::atomic::AtomicU64,
     /// What `subagent_report` answers; tests change it as a report lands.
     child_report: Mutex<Option<(bool, mj_core::subagent::SubagentReport)>>,
+    /// Durable command results, by the acceptance ordinal they answer.
+    command_results: Mutex<Vec<(u64, mj_core::event_outcome::CommandResult)>>,
+    /// The acceptance ordinals `command_result_for_ordinal` was asked for.
+    command_result_queries: Mutex<Vec<u64>>,
 }
 
 impl FakeBackend {
@@ -1827,6 +1831,25 @@ impl SubagentBackend for FakeBackend {
         Ok(Some(
             self.wait_revision.load(std::sync::atomic::Ordering::SeqCst),
         ))
+    }
+
+    fn command_result_for_ordinal(
+        &self,
+        _session_id: String,
+        accepted_ordinal: u64,
+    ) -> BoxFuture<'_, AnyResult<Option<mj_core::event_outcome::CommandResult>>> {
+        self.command_result_queries
+            .lock()
+            .unwrap()
+            .push(accepted_ordinal);
+        let result = self
+            .command_results
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|(ordinal, _)| *ordinal == accepted_ordinal)
+            .map(|(_, result)| result.clone());
+        Box::pin(async move { Ok(result) })
     }
 
     fn transcript_history(
@@ -10478,5 +10501,181 @@ async fn quota_preferred_endpoint_dispatches_profile_and_flag_to_setup_backend()
     assert_eq!(
         *backend.preferred_profiles.lock().unwrap(),
         [("codex".to_owned(), true), ("codex".to_owned(), false)]
+    );
+}
+
+fn cleared_context(
+    accepted_ordinal: u64,
+    outcome: mj_core::event_outcome::CommandResultKind,
+    message: Option<&str>,
+) -> mj_core::event_outcome::CommandResult {
+    mj_core::event_outcome::CommandResult {
+        owner: mj_core::event_outcome::CommandOwner::Worker,
+        command_id: "api-clear".into(),
+        command_kind: "clear_context".into(),
+        outcome,
+        reason: None,
+        message: message.map(str::to_owned),
+        related_command_ids: Vec::new(),
+        accepted_ordinal: Some(accepted_ordinal),
+    }
+}
+
+/// A `/clear` completes without leaving a turn outcome, so a wait on the
+/// ordinal the relay accepted it at has only the command's own result to answer
+/// from. `mj prompt /clear` waits on exactly that ordinal.
+// Hard-won: #1768: `mj prompt /clear` hung until its timeout because the clear left no turn outcome.
+#[test]
+fn a_wait_on_a_cleared_context_answers_from_its_command_result() {
+    let request = WaitRequest {
+        turn_id: Some(5),
+        ..WaitRequest::default()
+    };
+    let observing = |result: mj_core::event_outcome::CommandResult| WaitObservation {
+        targeted_command_result: Some(result),
+        ..idle(None)
+    };
+
+    let finished = resolve_wait(
+        &observing(cleared_context(
+            5,
+            mj_core::event_outcome::CommandResultKind::Succeeded,
+            None,
+        )),
+        &request,
+    )
+    .expect("the clear's own result ends the wait");
+    assert_eq!(finished.outcome, WaitOutcome::Finished);
+    assert_eq!(finished.turn_id, Some(5));
+
+    let refused = resolve_wait(
+        &observing(cleared_context(
+            5,
+            mj_core::event_outcome::CommandResultKind::Rejected,
+            Some("the session is busy"),
+        )),
+        &request,
+    )
+    .expect("a refused clear ends the wait");
+    assert_eq!(refused.outcome, WaitOutcome::Error);
+    assert_eq!(refused.message.as_deref(), Some("the session is busy"));
+
+    // A clear still running has no result, and nothing else answers for it.
+    assert_eq!(resolve_wait(&idle(None), &request), None);
+
+    // The clear's own result wins over a later prompt's outcome, which would
+    // otherwise be read as the clear's ending.
+    let mut later_prompt = observing(cleared_context(
+        5,
+        mj_core::event_outcome::CommandResultKind::Succeeded,
+        None,
+    ));
+    later_prompt.last_turn_outcome = Some(completed(6, "end_turn"));
+    assert_eq!(
+        resolve_wait(&later_prompt, &request).unwrap().turn_id,
+        Some(5)
+    );
+
+    // A result for a different acceptance never answers this wait.
+    assert_eq!(
+        resolve_wait(
+            &observing(cleared_context(
+                6,
+                mj_core::event_outcome::CommandResultKind::Succeeded,
+                None,
+            )),
+            &request
+        ),
+        None
+    );
+}
+
+/// The route has to read the durable result by the ordinal the caller was
+/// handed, and stop reading it while that ordinal still names work in flight.
+// Hard-won: #1768: `mj prompt /clear` hung until its timeout because the clear left no turn outcome.
+#[tokio::test(start_paused = true)]
+async fn a_wait_on_a_cleared_context_reads_its_result_by_acceptance_ordinal() {
+    let idle_session = || {
+        Some(TurnState {
+            queued_command_ids: Vec::new(),
+            execution: MaterializedExecutionState::Idle,
+            active_turn: None,
+            last_turn_outcome: None,
+        })
+    };
+    let can_take_prompt = |snapshot: &mut ViewerSnapshot| {
+        snapshot.sessions[0].capabilities.prompt = true;
+    };
+    let wait = |app: axum::Router| async move {
+        let response = app
+            .oneshot(
+                bearer(Request::post("/api/v1/sessions/session-1/wait"))
+                    .header(CONTENT_TYPE, "application/json")
+                    .body(Body::from(r#"{"turn_id":5,"timeout_secs":2}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        json_body(response).await
+    };
+
+    let succeeded = Arc::new(FakeBackend {
+        turn_states: Mutex::new(vec![idle_session()]),
+        command_results: Mutex::new(vec![(
+            5,
+            cleared_context(
+                5,
+                mj_core::event_outcome::CommandResultKind::Succeeded,
+                None,
+            ),
+        )]),
+        ..FakeBackend::default()
+    });
+    let (app, _actions, _snapshot_tx, _bundles) = api_app(succeeded.clone(), can_take_prompt);
+    let body = wait(app).await;
+    assert_eq!(body["outcome"], "finished", "{body}");
+    assert_eq!(body["turn_id"], 5, "{body}");
+    assert_eq!(*succeeded.command_result_queries.lock().unwrap(), vec![5]);
+
+    let refused = Arc::new(FakeBackend {
+        turn_states: Mutex::new(vec![idle_session()]),
+        command_results: Mutex::new(vec![(
+            5,
+            cleared_context(
+                5,
+                mj_core::event_outcome::CommandResultKind::Rejected,
+                Some("the session is busy"),
+            ),
+        )]),
+        ..FakeBackend::default()
+    });
+    let (app, _actions, _snapshot_tx, _bundles) = api_app(refused, can_take_prompt);
+    let body = wait(app).await;
+    assert_eq!(body["outcome"], "error", "{body}");
+    assert_eq!(body["message"], "the session is busy", "{body}");
+
+    // The ordinal names a turn that is still running, so no result can exist
+    // and the wait keeps waiting without reading the event log.
+    let running = Arc::new(FakeBackend {
+        turn_states: Mutex::new(vec![Some(TurnState {
+            queued_command_ids: Vec::new(),
+            execution: MaterializedExecutionState::Running { started_at_ms: 1 },
+            active_turn: Some(MaterializedTurn {
+                command_id: "api-clear".into(),
+                accepted_ordinal: Some(5),
+                turn_start_position: 6,
+                started_at_ms: 1,
+                steered_into: None,
+            }),
+            last_turn_outcome: None,
+        })]),
+        ..FakeBackend::default()
+    });
+    let (app, _actions, _snapshot_tx, _bundles) = api_app(running.clone(), can_take_prompt);
+    assert_eq!(wait(app).await["outcome"], "timeout");
+    assert!(
+        running.command_result_queries.lock().unwrap().is_empty(),
+        "a running command cannot have ended"
     );
 }

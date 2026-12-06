@@ -6190,6 +6190,22 @@ impl SubagentBackend for ApiBackend {
         )
     }
 
+    fn command_result_for_ordinal(
+        &self,
+        session_id: String,
+        accepted_ordinal: u64,
+    ) -> BoxFuture<'_, Result<Option<mj_core::event_outcome::CommandResult>>> {
+        Box::pin(async move {
+            blocking("load command result", move || {
+                mj_controller::database::load_command_result_for_accepted_ordinal(
+                    &session_id,
+                    accepted_ordinal,
+                )
+            })
+            .await
+        })
+    }
+
     fn validate_github_bundle(
         &self,
         bundle_id: String,

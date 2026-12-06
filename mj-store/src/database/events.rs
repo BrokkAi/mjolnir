@@ -72,6 +72,47 @@ pub(super) fn load_api_events_from(
     })
 }
 
+/// The durable result of the command the relay accepted at `accepted_ordinal`,
+/// when one was recorded. A caller that submitted a command and was handed its
+/// acceptance ordinal finds how it ended here: the submission response carries
+/// the ordinal, not the command id.
+///
+/// `/clear` is the command that needs this. Its completion deliberately leaves
+/// no turn outcome, so a wait on its ordinal has nothing else to answer from.
+pub fn load_command_result_for_accepted_ordinal(
+    session_id: &str,
+    accepted_ordinal: u64,
+) -> Result<Option<CommandResult>> {
+    load_command_result_for_accepted_ordinal_from(&database_path(), session_id, accepted_ordinal)
+}
+
+pub fn load_command_result_for_accepted_ordinal_from(
+    path: &Path,
+    session_id: &str,
+    accepted_ordinal: u64,
+) -> Result<Option<CommandResult>> {
+    let connection = open_reader(path)?;
+    // `CommandResult` is flattened into the event's `data` object.
+    let body: Option<String> = connection
+        .query_row(
+            "SELECT body FROM api_events
+             WHERE session_id = ?1
+               AND json_extract(body, '$.type') = 'command_ended'
+               AND json_extract(body, '$.data.accepted_ordinal') = ?2
+             ORDER BY seq DESC LIMIT 1",
+            params![session_id, accepted_ordinal],
+            |row| row.get(0),
+        )
+        .optional()?;
+    let Some(body) = body else {
+        return Ok(None);
+    };
+    Ok(match serde_json::from_str::<ApiEventData>(&body)? {
+        ApiEventData::CommandEnded { result } => Some(result),
+        _ => None,
+    })
+}
+
 pub(super) fn insert_api_event(
     tx: &Transaction<'_>,
     session_id: &str,
@@ -364,6 +405,7 @@ pub(super) fn finish_checkpoint_operation(
                     reason,
                     message,
                     related_command_ids: serde_json::from_str(&related)?,
+                    accepted_ordinal: None,
                 },
             },
         )?;
@@ -1889,6 +1931,68 @@ mod tests {
             assert_eq!(events.len(), 1);
             assert!(
                 matches!(&events[0].event, ApiEventData::CommandEnded { result } if result.outcome == if deferred { CommandResultKind::Rejected } else { CommandResultKind::Failed })
+            );
+        }
+    }
+
+    /// A caller that submitted a command is handed its relay acceptance
+    /// ordinal, not its command id, so the durable result has to be findable by
+    /// that ordinal. `/clear` is the command that needs it: its completion
+    /// leaves no turn outcome for a wait to answer from.
+    #[test]
+    fn a_command_result_is_found_by_the_ordinal_its_command_was_accepted_at() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("events.sqlite");
+        save_session_to(
+            &path,
+            &super::super::tests::session("session-1", "project-1"),
+        )
+        .unwrap();
+        // Ordinal 1 accepts a prompt, ordinal 2 accepts the clear, ordinal 3
+        // completes it.
+        page_for(
+            &path,
+            "session-1",
+            vec![
+                RelayObservation::CommandQueued {
+                    command_id: "prompt-1".into(),
+                    command: RelayCommand::Prompt { prompt: vec![] },
+                    created_at_ms: 1,
+                    insert_at_front: false,
+                },
+                RelayObservation::CommandQueued {
+                    command_id: "clear-1".into(),
+                    command: RelayCommand::ClearContext,
+                    created_at_ms: 2,
+                    insert_at_front: false,
+                },
+                RelayObservation::CommandCompleted {
+                    barrier_command_id: None,
+                    command: Some(mj_core::relay::RelayCommandKind::ClearContext),
+                    command_id: "clear-1".into(),
+                    outcome: RelayCommandOutcome::ContextCleared {
+                        native_session_id: "new".into(),
+                        memory: None,
+                    },
+                },
+            ],
+            false,
+        )
+        .unwrap();
+
+        let clear = load_command_result_for_accepted_ordinal_from(&path, "session-1", 2)
+            .unwrap()
+            .expect("the clear's result is found by the ordinal it was accepted at");
+        assert_eq!(clear.command_id, "clear-1");
+        assert_eq!(clear.command_kind, "clear_context");
+        assert_eq!(clear.outcome, CommandResultKind::Succeeded);
+
+        for other in [1, 3] {
+            assert!(
+                load_command_result_for_accepted_ordinal_from(&path, "session-1", other)
+                    .unwrap()
+                    .is_none(),
+                "ordinal {other} is not the clear's acceptance"
             );
         }
     }
