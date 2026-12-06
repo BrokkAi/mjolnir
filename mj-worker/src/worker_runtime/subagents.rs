@@ -1739,11 +1739,10 @@ pub struct SubagentEndpoint {
 impl SubagentEndpoint {
     fn try_enter_quiesce_mutation(
         &self,
-    ) -> Result<Option<Arc<crate::runtime_event_channel::QuiesceMutationGuard>>> {
+    ) -> Result<Option<Arc<crate::relay::RequestMutationGuard>>> {
         match &self.relay {
             Some(relay) => relay
-                .mutation_gate
-                .try_enter()
+                .enter_archived_mutation()
                 .map(Some)
                 .context("relay session is quiescing"),
             None => Ok(None),
@@ -1752,7 +1751,7 @@ impl SubagentEndpoint {
 
     async fn begin_unavailable_mutation(
         &self,
-    ) -> Result<Option<Arc<crate::runtime_event_channel::QuiesceMutationGuard>>> {
+    ) -> Result<Option<Arc<crate::relay::RequestMutationGuard>>> {
         // Passive waits hold no admission. Re-enter before outage recovery and
         // serialize the cut change before taking the subagent queue lock.
         let guard = self.try_enter_quiesce_mutation()?;
@@ -1833,7 +1832,7 @@ impl SubagentEndpoint {
     async fn check_handback(
         &self,
         request: &mut SubagentToolRequest,
-        mutation_guard: &Option<Arc<crate::runtime_event_channel::QuiesceMutationGuard>>,
+        mutation_guard: &Option<Arc<crate::relay::RequestMutationGuard>>,
     ) -> Result<Option<SubagentToolResult>> {
         use mj_core::subagent::{SubagentKind, SubagentToolAction};
         let SubagentToolAction::Handback { message } = &request.action else {
@@ -1967,7 +1966,7 @@ impl SubagentEndpoint {
     async fn try_local_handback(
         &self,
         request: &mut SubagentToolRequest,
-        mutation_guard: &Option<Arc<crate::runtime_event_channel::QuiesceMutationGuard>>,
+        mutation_guard: &Option<Arc<crate::relay::RequestMutationGuard>>,
     ) -> Result<LocalHandbackOutcome> {
         use mj_core::subagent::{SubagentKind, SubagentToolAction};
         let SubagentToolAction::Handback { message } = &request.action else {
@@ -3002,7 +3001,7 @@ impl SubagentEndpoint {
         &self,
         request_id: &str,
         mut plan: PeerSendPlan,
-        mut mutation_guard: Option<Arc<crate::runtime_event_channel::QuiesceMutationGuard>>,
+        mut mutation_guard: Option<Arc<crate::relay::RequestMutationGuard>>,
         tool_name: &str,
         deadline: Instant,
         waiter: &mut LiveWaiter,
@@ -6576,7 +6575,35 @@ enabled = false
                 .await;
             let test_gate = mutation_gate.clone();
             let checkout = pair.parent_root.clone();
+            let check_event_gate = event_gate.clone();
+            let check_cut = new_cut.clone();
             let result = relay
+                .write(move |relay| {
+                    super::super::super::unix::try_accept_quiesce(
+                        relay,
+                        &check_event_gate,
+                        &test_gate,
+                        mj_core::relay::RelayRequest::RequestQuiesce {
+                            operation: "op".into(),
+                            checkout,
+                            child_sessions: vec![],
+                            barrier_command_id: "barrier-command-2".into(),
+                            expected: check_cut,
+                        },
+                    )
+                })
+                .await;
+            assert!(matches!(
+                result,
+                super::super::super::unix::QuiesceAttempt::DrainMore
+            ));
+            release.send(()).unwrap();
+            let reply = read_reply(read).await;
+            assert_eq!(reply["accepted"], true);
+            served.await.unwrap().unwrap();
+            let test_gate = mutation_gate.clone();
+            let checkout = pair.parent_root.clone();
+            let recheck = relay
                 .write(move |relay| {
                     super::super::super::unix::try_accept_quiesce(
                         relay,
@@ -6592,14 +6619,24 @@ enabled = false
                     )
                 })
                 .await;
+            let super::super::super::unix::QuiesceAttempt::Answer(body, None) = recheck else {
+                panic!("fresh cut crossed by an in-flight peer send must be refused")
+            };
             assert!(matches!(
-                result,
-                super::super::super::unix::QuiesceAttempt::DrainMore
+                *body,
+                mj_core::relay::RelayResponseBody::Error {
+                    error: mj_core::relay::RelayProtocolError {
+                        code: mj_core::relay::RelayErrorCode::InvalidState,
+                        ..
+                    }
+                }
             ));
-            release.send(()).unwrap();
-            let reply = read_reply(read).await;
-            assert_eq!(reply["accepted"], true);
-            served.await.unwrap().unwrap();
+            assert!(
+                !pair
+                    .parent_root
+                    .join(mj_core::worker_suspend::REQUEST)
+                    .exists()
+            );
             assert_eq!(mutation_gate.state.lock().unwrap().in_flight, 0);
             mutation_gate.state.lock().unwrap().quiesced = true;
             assert!(

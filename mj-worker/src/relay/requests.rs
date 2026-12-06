@@ -140,6 +140,16 @@ impl Drop for RequestMutationGuard {
 
 #[cfg(unix)]
 impl RelayCell {
+    /// Admit a non-relay archived-state mutation under `mutation_gate` and
+    /// invalidate any live checkpoint cut on drop before releasing the gate.
+    pub(crate) fn enter_archived_mutation(self: &Arc<Self>) -> Option<Arc<RequestMutationGuard>> {
+        let guard = self.mutation_gate.try_enter()?;
+        Some(Arc::new(RequestMutationGuard {
+            guard: Some(guard),
+            spoil_on_drop: Some(self.clone()),
+        }))
+    }
+
     pub(crate) async fn admit_request_mutation(
         self: &Arc<Self>,
         spoil_cut: bool,
