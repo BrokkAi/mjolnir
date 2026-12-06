@@ -160,7 +160,7 @@ async fn wait_for_turn(
                 report_deadline = None;
                 let live = handle.as_ref().map(SessionHandle::view);
                 relay = live.as_ref().map(RelayHealth::from);
-                let durable = match live.as_ref().and_then(|view| view.snapshot.as_ref()) {
+                let durable = match connected_snapshot(live.as_ref()) {
                     Some(_) => None,
                     None => backend.turn_state(session_id.clone()).await?,
                 };
@@ -280,6 +280,19 @@ async fn wait_for_turn(
     }
 }
 
+/// The live actor snapshot that is authoritative for this wait pass.
+///
+/// A disconnected actor can retain a pre-commit snapshot (for example if the
+/// relay connection drops while acknowledging a page already committed to
+/// SQLite), so only a connected actor's snapshot supersedes the committed
+/// durable turn state.
+fn connected_snapshot(
+    live: Option<&mj_client::session::ManagedSessionView>,
+) -> Option<&mj_core::state::ManagedSessionSnapshot> {
+    live.filter(|view| view.connected)
+        .and_then(|view| view.snapshot.as_ref())
+}
+
 /// The durable result of the command this wait targets, read by the relay
 /// acceptance ordinal the caller was handed.
 ///
@@ -315,23 +328,21 @@ async fn targeted_command_result(
     {
         return Ok(None);
     }
-    let Some(observed_ordinal) = live
-        .and_then(|view| view.snapshot.as_ref())
+    let connected = connected_snapshot(live);
+    let Some(observed_ordinal) = connected
         .map(|snapshot| snapshot.materialized.applied_event_ordinal)
         .or_else(|| durable.and_then(|state| state.latest_command_result_ordinal))
     else {
         return Ok(None);
     };
     if observed_ordinal < target
-        || live
-            .and_then(|view| view.snapshot.as_ref())
-            .is_some_and(|snapshot| {
-                snapshot
-                    .materialized
-                    .queued_prompts
-                    .iter()
-                    .any(|queued| queued.accepted_ordinal == Some(target))
-            })
+        || connected.is_some_and(|snapshot| {
+            snapshot
+                .materialized
+                .queued_prompts
+                .iter()
+                .any(|queued| queued.accepted_ordinal == Some(target))
+        })
     {
         return Ok(None);
     }
@@ -493,24 +504,12 @@ pub(super) fn build_observation(
         start_status,
         ..WaitObservation::default()
     };
-    if let Some(view) = live
-        && view.connected
-        && let Some(snapshot) = &view.snapshot
-    {
+    if let Some(snapshot) = connected_snapshot(live) {
         observation.background_work = Some(ApiBackgroundWork::from(&*snapshot.operational));
         observation.assessment = snapshot.operational.assessment.as_deref().map(Into::into);
-    }
-    if let Some(snapshot) = live.and_then(|view| view.snapshot.as_ref()) {
-        // Use activity and turn facts from the same actor snapshot. The viewer
-        // can lag a Jev verdict; a disconnected actor cannot confirm idle.
-        observation.activity = if live.is_some_and(|view| view.connected) {
-            snapshot.operational.activity_state()
-        } else {
-            mj_core::activity::while_disconnected(
-                snapshot.materialized.execution,
-                snapshot.materialized.last_activity_at_ms(),
-            )
-        };
+        // Use activity and turn facts from the same connected actor snapshot.
+        // The viewer can lag a Jev verdict.
+        observation.activity = snapshot.operational.activity_state();
         // The daemon's quota check is published as the session's
         // activity on top of the worker's, and that is the state the
         // dashboard shows. The actor's own view never carries it.
@@ -532,8 +531,14 @@ pub(super) fn build_observation(
             ),
             _ => false,
         };
-        if durable.execution == MaterializedExecutionState::Idle && stale_turn_activity {
-            observation.activity = mj_core::activity::while_disconnected(durable.execution, None);
+        if live.is_some_and(|view| !view.connected)
+            || (durable.execution == MaterializedExecutionState::Idle && stale_turn_activity)
+        {
+            observation.activity = mj_core::activity::while_disconnected(
+                durable.execution,
+                live.and_then(|view| view.snapshot.as_ref())
+                    .and_then(|snapshot| snapshot.materialized.last_activity_at_ms()),
+            );
         }
         observation.observe_turn(
             durable.execution,
@@ -541,6 +546,17 @@ pub(super) fn build_observation(
             durable.last_turn_outcome.clone(),
             durable.queued_command_ids.clone(),
         );
+    } else if let Some(snapshot) = live.and_then(|view| view.snapshot.as_ref()) {
+        // A disconnected actor without a durable turn record still cannot
+        // confirm idle.
+        observation.activity = mj_core::activity::while_disconnected(
+            snapshot.materialized.execution,
+            snapshot.materialized.last_activity_at_ms(),
+        );
+        observation
+            .pending_elicitations
+            .clone_from(&snapshot.materialized.pending_elicitations);
+        observation.observe_worker_turn(snapshot);
     }
     observation
 }

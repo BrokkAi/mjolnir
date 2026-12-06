@@ -10914,3 +10914,122 @@ async fn wait_for_clear_during_reconnect_waits_for_durable_frontier() {
     );
     assert_ne!(body["next"]["state"], "turn", "{body}");
 }
+
+#[tokio::test]
+async fn wait_for_clear_resolves_from_committed_turn_state_when_actor_disconnects_with_stale_snapshot()
+ {
+    let root = tempfile::tempdir().unwrap();
+    let relay = mj_worker::relay::DurableRelay::open(root.path(), "session-1", "1.0.0").unwrap();
+    let mut pre_clear = mj_core::state::MaterializedSession::empty("session-1");
+    pre_clear.applied_event_ordinal = 5;
+    pre_clear.execution = MaterializedExecutionState::Running { started_at_ms: 1 };
+    pre_clear.last_turn_outcome = Some(MaterializedTurnOutcome {
+        command_id: "prior-prompt".into(),
+        accepted_ordinal: Some(1),
+        turn_start_position: Some(2),
+        completed_ordinal: 3,
+        completed_at_ms: 3,
+        outcome: TurnOutcomeKind::Completed {
+            stop_reason: "end_turn".into(),
+        },
+        answered_through: None,
+        diagnostic: None,
+        usage: None,
+        work_facts: None,
+    });
+    let mut operational = relay.operational_state();
+    operational.execution = mj_core::relay::RelayExecutionState::Running;
+    let stale_snapshot = mj_core::state::ManagedSessionSnapshot {
+        subagent_requests: Default::default(),
+        subagent_completions: Default::default(),
+        subagent_peer_accepted_requests: Default::default(),
+        subagent_queue_error: None,
+        window: mj_core::state::ProjectionWindow::of(&pre_clear),
+        materialized: pre_clear,
+        operational: operational.into(),
+        latest_credential_sync_signal: None,
+        worker_build: None,
+    };
+    let (live_tx, live_rx) = watch::channel(mj_client::session::ManagedSessionView {
+        attention: Default::default(),
+        connected: true,
+        connection_generation: 1,
+        error: None,
+        snapshot: Some(stale_snapshot.clone()),
+    });
+    let backend = Arc::new(FakeBackend {
+        live_view_rx: Some(live_rx),
+        turn_states: Mutex::new(vec![Some(TurnState {
+            execution: MaterializedExecutionState::Idle,
+            active_turn: None,
+            last_turn_outcome: None,
+            queued_command_ids: Vec::new(),
+            latest_command_result_ordinal: Some(6),
+        })]),
+        command_results: Mutex::new(vec![(
+            5,
+            6,
+            cleared_context(
+                5,
+                mj_core::event_outcome::CommandResultKind::Succeeded,
+                None,
+            ),
+        )]),
+        ..FakeBackend::default()
+    });
+    let (app, _actions, _snapshot_tx, _bundles) = api_app(backend.clone(), |snapshot| {
+        let session = &mut snapshot.sessions[0];
+        session.lifecycle = ViewerLifecycleCategory::Live;
+        session.capabilities.prompt = true;
+        session.is_idle = false;
+        session.chat_phase = crate::server::ViewerChatPhase::Running;
+        session.activity_state = Some(mj_core::activity::ActivityState::Turn {
+            started_at_ms: Some(1),
+            last_activity_at_ms: None,
+        });
+    });
+
+    // While connected at pre-clear frontier 5, wait stays pending for the
+    // actor's own snapshot rather than answering with stale pre-clear state.
+    let mut waiting = spawn_wait(app, r#"{"turn_id":5,"timeout_secs":5}"#);
+    assert!(
+        tokio::time::timeout(Duration::from_millis(150), &mut waiting)
+            .await
+            .is_err()
+    );
+
+    // Losing the connection after projection commit retains the stale
+    // frontier-5 snapshot, so the wait falls back to the committed turn state.
+    live_tx
+        .send(mj_client::session::ManagedSessionView {
+            attention: Default::default(),
+            connected: false,
+            connection_generation: 1,
+            error: Some(mj_client::session::ViewError::Unreachable(
+                "disconnected while acknowledging page".into(),
+            )),
+            snapshot: Some(stale_snapshot),
+        })
+        .unwrap();
+
+    let response = tokio::time::timeout(Duration::from_secs(5), waiting)
+        .await
+        .expect("disconnected wait should resolve from committed turn state")
+        .unwrap()
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = json_body(response).await;
+    assert_eq!(body["outcome"], "finished", "{body}");
+    assert_eq!(body["turn_id"], 5, "{body}");
+    assert!(body["session"]["last_turn_outcome"].is_null(), "{body}");
+    assert_eq!(body["session"]["chat_phase"], "idle", "{body}");
+    assert_eq!(
+        body["session"]["activity_state"]["state"], "unknown",
+        "{body}"
+    );
+    assert_eq!(
+        body["session"]["activity_state"]["last_known"]["state"], "idle",
+        "{body}"
+    );
+    assert_ne!(body["next"]["state"], "turn", "{body}");
+}
