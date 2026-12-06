@@ -764,6 +764,19 @@ pub(crate) fn provider_pools(
     grouped.into_values().collect()
 }
 
+/// The provider a launch can name for this profile: `None` while discovery
+/// is still reading it or after discovery failed, when only a placeholder
+/// that matches no real provider is known.
+pub(crate) fn launch_provider(
+    id: &str,
+    profile: &HarnessProfile,
+    providers: &ProviderDiscovery,
+) -> Option<QuotaProvider> {
+    providers
+        .provider(id, profile)
+        .filter(|provider| *provider != provider_unavailable(profile))
+}
+
 pub(crate) fn profile_provider(
     id: &str,
     profile: &HarnessProfile,

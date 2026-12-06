@@ -595,9 +595,10 @@ impl DashboardState {
         // exhausted, has lost its login or is switched off no longer forces a
         // replacement: the daemon draws only from enabled profiles. A profile
         // that is gone names no provider to launch in, a provider still being
-        // discovered is not one the daemon can resolve, and a provider with no
-        // offered profile cannot launch at all: these pin a profile, replacing
-        // the source's with a notice when needed.
+        // discovered (or whose discovery failed) is not one the daemon can
+        // resolve, and a provider with no offered profile cannot launch at
+        // all: these pin a profile, replacing the source's with a notice when
+        // needed.
         let provider_of = |id: &str, profile| {
             crate::render::quota_pools::profile_provider(id, profile, &self.quota_providers)
         };
@@ -605,12 +606,16 @@ impl DashboardState {
             .config
             .profiles
             .get(&source.last_profile)
-            .map(|profile| provider_of(&source.last_profile, profile))
+            .and_then(|profile| {
+                crate::render::quota_pools::launch_provider(
+                    &source.last_profile,
+                    profile,
+                    &self.quota_providers,
+                )
+            })
             .filter(|provider| {
-                !NewWizard::is_resolving_provider(provider)
-                    && self
-                        .offered_profiles()
-                        .any(|(id, profile)| provider_of(id, profile) == *provider)
+                self.offered_profiles()
+                    .any(|(id, profile)| provider_of(id, profile) == *provider)
             });
         let (profile_id, provider) = match provider {
             Some(provider) => (String::new(), Some(provider)),
