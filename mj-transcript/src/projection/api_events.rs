@@ -203,12 +203,31 @@ fn clear_accepted_ordinal(
     if let Some(item) = index.get(&clear_context_queued_item_id(command_id)) {
         return Some(item.position);
     }
+    if !matches!(
+        current.execution,
+        MaterializedExecutionState::Running { .. }
+    ) || current.active_turn.is_some()
+    {
+        return None;
+    }
+    let floor = current
+        .last_turn_outcome
+        .as_ref()
+        .map(|outcome| outcome.completed_ordinal);
     for item in current.transcript.iter().rev() {
         if item.position >= event_ordinal {
             continue;
         }
-        if mj_core::archive::is_context_boundary(&item.stable_id)
+        if floor.is_some_and(|completed| item.position <= completed)
+            || mj_core::archive::is_context_boundary(&item.stable_id)
             || item.stable_id.starts_with("clear-queued:")
+            || matches!(
+                item.body,
+                TranscriptBody::User { .. }
+                    | TranscriptBody::Agent { .. }
+                    | TranscriptBody::Thought { .. }
+                    | TranscriptBody::Tool { .. }
+            )
         {
             break;
         }

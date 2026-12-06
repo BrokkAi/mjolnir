@@ -4909,6 +4909,7 @@ fn clear_recovers_legacy_acceptance_without_crossing_context_boundary() {
     for boundary in [false, true] {
         for rejected in [false, true] {
             let mut session = MaterializedSession::empty("session");
+            session.execution = MaterializedExecutionState::Running { started_at_ms: 0 };
             let position = if boundary { 2 } else { 5 };
             session.transcript.push(Arc::new(TranscriptItem {
                 stable_id: format!("system:{position}"),
@@ -4967,5 +4968,80 @@ fn clear_recovers_legacy_acceptance_without_crossing_context_boundary() {
                 if boundary { None } else { Some(5) }
             );
         }
+    }
+}
+
+#[test]
+fn clear_rejection_does_not_steal_legacy_ordinal_after_other_work() {
+    for case in 0..4 {
+        let mut session = MaterializedSession::empty("session");
+        session.transcript.push(Arc::new(TranscriptItem {
+            stable_id: "system:5".into(),
+            position: 5,
+            latest_content_event_ordinal: None,
+            created_at_ms: 0,
+            last_changed_at_ms: 0,
+            body: TranscriptBody::System {
+                text: "Clearing context…".into(),
+            },
+        }));
+        session.applied_event_ordinal = 8;
+        if case != 0 {
+            session.execution = MaterializedExecutionState::Running { started_at_ms: 0 };
+        }
+        if case == 1 {
+            session.active_turn = Some(MaterializedTurn {
+                command_id: "prompt".into(),
+                accepted_ordinal: Some(6),
+                turn_start_position: 7,
+                started_at_ms: 0,
+                steered_into: None,
+            });
+        }
+        if case == 2 {
+            session.transcript.push(Arc::new(TranscriptItem {
+                stable_id: "user:6".into(),
+                position: 6,
+                latest_content_event_ordinal: None,
+                created_at_ms: 0,
+                last_changed_at_ms: 0,
+                body: TranscriptBody::User { content: vec![] },
+            }));
+        }
+        if case == 3 {
+            session.last_turn_outcome = Some(MaterializedTurnOutcome {
+                answered_through: None,
+                diagnostic: None,
+                usage: None,
+                command_id: "prompt".into(),
+                accepted_ordinal: Some(6),
+                turn_start_position: Some(7),
+                completed_ordinal: 8,
+                completed_at_ms: 0,
+                outcome: TurnOutcomeKind::Completed {
+                    stop_reason: "end_turn".into(),
+                },
+                work_facts: None,
+            });
+        }
+        let ended = event(
+            &session,
+            RelayObservation::CommandRejected {
+                command_id: "later-clear".into(),
+                command: mj_core::relay::RelayCommandKind::ClearContext,
+                message: "rejected".into(),
+                reason: None,
+            },
+        );
+        let mutation = project_relay_event(&session, &ended).unwrap().mutation;
+        let result = mutation
+            .api_events
+            .iter()
+            .find_map(|event| match event {
+                mj_core::storage::ApiEventData::CommandEnded { result } => Some(result),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(result.accepted_ordinal, None, "case {case}");
     }
 }

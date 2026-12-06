@@ -95,26 +95,17 @@ pub fn load_command_result_for_accepted_ordinal_from(
         return Ok(None);
     };
     let connection = open_reader(path)?;
-    // `CommandResult` is flattened into the event's `data` object.
-    let body: Option<String> = connection
+    let result: Option<String> = connection
         .query_row(
-            "SELECT body FROM api_events
-             WHERE session_id = ?1
-               AND json_extract(body, '$.type') = 'command_ended'
-               AND json_extract(body, '$.data.accepted_ordinal') = ?2
-               AND json_extract(body, '$.data.accepted_ordinal') IS NOT NULL
-             ORDER BY seq DESC LIMIT 1",
+            "SELECT result_json FROM session_command_results
+             WHERE session_id = ?1 AND accepted_ordinal = ?2",
             params![session_id, ordinal],
             |row| row.get(0),
         )
         .optional()?;
-    let Some(body) = body else {
-        return Ok(None);
-    };
-    Ok(match serde_json::from_str::<ApiEventData>(&body)? {
-        ApiEventData::CommandEnded { result } => Some(result),
-        _ => None,
-    })
+    result
+        .map(|json| serde_json::from_str(&json).map_err(Into::into))
+        .transpose()
 }
 
 pub(super) fn insert_api_event(
@@ -128,6 +119,16 @@ pub(super) fn insert_api_event(
         params![session_id, recorded_at_ms, serde_json::to_string(event)?],
     )?;
     let seq = tx.last_insert_rowid() as u64;
+    if let ApiEventData::CommandEnded { result } = event
+        && let Some(accepted_ordinal) = result.accepted_ordinal
+        && let Ok(ordinal) = i64::try_from(accepted_ordinal)
+    {
+        tx.execute(
+            "INSERT OR IGNORE INTO session_command_results(session_id, accepted_ordinal, result_json)
+             VALUES (?1, ?2, ?3)",
+            params![session_id, ordinal, serde_json::to_string(result)?],
+        )?;
+    }
     super::operator_away::project_event(tx, session_id, seq, recorded_at_ms, event)?;
     if let ApiEventData::InputRequired {
         request: Some(request),
@@ -1999,6 +2000,36 @@ mod tests {
                 "ordinal {other} is not the clear's acceptance"
             );
         }
+        let mut connection = open(&path).unwrap();
+        let tx = connection.transaction().unwrap();
+        let mut duplicate = clear.clone();
+        duplicate.command_id = "other".into();
+        insert_api_event(
+            &tx,
+            "session-1",
+            123,
+            &ApiEventData::CommandEnded { result: duplicate },
+        )
+        .unwrap();
+        tx.commit().unwrap();
+        assert_eq!(
+            load_command_result_for_accepted_ordinal_from(&path, "session-1", 2)
+                .unwrap()
+                .unwrap()
+                .command_id,
+            "clear-1"
+        );
+        connection
+            .execute(
+                "DELETE FROM materialized_sessions WHERE session_id = ?1",
+                ["session-1"],
+            )
+            .unwrap();
+        assert!(
+            load_command_result_for_accepted_ordinal_from(&path, "session-1", 2)
+                .unwrap()
+                .is_none()
+        );
     }
     #[test]
     fn command_result_ordinal_lookup_uses_index_and_handles_u64_max() {
@@ -2012,12 +2043,8 @@ mod tests {
         let connection = open_reader(&path).unwrap();
         let mut statement = connection
             .prepare(
-                "EXPLAIN QUERY PLAN SELECT body FROM api_events
-             WHERE session_id = ?1
-               AND json_extract(body, '$.type') = 'command_ended'
-               AND json_extract(body, '$.data.accepted_ordinal') = ?2
-               AND json_extract(body, '$.data.accepted_ordinal') IS NOT NULL
-             ORDER BY seq DESC LIMIT 1",
+                "EXPLAIN QUERY PLAN SELECT result_json FROM session_command_results
+                 WHERE session_id = ?1 AND accepted_ordinal = ?2",
             )
             .unwrap();
         let plan: Vec<String> = statement
@@ -2027,11 +2054,13 @@ mod tests {
             .collect();
         assert!(
             plan.iter()
-                .any(|line| line.contains("api_events_command_accepted_ordinal")),
+                .any(|line| line.contains("SEARCH session_command_results USING PRIMARY KEY")),
             "{plan:?}"
         );
         assert!(
-            !plan.iter().any(|line| line.contains("SCAN api_events")),
+            !plan
+                .iter()
+                .any(|line| line.contains("SCAN session_command_results")),
             "{plan:?}"
         );
         assert!(

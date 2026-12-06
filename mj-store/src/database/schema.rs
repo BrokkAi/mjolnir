@@ -4317,17 +4317,19 @@ PRAGMA user_version=171;"#)?;
              PRAGMA user_version={INTERRUPT_CONSENT_REVISION};"))?;
         transaction.commit()?;
     }
-    // Compatible: partial expression index for command-result lookup (#1768).
-    if version < COMMAND_ACCEPTED_ORDINAL_INDEX_REVISION {
+    // Compatible, O(1): narrow sidecar for command-result lookup (#1768).
+    if version < COMMAND_RESULTS_REVISION {
         let transaction =
             Transaction::new_unchecked(connection, rusqlite::TransactionBehavior::Immediate)?;
         transaction.execute_batch(&format!(
-            "CREATE INDEX IF NOT EXISTS api_events_command_accepted_ordinal
-                ON api_events(session_id, json_extract(body, '$.data.accepted_ordinal'))
-                WHERE json_extract(body, '$.type') = 'command_ended'
-                  AND json_extract(body, '$.data.accepted_ordinal') IS NOT NULL;
-             INSERT INTO schema_migrations(version, applied_at) VALUES ({COMMAND_ACCEPTED_ORDINAL_INDEX_REVISION}, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
-             PRAGMA user_version={COMMAND_ACCEPTED_ORDINAL_INDEX_REVISION};"
+            "CREATE TABLE IF NOT EXISTS session_command_results (
+                session_id TEXT NOT NULL REFERENCES materialized_sessions(session_id) ON DELETE CASCADE,
+                accepted_ordinal INTEGER NOT NULL CHECK(accepted_ordinal >= 0),
+                result_json TEXT NOT NULL CHECK(json_valid(result_json)),
+                PRIMARY KEY (session_id, accepted_ordinal)
+            ) WITHOUT ROWID, STRICT;
+             INSERT INTO schema_migrations(version, applied_at) VALUES ({COMMAND_RESULTS_REVISION}, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
+             PRAGMA user_version={COMMAND_RESULTS_REVISION};"
         ))?;
         transaction.commit()?;
     }
