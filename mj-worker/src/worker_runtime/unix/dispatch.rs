@@ -336,7 +336,7 @@ async fn run_relay_coordinator(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn run_relay_coordinator_with_quiesce(
+pub(super) fn run_relay_coordinator_with_quiesce(
     relay: Arc<RelayCell>,
     mut events: crate::runtime_event_channel::RuntimeEventReceiver,
     mut dispatch_wakes: mpsc::Receiver<()>,
@@ -639,26 +639,30 @@ fn run_relay_coordinator_with_quiesce(
                         let owned_gate = gate.clone();
                         let owned_mutation_gate = mutation_gate.clone();
                         let exited = acp_exited.clone();
+                        let shutdown = relay.quiesce_shutdown.clone();
                         let (attempt, returned) = relay.write(move |relay| {
                             let attempt = if request.reply.is_closed() || exited.is_cancelled() {
                                 None
                             } else {
-                                Some(try_accept_quiesce(relay, &owned_gate, &owned_mutation_gate, request.request.clone()))
+                                let guard = shutdown.begin_reply();
+                                let attempt = try_accept_quiesce(relay, &owned_gate, &owned_mutation_gate, request.request.clone());
+                                if let QuiesceAttempt::Answer(_, Some(stop)) = &attempt { shutdown.record_accepted(stop.clone()); }
+                                Some((attempt, guard))
                             };
                             (attempt, request)
                         }).await;
                         request = returned;
                         match attempt {
                             None => break,
-                            Some(QuiesceAttempt::Answer(answer, accepted)) => {
-                                let _ = request.reply.send(*answer);
+                            Some((QuiesceAttempt::Answer(answer, accepted), guard)) => {
+                                let _ = request.reply.send((*answer, Some(guard)));
                                 if let Some(accepted) = accepted {
                                     verdict_tasks.shutdown().await;
                                     return Ok(Some(accepted));
                                 }
                                 break;
                             }
-                            Some(QuiesceAttempt::DrainMore) => {
+                            Some((QuiesceAttempt::DrainMore, _guard)) => {
                                 tokio::select! {
                                     biased;
                                     () = acp_exited.cancelled() => break,
@@ -3156,10 +3160,11 @@ mod startup_tests {
                 .is_err()
         );
         release.send(()).unwrap();
-        let response = tokio::time::timeout(std::time::Duration::from_secs(5), response)
-            .await
-            .unwrap()
-            .unwrap();
+        let (response, _reply_guard) =
+            tokio::time::timeout(std::time::Duration::from_secs(5), response)
+                .await
+                .unwrap()
+                .unwrap();
         let acp_task = mj_core::runtime::spawn(async { Ok::<(), anyhow::Error>(()) });
         acp_task.await.unwrap().unwrap();
         let accepted = tokio::time::timeout(
@@ -3325,10 +3330,11 @@ mod startup_tests {
             Some(pending),
             CancellationToken::new(),
         ));
-        let answer = tokio::time::timeout(std::time::Duration::from_secs(5), response)
-            .await
-            .unwrap()
-            .unwrap();
+        let (answer, _reply_guard) =
+            tokio::time::timeout(std::time::Duration::from_secs(5), response)
+                .await
+                .unwrap()
+                .unwrap();
         assert!(matches!(
             answer,
             RelayResponseBody::Error {

@@ -76,7 +76,10 @@ struct PreparedConnectionServices {
 
 struct QuiesceRequest {
     request: RelayRequest,
-    reply: oneshot::Sender<RelayResponseBody>,
+    reply: oneshot::Sender<(
+        RelayResponseBody,
+        Option<crate::runtime_event_channel::QuiesceReplyGuard>,
+    )>,
 }
 
 pub(super) enum QuiesceAttempt {
@@ -89,7 +92,11 @@ pub(super) enum QuiesceAttempt {
 
 enum PreparationQuiesce {
     DrainMore,
-    Answer(PreparationSnapshot, Box<Option<RelayResponseBody>>),
+    Answer(
+        PreparationSnapshot,
+        Box<Option<RelayResponseBody>>,
+        Option<crate::runtime_event_channel::QuiesceReplyGuard>,
+    ),
 }
 
 fn quiesce_precheck(relay: &DurableRelay, request: &RelayRequest) -> Option<RelayResponseBody> {
@@ -208,6 +215,7 @@ fn request_quiescence(
             checkout,
             child_sessions,
             true,
+            false,
             set_quiesced,
         )
     }
@@ -2382,6 +2390,46 @@ fn clear_sync_staging(root: &Path) -> Result<()> {
     }
 }
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+type SuspendSignalSlot = Option<crate::worker_stop::suspension::SuspendSignal>;
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+type SuspendSignalSlot = ();
+
+async fn wait_for_suspend_before_harness(
+    signal: &mut SuspendSignalSlot,
+    shutdown: &crate::runtime_event_channel::QuiesceShutdown,
+) -> Result<mj_core::worker_suspend::SuspendRequest> {
+    let request = tokio::select! {
+        result = wait_for_suspend_signal(signal) => result?,
+        request = shutdown.wait_for_accepted() => request,
+    };
+    shutdown.wait_until_replies_delivered().await;
+    Ok(request)
+}
+async fn wait_for_external_suspend(
+    signal: &mut SuspendSignalSlot,
+    shutdown: &crate::runtime_event_channel::QuiesceShutdown,
+) -> Result<mj_core::worker_suspend::SuspendRequest> {
+    let request = wait_for_suspend_signal(signal).await?;
+    shutdown.wait_until_replies_delivered().await;
+    if shutdown.owns_request(&request) {
+        std::future::pending::<()>().await;
+    }
+    Ok(request)
+}
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+async fn wait_for_suspend_signal(
+    signal: &mut SuspendSignalSlot,
+) -> Result<mj_core::worker_suspend::SuspendRequest> {
+    crate::worker_stop::suspension::wait(signal).await
+}
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+async fn wait_for_suspend_signal(
+    _: &mut SuspendSignalSlot,
+) -> Result<mj_core::worker_suspend::SuspendRequest> {
+    std::future::pending().await
+}
+
 pub async fn run_daemon(root: PathBuf, config: WorkerLaunchConfig) -> Result<()> {
     let owner = super::WorkerRootOwner::acquire(&root)?;
     run_daemon_owned(&owner, config).await
@@ -2713,11 +2761,7 @@ pub async fn run_daemon_owned(
     let mut suspend_request = None;
     let suspend_session_id = config.session_id.clone();
     #[cfg(any(target_os = "linux", target_os = "macos"))]
-    use crate::worker_stop::suspension::{finish as finish_suspend, wait as wait_for_suspend};
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-    async fn wait_for_suspend(_: &mut ()) -> Result<mj_core::worker_suspend::SuspendRequest> {
-        std::future::pending().await
-    }
+    use crate::worker_stop::suspension::finish as finish_suspend;
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     async fn finish_suspend(
         _: PathBuf,
@@ -2810,9 +2854,10 @@ pub async fn run_daemon_owned(
     let preparation_outcome = tokio::select! {
         biased;
         result = &mut prep_task => result,
-        request = wait_for_suspend(&mut suspend_signal) => {
+        request = wait_for_suspend_before_harness(&mut suspend_signal, &relay.quiesce_shutdown) => {
             let request = request?;
             stop_preparation(&preparation_cancel, &mut prep_task).await;
+            relay.quiesce_shutdown.wait_until_replies_delivered().await;
             client_task.abort();
             let _ = client_task.await;
             let flush_error = relay.write(|relay| relay.flush_for_clean_shutdown()).await
@@ -2859,6 +2904,17 @@ pub async fn run_daemon_owned(
                     && let Err(persist_error) = durable.mark_in_place_harness_failed_after_commit(&operation_id, &store_id, message)
                 { tracing::warn!(%persist_error, "could not persist committed reload preparation failure"); }
             }).await;
+            relay.quiesce_shutdown.wait_until_replies_delivered().await;
+            if let Some(request) = relay.quiesce_shutdown.accepted_request() {
+                client_task.abort();
+                let _ = client_task.await;
+                let flush_error = relay
+                    .write(|relay| relay.flush_for_clean_shutdown())
+                    .await
+                    .err()
+                    .map(|error| format!("flush relay state before suspend: {error:#}"));
+                return finish_suspend(root, suspend_session_id, request, flush_error).await;
+            }
             // The exit record carries the typed failure, so the daemon stops
             // restarting this harness and reports why it could not start.
             client_task.abort();
@@ -2872,8 +2928,9 @@ pub async fn run_daemon_owned(
             // completes the Close locally.
             let _dispatch_wakes = dispatch_wakes;
             tokio::select! {
-                request = wait_for_suspend(&mut suspend_signal) => {
+                request = wait_for_suspend_before_harness(&mut suspend_signal, &relay.quiesce_shutdown) => {
                     let request = request?;
+                    relay.quiesce_shutdown.wait_until_replies_delivered().await;
                     client_task.abort();
                     let _ = client_task.await;
                     let flush_error = relay.write(|relay| relay.flush_for_clean_shutdown()).await
@@ -2995,7 +3052,7 @@ pub async fn run_daemon_owned(
                     None => Some(result),
                 }
             }
-            request = wait_for_suspend(&mut suspend_signal) => {
+            request = wait_for_external_suspend(&mut suspend_signal, &relay.quiesce_shutdown) => {
                 suspend_request = Some(request?);
                 acp_shutdown.cancel();
                 stop_failed_coordinator(&mut event_task).await;
@@ -3051,6 +3108,7 @@ pub async fn run_daemon_owned(
         task.abort();
     }
     if let Some(request) = suspend_request {
+        relay.quiesce_shutdown.wait_until_replies_delivered().await;
         client_task.abort();
         let _ = client_task.await;
         let flush_error = relay
@@ -4837,7 +4895,7 @@ pub(super) async fn serve_client_with_shared_credentials(
                 let mut status = preparation.clone();
                 let mut status_open = status.is_some();
                 let mut monitor_peer = true;
-                let (snapshot, immediate) = loop {
+                let (snapshot, immediate, immediate_guard) = loop {
                     let changed = relay.mutation_gate.changed.notified();
                     tokio::pin!(changed);
                     changed.as_mut().enable();
@@ -4846,32 +4904,35 @@ pub(super) async fn serve_client_with_shared_credentials(
                     let request = envelope.request.clone();
                     let validation = envelope.clone();
                     let gate = relay.mutation_gate.clone();
+                    let shutdown = relay.quiesce_shutdown.clone();
                     let decision = relay.write(move |state| {
                         let snapshot = observed.as_ref().map(|receiver| receiver.borrow().clone()).unwrap_or_default();
                         if let Some(rejection) = state.envelope_rejection(&validation) {
-                            return PreparationQuiesce::Answer(snapshot, Box::new(Some(rejection)));
+                            return PreparationQuiesce::Answer(snapshot, Box::new(Some(rejection)), None);
                         }
                         if snapshot.is_pending() || state.is_quiesced() {
                             if let Some(answer) = quiesce_precheck(state, &request) {
-                                return PreparationQuiesce::Answer(snapshot, Box::new(Some(answer)));
+                                return PreparationQuiesce::Answer(snapshot, Box::new(Some(answer)), None);
                             }
                             let mut mutation = gate.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
                             if !state.is_quiesced() && mutation.in_flight != 0 {
                                 return PreparationQuiesce::DrainMore;
                             }
+                            let reply_guard = shutdown.begin_reply();
                             let mut fenced = false;
                             let (response, stop) = accept_quiesce(state, request, |closed| {
                                 mutation.quiesced = closed;
                                 fenced = closed;
                             });
+                            if let Some(stop) = &stop { shutdown.record_accepted(stop.clone()); }
                             if (fenced || stop.is_some()) && let Some(cancel) = cancel { cancel.cancel(); }
-                            PreparationQuiesce::Answer(snapshot, Box::new(Some(response)))
+                            PreparationQuiesce::Answer(snapshot, Box::new(Some(response)), Some(reply_guard))
                         } else {
-                            PreparationQuiesce::Answer(snapshot, Box::new(None))
+                            PreparationQuiesce::Answer(snapshot, Box::new(None), None)
                         }
                     }).await;
                     match decision {
-                        PreparationQuiesce::Answer(snapshot, body) => break (snapshot, *body),
+                        PreparationQuiesce::Answer(snapshot, body, guard) => break (snapshot, *body, guard),
                         PreparationQuiesce::DrainMore => {
                             tokio::select! {
                                 () = &mut changed => {},
@@ -4887,8 +4948,8 @@ pub(super) async fn serve_client_with_shared_credentials(
                         }
                     }
                 };
-                let body = if let Some(body) = immediate {
-                    body
+                let (body, reply_guard) = if let Some(body) = immediate {
+                    (body, immediate_guard)
                 } else if let Some(services) = snapshot.services {
                     let (reply, mut response) = oneshot::channel();
                     if services.quiesce.send(QuiesceRequest { request: envelope.request, reply }).is_ok() {
@@ -4900,16 +4961,18 @@ pub(super) async fn serve_client_with_shared_credentials(
                                 Ok(_) => response.await,
                             },
                         };
-                        answer.unwrap_or_else(|_| compaction_error(RelayErrorCode::Internal, "quiesce coordinator stopped"))
+                        answer.unwrap_or_else(|_| (compaction_error(RelayErrorCode::Internal, "quiesce coordinator stopped"), None))
                     } else {
-                        compaction_error(RelayErrorCode::Internal, "quiesce coordinator stopped")
+                        (compaction_error(RelayErrorCode::Internal, "quiesce coordinator stopped"), None)
                     }
                 } else {
-                    compaction_error(RelayErrorCode::InvalidState, "worker cannot quiesce")
+                    (compaction_error(RelayErrorCode::InvalidState, "worker cannot quiesce"), None)
                 };
                 let response = RelayResponseEnvelope { request_id: envelope.request_id, protocol_version: envelope.protocol_version, body };
                 drop(mutation_guard.take());
-                write_logged_response(&mut writer, &response, &session_id, "request_quiesce").await?;
+                let result = write_logged_response(&mut writer, &response, &session_id, "request_quiesce").await;
+                drop(reply_guard);
+                result?;
                 continue;
             }
             let prepared_services = prep_snapshot.services.clone();
@@ -6551,6 +6614,221 @@ mod preparation_tests {
 
     #[cfg(target_os = "linux")]
     #[tokio::test]
+    async fn quiescence_socket_delivers_reply_before_shutdown_in_both_paths() {
+        const CHILD: &str = "MJ_TEST_QUIESCE_SOCKET_REPLY_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            for mode in ["preparation", "running"] {
+                let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+                command.args(["--exact", "worker_runtime::unix::preparation_tests::quiescence_socket_delivers_reply_before_shutdown_in_both_paths", "--nocapture"]).env(CHILD, mode);
+                let output = mj_core::subprocess::run_with_input(&mut command, &[]).unwrap();
+                assert!(
+                    output.status.success(),
+                    "{mode}: {}",
+                    String::from_utf8_lossy(&output.stderr)
+                );
+            }
+            return;
+        }
+        mj_core::subprocess::orphans::become_subreaper().unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let _owner = super::super::WorkerRootOwner::acquire(root.path()).unwrap();
+        super::super::record_startup_step(root.path(), "test");
+        let _signal = crate::worker_stop::suspension::SuspendSignal::install(root.path()).unwrap();
+        mj_core::worker_suspend::write(
+            root.path(),
+            mj_core::worker_suspend::ACCEPTED,
+            &mj_core::worker_suspend::SuspendCapture {
+                operation: "operation".into(),
+                checkout: root.path().into(),
+                child_sessions: vec![],
+            },
+        )
+        .unwrap();
+        let relay = test_relay(root.path());
+        let cut = relay
+            .write(|state| crate::relay::test_support::ready_checkpoint(state, "barrier-1"))
+            .await;
+        let (quiesce, pending) = mpsc::unbounded_channel();
+        let (commands, _command_rx) = mpsc::channel(1);
+        let running = std::env::var(CHILD).unwrap() == "running";
+        let mut coordinator = None;
+        let snapshot = if running {
+            let (events, received) = crate::runtime_event_channel::channel(4);
+            let (_wake, wakes) = mpsc::channel(1);
+            let shells = crate::user_shell::UserShellRegistry::new(
+                root.path().into(),
+                BTreeMap::new(),
+                events,
+            );
+            coordinator = Some(mj_core::runtime::spawn(run_relay_coordinator_with_quiesce(
+                relay.clone(),
+                received,
+                wakes,
+                commands.clone(),
+                shells,
+                TaskMonitors::default(),
+                None,
+                None,
+                None,
+                None,
+                None,
+                Some(pending),
+                CancellationToken::new(),
+            )));
+            PreparationSnapshot {
+                state: Some(mj_core::relay::HarnessPreparation::Started),
+                services: Some(Arc::new(PreparedConnectionServices {
+                    commands,
+                    reviewer: Arc::new(ReviewCapture {
+                        session_id: "test".into(),
+                        cwd: root.path().into(),
+                        additional_directories: vec![],
+                        primary_relay: relay.clone(),
+                        operation: tokio::sync::Mutex::new(()),
+                    }),
+                    subagents: None,
+                    quiesce,
+                })),
+                step_deadline: None,
+            }
+        } else {
+            PreparationSnapshot::default()
+        };
+        let (_tx, preparation) = watch::channel(snapshot);
+        let (client, server) = UnixStream::pair().unwrap();
+        let (wake, _wakes) = mpsc::channel(1);
+        let (fatal, _fatal) = mpsc::channel(1);
+        let handler = mj_core::runtime::spawn(serve_client_with_shared_credentials(
+            server,
+            relay.clone(),
+            wake,
+            SharedCredentials::new(Err("no login".into())),
+            ConnectionRuntime {
+                preparation: Some(preparation),
+                ..Default::default()
+            },
+            fatal,
+        ));
+        let shutdown = relay.quiesce_shutdown.clone();
+        let abort_handler = handler.abort_handle();
+        let teardown = mj_core::runtime::spawn(async move {
+            shutdown.wait_for_accepted().await;
+            abort_handler.abort();
+        });
+        let (read, mut writer) = client.into_split();
+        let mut reader = BufReader::new(read);
+        let answer = request(
+            &mut reader,
+            &mut writer,
+            "quiesce",
+            RelayRequest::RequestQuiesce {
+                operation: "operation".into(),
+                checkout: root.path().into(),
+                child_sessions: vec![],
+                barrier_command_id: "barrier-1".into(),
+                expected: cut,
+            },
+        )
+        .await;
+        assert!(matches!(
+            answer.body,
+            RelayResponseBody::Ok {
+                payload: RelayResponsePayload::QuiesceAccepted
+            }
+        ));
+        relay.quiesce_shutdown.wait_until_replies_delivered().await;
+        assert!(relay.quiesce_shutdown.accepted_request().is_some());
+        if let Some(coordinator) = coordinator {
+            assert!(coordinator.await.unwrap().unwrap().is_some());
+        }
+        teardown.await.unwrap();
+        assert!(handler.await.unwrap_err().is_cancelled());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn quiescence_reply_guards_hold_polling_shutdown_and_do_not_signal_self() {
+        const CHILD: &str = "MJ_TEST_QUIESCE_REPLY_GUARD_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+            command.args(["--exact", "worker_runtime::unix::preparation_tests::quiescence_reply_guards_hold_polling_shutdown_and_do_not_signal_self", "--nocapture"]).env(CHILD, "1");
+            let output = mj_core::subprocess::run_with_input(&mut command, &[]).unwrap();
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        }
+        mj_core::subprocess::orphans::become_subreaper().unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let _owner = super::super::WorkerRootOwner::acquire(root.path()).unwrap();
+        super::super::record_startup_step(root.path(), "test");
+        let mut slot = crate::worker_stop::suspension::SuspendSignal::install(root.path()).unwrap();
+        let mut observed =
+            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::user_defined1()).unwrap();
+        let scope = mj_core::worker_suspend::SuspendCapture {
+            operation: "op".into(),
+            checkout: root.path().into(),
+            child_sessions: vec![],
+        };
+        mj_core::worker_suspend::write(root.path(), mj_core::worker_suspend::ACCEPTED, &scope)
+            .unwrap();
+        let shutdown = Arc::new(crate::runtime_event_channel::QuiesceShutdown::default());
+        let guard = shutdown.begin_reply();
+        let request = crate::worker_stop::suspension::request_with_gate(
+            root.path(),
+            "op",
+            root.path(),
+            vec![],
+            true,
+            false,
+            |_| {},
+        )
+        .unwrap()
+        .unwrap();
+        shutdown.record_accepted(request.clone());
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(100), observed.recv())
+                .await
+                .is_err()
+        );
+        assert!(
+            tokio::time::timeout(
+                std::time::Duration::from_millis(50),
+                wait_for_suspend_before_harness(&mut slot, &shutdown)
+            )
+            .await
+            .is_err()
+        );
+        assert!(
+            tokio::time::timeout(
+                std::time::Duration::from_millis(50),
+                wait_for_external_suspend(&mut slot, &shutdown)
+            )
+            .await
+            .is_err()
+        );
+        drop(guard);
+        assert_eq!(
+            wait_for_suspend_before_harness(&mut slot, &shutdown)
+                .await
+                .unwrap()
+                .operation,
+            "op"
+        );
+        assert!(
+            tokio::time::timeout(
+                std::time::Duration::from_millis(100),
+                wait_for_external_suspend(&mut slot, &shutdown)
+            )
+            .await
+            .is_err()
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
     async fn quiescence_accepts_a_live_cut_and_wakes_its_worker() {
         const CHILD: &str = "MJ_TEST_CUT_CHECKED_QUIESCE_CHILD";
         if std::env::var_os(CHILD).is_none() {
@@ -6706,6 +6984,7 @@ mod preparation_tests {
                     root.path(),
                     vec![],
                     true,
+                    false,
                     |v| fenced = v,
                 )
                 .is_err()

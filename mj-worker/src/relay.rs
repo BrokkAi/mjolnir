@@ -286,6 +286,8 @@ fn local_turn_belongs_to(turn: &LocalTurnReport, command_id: &str) -> bool {
 pub struct RelayCell {
     #[cfg(unix)]
     pub(crate) mutation_gate: Arc<crate::runtime_event_channel::QuiesceMutationGate>,
+    #[cfg(unix)]
+    pub(crate) quiesce_shutdown: Arc<crate::runtime_event_channel::QuiesceShutdown>,
     tx: Option<tokio::sync::mpsc::UnboundedSender<writer::WriterCommand>>,
     writer_thread: std::sync::Mutex<Option<std::thread::JoinHandle<()>>>,
     #[cfg_attr(not(unix), allow(dead_code))]
@@ -314,6 +316,8 @@ impl RelayCell {
         Self {
             #[cfg(unix)]
             mutation_gate: Default::default(),
+            #[cfg(unix)]
+            quiesce_shutdown: Default::default(),
             root,
             session_id,
             drain_gate,

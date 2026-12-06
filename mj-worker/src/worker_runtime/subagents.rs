@@ -3781,6 +3781,63 @@ mod tests {
         assert_eq!(pending.await.unwrap().unwrap().message, "{}");
     }
 
+    #[tokio::test]
+    async fn quiescence_preserves_in_process_utility_reply_after_daemon_completion() {
+        let root = tempfile::tempdir().unwrap();
+        let relay = Arc::new(crate::relay::RelayCell::new(
+            crate::relay::DurableRelay::open(
+                root.path(),
+                "018f9dd2-a3b4-7c8d-9000-123456789abc",
+                "test",
+            )
+            .unwrap(),
+        ));
+        let mut endpoint = SubagentEndpoint::open(root.path()).unwrap();
+        endpoint.relay = Some(relay.clone());
+        let mut updates = endpoint.generations();
+        let caller = endpoint.clone();
+        let pending = mj_core::runtime::spawn(async move {
+            caller
+                .execute(mj_core::subagent::SubagentToolAction::SubscribeGithub {
+                    target: "#42".into(),
+                })
+                .await
+        });
+        updates.changed().await.unwrap();
+        let id = endpoint.snapshot().0[0].request_id.clone();
+        endpoint.claim_requests(std::slice::from_ref(&id)).unwrap();
+        endpoint
+            .complete(SubagentToolResult {
+                request_id: id.clone(),
+                completed_at_ms: 1,
+                is_error: false,
+                message: "{}".into(),
+            })
+            .unwrap();
+        {
+            let _feed_guard = relay.mutation_gate.try_enter().unwrap();
+            endpoint
+                .acknowledge_replies(std::slice::from_ref(&id), false)
+                .unwrap();
+        }
+        relay.mutation_gate.state.lock().unwrap().quiesced = true;
+        assert_eq!(pending.await.unwrap().unwrap().message, "{}");
+        {
+            let state = endpoint.state.lock().unwrap();
+            assert!(!state.caller_acknowledged.contains(&id));
+            assert!(state.daemon_acknowledged.contains(&id));
+            assert!(endpoint.result_path(&id).exists());
+        }
+        use tokio::io::AsyncWriteExt;
+        let (mut client, server) = UnixStream::pair().unwrap();
+        let served = mj_core::runtime::spawn(serve_one(server, endpoint.clone()));
+        let mut body = serde_json::to_vec(&serde_json::json!({"acknowledge_result": id})).unwrap();
+        body.push(b'\n');
+        client.write_all(&body).await.unwrap();
+        assert!(served.await.unwrap().is_err());
+        assert!(endpoint.result_path(&id).exists());
+    }
+
     #[test]
     fn configure_codex_util_mcp_independent_registration() {
         use mj_core::{config::ExecutionPolicy, subagent::SubagentMcpRole};
@@ -7957,9 +8014,7 @@ async fn serve_one(stream: UnixStream, endpoint: SubagentEndpoint) -> Result<()>
     let request = match serde_json::from_str(&line).context("parse sub-agent request")? {
         SocketRequest::Tool(request) => request,
         SocketRequest::Acknowledge { acknowledge_result } => {
-            let _mutation_guard = endpoint.try_enter_quiesce_mutation()?;
             endpoint.acknowledge_replies(&[acknowledge_result], true)?;
-            drop(_mutation_guard);
             return write_reply(
                 &mut write,
                 SocketReply {

@@ -71,7 +71,16 @@ pub fn request(
     checkout: &Path,
     child_sessions: Vec<String>,
 ) -> Result<()> {
-    request_with_gate(root, operation, checkout, child_sessions, false, |_| {}).map(|_| ())
+    request_with_gate(
+        root,
+        operation,
+        checkout,
+        child_sessions,
+        false,
+        true,
+        |_| {},
+    )
+    .map(|_| ())
 }
 
 pub(crate) fn request_with_gate(
@@ -80,6 +89,7 @@ pub(crate) fn request_with_gate(
     checkout: &Path,
     child_sessions: Vec<String>,
     require_accepted_scope: bool,
+    wake: bool,
     mut set_quiesced: impl FnMut(bool),
 ) -> Result<Option<SuspendRequest>> {
     if wire::read::<SuspendReceipt>(root, wire::RECEIPT)?
@@ -120,7 +130,9 @@ pub(crate) fn request_with_gate(
             "persisted suspend request scope does not match accepted suspend"
         );
         set_quiesced(true);
-        wake_worker(&worker);
+        if wake {
+            wake_worker(&worker);
+        }
         existing
     } else {
         let request = SuspendRequest {
@@ -141,7 +153,11 @@ pub(crate) fn request_with_gate(
                 }
                 Ok(())
             },
-            || wake_worker(&worker),
+            || {
+                if wake {
+                    wake_worker(&worker);
+                }
+            },
         )?;
         request
     };
@@ -627,6 +643,7 @@ mod publication_tests {
                 root.path(),
                 vec![],
                 false,
+                true,
                 |closed| { state.quiesced = closed }
             )
             .is_err()

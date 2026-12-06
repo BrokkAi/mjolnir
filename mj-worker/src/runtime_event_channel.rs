@@ -234,3 +234,102 @@ mod tests {
         assert_eq!(gate.state.lock().unwrap().queued, 0);
     }
 }
+
+#[cfg(unix)]
+#[derive(Default)]
+pub(crate) struct QuiesceShutdown {
+    state: Mutex<QuiesceShutdownState>,
+    changed: Notify,
+}
+
+#[cfg(unix)]
+#[derive(Default)]
+struct QuiesceShutdownState {
+    pending_replies: usize,
+    accepted: Option<mj_core::worker_suspend::SuspendRequest>,
+}
+
+#[cfg(unix)]
+pub(crate) struct QuiesceReplyGuard(Arc<QuiesceShutdown>);
+
+#[cfg(unix)]
+impl Drop for QuiesceReplyGuard {
+    fn drop(&mut self) {
+        let mut state = self
+            .0
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.pending_replies -= 1;
+        if state.pending_replies == 0 {
+            self.0.changed.notify_waiters();
+        }
+    }
+}
+
+#[cfg(unix)]
+impl QuiesceShutdown {
+    pub(crate) fn begin_reply(self: &Arc<Self>) -> QuiesceReplyGuard {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .pending_replies += 1;
+        QuiesceReplyGuard(self.clone())
+    }
+    pub(crate) fn record_accepted(&self, request: mj_core::worker_suspend::SuspendRequest) {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .accepted
+            .get_or_insert(request);
+        self.changed.notify_waiters();
+    }
+    pub(crate) fn accepted_request(&self) -> Option<mj_core::worker_suspend::SuspendRequest> {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .accepted
+            .clone()
+    }
+    pub(crate) fn owns_request(&self, request: &mj_core::worker_suspend::SuspendRequest) -> bool {
+        self.accepted_request().is_some_and(|accepted| {
+            accepted.operation == request.operation && accepted.worker == request.worker
+        })
+    }
+    pub(crate) async fn wait_until_replies_delivered(&self) {
+        loop {
+            let changed = self.changed.notified();
+            tokio::pin!(changed);
+            changed.as_mut().enable();
+            if self
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .pending_replies
+                == 0
+            {
+                return;
+            }
+            changed.await;
+        }
+    }
+    pub(crate) async fn wait_for_accepted(&self) -> mj_core::worker_suspend::SuspendRequest {
+        loop {
+            let changed = self.changed.notified();
+            tokio::pin!(changed);
+            changed.as_mut().enable();
+            {
+                let state = self
+                    .state
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if state.pending_replies == 0
+                    && let Some(request) = &state.accepted
+                {
+                    return request.clone();
+                }
+            }
+            changed.await;
+        }
+    }
+}
