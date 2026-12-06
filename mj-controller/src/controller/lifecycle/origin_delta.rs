@@ -594,38 +594,40 @@ impl OriginDeltaSuspend {
         .try_into()
         .map_err(|_| anyhow::anyhow!("suspend record batch returned an unexpected count"))?;
         let accepted = decode_wire::<wire::AcceptedSuspend>(&root, wire::ACCEPTED, accepted)?;
+        let request =
+            decode_wire::<SuspendRequest>(&root, wire::REQUEST, request)?.filter(|request| {
+                accepted
+                    .as_ref()
+                    .is_some_and(|accepted| accepted.operation() == request.operation)
+            });
+        let request_recorded = request.is_some();
+        // Fail closed on any same-operation scope disagreement rather than
+        // discarding REQUEST: normal execution derives REQUEST from ACCEPTED,
+        // and failing closed avoids assuming whether an older worker acted on it.
         if let Some(scope) = accepted.as_ref().and_then(wire::AcceptedSuspend::scope) {
             ensure!(
                 scope.checkout == checkout_path,
                 "accepted suspend belongs to a different checkout"
             );
+            if let Some(request) = &request {
+                ensure!(
+                    scope.checkout == request.checkout,
+                    "accepted suspend request belongs to a different checkout"
+                );
+                ensure!(
+                    scope.matches_scope(&request.checkout, &request.child_sessions),
+                    "accepted suspend request belongs to different child sessions"
+                );
+            }
         }
-        let request =
-            decode_wire::<SuspendRequest>(&root, wire::REQUEST, request)?.filter(|request| {
-                let Some(accepted) = accepted.as_ref() else {
-                    return false;
-                };
-                if accepted.operation() != request.operation {
-                    return false;
-                }
-                let matches = match accepted.scope() {
-                    Some(scope) => scope.matches_scope(&request.checkout, &request.child_sessions),
-                    None => request.checkout == checkout_path,
-                };
-                if !matches {
-                    tracing::warn!(
-                        session_id,
-                        operation = %request.operation,
-                        "ignoring persisted suspend request whose scope does not match accepted suspend"
-                    );
-                }
-                matches
-            });
-        let request_recorded = request.is_some();
         let child_sessions =
             if let Some(scope) = accepted.as_ref().and_then(wire::AcceptedSuspend::scope) {
                 scope.child_sessions.clone()
             } else if let Some(request) = request {
+                ensure!(
+                    request.checkout == checkout_path,
+                    "accepted suspend request belongs to a different checkout"
+                );
                 // A stopped borrower can still have detached writers. Keep the
                 // scope of the original stop after its worker has exited.
                 request.child_sessions

@@ -7431,9 +7431,13 @@ async fn ssh_bare_origin_delta_quiescence_routes_all_wire_and_process_ops_throug
     persisted.operation = original_operation.clone();
     persisted.checkout = checkout.join("wrong");
     store_request(&persisted);
-    let reloaded = OriginDeltaSuspend::load(&controller, session_id, &fake).unwrap();
-    assert!(!reloaded.request_recorded());
-    assert!(reloaded.capture_scope().child_sessions.is_empty());
+    let error = OriginDeltaSuspend::load(&controller, session_id, &fake)
+        .err()
+        .unwrap();
+    assert!(
+        error.to_string().contains("different checkout"),
+        "{error:#}"
+    );
 
     let mut scope = attempt.capture_scope();
     scope.child_sessions = vec!["retained-child".into(), "other-child".into()];
@@ -7451,26 +7455,27 @@ async fn ssh_bare_origin_delta_quiescence_routes_all_wire_and_process_ops_throug
         reloaded.capture_scope().child_sessions,
         scope.child_sessions
     );
-    // A same-operation request with mismatched children or checkout is ignored
-    // rather than stranding Retry Suspend or cancellation on load.
+    // Same-operation scope disagreements fail closed for both scoped and legacy acceptances.
     persisted.child_sessions.pop();
     store_request(&persisted);
-    let reloaded = OriginDeltaSuspend::load(&controller, session_id, &fake).unwrap();
-    assert!(!reloaded.request_recorded());
-    assert_eq!(
-        reloaded.capture_scope().child_sessions,
-        scope.child_sessions
+    let error = OriginDeltaSuspend::load(&controller, session_id, &fake)
+        .err()
+        .unwrap();
+    assert!(
+        error.to_string().contains("different child sessions"),
+        "{error:#}"
     );
-    assert_eq!(reloaded.capture_scope().checkout, checkout);
     persisted.checkout = checkout.join("wrong");
     store_request(&persisted);
-    let reloaded = OriginDeltaSuspend::load(&controller, session_id, &fake).unwrap();
-    assert!(!reloaded.request_recorded());
-    assert_eq!(
-        reloaded.capture_scope().child_sessions,
-        scope.child_sessions
+    let error = OriginDeltaSuspend::load(&controller, session_id, &fake)
+        .err()
+        .unwrap();
+    assert!(
+        error
+            .to_string()
+            .contains("request belongs to a different checkout"),
+        "{error:#}"
     );
-    assert_eq!(reloaded.capture_scope().checkout, checkout);
     {
         let mut files = fake.files.lock().unwrap();
         files.remove(wire::REQUEST);
