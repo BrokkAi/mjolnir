@@ -85,6 +85,7 @@ pub(crate) fn quiesced_request(request: &RelayRequest) -> QuiescedRequest {
         | RelayRequest::DrainMailbox { .. }
         | RelayRequest::AckMailbox { .. }
         | RelayRequest::ReserveIdle { .. }
+        | RelayRequest::ReserveSuspendIdle { .. }
         | RelayRequest::InstallAttachment { .. }
         | RelayRequest::InstallFileAttachment { .. }
         | RelayRequest::InstallPromptContext { .. }

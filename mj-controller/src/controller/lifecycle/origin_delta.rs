@@ -601,6 +601,22 @@ impl OriginDeltaSuspend {
                     .is_some_and(|accepted| accepted.operation() == request.operation)
             });
         let request_recorded = request.is_some();
+        if let Some(scope) = accepted.as_ref().and_then(wire::AcceptedSuspend::scope) {
+            ensure!(
+                scope.checkout == checkout_path,
+                "accepted suspend belongs to a different checkout"
+            );
+            if let Some(request) = &request {
+                ensure!(
+                    scope.checkout == request.checkout,
+                    "accepted suspend request belongs to a different checkout"
+                );
+                ensure!(
+                    scope.matches_scope(&request.checkout, &request.child_sessions),
+                    "accepted suspend request belongs to different child sessions"
+                );
+            }
+        }
         let child_sessions = if let Some(request) = request {
             ensure!(
                 request.checkout == checkout_path,
@@ -610,10 +626,6 @@ impl OriginDeltaSuspend {
             // scope of the original stop after its worker has exited.
             request.child_sessions
         } else if let Some(scope) = accepted.as_ref().and_then(wire::AcceptedSuspend::scope) {
-            ensure!(
-                scope.checkout == checkout_path,
-                "accepted suspend belongs to a different checkout"
-            );
             scope.child_sessions.clone()
         } else {
             crate::database::environment_quiescence_session_ids(session_id)?

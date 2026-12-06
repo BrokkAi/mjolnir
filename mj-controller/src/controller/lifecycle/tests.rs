@@ -7408,6 +7408,10 @@ async fn ssh_bare_origin_delta_quiescence_routes_all_wire_and_process_ops_throug
             .unwrap()
             .insert(wire::REQUEST.into(), serde_json::to_vec(request).unwrap());
     };
+    fake.files.lock().unwrap().insert(
+        wire::ACCEPTED.into(),
+        serde_json::to_vec(&original_operation).unwrap(),
+    );
     persisted.child_sessions = vec!["stopped-borrower".into()];
     store_request(&persisted);
     let reloaded = OriginDeltaSuspend::load(&controller, session_id, &fake).unwrap();
@@ -7424,7 +7428,7 @@ async fn ssh_bare_origin_delta_quiescence_routes_all_wire_and_process_ops_throug
     assert!(!reloaded.request_recorded());
     assert!(reloaded.capture_scope().child_sessions.is_empty());
 
-    persisted.operation = original_operation;
+    persisted.operation = original_operation.clone();
     persisted.checkout = checkout.join("wrong");
     store_request(&persisted);
     let error = OriginDeltaSuspend::load(&controller, session_id, &fake)
@@ -7436,7 +7440,40 @@ async fn ssh_bare_origin_delta_quiescence_routes_all_wire_and_process_ops_throug
     );
 
     let mut scope = attempt.capture_scope();
-    scope.child_sessions = vec!["retained-child".into()];
+    scope.child_sessions = vec!["retained-child".into(), "other-child".into()];
+    persisted.operation = original_operation.clone();
+    persisted.checkout = checkout.clone();
+    persisted.child_sessions = vec!["other-child".into(), "retained-child".into()];
+    store_request(&persisted);
+    fake.files
+        .lock()
+        .unwrap()
+        .insert(wire::ACCEPTED.into(), serde_json::to_vec(&scope).unwrap());
+    let reloaded = OriginDeltaSuspend::load(&controller, session_id, &fake).unwrap();
+    assert_eq!(
+        reloaded.capture_scope().child_sessions,
+        persisted.child_sessions
+    );
+    persisted.child_sessions.pop();
+    store_request(&persisted);
+    let error = OriginDeltaSuspend::load(&controller, session_id, &fake)
+        .err()
+        .unwrap();
+    assert!(
+        error.to_string().contains("different child sessions"),
+        "{error:#}"
+    );
+    persisted.checkout = checkout.join("wrong");
+    store_request(&persisted);
+    let error = OriginDeltaSuspend::load(&controller, session_id, &fake)
+        .err()
+        .unwrap();
+    assert!(
+        error
+            .to_string()
+            .contains("request belongs to a different checkout"),
+        "{error:#}"
+    );
     {
         let mut files = fake.files.lock().unwrap();
         files.remove(wire::REQUEST);

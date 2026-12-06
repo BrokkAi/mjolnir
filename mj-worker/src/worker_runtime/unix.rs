@@ -4926,7 +4926,6 @@ pub(super) async fn serve_client_with_shared_credentials(
             if matches!(&envelope.request, RelayRequest::RequestQuiesce { .. }) {
                 let mut status = preparation.clone();
                 let mut status_open = status.is_some();
-                let mut monitor_peer = true;
                 let (snapshot, immediate, immediate_guard) = loop {
                     let changed = relay.mutation_gate.changed.notified();
                     tokio::pin!(changed);
@@ -4970,10 +4969,10 @@ pub(super) async fn serve_client_with_shared_credentials(
                         PreparationQuiesce::DrainMore => {
                             tokio::select! {
                                 () = &mut changed => {},
-                                input = reader.fill_buf(), if monitor_peer => match input {
+                                input = reader.fill_buf() => match input {
                                     Ok([]) => return Ok(()),
                                     Err(error) => return Err(error.into()),
-                                    Ok(_) => monitor_peer = false,
+                                    Ok(_) => bail!("protocol error: received a request before the request_quiesce response"),
                                 },
                                 result = async { status.as_mut().expect("guarded preparation watch").changed().await }, if status_open => {
                                     if result.is_err() { status_open = false; }
@@ -4992,7 +4991,7 @@ pub(super) async fn serve_client_with_shared_credentials(
                             input = reader.fill_buf() => match input {
                                 Ok([]) => return Ok(()),
                                 Err(error) => return Err(error.into()),
-                                Ok(_) => response.await,
+                                Ok(_) => bail!("protocol error: received a request before the request_quiesce response"),
                             },
                         };
                         answer.unwrap_or_else(|_| (compaction_error(RelayErrorCode::Internal, "quiesce coordinator stopped"), None))
@@ -6751,6 +6750,108 @@ mod preparation_tests {
     }
 
     #[tokio::test]
+    async fn quiescence_pipelined_input_cancels_draining_in_both_paths() {
+        for running in [false, true] {
+            let root = tempfile::tempdir().unwrap();
+            let relay = test_relay(root.path());
+            let cut = relay
+                .write(|state| crate::relay::test_support::ready_checkpoint(state, "barrier-1"))
+                .await;
+            let mutation = relay.mutation_gate.try_enter().unwrap();
+            let (quiesce, pending) = mpsc::unbounded_channel();
+            let (commands, _command_rx) = mpsc::channel(1);
+            let mut coordinator = None;
+            let snapshot = if running {
+                let (events, received) = crate::runtime_event_channel::channel(4);
+                let (_wake, wakes) = mpsc::channel(1);
+                let shells = crate::user_shell::UserShellRegistry::new(
+                    root.path().into(),
+                    BTreeMap::new(),
+                    events,
+                );
+                coordinator = Some(mj_core::runtime::spawn(run_relay_coordinator_with_quiesce(
+                    relay.clone(),
+                    received,
+                    wakes,
+                    commands.clone(),
+                    shells,
+                    TaskMonitors::default(),
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    Some(pending),
+                    CancellationToken::new(),
+                )));
+                PreparationSnapshot {
+                    state: Some(mj_core::relay::HarnessPreparation::Started),
+                    services: Some(Arc::new(PreparedConnectionServices {
+                        commands,
+                        reviewer: Arc::new(ReviewCapture {
+                            session_id: "test".into(),
+                            cwd: root.path().into(),
+                            additional_directories: vec![],
+                            primary_relay: relay.clone(),
+                            operation: tokio::sync::Mutex::new(()),
+                        }),
+                        subagents: None,
+                        quiesce,
+                    })),
+                    step_deadline: None,
+                }
+            } else {
+                PreparationSnapshot::default()
+            };
+            let (_tx, preparation) = watch::channel(snapshot);
+            let (mut client, server) = UnixStream::pair().unwrap();
+            let (wake, _wakes) = mpsc::channel(1);
+            let (fatal, _fatal) = mpsc::channel(1);
+            let handler = mj_core::runtime::spawn(serve_client_with_shared_credentials(
+                server,
+                relay.clone(),
+                wake,
+                SharedCredentials::new(Err("no login".into())),
+                ConnectionRuntime {
+                    preparation: Some(preparation),
+                    ..Default::default()
+                },
+                fatal,
+            ));
+            let envelope = RelayRequestEnvelope {
+                request_id: "quiesce".into(),
+                protocol_version: mj_core::relay::RELAY_PROTOCOL_VERSION,
+                request: RelayRequest::RequestQuiesce {
+                    operation: "operation".into(),
+                    checkout: root.path().into(),
+                    child_sessions: vec![],
+                    barrier_command_id: "barrier-1".into(),
+                    expected: cut,
+                },
+            };
+            let mut encoded = serde_json::to_vec(&envelope).unwrap();
+            encoded.extend_from_slice(b"\n{}\n");
+            client.write_all(&encoded).await.unwrap();
+            drop(client);
+            let error = tokio::time::timeout(Duration::from_secs(2), handler)
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap_err();
+            assert!(format!("{error:#}").contains("before the request_quiesce response"));
+            drop(mutation);
+            if let Some(coordinator) = coordinator {
+                // The closed reply receiver must not permit a delayed stop.
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                coordinator.abort();
+                let _ = coordinator.await;
+            }
+            assert!(!root.path().join(mj_core::worker_suspend::REQUEST).exists());
+            assert!(relay.quiesce_shutdown.accepted_request().is_none());
+        }
+    }
+
+    #[tokio::test]
     async fn quiescence_closed_admission_rejects_socket_without_stop_request() {
         let root = tempfile::tempdir().unwrap();
         let relay = test_relay(root.path());
@@ -7351,6 +7452,9 @@ mod preparation_tests {
             peer,
             RelayRequest::ReserveIdle {
                 command_id: "new-reservation".into(),
+            },
+            RelayRequest::ReserveSuspendIdle {
+                command_id: "new-suspend-reservation".into(),
             },
             RelayRequest::UpdateCommandRetention {
                 operation_id: Some("new-operation".into()),

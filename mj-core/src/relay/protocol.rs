@@ -1911,7 +1911,7 @@ mod project_memory_wire_tests {
     }
 
     #[test]
-    fn quiescence_request_requires_protocol_106() {
+    fn quiescence_request_requires_protocol_107() {
         use super::*;
         let request = RelayRequest::RequestQuiesce {
             operation: "operation".into(),
@@ -1923,8 +1923,8 @@ mod project_memory_wire_tests {
                 digest: "digest".into(),
             },
         };
-        assert!(!request.supported_at(105));
-        assert!(request.supported_at(106));
+        assert!(!request.supported_at(106));
+        assert!(request.supported_at(107));
         let encoded = serde_json::to_vec(&request).unwrap();
         assert_eq!(
             serde_json::from_slice::<RelayRequest>(&encoded).unwrap(),

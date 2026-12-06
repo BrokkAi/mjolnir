@@ -952,11 +952,8 @@ fn verify_origin_delta_capture_scope(
                 capture.checkout == scope.checkout,
                 "capture worker belongs to a different checkout"
             );
-            let children: std::collections::BTreeSet<_> = capture.child_sessions.iter().collect();
-            let accepted_children: std::collections::BTreeSet<_> =
-                scope.child_sessions.iter().collect();
             ensure!(
-                children == accepted_children,
+                scope.matches_scope(&capture.checkout, &capture.child_sessions),
                 "capture worker belongs to different child sessions"
             );
         }

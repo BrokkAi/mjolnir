@@ -20,6 +20,19 @@ pub struct SuspendCapture {
     pub child_sessions: Vec<String>,
 }
 
+impl SuspendCapture {
+    pub fn matches_scope(&self, checkout: &Path, child_sessions: &[String]) -> bool {
+        self.checkout == checkout
+            && self
+                .child_sessions
+                .iter()
+                .collect::<std::collections::BTreeSet<_>>()
+                == child_sessions
+                    .iter()
+                    .collect::<std::collections::BTreeSet<_>>()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum AcceptedSuspend {
@@ -161,5 +174,17 @@ mod accepted_suspend_tests {
         let legacy: AcceptedSuspend = serde_json::from_str("\"old\"").unwrap();
         assert_eq!(legacy.operation(), "old");
         assert!(legacy.scope().is_none());
+    }
+
+    #[test]
+    fn suspend_scope_matches_checkout_and_unordered_children() {
+        let scope = SuspendCapture {
+            operation: "op".into(),
+            checkout: "/checkout".into(),
+            child_sessions: vec!["a".into(), "b".into()],
+        };
+        assert!(scope.matches_scope(Path::new("/checkout"), &["b".into(), "a".into()]));
+        assert!(!scope.matches_scope(Path::new("/other"), &["a".into(), "b".into()]));
+        assert!(!scope.matches_scope(Path::new("/checkout"), &["a".into()]));
     }
 }
