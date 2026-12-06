@@ -2430,6 +2430,36 @@ async fn wait_for_suspend_signal(
     std::future::pending().await
 }
 
+async fn finish_accepted_suspend(
+    relay: &RelayCell,
+    client_task: tokio::task::JoinHandle<Result<()>>,
+    root: PathBuf,
+    session_id: String,
+    request: mj_core::worker_suspend::SuspendRequest,
+) -> Result<()> {
+    let request = relay
+        .quiesce_shutdown
+        .close_and_wait()
+        .await
+        .unwrap_or(request);
+    client_task.abort();
+    let _ = client_task.await;
+    let flush_error = relay
+        .write(|relay| relay.flush_for_clean_shutdown())
+        .await
+        .err()
+        .map(|error| format!("flush relay state before suspend: {error:#}"));
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    {
+        crate::worker_stop::suspension::finish(root, session_id, request, flush_error).await
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    {
+        let _ = (root, session_id, request, flush_error);
+        unreachable!("unsupported suspend")
+    }
+}
+
 pub async fn run_daemon(root: PathBuf, config: WorkerLaunchConfig) -> Result<()> {
     let owner = super::WorkerRootOwner::acquire(&root)?;
     run_daemon_owned(&owner, config).await
@@ -2760,17 +2790,6 @@ pub async fn run_daemon_owned(
     let mut suspend_signal = ();
     let mut suspend_request = None;
     let suspend_session_id = config.session_id.clone();
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
-    use crate::worker_stop::suspension::finish as finish_suspend;
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-    async fn finish_suspend(
-        _: PathBuf,
-        _: String,
-        _: mj_core::worker_suspend::SuspendRequest,
-        _: Option<String>,
-    ) -> Result<()> {
-        unreachable!("unsupported suspend signal is always pending")
-    }
 
     let shared_subagents = SharedSubagents::new(Some(presence.clone()));
     let initial_step = "login-resolve";
@@ -2857,15 +2876,10 @@ pub async fn run_daemon_owned(
         request = wait_for_suspend_before_harness(&mut suspend_signal, &relay.quiesce_shutdown) => {
             let request = request?;
             stop_preparation(&preparation_cancel, &mut prep_task).await;
-            relay.quiesce_shutdown.wait_until_replies_delivered().await;
-            client_task.abort();
-            let _ = client_task.await;
-            let flush_error = relay.write(|relay| relay.flush_for_clean_shutdown()).await
-                .err()
-                .map(|error| format!("flush relay state before suspend: {error:#}"));
-            return finish_suspend(root, suspend_session_id, request, flush_error).await;
+            return finish_accepted_suspend(&relay, client_task, root, suspend_session_id, request).await;
         }
         fatal = fatal_rx.recv() => {
+            relay.quiesce_shutdown.close();
             stop_preparation(&preparation_cancel, &mut prep_task).await;
             client_task.abort();
             return Err(fatal.unwrap_or_else(|| anyhow::anyhow!("relay failure report was lost"))
@@ -2880,6 +2894,7 @@ pub async fn run_daemon_owned(
             return Err(error);
         }
         _ = &mut ctrl_c => {
+            relay.quiesce_shutdown.close();
             stop_preparation(&preparation_cancel, &mut prep_task).await;
             client_task.abort();
             let _ = client_task.await;
@@ -2887,6 +2902,7 @@ pub async fn run_daemon_owned(
             return Ok(());
         }
         _ = terminate.recv() => {
+            relay.quiesce_shutdown.close();
             stop_preparation(&preparation_cancel, &mut prep_task).await;
             client_task.abort();
             let _ = client_task.await;
@@ -2898,25 +2914,22 @@ pub async fn run_daemon_owned(
     let running_harness = match preparation_outcome {
         Ok(PreparationOutcome::Started(running)) => *running,
         Ok(PreparationOutcome::Failed(error)) => {
+            if let Some(request) = relay.quiesce_shutdown.close_and_wait().await {
+                return finish_accepted_suspend(
+                    &relay,
+                    client_task,
+                    root,
+                    suspend_session_id,
+                    request,
+                )
+                .await;
+            }
             let message = format!("{error:#}");
             relay.write(move |durable| {
                 if let Some((operation_id, store_id)) = durable.committed_reload_operation()
                     && let Err(persist_error) = durable.mark_in_place_harness_failed_after_commit(&operation_id, &store_id, message)
                 { tracing::warn!(%persist_error, "could not persist committed reload preparation failure"); }
             }).await;
-            relay.quiesce_shutdown.wait_until_replies_delivered().await;
-            if let Some(request) = relay.quiesce_shutdown.accepted_request() {
-                client_task.abort();
-                let _ = client_task.await;
-                let flush_error = relay
-                    .write(|relay| relay.flush_for_clean_shutdown())
-                    .await
-                    .err()
-                    .map(|error| format!("flush relay state before suspend: {error:#}"));
-                return finish_suspend(root, suspend_session_id, request, flush_error).await;
-            }
-            // The exit record carries the typed failure, so the daemon stops
-            // restarting this harness and reports why it could not start.
             client_task.abort();
             return Err(error);
         }
@@ -2930,15 +2943,10 @@ pub async fn run_daemon_owned(
             tokio::select! {
                 request = wait_for_suspend_before_harness(&mut suspend_signal, &relay.quiesce_shutdown) => {
                     let request = request?;
-                    relay.quiesce_shutdown.wait_until_replies_delivered().await;
-                    client_task.abort();
-                    let _ = client_task.await;
-                    let flush_error = relay.write(|relay| relay.flush_for_clean_shutdown()).await
-                        .err()
-                        .map(|error| format!("flush relay state before suspend: {error:#}"));
-                    return finish_suspend(root, suspend_session_id, request, flush_error).await;
+                    return finish_accepted_suspend(&relay, client_task, root, suspend_session_id, request).await;
                 }
                 fatal = fatal_rx.recv() => {
+                    relay.quiesce_shutdown.close();
                     client_task.abort();
                     return Err(fatal.unwrap_or_else(|| anyhow::anyhow!("relay failure report was lost"))
                         .context("relay durable state became unwritable"));
@@ -2951,12 +2959,14 @@ pub async fn run_daemon_owned(
                     return Err(error);
                 }
                 _ = &mut ctrl_c => {
+                    relay.quiesce_shutdown.close();
                     client_task.abort();
                     let _ = client_task.await;
                     relay.write(|relay| relay.flush_for_clean_shutdown()).await?;
                     return Ok(());
                 }
                 _ = terminate.recv() => {
+                    relay.quiesce_shutdown.close();
                     client_task.abort();
                     let _ = client_task.await;
                     relay.write(|relay| relay.flush_for_clean_shutdown()).await?;
@@ -2965,6 +2975,16 @@ pub async fn run_daemon_owned(
             }
         }
         Err(error) => {
+            if let Some(request) = relay.quiesce_shutdown.close_and_wait().await {
+                return finish_accepted_suspend(
+                    &relay,
+                    client_task,
+                    root,
+                    suspend_session_id,
+                    request,
+                )
+                .await;
+            }
             client_task.abort();
             return Err(anyhow::anyhow!("harness preparation task stopped: {error}"));
         }
@@ -2989,6 +3009,7 @@ pub async fn run_daemon_owned(
     let acp_result = async {
         let acp_join = tokio::select! {
             fatal = fatal_rx.recv() => {
+                relay.quiesce_shutdown.close();
                 let error = fatal
                     .unwrap_or_else(|| anyhow::anyhow!("relay failure report was lost"));
                 stop_failed_coordinator(&mut event_task).await;
@@ -3060,12 +3081,14 @@ pub async fn run_daemon_owned(
                 None
             }
             _ = &mut ctrl_c => {
+                relay.quiesce_shutdown.close();
                 acp_shutdown.cancel();
                 stop_failed_coordinator(&mut event_task).await;
                 let _ = acp_task.await;
                 None
             }
             _ = terminate.recv() => {
+                relay.quiesce_shutdown.close();
                 acp_shutdown.cancel();
                 stop_failed_coordinator(&mut event_task).await;
                 let _ = acp_task.await;
@@ -3108,17 +3131,14 @@ pub async fn run_daemon_owned(
         task.abort();
     }
     if let Some(request) = suspend_request {
-        relay.quiesce_shutdown.wait_until_replies_delivered().await;
-        client_task.abort();
-        let _ = client_task.await;
-        let flush_error = relay
-            .write(|relay| relay.flush_for_clean_shutdown())
-            .await
-            .err()
-            .map(|error| format!("flush relay state before suspend: {error:#}"));
-        return finish_suspend(root, suspend_session_id, request, flush_error).await;
+        return finish_accepted_suspend(&relay, client_task, root, suspend_session_id, request)
+            .await;
     }
     if !closed {
+        if let Some(request) = relay.quiesce_shutdown.close_and_wait().await {
+            return finish_accepted_suspend(&relay, client_task, root, suspend_session_id, request)
+                .await;
+        }
         // Includes a harness that did not open its session: the coordinator's
         // typed startup failure ends the worker and reaches the exit record.
         client_task.abort();
@@ -3138,6 +3158,7 @@ pub async fn run_daemon_owned(
     // checkpoint. Harness-only operations are rejected.
     tokio::select! {
         fatal = fatal_rx.recv() => {
+            relay.quiesce_shutdown.close();
             client_task.abort();
             Err(fatal.unwrap_or_else(|| anyhow::anyhow!("relay failure report was lost"))
                 .context("relay durable state became unwritable"))
@@ -3150,12 +3171,14 @@ pub async fn run_daemon_owned(
             Err(error)
         }
         _ = &mut ctrl_c => {
+            relay.quiesce_shutdown.close();
             client_task.abort();
             let _ = client_task.await;
             relay.write(|relay| relay.flush_for_clean_shutdown()).await?;
             Ok(())
         }
         _ = terminate.recv() => {
+            relay.quiesce_shutdown.close();
             client_task.abort();
             let _ = client_task.await;
             relay.write(|relay| relay.flush_for_clean_shutdown()).await?;
@@ -4918,7 +4941,9 @@ pub(super) async fn serve_client_with_shared_credentials(
                             if !state.is_quiesced() && mutation.in_flight != 0 {
                                 return PreparationQuiesce::DrainMore;
                             }
-                            let reply_guard = shutdown.begin_reply();
+                            let Some(reply_guard) = shutdown.try_begin_reply() else {
+                                return PreparationQuiesce::Answer(snapshot, Box::new(Some(compaction_error(RelayErrorCode::InvalidState, "worker is shutting down"))), None);
+                            };
                             let mut fenced = false;
                             let (response, stop) = accept_quiesce(state, request, |closed| {
                                 mutation.quiesced = closed;
@@ -6616,6 +6641,48 @@ mod preparation_tests {
         let _ = server.await;
     }
 
+    #[tokio::test]
+    async fn quiescence_closed_admission_rejects_socket_without_stop_request() {
+        let root = tempfile::tempdir().unwrap();
+        let relay = test_relay(root.path());
+        let cut = relay
+            .write(|state| crate::relay::test_support::ready_checkpoint(state, "barrier-1"))
+            .await;
+        assert!(relay.quiesce_shutdown.close_and_wait().await.is_none());
+        let (client, server) = UnixStream::pair().unwrap();
+        let (wake, _wakes) = mpsc::channel(1);
+        let (fatal, _fatal) = mpsc::channel(1);
+        let handler = mj_core::runtime::spawn(serve_client_with_shared_credentials(
+            server,
+            relay.clone(),
+            wake,
+            SharedCredentials::new(Err("no login".into())),
+            ConnectionRuntime::default(),
+            fatal,
+        ));
+        let (read, mut writer) = client.into_split();
+        let mut reader = BufReader::new(read);
+        let answer = request(
+            &mut reader,
+            &mut writer,
+            "quiesce",
+            RelayRequest::RequestQuiesce {
+                operation: "operation".into(),
+                checkout: root.path().into(),
+                child_sessions: vec![],
+                barrier_command_id: "barrier-1".into(),
+                expected: cut,
+            },
+        )
+        .await;
+        assert!(
+            matches!(answer.body, RelayResponseBody::Error { error: RelayProtocolError { code: RelayErrorCode::InvalidState, ref message, .. } } if message == "worker is shutting down")
+        );
+        assert!(!root.path().join(mj_core::worker_suspend::REQUEST).exists());
+        writer.shutdown().await.unwrap();
+        handler.await.unwrap().unwrap();
+    }
+
     #[cfg(target_os = "linux")]
     #[tokio::test]
     async fn quiescence_backpressured_reply_releases_shutdown() {
@@ -6872,7 +6939,7 @@ mod preparation_tests {
         mj_core::worker_suspend::write(root.path(), mj_core::worker_suspend::ACCEPTED, &scope)
             .unwrap();
         let shutdown = Arc::new(crate::runtime_event_channel::QuiesceShutdown::default());
-        let guard = shutdown.begin_reply();
+        let guard = shutdown.try_begin_reply().unwrap();
         let request = crate::worker_stop::suspension::request_with_gate(
             root.path(),
             "op",

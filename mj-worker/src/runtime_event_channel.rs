@@ -245,6 +245,7 @@ pub(crate) struct QuiesceShutdown {
 #[cfg(unix)]
 #[derive(Default)]
 struct QuiesceShutdownState {
+    closed: bool,
     pending_replies: usize,
     accepted: Option<mj_core::worker_suspend::SuspendRequest>,
 }
@@ -269,12 +270,41 @@ impl Drop for QuiesceReplyGuard {
 
 #[cfg(unix)]
 impl QuiesceShutdown {
-    pub(crate) fn begin_reply(self: &Arc<Self>) -> QuiesceReplyGuard {
+    pub(crate) fn try_begin_reply(self: &Arc<Self>) -> Option<QuiesceReplyGuard> {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if state.closed {
+            return None;
+        }
+        state.pending_replies += 1;
+        Some(QuiesceReplyGuard(self.clone()))
+    }
+    pub(crate) fn close(&self) {
         self.state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .pending_replies += 1;
-        QuiesceReplyGuard(self.clone())
+            .closed = true;
+        self.changed.notify_waiters();
+    }
+    pub(crate) async fn close_and_wait(&self) -> Option<mj_core::worker_suspend::SuspendRequest> {
+        self.close();
+        loop {
+            let changed = self.changed.notified();
+            tokio::pin!(changed);
+            changed.as_mut().enable();
+            {
+                let state = self
+                    .state
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if state.pending_replies == 0 {
+                    return state.accepted.clone();
+                }
+            }
+            changed.await;
+        }
     }
     pub(crate) fn record_accepted(&self, request: mj_core::worker_suspend::SuspendRequest) {
         self.state
@@ -331,5 +361,41 @@ impl QuiesceShutdown {
             }
             changed.await;
         }
+    }
+}
+
+#[cfg(all(test, unix))]
+mod quiesce_shutdown_tests {
+    use super::*;
+    use mj_core::worker_suspend::{SuspendRequest, WorkerIdentity};
+    use std::time::Duration;
+
+    #[tokio::test]
+    async fn quiescence_close_waits_for_admitted_reply_and_seals_admission() {
+        let shutdown = Arc::new(QuiesceShutdown::default());
+        let guard = shutdown.try_begin_reply().unwrap();
+        let owner = shutdown.clone();
+        let mut closing = mj_core::runtime::spawn(async move { owner.close_and_wait().await });
+        assert!(
+            tokio::time::timeout(Duration::from_millis(50), &mut closing)
+                .await
+                .is_err()
+        );
+        assert!(shutdown.try_begin_reply().is_none());
+        let request = SuspendRequest {
+            operation: "op".into(),
+            worker: WorkerIdentity { pid: 42, start: 1 },
+            checkout: "/checkout".into(),
+            child_sessions: vec!["child".into()],
+        };
+        shutdown.record_accepted(request.clone());
+        assert!(!closing.is_finished());
+        drop(guard);
+        let accepted = closing.await.unwrap().unwrap();
+        assert_eq!(accepted.operation, request.operation);
+        assert_eq!(accepted.worker, request.worker);
+        assert_eq!(accepted.checkout, request.checkout);
+        assert_eq!(accepted.child_sessions, request.child_sessions);
+        assert!(shutdown.try_begin_reply().is_none());
     }
 }

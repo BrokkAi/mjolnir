@@ -644,10 +644,13 @@ pub(super) fn run_relay_coordinator_with_quiesce(
                             let attempt = if request.reply.is_closed() || exited.is_cancelled() {
                                 None
                             } else {
-                                let guard = shutdown.begin_reply();
-                                let attempt = try_accept_quiesce(relay, &owned_gate, &owned_mutation_gate, request.request.clone());
-                                if let QuiesceAttempt::Answer(_, Some(stop)) = &attempt { shutdown.record_accepted(stop.clone()); }
-                                Some((attempt, guard))
+                                if let Some(guard) = shutdown.try_begin_reply() {
+                                    let attempt = try_accept_quiesce(relay, &owned_gate, &owned_mutation_gate, request.request.clone());
+                                    if let QuiesceAttempt::Answer(_, Some(stop)) = &attempt { shutdown.record_accepted(stop.clone()); }
+                                    Some((attempt, Some(guard)))
+                                } else {
+                                    Some((QuiesceAttempt::Answer(Box::new(compaction_error(RelayErrorCode::InvalidState, "worker is shutting down")), None), None))
+                                }
                             };
                             (attempt, request)
                         }).await;
@@ -655,14 +658,15 @@ pub(super) fn run_relay_coordinator_with_quiesce(
                         match attempt {
                             None => break,
                             Some((QuiesceAttempt::Answer(answer, accepted), guard)) => {
-                                let _ = request.reply.send((*answer, Some(guard)));
+                                let _ = request.reply.send((*answer, guard));
                                 if let Some(accepted) = accepted {
                                     verdict_tasks.shutdown().await;
                                     return Ok(Some(accepted));
                                 }
                                 break;
                             }
-                            Some((QuiesceAttempt::DrainMore, _guard)) => {
+                            Some((QuiesceAttempt::DrainMore, guard)) => {
+                                drop(guard);
                                 tokio::select! {
                                     biased;
                                     () = acp_exited.cancelled() => break,
