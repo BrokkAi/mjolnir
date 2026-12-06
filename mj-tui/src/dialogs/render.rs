@@ -1664,7 +1664,7 @@ pub(crate) fn confirmation_body(
                 lines.push(Line::raw(
                     "Some untracked files could not be read to verify their contents.",
                 ));
-                lines.push(Line::raw("Confirming discards all untracked files in this checkout (including any changed since preflight) while saving your Git checkpoint."));
+                lines.push(Line::raw("Confirming discards all untracked files across this session (all repositories, linked worktrees, and files changed since preflight) while saving your Git checkpoint."));
             }
             if *confirming_history_only {
                 lines.push(Line::raw(

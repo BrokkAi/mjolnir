@@ -624,9 +624,6 @@ impl RuntimeState {
                         }
                         #[cfg(all(test, unix))]
                         super::tests::suspend_before_enqueue_test_hook().await;
-                        if fresh_admission && let Some(reservation) = &mut held_reservation {
-                            reservation.confirm_idle().await?;
-                        }
                         let _startup_enqueue = state.startup_enqueue.lock().await;
                         if fresh_admission
                             && state.has_pending_startup_work(&session_id).await? {
@@ -645,6 +642,9 @@ impl RuntimeState {
                         } else {
                             None
                         };
+                        if fresh_admission && let Some(reservation) = &mut held_reservation {
+                            reservation.confirm_idle().await?;
+                        }
                         let accepted_record = state
                             .persist_suspension_intent(&session_id, Some(&consent), accepted_origins, fresh_admission, resume_with_parent)
                             .await?;

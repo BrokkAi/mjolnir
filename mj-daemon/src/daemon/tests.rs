@@ -22503,8 +22503,12 @@ async fn atomic_suspend_stand_in_case(name: &'static str, scenario: &str) {
             .await
             .unwrap();
         assert!(held.load(Ordering::SeqCst));
-        spoiled.store(true, Ordering::SeqCst);
+        let startup_hold = state.startup_enqueue.lock().await;
         resume.notify_one();
+        tokio::task::yield_now().await;
+        tokio::task::yield_now().await;
+        spoiled.store(true, Ordering::SeqCst);
+        drop(startup_hold);
     }
     if scenario == "closing" {
         tokio::time::timeout(Duration::from_secs(10), reached.notified())

@@ -3336,7 +3336,7 @@ fn suspend_unreadable_requires_discard_all_confirmation() {
     assert!(
         drawn(&mut dashboard, 120, 30)
             .join(" ")
-            .contains("Confirming discards all untracked")
+            .contains("Confirming discards all untracked files across this session")
     );
     let Mode::Confirm(dialog) = &dashboard.mode else {
         panic!()

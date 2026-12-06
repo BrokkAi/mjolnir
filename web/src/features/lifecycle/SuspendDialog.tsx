@@ -331,7 +331,7 @@ export function SuspendDialog({
                     )}
                   </div>
                 )}
-                {discardAll && <p className="text-xs text-danger">Some untracked files could not be read, so their contents cannot be verified before discarding. Suspending requires discarding all untracked files in this checkout, including files changed or added since this check.</p>}
+                {discardAll && <p className="text-xs text-danger">Some untracked files could not be read, so their contents cannot be verified before discarding. Suspending requires discarding all untracked files across this session (all repositories and linked worktrees), including files changed or added since this check.</p>}
                 {needsUntracked && (
                   <label className="mt-1 flex items-start gap-2 rounded-lg bg-danger/5 p-2 text-xs text-fg">
                     <input
@@ -343,7 +343,7 @@ export function SuspendDialog({
                     />
                     <span>
                       {discardAll
-                        ? 'I understand all untracked files, nested repositories, stashes and keep files in this checkout, including unreadable or newly changed files, will be discarded.'
+                        ? 'I understand all untracked files, nested repositories, stashes and keep files across this session (all repositories and linked worktrees), including unreadable or newly changed files, will be discarded.'
                         : 'I understand these untracked files, nested repositories, stashes and keep files will be discarded.'}
                     </span>
                   </label>

@@ -274,7 +274,8 @@ describe('Session lifecycle dialogs', () => {
     await screen.findByText('scratch.txt (unreadable)');
     expect(screen.getByText('scratch.txt (nested repository, unreadable)')).toBeInTheDocument();
     expect(screen.getByText('.mj/keep/scratch.txt (unreadable)')).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('checkbox', { name: /all untracked files, nested repositories/ }));
+    expect(screen.getByText(/Suspending requires discarding all untracked files across this session \(all repositories and linked worktrees\)/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('checkbox', { name: /all untracked files, nested repositories, stashes and keep files across this session \(all repositories and linked worktrees\)/ }));
     fireEvent.click(screen.getByRole('checkbox', { name: /these Git operations will be aborted/ }));
     fireEvent.click(screen.getByRole('checkbox', { name: /Interrupt active work/ }));
     fireEvent.click(screen.getByRole('button', { name: 'Discard all untracked and suspend' }));
