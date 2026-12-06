@@ -6005,6 +6005,44 @@ mod preparation_tests {
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
     use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
 
+    #[test]
+    fn control_socket_mode_and_long_path_guard_cleanup() {
+        use std::os::unix::fs::PermissionsExt;
+        const CHILD: &str = "MJ_SOCKET_GUARD_TEST_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+            command.args(["--exact", "worker_runtime::unix::preparation_tests::control_socket_mode_and_long_path_guard_cleanup"]).env(CHILD, "1");
+            let output = mj_core::subprocess::run_with_input(&mut command, &[]).unwrap();
+            assert!(
+                output.status.success(),
+                "{} {}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        }
+        let temp = tempfile::tempdir().unwrap();
+        std::env::set_current_dir(temp.path()).unwrap();
+        std::fs::write("control.sock", b"keep").unwrap();
+        let mut root = temp.path().to_path_buf();
+        while root.as_os_str().len() < 200 {
+            root.push("nested-directory-component");
+        }
+        std::fs::create_dir_all(&root).unwrap();
+        let socket = root.join("control.sock");
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let _enter = runtime.enter();
+        let (listener, guard) = publish_control_socket(&root, &socket).unwrap();
+        assert_eq!(
+            std::fs::metadata(&socket).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        drop(listener);
+        drop(guard);
+        assert!(!socket.exists());
+        assert_eq!(std::fs::read("control.sock").unwrap(), b"keep");
+    }
+
     type TestReader = BufReader<OwnedReadHalf>;
 
     fn test_relay(root: &std::path::Path) -> Arc<RelayCell> {

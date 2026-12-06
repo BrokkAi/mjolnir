@@ -116,3 +116,28 @@ fn a_proxy_exits_when_its_worker_dies_while_its_client_holds_stdin_open() {
     );
     drop(client_stdin);
 }
+
+#[test]
+fn proxy_stdin_eof_half_closes_worker_socket() {
+    let root = tempfile::tempdir().unwrap();
+    let listener = UnixListener::bind(root.path().join("control.sock")).unwrap();
+    let mut command = Command::new(env!("CARGO_BIN_EXE_mj-worker"));
+    command
+        .args(["worker", "proxy", "--root"])
+        .arg(root.path())
+        .env("MJ_DATA_DIR", root.path().join("data"))
+        .env("MJ_CONFIG_DIR", root.path().join("config"))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut proxy = ReapChild(command.spawn().unwrap());
+    let mut stdin = proxy.0.stdin.take().unwrap();
+    let mut worker = accept_within(&listener, ACCEPT_WAIT);
+    worker.set_read_timeout(Some(ACCEPT_WAIT)).unwrap();
+    stdin.write_all(b"request").unwrap();
+    let mut request = [0; 7];
+    worker.read_exact(&mut request).unwrap();
+    drop(stdin);
+    let mut byte = [0; 1];
+    assert_eq!(worker.read(&mut byte).unwrap(), 0);
+}
