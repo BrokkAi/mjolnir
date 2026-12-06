@@ -941,22 +941,7 @@ fn verify_origin_delta_capture_scope(
     let checkout = if let Some(capture) = launch.suspend_capture {
         // The caller holds the relay barrier. This worker serves that barrier
         // only after draining writers under its root lock.
-        let accepted: wire::AcceptedSuspend = wire::read(relay_root, wire::ACCEPTED)?
-            .context("managed clone capture has no accepted suspend operation")?;
-        ensure!(
-            capture.operation == accepted.operation(),
-            "capture worker belongs to a different suspend operation"
-        );
-        if let Some(scope) = accepted.scope() {
-            ensure!(
-                capture.checkout == scope.checkout,
-                "capture worker belongs to a different checkout"
-            );
-            ensure!(
-                scope.matches_scope(&capture.checkout, &capture.child_sessions),
-                "capture worker belongs to different child sessions"
-            );
-        }
+        wire::validate_capture_acceptance(relay_root, &capture)?;
         capture.checkout
     } else {
         // restart_worker_for_checkpoint can replace hel while retaining a

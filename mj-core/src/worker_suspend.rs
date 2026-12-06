@@ -56,6 +56,27 @@ impl AcceptedSuspend {
     }
 }
 
+/// Validate checkpoint-only capture before accessing its checkout or stopping writers.
+pub fn validate_capture_acceptance(root: &Path, capture: &SuspendCapture) -> Result<()> {
+    let accepted: AcceptedSuspend =
+        read(root, ACCEPTED)?.context("managed clone capture has no accepted suspend operation")?;
+    ensure!(
+        capture.operation == accepted.operation(),
+        "capture worker belongs to a different suspend operation"
+    );
+    if let Some(scope) = accepted.scope() {
+        ensure!(
+            capture.checkout == scope.checkout,
+            "capture worker belongs to a different checkout"
+        );
+        ensure!(
+            scope.matches_scope(&capture.checkout, &capture.child_sessions),
+            "capture worker belongs to different child sessions"
+        );
+    }
+    Ok(())
+}
+
 /// Validate the durable acceptance before stopping or acknowledging its receipt.
 pub fn validate_accepted_scope(
     root: &Path,
@@ -216,5 +237,29 @@ mod accepted_suspend_tests {
         assert!(scope.matches_scope(Path::new("/checkout"), &["b".into(), "a".into()]));
         assert!(!scope.matches_scope(Path::new("/other"), &["a".into(), "b".into()]));
         assert!(!scope.matches_scope(Path::new("/checkout"), &["a".into()]));
+    }
+
+    #[test]
+    fn capture_acceptance_supports_scoped_and_legacy_records() {
+        let root = tempfile::tempdir().unwrap();
+        let capture = SuspendCapture {
+            operation: "op".into(),
+            checkout: root.path().into(),
+            child_sessions: vec!["a".into(), "b".into()],
+        };
+        assert!(validate_capture_acceptance(root.path(), &capture).is_err());
+        write(root.path(), ACCEPTED, &capture).unwrap();
+        validate_capture_acceptance(root.path(), &capture).unwrap();
+        let mut other = capture.clone();
+        other.child_sessions.push("c".into());
+        assert!(validate_capture_acceptance(root.path(), &other).is_err());
+        other = capture.clone();
+        other.checkout = root.path().join("other");
+        assert!(validate_capture_acceptance(root.path(), &other).is_err());
+        other = capture.clone();
+        other.operation = "other".into();
+        assert!(validate_capture_acceptance(root.path(), &other).is_err());
+        write(root.path(), ACCEPTED, &"op").unwrap();
+        validate_capture_acceptance(root.path(), &capture).unwrap();
     }
 }

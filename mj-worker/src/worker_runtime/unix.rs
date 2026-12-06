@@ -2648,6 +2648,7 @@ pub async fn run_daemon_owned(
         && !durable_relay.sealed_by_close()
         && let Some(capture) = config.suspend_capture.take()
     {
+        mj_core::worker_suspend::validate_capture_acceptance(&root, &capture)?;
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         {
             super::record_startup_step(&root, "checkout-quiescence");
@@ -4917,21 +4918,21 @@ pub(super) async fn serve_client_with_shared_credentials(
                 write_logged_response(&mut writer, &response, &session_id, "incompatible").await?;
                 continue;
             }
-            let mut mutation_guard = if crate::relay::quiesced_request(&envelope.request) == crate::relay::QuiescedRequest::Mutate {
-                match relay.mutation_gate.try_enter() {
-                    Some(guard) => Some(guard),
-                    None => {
-                        let operation = envelope.request.method_name();
-                        let response = RelayResponseEnvelope {
-                            request_id: envelope.request_id,
-                            protocol_version: envelope.protocol_version,
-                            body: compaction_error(RelayErrorCode::InvalidState, "relay session is quiescing"),
-                        };
-                        write_logged_response(&mut writer, &response, &session_id, operation).await?;
-                        continue;
+            let mut mutation_guard = match crate::relay::quiesced_request(&envelope.request) {
+                class @ (crate::relay::QuiescedRequest::MutateHousekeeping | crate::relay::QuiescedRequest::MutateArchivedState) => {
+                    let spoil = class == crate::relay::QuiescedRequest::MutateArchivedState;
+                    match relay.admit_request_mutation(spoil).await {
+                        Ok(guard) => Some(guard),
+                        Err(body) => {
+                            let operation = envelope.request.method_name();
+                            let response = RelayResponseEnvelope { request_id: envelope.request_id, protocol_version: envelope.protocol_version, body: *body };
+                            write_logged_response(&mut writer, &response, &session_id, operation).await?;
+                            continue;
+                        }
                     }
                 }
-            } else { None };
+                _ => None,
+            };
             if matches!(envelope.request, RelayRequest::PrepareSync { .. } | RelayRequest::ReadSyncRange { .. } | RelayRequest::ReleaseSync { .. }) {
                 let operation = envelope.request.method_name();
                 let response = live_sync_response(&relay, envelope, &mut live_sync).await;
@@ -5469,7 +5470,6 @@ pub(super) async fn serve_client_with_shared_credentials(
                     Some(relay.write(move |relay| {
                         let _guard = guard;
                         if relay.is_quiesced() { return compaction_error(RelayErrorCode::InvalidState, "relay session is quiescing"); }
-                        if let Err(error) = relay.spoil_checkpoint_cut() { return compaction_error(RelayErrorCode::Internal, &format!("{error:#}")); }
                         guardian.complete(result);
                         RelayResponseBody::Ok { payload: RelayResponsePayload::GuardianRequestCompleted }
                     }).await)
@@ -5489,7 +5489,6 @@ pub(super) async fn serve_client_with_shared_credentials(
                 let body = relay.write(move |relay| {
                     let _guard = guard;
                     if relay.is_quiesced() { return compaction_error(RelayErrorCode::InvalidState, "relay session is quiescing"); }
-                    if let Err(error) = relay.spoil_checkpoint_cut() { return compaction_error(RelayErrorCode::Internal, &format!("{error:#}")); }
                     history.complete(result);
                     RelayResponseBody::Ok { payload: RelayResponsePayload::HistoryRequestCompleted }
                 }).await;
@@ -5610,7 +5609,7 @@ pub(super) async fn serve_client_with_shared_credentials(
                         let result = relay.write(move |relay| {
                             let _guard = guard;
                             if relay.is_quiesced() { return None; }
-                            Some(relay.spoil_checkpoint_cut().and_then(|()| endpoint.complete(result)))
+                            Some(endpoint.complete(result))
                         }).await;
                         match result {
                             Some(Ok(delivered_to_waiter)) => RelayResponseBody::Ok {
@@ -6068,6 +6067,229 @@ mod preparation_tests {
             assert_eq!(current.checkpoint_barrier.as_deref(), Some("barrier-2"));
             assert!(current.active_agent_terminals.is_empty());
         });
+    }
+
+    #[tokio::test]
+    async fn quiescence_project_memory_spoils_cut_before_and_during_write() {
+        for ready_first in [true, false] {
+            let root = tempfile::tempdir().unwrap();
+            let relay = test_relay(root.path());
+            let memory_root = root.path().join("memory");
+            let baseline_root = root.path().join("baseline");
+            std::fs::create_dir_all(&memory_root).unwrap();
+            let memory_config = super::super::ProjectMemoryLaunchConfig {
+                project_key: "test".into(),
+                root: memory_root.clone(),
+                baseline_root,
+                repository_roots: Default::default(),
+                mcp_delivery: Default::default(),
+                history_socket: None,
+            };
+            let (release, release_rx) = std::sync::mpsc::channel();
+            let block = Arc::new(ProjectMemoryIoBlock {
+                started: Default::default(),
+                release: std::sync::Mutex::new(release_rx),
+                panic_after_release: false,
+            });
+            let mut memory = ProjectMemoryEndpoint::new(Some(memory_config));
+            if !ready_first {
+                memory.io_block = Some(block.clone());
+            }
+            let prior = if ready_first {
+                Some(
+                    relay
+                        .write(|state| {
+                            crate::relay::test_support::ready_checkpoint(state, "barrier-1")
+                        })
+                        .await,
+                )
+            } else {
+                None
+            };
+            let (client, server) = UnixStream::pair().unwrap();
+            let (wake, _wakes) = mpsc::channel(1);
+            let (fatal, _fatal) = mpsc::channel(1);
+            let handler = mj_core::runtime::spawn(serve_client_with_shared_credentials(
+                server,
+                relay.clone(),
+                wake,
+                SharedCredentials::new(Err("no login".into())),
+                ConnectionRuntime {
+                    project_memory: memory,
+                    ..Default::default()
+                },
+                fatal,
+            ));
+            let snapshot = mj_core::project_memory::ProjectMemorySnapshot {
+                files: BTreeMap::from([("/MEMORY.md".into(), "saved".into())]),
+            };
+            let wire = mj_core::relay::ProjectMemoryWireTree::encode(
+                snapshot,
+                mj_core::relay::RELAY_PROTOCOL_VERSION,
+            )
+            .unwrap();
+            let (read, mut writer) = client.into_split();
+            let mut reader = BufReader::new(read);
+            let mut write = mj_core::runtime::spawn(async move {
+                let response = request(
+                    &mut reader,
+                    &mut writer,
+                    "memory",
+                    RelayRequest::InstallProjectMemorySnapshot { snapshot: wire },
+                )
+                .await;
+                (response, reader, writer)
+            });
+            let cut = if let Some(cut) = prior {
+                cut
+            } else {
+                tokio::time::timeout(Duration::from_secs(5), block.started.notified())
+                    .await
+                    .unwrap();
+                let cut = relay
+                    .write(|state| crate::relay::test_support::ready_checkpoint(state, "barrier-1"))
+                    .await;
+                let (_events, receiver) = crate::runtime_event_channel::channel(1);
+                let gate = receiver.gate.as_ref().unwrap().clone();
+                let mutation = relay.mutation_gate.clone();
+                let checkout = root.path().to_owned();
+                let expected = cut.clone();
+                assert!(matches!(
+                    relay
+                        .write(move |state| try_accept_quiesce(
+                            state,
+                            &gate,
+                            &mutation,
+                            RelayRequest::RequestQuiesce {
+                                operation: "operation".into(),
+                                checkout,
+                                child_sessions: vec![],
+                                barrier_command_id: "barrier-1".into(),
+                                expected,
+                            }
+                        ))
+                        .await,
+                    QuiesceAttempt::DrainMore
+                ));
+                assert!(
+                    tokio::time::timeout(Duration::from_millis(50), &mut write)
+                        .await
+                        .is_err()
+                );
+                release.send(Ok(())).unwrap();
+                cut
+            };
+            let (answer, mut reader, mut writer) =
+                tokio::time::timeout(Duration::from_secs(5), write)
+                    .await
+                    .unwrap()
+                    .unwrap();
+            assert!(
+                matches!(
+                    answer.body,
+                    RelayResponseBody::Ok {
+                        payload: RelayResponsePayload::ProjectMemorySnapshotInstalled
+                    }
+                ),
+                "{:?}",
+                answer.body
+            );
+            assert_eq!(
+                std::fs::read_to_string(memory_root.join("MEMORY.md")).unwrap(),
+                "saved"
+            );
+            let response = request(
+                &mut reader,
+                &mut writer,
+                "quiesce",
+                RelayRequest::RequestQuiesce {
+                    operation: "operation".into(),
+                    checkout: root.path().into(),
+                    child_sessions: vec![],
+                    barrier_command_id: "barrier-1".into(),
+                    expected: cut,
+                },
+            )
+            .await;
+            assert!(matches!(
+                response.body,
+                RelayResponseBody::Error {
+                    error: RelayProtocolError {
+                        code: RelayErrorCode::InvalidState,
+                        ..
+                    }
+                }
+            ));
+            assert!(!root.path().join(mj_core::worker_suspend::REQUEST).exists());
+            writer.shutdown().await.unwrap();
+            handler.await.unwrap().unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn quiescence_attachment_spoils_cut_but_housekeeping_does_not() {
+        use base64::Engine as _;
+        let root = tempfile::tempdir().unwrap();
+        let relay = test_relay(root.path());
+        let cut = relay
+            .write(|state| crate::relay::test_support::ready_checkpoint(state, "barrier-1"))
+            .await;
+        let (client, server) = UnixStream::pair().unwrap();
+        let (wake, _wakes) = mpsc::channel(1);
+        let (fatal, _fatal) = mpsc::channel(1);
+        let handler = mj_core::runtime::spawn(serve_client_with_shared_credentials(
+            server,
+            relay.clone(),
+            wake,
+            SharedCredentials::new(Err("no login".into())),
+            ConnectionRuntime::default(),
+            fatal,
+        ));
+        let (read, mut writer) = client.into_split();
+        let mut reader = BufReader::new(read);
+        let housekeeping = request(
+            &mut reader,
+            &mut writer,
+            "housekeeping",
+            RelayRequest::PollSubagentQueue {
+                acknowledged: Some(0),
+            },
+        )
+        .await;
+        assert!(matches!(housekeeping.body, RelayResponseBody::Ok { .. }));
+        let check = cut.clone();
+        assert!(
+            relay
+                .read(move |state| state.close_cut_refusal("barrier-1", &check).is_none())
+                .await
+        );
+        let image = b"\x89PNG\r\n\x1a\nexample";
+        let reference =
+            mj_core::attachment::AttachmentRef::new(image, "image/png".into(), 1, 1).unwrap();
+        let response = request(
+            &mut reader,
+            &mut writer,
+            "attachment",
+            RelayRequest::InstallAttachment {
+                reference,
+                data: base64::engine::general_purpose::STANDARD.encode(image),
+            },
+        )
+        .await;
+        assert!(
+            matches!(response.body, RelayResponseBody::Ok { .. }),
+            "{:?}",
+            response.body
+        );
+        let check = cut.clone();
+        assert!(
+            relay
+                .read(move |state| state.close_cut_refusal("barrier-1", &check).is_some())
+                .await
+        );
+        assert!(!root.path().join(mj_core::worker_suspend::REQUEST).exists());
+        writer.shutdown().await.unwrap();
+        handler.await.unwrap().unwrap();
     }
 
     #[test]
@@ -6746,9 +6968,6 @@ mod preparation_tests {
         )
         .unwrap();
         let relay = test_relay(root.path());
-        let cut = relay
-            .write(|relay| crate::relay::test_support::ready_checkpoint(relay, "barrier-1"))
-            .await;
         let (release, release_rx) = std::sync::mpsc::channel();
         let block = Arc::new(ProjectMemoryIoBlock {
             started: Default::default(),
@@ -6786,6 +7005,9 @@ mod preparation_tests {
         tokio::time::timeout(Duration::from_secs(5), block.started.notified())
             .await
             .unwrap();
+        let cut = relay
+            .write(|relay| crate::relay::test_support::ready_checkpoint(relay, "barrier-1"))
+            .await;
         mutation_task.abort();
         let _ = mutation_task.await;
         let (_status, preparation) = watch::channel(PreparationSnapshot {
@@ -6834,12 +7056,16 @@ mod preparation_tests {
             .unwrap();
         assert!(matches!(
             answer.body,
-            RelayResponseBody::Ok {
-                payload: RelayResponsePayload::QuiesceAccepted
+            RelayResponseBody::Error {
+                error: RelayProtocolError {
+                    code: RelayErrorCode::InvalidState,
+                    ..
+                }
             }
         ));
-        assert!(cancel.is_cancelled());
-        assert!(relay.mutation_gate.try_enter().is_none());
+        assert!(!cancel.is_cancelled());
+        assert!(relay.mutation_gate.try_enter().is_some());
+        assert!(!root.path().join(mj_core::worker_suspend::REQUEST).exists());
         server.abort();
         let _ = server.await;
     }

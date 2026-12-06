@@ -4,7 +4,8 @@ use super::*;
 pub(crate) enum QuiescedRequest {
     Inspect,
     Retry,
-    Mutate,
+    MutateHousekeeping,
+    MutateArchivedState,
 }
 
 /// Whether a transfer action changes the shared project-memory tree.
@@ -26,7 +27,7 @@ pub(crate) fn quiesced_request(request: &RelayRequest) -> QuiescedRequest {
     match request {
         RelayRequest::ProjectMemoryTransfer { action } => {
             if project_memory_transfer_mutates(action) {
-                Q::Mutate
+                Q::MutateArchivedState
             } else {
                 Q::Inspect
             }
@@ -86,11 +87,6 @@ pub(crate) fn quiesced_request(request: &RelayRequest) -> QuiescedRequest {
         | RelayRequest::AckMailbox { .. }
         | RelayRequest::ReserveIdle { .. }
         | RelayRequest::ReserveSuspendIdle { .. }
-        | RelayRequest::InstallAttachment { .. }
-        | RelayRequest::InstallFileAttachment { .. }
-        | RelayRequest::InstallPromptContext { .. }
-        | RelayRequest::InstallProjectMemorySnapshot { .. }
-        | RelayRequest::ReplaceProjectMemoryTree { .. }
         | RelayRequest::AckRetiredLogin { .. }
         | RelayRequest::InstallCredentials { .. }
         | RelayRequest::InstallSkills { .. }
@@ -103,17 +99,87 @@ pub(crate) fn quiesced_request(request: &RelayRequest) -> QuiescedRequest {
         | RelayRequest::RespondElicitation { .. }
         | RelayRequest::StopBackgroundTask { .. }
         | RelayRequest::SetOperatorAway { .. }
-        | RelayRequest::SetSubagentAdmission { .. }
+        | RelayRequest::SetSubagentAdmission { .. } => Q::MutateHousekeeping,
+        RelayRequest::InstallAttachment { .. }
+        | RelayRequest::InstallFileAttachment { .. }
+        | RelayRequest::InstallPromptContext { .. }
+        | RelayRequest::InstallProjectMemorySnapshot { .. }
+        | RelayRequest::ReplaceProjectMemoryTree { .. }
         | RelayRequest::CompleteHistoryRequest { .. }
         | RelayRequest::CompleteGuardianRequest { .. }
-        | RelayRequest::CompleteSubagentRequest { .. } => Q::Mutate,
+        | RelayRequest::CompleteSubagentRequest { .. } => Q::MutateArchivedState,
         RelayRequest::Reviewer { request, .. } => match request {
             mj_core::relay::ReviewerRequest::ResolveRepositories { .. } => Q::Inspect,
             mj_core::relay::ReviewerRequest::CaptureDelta { .. }
             | mj_core::relay::ReviewerRequest::RecordReviewed { .. }
             | mj_core::relay::ReviewerRequest::RecordOverridden { .. }
-            | mj_core::relay::ReviewerRequest::SetReviewBase { .. } => Q::Mutate,
+            | mj_core::relay::ReviewerRequest::SetReviewBase { .. } => Q::MutateArchivedState,
         },
+    }
+}
+
+#[cfg(unix)]
+pub(crate) struct RequestMutationGuard {
+    guard: Option<Arc<crate::runtime_event_channel::QuiesceMutationGuard>>,
+    spoil_on_drop: Option<Arc<RelayCell>>,
+}
+
+#[cfg(unix)]
+impl Drop for RequestMutationGuard {
+    fn drop(&mut self) {
+        if let (Some(relay), Some(guard)) = (self.spoil_on_drop.take(), self.guard.take()) {
+            relay.write_detached(move |state| {
+                let _guard = guard;
+                if let Err(error) = state.spoil_checkpoint_cut() {
+                    tracing::warn!(%error, "could not invalidate checkpoint cut after archived-state mutation");
+                }
+            });
+        }
+    }
+}
+
+#[cfg(unix)]
+impl RelayCell {
+    pub(crate) async fn admit_request_mutation(
+        self: &Arc<Self>,
+        spoil_cut: bool,
+    ) -> Result<Arc<RequestMutationGuard>, Box<RelayResponseBody>> {
+        let error_body = |code, message: String| {
+            Box::new(RelayResponseBody::Error {
+                error: RelayProtocolError {
+                    code,
+                    message,
+                    retryable: false,
+                    detail: None,
+                },
+            })
+        };
+        let guard = self.mutation_gate.try_enter().ok_or_else(|| {
+            error_body(
+                RelayErrorCode::InvalidState,
+                "relay session is quiescing".into(),
+            )
+        })?;
+        if spoil_cut {
+            let held = guard.clone();
+            self.write(move |relay| {
+                let _held = held;
+                if relay.is_quiesced() {
+                    return Err(error_body(
+                        RelayErrorCode::InvalidState,
+                        "relay session is quiescing".into(),
+                    ));
+                }
+                relay
+                    .spoil_checkpoint_cut()
+                    .map_err(|error| error_body(RelayErrorCode::Internal, format!("{error:#}")))
+            })
+            .await?;
+        }
+        Ok(Arc::new(RequestMutationGuard {
+            guard: Some(guard),
+            spoil_on_drop: spoil_cut.then(|| self.clone()),
+        }))
     }
 }
 
@@ -286,7 +352,12 @@ impl DurableRelay {
         if let Some(body) = self.envelope_rejection(envelope) {
             return Ok(body);
         }
-        if self.is_quiesced() && quiesced_request(&envelope.request) == QuiescedRequest::Mutate {
+        if self.is_quiesced()
+            && matches!(
+                quiesced_request(&envelope.request),
+                QuiescedRequest::MutateHousekeeping | QuiescedRequest::MutateArchivedState
+            )
+        {
             return Ok(relay_error(
                 RelayErrorCode::InvalidState,
                 "relay session is quiescing",

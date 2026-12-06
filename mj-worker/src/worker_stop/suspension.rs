@@ -364,6 +364,9 @@ pub(crate) fn terminate_session_processes(
     capture: &SuspendCapture,
     cooperative: bool,
 ) -> Result<()> {
+    if !cooperative {
+        wire::validate_capture_acceptance(root, capture)?;
+    }
     #[cfg(target_os = "linux")]
     use mj_core::subprocess::orphans::{has_children, reap_adopted_children};
 
@@ -586,6 +589,39 @@ mod publication_tests {
                 }
             );
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn suspension_capture_scope_refusal_keeps_unrelated_marked_process_alive() {
+        let root = tempfile::tempdir().unwrap();
+        let unrelated = mj_core::state::new_session_id().unwrap();
+        let accepted = SuspendCapture {
+            operation: "op".into(),
+            checkout: root.path().into(),
+            child_sessions: vec!["accepted-child".into()],
+        };
+        wire::write(root.path(), wire::ACCEPTED, &accepted).unwrap();
+        let mut child = std::process::Command::new("sleep")
+            .arg("60")
+            .env("MJ_SESSION_ID", &unrelated)
+            .spawn()
+            .unwrap();
+        let marked = marked_process(child.id(), &unrelated);
+        let mut wrong = accepted;
+        wrong.child_sessions = vec![unrelated];
+        let result = terminate_session_processes(root.path(), "test-parent", &wrong, false);
+        let alive = child.try_wait().unwrap().is_none();
+        if alive {
+            child.kill().unwrap();
+        }
+        child.wait().unwrap();
+        assert!(marked, "test child must carry its session marker");
+        assert!(result.is_err());
+        assert!(
+            alive,
+            "mismatched capture must not kill the unrelated process"
+        );
     }
 
     #[test]

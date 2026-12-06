@@ -43,6 +43,8 @@ mod reporting;
 pub(crate) use reporting::LocalHandbackRecord;
 mod requests;
 #[cfg(unix)]
+pub(crate) use requests::RequestMutationGuard;
+#[cfg(unix)]
 pub(crate) use requests::{QuiescedRequest, project_memory_transfer_mutates, quiesced_request};
 #[cfg(unix)]
 mod reviewer_admission;

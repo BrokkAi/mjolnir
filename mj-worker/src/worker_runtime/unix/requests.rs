@@ -176,7 +176,7 @@ pub(crate) async fn handle_request_with_gate(
     envelope: RelayRequestEnvelope,
     harness_preparation: Option<mj_core::relay::HarnessPreparation>,
     empty_drain: bool,
-    mutation_guard: Option<Arc<crate::runtime_event_channel::QuiesceMutationGuard>>,
+    mutation_guard: Option<Arc<crate::relay::RequestMutationGuard>>,
 ) -> Result<RelayResponseEnvelope> {
     let started = std::time::Instant::now();
     let method = envelope.request.method_name();
@@ -762,7 +762,7 @@ pub(super) async fn project_memory_response(
     session_id: &str,
     tools: mj_core::activity::ToolsInFlight,
     cancel: CancellationToken,
-    mutation_guard: Option<Arc<crate::runtime_event_channel::QuiesceMutationGuard>>,
+    mutation_guard: Option<Arc<crate::relay::RequestMutationGuard>>,
 ) -> Option<RelayResponseEnvelope> {
     let body = {
         let request = envelope.request.clone();
