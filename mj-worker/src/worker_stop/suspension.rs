@@ -105,9 +105,20 @@ pub fn request(
     checkout: &Path,
     child_sessions: Vec<String>,
 ) -> Result<()> {
-    wire::validate_accepted_scope(root, operation, checkout, &child_sessions, false)?;
+    let expected = SuspendCapture {
+        operation: operation.to_owned(),
+        checkout: checkout.to_path_buf(),
+        child_sessions,
+    };
+    wire::validate_accepted_scope(
+        root,
+        &expected.operation,
+        &expected.checkout,
+        &expected.child_sessions,
+        false,
+    )?;
     if wire::read::<SuspendReceipt>(root, wire::RECEIPT)?
-        .is_some_and(|receipt| receipt.operation == operation)
+        .is_some_and(|receipt| receipt.operation == expected.operation)
     {
         return Ok(());
     }
@@ -124,24 +135,14 @@ pub fn request(
         super::holder(root)? == Some(worker.pid),
         "worker no longer owns the requested checkout"
     );
-    let existing = wire::read::<SuspendRequest>(root, wire::REQUEST)?
-        .filter(|request| request.operation == operation && request.worker == identity);
-    if let Some(existing) = existing {
-        ensure!(
-            SuspendCapture {
-                operation: existing.operation,
-                checkout: existing.checkout,
-                child_sessions: existing.child_sessions,
-            }
-            .matches_scope(checkout, &child_sessions),
-            "persisted suspend request scope does not match accepted suspend"
-        );
-    } else {
+    let matches_existing = wire::read::<SuspendRequest>(root, wire::REQUEST)?
+        .is_some_and(|existing| existing.worker == identity && existing.matches_capture(&expected));
+    if !matches_existing {
         let request = SuspendRequest {
-            operation: operation.to_owned(),
+            operation: expected.operation,
             worker: identity,
-            checkout: checkout.to_path_buf(),
-            child_sessions,
+            checkout: expected.checkout,
+            child_sessions: expected.child_sessions,
         };
         wire::write(root, wire::REQUEST, &request)?;
     }
@@ -557,6 +558,21 @@ mod accepted_scope_tests {
             signal: tokio::signal::unix::signal(SignalKind::user_defined1()).unwrap(),
             last_rejected: None,
         };
+        let base = SuspendRequest {
+            operation: "op".into(),
+            worker,
+            checkout: root.path().into(),
+            child_sessions: vec!["child-b".into(), "child-a".into()],
+        };
+        // Missing acceptance must never wake cooperative shutdown.
+        wire::write(root.path(), wire::REQUEST, &base).unwrap();
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(50), signal.wait())
+                .await
+                .is_err(),
+            "missing acceptance must not wake shutdown"
+        );
+
         let accepted = SuspendCapture {
             operation: "op".into(),
             checkout: root.path().into(),
@@ -564,12 +580,6 @@ mod accepted_scope_tests {
         };
         wire::write(root.path(), wire::ACCEPTED, &accepted).unwrap();
 
-        let base = SuspendRequest {
-            operation: "op".into(),
-            worker,
-            checkout: root.path().into(),
-            child_sessions: vec!["child-b".into(), "child-a".into()],
-        };
         for field in ["operation", "checkout", "children"] {
             let mut bad = base.clone();
             match field {
@@ -603,15 +613,84 @@ mod accepted_scope_tests {
         assert_eq!(legacy, base);
     }
 
-    #[test]
-    fn request_checks_scope_before_reusing_a_receipt() {
+    #[tokio::test]
+    async fn request_supersedes_mismatched_persisted_request_and_wakes_worker() {
+        const CHILD: &str = "MJ_TEST_ACCEPTED_SCOPE_SUPERSEDE";
+        if std::env::var_os(CHILD).is_none() {
+            let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+            command
+                .args([
+                    "--exact",
+                    "worker_stop::suspension::accepted_scope_tests::request_supersedes_mismatched_persisted_request_and_wakes_worker",
+                    "--nocapture",
+                ])
+                .env(CHILD, "1");
+            let output = mj_core::subprocess::run_with_input(&mut command, &[]).unwrap();
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        }
         let root = tempfile::tempdir().unwrap();
+        let _owner = crate::worker_runtime::WorkerRootOwner::acquire(root.path()).unwrap();
+        crate::worker_runtime::record_startup_step(root.path(), "ready");
+        let pid = std::process::id();
+        let start = lookup(pid).unwrap().unwrap().start;
+        let worker = WorkerIdentity { pid, start };
+        wire::write(root.path(), wire::CAPABILITY, &worker).unwrap();
+        let mut signal = SuspendSignal {
+            root: root.path().to_path_buf(),
+            worker,
+            signal: tokio::signal::unix::signal(SignalKind::user_defined1()).unwrap(),
+            last_rejected: None,
+        };
         let accepted = SuspendCapture {
             operation: "op".into(),
             checkout: root.path().into(),
-            child_sessions: vec!["child".into()],
+            child_sessions: vec!["child-a".into(), "child-b".into()],
         };
         wire::write(root.path(), wire::ACCEPTED, &accepted).unwrap();
+        wire::write(
+            root.path(),
+            wire::REQUEST,
+            &SuspendRequest {
+                operation: "op".into(),
+                worker,
+                checkout: root.path().into(),
+                child_sessions: vec!["child-a".into()],
+            },
+        )
+        .unwrap();
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(50), signal.wait())
+                .await
+                .is_err(),
+            "mismatched request must stay ignored before recovery reissues it"
+        );
+        request(
+            root.path(),
+            "op",
+            root.path(),
+            vec!["child-a".into(), "child-b".into()],
+        )
+        .unwrap();
+        let recovered = tokio::time::timeout(std::time::Duration::from_millis(50), signal.wait())
+            .await
+            .expect("reissued request must supersede mismatched record and wake worker")
+            .unwrap();
+        assert_eq!(recovered.operation, "op");
+        assert_eq!(recovered.checkout, root.path());
+        assert_eq!(
+            recovered.child_sessions,
+            vec!["child-a".to_owned(), "child-b".to_owned()]
+        );
+    }
+
+    #[test]
+    fn request_checks_scope_before_reusing_a_receipt() {
+        let root = tempfile::tempdir().unwrap();
         wire::write(
             root.path(),
             wire::RECEIPT,
@@ -621,6 +700,13 @@ mod accepted_scope_tests {
             },
         )
         .unwrap();
+        assert!(request(root.path(), "op", root.path(), vec!["child".into()]).is_err());
+        let accepted = SuspendCapture {
+            operation: "op".into(),
+            checkout: root.path().into(),
+            child_sessions: vec!["child".into()],
+        };
+        wire::write(root.path(), wire::ACCEPTED, &accepted).unwrap();
         assert!(
             request(
                 root.path(),

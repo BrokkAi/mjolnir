@@ -594,42 +594,44 @@ impl OriginDeltaSuspend {
         .try_into()
         .map_err(|_| anyhow::anyhow!("suspend record batch returned an unexpected count"))?;
         let accepted = decode_wire::<wire::AcceptedSuspend>(&root, wire::ACCEPTED, accepted)?;
-        let request =
-            decode_wire::<SuspendRequest>(&root, wire::REQUEST, request)?.filter(|request| {
-                accepted
-                    .as_ref()
-                    .is_some_and(|accepted| accepted.operation() == request.operation)
-            });
-        let request_recorded = request.is_some();
         if let Some(scope) = accepted.as_ref().and_then(wire::AcceptedSuspend::scope) {
             ensure!(
                 scope.checkout == checkout_path,
                 "accepted suspend belongs to a different checkout"
             );
-            if let Some(request) = &request {
-                ensure!(
-                    scope.checkout == request.checkout,
-                    "accepted suspend request belongs to a different checkout"
-                );
-                ensure!(
-                    scope.matches_scope(&request.checkout, &request.child_sessions),
-                    "accepted suspend request belongs to different child sessions"
-                );
-            }
         }
-        let child_sessions = if let Some(request) = request {
-            ensure!(
-                request.checkout == checkout_path,
-                "accepted suspend request belongs to a different checkout"
-            );
-            // A stopped borrower can still have detached writers. Keep the
-            // scope of the original stop after its worker has exited.
-            request.child_sessions
-        } else if let Some(scope) = accepted.as_ref().and_then(wire::AcceptedSuspend::scope) {
-            scope.child_sessions.clone()
-        } else {
-            crate::database::environment_quiescence_session_ids(session_id)?
-        };
+        let request =
+            decode_wire::<SuspendRequest>(&root, wire::REQUEST, request)?.filter(|request| {
+                let Some(accepted) = accepted.as_ref() else {
+                    return false;
+                };
+                if accepted.operation() != request.operation {
+                    return false;
+                }
+                let matches = match accepted.scope() {
+                    Some(scope) => scope.matches_scope(&request.checkout, &request.child_sessions),
+                    None => request.checkout == checkout_path,
+                };
+                if !matches {
+                    tracing::warn!(
+                        session_id,
+                        operation = %request.operation,
+                        "ignoring persisted suspend request whose scope does not match accepted suspend"
+                    );
+                }
+                matches
+            });
+        let request_recorded = request.is_some();
+        let child_sessions =
+            if let Some(scope) = accepted.as_ref().and_then(wire::AcceptedSuspend::scope) {
+                scope.child_sessions.clone()
+            } else if let Some(request) = request {
+                // A stopped borrower can still have detached writers. Keep the
+                // scope of the original stop after its worker has exited.
+                request.child_sessions
+            } else {
+                crate::database::environment_quiescence_session_ids(session_id)?
+            };
         Ok(Self {
             session_id: session_id.to_owned(),
             backend,
@@ -810,6 +812,7 @@ impl OriginDeltaSuspend {
         if let Err(error) =
             mj_core::runtime::off_async_worker(|| super::super::execute_checked(executor, command))
         {
+            let expected = self.capture_scope();
             // Delivery can fail after the worker's durable request is written.
             match read_wire::<SuspendRequest>(
                 &self.backend,
@@ -818,7 +821,7 @@ impl OriginDeltaSuspend {
                 wire::REQUEST,
                 executor,
             ) {
-                Ok(Some(request)) if request.operation == self.operation => {}
+                Ok(Some(request)) if request.matches_capture(&expected) => {}
                 Ok(_) => return Err(error),
                 Err(readback) => {
                     return Err(error
@@ -852,10 +855,10 @@ impl OriginDeltaSuspend {
             .filter(|receipt| receipt.operation == self.operation)
             .and_then(|receipt| receipt.error)
             .is_some();
-        Ok((
-            decode_wire::<SuspendRequest>(&self.root, wire::REQUEST, request)?,
-            restart,
-        ))
+        let expected = self.capture_scope();
+        let request = decode_wire::<SuspendRequest>(&self.root, wire::REQUEST, request)?
+            .filter(|request| request.matches_capture(&expected));
+        Ok((request, restart))
     }
 
     /// Wait for the original worker to exit, or for the next progress report.

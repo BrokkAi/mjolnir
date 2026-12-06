@@ -58,51 +58,44 @@ impl AcceptedSuspend {
 
 /// Validate checkpoint-only capture before accessing its checkout or stopping writers.
 pub fn validate_capture_acceptance(root: &Path, capture: &SuspendCapture) -> Result<()> {
-    let accepted: AcceptedSuspend =
-        read(root, ACCEPTED)?.context("managed clone capture has no accepted suspend operation")?;
-    ensure!(
-        capture.operation == accepted.operation(),
-        "capture worker belongs to a different suspend operation"
-    );
-    if let Some(scope) = accepted.scope() {
-        ensure!(
-            capture.checkout == scope.checkout,
-            "capture worker belongs to a different checkout"
-        );
-        ensure!(
-            scope.matches_scope(&capture.checkout, &capture.child_sessions),
-            "capture worker belongs to different child sessions"
-        );
-    }
-    Ok(())
+    validate_accepted_scope(
+        root,
+        &capture.operation,
+        &capture.checkout,
+        &capture.child_sessions,
+        false,
+    )
 }
 
-/// Validate the durable acceptance before stopping or acknowledging its receipt.
+/// Validate the durable acceptance before stopping writers or acknowledging its receipt.
+///
+/// Always requires `suspend-operation.json` to exist and match `operation`.
+/// Scoped acceptances must also match `checkout` and `child_sessions`; when
+/// `require_scoped` is true, legacy string-only acceptances are also rejected.
 pub fn validate_accepted_scope(
     root: &Path,
     operation: &str,
     checkout: &Path,
     child_sessions: &[String],
-    required: bool,
+    require_scoped: bool,
 ) -> Result<()> {
-    let accepted = read::<AcceptedSuspend>(root, ACCEPTED)?;
-    if required {
-        ensure!(
-            accepted.as_ref().and_then(AcceptedSuspend::scope).is_some(),
-            "scoped suspend acceptance is required for quiescence"
-        );
-    }
-    if let Some(accepted) = accepted {
-        ensure!(
-            accepted.operation() == operation,
-            "suspend operation does not match acceptance"
-        );
-        if let Some(scope) = accepted.scope() {
+    let accepted: AcceptedSuspend =
+        read(root, ACCEPTED)?.context("managed clone suspend has no accepted operation")?;
+    ensure!(
+        accepted.operation() == operation,
+        "suspend operation does not match acceptance"
+    );
+    match accepted.scope() {
+        Some(scope) => {
             ensure!(
                 scope.matches_scope(checkout, child_sessions),
                 "suspend scope does not match acceptance"
             );
         }
+        None if require_scoped => {
+            anyhow::bail!("scoped suspend acceptance is required for quiescence");
+        }
+        None => {}
     }
     Ok(())
 }
@@ -178,6 +171,13 @@ pub struct SuspendRequest {
     pub checkout: PathBuf,
     #[serde(default)]
     pub child_sessions: Vec<String>,
+}
+
+impl SuspendRequest {
+    pub fn matches_capture(&self, capture: &SuspendCapture) -> bool {
+        self.operation == capture.operation
+            && capture.matches_scope(&self.checkout, &self.child_sessions)
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
