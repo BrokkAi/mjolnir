@@ -105,6 +105,27 @@ pub fn request(
     checkout: &Path,
     child_sessions: Vec<String>,
 ) -> Result<()> {
+    request_with_gate(
+        root,
+        operation,
+        checkout,
+        child_sessions,
+        false,
+        true,
+        |_| {},
+    )
+    .map(|_| ())
+}
+
+pub(crate) fn request_with_gate(
+    root: &Path,
+    operation: &str,
+    checkout: &Path,
+    child_sessions: Vec<String>,
+    require_accepted_scope: bool,
+    wake: bool,
+    mut set_quiesced: impl FnMut(bool),
+) -> Result<Option<SuspendRequest>> {
     let expected = SuspendCapture {
         operation: operation.to_owned(),
         checkout: checkout.to_path_buf(),
@@ -115,12 +136,12 @@ pub fn request(
         &expected.operation,
         &expected.checkout,
         &expected.child_sessions,
-        false,
+        require_accepted_scope,
     )?;
     if wire::read::<SuspendReceipt>(root, wire::RECEIPT)?
         .is_some_and(|receipt| receipt.operation == expected.operation)
     {
-        return Ok(());
+        return Ok(None);
     }
     let identity = wire::read::<WorkerIdentity>(root, wire::CAPABILITY)?
         .context("this worker does not support managed checkout quiescence")?;
@@ -137,12 +158,17 @@ pub fn request(
     );
     let existing = wire::read::<SuspendRequest>(root, wire::REQUEST)?
         .filter(|request| request.operation == expected.operation && request.worker == identity);
-    if let Some(existing) = existing {
+    let request = if let Some(existing) = existing {
         // Fail closed rather than overwriting a conflicting same-worker request.
         ensure!(
             existing.matches_capture(&expected),
             "persisted suspend request scope does not match accepted suspend"
         );
+        set_quiesced(true);
+        if wake {
+            wake_worker(&worker);
+        }
+        existing
     } else {
         let request = SuspendRequest {
             operation: expected.operation,
@@ -150,10 +176,104 @@ pub fn request(
             checkout: expected.checkout,
             child_sessions: expected.child_sessions,
         };
-        wire::write(root, wire::REQUEST, &request)?;
-    }
-    if let Err(error) = signal_verified(&worker, libc::SIGUSR1, |_| true) {
+        publish_and_wake(
+            root,
+            &request,
+            &mut set_quiesced,
+            |root, request| {
+                wire::write(root, wire::REQUEST, request)?;
+                #[cfg(test)]
+                if root.join("test-fail-after-suspend-publication").exists() {
+                    anyhow::bail!("injected post-publication failure");
+                }
+                Ok(())
+            },
+            || {
+                if wake {
+                    wake_worker(&worker);
+                }
+            },
+        )?;
+        request
+    };
+    Ok(Some(request))
+}
+
+fn wake_worker(worker: &ProcessEntry) {
+    if let Err(error) = signal_verified(worker, libc::SIGUSR1, |_| true) {
         tracing::warn!(%error, "could not wake worker for its durable suspend request");
+    }
+}
+
+pub(crate) fn publish_and_wake(
+    root: &Path,
+    request: &SuspendRequest,
+    set_quiesced: &mut impl FnMut(bool),
+    write: impl FnOnce(&Path, &SuspendRequest) -> Result<()>,
+    wake: impl FnOnce(),
+) -> Result<()> {
+    let mut fenced = false;
+    let mut durable_request = None;
+    let result = publish_request(
+        root,
+        request,
+        &mut durable_request,
+        &mut |closed| {
+            fenced = closed;
+            set_quiesced(closed);
+        },
+        write,
+    );
+    if fenced {
+        wake();
+    }
+    result.map_err(|error| {
+        if let Some(durable) = durable_request {
+            error.context(FencedSuspendRequest(durable))
+        } else {
+            error
+        }
+    })
+}
+
+#[derive(Debug)]
+pub(crate) struct FencedSuspendRequest(pub(crate) SuspendRequest);
+
+impl std::fmt::Display for FencedSuspendRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("suspend request may have been published")
+    }
+}
+
+impl std::error::Error for FencedSuspendRequest {}
+
+fn publish_request(
+    root: &Path,
+    request: &SuspendRequest,
+    durable_request: &mut Option<SuspendRequest>,
+    set_quiesced: &mut impl FnMut(bool),
+    write: impl FnOnce(&Path, &SuspendRequest) -> Result<()>,
+) -> Result<()> {
+    set_quiesced(true);
+    if let Err(error) = write(root, request) {
+        match wire::read::<SuspendRequest>(root, wire::REQUEST) {
+            Ok(None) => set_quiesced(false),
+            Ok(Some(other)) if other.worker != request.worker => set_quiesced(false),
+            Ok(Some(durable)) => {
+                let scope = SuspendCapture {
+                    operation: durable.operation.clone(),
+                    checkout: durable.checkout.clone(),
+                    child_sessions: durable.child_sessions.clone(),
+                };
+                if durable.operation == request.operation
+                    && scope.matches_scope(&request.checkout, &request.child_sessions)
+                {
+                    *durable_request = Some(durable);
+                }
+            }
+            Err(_) => {}
+        }
+        return Err(error);
     }
     Ok(())
 }
@@ -427,6 +547,183 @@ pub async fn finish(
     })
     .await
     .context("join worker quiescence")?
+}
+
+#[cfg(test)]
+mod publication_tests {
+    use super::*;
+    use crate::acp::RuntimeEvent;
+    use crate::runtime_event_channel::channel;
+
+    #[tokio::test]
+    async fn quiescence_fences_a_visible_request_even_when_publication_fails() {
+        for visible in [false, true] {
+            let root = tempfile::tempdir().unwrap();
+            let (sender, receiver) = channel(1);
+            let gate = receiver.gate.as_ref().unwrap();
+            let request = SuspendRequest {
+                operation: "operation".into(),
+                worker: WorkerIdentity { pid: 42, start: 1 },
+                checkout: root.path().into(),
+                child_sessions: vec![],
+            };
+            {
+                let mut state = gate.state.lock().unwrap();
+                let woke = std::cell::Cell::new(false);
+                let result = publish_and_wake(
+                    root.path(),
+                    &request,
+                    &mut |closed| state.quiesced = closed,
+                    |root, request| {
+                        if visible {
+                            wire::write(root, wire::REQUEST, request)?;
+                        }
+                        anyhow::bail!("injected publication failure")
+                    },
+                    || woke.set(true),
+                );
+                assert!(result.is_err());
+                assert_eq!(state.quiesced, visible);
+                assert_eq!(woke.get(), visible);
+            }
+            assert_eq!(
+                sender
+                    .send(RuntimeEvent::Warning {
+                        message: "event".into()
+                    })
+                    .await
+                    .is_err(),
+                visible
+            );
+        }
+    }
+
+    #[test]
+    fn quiescence_publication_error_uses_only_the_readable_durable_request() {
+        for scenario in [
+            "attempted",
+            "different",
+            "checkout",
+            "children",
+            "unreadable",
+            "absent",
+        ] {
+            let root = tempfile::tempdir().unwrap();
+            let request = SuspendRequest {
+                operation: "attempted".into(),
+                worker: WorkerIdentity { pid: 42, start: 1 },
+                checkout: root.path().into(),
+                child_sessions: vec![],
+            };
+            let mut fenced = false;
+            let mut woke = false;
+            let result = publish_and_wake(
+                root.path(),
+                &request,
+                &mut |value| fenced = value,
+                |root, request| {
+                    match scenario {
+                        "attempted" => wire::write(root, wire::REQUEST, request)?,
+                        "different" => {
+                            let mut other = request.clone();
+                            other.operation = "other".into();
+                            wire::write(root, wire::REQUEST, &other)?;
+                        }
+                        "checkout" => {
+                            let mut other = request.clone();
+                            other.checkout = root.join("different");
+                            wire::write(root, wire::REQUEST, &other)?;
+                        }
+                        "children" => {
+                            let mut other = request.clone();
+                            other.child_sessions.push("different".into());
+                            wire::write(root, wire::REQUEST, &other)?;
+                        }
+                        "unreadable" => std::fs::write(root.join(wire::REQUEST), b"not json")?,
+                        "absent" => {}
+                        _ => unreachable!(),
+                    }
+                    anyhow::bail!("injected write error")
+                },
+                || woke = true,
+            );
+            let error = result.unwrap_err();
+            let durable = error.downcast_ref::<FencedSuspendRequest>();
+            assert_eq!(fenced, scenario != "absent");
+            assert_eq!(woke, fenced);
+            assert_eq!(
+                durable.map(|value| value.0.operation.as_str()),
+                match scenario {
+                    "attempted" => Some("attempted"),
+                    _ => None,
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn suspension_completed_receipt_requires_the_accepted_scope() {
+        let root = tempfile::tempdir().unwrap();
+        let scope = SuspendCapture {
+            operation: "op".into(),
+            checkout: root.path().into(),
+            child_sessions: vec!["child".into()],
+        };
+        wire::write(
+            root.path(),
+            wire::RECEIPT,
+            &SuspendReceipt {
+                operation: "op".into(),
+                error: None,
+            },
+        )
+        .unwrap();
+        let call = |checkout: &Path, children: Vec<String>, required| {
+            request_with_gate(
+                root.path(),
+                "op",
+                checkout,
+                children,
+                required,
+                false,
+                |_| panic!("receipt must not fence"),
+            )
+        };
+        wire::write(root.path(), wire::ACCEPTED, &scope).unwrap();
+        assert!(
+            call(root.path(), vec!["child".into()], true)
+                .unwrap()
+                .is_none()
+        );
+        assert!(call(&root.path().join("wrong"), vec!["child".into()], true).is_err());
+        assert!(call(root.path(), vec!["wrong".into()], true).is_err());
+        std::fs::remove_file(root.path().join(wire::ACCEPTED)).unwrap();
+        assert!(call(root.path(), vec![], true).is_err());
+        assert!(call(root.path(), vec![], false).is_err());
+        wire::write(root.path(), wire::ACCEPTED, &"op").unwrap();
+        assert!(call(root.path(), vec![], true).is_err());
+        assert!(call(root.path(), vec![], false).unwrap().is_none());
+    }
+
+    #[test]
+    fn quiescence_precondition_failure_does_not_fence_events() {
+        let root = tempfile::tempdir().unwrap();
+        let (_, receiver) = channel(1);
+        let mut state = receiver.gate.as_ref().unwrap().state.lock().unwrap();
+        assert!(
+            request_with_gate(
+                root.path(),
+                "operation",
+                root.path(),
+                vec![],
+                false,
+                true,
+                |closed| { state.quiesced = closed }
+            )
+            .is_err()
+        );
+        assert!(!state.quiesced);
+    }
 }
 
 #[cfg(test)]

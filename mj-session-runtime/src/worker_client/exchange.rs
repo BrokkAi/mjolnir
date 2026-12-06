@@ -151,9 +151,11 @@ impl RelayClient {
         // minutes on a remote target (a 15 s deadline abandoned a reload the
         // worker then committed). The worker owns that expiry
         // (`NATIVE_SESSION_STARTUP_TIMEOUT`) and reports its failure or exits,
-        // which ends the wait.
+        // which ends the wait. RequestQuiesce can drain an admitted mutation
+        // while its cut stays valid; call_until or transport EOF ends that wait.
         let timeout = match &request {
             RelayRequest::RestartHarnessInPlace { .. }
+            | RelayRequest::RequestQuiesce { .. }
             | RelayRequest::ProjectMemoryTransfer { .. }
             | RelayRequest::ProjectMemorySnapshot
             | RelayRequest::InstallProjectMemorySnapshot { .. }

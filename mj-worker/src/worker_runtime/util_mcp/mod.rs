@@ -46,6 +46,13 @@ struct Service {
     dispatch: mpsc::Sender<()>,
     cancel: CancellationToken,
     monitors: Mutex<BTreeMap<String, monitor::Monitor>>,
+    #[cfg(test)]
+    monitor_before_spawn: Mutex<
+        Option<(
+            tokio::sync::oneshot::Sender<()>,
+            std::sync::mpsc::Receiver<()>,
+        )>,
+    >,
     jobs: Mutex<BTreeMap<String, cron::Job>>,
     wakeup: Mutex<Option<(u64, JoinHandle<()>)>>,
     fetch_cache: web_fetch::FetchCache,
@@ -333,6 +340,8 @@ fn start_service(
         dispatch: dispatch_wake,
         cancel: CancellationToken::new(),
         monitors: Mutex::new(BTreeMap::new()),
+        #[cfg(test)]
+        monitor_before_spawn: Mutex::new(None),
         jobs: Mutex::new(BTreeMap::new()),
         wakeup: Mutex::new(None),
         fetch_cache: web_fetch::FetchCache::default(),

@@ -4,7 +4,7 @@ use mj_core::goal::{GoalSnapshot, RECOVERY_ID};
 
 async fn record_resume_sent(
     owner: Option<&std::sync::Weak<crate::relay::RelayCell>>,
-    events: &mpsc::Sender<RuntimeEvent>,
+    events: &crate::runtime_event_channel::RuntimeEventSender,
     goal: Option<GoalSnapshot>,
 ) -> Result<Option<u64>> {
     if let Some(owner) = owner {
@@ -35,7 +35,7 @@ async fn record_resume_sent(
 }
 
 async fn record_resume_rejection(
-    events: &mpsc::Sender<RuntimeEvent>,
+    events: &crate::runtime_event_channel::RuntimeEventSender,
     resume_id: Option<u64>,
     error: &agent_client_protocol::Error,
 ) -> Result<()> {
@@ -70,7 +70,7 @@ impl PendingControls {
     pub(super) fn start(
         &mut self,
         spec: &LaunchSpec,
-        events: &mpsc::Sender<RuntimeEvent>,
+        events: &crate::runtime_event_channel::RuntimeEventSender,
         connection: &ConnectionTo<Agent>,
         session: &SessionId,
         request: (String, mj_core::goal::GoalControlAction),
@@ -187,7 +187,7 @@ fn control_request(
 
 pub(super) async fn publish(
     spec: &LaunchSpec,
-    events: &mpsc::Sender<RuntimeEvent>,
+    events: &crate::runtime_event_channel::RuntimeEventSender,
     meta: serde_json::Value,
 ) -> Result<()> {
     let update: SessionUpdate = serde_json::from_value(
@@ -209,7 +209,7 @@ pub(super) async fn publish(
 
 async fn decision_update(
     spec: &LaunchSpec,
-    events: &mpsc::Sender<RuntimeEvent>,
+    events: &crate::runtime_event_channel::RuntimeEventSender,
     meta: serde_json::Value,
 ) -> Result<()> {
     let journal = spec
@@ -240,7 +240,7 @@ async fn decision_update(
 /// Explicit controls supersede any saved restart answer before native dispatch.
 pub(super) async fn prepare_control(
     spec: &LaunchSpec,
-    events: &mpsc::Sender<RuntimeEvent>,
+    events: &crate::runtime_event_channel::RuntimeEventSender,
     pending: &mut Option<Question>,
     model_pending: bool,
     request_id: &str,
@@ -319,7 +319,7 @@ pub(super) struct Question {
 
 async fn control(
     spec: &LaunchSpec,
-    events: &mpsc::Sender<RuntimeEvent>,
+    events: &crate::runtime_event_channel::RuntimeEventSender,
     connection: &ConnectionTo<Agent>,
     session: &SessionId,
     goal: &GoalSnapshot,
@@ -355,7 +355,7 @@ pub(super) async fn recover(
     connection: &ConnectionTo<Agent>,
     session: &SessionId,
     spec: &LaunchSpec,
-    events: &mpsc::Sender<RuntimeEvent>,
+    events: &crate::runtime_event_channel::RuntimeEventSender,
     pending_elicitations: &PendingElicitations,
     model_question: bool,
 ) -> Result<Option<Question>> {
@@ -483,7 +483,7 @@ pub(super) async fn resolve(
     connection: &ConnectionTo<Agent>,
     session: &SessionId,
     spec: &LaunchSpec,
-    events: &mpsc::Sender<RuntimeEvent>,
+    events: &crate::runtime_event_channel::RuntimeEventSender,
     pending: &mut Option<Question>,
     model_pending: bool,
     answer: (&str, &ElicitationResponse),

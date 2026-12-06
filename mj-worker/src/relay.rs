@@ -43,6 +43,10 @@ mod reporting;
 pub(crate) use reporting::LocalHandbackRecord;
 mod requests;
 #[cfg(unix)]
+pub(crate) use requests::RequestMutationGuard;
+#[cfg(unix)]
+pub(crate) use requests::{QuiescedRequest, project_memory_transfer_mutates, quiesced_request};
+#[cfg(unix)]
 mod reviewer_admission;
 #[cfg(unix)]
 pub(crate) use reviewer_admission::ReviewerAdmission;
@@ -282,6 +286,10 @@ fn local_turn_belongs_to(turn: &LocalTurnReport, command_id: &str) -> bool {
 
 /// Serialized owner of the durable relay.
 pub struct RelayCell {
+    #[cfg(unix)]
+    pub(crate) mutation_gate: Arc<crate::runtime_event_channel::QuiesceMutationGate>,
+    #[cfg(unix)]
+    pub(crate) quiesce_shutdown: Arc<crate::runtime_event_channel::QuiesceShutdown>,
     tx: Option<tokio::sync::mpsc::UnboundedSender<writer::WriterCommand>>,
     writer_thread: std::sync::Mutex<Option<std::thread::JoinHandle<()>>>,
     #[cfg_attr(not(unix), allow(dead_code))]
@@ -308,6 +316,10 @@ impl RelayCell {
         let released = tokio::sync::watch::Sender::new(0);
         let (tx, thread) = writer::spawn(relay, released.clone(), drain_gate.clone());
         Self {
+            #[cfg(unix)]
+            mutation_gate: Default::default(),
+            #[cfg(unix)]
+            quiesce_shutdown: Default::default(),
             root,
             session_id,
             drain_gate,
@@ -370,6 +382,8 @@ struct BufferedSessionChunk {
 }
 
 pub struct DurableRelay {
+    #[cfg(unix)]
+    quiesced_operation: Option<String>,
     active_hook_lease: Option<mj_core::relay::MailboxHookLease>,
     // Process-local measurements; relay mutations are serialized by RelayCell.
     pub(crate) timing: RelayTiming,
@@ -582,6 +596,26 @@ pub(crate) struct RelayTiming {
 }
 
 impl DurableRelay {
+    #[cfg(unix)]
+    pub(crate) fn quiesced_operation(&self) -> Option<&str> {
+        self.quiesced_operation.as_deref()
+    }
+
+    pub(crate) fn is_quiesced(&self) -> bool {
+        #[cfg(unix)]
+        {
+            self.quiesced_operation.is_some()
+        }
+        #[cfg(not(unix))]
+        {
+            false
+        }
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn set_quiesced_operation(&mut self, operation: Option<String>) {
+        self.quiesced_operation = operation;
+    }
     #[cfg(test)]
     pub(crate) fn inject_commit_write_fault(&mut self) {
         self.db.set_fault(db::RelayCommitFault::Write);
@@ -606,6 +640,9 @@ impl DurableRelay {
 
     #[cfg(any(unix, test))]
     pub(crate) fn resume_after_adoption_wait(&mut self) -> Result<()> {
+        if self.is_quiesced() {
+            return Ok(());
+        }
         self.promote_next_queued_command()?;
         Ok(())
     }
@@ -647,10 +684,37 @@ impl DurableRelay {
         &mut self,
         resume_id: u64,
         goal: Option<mj_core::goal::GoalSnapshot>,
-    ) {
+    ) -> Result<()> {
+        anyhow::ensure!(!self.is_quiesced(), "relay session is quiescing");
         let goal = goal.or_else(|| self.snapshot.goal.snapshot.clone());
         self.pending_native_resumes
             .push(PendingNativeResume { resume_id, goal });
+        if let Err(error) = self.spoil_checkpoint_cut() {
+            self.pending_native_resumes.pop();
+            return Err(error);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn has_pending_goal_resume(&self) -> bool {
+        !self.pending_native_resumes.is_empty()
+            || self.snapshot.dispatches.values().any(|dispatch| {
+                matches!(
+                    dispatch.command,
+                    RelayCommand::GoalControl {
+                        action: mj_core::goal::GoalControlAction::Resume
+                    }
+                ) && matches!(
+                    dispatch.state,
+                    RelayDispatchState::Pending | RelayDispatchState::InFlight
+                )
+            })
+    }
+
+    pub(crate) fn has_in_flight_work_reservation(&self) -> bool {
+        self.has_pending_goal_resume()
+            || self.snapshot.clear_context_in_progress()
+            || self.configuration_dispatch_in_progress()
     }
 
     #[cfg(any(unix, test))]
@@ -680,19 +744,7 @@ impl DurableRelay {
         if self.snapshot.clear_context_in_progress() {
             blockers.push("the worker's context reset (/clear) to finish".into());
         }
-        if !self.pending_native_resumes.is_empty()
-            || self.snapshot.dispatches.values().any(|dispatch| {
-                matches!(
-                    dispatch.command,
-                    RelayCommand::GoalControl {
-                        action: mj_core::goal::GoalControlAction::Resume
-                    }
-                ) && matches!(
-                    dispatch.state,
-                    RelayDispatchState::Pending | RelayDispatchState::InFlight
-                )
-            })
-        {
+        if self.has_pending_goal_resume() {
             blockers.push("the accepted native goal resume to finish".into());
         }
         if self.configuration_dispatch_in_progress() {
@@ -1071,6 +1123,8 @@ impl DurableRelay {
             closed_agent_terminals: BTreeSet::new(),
             agent_terminal_tool_calls: BTreeMap::new(),
             held_writes: VecDeque::new(),
+            #[cfg(unix)]
+            quiesced_operation: None,
             hold_ended_for: None,
             cut_spoiled_for: None,
             checkpoint_mailbox_text: None,
@@ -1964,6 +2018,11 @@ impl DurableRelay {
     /// that can wait is held until the barrier ends and the current frontier
     /// is returned (see `checkpoint_hold`).
     pub fn record_observation(&mut self, observation: RelayObservation) -> Result<u64> {
+        anyhow::ensure!(!self.is_quiesced(), "relay session is quiescing");
+        self.record_admitted_observation(observation)
+    }
+
+    fn record_admitted_observation(&mut self, observation: RelayObservation) -> Result<u64> {
         let Some(observation) = self.hold_observation(observation)? else {
             return Ok(self.snapshot.latest_ordinal);
         };
@@ -2098,6 +2157,10 @@ impl DurableRelay {
 
     #[cfg_attr(not(unix), allow(dead_code))]
     pub(crate) fn flush_for_clean_shutdown(&mut self) -> Result<()> {
+        if !self.close_pending() {
+            self.end_checkpoint_hold()?;
+            self.settle_held_writes()?;
+        }
         self.flush_pending_text_chunk()?;
         if self.snapshot.acknowledged_through > self.durable_acknowledged_through {
             self.persist_snapshot()?;
@@ -2106,7 +2169,12 @@ impl DurableRelay {
         Ok(())
     }
 
-    pub fn record_session_update(&mut self, mut update: SessionUpdate) -> Result<u64> {
+    pub fn record_session_update(&mut self, update: SessionUpdate) -> Result<u64> {
+        anyhow::ensure!(!self.is_quiesced(), "relay session is quiescing");
+        self.record_admitted_session_update(update)
+    }
+
+    fn record_admitted_session_update(&mut self, mut update: SessionUpdate) -> Result<u64> {
         // An ACP file edit arrives as the whole file before and the whole file
         // after. Store the patch between them instead: nothing downstream
         // reconstructs a file from those copies, and the patch is proportional
@@ -2195,12 +2263,12 @@ impl DurableRelay {
             && !ack
             && let Some(message) = self.notice_outside_any_turn(&update)
         {
-            return self.record_observation(RelayObservation::Notice { message });
+            return self.record_admitted_observation(RelayObservation::Notice { message });
         }
         if claude && !ack && self.opens_harness_turn(&update) {
             self.open_harness_turn_if_allowed()?;
         }
-        let ordinal = self.record_observation(RelayObservation::SessionUpdate {
+        let ordinal = self.record_admitted_observation(RelayObservation::SessionUpdate {
             update: Box::new(update),
         })?;
         // A Claude turn settles on its SDK result instead, in
@@ -3206,6 +3274,15 @@ pub(crate) mod test_support {
         relay.record_checkpoint_ready(command_id).unwrap();
         relay.operational_state().checkpoint_ready.unwrap()
     }
+
+    pub(crate) fn consume_test_claude_stop(relay: &mut DurableRelay, session_id: &str) -> bool {
+        let update = serde_json::from_value(serde_json::json!({
+            "sessionUpdate": "agent_message_chunk",
+            "content": {"type": "text", "text": "**Task stopped by user:** sleeper."}
+        }))
+        .unwrap();
+        relay.consume_claude_stop_acknowledgement(Some(session_id), &update)
+    }
 }
 
 #[cfg(test)]
@@ -3605,16 +3682,27 @@ impl DurableRelay {
         task_id: String,
         description: String,
     ) -> Result<bool> {
+        anyhow::ensure!(!self.is_quiesced(), "relay session is quiescing");
         if self.snapshot.checkpoint_barrier.is_some() || self.pending_checkpoint_barrier() {
             return Ok(false);
         }
-        self.active_monitors.insert(
-            task_id,
+        let previous_work = self.known_background_work.clone();
+        let previous = self.active_monitors.insert(
+            task_id.clone(),
             ActiveMonitor {
                 description,
                 cancelled: false,
             },
         );
+        if let Err(error) = self.note_background_work() {
+            if let Some(previous) = previous {
+                self.active_monitors.insert(task_id, previous);
+            } else {
+                self.active_monitors.remove(&task_id);
+            }
+            self.known_background_work = previous_work;
+            return Err(error);
+        }
         Ok(true)
     }
     pub(crate) fn cancel_monitor(&mut self, task_id: &str) -> bool {

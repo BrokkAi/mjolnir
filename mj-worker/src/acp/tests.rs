@@ -2063,7 +2063,7 @@ fn unconstrained_permission_prefers_a_one_time_allow_and_never_cancels() {
 async fn runtime_event_delivery_waits_for_bounded_channel_capacity() {
     let (events_tx, mut events_rx) = mpsc::channel(1);
     emit_runtime_event(
-        &events_tx,
+        &events_tx.clone().into(),
         RuntimeEvent::Warning {
             message: "first".into(),
         },
@@ -2074,7 +2074,7 @@ async fn runtime_event_delivery_waits_for_bounded_channel_capacity() {
     let blocked_tx = events_tx.clone();
     let blocked = mj_core::runtime::spawn(async move {
         emit_runtime_event(
-            &blocked_tx,
+            &blocked_tx.into(),
             RuntimeEvent::Warning {
                 message: "second".into(),
             },
@@ -5171,7 +5171,9 @@ async fn acknowledged_cancel_keeps_the_bridge_for_the_next_prompt() {
 async fn cancel_notification_outcomes_preserve_events_and_error() {
     let (events, mut received) = mpsc::channel(2);
     assert_eq!(
-        report_cancel(&events, "sent".into(), Ok(())).await.unwrap(),
+        report_cancel(&events.clone().into(), "sent".into(), Ok(()))
+            .await
+            .unwrap(),
         None
     );
     assert!(
@@ -5181,7 +5183,7 @@ async fn cancel_notification_outcomes_preserve_events_and_error() {
     let error = agent_client_protocol::Error::internal_error();
     let expected = error.to_string();
     assert_eq!(
-        report_cancel(&events, "failed".into(), Err(error))
+        report_cancel(&events.clone().into(), "failed".into(), Err(error))
             .await
             .unwrap(),
         Some(expected.clone())
@@ -5786,6 +5788,146 @@ mod terminals {
             .as_str()
             .unwrap_or_else(|| panic!("terminal/create must return a terminal id: {created}"))
             .to_owned()
+    }
+
+    #[tokio::test]
+    async fn quiescence_terminal_create_refuses_before_registration_and_fork() {
+        let root = tempfile::tempdir().unwrap();
+        let marker = root.path().join("spawned");
+        let owner = Arc::new(crate::relay::RelayCell::new(
+            crate::relay::DurableRelay::open(root.path(), "terminal-fence", "test").unwrap(),
+        ));
+        let mut runtime = start_scripted_runtime_with_owner(Some(Arc::downgrade(&owner)));
+        let _ = runtime
+            .agent
+            .call("terminal/output", terminal_params("missing"))
+            .await;
+        owner.mutation_gate.state.lock().unwrap().quiesced = true;
+        let answer = runtime
+            .agent
+            .call(
+                "terminal/create",
+                serde_json::json!({
+                    "sessionId": "scripted", "command": "/bin/sh",
+                    "args": ["-c", format!("touch '{}'", marker.display())]
+                }),
+            )
+            .await;
+        assert!(answer.get("error").is_some(), "{answer}");
+        assert!(!marker.exists());
+        assert!(
+            owner
+                .read(|relay| relay.operational_state().active_agent_terminals.is_empty())
+                .await
+        );
+        runtime.stop().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn quiescence_terminal_spawn_crossing_cut_waits_then_spoils_it() {
+        const CHILD: &str = "MJ_TEST_TERMINAL_CUT_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+            command.args(["--exact", "acp::tests::terminals::quiescence_terminal_spawn_crossing_cut_waits_then_spoils_it", "--nocapture"])
+                .env(CHILD, "1");
+            let output = mj_core::subprocess::run_with_input(&mut command, &[]).unwrap();
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        }
+        let (reached, waiting) = oneshot::channel();
+        let (release, released) = oneshot::channel();
+        *crate::acp::drive::TERMINAL_SPAWN_TEST_GATE.lock().unwrap() =
+            Some(crate::acp::drive::TerminalSpawnTestGate {
+                reached,
+                release: released,
+            });
+        let root = tempfile::tempdir().unwrap();
+        let owner = Arc::new(crate::relay::RelayCell::new(
+            crate::relay::DurableRelay::open(root.path(), "terminal-cut", "test").unwrap(),
+        ));
+        let mut runtime = start_scripted_runtime_with_owner(Some(Arc::downgrade(&owner)));
+        let _ = runtime
+            .agent
+            .call("terminal/output", terminal_params("missing"))
+            .await;
+        let request_id = runtime.agent.send("terminal/create", serde_json::json!({"sessionId":"scripted", "command":"/bin/sh", "args":["-c", "sleep 30"]}));
+        tokio::time::timeout(ANSWER_TIMEOUT, waiting)
+            .await
+            .unwrap()
+            .unwrap();
+        tokio::time::timeout(ANSWER_TIMEOUT, async {
+            loop {
+                if runtime
+                    .observed
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .any(|event| matches!(event, RuntimeEvent::TerminalStarted { .. }))
+                {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap();
+        let cut = owner
+            .write(|state| crate::relay::test_support::ready_checkpoint(state, "barrier-1"))
+            .await;
+        let (_events, receiver) = crate::runtime_event_channel::channel(1);
+        let gate = receiver.gate.as_ref().unwrap().clone();
+        let mutation = owner.mutation_gate.clone();
+        let request = crate::relay::RelayRequest::RequestQuiesce {
+            operation: "operation".into(),
+            checkout: root.path().into(),
+            child_sessions: vec![],
+            barrier_command_id: "barrier-1".into(),
+            expected: cut,
+        };
+        let test_gate = gate.clone();
+        let test_mutation = mutation.clone();
+        let next = request.clone();
+        assert!(matches!(
+            owner
+                .write(move |state| crate::worker_runtime::try_accept_quiesce(
+                    state,
+                    &test_gate,
+                    &test_mutation,
+                    next
+                ))
+                .await,
+            crate::worker_runtime::QuiesceAttempt::DrainMore
+        ));
+        release.send(()).unwrap();
+        let answer = runtime.agent.answer(&request_id).await;
+        let terminal = answer["result"]["terminalId"]
+            .as_str()
+            .unwrap_or_else(|| panic!("terminal did not start: {answer}"))
+            .to_owned();
+        tokio::time::timeout(ANSWER_TIMEOUT, async {
+            while mutation.state.lock().unwrap().in_flight != 0 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        let decision = owner
+            .write(move |state| {
+                crate::worker_runtime::try_accept_quiesce(state, &gate, &mutation, request)
+            })
+            .await;
+        assert!(
+            matches!(decision, crate::worker_runtime::QuiesceAttempt::Answer(body, None) if matches!(*body, crate::relay::RelayResponseBody::Error { error: crate::relay::RelayProtocolError { code: crate::relay::RelayErrorCode::InvalidState, .. } }))
+        );
+        runtime
+            .agent
+            .call("terminal/kill", terminal_params(&terminal))
+            .await;
+        runtime.stop().await;
     }
 
     // Hard-won: 1f0ee89: synchronous terminal card admission overtook an earlier ACP chunk.
@@ -9642,7 +9784,7 @@ async fn session_instructions_system_prompt_contract_replays_pinned_adapters() {
                 assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
             }
             let (expected_events, _rx) = mpsc::channel(256);
-            let expected = instructions::compose(&spec, true, &expected_events)
+            let expected = instructions::compose(&spec, true, &expected_events.clone().into())
                 .await
                 .unwrap();
             if phase == "unregistered-profile" {

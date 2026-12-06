@@ -234,7 +234,7 @@ impl TaskMonitors {
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn run_relay_coordinator_with_shells(
     relay: Arc<RelayCell>,
-    events: mpsc::Receiver<RuntimeEvent>,
+    events: crate::runtime_event_channel::RuntimeEventReceiver,
     dispatch_wakes: mpsc::Receiver<()>,
     commands: mpsc::Sender<CommandRequest>,
     user_shells: crate::user_shell::UserShellRegistry,
@@ -243,9 +243,11 @@ pub(super) async fn run_relay_coordinator_with_shells(
     startup: HarnessStartup,
     antigravity_refresh: Option<mpsc::Receiver<oneshot::Sender<Option<u64>>>>,
     subagents: Option<crate::worker_runtime::subagents::SubagentEndpoint>,
-) -> Result<()> {
+    quiesce: Option<mpsc::UnboundedReceiver<QuiesceRequest>>,
+    acp_exited: CancellationToken,
+) -> Result<Option<mj_core::worker_suspend::SuspendRequest>> {
     let verdict = crate::acp::verdict_client::VerdictClient::resolve(None).await;
-    run_relay_coordinator(
+    run_relay_coordinator_with_quiesce(
         relay,
         events,
         dispatch_wakes,
@@ -257,6 +259,8 @@ pub(super) async fn run_relay_coordinator_with_shells(
         Some(startup),
         antigravity_refresh,
         subagents,
+        quiesce,
+        acp_exited,
     )
     .await
 }
@@ -275,9 +279,9 @@ pub(crate) async fn run_relay_coordinator_with_verdict(
     verdict: Option<crate::acp::verdict_client::VerdictClient>,
     capture: Option<crate::work_facts::WorkObserver>,
 ) -> Result<()> {
-    run_relay_coordinator(
+    run_relay_coordinator_with_quiesce(
         relay,
-        events,
+        events.into(),
         dispatch_wakes,
         commands,
         user_shells,
@@ -290,14 +294,51 @@ pub(crate) async fn run_relay_coordinator_with_verdict(
         None,
         None,
         None,
+        None,
+        CancellationToken::new(),
     )
     .await
+    .map(|_| ())
+}
+
+#[cfg(test)]
+#[allow(clippy::too_many_arguments)]
+async fn run_relay_coordinator(
+    relay: Arc<RelayCell>,
+    events: mpsc::Receiver<RuntimeEvent>,
+    dispatch_wakes: mpsc::Receiver<()>,
+    commands: mpsc::Sender<CommandRequest>,
+    user_shells: crate::user_shell::UserShellRegistry,
+    task_monitors: TaskMonitors,
+    verdict: Option<crate::acp::verdict_client::VerdictClient>,
+    capture: Option<crate::work_facts::WorkObserver>,
+    startup: Option<HarnessStartup>,
+    antigravity_refresh: Option<mpsc::Receiver<oneshot::Sender<Option<u64>>>>,
+    subagents: Option<crate::worker_runtime::subagents::SubagentEndpoint>,
+) -> Result<()> {
+    run_relay_coordinator_with_quiesce(
+        relay,
+        events.into(),
+        dispatch_wakes,
+        commands,
+        user_shells,
+        task_monitors,
+        verdict,
+        capture,
+        startup,
+        antigravity_refresh,
+        subagents,
+        None,
+        CancellationToken::new(),
+    )
+    .await
+    .map(|_| ())
 }
 
 #[allow(clippy::too_many_arguments)]
-fn run_relay_coordinator(
+pub(super) fn run_relay_coordinator_with_quiesce(
     relay: Arc<RelayCell>,
-    mut events: mpsc::Receiver<RuntimeEvent>,
+    mut events: crate::runtime_event_channel::RuntimeEventReceiver,
     mut dispatch_wakes: mpsc::Receiver<()>,
     commands: mpsc::Sender<CommandRequest>,
     mut user_shells: crate::user_shell::UserShellRegistry,
@@ -307,7 +348,11 @@ fn run_relay_coordinator(
     mut startup: Option<HarnessStartup>,
     mut antigravity_refresh: Option<mpsc::Receiver<oneshot::Sender<Option<u64>>>>,
     subagents: Option<crate::worker_runtime::subagents::SubagentEndpoint>,
-) -> impl std::future::Future<Output = Result<()>> + Send {
+    mut quiesce: Option<mpsc::UnboundedReceiver<QuiesceRequest>>,
+    acp_exited: CancellationToken,
+) -> impl std::future::Future<Output = Result<Option<mj_core::worker_suspend::SuspendRequest>>> + Send
+{
+    let mutation_gate = relay.mutation_gate.clone();
     // Capturing a turn's work facts makes this future large. Keep its state
     // on the heap rather than embedding it in every startup/capture wrapper;
     // the added expiry drain otherwise overflowed cancellation-test stacks.
@@ -426,7 +471,7 @@ fn run_relay_coordinator(
                 .await?
                 {
                     verdict_tasks.shutdown().await;
-                    return Ok(());
+                    return Ok(None);
                 }
                 recover_authentication(&relay).await?;
                 dispatch_pending_async(
@@ -551,6 +596,120 @@ fn run_relay_coordinator(
             let stop_at = stop_timer.map_or_else(tokio::time::Instant::now, |(_, wake)| wake);
             tokio::select! {
                 biased;
+                () = acp_exited.cancelled() => {
+                    let queued = events.len();
+                    let mut capturing = capture.as_ref().map(|observer| Capture {
+                        observer, wakes: &mut dispatch_wakes, wake_pending: &mut wake_pending,
+                    });
+                    let stopped = record_queued_runtime_events(
+                        &relay, &mut in_flight, &mut events, &mut session_configuration,
+                        &mut user_shells, &mut task_monitors, queued, capturing.as_mut(),
+                        startup.as_mut(), subagents.as_ref(),
+                    ).await?;
+                    if !stopped {
+                        interrupt_in_flight(&relay, &mut in_flight, "ACP runtime stopped before the command completed").await?;
+                    }
+                    verdict_tasks.shutdown().await;
+                    return Ok(None);
+                }
+                request = async { quiesce.as_mut().expect("guarded quiesce receiver").recv().await }, if quiesce.is_some() && !acp_exited.is_cancelled() => {
+                    let Some(mut request) = request else { quiesce = None; continue; };
+                    if request.reply.is_closed() { continue; }
+                    let gate = events.gate.clone().expect("quiescence requires a tracked runtime-event channel");
+                    let mut drain = crate::runtime_event_channel::RuntimeEventDrainGuard::new(gate.clone());
+                    loop {
+                        let queued = events.len();
+                        let mut capturing = capture.as_ref().map(|observer| Capture {
+                            observer, wakes: &mut dispatch_wakes, wake_pending: &mut wake_pending,
+                        });
+                        if record_queued_runtime_events(
+                            &relay, &mut in_flight, &mut events, &mut session_configuration,
+                            &mut user_shells, &mut task_monitors, queued, capturing.as_mut(),
+                            startup.as_mut(), subagents.as_ref(),
+                        ).await? {
+                            verdict_tasks.shutdown().await;
+                            return Ok(None);
+                        }
+                        if request.reply.is_closed() || acp_exited.is_cancelled() { break; }
+                        let changed = gate.changed.notified();
+                        tokio::pin!(changed);
+                        changed.as_mut().enable();
+                        let mutation_changed = mutation_gate.changed.notified();
+                        tokio::pin!(mutation_changed);
+                        mutation_changed.as_mut().enable();
+                        let owned_mutation_gate = mutation_gate.clone();
+                        let exited = acp_exited.clone();
+                        let shutdown = relay.quiesce_shutdown.clone();
+                        let (attempt, returned, returned_drain) = relay.write(move |relay| {
+                            let attempt = if request.reply.is_closed() || exited.is_cancelled() {
+                                None
+                            } else {
+                                if let Some(guard) = shutdown.try_begin_reply() {
+                                    let attempt = try_accept_quiesce_bounded(relay, &drain, &owned_mutation_gate, request.request.clone());
+                                    if let QuiesceAttempt::Answer(_, Some(stop)) = &attempt { shutdown.record_accepted(stop.clone()); }
+                                    Some((attempt, Some(guard)))
+                                } else {
+                                    Some((QuiesceAttempt::Answer(Box::new(compaction_error(RelayErrorCode::InvalidState, "worker is shutting down")), None), None))
+                                }
+                            };
+                            (attempt, request, drain)
+                        }).await;
+                        request = returned;
+                        drain = returned_drain;
+                        match attempt {
+                            None => break,
+                            Some((QuiesceAttempt::Answer(answer, accepted), guard)) => {
+                                let _ = request.reply.send((*answer, guard));
+                                if let Some(accepted) = accepted {
+                                    verdict_tasks.shutdown().await;
+                                    return Ok(Some(accepted));
+                                }
+                                break;
+                            }
+                            Some((QuiesceAttempt::DrainMore, guard)) => {
+                                drop(guard);
+                                tokio::select! {
+                                    biased;
+                                    () = acp_exited.cancelled() => break,
+                                    _ = request.reply.closed() => break,
+                                    refresh = async { antigravity_refresh.as_mut().expect("guarded refresh receiver").recv().await }, if antigravity_refresh.is_some() => {
+                                        if let Some(reply) = refresh {
+                                            // A ready cut already holds dispatch; a reservation
+                                            // waiting on this coordinator cannot start another scan.
+                                            let _ = reply.send(None);
+                                        } else {
+                                            antigravity_refresh = None;
+                                        }
+                                    }
+                                    event = events.recv() => {
+                                        if let Some(event) = event {
+                                            let mut capturing = capture.as_ref().map(|observer| Capture {
+                                                observer, wakes: &mut dispatch_wakes, wake_pending: &mut wake_pending,
+                                            });
+                                            if record_one_runtime_event(
+                                                &relay, &mut in_flight, event, &mut events,
+                                                &mut session_configuration, &mut user_shells, &mut task_monitors,
+                                                capturing.as_mut(), startup.as_mut(), subagents.as_ref(),
+                                            ).await? {
+                                                verdict_tasks.shutdown().await;
+                                                return Ok(None);
+                                            }
+                                        } else {
+                                            tokio::select! {
+                                                () = acp_exited.cancelled() => break,
+                                                _ = request.reply.closed() => break,
+                                                () = &mut changed => {},
+                                                () = &mut mutation_changed => {},
+                                            }
+                                        }
+                                    }
+                                    () = &mut changed => {}
+                                    () = &mut mutation_changed => {}
+                                }
+                            }
+                        }
+                    }
+                }
                 _ = tokio::time::sleep_until(startup_deadline.unwrap_or_else(tokio::time::Instant::now)), if startup_deadline.is_some() && !cut_held => {
                     {
                         // Already received readiness precedes an uncommitted
@@ -568,7 +727,7 @@ fn run_relay_coordinator(
                             subagents.as_ref(),
                         ).await? {
                             verdict_tasks.shutdown().await;
-                            return Ok(());
+                            return Ok(None);
                         }
                     }
                     if startup.as_ref().and_then(|startup| startup.deadline)
@@ -641,7 +800,7 @@ fn run_relay_coordinator(
                             subagents.as_ref(),
                         ).await? {
                             verdict_tasks.shutdown().await;
-                            return Ok(());
+                            return Ok(None);
                         }
                         checkpoint_watermark = checkpoint_watermark.max(wake_watermark);
                         recover_authentication(&relay).await?;
@@ -667,7 +826,7 @@ fn run_relay_coordinator(
                             "ACP runtime stopped before the command completed",
                         ).await?;
                         verdict_tasks.shutdown().await;
-                        return Ok(());
+                        return Ok(None);
                     };
                     let mut capturing = capture.as_ref().map(|observer| Capture {
                         observer,
@@ -687,7 +846,7 @@ fn run_relay_coordinator(
                         subagents.as_ref(),
                     ).await? {
                         verdict_tasks.shutdown().await;
-                        return Ok(());
+                        return Ok(None);
                     }
                     recover_authentication(&relay).await?;
                     dispatch_pending_async(
@@ -762,7 +921,7 @@ fn run_relay_coordinator(
                         subagents.as_ref(),
                     ).await? {
                         verdict_tasks.shutdown().await;
-                        return Ok(());
+                        return Ok(None);
                     }
                     // A checkpoint barrier may have been waiting for this turn.
                     dispatch_pending_async(&mut checkpoint_watermark, &events, &relay, &commands, &mut in_flight, session_configuration.is_ready(), &mut user_shells).await?;
@@ -933,7 +1092,7 @@ pub(crate) struct Capture<'a> {
 async fn capture_while_open(
     capture: &mut Capture<'_>,
     relay: &Arc<RelayCell>,
-    events: &mut mpsc::Receiver<RuntimeEvent>,
+    events: &mut crate::runtime_event_channel::RuntimeEventReceiver,
     deferred: &mut std::collections::VecDeque<RuntimeEvent>,
 ) -> mj_core::work_facts::WorkFacts {
     // The relay is asked on entry and on every wake, never only on a wake: the
@@ -992,7 +1151,7 @@ async fn capture_while_open(
 async fn settle_antigravity_turn(
     relay: &Arc<RelayCell>,
     in_flight: &mut BTreeMap<String, RelayCommand>,
-    events: &mut mpsc::Receiver<RuntimeEvent>,
+    events: &mut crate::runtime_event_channel::RuntimeEventReceiver,
     session_configuration: &mut SessionConfiguration,
     user_shells: &mut crate::user_shell::UserShellRegistry,
     task_monitors: &mut TaskMonitors,
@@ -1077,7 +1236,7 @@ async fn record_one_runtime_event(
     relay: &Arc<RelayCell>,
     in_flight: &mut BTreeMap<String, RelayCommand>,
     event: RuntimeEvent,
-    events: &mut mpsc::Receiver<RuntimeEvent>,
+    events: &mut crate::runtime_event_channel::RuntimeEventReceiver,
     session_configuration: &mut SessionConfiguration,
     user_shells: &mut crate::user_shell::UserShellRegistry,
     task_monitors: &mut TaskMonitors,
@@ -1109,7 +1268,7 @@ async fn record_events_in_order(
     relay: &Arc<RelayCell>,
     in_flight: &mut BTreeMap<String, RelayCommand>,
     mut queue: std::collections::VecDeque<RuntimeEvent>,
-    events: &mut mpsc::Receiver<RuntimeEvent>,
+    events: &mut crate::runtime_event_channel::RuntimeEventReceiver,
     session_configuration: &mut SessionConfiguration,
     user_shells: &mut crate::user_shell::UserShellRegistry,
     task_monitors: &mut TaskMonitors,
@@ -1120,7 +1279,7 @@ async fn record_events_in_order(
     while let Some(event) = queue.pop_front() {
         let mut deferred = std::collections::VecDeque::new();
         // Boxed: the observation's future is large, and tests run on small stacks.
-        let stopped = Box::pin(observe_and_record(
+        let result = Box::pin(observe_and_record(
             relay,
             in_flight,
             event,
@@ -1133,7 +1292,9 @@ async fn record_events_in_order(
             startup.as_deref_mut(),
             subagents,
         ))
-        .await?;
+        .await;
+        events.applied();
+        let stopped = result?;
         if stopped {
             return Ok(true);
         }
@@ -1147,7 +1308,7 @@ async fn observe_and_record(
     relay: &Arc<RelayCell>,
     in_flight: &mut BTreeMap<String, RelayCommand>,
     mut event: RuntimeEvent,
-    events: &mut mpsc::Receiver<RuntimeEvent>,
+    events: &mut crate::runtime_event_channel::RuntimeEventReceiver,
     deferred: &mut std::collections::VecDeque<RuntimeEvent>,
     session_configuration: &mut SessionConfiguration,
     user_shells: &mut crate::user_shell::UserShellRegistry,
@@ -1688,7 +1849,7 @@ async fn record_runtime_event_batch(
     relay: &Arc<RelayCell>,
     in_flight: &mut BTreeMap<String, RelayCommand>,
     first: RuntimeEvent,
-    events: &mut mpsc::Receiver<RuntimeEvent>,
+    events: &mut crate::runtime_event_channel::RuntimeEventReceiver,
     session_configuration: &mut SessionConfiguration,
     user_shells: &mut crate::user_shell::UserShellRegistry,
     task_monitors: &mut TaskMonitors,
@@ -1732,7 +1893,7 @@ async fn record_runtime_event_batch(
 async fn record_queued_runtime_events(
     relay: &Arc<RelayCell>,
     in_flight: &mut BTreeMap<String, RelayCommand>,
-    events: &mut mpsc::Receiver<RuntimeEvent>,
+    events: &mut crate::runtime_event_channel::RuntimeEventReceiver,
     session_configuration: &mut SessionConfiguration,
     user_shells: &mut crate::user_shell::UserShellRegistry,
     task_monitors: &mut TaskMonitors,
@@ -1911,7 +2072,7 @@ fn record_runtime_event_locked(
             goal,
             applied,
         } => {
-            relay.native_goal_resume_sent(resume_id, goal);
+            relay.native_goal_resume_sent(resume_id, goal)?;
             applied.acknowledge();
         }
         RuntimeEvent::NativeGoalResumeRejected { resume_id } => {
@@ -2681,7 +2842,9 @@ pub(super) async fn wake_dispatch_async(
 ) -> Result<()> {
     let checkpoint = relay
         .write(|state| {
-            if state.operational_state().checkpoint_only {
+            if state.is_quiesced() {
+                Some(Ok(()))
+            } else if state.operational_state().checkpoint_only {
                 Some(state.dispatch_checkpoint_only())
             } else {
                 None
@@ -2809,6 +2972,687 @@ mod mcode_restart_tests {
 #[cfg(test)]
 mod startup_tests {
     use super::*;
+
+    #[tokio::test]
+    async fn quiescence_acp_exit_drains_events_despite_live_shell_sender() {
+        let temp = tempfile::tempdir().unwrap();
+        let relay = Arc::new(RelayCell::new(
+            DurableRelay::open(temp.path(), "quiesce-test", "1.0.0").unwrap(),
+        ));
+        let (events, received) = crate::runtime_event_channel::channel(4);
+        submit(
+            &relay,
+            "prompt-command",
+            RelayCommand::Prompt {
+                prompt: vec!["hello".into()],
+            },
+        );
+        events
+            .send(RuntimeEvent::SessionStarted {
+                native_session_id: "native".into(),
+                resumed: false,
+                execution_mode: None,
+                native_continuity_lost: false,
+                replaced_unused_native_session_id: None,
+            })
+            .await
+            .unwrap();
+        events
+            .send(RuntimeEvent::SessionConfigured {
+                config_options: Vec::new(),
+            })
+            .await
+            .unwrap();
+        let shells = crate::user_shell::UserShellRegistry::new(
+            temp.path().to_owned(),
+            BTreeMap::new(),
+            events.clone(),
+        );
+        let (_wake, wakes) = mpsc::channel(1);
+        let (commands, mut requests) = mpsc::channel(1);
+        let acp_exited = CancellationToken::new();
+        let mut coordinator = mj_core::runtime::spawn(run_relay_coordinator_with_quiesce(
+            relay.clone(),
+            received,
+            wakes,
+            commands,
+            shells,
+            TaskMonitors::default(),
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            acp_exited.clone(),
+        ));
+        let dispatched = tokio::time::timeout(std::time::Duration::from_secs(5), requests.recv())
+            .await
+            .unwrap();
+        assert!(
+            matches!(dispatched, Some(CommandRequest::Prompt { request_id, .. }) if request_id == "prompt-command")
+        );
+        events
+            .send(RuntimeEvent::Warning {
+                message: "last ACP event".into(),
+            })
+            .await
+            .unwrap();
+        let acp_task = mj_core::runtime::spawn(async {
+            Err::<(), _>(anyhow::anyhow!("ACP exited before Stopped"))
+        });
+        assert!(acp_task.await.unwrap().is_err());
+        let result = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            await_coordinator_after_acp(&mut coordinator, &acp_exited),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert!(result.is_none());
+        let recorded = relay.read(|relay| relay.events_after(0, mj_core::relay::RELAY_EVENT_GENESIS_DIGEST).unwrap().iter().any(|event| matches!(&event.observation, RelayObservation::Warning { message } if message == "last ACP event"))).await;
+        assert!(recorded);
+        let interrupted = relay.read(|relay| relay.events_after(0, mj_core::relay::RELAY_EVENT_GENESIS_DIGEST).unwrap().iter().any(|event| matches!(&event.observation, RelayObservation::CommandInterrupted { command_id, reason: Some(mj_core::event_outcome::OutcomeReason::RuntimeFailure), message, .. } if command_id == "prompt-command" && message == "ACP runtime stopped before the command completed"))).await;
+        assert!(
+            interrupted,
+            "the dispatched prompt must be interrupted on ACP exit"
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn quiescence_returns_the_request_when_acp_exits_first() {
+        const CHILD: &str = "MJ_TEST_QUIESCE_ACP_EXIT_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            for mode in ["success", "partial"] {
+                let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+                command.args(["--exact", "worker_runtime::unix::dispatch::startup_tests::quiescence_returns_the_request_when_acp_exits_first", "--nocapture"]).env(CHILD, mode);
+                let output = mj_core::subprocess::run_with_input(&mut command, &[]).unwrap();
+                assert!(
+                    output.status.success(),
+                    "{mode}: {}",
+                    String::from_utf8_lossy(&output.stderr)
+                );
+            }
+            return;
+        }
+        mj_core::subprocess::orphans::become_subreaper().unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let partial = std::env::var(CHILD).unwrap() == "partial";
+        if partial {
+            std::fs::write(
+                temp.path().join("test-fail-after-suspend-publication"),
+                b"fail",
+            )
+            .unwrap();
+        }
+        let _owner = crate::worker_runtime::WorkerRootOwner::acquire(temp.path()).unwrap();
+        crate::worker_runtime::record_startup_step(temp.path(), "test");
+        let mut signal = crate::worker_stop::suspension::SuspendSignal::install(temp.path())
+            .unwrap()
+            .unwrap();
+        mj_core::worker_suspend::write(
+            temp.path(),
+            mj_core::worker_suspend::ACCEPTED,
+            &mj_core::worker_suspend::SuspendCapture {
+                operation: "operation".into(),
+                checkout: temp.path().into(),
+                child_sessions: vec![],
+            },
+        )
+        .unwrap();
+        let relay = Arc::new(RelayCell::new(
+            DurableRelay::open(temp.path(), "quiesce-test", "1.0.0").unwrap(),
+        ));
+        let cut = relay
+            .write(|state| crate::relay::test_support::ready_checkpoint(state, "barrier-1"))
+            .await;
+        let (events, received) = crate::runtime_event_channel::channel(4);
+        let (_wake, wakes) = mpsc::channel(1);
+        let (commands, _requests) = mpsc::channel(1);
+        let shells = crate::user_shell::UserShellRegistry::new(
+            temp.path().to_owned(),
+            BTreeMap::new(),
+            events,
+        );
+        let (quiesce, pending) = mpsc::unbounded_channel();
+        let acp_exited = CancellationToken::new();
+        let (reply, mut response) = oneshot::channel();
+        let guard = relay.mutation_gate.try_enter().unwrap();
+        let blocking_guard = guard.clone();
+        let (started, started_rx) = oneshot::channel();
+        let (release, release_rx) = std::sync::mpsc::channel();
+        let caller = mj_core::runtime::spawn(async move {
+            let _guard = guard;
+            let worker = mj_core::runtime::spawn_blocking(move || {
+                let _guard = blocking_guard;
+                let _ = started.send(());
+                release_rx.recv().unwrap();
+            });
+            let _ = worker.await;
+        });
+        started_rx.await.unwrap();
+        caller.abort();
+        let _ = caller.await;
+        quiesce
+            .send(QuiesceRequest {
+                request: RelayRequest::RequestQuiesce {
+                    operation: "operation".into(),
+                    checkout: temp.path().into(),
+                    child_sessions: vec![],
+                    barrier_command_id: "barrier-1".into(),
+                    expected: cut,
+                },
+                reply,
+            })
+            .unwrap();
+        let mut event_task = mj_core::runtime::spawn(run_relay_coordinator_with_quiesce(
+            relay.clone(),
+            received,
+            wakes,
+            commands,
+            shells,
+            TaskMonitors::default(),
+            None,
+            None,
+            None,
+            None,
+            None,
+            Some(pending),
+            acp_exited.clone(),
+        ));
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(100), &mut response)
+                .await
+                .is_err()
+        );
+        release.send(()).unwrap();
+        let (response, _reply_guard) =
+            tokio::time::timeout(std::time::Duration::from_secs(5), response)
+                .await
+                .unwrap()
+                .unwrap();
+        let acp_task = mj_core::runtime::spawn(async { Ok::<(), anyhow::Error>(()) });
+        acp_task.await.unwrap().unwrap();
+        let accepted = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            await_coordinator_after_acp(&mut event_task, &acp_exited),
+        )
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+        assert_eq!(accepted.operation, "operation");
+        assert!(relay.mutation_gate.try_enter().is_none());
+        if partial {
+            assert!(matches!(response, RelayResponseBody::Error { .. }));
+        } else {
+            assert!(matches!(
+                response,
+                RelayResponseBody::Ok {
+                    payload: RelayResponsePayload::QuiesceAccepted
+                }
+            ));
+        }
+        assert_eq!(
+            tokio::time::timeout(std::time::Duration::from_secs(5), signal.wait())
+                .await
+                .unwrap()
+                .unwrap()
+                .operation,
+            accepted.operation
+        );
+    }
+
+    #[tokio::test]
+    async fn quiescence_drains_an_event_admitted_after_the_initial_drain() {
+        let temp = tempfile::tempdir().unwrap();
+        let relay = Arc::new(RelayCell::new(
+            DurableRelay::open(temp.path(), "quiesce-test", "1.0.0").unwrap(),
+        ));
+        let cut = relay
+            .write(|state| crate::relay::test_support::ready_checkpoint(state, "barrier-1"))
+            .await;
+        let (sender, mut events) = crate::runtime_event_channel::channel(4);
+        assert!(events.is_empty());
+        sender
+            .send(RuntimeEvent::SessionStarted {
+                native_session_id: "native".into(),
+                resumed: false,
+                execution_mode: None,
+                native_continuity_lost: false,
+                replaced_unused_native_session_id: None,
+            })
+            .await
+            .unwrap();
+        let request = RelayRequest::RequestQuiesce {
+            operation: "operation".into(),
+            checkout: temp.path().into(),
+            child_sessions: vec![],
+            barrier_command_id: "barrier-1".into(),
+            expected: cut,
+        };
+        let gate = events.gate.clone().unwrap();
+        let first = request.clone();
+        let decision = relay
+            .write(move |relay| try_accept_quiesce(relay, &gate, &Default::default(), first))
+            .await;
+        assert!(matches!(decision, QuiesceAttempt::DrainMore));
+        let event = events.try_recv().unwrap();
+        let (shell_events, _shell_received) = mpsc::channel(1);
+        let mut shells = crate::user_shell::UserShellRegistry::new(
+            temp.path().to_owned(),
+            BTreeMap::new(),
+            shell_events,
+        );
+        assert!(
+            !record_one_runtime_event(
+                &relay,
+                &mut BTreeMap::new(),
+                event,
+                &mut events,
+                &mut SessionConfiguration::Ready,
+                &mut shells,
+                &mut TaskMonitors::default(),
+                None,
+                None,
+                None,
+            )
+            .await
+            .unwrap()
+        );
+        let gate = events.gate.clone().unwrap();
+        let decision = relay
+            .write(move |relay| try_accept_quiesce(relay, &gate, &Default::default(), request))
+            .await;
+        let QuiesceAttempt::Answer(answer, None) = decision else {
+            panic!("spoiled cut must be refused");
+        };
+        assert!(matches!(
+            *answer,
+            RelayResponseBody::Error {
+                error: RelayProtocolError {
+                    code: RelayErrorCode::InvalidState,
+                    ..
+                }
+            }
+        ));
+        assert!(!temp.path().join(mj_core::worker_suspend::REQUEST).exists());
+    }
+
+    #[tokio::test]
+    async fn quiescence_drains_queued_runtime_events_before_checking_cut() {
+        let temp = tempfile::tempdir().unwrap();
+        let relay = Arc::new(RelayCell::new(
+            DurableRelay::open(temp.path(), "quiesce-test", "1.0.0").unwrap(),
+        ));
+        let cut = relay
+            .write(|state| crate::relay::test_support::ready_checkpoint(state, "barrier-1"))
+            .await;
+        let (events, received) = crate::runtime_event_channel::channel(16);
+        events
+            .send(RuntimeEvent::SessionStarted {
+                native_session_id: "native".into(),
+                resumed: false,
+                execution_mode: None,
+                native_continuity_lost: false,
+                replaced_unused_native_session_id: None,
+            })
+            .await
+            .unwrap();
+        let (_wake, wakes) = mpsc::channel(1);
+        let (commands, _requests) = mpsc::channel(1);
+        let (shell_events, _shell_received) = mpsc::channel(1);
+        let shells = crate::user_shell::UserShellRegistry::new(
+            temp.path().to_owned(),
+            BTreeMap::new(),
+            shell_events,
+        );
+        let (quiesce, pending) = mpsc::unbounded_channel();
+        let (reply, response) = oneshot::channel();
+        quiesce
+            .send(QuiesceRequest {
+                request: RelayRequest::RequestQuiesce {
+                    operation: "operation".into(),
+                    checkout: temp.path().into(),
+                    child_sessions: vec![],
+                    barrier_command_id: "barrier-1".into(),
+                    expected: cut,
+                },
+                reply,
+            })
+            .unwrap();
+        let coordinator = mj_core::runtime::spawn(run_relay_coordinator_with_quiesce(
+            relay,
+            received,
+            wakes,
+            commands,
+            shells,
+            TaskMonitors::default(),
+            None,
+            None,
+            None,
+            None,
+            None,
+            Some(pending),
+            CancellationToken::new(),
+        ));
+        let (answer, _reply_guard) =
+            tokio::time::timeout(std::time::Duration::from_secs(5), response)
+                .await
+                .unwrap()
+                .unwrap();
+        assert!(matches!(
+            answer,
+            RelayResponseBody::Error {
+                error: RelayProtocolError {
+                    code: RelayErrorCode::InvalidState,
+                    ..
+                }
+            }
+        ));
+        assert!(!temp.path().join(mj_core::worker_suspend::REQUEST).exists());
+        coordinator.abort();
+        let _ = coordinator.await;
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn quiescence_completes_under_continuous_passive_output_and_resumes_senders_on_refusal() {
+        const CHILD: &str = "MJ_TEST_QUIESCE_PASSIVE_FLOOD";
+        if std::env::var_os(CHILD).is_none() {
+            for mode in ["accepted", "refused", "mutation"] {
+                let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+                command
+                    .args([
+                        "--exact",
+                        "worker_runtime::unix::dispatch::startup_tests::quiescence_completes_under_continuous_passive_output_and_resumes_senders_on_refusal",
+                        "--nocapture",
+                    ])
+                    .env(CHILD, mode);
+                let output = mj_core::subprocess::run_with_input(&mut command, &[]).unwrap();
+                assert!(
+                    output.status.success(),
+                    "{mode}: {}",
+                    String::from_utf8_lossy(&output.stderr)
+                );
+            }
+            return;
+        }
+        let mode = std::env::var(CHILD).unwrap();
+        mj_core::subprocess::orphans::become_subreaper().unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let _owner = crate::worker_runtime::WorkerRootOwner::acquire(temp.path()).unwrap();
+        crate::worker_runtime::record_startup_step(temp.path(), "test");
+        let _signal = crate::worker_stop::suspension::SuspendSignal::install(temp.path())
+            .unwrap()
+            .unwrap();
+        mj_core::worker_suspend::write(
+            temp.path(),
+            mj_core::worker_suspend::ACCEPTED,
+            &mj_core::worker_suspend::SuspendCapture {
+                operation: "operation".into(),
+                checkout: temp.path().into(),
+                child_sessions: vec![],
+            },
+        )
+        .unwrap();
+        let relay = Arc::new(RelayCell::new(
+            DurableRelay::open(temp.path(), "quiesce-test", "1.0.0").unwrap(),
+        ));
+        let cut = relay
+            .write(|state| crate::relay::test_support::ready_checkpoint(state, "barrier-1"))
+            .await;
+        let (events, received) = crate::runtime_event_channel::channel(4);
+        let (_wake, wakes) = mpsc::channel(1);
+        let (commands, _requests) = mpsc::channel(1);
+        let (shell_events, _shell_received) = mpsc::channel(1);
+        let shells = crate::user_shell::UserShellRegistry::new(
+            temp.path().to_owned(),
+            BTreeMap::new(),
+            shell_events,
+        );
+        let (quiesce, pending) = mpsc::unbounded_channel();
+        let acp_exited = CancellationToken::new();
+        let make_request = |reply| QuiesceRequest {
+            request: RelayRequest::RequestQuiesce {
+                operation: "operation".into(),
+                checkout: temp.path().into(),
+                child_sessions: vec![],
+                barrier_command_id: "barrier-1".into(),
+                expected: cut.clone(),
+            },
+            reply,
+        };
+        if mode == "accepted" {
+            // Flood both try_send (like user_shell live output) and async send
+            // with passive updates that leave the checkpoint cut valid.
+            let try_sender = events.clone();
+            let try_flood = mj_core::runtime::spawn(async move {
+                while let Ok(()) | Err(mpsc::error::TrySendError::Full(_)) =
+                    try_sender.try_send(RuntimeEvent::Notice {
+                        message: "passive-try".into(),
+                    })
+                {
+                    tokio::task::yield_now().await;
+                }
+            });
+            let async_sender = events.clone();
+            let async_flood = mj_core::runtime::spawn(async move {
+                while async_sender
+                    .send(RuntimeEvent::Warning {
+                        message: "passive".into(),
+                    })
+                    .await
+                    .is_ok()
+                {
+                    tokio::task::yield_now().await;
+                }
+            });
+            let mut coordinator = mj_core::runtime::spawn(run_relay_coordinator_with_quiesce(
+                relay,
+                received,
+                wakes,
+                commands,
+                shells,
+                TaskMonitors::default(),
+                None,
+                None,
+                None,
+                None,
+                None,
+                Some(pending),
+                acp_exited.clone(),
+            ));
+            let (reply, response) = oneshot::channel();
+            quiesce.send(make_request(reply)).unwrap();
+            let (answer, _guard) =
+                tokio::time::timeout(std::time::Duration::from_secs(5), response)
+                    .await
+                    .expect("bounded drain must accept under continuous passive output")
+                    .unwrap();
+            assert!(matches!(
+                answer,
+                RelayResponseBody::Ok {
+                    payload: RelayResponsePayload::QuiesceAccepted
+                }
+            ));
+            let accepted = tokio::time::timeout(
+                std::time::Duration::from_secs(5),
+                await_coordinator_after_acp(&mut coordinator, &acp_exited),
+            )
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+            assert_eq!(accepted.operation, "operation");
+            tokio::time::timeout(std::time::Duration::from_secs(5), try_flood)
+                .await
+                .unwrap()
+                .unwrap();
+            tokio::time::timeout(std::time::Duration::from_secs(5), async_flood)
+                .await
+                .unwrap()
+                .unwrap();
+            return;
+        }
+        if mode == "refused" {
+            // Queue a passive event followed by a cut-spoiling event, hold an
+            // unsent permit so the drain loop pauses admission, and prove a
+            // newly waiting async sender resumes cleanly once the cut is refused.
+            events
+                .send(RuntimeEvent::Warning {
+                    message: "passive".into(),
+                })
+                .await
+                .unwrap();
+            let held_permit = events.reserve().await.unwrap();
+            let gate = received.gate.as_ref().unwrap().clone();
+            let coordinator = mj_core::runtime::spawn(run_relay_coordinator_with_quiesce(
+                relay,
+                received,
+                wakes,
+                commands,
+                shells,
+                TaskMonitors::default(),
+                None,
+                None,
+                None,
+                None,
+                None,
+                Some(pending),
+                acp_exited,
+            ));
+            let (reply, response) = oneshot::channel();
+            quiesce.send(make_request(reply)).unwrap();
+            tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                loop {
+                    if gate.state.lock().unwrap().draining {
+                        break;
+                    }
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .expect("coordinator must pause new admissions while draining");
+            assert!(matches!(
+                events.try_send(RuntimeEvent::Warning {
+                    message: "dropped-while-draining".into(),
+                }),
+                Err(mpsc::error::TrySendError::Full(_))
+            ));
+            let waiting_sender = events.clone();
+            let waiting_send = mj_core::runtime::spawn(async move {
+                waiting_sender
+                    .send(RuntimeEvent::Warning {
+                        message: "after-refusal".into(),
+                    })
+                    .await
+            });
+            held_permit.send(RuntimeEvent::SessionStarted {
+                native_session_id: "native".into(),
+                resumed: false,
+                execution_mode: None,
+                native_continuity_lost: false,
+                replaced_unused_native_session_id: None,
+            });
+            let (answer, _guard) =
+                tokio::time::timeout(std::time::Duration::from_secs(5), response)
+                    .await
+                    .unwrap()
+                    .unwrap();
+            assert!(matches!(
+                answer,
+                RelayResponseBody::Error {
+                    error: RelayProtocolError {
+                        code: RelayErrorCode::InvalidState,
+                        ..
+                    }
+                }
+            ));
+            tokio::time::timeout(std::time::Duration::from_secs(5), waiting_send)
+                .await
+                .expect("paused async sender must resume after refusal")
+                .unwrap()
+                .unwrap();
+            events
+                .try_send(RuntimeEvent::Warning {
+                    message: "try-send-resumed".into(),
+                })
+                .unwrap();
+            coordinator.abort();
+            let _ = coordinator.await;
+            return;
+        }
+        // mode == "mutation": holding a mutation guard while emitting a runtime
+        // event must never deadlock even when quiescence had paused admission.
+        let held_permit = events.reserve().await.unwrap();
+        let gate = received.gate.as_ref().unwrap().clone();
+        let coordinator = mj_core::runtime::spawn(run_relay_coordinator_with_quiesce(
+            relay.clone(),
+            received,
+            wakes,
+            commands,
+            shells,
+            TaskMonitors::default(),
+            None,
+            None,
+            None,
+            None,
+            None,
+            Some(pending),
+            acp_exited,
+        ));
+        let (reply, response) = oneshot::channel();
+        quiesce.send(make_request(reply)).unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            loop {
+                if gate.state.lock().unwrap().draining {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        let mutation_guard = relay.mutation_gate.try_enter().unwrap();
+        let sender_under_mutation = events.clone();
+        let mutation_relay = relay.clone();
+        let mutation_task = mj_core::runtime::spawn(async move {
+            let _guard = mutation_guard;
+            sender_under_mutation
+                .send(RuntimeEvent::TerminalStarted {
+                    terminal_id: "term-1".into(),
+                    command: "true".into(),
+                    started_at_ms: 1,
+                })
+                .await
+                .unwrap();
+            mutation_relay
+                .write(|state| state.spoil_checkpoint_cut().unwrap())
+                .await;
+        });
+        drop(held_permit);
+        tokio::time::timeout(std::time::Duration::from_secs(5), mutation_task)
+            .await
+            .expect("mutation guard holder sending an event must not deadlock")
+            .unwrap();
+        let (answer, _guard) = tokio::time::timeout(std::time::Duration::from_secs(5), response)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(matches!(
+            answer,
+            RelayResponseBody::Error {
+                error: RelayProtocolError {
+                    code: RelayErrorCode::InvalidState,
+                    ..
+                }
+            }
+        ));
+        coordinator.abort();
+        let _ = coordinator.await;
+    }
 
     fn submit(relay: &Arc<RelayCell>, command_id: &str, command: RelayCommand) {
         let command_id = command_id.to_owned();
@@ -3383,6 +4227,7 @@ mod staged_reload_tests {
                 "session-1",
                 Default::default(),
                 CancellationToken::new(),
+                None,
             )
             .await
             .unwrap()
@@ -3589,7 +4434,8 @@ mod staged_reload_tests {
                 panic!("reload expected")
             };
             let (reload, applied) = HarnessReload::new(*on_restart.unwrap());
-            let (events, mut event_rx) = mpsc::channel(1);
+            let (events, event_rx) = mpsc::channel(1);
+            let mut event_rx = event_rx.into();
             let mut shells = crate::user_shell::UserShellRegistry::new(
                 actor_root.clone(),
                 BTreeMap::new(),
