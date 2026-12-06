@@ -637,7 +637,11 @@ pub fn load_materialized_turn_outcome(session_id: &str) -> Result<Option<Materia
     load_materialized_turn_outcome_from(&database_path(), session_id)
 }
 
-pub type MaterializedTurnWithQueue = (MaterializedTurnState, Vec<String>, Option<u64>);
+pub type MaterializedTurnWithQueue = (
+    MaterializedTurnState,
+    Vec<String>,
+    Option<mj_core::event_outcome::CommandResult>,
+);
 
 /// Read the turn and its queued continuations from the same committed projection.
 pub fn load_materialized_turn_with_queue(
@@ -652,23 +656,13 @@ pub(super) fn load_materialized_turn_with_queue_from(
 ) -> Result<Option<MaterializedTurnWithQueue>> {
     let mut reader = open_reader(path)?;
     let transaction = reader.transaction_with_behavior(rusqlite::TransactionBehavior::Deferred)?;
-    let Some(state) = read_materialized_turn_state(&transaction, session_id)? else {
+    let Some((state, result)) =
+        read_materialized_turn_and_command_result(&transaction, session_id)?
+    else {
         return Ok(None);
     };
     let queued_command_ids = read_materialized_queued_command_ids(&transaction, session_id)?;
-    let latest = read_latest_command_result_ordinal(&transaction, session_id)?;
-    Ok(Some((state, queued_command_ids, latest)))
-}
-
-pub(super) fn read_latest_command_result_ordinal(
-    connection: &Connection,
-    session_id: &str,
-) -> Result<Option<u64>> {
-    Ok(connection.query_row(
-        "SELECT MAX(completed_ordinal) FROM session_command_results WHERE session_id = ?1",
-        [session_id],
-        |row| row.get(0),
-    )?)
+    Ok(Some((state, queued_command_ids, result)))
 }
 
 /// Reconcile a replayed input after the worker has collected its command ledger.
@@ -845,6 +839,42 @@ pub(super) fn read_materialized_turn_state(
             .map(deserialize_turn_outcome)
             .transpose()
             .with_context(|| format!("parse last turn outcome for session {session_id}"))?,
+    )))
+}
+
+pub(super) fn read_materialized_turn_and_command_result(
+    connection: &Connection,
+    session_id: &str,
+) -> Result<
+    Option<(
+        MaterializedTurnState,
+        Option<mj_core::event_outcome::CommandResult>,
+    )>,
+> {
+    let row = connection.query_row(
+        "SELECT execution_state, running_started_at_ms, active_turn_json, last_turn_outcome_json, last_command_result_json
+         FROM materialized_sessions WHERE session_id=?1",
+        [session_id],
+        |row| Ok((row.get::<_, String>(0)?, row.get::<_, Option<i64>>(1)?,
+                  row.get::<_, Option<String>>(2)?, row.get::<_, Option<String>>(3)?, row.get::<_, Option<String>>(4)?)),
+    ).optional()?;
+    let Some((execution, started, active, last, command)) = row else {
+        return Ok(None);
+    };
+    Ok(Some((
+        (
+            parse_materialized_execution(&execution, started)?,
+            active
+                .as_deref()
+                .map(serde_json::from_str)
+                .transpose()
+                .with_context(|| format!("parse active turn for session {session_id}"))?,
+            last.as_deref()
+                .map(deserialize_turn_outcome)
+                .transpose()
+                .with_context(|| format!("parse last turn outcome for session {session_id}"))?,
+        ),
+        command.as_deref().map(serde_json::from_str).transpose()?,
     )))
 }
 
@@ -1863,6 +1893,7 @@ fn load_materialized_actor_projection_with_generation_from(
         pending_elicitations: fields.pending_elicitations,
         active_turn: fields.active_turn,
         last_turn_outcome: fields.last_turn_outcome,
+        last_command_result: fields.last_command_result,
     };
     materialized.validate()?;
     Ok(Some((materialized, window, generation)))
@@ -2088,6 +2119,7 @@ pub(super) fn load_materialized_projection_tail_from(
         pending_elicitations: fields.pending_elicitations,
         active_turn: fields.active_turn,
         last_turn_outcome: fields.last_turn_outcome,
+        last_command_result: fields.last_command_result,
     };
     materialized.validate()?;
     Ok(Some((materialized, window)))
@@ -2337,6 +2369,7 @@ fn load_materialized_session_bounded(
         pending_elicitations: fields.pending_elicitations,
         active_turn: fields.active_turn,
         last_turn_outcome: fields.last_turn_outcome,
+        last_command_result: fields.last_command_result,
     };
     materialized.validate()?;
     Ok(Some(materialized))
@@ -2353,6 +2386,7 @@ pub(super) struct MaterializedSessionFields {
     pub(super) pending_elicitations: Vec<mj_core::elicitation::ElicitationRequest>,
     pub(super) active_turn: Option<MaterializedTurn>,
     pub(super) last_turn_outcome: Option<MaterializedTurnOutcome>,
+    pub(super) last_command_result: Option<mj_core::event_outcome::CommandResult>,
 }
 
 pub(super) fn read_materialized_session_fields(
@@ -2363,7 +2397,7 @@ pub(super) fn read_materialized_session_fields(
         .query_row(
             "SELECT applied_event_ordinal, applied_event_digest, last_activity_at_ms,
                     execution_state, running_started_at_ms, session_title, configuration_json,
-                    pending_elicitations_json, active_turn_json, last_turn_outcome_json
+                    pending_elicitations_json, active_turn_json, last_turn_outcome_json, last_command_result_json
              FROM materialized_sessions WHERE session_id = ?1",
             [session_id],
             |row| {
@@ -2378,6 +2412,7 @@ pub(super) fn read_materialized_session_fields(
                     row.get::<_, String>(7)?,
                     row.get::<_, Option<String>>(8)?,
                     row.get::<_, Option<String>>(9)?,
+                    row.get::<_, Option<String>>(10)?,
                 ))
             },
         )
@@ -2393,12 +2428,17 @@ pub(super) fn read_materialized_session_fields(
         pending_elicitations_json,
         active_turn_json,
         last_turn_outcome_json,
+        last_command_result_json,
     )) = row
     else {
         return Ok(None);
     };
     #[cfg(test)]
     super::tests::after_materialized_frontier_read();
+    let last_command_result = last_command_result_json
+        .as_deref()
+        .map(serde_json::from_str)
+        .transpose()?;
     Ok(Some(MaterializedSessionFields {
         applied_event_ordinal,
         applied_event_digest,
@@ -2415,6 +2455,7 @@ pub(super) fn read_materialized_session_fields(
             .map(serde_json::from_str)
             .transpose()
             .with_context(|| format!("parse active turn for session {session_id}"))?,
+        last_command_result,
         last_turn_outcome: last_turn_outcome_json
             .as_deref()
             .map(deserialize_turn_outcome)
@@ -2839,7 +2880,7 @@ pub struct ProjectionPage<'a> {
     /// Configuration changes are coalesced for the session, but selection is
     /// captured at each turn start before later events can overwrite it.
     usage_configuration: mj_core::state::SessionConfiguration,
-    pub(super) pending_events: Vec<(i64, u64, ApiEventData)>,
+    pub(super) pending_events: Vec<(i64, ApiEventData)>,
     /// The worker-owned steering state at this page's committed frontier, and
     /// the queue the fold uses to resolve a hold whose prompt is gone. Until a
     /// page has observed a steering lifecycle, the projection does not know
@@ -3035,6 +3076,9 @@ impl ProjectionPage<'_> {
             self.pending_turns.push(last_turn_outcome.clone());
             self.pending.last_turn_outcome = Some(last_turn_outcome.clone());
         }
+        if let Some(result) = &mutation.last_command_result {
+            self.pending.last_command_result = Some(result.clone());
+        }
         if let Some(cost) = &mutation.provider_cost {
             self.pending.provider_cost = Some(cost.clone());
         }
@@ -3049,13 +3093,7 @@ impl ProjectionPage<'_> {
                             || event_ordinal > self.operator_away_event_frontier)
                 })
                 .cloned()
-                .map(|event| {
-                    (
-                        mutation.last_activity_at_ms.unwrap_or(0),
-                        event_ordinal,
-                        event,
-                    )
-                }),
+                .map(|event| (mutation.last_activity_at_ms.unwrap_or(0), event)),
         );
         self.applied_ordinal = event_ordinal;
         event_digest.clone_into(&mut self.applied_digest);
@@ -3165,14 +3203,8 @@ impl ProjectionPage<'_> {
                 params![session_id, serde_json::to_string(pending_elicitations)?],
             )?;
         }
-        for (recorded_at_ms, event_ordinal, event) in &self.pending_events {
-            events::insert_projected_api_event(
-                tx,
-                session_id,
-                *recorded_at_ms,
-                *event_ordinal,
-                event,
-            )?;
+        for (recorded_at_ms, event) in &self.pending_events {
+            events::insert_api_event(tx, session_id, *recorded_at_ms, event)?;
         }
         for turn in &self.pending_turns {
             tx.execute("INSERT OR REPLACE INTO session_turn_usage(session_id, command_id, completed_ordinal, turn_start_position, body) VALUES (?1, ?2, ?3, ?4, ?5)", params![session_id, turn.command_id, turn.completed_ordinal, turn.turn_start_position, serialize_turn_outcome(turn)?])?;
@@ -3207,6 +3239,9 @@ impl ProjectionPage<'_> {
                  SET last_turn_outcome_json = ?2 WHERE session_id = ?1",
                 params![session_id, serialize_turn_outcome(last_turn_outcome)?],
             )?;
+        }
+        if let Some(result) = &self.pending.last_command_result {
+            tx.execute("UPDATE materialized_sessions SET last_command_result_json = ?2 WHERE session_id = ?1", params![session_id, serde_json::to_string(result)?])?;
         }
         if self.steering_known && self.steering_observed {
             tx.execute(
@@ -3294,7 +3329,7 @@ pub(super) fn apply_projection_page_with<T>(
 }
 
 fn commit_projection_page(page: ProjectionPage<'_>) -> Result<()> {
-    let questions = page.pending_events.iter().any(|(_, _, event)| {
+    let questions = page.pending_events.iter().any(|(_, event)| {
         matches!(
             event,
             ApiEventData::InputRequired {
@@ -3544,6 +3579,50 @@ pub(super) fn load_continuation_evidence_from(
 #[cfg(test)]
 mod query_plan_tests {
     use super::*;
+
+    #[test]
+    fn last_command_result_round_trips_and_rewind_clears_it() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("mj.sqlite3");
+        let id = "command-result";
+        save_session_to(&path, &test_session(id, "project")).unwrap();
+        let mut initial = MaterializedSession::empty(id);
+        save_materialized_session_to(&path, &initial).unwrap();
+        let mut result = mj_core::event_outcome::CommandResult::worker(
+            "clear",
+            mj_core::relay::RelayCommandKind::ClearContext,
+            mj_core::event_outcome::CommandResultKind::Succeeded,
+            None,
+            None,
+        );
+        result.accepted_ordinal = Some(1);
+        let mutation = MaterializedSessionMutation {
+            last_command_result: Some(result.clone()),
+            ..Default::default()
+        };
+        apply_projection_page_test(&path, id, |page| {
+            page.apply(
+                1,
+                mj_core::relay::RELAY_EVENT_GENESIS_DIGEST,
+                &"1".repeat(64),
+                &mutation,
+            )?;
+            page.apply_steering(None);
+            Ok(())
+        })
+        .unwrap();
+        let saved = load_materialized_session_from(&path, id).unwrap().unwrap();
+        assert_eq!(saved.last_command_result, Some(result));
+        initial.last_command_result = None;
+        save_materialized_session_to(&path, &initial).unwrap();
+        assert_eq!(
+            load_materialized_session_from(&path, id)
+                .unwrap()
+                .unwrap()
+                .last_command_result,
+            None
+        );
+    }
 
     #[test]
     fn transcript_page_and_old_unsettled_scan_use_metadata_indexes() {

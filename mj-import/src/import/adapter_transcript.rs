@@ -220,6 +220,7 @@ impl ClaudeTranscript {
             pending_elicitations: Vec::new(),
             active_turn: None,
             last_turn_outcome: None,
+            last_command_result: None,
         }
     }
 }

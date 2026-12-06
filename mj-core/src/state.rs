@@ -413,6 +413,8 @@ pub struct MaterializedSession {
     /// caller can still read how the last turn ended.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_turn_outcome: Option<MaterializedTurnOutcome>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_command_result: Option<crate::event_outcome::CommandResult>,
 }
 
 /// The small portion of a durable projection needed to populate dashboard
@@ -494,6 +496,7 @@ impl MaterializedSession {
             pending_elicitations: Vec::new(),
             active_turn: None,
             last_turn_outcome: None,
+            last_command_result: None,
         }
     }
 

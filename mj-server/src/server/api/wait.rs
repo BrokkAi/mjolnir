@@ -182,7 +182,7 @@ async fn wait_for_turn(
                         &session,
                         live.as_ref(),
                         durable.as_ref(),
-                        start_status.clone(),
+                        start_status,
                     );
                     if let Some((handback_tool, report)) = &child_report {
                         let now = mj_core::clock::epoch_millis();
@@ -204,36 +204,6 @@ async fn wait_for_turn(
                     }
                     session
                 };
-                let targeted = targeted_command_result(
-                    &backend,
-                    &session_id,
-                    &request,
-                    &observation,
-                    live.as_ref(),
-                    durable.as_ref(),
-                )
-                .await?;
-                if let Some((result, committed_turn)) = targeted {
-                    if let Some(committed_turn) = committed_turn {
-                        // A disconnected actor retained a pre-clear snapshot,
-                        // while the committed store already recorded the clear
-                        // and its post-clear turn state. Rebuild the wait
-                        // observation from that committed frontier; non-prompt
-                        // commands like `/clear` have no worker-side Jev or
-                        // retry state.
-                        let snapshot = snapshot_rx.borrow();
-                        observation = build_observation(
-                            &snapshot,
-                            &viewer_session,
-                            None,
-                            Some(&committed_turn),
-                            start_status,
-                        );
-                        observation.activity =
-                            mj_core::activity::while_disconnected(committed_turn.execution, None);
-                    }
-                    observation.targeted_command_result = Some(result);
-                }
                 if let Some(decision) = resolve_wait(&observation, &request) {
                     let mut response = finish_wait(
                         &backend,
@@ -298,107 +268,6 @@ async fn wait_for_turn(
             }
         }
     }
-}
-
-/// The durable result of the command this wait targets, read by the relay
-/// acceptance ordinal the caller was handed.
-///
-/// A `/clear` completes without leaving a turn outcome, so a wait on its
-/// ordinal has nothing else to answer from. The read is skipped while that
-/// ordinal names a command that cannot have ended — the running turn, or one
-/// still queued — so an ordinary prompt wait does not read the session's event
-/// log on every pass.
-///
-/// When a disconnected actor retains a pre-clear snapshot even though the
-/// committed store already recorded the command result, this returns that
-/// committed `TurnState` alongside the result so the caller rebuilds its
-/// observation from the committed frontier without changing how disconnected
-/// prompt waits preserve worker-owned Jev/retry state.
-async fn targeted_command_result(
-    backend: &Arc<dyn SubagentBackend>,
-    session_id: &str,
-    request: &WaitRequest,
-    observation: &WaitObservation,
-    live: Option<&mj_client::session::ManagedSessionView>,
-    durable: Option<&TurnState>,
-) -> Result<Option<(mj_core::event_outcome::CommandResult, Option<TurnState>)>, ApiFailure> {
-    let Some(target) = request.turn_id else {
-        return Ok(None);
-    };
-    // The turn that ended is the one the caller asked about; its own outcome
-    // answers, and no command result carries that ordinal.
-    if observation
-        .last_turn_outcome
-        .as_ref()
-        .is_some_and(|outcome| outcome.accepted_ordinal == Some(target))
-    {
-        return Ok(None);
-    }
-    if observation
-        .active_turn
-        .as_ref()
-        .is_some_and(|turn| turn.accepted_ordinal == Some(target))
-    {
-        return Ok(None);
-    }
-    let live_snapshot = live.and_then(|view| view.snapshot.as_ref());
-    if let Some(snapshot) = live_snapshot
-        && live.is_some_and(|view| !view.connected)
-    {
-        let Some(committed_turn) = backend.turn_state(session_id.to_owned()).await? else {
-            return Ok(None);
-        };
-        let Some(durable_ordinal) = committed_turn.latest_command_result_ordinal else {
-            return Ok(None);
-        };
-        if durable_ordinal < target {
-            return Ok(None);
-        }
-        let Some(recorded) = backend
-            .command_result_for_ordinal(session_id.to_owned(), target)
-            .await?
-        else {
-            return Ok(None);
-        };
-        if recorded.completed_ordinal > durable_ordinal {
-            return Ok(None);
-        }
-        let stale_override = (snapshot.materialized.applied_event_ordinal
-            < recorded.completed_ordinal)
-            .then_some(committed_turn);
-        return Ok(Some((recorded.result, stale_override)));
-    }
-    let Some(observed_ordinal) = live_snapshot
-        .map(|snapshot| snapshot.materialized.applied_event_ordinal)
-        .or_else(|| durable.and_then(|state| state.latest_command_result_ordinal))
-    else {
-        return Ok(None);
-    };
-    if observed_ordinal < target
-        || live_snapshot.is_some_and(|snapshot| {
-            snapshot
-                .materialized
-                .queued_prompts
-                .iter()
-                .any(|queued| queued.accepted_ordinal == Some(target))
-        })
-    {
-        return Ok(None);
-    }
-    let Some(recorded) = backend
-        .command_result_for_ordinal(session_id.to_owned(), target)
-        .await?
-    else {
-        return Ok(None);
-    };
-    // Projection commits the sidecar row before the session actor publishes
-    // the matching snapshot or the committed turn state updates; wait for the
-    // observed frontier to reach `completed_ordinal` so `finish_wait` reports
-    // the post-clear state from the same frontier.
-    if recorded.completed_ordinal > observed_ordinal {
-        return Ok(None);
-    }
-    Ok(Some((recorded.result, None)))
 }
 
 /// When a child's pending report stops waiting on the reminder it was sent.
@@ -589,6 +458,7 @@ pub(super) fn build_observation(
             durable.execution,
             durable.active_turn.clone(),
             durable.last_turn_outcome.clone(),
+            durable.last_command_result.clone(),
             durable.queued_command_ids.clone(),
         );
     }

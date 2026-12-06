@@ -72,7 +72,7 @@ pub struct WaitObservation {
     /// acceptance ordinal. A command that ends without a turn — a `/clear`,
     /// whose completion deliberately leaves no turn outcome — is answerable
     /// only through this.
-    pub targeted_command_result: Option<mj_core::event_outcome::CommandResult>,
+    pub last_command_result: Option<mj_core::event_outcome::CommandResult>,
     /// Command ids of the prompts queued behind the active turn.
     pub queued: Vec<String>,
 
@@ -103,11 +103,13 @@ impl WaitObservation {
         execution: MaterializedExecutionState,
         active_turn: Option<MaterializedTurn>,
         last_turn_outcome: Option<MaterializedTurnOutcome>,
+        last_command_result: Option<mj_core::event_outcome::CommandResult>,
         queued_command_ids: Vec<String>,
     ) {
         self.execution = execution;
         self.active_turn = active_turn;
         self.last_turn_outcome = last_turn_outcome;
+        self.last_command_result = last_command_result;
         self.queued = queued_command_ids;
     }
 
@@ -120,6 +122,7 @@ impl WaitObservation {
             materialized.execution,
             materialized.active_turn.clone(),
             materialized.last_turn_outcome.clone(),
+            materialized.last_command_result.clone(),
             materialized
                 .queued_prompts
                 .iter()
@@ -511,7 +514,7 @@ pub fn resolve_wait(observation: &WaitObservation, request: &WaitRequest) -> Opt
         // must win over the session's latest turn outcome, which a later prompt
         // would otherwise pass off as this command's ending.
         if let Some(result) = observation
-            .targeted_command_result
+            .last_command_result
             .as_ref()
             .filter(|result| result.accepted_ordinal == Some(target))
         {

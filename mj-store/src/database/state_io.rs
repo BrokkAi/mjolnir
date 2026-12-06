@@ -415,22 +415,14 @@ pub(super) fn write_materialized_session(
     preserve_queue: bool,
     advance_generation: bool,
 ) -> Result<()> {
-    let previous_frontier: Option<(u64, String)> = tx
-        .query_row(
-            "SELECT applied_event_ordinal, applied_event_digest
-             FROM materialized_sessions WHERE session_id = ?1",
-            [&materialized.session_id],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )
-        .optional()?;
     let (execution, running_started_at_ms) = materialized_execution_columns(materialized.execution);
     tx.execute(
         "INSERT INTO materialized_sessions(
              session_id, applied_event_ordinal, applied_event_digest, execution_state,
              running_started_at_ms, session_title, configuration_json, last_activity_at_ms,
-             pending_elicitations_json, active_turn_json, last_turn_outcome_json,
+             pending_elicitations_json, active_turn_json, last_turn_outcome_json, last_command_result_json,
              input_required_event_frontier
-         ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?2)
+         ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?13,?2)
          ON CONFLICT(session_id) DO UPDATE SET
              projection_generation = materialized_sessions.projection_generation + ?12,
              input_required_event_frontier = max(materialized_sessions.input_required_event_frontier,
@@ -444,7 +436,8 @@ pub(super) fn write_materialized_session(
              last_activity_at_ms = excluded.last_activity_at_ms,
              pending_elicitations_json = excluded.pending_elicitations_json,
              active_turn_json = excluded.active_turn_json,
-             last_turn_outcome_json = excluded.last_turn_outcome_json",
+             last_turn_outcome_json = excluded.last_turn_outcome_json,
+             last_command_result_json = excluded.last_command_result_json",
         params![
             materialized.session_id,
             materialized.applied_event_ordinal,
@@ -466,6 +459,7 @@ pub(super) fn write_materialized_session(
                 .map(serialize_turn_outcome)
                 .transpose()?,
             advance_generation,
+            materialized.last_command_result.as_ref().map(serde_json::to_string).transpose()?,
         ],
     )?;
     // A full replacement invalidates the steering state projected with the old
@@ -474,30 +468,6 @@ pub(super) fn write_materialized_session(
         "DELETE FROM session_steering WHERE session_id = ?1",
         [&materialized.session_id],
     )?;
-    // Rewinding a projection to an older checkpoint invalidates command results
-    // from the discarded suffix (accepted at/after the cut or completed after
-    // the cut), while preserving results already completed at or before the
-    // restored cut and leaving forward repairs intact. A different digest at
-    // the same ordinal indicates a divergent history, so clear all results.
-    if let Some((previous_ordinal, previous_digest)) = previous_frontier {
-        if materialized.applied_event_ordinal < previous_ordinal {
-            if let Ok(cut) = i64::try_from(materialized.applied_event_ordinal) {
-                tx.execute(
-                    "DELETE FROM session_command_results
-                     WHERE session_id = ?1
-                       AND (accepted_ordinal >= ?2 OR completed_ordinal > ?2)",
-                    params![&materialized.session_id, cut],
-                )?;
-            }
-        } else if materialized.applied_event_ordinal == previous_ordinal
-            && materialized.applied_event_digest != previous_digest
-        {
-            tx.execute(
-                "DELETE FROM session_command_results WHERE session_id = ?1",
-                [&materialized.session_id],
-            )?;
-        }
-    }
     // Repair and restore can reinstall the exact compact summary from an archive.
     // Keep that row unchanged so its already-persisted full detail remains reachable.
     let mut matched_spills = BTreeSet::new();

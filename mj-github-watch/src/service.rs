@@ -3226,6 +3226,7 @@ mod tests {
             pending_elicitations: vec![],
             active_turn: None,
             last_turn_outcome: None,
+            last_command_result: None,
         })
         .unwrap();
     }

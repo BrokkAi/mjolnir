@@ -67,7 +67,6 @@ pub(super) fn observe_connection(connection: &Connection, path: &Path) -> Result
         ("subagent_handbacks", "report", "child_session_id"),
         ("materialized_sessions", "turn", "session_id"),
         ("materialized_queued_prompts", "turn", "session_id"),
-        ("session_command_results", "turn", "session_id"),
         ("api_events", "turn", "session_id"),
     ] {
         // Observe tables that exist; opening a connection must not depend on
@@ -111,6 +110,7 @@ pub(super) fn observe_connection(connection: &Connection, path: &Path) -> Result
                    OR OLD.running_started_at_ms IS NOT NEW.running_started_at_ms
                    OR OLD.active_turn_json IS NOT NEW.active_turn_json
                    OR OLD.last_turn_outcome_json IS NOT NEW.last_turn_outcome_json
+                   OR OLD.last_command_result_json IS NOT NEW.last_command_result_json
                    OR OLD.pending_elicitations_json IS NOT NEW.pending_elicitations_json"
             } else {
                 ""
@@ -160,7 +160,7 @@ pub struct CommittedState {
 pub struct CommittedTurn {
     pub state: materialized::MaterializedTurnState,
     pub queued_command_ids: Vec<String>,
-    pub latest_command_result_ordinal: Option<u64>,
+    pub last_command_result: Option<mj_core::event_outcome::CommandResult>,
     /// Read once when a failed turn changes, never on each observation.
     pub failed_message: Option<String>,
     pub pending_form_times: BTreeMap<String, i64>,
@@ -168,7 +168,9 @@ pub struct CommittedTurn {
 
 impl CommittedTurn {
     fn read(connection: &Connection, id: &str, previous: Option<&Self>) -> Result<Option<Self>> {
-        let Some(state) = materialized::read_materialized_turn_state(connection, id)? else {
+        let Some((state, last_command_result)) =
+            materialized::read_materialized_turn_and_command_result(connection, id)?
+        else {
             return Ok(None);
         };
         let failed_message = match state.2.as_ref() {
@@ -221,9 +223,7 @@ impl CommittedTurn {
         Ok(Some(Self {
             state,
             queued_command_ids: materialized::read_materialized_queued_command_ids(connection, id)?,
-            latest_command_result_ordinal: materialized::read_latest_command_result_ordinal(
-                connection, id,
-            )?,
+            last_command_result,
             failed_message,
             pending_form_times,
         }))
@@ -895,15 +895,21 @@ mod tests {
             Arc::ptr_eq(&before, &owner.writer.committed_state().unwrap()),
             "transcript updates do not change compact wait facts"
         );
-        owner.writer.execute("insert command result", |connection| {
-            connection.execute("INSERT INTO session_command_results (session_id, accepted_ordinal, completed_ordinal, result_json) VALUES ('first', 5, 6, '{}')", [])?;
+        let result = mj_core::event_outcome::CommandResult::worker(
+            "clear",
+            mj_core::relay::RelayCommandKind::ClearContext,
+            mj_core::event_outcome::CommandResultKind::Succeeded,
+            None,
+            None,
+        );
+        let json = serde_json::to_string(&result).unwrap();
+        let expected = result.clone();
+        owner.writer.execute("insert command result", move |connection| {
+            connection.execute("UPDATE materialized_sessions SET last_command_result_json=?1 WHERE session_id='first'", [json])?;
             Ok(())
         }).unwrap();
         let inserted = owner.writer.committed_state().unwrap();
-        assert_eq!(
-            inserted.turns["first"].latest_command_result_ordinal,
-            Some(6)
-        );
+        assert_eq!(inserted.turns["first"].last_command_result, Some(expected));
         assert_eq!(inserted.turns["first"].state, before.turns["first"].state);
         assert_eq!(
             inserted.turns["first"].queued_command_ids,
@@ -921,14 +927,14 @@ mod tests {
             .writer
             .execute("delete command result", |connection| {
                 connection.execute(
-                    "DELETE FROM session_command_results WHERE session_id='first'",
+                    "UPDATE materialized_sessions SET last_command_result_json=NULL WHERE session_id='first'",
                     [],
                 )?;
                 Ok(())
             })
             .unwrap();
         let deleted = owner.writer.committed_state().unwrap();
-        assert_eq!(deleted.turns["first"].latest_command_result_ordinal, None);
+        assert_eq!(deleted.turns["first"].last_command_result, None);
         assert_eq!(deleted.turns["first"].state, before.turns["first"].state);
         assert_eq!(
             deleted.turns["first"].queued_command_ids,

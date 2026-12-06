@@ -447,6 +447,14 @@ pub fn project_relay_event_indexed(
     };
     project_observation(current, index, event, &mut mutation)?;
     mutation.api_events = api_events::derive(current, index, event, &mutation);
+    mutation.last_command_result = mutation.api_events.iter().find_map(|event| match event {
+        mj_core::storage::ApiEventData::CommandEnded { result }
+            if result.accepted_ordinal.is_some() =>
+        {
+            Some(result.clone())
+        }
+        _ => None,
+    });
     Ok(ProjectedRelayEvent { mutation })
 }
 
@@ -604,6 +612,9 @@ fn apply_committed_projection_event_inner(
     }
     if let Some(last_turn_outcome) = mutation.last_turn_outcome {
         current.last_turn_outcome = Some(last_turn_outcome);
+    }
+    if let Some(last_command_result) = mutation.last_command_result {
+        current.last_command_result = Some(last_command_result);
     }
     if let Some(activity) = mutation.last_activity_at_ms {
         current.last_activity_at_ms = Some(

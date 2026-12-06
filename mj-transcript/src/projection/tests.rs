@@ -4823,9 +4823,61 @@ fn a_cleared_context_answers_the_ordinal_its_caller_waits_on() {
     );
     assert_eq!(result.accepted_ordinal, Some(accepted_ordinal));
     apply(&mut session, completed);
+    assert_eq!(
+        session
+            .last_command_result
+            .as_ref()
+            .unwrap()
+            .accepted_ordinal,
+        Some(accepted_ordinal)
+    );
     // Attention, quota and the TUI read the turn outcome; the clear still
     // leaves none.
     assert!(session.last_turn_outcome.is_none());
+    let first_result = session.last_command_result.clone();
+    start_prompt_and_queue_a_steer(&mut session);
+    apply_observation(
+        &mut session,
+        RelayObservation::CommandCompleted {
+            barrier_command_id: None,
+            command: None,
+            command_id: "prompt-1".into(),
+            outcome: RelayCommandOutcome::Prompt {
+                work_facts: None,
+                diagnostic: None,
+                stop_reason: "EndTurn".into(),
+                usage: None,
+            },
+        },
+    );
+    assert_eq!(session.last_command_result, first_result);
+    apply_observation(
+        &mut session,
+        RelayObservation::CommandQueued {
+            command_id: "clear-2".into(),
+            command: RelayCommand::ClearContext,
+            created_at_ms: 300,
+            insert_at_front: false,
+        },
+    );
+    let next_ordinal = session.applied_event_ordinal;
+    apply_observation(
+        &mut session,
+        RelayObservation::CommandRejected {
+            reason: None,
+            command_id: "clear-2".into(),
+            command: RelayCommandKind::ClearContext,
+            message: "rejected".into(),
+        },
+    );
+    assert_eq!(
+        session
+            .last_command_result
+            .as_ref()
+            .unwrap()
+            .accepted_ordinal,
+        Some(next_ordinal)
+    );
 }
 
 /// A clear that never ran still ends the caller's wait, and says why.
@@ -4900,6 +4952,9 @@ fn a_refused_or_interrupted_clear_answers_the_ordinal_its_caller_waits_on() {
         assert_eq!(result.outcome, expected);
         assert_eq!(result.accepted_ordinal, Some(accepted_ordinal));
         apply(&mut session, ended);
+        let result = session.last_command_result.as_ref().unwrap();
+        assert_eq!(result.accepted_ordinal, Some(accepted_ordinal));
+        assert_eq!(result.outcome, expected);
         assert!(session.last_turn_outcome.is_none());
     }
 }

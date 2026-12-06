@@ -6190,22 +6190,6 @@ impl SubagentBackend for ApiBackend {
         )
     }
 
-    fn command_result_for_ordinal(
-        &self,
-        session_id: String,
-        accepted_ordinal: u64,
-    ) -> BoxFuture<'_, Result<Option<mj_controller::database::RecordedCommandResult>>> {
-        Box::pin(async move {
-            blocking("load command result", move || {
-                mj_controller::database::load_command_result_for_accepted_ordinal(
-                    &session_id,
-                    accepted_ordinal,
-                )
-            })
-            .await
-        })
-    }
-
     fn validate_github_bundle(
         &self,
         bundle_id: String,
@@ -6883,7 +6867,7 @@ impl SubagentBackend for ApiBackend {
                         active_turn,
                         last_turn_outcome,
                         queued_command_ids: turn.queued_command_ids.clone(),
-                        latest_command_result_ordinal: turn.latest_command_result_ordinal,
+                        last_command_result: turn.last_command_result.clone(),
                     }
                 }));
             }
@@ -6893,14 +6877,14 @@ impl SubagentBackend for ApiBackend {
                         |(
                             (execution, active_turn, last_turn_outcome),
                             queued_command_ids,
-                            latest_command_result_ordinal,
+                            last_command_result,
                         )| {
                             TurnState {
                                 execution,
                                 active_turn,
                                 last_turn_outcome,
                                 queued_command_ids,
-                                latest_command_result_ordinal,
+                                last_command_result,
                             }
                         },
                     ),
