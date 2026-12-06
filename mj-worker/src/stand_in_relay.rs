@@ -971,7 +971,6 @@ fn record_latch_relay_start() {
 #[cfg(unix)]
 fn run_latch_relay_daemon(root: PathBuf) {
     use std::io::{BufRead, BufReader, Write};
-    use std::os::unix::net::UnixListener;
     use std::sync::{Arc, Condvar, Mutex};
 
     struct DaemonPeers {
@@ -1019,7 +1018,8 @@ fn run_latch_relay_daemon(root: PathBuf) {
         }
     }
     let _ = std::fs::remove_file(&sock_path);
-    let listener = UnixListener::bind(&sock_path).expect("bind stand-in relay socket");
+    let (listener, socket) = mj_core::local_sockets::bind_owned_unix_listener(&sock_path)
+        .expect("bind stand-in relay socket");
     let state = Arc::new(Mutex::new(LatchRelayState::new(root)));
     let peers = Arc::new((
         Mutex::new(DaemonPeers {
@@ -1145,7 +1145,7 @@ fn run_latch_relay_daemon(root: PathBuf) {
     loop {
         if status.active == 0 && (status.seen_any || started.elapsed() >= Duration::from_secs(10)) {
             status.shutting_down = true;
-            let _ = std::fs::remove_file(&sock_path);
+            drop(socket);
             break;
         }
         let (next, _) = cv

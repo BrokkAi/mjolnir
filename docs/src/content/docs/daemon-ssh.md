@@ -11,9 +11,9 @@ browser connects directly to the Linux computer's web viewer.
 
 ## Connect your desktop
 
-Install the same Mjolnir release on both computers using the
-[installation instructions](/install/). Development builds must come from the
-same commit; see the development command below.
+Install Mjolnir on both computers using their own [installation instructions](/install/).
+The client and daemon must use the same protocol; different builds can connect
+when their protocols match.
 
 The first time you run `mj` on a computer that has never run a daemon, it
 asks where the daemon should run. Choose the second answer and enter an SSH
@@ -47,9 +47,10 @@ mj --instance remote-dev
 ```
 
 Status names the configured daemon host and remote instance, the client configuration
-file, and both builds. It reports `same_source: true`
-when they match. A mismatch requires installing the same release or development
-commit on both computers.
+file, both builds and both protocol versions. It reports `same_source: true`
+when the builds match. If the protocols differ, update the older side through
+its own installation channel. The SSH client never installs or replaces the
+remote daemon.
 
 SSH must work with key authentication and a trusted host key before Mjolnir
 connects. Connect with `ssh linux-box` first to verify access and host trust.
@@ -129,43 +130,17 @@ client computer.
 ## One command for development builds
 
 Run this from a Windows checkout with native Git, OpenSSH and Rust's MSVC
-build tools installed. The Linux checkout needs the normal prerequisites for
-`scripts/install.sh`, plus Git and `flock`. Configure the selected instance's
-SSH placement first. Both checkouts must be able to fetch the selected commit.
+build tools installed. Configure the selected instance's SSH placement first.
+The command resolves the Linux checkout's HEAD (or `-Commit`), fetches that
+commit, and builds and installs only the Windows client. The Linux installation
+is managed separately on that host.
 
 ```powershell
 pwsh -File scripts/dev-remote.ps1 -SshHost linux-box -Instance remote-dev
 ```
 
-The default source is `~/Projects/mjolnir` on Linux. Override either source
-checkout or select an exact commit:
-
-```powershell
-pwsh -File scripts/dev-remote.ps1 -SshHost linux-box `
-  -RemoteCheckout '~/Projects/mjolnir' -WindowsCheckout 'C:\src\mjolnir' `
-  -Commit <full-commit-sha> -Instance remote-dev
-```
-
-The command resolves the Linux checkout's HEAD once unless you supply
-`-Commit`. It reuses a dedicated `<checkout>-build` worktree on each computer,
-leaving your source checkout's branch alone. Keep those build worktrees free
-of edits. A lock prevents two copies of this command from building in the same
-worktree at once. Do not edit, commit or run another installer there during a
-build: changing source between binary builds can give them different build
-identities.
-
-Linux uses that commit's `scripts/install.sh` to install `mj`, the native and
-portable workers and the voice helper. Windows builds and installs native
-`mj.exe`. The Windows destination is `MJOLNIR_INSTALL_DIR` when set, otherwise
-`%LOCALAPPDATA%\Programs\Mjolnir\bin`, as with the release installer. Set
-`MJOLNIR_NO_MODIFY_PATH` to leave the user PATH alone.
-
-The command checks that daemon status names the same host as `-SshHost` and
-the same remote instance as `-Instance` before starting or upgrading the daemon.
-If they differ, it names both values and the client configuration file to change.
-It finishes only after the installed Windows client reports `same_source: true`
-from daemon status. If either installation or that check
-fails, rerun with the printed `-Commit` SHA to finish the same build. A failed
-run may already have installed one computer. If an unpublished commit cannot
-be fetched from the Linux checkout over SSH, the error gives the exact Git
-push command to make it available through origin.
+Use `-RemoteCheckout`, `-WindowsCheckout`, and `-Commit` to select the source.
+The script uses a locked, dedicated Windows build worktree and checks the SSH
+placement after installation. The Windows destination is
+`MJOLNIR_INSTALL_DIR`, or `%LOCALAPPDATA%\Programs\Mjolnir\bin` by default.
+Set `MJOLNIR_NO_MODIFY_PATH` to leave the user PATH alone.

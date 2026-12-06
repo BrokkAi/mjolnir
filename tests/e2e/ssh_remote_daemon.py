@@ -153,6 +153,21 @@ with tempfile.TemporaryDirectory(prefix="mj-ssh-discovery-") as d:
     wrapper.write_text(
         f'#!/bin/sh\nexport MJ_CONFIG_DIR={p}/config\nexport MJ_DATA_DIR={p}/data\nexec {binary} "$@"\n'
     )
+    if options.scenario == "control":
+        wrapper.write_text(
+            "#!/usr/bin/env python3\n"
+            "import json, os, subprocess, sys\n"
+            f"os.environ['MJ_CONFIG_DIR'] = {str(p / 'config')!r}\n"
+            f"os.environ['MJ_DATA_DIR'] = {str(p / 'data')!r}\n"
+            f"binary = {binary!r}\n"
+            f"override = {str(p / 'endpoint-override')!r}\n"
+            "if 'endpoint' in sys.argv and os.path.exists(override):\n"
+            "    result = subprocess.run([binary, *sys.argv[1:]], capture_output=True)\n"
+            "    if result.returncode: sys.stderr.buffer.write(result.stderr); sys.exit(result.returncode)\n"
+            "    endpoint = json.loads(result.stdout); endpoint.update(json.load(open(override)))\n"
+            "    print(json.dumps(endpoint)); sys.exit()\n"
+            "os.execv(binary, [binary, *sys.argv[1:]])\n"
+        )
     wrapper.chmod(0o700)
     (p / "known_hosts").write_text(
         "[127.0.0.1]:" + str(port) + " " + (p / "host.pub").read_text()
@@ -214,10 +229,21 @@ with tempfile.TemporaryDirectory(prefix="mj-ssh-discovery-") as d:
                 subprocess.run(
                     ["cargo", "test", "-p", "brokk-mj-client",
                      "real_ssh_endpoint_discovery", "--", "--ignored", "--nocapture"],
-                    env=dict(client_env, MJ_SSH_DISCOVERY_PLACEMENT=str(
+                    env=dict(client_env, MJ_SSH_ENDPOINT_OVERRIDE=str(p / "endpoint-override"), MJ_SSH_DISCOVERY_PLACEMENT=str(
                         p / "client-config" / "config.toml")),
                     check=True,
                 )
+            if options.scenario == "control":
+                override = p / "endpoint-override"
+                override.write_text(json.dumps({"protocol_version": 999, "build_version": "0.0.1"}))
+                status = subprocess.run(
+                    [binary, "--instance", "ssh-discovery-e2e", "daemon", "status"],
+                    env=client_env, text=True, capture_output=True, timeout=120,
+                )
+                assert status.returncode == 0, status.stderr
+                assert "Daemon protocol: 999" in status.stdout, status.stdout
+                assert "Client protocol:" in status.stdout and "same_source: false" in status.stdout, status.stdout
+                override.unlink()
             if options.scenario == "first-launch":
                 # The prompt takes only a host name, so an ssh in front of PATH
                 # supplies the key, port and host key this sshd needs, and

@@ -19,7 +19,7 @@ use std::sync::{Arc, Mutex};
 
 use agent_client_protocol::v1::schema::SessionUpdate;
 use anyhow::{Context, Result, bail};
-use mj_core::local_sockets::{bind_unix_listener, connect_unix_stream};
+use mj_core::local_sockets::{SocketGuard, bind_owned_unix_listener, connect_unix_stream};
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::{mpsc, oneshot, watch};
@@ -2367,42 +2367,14 @@ impl Default for ProjectMemoryEndpoint {
     }
 }
 
-pub(super) struct SocketGuard(pub(super) PathBuf);
-
-impl Drop for SocketGuard {
-    fn drop(&mut self) {
-        remove_control_socket(&self.0, "shutdown").unwrap_or_else(|error| {
-            tracing::warn!(%error, socket = %self.0.display(), "control socket shutdown cleanup failed");
-        });
-    }
-}
-
-// Capture both sides: overlay filesystems can report a successful operation
-// while subsequent path lookup still exposes an old inode.
-fn log_control_socket(path: &std::path::Path, operation: &str, error: Option<&anyhow::Error>) {
-    use std::os::unix::fs::MetadataExt;
-    let metadata = std::fs::symlink_metadata(path);
-    let errno = error
-        .and_then(|error| error.downcast_ref::<std::io::Error>())
-        .and_then(std::io::Error::raw_os_error);
-    let inode = metadata.as_ref().ok().map(MetadataExt::ino);
-    let links = metadata.as_ref().ok().map(MetadataExt::nlink);
-    let mode = metadata.as_ref().ok().map(MetadataExt::mode);
-    let device = metadata.as_ref().ok().map(MetadataExt::dev);
-    let file_type = metadata.as_ref().ok().map(|m| m.file_type());
-    let lookup_errno = metadata
-        .as_ref()
-        .err()
-        .and_then(std::io::Error::raw_os_error);
-    tracing::info!(socket = %path.display(), operation, success = error.is_none(),
-        ?errno, ?error, ?inode, ?links, ?mode, ?device, ?file_type, ?lookup_errno,
-        pid = std::process::id(), "control socket operation");
-}
-
 fn remove_control_socket(path: &std::path::Path, phase: &str) -> Result<()> {
-    log_control_socket(path, &format!("{phase}: before unlink"), None);
+    mj_core::local_sockets::log_socket_operation(path, &format!("{phase}: before unlink"), None);
     let result = std::fs::remove_file(path).map_err(anyhow::Error::from);
-    log_control_socket(path, &format!("{phase}: unlink"), result.as_ref().err());
+    mj_core::local_sockets::log_socket_operation(
+        path,
+        &format!("{phase}: unlink"),
+        result.as_ref().err(),
+    );
     result
 }
 
@@ -2414,21 +2386,16 @@ fn publish_control_socket(
     socket: &std::path::Path,
 ) -> Result<(UnixListener, SocketGuard)> {
     super::record_startup_step(root, "bind-socket");
-    log_control_socket(socket, "before bind", None);
-    let bound = bind_unix_listener(socket);
-    log_control_socket(socket, "bind", bound.as_ref().err());
-    let listener = bound.with_context(|| format!("bind worker socket {}", socket.display()))?;
+    mj_core::local_sockets::log_socket_operation(socket, "before bind", None);
+    let bound = bind_owned_unix_listener(socket);
+    mj_core::local_sockets::log_socket_operation(socket, "bind", bound.as_ref().err());
+    let (listener, guard) =
+        bound.with_context(|| format!("bind worker socket {}", socket.display()))?;
     listener
         .set_nonblocking(true)
         .with_context(|| format!("set worker socket {} nonblocking", socket.display()))?;
     let listener = UnixListener::from_std(listener)
         .with_context(|| format!("register worker socket {}", socket.display()))?;
-    let guard = SocketGuard(socket.to_owned());
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(socket, std::fs::Permissions::from_mode(0o600))?;
-    }
     super::record_startup_step(root, "serving");
     Ok((listener, guard))
 }
@@ -2587,7 +2554,7 @@ pub async fn run_daemon_owned(
     // relay recovers the journal in place, so getting that far would
     // corrupt the files a live worker is still writing.
     let exists = socket.exists();
-    log_control_socket(
+    mj_core::local_sockets::log_socket_operation(
         &socket,
         if exists {
             "startup: exists"
@@ -2598,7 +2565,11 @@ pub async fn run_daemon_owned(
     );
     if exists {
         let connected = connect_unix_stream(&socket);
-        log_control_socket(&socket, "startup: connect", connected.as_ref().err());
+        mj_core::local_sockets::log_socket_operation(
+            &socket,
+            "startup: connect",
+            connected.as_ref().err(),
+        );
         if connected.is_ok() {
             bail!("a worker is already running at {}", socket.display());
         }
@@ -6008,6 +5979,51 @@ mod preparation_tests {
     use std::time::Duration;
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
     use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
+
+    #[test]
+    fn control_socket_mode_and_long_path_guard_cleanup() {
+        use std::os::unix::fs::PermissionsExt;
+        const CHILD: &str = "MJ_SOCKET_GUARD_TEST_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+            command
+                .args([
+                    "--exact",
+                    "worker_runtime::unix::preparation_tests::\
+                     control_socket_mode_and_long_path_guard_cleanup",
+                ])
+                .env(CHILD, "1");
+            let output = mj_core::subprocess::run_with_input(&mut command, &[]).unwrap();
+            assert!(
+                output.status.success(),
+                "{} {}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
+            return;
+        }
+        let temp = tempfile::tempdir().unwrap();
+        std::env::set_current_dir(temp.path()).unwrap();
+        std::fs::write("control.sock", b"keep").unwrap();
+        let mut root = temp.path().to_path_buf();
+        while root.as_os_str().len() < 200 {
+            root.push("nested-directory-component");
+        }
+        std::fs::create_dir_all(&root).unwrap();
+        let socket = root.join("control.sock");
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let _enter = runtime.enter();
+        let (listener, guard) = publish_control_socket(&root, &socket).unwrap();
+        assert_eq!(
+            std::fs::metadata(&socket).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        drop(listener);
+        drop(guard);
+        assert!(!socket.exists());
+        assert_eq!(std::fs::read("control.sock").unwrap(), b"keep");
+    }
 
     type TestReader = BufReader<OwnedReadHalf>;
 

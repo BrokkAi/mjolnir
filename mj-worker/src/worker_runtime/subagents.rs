@@ -7984,17 +7984,13 @@ pub(super) fn serve(
 ) -> Result<SubagentSocketGuard> {
     let path = root.join(SUBAGENT_SOCKET);
     let _ = std::fs::remove_file(&path);
-    let listener = mj_core::local_sockets::bind_unix_listener(&path)
+    let (listener, socket) = mj_core::local_sockets::bind_owned_unix_listener(&path)
         .with_context(|| format!("bind sub-agent socket {}", path.display()))?;
     listener
         .set_nonblocking(true)
         .with_context(|| format!("set sub-agent socket {} nonblocking", path.display()))?;
     let listener = UnixListener::from_std(listener)
         .with_context(|| format!("register sub-agent socket {}", path.display()))?;
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
-    }
     let service = endpoint.clone();
     let task = runtime.spawn(async move {
         let mut tasks = tokio::task::JoinSet::new();
@@ -8026,13 +8022,13 @@ pub(super) fn serve(
     });
     Ok(SubagentSocketGuard {
         task,
-        socket: Some(super::unix::SocketGuard(path)),
+        socket: Some(socket),
     })
 }
 
 pub(super) struct SubagentSocketGuard {
     task: tokio::task::JoinHandle<()>,
-    socket: Option<super::unix::SocketGuard>,
+    socket: Option<mj_core::local_sockets::SocketGuard>,
 }
 
 impl Drop for SubagentSocketGuard {
