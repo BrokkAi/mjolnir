@@ -7550,6 +7550,16 @@ mod preparation_tests {
         let accepted = std::env::var(CHILD).unwrap() == "accepted";
         let guard = accepted.then(|| relay.quiesce_shutdown.try_begin_reply().unwrap());
         if accepted {
+            mj_core::worker_suspend::write(
+                root.path(),
+                mj_core::worker_suspend::ACCEPTED,
+                &mj_core::worker_suspend::SuspendCapture {
+                    operation: "signal-stop".into(),
+                    checkout: checkout.clone(),
+                    child_sessions: vec![],
+                },
+            )
+            .unwrap();
             relay
                 .quiesce_shutdown
                 .record_accepted(mj_core::worker_suspend::SuspendRequest {
