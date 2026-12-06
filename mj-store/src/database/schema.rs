@@ -4243,6 +4243,70 @@ PRAGMA user_version=171;"#)?;
              PRAGMA user_version={TURN_SELECTION_START_REVISION};"))?;
         transaction.commit()?;
     }
+    // Compatible: an additive log table and the trigger that is its only
+    // writer. Older daemons neither read nor write the table, their session
+    // deletes still cascade into it, and every reader also unions the session
+    // row, so a conversation an older daemon recorded only in the row is still
+    // recognized. The trigger makes "every value the row ever held is in the
+    // log" structural: whatever overwrites a row's native identity — this
+    // build, an older daemon, the generic session upsert — logs the value it
+    // replaced in the same transaction, so no overwrite can lose it. It
+    // guards the insert with NOT EXISTS rather than a conflict clause because
+    // an upsert's ABORT policy overrides OR IGNORE inside a trigger: an upsert
+    // that replaced an already-logged value would fail with UNIQUE.
+    // It fires on either column, so the old pair is logged the moment either
+    // one changes, whatever order a writer uses: the resume writer sets the
+    // harness in one statement and the identity in another, and a trigger that
+    // watched only the identity would see the destination harness already in
+    // place and log the source conversation under it. The second statement
+    // then adds (destination harness, old identity) as well, which is harmless
+    // because native IDs are unique across harnesses: no other harness owns
+    // that conversation.
+    // Each entry carries `released_seq`, the order the store released
+    // conversations in, so a reader can tell which session most recently
+    // stopped holding a conversation: backfilled rows sit at 0 and every
+    // release takes the next sequence. A conversation released again therefore
+    // moves to the newest sequence instead of keeping the one it had. The
+    // trigger bumps an existing entry and inserts a missing one in two
+    // statements with no conflict clause, because conflict clauses are
+    // overridden under an upsert just as OR IGNORE is.
+    if version < NATIVE_CONVERSATION_LOG_REVISION {
+        let transaction =
+            Transaction::new_unchecked(connection, rusqlite::TransactionBehavior::Immediate)?;
+        transaction.execute_batch(&format!("CREATE TABLE IF NOT EXISTS session_native_conversations(
+                session_id TEXT NOT NULL REFERENCES sessions(session_id) ON DELETE CASCADE,
+                harness_kind TEXT NOT NULL,
+                native_session_id TEXT NOT NULL,
+                released_seq INTEGER NOT NULL,
+                PRIMARY KEY(session_id, harness_kind, native_session_id)
+            ) WITHOUT ROWID, STRICT;
+            CREATE INDEX IF NOT EXISTS session_native_conversations_released_seq
+                ON session_native_conversations(released_seq);
+            INSERT OR IGNORE INTO session_native_conversations(session_id, harness_kind, native_session_id, released_seq)
+                SELECT session_id, harness_kind, native_session_id, 0 FROM sessions WHERE native_session_id IS NOT NULL;
+            CREATE TRIGGER IF NOT EXISTS sessions_log_replaced_native_conversation
+            AFTER UPDATE OF native_session_id, harness_kind ON sessions
+            WHEN OLD.native_session_id IS NOT NULL
+              AND (OLD.native_session_id IS NOT NEW.native_session_id
+                   OR OLD.harness_kind IS NOT NEW.harness_kind)
+            BEGIN
+                UPDATE session_native_conversations
+                    SET released_seq = (SELECT coalesce(max(released_seq), 0) + 1 FROM session_native_conversations)
+                    WHERE session_id = OLD.session_id
+                      AND harness_kind = OLD.harness_kind
+                      AND native_session_id = OLD.native_session_id;
+                INSERT INTO session_native_conversations(session_id, harness_kind, native_session_id, released_seq)
+                    SELECT OLD.session_id, OLD.harness_kind, OLD.native_session_id,
+                           (SELECT coalesce(max(released_seq), 0) + 1 FROM session_native_conversations)
+                    WHERE NOT EXISTS (SELECT 1 FROM session_native_conversations
+                        WHERE session_id = OLD.session_id
+                          AND harness_kind = OLD.harness_kind
+                          AND native_session_id = OLD.native_session_id);
+            END;
+            INSERT INTO schema_migrations(version, applied_at) VALUES ({NATIVE_CONVERSATION_LOG_REVISION}, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
+            PRAGMA user_version={NATIVE_CONVERSATION_LOG_REVISION};"))?;
+        transaction.commit()?;
+    }
     // Breaking, O(1): closing_consent JSON may contain interrupt, which older
     // daemons reject via deny_unknown_fields during crash recovery.
     if version < INTERRUPT_CONSENT_REVISION {
@@ -7441,18 +7505,18 @@ mod reader_tests {
     }
 
     #[test]
-    fn revision_183_interrupt_consent_round_trips_and_refuses_revision_182() {
+    fn revision_184_interrupt_consent_round_trips_and_refuses_revision_183() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("mj.sqlite3");
         save_session_to(&path, &super::super::tests::session("history", "project")).unwrap();
-        stamp_schema_version(&path, TURN_SELECTION_START_REVISION);
+        stamp_schema_version(&path, NATIVE_CONVERSATION_LOG_REVISION);
         let connection = open_writer(&path).unwrap();
         let state = read_schema_state(&connection).unwrap();
         assert_eq!(state.revision, SCHEMA_VERSION);
         assert_eq!(state.minimum_compatible, Some(MINIMUM_COMPATIBLE_VERSION));
         assert!(
             state
-                .ensure_supported_by(TURN_SELECTION_START_REVISION)
+                .ensure_supported_by(NATIVE_CONVERSATION_LOG_REVISION)
                 .is_err()
         );
         let consent = mj_core::suspend_consent::SuspendConsent {
@@ -9373,8 +9437,9 @@ mod reader_tests {
     fn turn_selection_start_migration_preserves_legacy_writes() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("selection-start.sqlite");
-        super::super::save_session_to(&path, &super::super::tests::session("root", "project"))
-            .unwrap();
+        let mut record = super::super::tests::session("root", "project");
+        record.native_session_id = Some("native-root".into());
+        super::super::save_session_to(&path, &record).unwrap();
         let connection = Connection::open(&path).unwrap();
         connection.execute_batch("INSERT INTO session_turn_selections(session_id,command_id) VALUES ('root','legacy'); ALTER TABLE session_turn_selections DROP COLUMN started_at_ms;").unwrap();
         drop(connection);
@@ -9390,6 +9455,16 @@ mod reader_tests {
         );
         let start: Option<i64> = connection.query_row("SELECT started_at_ms FROM session_turn_selections WHERE session_id='root' AND command_id='legacy'", [], |row| row.get(0)).unwrap();
         assert_eq!(start, None);
+        // The conversation log is backfilled from the rows that already named
+        // a conversation, so a session that is not running keeps its own.
+        let logged: Vec<String> = connection
+            .prepare("SELECT native_session_id FROM session_native_conversations WHERE session_id='root'")
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert_eq!(logged, ["native-root"]);
         connection.execute("INSERT INTO session_turn_selections(session_id,command_id) VALUES ('root','older-writer')", []).unwrap();
         connection.execute("UPDATE session_turn_selections SET model='model' WHERE session_id='root' AND command_id='legacy'", []).unwrap();
     }

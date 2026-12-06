@@ -34,6 +34,7 @@ pub use target_runtime::{
 mod session_configuration;
 pub use session_configuration::SessionConfiguration;
 
+pub mod move_machine;
 mod session_move;
 pub use session_move::*;
 mod container_upgrade;
@@ -1813,6 +1814,16 @@ pub struct SessionRecord {
     /// proves its machine.
     #[serde(skip)]
     pub machine_id: Option<crate::config::MachineId>,
+    /// The native conversation this session was in as of its last lifecycle
+    /// handoff (adoption, park, repair, Move), not a live copy: while a worker
+    /// runs, its relay journal owns the current native session ID, which a
+    /// `/clear` or an unused-thread replacement changes without the daemon. A
+    /// running session's current post-clear conversation is therefore
+    /// recognized only from its next lifecycle handoff, when the row is written
+    /// and the store logs the identity it replaced. Readers that must
+    /// recognize every conversation a session has been in take the union of
+    /// this and the store's conversation log
+    /// (`session_native_conversations`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub native_session_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

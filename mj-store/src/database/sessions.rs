@@ -2401,6 +2401,95 @@ pub(super) fn set_session_notifications_ignored_to(
     Ok(())
 }
 
+/// Every native conversation a session's row has been overwritten from, by
+/// session id, each with the sequence the store released it at: a larger
+/// sequence means the session stopped holding that conversation later. A row's
+/// `native_session_id` names only the identity as of its last lifecycle
+/// handoff, so a session that ran `/clear` since owns two conversations; this
+/// log keeps both.
+pub type NativeConversations =
+    BTreeMap<String, BTreeMap<(mj_core::config::HarnessKind, String), i64>>;
+
+/// The conversation log, read from the store. A reader that pairs it with
+/// session records must read the records first: an overwrite committing in
+/// between has then already logged the identity it replaced.
+pub fn session_native_conversations() -> Result<NativeConversations> {
+    let connection = open_reader(&database_path())?;
+    session_native_conversations_with(&connection)
+}
+
+pub(super) fn session_native_conversations_with(
+    connection: &Connection,
+) -> Result<NativeConversations> {
+    let mut statement = connection.prepare(
+        "SELECT session_id, harness_kind, native_session_id, released_seq
+         FROM session_native_conversations",
+    )?;
+    let rows = statement.query_map([], |row| {
+        Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, String>(2)?,
+            row.get::<_, i64>(3)?,
+        ))
+    })?;
+    let mut conversations = NativeConversations::new();
+    for row in rows {
+        let (session_id, harness, native_session_id, released_seq) = row?;
+        // A harness this release no longer supports can still own rows an
+        // earlier release logged; they own nothing now.
+        match harness.parse::<mj_core::config::HarnessKind>() {
+            Ok(harness) => {
+                conversations
+                    .entry(session_id)
+                    .or_default()
+                    .insert((harness, native_session_id), released_seq);
+            }
+            Err(_) => tracing::warn!(
+                %harness,
+                %session_id,
+                "ignoring a logged native conversation for a harness that is no longer supported"
+            ),
+        }
+    }
+    Ok(conversations)
+}
+
+/// Every native conversation Mjolnir's sessions have adopted: the identity
+/// each session's row names now, and every identity a row has been overwritten
+/// from. One statement, so SQLite answers from one snapshot. A reader that took
+/// the rows and the log in two statements could miss an identity a park or
+/// Move replaced between them, because the replaced value is in neither the
+/// rows as it read them nor the log as it read it.
+pub fn adopted_native_sessions() -> Result<BTreeSet<(mj_core::config::HarnessKind, String)>> {
+    let connection = open_reader(&database_path())?;
+    let mut statement = connection.prepare(
+        "SELECT harness_kind, native_session_id FROM sessions WHERE native_session_id IS NOT NULL
+         UNION
+         SELECT harness_kind, native_session_id FROM session_native_conversations",
+    )?;
+    let rows = statement.query_map([], |row| {
+        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+    })?;
+    let mut adopted = BTreeSet::new();
+    for row in rows {
+        let (harness, native_session_id) = row?;
+        // A harness this release no longer supports can still own rows an
+        // earlier release wrote; they own nothing now.
+        match harness.parse::<mj_core::config::HarnessKind>() {
+            Ok(harness) => {
+                adopted.insert((harness, native_session_id));
+            }
+            Err(_) => tracing::warn!(
+                %harness,
+                %native_session_id,
+                "ignoring an adopted native conversation for a harness that is no longer supported"
+            ),
+        }
+    }
+    Ok(adopted)
+}
+
 /// Native sessions the resume dialog hides. Hel never writes into a harness
 /// home, so the hidden set lives here instead of in the harness's own store.
 pub fn hidden_native_sessions() -> Result<BTreeSet<(mj_core::config::HarnessKind, String)>> {

@@ -2,8 +2,13 @@
 use mj_controller::controller::ControllerStoreGuard;
 use mj_core::config::{ConfigLayout, DaemonRuntime, DataLayout};
 use mj_core::daemon_exit::{
-    DaemonExitRecord, daemon_exits_dir, format_exit_reason, read_daemon_exit_record,
+    DaemonExitRecord, daemon_exits_dir, daemon_launch_exit_record_path, format_exit_reason,
+    read_daemon_exit_record,
 };
+use std::collections::HashSet;
+use std::ffi::OsString;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 use std::time::SystemTime;
 use tokio_util::sync::CancellationToken;
@@ -38,6 +43,7 @@ pub(crate) async fn run_where_daemon_lives(args: &[String], interactive: bool) -
         "[daemon] host cannot be an SSH option"
     );
     let instance = placement.remote_instance();
+    let mut discovery_error = None;
     if args == ["daemon", "status"] {
         println!("Daemon host: {host}");
         println!(
@@ -62,7 +68,7 @@ pub(crate) async fn run_where_daemon_lives(args: &[String], interactive: bool) -
                 println!("Daemon build: {}", remote.published());
                 println!("same_source: {}", client.same_source(&remote));
             }
-            Err(error) => eprintln!("Daemon build unavailable: {error:#}"),
+            Err(error) => discovery_error = Some(error),
         }
     }
     let mut argv = vec![placement.remote_command().to_owned()];
@@ -96,6 +102,9 @@ pub(crate) async fn run_where_daemon_lives(args: &[String], interactive: bool) -
     }
     if !status.success() {
         std::process::exit(status.code().unwrap_or(1));
+    }
+    if let Some(error) = discovery_error {
+        eprintln!("Daemon build unavailable: {error:#}");
     }
     Ok(true)
 }
@@ -331,6 +340,33 @@ struct SharedStartGuard {
 
 type StartLock = mj_core::file_lock::FileLock;
 
+fn run_cancellable<'a, T: 'a>(
+    cancelled: Option<&'a AtomicBool>,
+    work: impl Future<Output = Result<T>> + 'a,
+) -> impl Future<Output = Result<T>> + 'a {
+    // Boxing before constructing the wrapper keeps nested startup futures off
+    // the task's stack, including their initial, unpolled state.
+    let work = Box::pin(work);
+    async move {
+        let Some(cancelled) = cancelled else {
+            return work.await;
+        };
+        ensure!(
+            !cancelled.load(Ordering::Relaxed),
+            "daemon restart cancelled"
+        );
+        tokio::select! {
+            biased;
+            () = async {
+                while !cancelled.load(Ordering::Relaxed) {
+                    tokio::time::sleep(RETRY_DELAY).await;
+                }
+            } => bail!("daemon restart cancelled"),
+            result = work => result,
+        }
+    }
+}
+
 pub(crate) async fn acquire_start_guard(path: PathBuf) -> Result<DaemonStartGuard> {
     acquire_start_lock(path, false)
         .await
@@ -485,7 +521,7 @@ async fn connect_or_start_local() -> Result<DaemonClient> {
 /// requirement is visible at every call site.
 pub(crate) async fn connect_or_start_holding(startup: &DaemonStartGuard) -> Result<DaemonClient> {
     let mut prepared = PreparedDaemonLaunch::default();
-    connect_or_start_prepared(&StartLockHeld::from(startup), &mut prepared).await
+    connect_or_start_prepared(&StartLockHeld::from(startup), &mut prepared, None).await
 }
 
 /// The migration receiver holds this instance's exclusive start lock across
@@ -493,70 +529,105 @@ pub(crate) async fn connect_or_start_holding(startup: &DaemonStartGuard) -> Resu
 #[cfg(unix)]
 pub(crate) async fn connect_or_start_with_held_start_lock() -> Result<DaemonClient> {
     let mut prepared = PreparedDaemonLaunch::default();
-    connect_or_start_prepared(&StartLockHeld::already_held(), &mut prepared).await
+    connect_or_start_prepared(&StartLockHeld::already_held(), &mut prepared, None).await
 }
 
 async fn connect_or_start_prepared(
     startup: &StartLockHeld<'_>,
     prepared: &mut PreparedDaemonLaunch,
+    mut cancelled: Option<&AtomicBool>,
 ) -> Result<DaemonClient> {
-    maybe_replace_stale_development_daemon(startup, prepared).await?;
-    let mut prior_unpublished = match prepare_existing_daemon(startup, prepared).await? {
-        PreparedDaemon::Ready(client) => return Ok(client),
-        PreparedDaemon::Launch { prior_unpublished } => prior_unpublished,
-    };
+    run_cancellable(cancelled, async { Ok(()) }).await?;
+    maybe_replace_stale_development_daemon(startup, prepared, &mut cancelled).await?;
+    let mut prior_unpublished =
+        match prepare_existing_daemon(startup, prepared, &mut cancelled).await? {
+            PreparedDaemon::Ready(client) => return Ok(client),
+            PreparedDaemon::Launch { prior_unpublished } => prior_unpublished,
+        };
 
     // Metadata disappears before shutdown releases the sole-writer lock.
     // Do not launch a child that can only fail to acquire that lock. A
     // container daemon owns a store in its volume, so the host guard is not
     // about it at all.
-    let configured_container = daemon_configured_for_container().await;
-    if !configured_container {
+    run_cancellable(cancelled, prepared.resolve(host_daemon_login_environment)).await?;
+    let host_launch = matches!(
+        prepared.placement,
+        Some((_, ConfiguredPlacement::Host { .. }))
+    );
+    if host_launch {
         // A fenced store must not get a daemon. The fence is read under the
         // start lock that `mj daemon fence` holds while it writes the row, so
         // a client that waited for the fence sees it here instead of spawning.
-        ensure_store_not_fenced().await?;
-        let released = Instant::now();
-        let handoff_deadline = released + STOP_TIMEOUT;
+        run_cancellable(cancelled, ensure_store_not_fenced()).await?;
+        let deadline = Instant::now() + STOP_TIMEOUT;
         loop {
-            if let Some(guard) = mj_core::runtime::spawn_blocking(ControllerStoreGuard::try_acquire)
-                .await
-                .context("probe controller ownership task failed")??
-            {
-                drop(guard);
-                let waited = released.elapsed();
-                if waited >= LOGGED_PHASE {
-                    tracing::info!(
-                        waited_ms = waited.as_millis(),
-                        "waited for the previous daemon to release the store"
-                    );
+            match prepare_existing_daemon(startup, prepared, &mut cancelled).await? {
+                PreparedDaemon::Ready(client) => {
+                    match mj_core::daemon_launch::launch_preflight(
+                        mj_core::daemon_launch::PreflightObservation::Ready,
+                    ) {
+                        mj_core::daemon_launch::PreflightDecision::UseReady => return Ok(client),
+                        _ => unreachable!(),
+                    }
                 }
-                break;
-            }
-            // A daemon started outside this client's startup lock may be becoming ready.
-            match prepare_existing_daemon(startup, prepared).await? {
-                PreparedDaemon::Ready(client) => return Ok(client),
                 PreparedDaemon::Launch {
                     prior_unpublished: prior,
                 } => prior_unpublished = prior,
             }
-            ensure!(
-                Instant::now() < handoff_deadline,
-                "controller store is still owned by another process after {}s; daemon startup was not attempted",
-                STOP_TIMEOUT.as_secs()
-            );
-            tokio::time::sleep(RETRY_DELAY).await;
+            cleanup_launch_files()?;
+            let observation = if run_cancellable(cancelled, fenced_store_is_free()).await? {
+                mj_core::daemon_launch::PreflightObservation::StoreFree
+            } else {
+                mj_core::daemon_launch::PreflightObservation::StoreBusy
+            };
+            match mj_core::daemon_launch::launch_preflight(observation) {
+                mj_core::daemon_launch::PreflightDecision::Launch => break,
+                mj_core::daemon_launch::PreflightDecision::Wait => {}
+                mj_core::daemon_launch::PreflightDecision::UseReady => unreachable!(),
+            }
+            if Instant::now() >= deadline {
+                match mj_core::daemon_launch::launch_readiness(
+                    mj_core::daemon_launch::Readiness::DeadlineExpired,
+                ) {
+                    mj_core::daemon_launch::ReadinessDecision::Failed => {
+                        bail!(
+                            "controller store is still owned by another process after {}s; daemon startup was not attempted",
+                            STOP_TIMEOUT.as_secs()
+                        )
+                    }
+                    _ => unreachable!(),
+                }
+            }
+            run_cancellable(cancelled, async {
+                tokio::time::sleep(RETRY_DELAY).await;
+                Ok(())
+            })
+            .await?;
         }
     }
 
+    // A timed-out launch can still be starting, as with ordinary daemon start;
+    // releasing admission fences contenders that have not acquired the store yet.
+    run_cancellable(cancelled, async { Ok(()) }).await?;
+    let admission = if host_launch {
+        Some(LaunchAdmission::create()?)
+    } else {
+        None
+    };
     let log_path = DataLayout::current().daemon_log();
-    let launched = launch_daemon(&log_path, prior_unpublished.as_ref(), prepared).await?;
+    let launched = launch_daemon(
+        &log_path,
+        prior_unpublished.as_ref(),
+        prepared,
+        admission.as_ref().map(|admission| admission.id.as_str()),
+    )
+    .await?;
     let launched_at = Instant::now();
     let label = launched.label();
     tracing::info!(daemon = %label, "launched the daemon");
 
     let outcome = wait_for_ready_daemon(
-        || launched.is_alive(),
+        || async { launched.is_alive().await },
         || async {
             if let Some(container) = &launched.container {
                 let mut client = connect_ready_container(&container.metadata).await?;
@@ -576,6 +647,9 @@ async fn connect_or_start_prepared(
         },
     )
     .await;
+    if let Some(admission) = admission {
+        admission.clear()?;
+    }
     let reason = match outcome {
         StartupOutcome::Ready((client, identity)) => {
             if let Some(container) = &launched.container
@@ -900,6 +974,7 @@ async fn launch_daemon(
     log_path: &Path,
     prior_unpublished: Option<&ContainerDaemonRecord>,
     prepared: &mut PreparedDaemonLaunch,
+    launch_id: Option<&str>,
 ) -> Result<LaunchedDaemon> {
     retire_legacy_node();
     // An unreadable file is the daemon's to report: it refuses to start and
@@ -930,14 +1005,19 @@ async fn launch_daemon(
                 log_offset: 0,
                 container: Some(launched),
                 service_unit: None,
-                racing_owner: false,
                 service_pid_unknown: false,
+                started_at: None,
+                prior_daemon_logs: HashSet::new(),
+                launch_id: None,
             });
         }
     }
     if let Some(prior) = prior_unpublished {
         clear_container_owner(prior)?;
     }
+    let launch_id = launch_id
+        .context("host launch has no admission lock")?
+        .to_owned();
     let login_environment = prepared
         .login_environment
         .as_ref()
@@ -946,6 +1026,11 @@ async fn launch_daemon(
     mj_core::runtime::spawn_blocking({
         let log_path = log_path.to_path_buf();
         move || -> Result<LaunchedDaemon> {
+            let started_at = chrono::Utc::now();
+            let prior_daemon_logs = log_path
+                .parent()
+                .map(mj_client::logging::existing_daemon_log_names)
+                .unwrap_or_default();
             // Everything the daemon writes from here on belongs to this launch.
             let log_offset = fs::metadata(&log_path)
                 .map(|metadata| metadata.len())
@@ -981,51 +1066,63 @@ async fn launch_daemon(
                 .unwrap_or_default();
             #[cfg(not(target_os = "linux"))]
             let oom_support = SystemdOomSupport::default();
-            let mut command =
-                host_daemon_command_with_scope(login_environment.clone(), scope, oom_support)?;
+            let mut command = host_daemon_command_with_scope(
+                login_environment.clone(),
+                scope,
+                oom_support,
+                Some(&launch_id),
+            )?;
             strip_launcher_environment(&mut command);
             #[cfg(target_os = "linux")]
             let launched = if let Some((systemd_run, runtime_dir)) = service {
-                match launch_waiter_service(
+                let outcome = launch_waiter_service(
                     &command,
                     login_environment.as_ref(),
                     &systemd_run,
                     &runtime_dir,
                     &log_path,
                     oom_support.service,
-                )? {
-                    Some((pid, unit, environment)) => (
-                        pid.unwrap_or(0),
-                        Some((unit, runtime_dir, environment)),
-                        false,
-                        pid.is_none(),
-                    ),
-                    None => {
-                        // systemd may have accepted the unit before the reply was lost.
-                        // The instance store lock chooses the sole daemon owner.
-                        let fallback_scope = scope_with_live_manager(
-                            login_environment.as_ref(),
-                            daemon_scope_launcher(login_environment.as_ref()),
-                        );
-                        let fallback_oom_support = fallback_scope
-                            .as_ref()
-                            .map(|(run, runtime)| {
-                                systemd_oom_support(
-                                    run,
-                                    &service_environment(login_environment.as_ref(), runtime),
-                                )
-                            })
-                            .unwrap_or_default();
-                        let mut fallback = host_daemon_command_with_scope(
-                            login_environment,
-                            fallback_scope,
-                            fallback_oom_support,
-                        )?;
-                        strip_launcher_environment(&mut fallback);
+                    Some(&DataLayout::current().daemon_launch_waiter_lock(&launch_id)),
+                )?;
+                let observation = match &outcome {
+                    WaiterServiceOutcome::Accepted { .. } => {
+                        mj_core::daemon_launch::ServiceOutcome::Accepted
+                    }
+                    WaiterServiceOutcome::Unknown { .. } => {
+                        mj_core::daemon_launch::ServiceOutcome::Unknown
+                    }
+                    WaiterServiceOutcome::Rejected { .. } => {
+                        mj_core::daemon_launch::ServiceOutcome::Rejected
+                    }
+                };
+                match mj_core::daemon_launch::launch_after_service(observation) {
+                    mj_core::daemon_launch::LaunchDecision::WaitForService => match outcome {
+                        WaiterServiceOutcome::Accepted {
+                            pid,
+                            unit,
+                            environment,
+                        } => (
+                            pid.unwrap_or(0),
+                            Some((unit, runtime_dir, environment)),
+                            pid.is_none(),
+                        ),
+                        WaiterServiceOutcome::Unknown { unit, environment } => {
+                            (0, Some((unit, runtime_dir, environment)), true)
+                        }
+                        WaiterServiceOutcome::Rejected { .. } => {
+                            unreachable!("rejected service has no unit")
+                        }
+                    },
+                    mj_core::daemon_launch::LaunchDecision::StartDetached => {
+                        if let WaiterServiceOutcome::Rejected { reason } = outcome {
+                            tracing::debug!(%reason, "using detached launch after rejection");
+                        }
+                        let scope = daemon_scope_launcher(login_environment.as_ref());
+                        let mut fallback =
+                            build_detached_fallback_command(login_environment, scope, &launch_id)?;
                         (
                             mj_core::subprocess::spawn_detached(&mut fallback, &log_path)?,
                             None,
-                            true,
                             false,
                         )
                     }
@@ -1035,7 +1132,6 @@ async fn launch_daemon(
                     mj_core::subprocess::spawn_detached(&mut command, &log_path)?,
                     None,
                     false,
-                    false,
                 )
             };
             #[cfg(not(target_os = "linux"))]
@@ -1043,20 +1139,43 @@ async fn launch_daemon(
                 mj_core::subprocess::spawn_detached(&mut command, &log_path)?,
                 None,
                 false,
-                false,
             );
             Ok(LaunchedDaemon {
                 pid: launched.0,
                 log_offset,
                 container: None,
                 service_unit: launched.1,
-                racing_owner: launched.2,
-                service_pid_unknown: launched.3,
+                service_pid_unknown: launched.2,
+                started_at: Some(started_at),
+                prior_daemon_logs,
+                launch_id: Some(launch_id),
             })
         }
     })
     .await
     .context("spawn daemon task failed")?
+}
+
+#[cfg(target_os = "linux")]
+fn build_detached_fallback_command(
+    login_environment: Option<mj_harness_install::login_environment::Environment>,
+    scope: Option<(PathBuf, PathBuf)>,
+    launch_id: &str,
+) -> Result<std::process::Command> {
+    let scope = scope_with_live_manager(login_environment.as_ref(), scope);
+    let oom_support = scope
+        .as_ref()
+        .map(|(run, runtime)| {
+            systemd_oom_support(
+                run,
+                &service_environment(login_environment.as_ref(), runtime),
+            )
+        })
+        .unwrap_or_default();
+    let mut command =
+        host_daemon_command_with_scope(login_environment, scope, oom_support, Some(launch_id))?;
+    strip_launcher_environment(&mut command);
+    Ok(command)
 }
 
 fn strip_launcher_environment(command: &mut std::process::Command) {
@@ -1081,7 +1200,7 @@ fn host_daemon_command(
     let scope = daemon_scope_launcher(login_environment.as_ref());
     #[cfg(not(target_os = "linux"))]
     let scope = None;
-    host_daemon_command_with_scope(login_environment, scope, SystemdOomSupport::default())
+    host_daemon_command_with_scope(login_environment, scope, SystemdOomSupport::default(), None)
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -1096,6 +1215,7 @@ fn host_daemon_command_with_scope(
     login_environment: Option<mj_harness_install::login_environment::Environment>,
     scope: Option<(PathBuf, PathBuf)>,
     oom_support: SystemdOomSupport,
+    launch_id: Option<&str>,
 ) -> Result<std::process::Command> {
     use std::process::Command;
 
@@ -1106,8 +1226,11 @@ fn host_daemon_command_with_scope(
     let mut command = Command::new(&executable);
     command
         .args(["daemon-wait-exit", "--exit-dir"])
-        .arg(exit_dir)
-        .arg("--");
+        .arg(exit_dir);
+    if let Some(id) = launch_id {
+        command.arg("--launch-id").arg(id);
+    }
+    command.arg("--");
     #[cfg(unix)]
     std::os::unix::process::CommandExt::arg0(&mut command, "mj");
 
@@ -1471,6 +1594,42 @@ fn prepare_daemon_log(path: &Path) -> Result<()> {
 }
 
 #[cfg(target_os = "linux")]
+#[derive(Debug)]
+enum WaiterServiceOutcome {
+    Accepted {
+        unit: String,
+        pid: Option<u32>,
+        environment: ServiceEnvironment,
+    },
+    Rejected {
+        reason: String,
+    },
+    Unknown {
+        unit: String,
+        environment: ServiceEnvironment,
+    },
+}
+
+#[cfg(target_os = "linux")]
+fn waiter_launch_is_unclaimed(path: &Path) -> bool {
+    let Ok(file) = OpenOptions::new().read(true).write(true).open(path) else {
+        return false;
+    };
+    if file.try_lock().is_err() {
+        return false;
+    }
+    let unclaimed = file.metadata().is_ok_and(|metadata| metadata.len() == 0);
+    let _ = file.unlock();
+    unclaimed
+}
+
+#[cfg(target_os = "linux")]
+struct WaiterServiceSettings {
+    oom_policy: bool,
+    timeouts: (Duration, Duration),
+}
+
+#[cfg(target_os = "linux")]
 fn launch_waiter_service(
     waiter: &std::process::Command,
     login_environment: Option<&mj_harness_install::login_environment::Environment>,
@@ -1478,15 +1637,19 @@ fn launch_waiter_service(
     runtime_dir: &Path,
     log_path: &Path,
     oom_policy: bool,
-) -> Result<Option<(Option<u32>, String, ServiceEnvironment)>> {
+    waiter_lock: Option<&Path>,
+) -> Result<WaiterServiceOutcome> {
     launch_waiter_service_with_timeouts(
         waiter,
         login_environment,
         systemd_run,
         runtime_dir,
         log_path,
-        oom_policy,
-        (SYSTEMD_START_TIMEOUT, SYSTEMD_QUERY_TIMEOUT),
+        WaiterServiceSettings {
+            oom_policy,
+            timeouts: (SYSTEMD_START_TIMEOUT, SYSTEMD_QUERY_TIMEOUT),
+        },
+        waiter_lock,
     )
 }
 
@@ -1497,12 +1660,12 @@ fn launch_waiter_service_with_timeouts(
     systemd_run: &Path,
     runtime_dir: &Path,
     log_path: &Path,
-    oom_policy: bool,
-    timeouts: (Duration, Duration),
-) -> Result<Option<(Option<u32>, String, ServiceEnvironment)>> {
+    settings: WaiterServiceSettings,
+    waiter_lock: Option<&Path>,
+) -> Result<WaiterServiceOutcome> {
     use std::ffi::OsString;
     use std::process::Command;
-    let (start_timeout, query_timeout) = timeouts;
+    let (start_timeout, query_timeout) = settings.timeouts;
 
     let mut environment = service_environment(login_environment, runtime_dir);
     let mut removed = Vec::new();
@@ -1535,7 +1698,7 @@ fn launch_waiter_service_with_timeouts(
         .arg(format!("--unit={unit}"))
         .arg(format!("--description=Mjolnir daemon waiter ({instance})"))
         .args(["-p", "KillMode=process", "-p", "Type=exec"]);
-    if oom_policy {
+    if settings.oom_policy {
         command.args(["-p", "OOMPolicy=continue"]);
     }
     // The service also receives the user manager's environment. Pass values
@@ -1587,28 +1750,41 @@ fn launch_waiter_service_with_timeouts(
             timeout = ?start_timeout,
             "daemon waiter service start timed out"
         );
+        return Ok(WaiterServiceOutcome::Unknown {
+            unit,
+            environment: service_control_environment(&environment),
+        });
     }
     if !result.status.is_some_and(|status| status.success()) {
         let state = query_service_state_with_timeout(&environment, &unit, query_timeout);
         if let Err(reason) = &state {
             // A bus outage can hide a live accepted unit. The instance lock
             // selects one owner, and the daemon reports unsafe worker ancestry.
-            tracing::warn!(%reason, stderr = %String::from_utf8_lossy(&result.stderr), "user manager could not be reached; trying detached launch");
-            return Ok(None);
+            tracing::warn!(%reason, stderr = %String::from_utf8_lossy(&result.stderr), "user manager could not be reached; waiting for daemon");
+            return Ok(WaiterServiceOutcome::Unknown {
+                unit,
+                environment: service_control_environment(&environment),
+            });
+        }
+        if matches!(state, Ok(Some(false))) && waiter_lock.is_none_or(waiter_launch_is_unclaimed) {
+            let reason = String::from_utf8_lossy(&result.stderr).into_owned();
+            tracing::warn!(%reason, "daemon waiter service was not accepted; trying detached launch");
+            return Ok(WaiterServiceOutcome::Rejected { reason });
         }
         if matches!(state, Ok(Some(false))) {
-            tracing::warn!(stderr = %String::from_utf8_lossy(&result.stderr), "daemon waiter service was not accepted; trying detached launch");
-            return Ok(None);
+            tracing::warn!(
+                unit,
+                "daemon waiter service already claimed or cannot verify its launch; waiting for its outcome"
+            );
         }
-        // A failed, timed-out, or ambiguous acknowledgement cannot prove that
+        // A failed or ambiguous acknowledgement cannot prove that
         // systemd did not accept the launch. Keep waiting without racing an
         // adopted waiter.
         tracing::warn!(stderr = %String::from_utf8_lossy(&result.stderr), "daemon waiter service start was ambiguous; waiting for the instance owner");
-        return Ok(Some((
-            None,
+        return Ok(WaiterServiceOutcome::Unknown {
             unit,
-            service_control_environment(&environment),
-        )));
+            environment: service_control_environment(&environment),
+        });
     }
     let mut query = Command::new("systemctl");
     query
@@ -1640,7 +1816,11 @@ fn launch_waiter_service_with_timeouts(
             None
         }
     };
-    Ok(Some((pid, unit, service_control_environment(&environment))))
+    Ok(WaiterServiceOutcome::Accepted {
+        pid,
+        unit,
+        environment: service_control_environment(&environment),
+    })
 }
 
 #[cfg(target_os = "linux")]
@@ -2167,11 +2347,12 @@ enum PreparedDaemon {
 async fn prepare_existing_daemon(
     startup: &StartLockHeld<'_>,
     prepared: &mut PreparedDaemonLaunch,
+    cancelled: &mut Option<&AtomicBool>,
 ) -> Result<PreparedDaemon> {
     let asked = Instant::now();
     let mut notice_at = asked + START_NOTICE_DELAY;
     loop {
-        match decide_existing_daemon().await? {
+        match run_cancellable(*cancelled, decide_existing_daemon()).await? {
             ExistingDaemon::Absent => {
                 return Ok(PreparedDaemon::Launch {
                     prior_unpublished: None,
@@ -2181,7 +2362,7 @@ async fn prepare_existing_daemon(
             ExistingDaemon::ExitedContainer(metadata) => clear_exited_daemon(&metadata)?,
             ExistingDaemon::PendingContainer(record) => {
                 if matches!(
-                    adopt_container_daemon(&record).await?,
+                    run_cancellable(*cancelled, adopt_container_daemon(&record)).await?,
                     ContainerAdoption::Exited
                 ) {
                     return Ok(PreparedDaemon::Launch {
@@ -2204,6 +2385,8 @@ async fn prepare_existing_daemon(
                         "the daemon is an older protocol or release, or its store needs a migration; replacing it"
                     ),
                 }
+                run_cancellable(*cancelled, async { Ok(()) }).await?;
+                *cancelled = None;
                 replace_daemon(startup, &metadata, &placement, prepared).await?;
             }
             ExistingDaemon::Unanswered(metadata) => {
@@ -2222,7 +2405,11 @@ async fn prepare_existing_daemon(
                     ));
                     notice_at = Instant::now() + startup_notice_interval();
                 }
-                tokio::time::sleep(RETRY_DELAY).await;
+                run_cancellable(*cancelled, async {
+                    tokio::time::sleep(RETRY_DELAY).await;
+                    Ok(())
+                })
+                .await?;
             }
         }
     }
@@ -2377,21 +2564,245 @@ pub(crate) async fn stop_instance_holding(startup: &DaemonStartGuard, force: boo
     } else {
         StopFallback::Graceful
     };
-    let stopped = match read_metadata_any() {
-        Ok(metadata) => stop_daemon(startup, &metadata, fallback).await?,
-        Err(error) if daemon_not_running(&error).is_some() => match read_container_owner() {
-            Ok(Some(record)) => stop_pending_container(startup, &record, force).await?,
-            Ok(None) => false,
-            Err(_) if force => {
-                clear_unreadable_container_owner()?;
-                true
+    cleanup_launch_files()?;
+    let mut absent_deadline: Option<Instant> = None;
+    let mut stopped_any = false;
+    let stopped = loop {
+        match read_metadata_any() {
+            Ok(metadata) => {
+                absent_deadline = None;
+                match mj_core::daemon_launch::stop_after_probe(
+                    mj_core::daemon_launch::StopProbeObservation::MetadataAvailable,
+                ) {
+                    mj_core::daemon_launch::StopProbeDecision::ContactDaemon => {}
+                    _ => unreachable!(),
+                }
+                stopped_any |= stop_daemon(startup, &metadata, fallback, None).await?;
+                if read_metadata_any()
+                    .is_ok_and(|current| !same_daemon_endpoint(&current, &metadata))
+                {
+                    continue;
+                }
+                if metadata.pid == 0 {
+                    break stopped_any;
+                }
+                clear_exited_daemon(&metadata)?;
             }
-            Err(error) => return Err(error.context(UNREADABLE_CONTAINER_OWNER_RECOVERY)),
-        },
-        Err(error) => return Err(error),
+            Err(error) if daemon_not_running(&error).is_some() => {
+                let deadline =
+                    *absent_deadline.get_or_insert_with(|| Instant::now() + STOP_TIMEOUT);
+                match read_container_owner() {
+                    Ok(Some(record)) => {
+                        break stop_pending_container(startup, &record, force).await?
+                            || stopped_any;
+                    }
+                    Err(_) if force => {
+                        clear_unreadable_container_owner()?;
+                        break true;
+                    }
+                    Err(error) => return Err(error.context(UNREADABLE_CONTAINER_OWNER_RECOVERY)),
+                    Ok(None) => {}
+                }
+                let free = fenced_store_is_free().await?;
+                let observation = if free {
+                    mj_core::daemon_launch::StopProbeObservation::StoreFree
+                } else if Instant::now() >= deadline {
+                    mj_core::daemon_launch::StopProbeObservation::StoreBusyTimedOut
+                } else {
+                    mj_core::daemon_launch::StopProbeObservation::StoreBusy
+                };
+                match mj_core::daemon_launch::stop_after_probe(observation) {
+                    mj_core::daemon_launch::StopProbeDecision::ReportAbsent => break stopped_any,
+                    mj_core::daemon_launch::StopProbeDecision::Wait => {
+                        tokio::time::sleep(RETRY_DELAY).await
+                    }
+                    mj_core::daemon_launch::StopProbeDecision::ReportStillRunning => {
+                        bail!("daemon store is still owned after the stop deadline")
+                    }
+                    mj_core::daemon_launch::StopProbeDecision::ContactDaemon => unreachable!(),
+                }
+            }
+            Err(error) => return Err(error),
+        }
     };
     retire_legacy_node();
     Ok(stopped)
+}
+
+fn cleanup_launch_files() -> Result<()> {
+    let layout = DataLayout::current();
+    let directory = layout.daemon_launches_dir();
+    mj_core::config::create_owner_only_directory(&directory)?;
+    // Admission files are never locked by cleanup: doing so could make a
+    // stale daemon mistake cleanup for its live launch client. Waiter
+    // files are removed only while locked, so live waiters remain visible.
+    for entry in fs::read_dir(&directory)? {
+        let entry = entry?;
+        if !entry.file_type()?.is_file() {
+            continue;
+        }
+        let path = entry.path();
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else {
+            continue;
+        };
+        if !name.starts_with("launch-") || !name.ends_with(".lock") {
+            continue;
+        }
+        if name.ends_with(".waiter.lock") {
+            let file = match OpenOptions::new().read(true).write(true).open(&path) {
+                Ok(file) => file,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(error) => return Err(error).context("open old daemon waiter lock"),
+            };
+            let lock = match file.try_lock() {
+                Ok(()) => mj_core::file_lock::FileLock::new(file),
+                Err(std::fs::TryLockError::WouldBlock) => continue,
+                Err(std::fs::TryLockError::Error(error)) => {
+                    return Err(error).context("lock old daemon waiter");
+                }
+            };
+            match fs::remove_file(&path) {
+                Ok(()) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => {
+                    tracing::warn!(%error, path = %path.display(), "could not remove old daemon waiter lock")
+                }
+            }
+            lock.release()?;
+        } else if let Err(error) = fs::remove_file(&path)
+            && error.kind() != std::io::ErrorKind::NotFound
+        {
+            return Err(error)
+                .with_context(|| format!("remove stale daemon admission {}", path.display()));
+        }
+    }
+    Ok(())
+}
+
+async fn fenced_store_is_free() -> Result<bool> {
+    mj_core::runtime::spawn_blocking(|| {
+        let layout = DataLayout::current();
+        mj_core::config::create_owner_only_directory(layout.root())?;
+        let Some(fence) =
+            mj_core::file_lock::FileLock::try_acquire(&layout.daemon_store_fence_lock())?
+        else {
+            return Ok(false);
+        };
+        let free = ControllerStoreGuard::lock_is_free()?;
+        drop(fence);
+        Ok(free)
+    })
+    .await
+    .context("probe fenced store task failed")?
+}
+
+// Only this launch holds its unique admission lock. The startup lock remains
+// held for this guard's lifetime, through readiness or failure.
+struct LaunchAdmission {
+    id: String,
+    path: PathBuf,
+    lock: Option<mj_core::file_lock::FileLock>,
+}
+
+impl LaunchAdmission {
+    fn create() -> Result<Self> {
+        let layout = DataLayout::current();
+        let directory = layout.daemon_launches_dir();
+        mj_core::config::create_owner_only_directory(&directory)?;
+        cleanup_launch_files()?;
+        let id = random_token()?;
+        let path = layout.daemon_launch_lock(&id);
+        let mut options = OpenOptions::new();
+        options.create_new(true).read(true).write(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let file = options.open(&path).context("create daemon launch lock")?;
+        file.try_lock()
+            .map_err(|error| anyhow!("lock daemon launch admission: {error}"))?;
+        let lock = mj_core::file_lock::FileLock::new(file);
+        options
+            .open(layout.daemon_launch_waiter_lock(&id))
+            .context("create daemon launch waiter lock")?;
+        Ok(Self {
+            id,
+            path,
+            lock: Some(lock),
+        })
+    }
+
+    fn clear(mut self) -> Result<()> {
+        self.lock.take().expect("launch lock is held").release()?;
+        match fs::remove_file(&self.path) {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(error).context("remove daemon launch lock"),
+        }
+    }
+}
+
+impl Drop for LaunchAdmission {
+    fn drop(&mut self) {
+        if let Some(lock) = self.lock.take() {
+            drop(lock);
+            if let Err(error) = fs::remove_file(&self.path)
+                && error.kind() != std::io::ErrorKind::NotFound
+            {
+                tracing::warn!(%error, path = %self.path.display(), "could not remove daemon launch lock");
+            }
+        }
+    }
+}
+
+/// Older waiters never locked this file, so they retain the previous stop behavior.
+async fn wait_for_exit_waiter(id: &str, caller_cancelled: Option<Arc<AtomicBool>>) -> Result<()> {
+    let path = DataLayout::current().daemon_launch_waiter_lock(id);
+    use mj_core::daemon_launch::{StopDecision, StopObservation, stop_after_signal};
+    let file = match OpenOptions::new().read(true).write(true).open(&path) {
+        Ok(file) => Some(file),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(error) => return Err(error).context("open daemon exit waiter lock"),
+    };
+    let observation = match &file {
+        None => StopObservation::ExitedWaiterGone,
+        Some(file) => match file.try_lock() {
+            Ok(()) => {
+                file.unlock().context("unlock daemon exit waiter")?;
+                StopObservation::ExitedWaiterGone
+            }
+            Err(std::fs::TryLockError::WouldBlock) => StopObservation::ExitedWaiterAlive,
+            Err(std::fs::TryLockError::Error(error)) => {
+                return Err(error).context("lock daemon exit waiter");
+            }
+        },
+    };
+    match stop_after_signal(observation) {
+        StopDecision::ReportStopped => return Ok(()),
+        StopDecision::WaitForWaiter => {}
+        _ => unreachable!("waiter observation"),
+    }
+    let file = file.expect("live waiter file");
+    let pid = fs::read_to_string(&path).unwrap_or_default();
+    let pid = pid.trim();
+    if pid.is_empty() {
+        eprintln!("waiting for the daemon exit waiter to finish");
+    } else {
+        eprintln!("waiting for the daemon exit waiter (pid {pid}) to finish");
+    }
+    mj_core::runtime::spawn_blocking(move || {
+        mj_core::file_lock::FileLock::acquire_cancellable(file, &|| {
+            caller_cancelled
+                .as_ref()
+                .is_some_and(|cancelled| cancelled.load(Ordering::Relaxed))
+        })
+    })
+    .await
+    .context("daemon exit waiter lock task failed")??
+    .release()?;
+    Ok(())
 }
 
 fn clear_unreadable_container_owner() -> Result<()> {
@@ -2438,6 +2849,7 @@ async fn stop_pending_container(
                 startup,
                 &pending_container_metadata(record),
                 StopFallback::Graceful,
+                None,
             )
             .await
         }
@@ -2453,6 +2865,25 @@ async fn stop_pending_container(
 /// that, an attached client running an older build wins the gap and the
 /// restart reports someone else's daemon as the one it was asked for.
 pub async fn restart_daemon() -> Result<RestartedDaemon> {
+    restart_daemon_cancellable(Arc::new(AtomicBool::new(false))).await
+}
+
+pub(crate) async fn restart_daemon_cancellable(
+    cancelled: Arc<AtomicBool>,
+) -> Result<RestartedDaemon> {
+    restart_daemon_cancellable_with(cancelled, host_daemon_login_environment).await
+}
+
+async fn restart_daemon_cancellable_with<F>(
+    cancelled: Arc<AtomicBool>,
+    discover: F,
+) -> Result<RestartedDaemon>
+where
+    F: Fn() -> Result<Option<mj_harness_install::login_environment::Environment>>
+        + Clone
+        + Send
+        + 'static,
+{
     mj_core::config::ensure_may_control_store(
         DataLayout::current().root(),
         "restart the Mjolnir daemon",
@@ -2460,22 +2891,30 @@ pub async fn restart_daemon() -> Result<RestartedDaemon> {
     // A daemon that cannot read its configuration exits at once. Find that out
     // while the old one still runs.
     ensure_config_loads(&mj_core::config::config_path(), "restarted")?;
-    let startup = acquire_start_guard(DataLayout::current().daemon_start_lock()).await?;
+    let startup = run_cancellable(
+        Some(&cancelled),
+        acquire_start_guard(DataLayout::current().daemon_start_lock()),
+    )
+    .await?;
     let held = StartLockHeld::from(&startup);
     let mut prepared = PreparedDaemonLaunch::default();
     for attempt in 1..=RESTART_ATTEMPTS {
-        prepared.resolve(host_daemon_login_environment).await?;
+        let mut stopped_existing = false;
+        run_cancellable(Some(&cancelled), prepared.resolve(discover.clone())).await?;
         if let Err(error) = read_metadata_any()
             && daemon_not_running(&error).is_some()
             && let Some(record) = read_container_owner()?
         {
-            adopt_container_daemon(&record).await?;
+            run_cancellable(Some(&cancelled), adopt_container_daemon(&record)).await?;
         }
         if let Ok(metadata) = read_metadata_any() {
             // An explicit restart may replace a build it cannot order, but
             // never a newer one: that is a downgrade, which `mj daemon stop`
             // makes deliberate.
-            let identity = daemon_identity_or_legacy(&metadata).await;
+            let identity = run_cancellable(Some(&cancelled), async {
+                Ok(daemon_identity_or_legacy(&metadata).await)
+            })
+            .await?;
             ensure!(
                 !daemon_build(&metadata, &identity.placement)?.daemon_is_newer(),
                 "{}",
@@ -2486,12 +2925,29 @@ pub async fn restart_daemon() -> Result<RestartedDaemon> {
                      start this older build instead."
                 )
             );
-            ensure_container_owner_recorded(&held, &metadata, &identity.placement).await?;
+            run_cancellable(
+                Some(&cancelled),
+                ensure_container_owner_recorded(&held, &metadata, &identity.placement),
+            )
+            .await?;
+            run_cancellable(Some(&cancelled), async { Ok(()) }).await?;
             // Keep restart's ability to stop an unresponsive tracked daemon.
             // Clearing an untracked container record requires explicit stop --force.
-            stop_daemon(&held, &metadata, StopFallback::Restart).await?;
+            stop_daemon(
+                &held,
+                &metadata,
+                StopFallback::Restart,
+                Some(cancelled.clone()),
+            )
+            .await?;
+            stopped_existing = true;
         }
-        let mut client = connect_or_start_prepared(&held, &mut prepared).await?;
+        let mut client = connect_or_start_prepared(
+            &held,
+            &mut prepared,
+            (!stopped_existing).then_some(cancelled.as_ref()),
+        )
+        .await?;
         let status = client.status().await?;
         let identity = client.identity().await?;
         let runs_this_build = daemon_runs_this_build(&identity)?;
@@ -2574,15 +3030,25 @@ where
                 probe_pending = false;
                 tokio::time::sleep(RETRY_DELAY).await;
             }
-        } => return StartupOutcome::Ready(ready),
+        } => match mj_core::daemon_launch::launch_readiness(mj_core::daemon_launch::Readiness::Ready) {
+            mj_core::daemon_launch::ReadinessDecision::Ready => return StartupOutcome::Ready(ready),
+            _ => unreachable!(),
+        },
         _ = async {
             loop {
                 if !is_alive().await {
                     break;
                 }
+                match mj_core::daemon_launch::launch_readiness(mj_core::daemon_launch::Readiness::Pending) {
+                    mj_core::daemon_launch::ReadinessDecision::Wait => {},
+                    _ => unreachable!("pending readiness"),
+                }
                 tokio::time::sleep(Duration::from_secs(1)).await;
             }
-        } => return StartupOutcome::Exited,
+        } => match mj_core::daemon_launch::launch_readiness(mj_core::daemon_launch::Readiness::WaiterExited) {
+            mj_core::daemon_launch::ReadinessDecision::Failed => return StartupOutcome::Exited,
+            _ => unreachable!(),
+        },
         _ = async {
             tokio::time::sleep_until(started + START_NOTICE_DELAY).await;
             notice(started.elapsed());
@@ -2590,9 +3056,14 @@ where
         } => unreachable!("the startup notice does not end the wait"),
         _ = tokio::time::sleep_until(started + START_TIMEOUT) => {}
     }
-    StartupOutcome::StillStarting {
-        last_error,
-        probe_pending,
+    match mj_core::daemon_launch::launch_readiness(
+        mj_core::daemon_launch::Readiness::DeadlineExpired,
+    ) {
+        mj_core::daemon_launch::ReadinessDecision::Failed => StartupOutcome::StillStarting {
+            last_error,
+            probe_pending,
+        },
+        _ => unreachable!(),
     }
 }
 
@@ -2603,8 +3074,10 @@ struct LaunchedDaemon {
     log_offset: u64,
     container: Option<container::ContainerLaunch>,
     service_unit: Option<(String, PathBuf, ServiceEnvironment)>,
-    racing_owner: bool,
     service_pid_unknown: bool,
+    launch_id: Option<String>,
+    started_at: Option<chrono::DateTime<chrono::Utc>>,
+    prior_daemon_logs: HashSet<OsString>,
 }
 
 impl LaunchedDaemon {
@@ -2649,24 +3122,7 @@ impl LaunchedDaemon {
                     }
                     return true;
                 }
-                if process_is_alive(self.pid) {
-                    return true;
-                }
-                if !self.racing_owner {
-                    return false;
-                }
-                match mj_core::runtime::spawn_blocking(ControllerStoreGuard::try_acquire).await {
-                    Ok(Ok(None)) => true,
-                    Ok(Ok(Some(_))) => false,
-                    Ok(Err(error)) => {
-                        tracing::warn!(%error, "could not check daemon store ownership");
-                        false
-                    }
-                    Err(error) => {
-                        tracing::warn!(%error, "daemon store ownership check failed");
-                        false
-                    }
-                }
+                process_is_alive(self.pid)
             }
         }
     }
@@ -2687,9 +3143,10 @@ impl LaunchedDaemon {
                     "--property=LoadState",
                     &unit,
                 ]);
-                let state = mj_core::subprocess::run_with_input(&mut show, b"")?;
+                let state = run_bounded(&mut show, SYSTEMD_QUERY_TIMEOUT)?;
+                let status = state.status.context("query service load state timed out")?;
                 ensure!(
-                    state.status.success(),
+                    status.success(),
                     "query service load state: {}",
                     String::from_utf8_lossy(&state.stderr)
                 );
@@ -2702,9 +3159,10 @@ impl LaunchedDaemon {
                 stop.env_clear()
                     .envs(&environment)
                     .args(["--user", "stop", &unit]);
-                let output = mj_core::subprocess::run_with_input(&mut stop, b"")?;
+                let output = run_bounded(&mut stop, SYSTEMD_QUERY_TIMEOUT)?;
+                let status = output.status.context("stop service timed out")?;
                 ensure!(
-                    output.status.success(),
+                    status.success(),
                     "stop service: {}",
                     String::from_utf8_lossy(&output.stderr)
                 );
@@ -2744,11 +3202,20 @@ impl LaunchedDaemon {
         let fallback_path = log_path.clone();
         let offset = self.log_offset;
         let pid = self.pid;
+        let launch_id = self.launch_id.clone();
+        let started_at = self.started_at;
+        let prior_daemon_logs = self.prior_daemon_logs.clone();
         let output = mj_core::runtime::spawn_blocking(move || -> Result<(PathBuf, String)> {
             let directory = log_path
                 .parent()
                 .context("daemon stderr path has no parent")?;
-            let (diagnostics, exit) = launch_diagnostics(directory, pid)?;
+            let (diagnostics, exit) = launch_diagnostics(
+                directory,
+                launch_id.as_deref(),
+                pid,
+                started_at,
+                &prior_daemon_logs,
+            )?;
             let mut output = String::new();
             if let Some(path) = &diagnostics {
                 output.push_str(&launch_log_tail(path, 0)?);
@@ -2803,27 +3270,63 @@ impl LaunchedDaemon {
 
 fn launch_diagnostics(
     directory: &Path,
+    launch_id: Option<&str>,
     pid: u32,
+    started_at: Option<chrono::DateTime<chrono::Utc>>,
+    prior_daemon_logs: &HashSet<OsString>,
 ) -> Result<(Option<PathBuf>, Option<DaemonExitRecord>)> {
-    use mj_client::logging::daemon_log_path;
+    let daemon_log_path = |directory: &Path, pid| {
+        mj_client::logging::daemon_log_path_since(directory, pid, started_at, prior_daemon_logs)
+    };
 
-    if let Some(path) = daemon_log_path(directory, pid)? {
-        return Ok((Some(path), None));
+    if let Some(id) = launch_id {
+        let path = daemon_launch_exit_record_path(&daemon_exits_dir(directory), id)?;
+        if let Ok(record) = read_daemon_exit_record(&path)
+            && record.launch_id.as_deref() == Some(id)
+        {
+            let log = match record.log_file.as_deref() {
+                Some(name) => mj_client::logging::named_daemon_log(directory, name),
+                None => daemon_log_path(directory, record.pid)?,
+            };
+            return Ok((log, Some(record)));
+        }
+        let sidecar = DataLayout::at(directory).daemon_launch_sidecar();
+        if let Ok(bytes) = fs::read(sidecar)
+            && let Ok(launch) = serde_json::from_slice::<mj_core::daemon_exit::DaemonLaunch>(&bytes)
+            && launch.launch_id == id
+        {
+            let log = match launch.log_file.as_deref() {
+                Some(name) => mj_client::logging::named_daemon_log(directory, name),
+                None => daemon_log_path(directory, launch.pid)?,
+            };
+            return Ok((log, None));
+        }
     }
-    // Failed children have already been reaped by the waiter. Their record
-    // links the launch PID to the PID used in the daemon's log filename.
-    if let Ok(entries) = fs::read_dir(daemon_exits_dir(directory)) {
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path
-                .extension()
-                .is_some_and(|extension| extension == "json")
-                && !entry.file_name().as_encoded_bytes().starts_with(b".")
-                && entry.file_type().is_ok_and(|kind| kind.is_file())
-                && let Ok(record) = read_daemon_exit_record(&path)
-                && record.waiter_pid == Some(pid)
-            {
-                return Ok((daemon_log_path(directory, record.pid)?, Some(record)));
+    if pid == 0 {
+        return Ok((None, None));
+    }
+    if launch_id.is_none() {
+        if let Some(path) = daemon_log_path(directory, pid)? {
+            return Ok((Some(path), None));
+        }
+        // Legacy records link the waiter PID to the daemon's log filename.
+        if let Ok(entries) = fs::read_dir(daemon_exits_dir(directory)) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path
+                    .extension()
+                    .is_some_and(|extension| extension == "json")
+                    && !entry.file_name().as_encoded_bytes().starts_with(b".")
+                    && entry.file_type().is_ok_and(|kind| kind.is_file())
+                    && let Ok(record) = read_daemon_exit_record(&path)
+                    && record.waiter_pid == Some(pid)
+                {
+                    let log = match record.log_file.as_deref() {
+                        Some(name) => mj_client::logging::named_daemon_log(directory, name),
+                        None => daemon_log_path(directory, record.pid)?,
+                    };
+                    return Ok((log, Some(record)));
+                }
             }
         }
     }
@@ -2905,6 +3408,7 @@ fn development_workers_changed_since(
 async fn maybe_replace_stale_development_daemon(
     _startup: &StartLockHeld<'_>,
     _prepared: &mut PreparedDaemonLaunch,
+    _cancelled: &mut Option<&AtomicBool>,
 ) -> Result<()> {
     if std::env::var_os(DEV_RESTART_STALE_DAEMON_ENV).is_none() {
         return Ok(());
@@ -2920,7 +3424,10 @@ async fn maybe_replace_stale_development_daemon(
             }
             // The variable makes this client authoritative over stale builds,
             // not over newer ones. Ordinary startup explains the kept daemon.
-            let identity = daemon_identity_or_legacy(&metadata).await;
+            let identity = run_cancellable(*_cancelled, async {
+                Ok(daemon_identity_or_legacy(&metadata).await)
+            })
+            .await?;
             if daemon_build(&metadata, &identity.placement)?.daemon_is_newer() {
                 return Ok(());
             }
@@ -2928,15 +3435,18 @@ async fn maybe_replace_stale_development_daemon(
                 .context("parse development daemon start time")?
                 .into();
             let placement = identity.placement.clone();
-            let stale = mj_core::runtime::spawn_blocking(move || -> Result<bool> {
-                Ok(daemon_runs_this_build(&identity)? == Some(false)
-                    || development_workers_changed_since(
-                        started,
-                        mj_controller::controller::worker_binary_prerequisite_for_arch,
-                    )?)
+            let stale = run_cancellable(*_cancelled, async {
+                mj_core::runtime::spawn_blocking(move || -> Result<bool> {
+                    Ok(daemon_runs_this_build(&identity)? == Some(false)
+                        || development_workers_changed_since(
+                            started,
+                            mj_controller::controller::worker_binary_prerequisite_for_arch,
+                        )?)
+                })
+                .await
+                .context("inspect development daemon task failed")?
             })
-            .await
-            .context("inspect development daemon task failed")??;
+            .await?;
             if !stale {
                 return Ok(());
             }
@@ -2944,6 +3454,8 @@ async fn maybe_replace_stale_development_daemon(
                 "Mjolnir daemon {} is using an older development build; restarting it.",
                 metadata.pid
             ));
+            run_cancellable(*_cancelled, async { Ok(()) }).await?;
+            *_cancelled = None;
             replace_daemon(_startup, &metadata, &placement, _prepared).await
         })
         .await?;
@@ -3409,6 +3921,81 @@ async fn stop_daemon(
     startup: &StartLockHeld<'_>,
     metadata: &DaemonMetadata,
     fallback: StopFallback,
+    cancelled: Option<Arc<AtomicBool>>,
+) -> Result<bool> {
+    run_cancellable(cancelled.as_deref(), async { Ok(()) }).await?;
+    if metadata.pid == 0 {
+        return stop_daemon_inner(startup, metadata, fallback).await;
+    }
+    let launch = run_cancellable(cancelled.as_deref(), async {
+        Ok(match DaemonClient::connect(metadata.clone()).await {
+            Ok(client) => tokio::time::timeout(
+                Duration::from_secs(2),
+                ManagementClient::new(client).launch_identity(),
+            )
+            .await
+            .ok()
+            .and_then(Result::ok),
+            Err(_) => None,
+        }
+        .filter(|answer| {
+            answer
+                .as_deref()
+                .is_none_or(mj_core::daemon_exit::valid_launch_id)
+        }))
+    })
+    .await?;
+    run_cancellable(cancelled.as_deref(), async { Ok(()) }).await?;
+    let result = stop_daemon_inner(startup, metadata, fallback).await;
+    if matches!(fallback, StopFallback::Graceful) && result.is_err() {
+        return result;
+    }
+    if result.is_ok() {
+        let _ = tokio::time::timeout(STOP_TIMEOUT, async {
+            while host_pid(metadata.pid) != HostPid::NotDaemon {
+                tokio::time::sleep(RETRY_DELAY).await;
+            }
+        })
+        .await;
+    }
+    if host_pid(metadata.pid) != HostPid::NotDaemon {
+        match mj_core::daemon_launch::stop_after_signal(
+            mj_core::daemon_launch::StopObservation::StillRunning,
+        ) {
+            mj_core::daemon_launch::StopDecision::ReportStillRunning => {
+                let message = format!("daemon process {} is still running", metadata.pid);
+                return match result {
+                    Err(error) => Err(error.context(message)),
+                    Ok(_) => bail!("{message}"),
+                };
+            }
+            _ => unreachable!(),
+        }
+    }
+    let stopped = result?;
+    if let Some(Some(id)) = &launch {
+        wait_for_exit_waiter(id, cancelled).await?;
+    } else if stopped {
+        let observation = if launch.is_none() {
+            mj_core::daemon_launch::StopObservation::ExitedWithoutLaunch
+        } else {
+            mj_core::daemon_launch::StopObservation::ExitedWaiterGone
+        };
+        match mj_core::daemon_launch::stop_after_signal(observation) {
+            mj_core::daemon_launch::StopDecision::ReportStoppedUnconfirmed => {
+                eprintln!("daemon stopped; its exit waiter could not be confirmed")
+            }
+            mj_core::daemon_launch::StopDecision::ReportStopped => {}
+            _ => unreachable!("daemon exit observation"),
+        }
+    }
+    Ok(stopped)
+}
+
+async fn stop_daemon_inner(
+    startup: &StartLockHeld<'_>,
+    metadata: &DaemonMetadata,
+    fallback: StopFallback,
 ) -> Result<bool> {
     let mut answering = false;
     let attempt = match DaemonClient::connect(metadata.clone()).await {
@@ -3438,22 +4025,35 @@ async fn stop_daemon(
         }
         Err(error) => Err(error),
     };
-    let error = match attempt {
-        Ok(()) => {
+    let request_observation = match &attempt {
+        Ok(()) => mj_core::daemon_launch::StopRequest::Accepted,
+        Err(_) if matches!(fallback, StopFallback::Graceful) => {
+            mj_core::daemon_launch::StopRequest::FailedGraceful
+        }
+        Err(_) => mj_core::daemon_launch::StopRequest::FailedForce,
+    };
+    let decision = mj_core::daemon_launch::stop_after_request(request_observation);
+    let error = match (decision, attempt) {
+        (mj_core::daemon_launch::StopRequestDecision::Drain, Ok(())) => {
             wait_for_daemon_release(metadata, STOP_DRAIN_TIMEOUT)
                 .await
                 .context("the daemon accepted the stop but its release could not be verified")?;
             return Ok(true);
         }
-        Err(error) => error,
+        (
+            mj_core::daemon_launch::StopRequestDecision::Force
+            | mj_core::daemon_launch::StopRequestDecision::Fail,
+            Err(error),
+        ) => error,
+        _ => unreachable!("stop request observation"),
     };
     match probe_daemon_release(metadata).await? {
         DaemonRelease::Exited => {
             clear_exited_daemon(metadata)?;
             Ok(false)
         }
-        DaemonRelease::Replaced => bail!("The Mjolnir daemon was replaced while stopping it. Run the stop command again."),
-        DaemonRelease::StillOwned if !matches!(fallback, StopFallback::Graceful) => {
+        DaemonRelease::Replaced => Ok(true),
+        DaemonRelease::StillOwned if matches!(decision, mj_core::daemon_launch::StopRequestDecision::Force) => {
             signal_daemon(metadata).await?;
             Ok(true)
         }
@@ -3842,6 +4442,413 @@ mod tests {
         )
         .await
         .unwrap();
+    }
+
+    #[tokio::test]
+    async fn fenced_store_probe_does_not_wait_for_the_fence_owner() {
+        const CHILD: &str = "MJ_TEST_BUSY_STORE_FENCE";
+        const TEST: &str = "daemon::tests::fenced_store_probe_does_not_wait_for_the_fence_owner";
+        if crate::test_support::rerun_in_isolated_child(CHILD, TEST) {
+            return;
+        }
+        let fence = mj_core::file_lock::FileLock::acquire_blocking(
+            &DataLayout::current().daemon_store_fence_lock(),
+        )
+        .unwrap();
+        let result = tokio::time::timeout(Duration::from_secs(1), fenced_store_is_free()).await;
+        drop(fence);
+        assert!(!result.expect("busy fence probe blocked").unwrap());
+    }
+
+    #[tokio::test]
+    async fn stopping_an_absent_daemon_does_not_create_store_identity() {
+        const CHILD: &str = "MJ_TEST_STOP_ABSENT_IDENTITY";
+        const TEST: &str =
+            "daemon::tests::stopping_an_absent_daemon_does_not_create_store_identity";
+        if crate::test_support::rerun_in_isolated_child(CHILD, TEST) {
+            return;
+        }
+        let layout = DataLayout::current();
+        assert!(!stop_instance(false).await.unwrap());
+        assert!(!layout.instance_identity().exists());
+        assert!(!layout.controller_lock().exists());
+    }
+
+    #[tokio::test]
+    async fn fenced_store_probe_ignores_corrupt_identity_and_observes_owner() {
+        const CHILD: &str = "MJ_TEST_PROBE_CORRUPT_IDENTITY";
+        const TEST: &str =
+            "daemon::tests::fenced_store_probe_ignores_corrupt_identity_and_observes_owner";
+        if crate::test_support::rerun_in_isolated_child(CHILD, TEST) {
+            return;
+        }
+        let layout = DataLayout::current();
+        let identity = layout.instance_identity();
+        fs::write(&identity, b"invalid identity").unwrap();
+        fs::File::create(layout.controller_lock()).unwrap();
+        assert!(fenced_store_is_free().await.unwrap());
+        assert!(!stop_instance(false).await.unwrap());
+        assert_eq!(fs::read(&identity).unwrap(), b"invalid identity");
+
+        fs::remove_file(&identity).unwrap();
+        let guard = ControllerStoreGuard::acquire().unwrap();
+        fs::write(&identity, b"invalid identity").unwrap();
+        assert!(!fenced_store_is_free().await.unwrap());
+        drop(guard);
+        assert!(fenced_store_is_free().await.unwrap());
+        assert_eq!(fs::read(identity).unwrap(), b"invalid identity");
+    }
+
+    #[tokio::test]
+    async fn exit_waiter_lock_wait_observes_caller_cancellation() {
+        const CHILD: &str = "MJ_TEST_CANCEL_EXIT_WAITER";
+        const TEST: &str = "daemon::tests::exit_waiter_lock_wait_observes_caller_cancellation";
+        if crate::test_support::rerun_in_isolated_child(CHILD, TEST) {
+            return;
+        }
+        let layout = DataLayout::current();
+        fs::create_dir_all(layout.daemon_launches_dir()).unwrap();
+        let id = "b".repeat(64);
+        let waiter =
+            mj_core::file_lock::FileLock::acquire_blocking(&layout.daemon_launch_waiter_lock(&id))
+                .unwrap();
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let wait = wait_for_exit_waiter(&id, Some(cancelled.clone()));
+        tokio::pin!(wait);
+        assert!(
+            tokio::time::timeout(Duration::from_millis(200), &mut wait)
+                .await
+                .is_err()
+        );
+        cancelled.store(true, Ordering::Relaxed);
+        let result = tokio::time::timeout(Duration::from_secs(2), wait)
+            .await
+            .expect("waiter did not observe cancellation");
+        assert!(result.is_err());
+        drop(waiter);
+    }
+
+    #[tokio::test]
+    async fn queued_startup_lock_wait_observes_caller_cancellation() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("daemon-start.lock");
+        let held = acquire_start_guard(path.clone()).await.unwrap();
+        let cancelled = AtomicBool::new(false);
+        let waiting = run_cancellable(Some(&cancelled), acquire_start_guard(path.clone()));
+        tokio::pin!(waiting);
+        assert!(
+            tokio::time::timeout(Duration::from_millis(200), &mut waiting)
+                .await
+                .is_err()
+        );
+        cancelled.store(true, Ordering::Relaxed);
+        let error = tokio::time::timeout(Duration::from_secs(2), waiting)
+            .await
+            .expect("startup lock wait did not observe cancellation")
+            .unwrap_err();
+        assert!(format!("{error:#}").contains("daemon restart cancelled"));
+        drop(held);
+        acquire_start_guard(path).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn cancelled_restart_does_not_contact_or_lock_the_daemon() {
+        const CHILD: &str = "MJ_TEST_CANCELLED_DAEMON_RESTART";
+        const TEST: &str = "daemon::tests::cancelled_restart_does_not_contact_or_lock_the_daemon";
+        if crate::test_support::rerun_in_isolated_child(CHILD, TEST) {
+            return;
+        }
+        fs::write(mj_core::config::config_path(), "version = 1\n").unwrap();
+        let (listener, metadata) = fake_daemon(u32::MAX).await;
+        fs::write(metadata_path(), serde_json::to_vec(&metadata).unwrap()).unwrap();
+        let error = restart_daemon_cancellable(Arc::new(AtomicBool::new(true)))
+            .await
+            .unwrap_err();
+        assert!(format!("{error:#}").contains("daemon restart cancelled"));
+        assert!(!DataLayout::current().daemon_start_lock().exists());
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), listener.accept())
+                .await
+                .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn restart_cancelled_during_preparation_does_not_start_absent_daemon() {
+        const CHILD: &str = "MJ_TEST_CANCEL_RESTART_PREPARATION";
+        const TEST: &str =
+            "daemon::tests::restart_cancelled_during_preparation_does_not_start_absent_daemon";
+        if crate::test_support::rerun_in_isolated_child(CHILD, TEST) {
+            return;
+        }
+        fs::write(mj_core::config::config_path(), "version = 1\n").unwrap();
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let resolver_cancelled = cancelled.clone();
+        let (entered, received) = std::sync::mpsc::channel();
+        let restart = mj_core::runtime::spawn(restart_daemon_cancellable_with(
+            cancelled.clone(),
+            move || {
+                entered.send(()).unwrap();
+                let deadline = Instant::now() + Duration::from_secs(5);
+                while !resolver_cancelled.load(Ordering::Relaxed) {
+                    ensure!(Instant::now() < deadline, "test did not cancel preparation");
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                Ok(None)
+            },
+        ));
+        mj_core::runtime::spawn_blocking(move || received.recv_timeout(Duration::from_secs(5)))
+            .await
+            .unwrap()
+            .expect("restart did not enter preparation");
+        cancelled.store(true, Ordering::Relaxed);
+        let error = tokio::time::timeout(Duration::from_secs(5), restart)
+            .await
+            .expect("restart did not stop after cancellation")
+            .unwrap()
+            .unwrap_err();
+        assert!(format!("{error:#}").contains("daemon restart cancelled"));
+        assert!(!DataLayout::current().daemon_json().exists());
+        assert!(!DataLayout::current().daemon_launches_dir().exists());
+    }
+
+    #[tokio::test]
+    async fn restart_preflight_times_out_when_unpublished_daemon_owns_store() {
+        const CHILD: &str = "MJ_TEST_RESTART_PREFLIGHT_TIMEOUT";
+        const TEST: &str =
+            "daemon::tests::restart_preflight_times_out_when_unpublished_daemon_owns_store";
+        if crate::test_support::rerun_in_isolated_child(CHILD, TEST) {
+            return;
+        }
+        fs::write(mj_core::config::config_path(), "version = 1\n").unwrap();
+        let store = ControllerStoreGuard::acquire().unwrap();
+        let started = Instant::now();
+        let error = tokio::time::timeout(
+            STOP_TIMEOUT + Duration::from_secs(10),
+            restart_daemon_cancellable_with(Arc::new(AtomicBool::new(false)), || Ok(None)),
+        )
+        .await
+        .expect("preflight did not stop at the store-release deadline")
+        .unwrap_err();
+        assert!(started.elapsed() >= STOP_TIMEOUT);
+        assert!(format!("{error:#}").contains(&format!(
+            "controller store is still owned by another process after {}s; daemon startup was not attempted",
+            STOP_TIMEOUT.as_secs()
+        )));
+        assert!(!DataLayout::current().daemon_json().exists());
+        drop(store);
+    }
+
+    #[tokio::test]
+    async fn restart_cancelled_while_unpublished_daemon_owns_store_does_not_launch() {
+        const CHILD: &str = "MJ_TEST_CANCEL_RESTART_PREFLIGHT";
+        const TEST: &str =
+            "daemon::tests::restart_cancelled_while_unpublished_daemon_owns_store_does_not_launch";
+        if crate::test_support::rerun_in_isolated_child(CHILD, TEST) {
+            return;
+        }
+        fs::write(mj_core::config::config_path(), "version = 1\n").unwrap();
+        let store = ControllerStoreGuard::acquire().unwrap();
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let restart =
+            mj_core::runtime::spawn(restart_daemon_cancellable_with(cancelled.clone(), || {
+                Ok(None)
+            }));
+        let layout = DataLayout::current();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !layout.daemon_launches_dir().exists() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("restart did not enter store preflight");
+        assert!(!restart.is_finished());
+        cancelled.store(true, Ordering::Relaxed);
+        let error = tokio::time::timeout(Duration::from_secs(2), restart)
+            .await
+            .expect("restart did not cancel its preflight")
+            .unwrap()
+            .unwrap_err();
+        assert!(format!("{error:#}").contains("daemon restart cancelled"));
+        assert!(!layout.daemon_json().exists());
+        assert_eq!(
+            fs::read_dir(layout.daemon_launches_dir()).unwrap().count(),
+            0
+        );
+        drop(store);
+    }
+
+    #[tokio::test]
+    async fn restart_cancels_when_daemon_becomes_unanswered_during_preflight() {
+        const CHILD: &str = "MJ_TEST_CANCEL_UNANSWERED_PREFLIGHT";
+        const TEST: &str =
+            "daemon::tests::restart_cancels_when_daemon_becomes_unanswered_during_preflight";
+        if crate::test_support::rerun_in_isolated_child(CHILD, TEST) {
+            return;
+        }
+        fs::write(mj_core::config::config_path(), "version = 1\n").unwrap();
+        let store = ControllerStoreGuard::acquire().unwrap();
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let restart =
+            mj_core::runtime::spawn(restart_daemon_cancellable_with(cancelled.clone(), || {
+                Ok(None)
+            }));
+        let layout = DataLayout::current();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !layout.daemon_launches_dir().exists() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("restart did not enter store preflight");
+        let (listener, metadata) = fake_daemon(std::process::id()).await;
+        fs::write(metadata_path(), serde_json::to_vec(&metadata).unwrap()).unwrap();
+        // A second Ping proves the first unanswered observation completed and
+        // preflight returned to the discovery loop.
+        for _ in 0..2 {
+            let (mut stream, _) = tokio::time::timeout(Duration::from_secs(5), listener.accept())
+                .await
+                .expect("restart did not probe the unpublished daemon")
+                .unwrap();
+            let request: RequestEnvelope = read_frame(&mut stream).await.unwrap();
+            assert!(matches!(request.action, DaemonAction::Ping));
+        }
+        assert!(!restart.is_finished());
+        cancelled.store(true, Ordering::Relaxed);
+        let error = tokio::time::timeout(Duration::from_secs(2), restart)
+            .await
+            .expect("restart did not cancel its unanswered-daemon wait")
+            .unwrap()
+            .unwrap_err();
+        assert!(format!("{error:#}").contains("daemon restart cancelled"));
+        assert_eq!(
+            fs::read_dir(layout.daemon_launches_dir()).unwrap().count(),
+            0
+        );
+        drop(store);
+    }
+
+    #[tokio::test]
+    async fn stop_cancels_pending_launch_identity_without_sending_stop() {
+        let (listener, metadata) = fake_daemon(std::process::id()).await;
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let startup = StartLockHeld::already_held();
+        let stop = stop_daemon(
+            &startup,
+            &metadata,
+            StopFallback::Restart,
+            Some(cancelled.clone()),
+        );
+        tokio::pin!(stop);
+        let server = async {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let request: RequestEnvelope = read_frame(&mut stream).await.unwrap();
+            assert!(matches!(request.action, DaemonAction::LaunchIdentity));
+            cancelled.store(true, Ordering::Relaxed);
+            tokio::time::timeout(Duration::from_millis(500), listener.accept()).await
+        };
+        let (result, extra_connection) = tokio::time::timeout(Duration::from_secs(1), async {
+            tokio::join!(&mut stop, server)
+        })
+        .await
+        .expect("stop did not cancel promptly");
+        assert!(format!("{:#}", result.unwrap_err()).contains("daemon restart cancelled"));
+        assert!(extra_connection.is_err(), "stop opened another connection");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn stop_preserves_failure_when_daemon_still_running() {
+        const CHILD: &str = "MJ_TEST_STOP_PRESERVES_FAILURE";
+        const TEST: &str = "daemon::tests::stop_preserves_failure_when_daemon_still_running";
+        if crate::test_support::rerun_in_isolated_child(CHILD, TEST) {
+            return;
+        }
+        let layout = DataLayout::current();
+        fs::write(layout.root().join("daemon-run"), "read line\n").unwrap();
+        fs::write(layout.instance_identity(), b"invalid identity").unwrap();
+        let mut child = tokio::process::Command::new("sh")
+            .arg("daemon-run")
+            .current_dir(layout.root())
+            .stdin(std::process::Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let pid = child.id().unwrap();
+        let (listener, metadata) = fake_daemon(pid).await;
+        let server = mj_core::runtime::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let request: RequestEnvelope = read_frame(&mut stream).await.unwrap();
+            assert!(matches!(request.action, DaemonAction::LaunchIdentity));
+            answer(&mut stream, request, Ok(DaemonReply::LaunchIdentity(None))).await;
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let request: RequestEnvelope = read_frame(&mut stream).await.unwrap();
+            assert!(matches!(request.action, DaemonAction::Stop));
+            answer(&mut stream, request, Err("test stop refusal".into())).await;
+        });
+        let startup = StartLockHeld::already_held();
+        let error = stop_daemon(&startup, &metadata, StopFallback::Restart, None)
+            .await
+            .unwrap_err();
+        let message = format!("{error:#}");
+        assert!(
+            message.contains(&format!("daemon process {pid} is still running")),
+            "{message}"
+        );
+        assert!(message.contains("test stop refusal"), "{message}");
+        server.await.unwrap();
+        child.kill().await.unwrap();
+        child.wait().await.unwrap();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn stop_waits_for_identified_waiter_when_daemon_exits_before_stop() {
+        const CHILD: &str = "MJ_TEST_EXITED_DAEMON_WAITER";
+        const TEST: &str =
+            "daemon::tests::stop_waits_for_identified_waiter_when_daemon_exits_before_stop";
+        if crate::test_support::rerun_in_isolated_child(CHILD, TEST) {
+            return;
+        }
+        let id = "a".repeat(64);
+        let layout = DataLayout::current();
+        fs::create_dir_all(layout.daemon_launches_dir()).unwrap();
+        let waiter =
+            mj_core::file_lock::FileLock::acquire_blocking(&layout.daemon_launch_waiter_lock(&id))
+                .unwrap();
+        let (listener, metadata) = fake_daemon(u32::MAX).await;
+        let server_id = id.clone();
+        let mut server = mj_core::runtime::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let request: RequestEnvelope = read_frame(&mut stream).await.unwrap();
+            assert!(matches!(request.action, DaemonAction::LaunchIdentity));
+            drop(listener);
+            answer(
+                &mut stream,
+                request,
+                Ok(DaemonReply::LaunchIdentity(Some(server_id))),
+            )
+            .await;
+        });
+        let startup = StartLockHeld::already_held();
+        let stop = stop_daemon(&startup, &metadata, StopFallback::Graceful, None);
+        tokio::pin!(stop);
+        tokio::select! {
+            result = &mut stop => panic!("stop returned before the launch reply: {result:?}"),
+            result = &mut server => result.unwrap(),
+        }
+        assert!(
+            tokio::time::timeout(Duration::from_millis(200), &mut stop)
+                .await
+                .is_err()
+        );
+        drop(waiter);
+        assert!(
+            !tokio::time::timeout(Duration::from_secs(5), stop)
+                .await
+                .unwrap()
+                .unwrap()
+        );
     }
 
     mod container_tests {
@@ -5442,26 +6449,33 @@ esac
         assert_eq!(choose(), Some((program, runtime)));
     }
 
+    #[cfg(target_os = "linux")]
     #[tokio::test]
-    async fn fallback_waits_for_the_instance_store_owner_after_its_waiter_exits() {
-        if crate::test_support::rerun_in_isolated_child(
-            "MJ_TEST_FALLBACK_STORE_OWNER",
-            "daemon::tests::fallback_waits_for_the_instance_store_owner_after_its_waiter_exits",
-        ) {
-            return;
-        }
-        let owner = ControllerStoreGuard::acquire().unwrap();
+    async fn rejected_service_with_failed_fallback_reports_exit_promptly() {
         let launched = LaunchedDaemon {
             pid: 0,
             log_offset: 0,
             container: None,
             service_unit: None,
-            racing_owner: true,
+
             service_pid_unknown: false,
+
+            started_at: None,
+
+            prior_daemon_logs: HashSet::new(),
+            launch_id: None,
         };
-        assert!(launched.is_alive().await);
-        drop(owner);
-        assert!(!launched.is_alive().await);
+        let result: StartupOutcome<()> = tokio::time::timeout(
+            Duration::from_secs(2),
+            wait_for_ready_daemon(
+                || async { launched.is_alive().await },
+                || async { Err(anyhow!("not ready")) },
+                |_| {},
+            ),
+        )
+        .await
+        .expect("a rejected service must not wait for the readiness deadline");
+        assert!(matches!(result, StartupOutcome::Exited));
     }
 
     #[test]
@@ -5526,6 +6540,7 @@ esac
                 scope: true,
                 service: true,
             },
+            None,
         )
         .unwrap();
         assert!(waiter.get_args().any(|arg| arg == "--scope"));
@@ -5564,9 +6579,17 @@ esac
             directory.path(),
             &log,
             true,
+            None,
         )
         .unwrap();
-        let (pid, _, control_environment) = result.unwrap();
+        let WaiterServiceOutcome::Accepted {
+            pid,
+            environment: control_environment,
+            ..
+        } = result
+        else {
+            panic!("expected an accepted service")
+        };
         assert_eq!(pid, Some(123));
         assert_eq!(
             control_environment.get(std::ffi::OsStr::new("XDG_RUNTIME_DIR")),
@@ -5616,16 +6639,18 @@ esac
             assert!(args.lines().any(|arg| arg == format!("--setenv={name}")));
         }
         fs::write(&systemctl, "#!/bin/sh\nprintf '0\\n'\n").unwrap();
-        let (pid, _, _) = launch_waiter_service(
+        let WaiterServiceOutcome::Accepted { pid, .. } = launch_waiter_service(
             &waiter,
             Some(&environment),
             &systemd_run,
             directory.path(),
             &log,
             false,
+            None,
         )
-        .unwrap()
-        .unwrap();
+        .unwrap() else {
+            panic!("expected an accepted service")
+        };
         assert_eq!(pid, Some(0), "an exited service reports MainPID zero");
         let args = fs::read_to_string(&capture).unwrap();
         assert!(
@@ -5661,6 +6686,7 @@ esac
             Some(env.clone()),
             Some((run.clone(), dir.path().into())),
             SystemdOomSupport::default(),
+            None,
         )
         .unwrap();
         assert!(!waiter.get_args().any(|arg| arg == "OOMPolicy=continue"));
@@ -5685,11 +6711,16 @@ esac
                 dir.path(),
                 &dir.path().join("log"),
                 false,
+                None,
             )
             .unwrap();
-            assert_eq!(result.is_some(), accepted, "{reply}");
-            if let Some((pid, _, _)) = result {
-                assert_eq!(pid, None);
+            assert_eq!(
+                matches!(result, WaiterServiceOutcome::Unknown { .. }),
+                accepted,
+                "{reply}: {result:?}"
+            );
+            if !accepted {
+                assert!(matches!(result, WaiterServiceOutcome::Rejected { .. }));
             }
         }
         fs::write(
@@ -5698,69 +6729,160 @@ esac
         )
         .unwrap();
         assert!(
-            launch_waiter_service(
-                &waiter,
-                Some(&env),
-                &run,
-                dir.path(),
-                &dir.path().join("log"),
-                false,
-            )
-            .unwrap()
-            .is_some(),
+            matches!(
+                launch_waiter_service(
+                    &waiter,
+                    Some(&env),
+                    &run,
+                    dir.path(),
+                    &dir.path().join("log"),
+                    false,
+                    None,
+                )
+                .unwrap(),
+                WaiterServiceOutcome::Unknown { .. }
+            ),
             "query failure with reachable manager stays ambiguous"
         );
         fs::write(&ctl, "#!/bin/sh\ncase \"$*\" in *show-environment*) exit 0;; *) echo 'Failed to connect to user scope bus via local transport: No such file or directory' >&2; exit 1;; esac\n").unwrap();
         assert!(
-            launch_waiter_service(
-                &waiter,
-                Some(&env),
-                &run,
-                dir.path(),
-                &dir.path().join("log"),
-                false,
-            )
-            .unwrap()
-            .is_none(),
+            matches!(
+                launch_waiter_service(
+                    &waiter,
+                    Some(&env),
+                    &run,
+                    dir.path(),
+                    &dir.path().join("log"),
+                    false,
+                    None,
+                )
+                .unwrap(),
+                WaiterServiceOutcome::Unknown { .. }
+            ),
             "connection failure must fall back even if the bus recovers"
         );
         fs::write(&ctl, "#!/bin/sh\nexit 1\n").unwrap();
         assert!(
-            launch_waiter_service(
-                &waiter,
-                Some(&env),
-                &run,
-                dir.path(),
-                &dir.path().join("log"),
-                false,
-            )
-            .unwrap()
-            .is_none(),
+            matches!(
+                launch_waiter_service(
+                    &waiter,
+                    Some(&env),
+                    &run,
+                    dir.path(),
+                    &dir.path().join("log"),
+                    false,
+                    None,
+                )
+                .unwrap(),
+                WaiterServiceOutcome::Unknown { .. }
+            ),
             "unreachable manager must fall back"
         );
         fs::remove_file(&ctl).unwrap();
         assert!(
-            launch_waiter_service(
-                &waiter,
-                Some(&env),
-                &run,
-                dir.path(),
-                &dir.path().join("log"),
-                false,
-            )
-            .unwrap()
-            .is_some(),
+            matches!(
+                launch_waiter_service(
+                    &waiter,
+                    Some(&env),
+                    &run,
+                    dir.path(),
+                    &dir.path().join("log"),
+                    false,
+                    None,
+                )
+                .unwrap(),
+                WaiterServiceOutcome::Unknown { .. }
+            ),
             "query spawn failure must stay accepted"
         );
     }
 
     #[cfg(target_os = "linux")]
     #[test]
+    fn failed_service_falls_back_only_if_waiter_launch_is_unclaimed() {
+        use std::os::unix::fs::PermissionsExt;
+        const CHILD: &str = "MJ_TEST_SERVICE_LAUNCH_CLAIM";
+        const TEST: &str =
+            "daemon::tests::failed_service_falls_back_only_if_waiter_launch_is_unclaimed";
+        if crate::test_support::rerun_in_isolated_child(CHILD, TEST) {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let run = dir.path().join("systemd-run");
+        let ctl = dir.path().join("systemctl");
+        let state = dir.path().join("state");
+        let lock = dir.path().join("waiter.lock");
+        fs::write(&run, "#!/bin/sh\nexit 1\n").unwrap();
+        fs::write(&ctl, "#!/bin/sh\n/bin/cat \"$MJ_TEST_UNIT_STATE\"\n").unwrap();
+        for path in [&run, &ctl] {
+            fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let mut environment = mj_harness_install::login_environment::Environment::new();
+        environment.insert("PATH".into(), dir.path().to_string_lossy().into_owned());
+        environment.insert(
+            "MJ_TEST_UNIT_STATE".into(),
+            state.to_string_lossy().into_owned(),
+        );
+        let mut waiter = std::process::Command::new("/bin/true");
+        waiter.current_dir(dir.path());
+        let launch = || {
+            launch_waiter_service_with_timeouts(
+                &waiter,
+                Some(&environment),
+                &run,
+                dir.path(),
+                &dir.path().join("log"),
+                WaiterServiceSettings {
+                    oom_policy: false,
+                    timeouts: (Duration::from_secs(2), Duration::from_secs(2)),
+                },
+                Some(&lock),
+            )
+            .unwrap()
+        };
+        for reply in [
+            "LoadState=loaded\nActiveState=inactive\nJob=\n",
+            "LoadState=not-found\nActiveState=inactive\nJob=\n",
+        ] {
+            fs::write(&state, reply).unwrap();
+            fs::write(&lock, "").unwrap();
+            assert!(matches!(launch(), WaiterServiceOutcome::Rejected { .. }));
+            let held = mj_core::file_lock::FileLock::acquire_blocking(&lock).unwrap();
+            assert!(matches!(launch(), WaiterServiceOutcome::Unknown { .. }));
+            drop(held);
+            fs::write(&lock, "123\n").unwrap();
+            assert!(matches!(launch(), WaiterServiceOutcome::Unknown { .. }));
+            fs::remove_file(&lock).unwrap();
+            assert!(matches!(launch(), WaiterServiceOutcome::Unknown { .. }));
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
     fn oom_policy_support_requires_both_client_and_manager_versions() {
         use std::os::unix::fs::PermissionsExt;
+        const CHILD: &str = "MJ_TEST_SYSTEMD_OOM_VERSIONS";
+        const TEST: &str =
+            "daemon::tests::oom_policy_support_requires_both_client_and_manager_versions";
+        if crate::test_support::rerun_in_isolated_child(CHILD, TEST) {
+            return;
+        }
         let dir = tempfile::tempdir().unwrap();
         let ctl = dir.path().join("systemctl");
         let run = dir.path().join("systemd-run");
+        fs::write(
+            &ctl,
+            "#!/bin/sh\nprintf '%s\\n' \"$MJ_TEST_MANAGER_VERSION\"\n",
+        )
+        .unwrap();
+        fs::write(
+            &run,
+            "#!/bin/sh\nprintf '%s\\n' \"$MJ_TEST_CLIENT_VERSION\"\n",
+        )
+        .unwrap();
+        for file in [&ctl, &run] {
+            fs::set_permissions(file, fs::Permissions::from_mode(0o755)).unwrap();
+        }
         let mut env = ServiceEnvironment::new();
         env.insert("PATH".into(), dir.path().as_os_str().to_owned());
         for (manager, client, service, scope) in [
@@ -5778,20 +6900,79 @@ esac
             ("invalid", "systemd 253", false, false),
             ("253", "invalid", false, false),
         ] {
-            fs::write(&ctl, format!("#!/bin/sh\nprintf '%s\\n' '{manager}'\n")).unwrap();
-            fs::write(&run, format!("#!/bin/sh\nprintf '%s\\n' '{client}'\n")).unwrap();
-            for file in [&ctl, &run] {
-                fs::set_permissions(file, fs::Permissions::from_mode(0o755)).unwrap();
-            }
+            env.insert("MJ_TEST_MANAGER_VERSION".into(), manager.into());
+            env.insert("MJ_TEST_CLIENT_VERSION".into(), client.into());
             assert_eq!(
                 systemd_oom_support(&run, &env),
-                SystemdOomSupport { service, scope }
+                SystemdOomSupport { service, scope },
+                "manager={manager:?}, client={client:?}"
             );
         }
         fs::remove_file(&run).unwrap();
         assert_eq!(
             systemd_oom_support(&run, &env),
             SystemdOomSupport::default()
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn rejected_service_fallback_rechecks_user_manager() {
+        use std::os::unix::fs::PermissionsExt;
+        const CHILD: &str = "MJ_TEST_FALLBACK_REPROBES_MANAGER";
+        const TEST: &str = "daemon::tests::rejected_service_fallback_rechecks_user_manager";
+        if crate::test_support::rerun_in_isolated_child(CHILD, TEST) {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let ctl = dir.path().join("systemctl");
+        let run = dir.path().join("systemd-run");
+        let live = dir.path().join("live");
+        fs::write(&ctl, "#!/bin/sh\nif [ \"$2\" = show-environment ]; then test -f \"$MJ_TEST_MANAGER\"; else echo 255; fi\n").unwrap();
+        fs::write(&run, "#!/bin/sh\necho 'systemd 255'\n").unwrap();
+        for path in [&ctl, &run] {
+            fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let mut environment = mj_harness_install::login_environment::Environment::new();
+        environment.insert("PATH".into(), dir.path().to_string_lossy().into_owned());
+        environment.insert(
+            "MJ_TEST_MANAGER".into(),
+            live.to_string_lossy().into_owned(),
+        );
+        environment.insert("MJ_DAEMON_TOKEN".into(), "discard me".into());
+        let scope = Some((run.clone(), dir.path().to_path_buf()));
+        let id = "a".repeat(64);
+        fs::write(&live, "").unwrap();
+        assert!(scope_with_live_manager(Some(&environment), scope.clone()).is_some());
+        fs::remove_file(&live).unwrap();
+        let direct =
+            build_detached_fallback_command(Some(environment.clone()), scope.clone(), &id).unwrap();
+        let args: Vec<_> = direct.get_args().collect();
+        assert!(!args.iter().any(|arg| *arg == "--scope"));
+        assert!(
+            args.windows(2)
+                .any(|pair| pair[0] == "--launch-id" && pair[1] == id.as_str())
+        );
+        assert!(args.last().is_some_and(|arg| *arg == "daemon-run"));
+        assert!(
+            !direct
+                .get_envs()
+                .any(|(name, value)| name == "MJ_DAEMON_TOKEN" && value.is_some())
+        );
+
+        fs::write(&live, "").unwrap();
+        let scoped = build_detached_fallback_command(Some(environment), scope, &id).unwrap();
+        let args: Vec<_> = scoped.get_args().collect();
+        assert!(args.iter().any(|arg| *arg == "--scope"));
+        assert!(args.iter().any(|arg| *arg == run.as_os_str()));
+        assert!(
+            args.windows(2)
+                .any(|pair| pair[0] == "--launch-id" && pair[1] == id.as_str())
+        );
+        assert!(
+            !scoped
+                .get_envs()
+                .any(|(name, value)| name == "MJ_DAEMON_TOKEN" && value.is_some())
         );
     }
 
@@ -5826,24 +7007,16 @@ esac
     #[cfg(target_os = "linux")]
     #[test]
     fn bounded_command_drains_pipes_and_kills_a_stalled_client() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
-        let script = dir.path().join("stall");
         let pid_file = dir.path().join("pid");
-        fs::write(
-            &script,
-            format!(
-                "#!/bin/sh\n\
-                 printf '%s' \"$$\" > \"{}\"\n\
+        let mut command = std::process::Command::new("/bin/sh");
+        command.arg("-c").arg(format!(
+            "printf '%s' \"$$\" > \"{}\"\n\
                  head -c 131072 /dev/zero\n\
                  head -c 131072 /dev/zero >&2\n\
                  exec /bin/sleep 30\n",
-                pid_file.display()
-            ),
-        )
-        .unwrap();
-        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
-        let mut command = std::process::Command::new(&script);
+            pid_file.display()
+        ));
         let started = Instant::now();
         let output = run_bounded(&mut command, Duration::from_secs(2)).unwrap();
         assert!(started.elapsed() < Duration::from_secs(5));
@@ -5858,9 +7031,8 @@ esac
         assert!(!process_is_alive(pid), "stalled systemd client survived");
     }
 
-    // A timed-out systemd acknowledgement is ambiguous: unless systemd proves
-    // the unit is absent, launch waits for the instance owner instead of
-    // starting a second detached waiter.
+    // A timed-out systemd acknowledgement remains ambiguous even if the unit
+    // is not yet visible to a query.
     #[cfg(target_os = "linux")]
     #[test]
     fn timed_out_systemd_queries_keep_the_start_ambiguous() {
@@ -5883,41 +7055,69 @@ esac
             Some(environment.clone()),
             Some((run.clone(), dir.path().to_path_buf())),
             SystemdOomSupport::default(),
+            None,
         )
         .unwrap();
         let timeout = Duration::from_millis(300);
         let started = Instant::now();
-        let (pid, _, _) = launch_waiter_service_with_timeouts(
+        let outcome = launch_waiter_service_with_timeouts(
             &waiter,
             Some(&environment),
             &run,
             dir.path(),
             &dir.path().join("log"),
-            false,
-            (timeout, timeout),
+            WaiterServiceSettings {
+                oom_policy: false,
+                timeouts: (timeout, timeout),
+            },
+            None,
         )
-        .unwrap()
-        .expect("a timed-out start must stay ambiguous");
-        assert_eq!(pid, None);
+        .unwrap();
+        assert!(matches!(outcome, WaiterServiceOutcome::Unknown { .. }));
         assert!(started.elapsed() < Duration::from_secs(5));
+
+        fs::write(
+            &ctl,
+            "#!/bin/sh\nprintf 'LoadState=not-found\\nActiveState=inactive\\nJob=\\n'\n",
+        )
+        .unwrap();
+        let outcome = launch_waiter_service_with_timeouts(
+            &waiter,
+            Some(&environment),
+            &run,
+            dir.path(),
+            &dir.path().join("log"),
+            WaiterServiceSettings {
+                oom_policy: false,
+                timeouts: (timeout, timeout),
+            },
+            None,
+        )
+        .unwrap();
+        assert!(matches!(outcome, WaiterServiceOutcome::Unknown { .. }));
 
         // A successful start whose MainPID query stalls has an unknown PID,
         // not a dead unit.
         fs::write(&run, "#!/bin/sh\nexit 0\n").unwrap();
         fs::write(&ctl, "#!/bin/sh\nexec /bin/sleep 30\n").unwrap();
         let started = Instant::now();
-        let (pid, _, _) = launch_waiter_service_with_timeouts(
+        let outcome = launch_waiter_service_with_timeouts(
             &waiter,
             Some(&environment),
             &run,
             dir.path(),
             &dir.path().join("log"),
-            false,
-            (timeout, timeout),
+            WaiterServiceSettings {
+                oom_policy: false,
+                timeouts: (timeout, timeout),
+            },
+            None,
         )
-        .unwrap()
-        .expect("an accepted start must still be followed");
-        assert_eq!(pid, None);
+        .unwrap();
+        assert!(matches!(
+            outcome,
+            WaiterServiceOutcome::Accepted { pid: None, .. }
+        ));
         assert!(started.elapsed() < Duration::from_secs(5));
     }
 
@@ -5939,8 +7139,13 @@ esac
             log_offset: 0,
             container: None,
             service_unit: Some(("mj-daemon-test".into(), dir.path().into(), environment)),
-            racing_owner: false,
+
             service_pid_unknown: true,
+
+            started_at: None,
+
+            prior_daemon_logs: HashSet::new(),
+            launch_id: None,
         };
         fs::write(&state, "LoadState=loaded\nActiveState=active\nJob=\n").unwrap();
         assert!(launched.is_alive().await);
@@ -5974,8 +7179,13 @@ esac
             log_offset: 0,
             container: None,
             service_unit: Some(("mj-daemon-test".into(), dir.path().into(), environment)),
-            racing_owner: false,
+
             service_pid_unknown: true,
+
+            started_at: None,
+
+            prior_daemon_logs: HashSet::new(),
+            launch_id: None,
         };
         fs::write(&state, "not-found\n").unwrap();
         launched.stop_failed_service().await;
@@ -5983,6 +7193,47 @@ esac
         fs::write(&state, "loaded\n").unwrap();
         launched.stop_failed_service().await;
         assert!(stopped.exists());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn failed_waiter_service_cleanup_bounds_show_and_stop() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let ctl = dir.path().join("systemctl");
+        fs::write(&ctl, "").unwrap();
+        fs::set_permissions(&ctl, fs::Permissions::from_mode(0o755)).unwrap();
+        let mut environment = ServiceEnvironment::new();
+        environment.insert("PATH".into(), dir.path().as_os_str().to_owned());
+        let marker = dir.path().join("reached");
+        environment.insert("MJ_TEST_REACHED".into(), marker.as_os_str().to_owned());
+        let launched = LaunchedDaemon {
+            pid: 0,
+            log_offset: 0,
+            container: None,
+            service_unit: Some(("mj-daemon-test".into(), dir.path().into(), environment)),
+            service_pid_unknown: true,
+            started_at: None,
+            prior_daemon_logs: HashSet::new(),
+            launch_id: None,
+        };
+        for script in [
+            "#!/bin/sh\n: > \"$MJ_TEST_REACHED\"; exec /bin/sleep 30\n",
+            "#!/bin/sh\ncase \"$*\" in *show*) echo loaded;; *stop*) : > \"$MJ_TEST_REACHED\"; exec /bin/sleep 30;; esac\n",
+        ] {
+            fs::write(&ctl, script).unwrap();
+            tokio::time::timeout(
+                SYSTEMD_QUERY_TIMEOUT + Duration::from_secs(3),
+                launched.stop_failed_service(),
+            )
+            .await
+            .expect("service cleanup did not time out");
+            assert!(
+                marker.exists(),
+                "systemctl did not reach the stalled operation"
+            );
+            fs::remove_file(&marker).unwrap();
+        }
     }
 
     // Hard-won: #1718: systemd created daemon logs with permissive default mode.
@@ -6021,6 +7272,7 @@ esac
             Some(env.clone()),
             Some((run.clone(), dir.path().into())),
             SystemdOomSupport::default(),
+            None,
         )
         .unwrap();
         for script in [
@@ -6034,24 +7286,36 @@ esac
             } else {
                 fs::remove_file(&ctl).unwrap();
             }
-            let (pid, unit, environment) = launch_waiter_service(
+            let WaiterServiceOutcome::Accepted {
+                pid,
+                unit,
+                environment,
+            } = launch_waiter_service(
                 &waiter,
                 Some(&env),
                 &run,
                 dir.path(),
                 &dir.path().join("log"),
                 false,
+                None,
             )
             .unwrap()
-            .unwrap();
+            else {
+                panic!("expected an accepted service")
+            };
             assert_eq!(pid, None);
             let launched = LaunchedDaemon {
                 pid: 0,
                 log_offset: 0,
                 container: None,
                 service_unit: Some((unit, dir.path().into(), environment)),
-                racing_owner: false,
+
                 service_pid_unknown: true,
+
+                started_at: None,
+
+                prior_daemon_logs: HashSet::new(),
+                launch_id: None,
             };
             assert!(launched.is_alive().await);
         }
@@ -6095,6 +7359,7 @@ esac
             dir.path(),
             &dir.path().join("log"),
             false,
+            None,
         )
         .unwrap();
         let args = fs::read_to_string(capture).unwrap();
@@ -6620,8 +7885,13 @@ esac
             log_offset: old.len() as u64,
             container: None,
             service_unit: None,
-            racing_owner: false,
+
             service_pid_unknown: false,
+
+            started_at: None,
+
+            prior_daemon_logs: HashSet::new(),
+            launch_id: None,
         };
         let (path, output) = launched.output_since_launch(&stderr).await;
         assert_eq!(path, diagnostics);
@@ -6635,6 +7905,294 @@ esac
             launched.failure("startup timed out".into(), output, &path)
         );
         assert!(message.contains(&diagnostics.display().to_string()));
+    }
+
+    #[tokio::test]
+    async fn launch_output_excludes_reused_pid_logs_but_preserves_exit_and_stderr() {
+        let directory = tempfile::tempdir().unwrap();
+        let logs = directory.path().join("logs");
+        fs::create_dir(&logs).unwrap();
+        let stderr = directory.path().join("daemon.log");
+        fs::write(&stderr, "detached stderr").unwrap();
+        let id = "c".repeat(64);
+        let record = DaemonExitRecord {
+            schema: mj_core::daemon_exit::DAEMON_EXIT_SCHEMA,
+            pid: 42,
+            waiter_pid: None,
+            launch_id: Some(id.clone()),
+            log_file: None,
+            exited_at: String::new(),
+            exit_code: Some(3),
+            signal: None,
+            signal_name: None,
+            core_dumped: None,
+        };
+        mj_core::daemon_exit::write_daemon_exit_record(
+            &daemon_exits_dir(directory.path()),
+            &record,
+        )
+        .unwrap();
+        let old = logs.join("mj-daemon-20260930T000000.122Z-42.log");
+        let same = logs.join("mj-daemon-20260930T000000.123Z-42.log");
+        let future = logs.join("mj-daemon-20260930T000005.000Z-42.log");
+        for path in [&old, &same, &future] {
+            fs::write(path, "unrelated old daemon").unwrap();
+        }
+        let mut prior = mj_client::logging::existing_daemon_log_names(directory.path());
+        prior.remove(old.file_name().unwrap());
+        let launched = LaunchedDaemon {
+            pid: 0,
+            log_offset: 0,
+            container: None,
+            service_unit: None,
+            service_pid_unknown: true,
+            launch_id: Some(id),
+            started_at: Some(
+                chrono::DateTime::parse_from_rfc3339("2026-09-30T00:00:00.123456Z")
+                    .unwrap()
+                    .with_timezone(&chrono::Utc),
+            ),
+            prior_daemon_logs: prior,
+        };
+        let (path, output) = launched.output_since_launch(&stderr).await;
+        assert_eq!(path, stderr);
+        assert!(output.contains("detached stderr") && output.contains("exited with status 3"));
+        assert!(!output.contains("unrelated old daemon"));
+        let current = logs.join("mj-daemon-20260930T000000.124Z-42.log");
+        fs::write(&current, "current daemon diagnostics").unwrap();
+        let (path, output) = launched.output_since_launch(&stderr).await;
+        assert_eq!(path, current);
+        assert!(
+            output.contains("current daemon diagnostics")
+                && output.contains("detached stderr")
+                && output.contains("exited with status 3")
+        );
+        assert!(!output.contains("unrelated old daemon"));
+    }
+
+    #[tokio::test]
+    async fn unknown_waiter_pid_uses_only_matching_launch_sidecar_log() {
+        let directory = tempfile::tempdir().unwrap();
+        let layout = DataLayout::at(directory.path());
+        fs::create_dir(layout.logs_dir()).unwrap();
+        let stderr = directory.path().join("daemon.log");
+        fs::write(&stderr, "detached stderr").unwrap();
+        let named = layout
+            .logs_dir()
+            .join("mj-daemon-20260930T000000.000Z-42.log");
+        fs::write(&named, "matching daemon trace").unwrap();
+        fs::write(
+            layout
+                .logs_dir()
+                .join("mj-daemon-20260930T000001.000Z-43.log"),
+            "unrelated trace",
+        )
+        .unwrap();
+        let id = "a".repeat(64);
+        let mut sidecar = mj_core::daemon_exit::DaemonLaunch {
+            pid: 42,
+            launch_id: id.clone(),
+            log_file: Some(named.file_name().unwrap().to_str().unwrap().to_owned()),
+        };
+        fs::write(
+            layout.daemon_launch_sidecar(),
+            serde_json::to_vec(&sidecar).unwrap(),
+        )
+        .unwrap();
+        let launched = LaunchedDaemon {
+            pid: 0,
+            log_offset: 0,
+            container: None,
+            service_unit: None,
+            service_pid_unknown: true,
+            launch_id: Some(id.clone()),
+            started_at: None,
+            prior_daemon_logs: HashSet::new(),
+        };
+        let (path, output) = launched.output_since_launch(&stderr).await;
+        assert_eq!(path, named);
+        assert!(output.contains("matching daemon trace") && output.contains("detached stderr"));
+        assert!(!output.contains("unrelated trace"));
+
+        sidecar.launch_id = "b".repeat(64);
+        fs::write(
+            layout.daemon_launch_sidecar(),
+            serde_json::to_vec(&sidecar).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            launch_diagnostics(directory.path(), Some(&id), 0, None, &HashSet::new()).unwrap(),
+            (None, None)
+        );
+
+        sidecar.launch_id = id.clone();
+        sidecar.log_file = Some("mj-daemon-20260930T000002.000Z-42.log".into());
+        fs::write(
+            layout.daemon_launch_sidecar(),
+            serde_json::to_vec(&sidecar).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            launch_diagnostics(directory.path(), Some(&id), 0, None, &HashSet::new()).unwrap(),
+            (None, None)
+        );
+
+        sidecar.log_file = None;
+        fs::write(
+            layout.daemon_launch_sidecar(),
+            serde_json::to_vec(&sidecar).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            launch_diagnostics(directory.path(), Some(&id), 0, None, &HashSet::new()).unwrap(),
+            (Some(named), None)
+        );
+        let exit = DaemonExitRecord {
+            schema: mj_core::daemon_exit::DAEMON_EXIT_SCHEMA,
+            pid: 42,
+            waiter_pid: None,
+            launch_id: Some(id.clone()),
+            log_file: None,
+            exited_at: String::new(),
+            exit_code: Some(3),
+            signal: None,
+            signal_name: None,
+            core_dumped: None,
+        };
+        mj_core::daemon_exit::write_daemon_exit_record(&layout.daemon_exits_dir(), &exit).unwrap();
+        let (_, recorded) =
+            launch_diagnostics(directory.path(), Some(&id), 0, None, &HashSet::new()).unwrap();
+        assert_eq!(recorded, Some(exit));
+    }
+
+    #[tokio::test]
+    async fn unknown_waiter_pid_uses_its_launch_exit_record_and_daemon_log() {
+        let directory = tempfile::tempdir().unwrap();
+        let logs = directory.path().join("logs");
+        fs::create_dir(&logs).unwrap();
+        let stderr = directory.path().join("daemon.log");
+        fs::write(&stderr, "").unwrap();
+        let diagnostics = logs.join("mj-daemon-20260930T000000.000Z-42.log");
+        fs::write(&diagnostics, "daemon startup failed").unwrap();
+        let id = "a".repeat(64);
+        let mut record = DaemonExitRecord {
+            schema: mj_core::daemon_exit::DAEMON_EXIT_SCHEMA,
+            pid: 42,
+            waiter_pid: Some(77),
+            launch_id: Some(id.clone()),
+            log_file: None,
+            exited_at: String::new(),
+            exit_code: Some(3),
+            signal: None,
+            signal_name: None,
+            core_dumped: None,
+        };
+        let exit_dir = daemon_exits_dir(directory.path());
+        let record_path =
+            mj_core::daemon_exit::write_daemon_exit_record(&exit_dir, &record).unwrap();
+        let launched = LaunchedDaemon {
+            pid: 0,
+            log_offset: 0,
+            container: None,
+            service_unit: None,
+            service_pid_unknown: true,
+            started_at: None,
+            prior_daemon_logs: HashSet::new(),
+            launch_id: Some(id.clone()),
+        };
+        let (path, output) = launched.output_since_launch(&stderr).await;
+        assert_eq!(path, diagnostics);
+        assert!(output.contains("daemon startup failed"));
+        assert!(output.contains("exited with status 3"));
+
+        // A scope launcher may have a different PID from the named daemon log.
+        let named = logs.join("mj-daemon-20260930T000000.000Z-99.log");
+        fs::write(&named, "named daemon log").unwrap();
+        record.log_file = Some(named.file_name().unwrap().to_str().unwrap().to_owned());
+        fs::write(&record_path, serde_json::to_vec(&record).unwrap()).unwrap();
+        let (path, output) = launched.output_since_launch(&stderr).await;
+        assert_eq!(path, named);
+        assert!(output.contains("named daemon log") && output.contains("exited with status 3"));
+
+        record.launch_id = Some("b".repeat(64));
+        fs::write(&record_path, serde_json::to_vec(&record).unwrap()).unwrap();
+        assert_eq!(
+            launch_diagnostics(directory.path(), Some(&id), 0, None, &HashSet::new()).unwrap(),
+            (None, None)
+        );
+    }
+
+    #[test]
+    fn legacy_exit_diagnostics_use_the_named_log() {
+        let directory = tempfile::tempdir().unwrap();
+        let logs = directory.path().join("logs");
+        fs::create_dir(&logs).unwrap();
+        let actual = logs.join("mj-daemon-20260930T000000.000Z-42.log");
+        let other = logs.join("mj-daemon-20260930T000001.000Z-42.log");
+        fs::write(&actual, "actual").unwrap();
+        fs::write(&other, "other").unwrap();
+        let record = DaemonExitRecord {
+            schema: mj_core::daemon_exit::DAEMON_EXIT_SCHEMA,
+            pid: 42,
+            waiter_pid: Some(u32::MAX),
+            launch_id: None,
+            log_file: Some(actual.file_name().unwrap().to_str().unwrap().to_owned()),
+            exited_at: String::new(),
+            exit_code: Some(3),
+            signal: None,
+            signal_name: None,
+            core_dumped: None,
+        };
+        mj_core::daemon_exit::write_daemon_exit_record(
+            &daemon_exits_dir(directory.path()),
+            &record,
+        )
+        .unwrap();
+        assert_eq!(
+            launch_diagnostics(directory.path(), None, u32::MAX, None, &HashSet::new()).unwrap(),
+            (Some(actual), Some(record))
+        );
+    }
+
+    #[test]
+    fn launch_diagnostics_does_not_match_old_records_or_logs_by_reused_waiter_pid() {
+        let directory = tempfile::tempdir().unwrap();
+        let logs = directory.path().join("logs");
+        fs::create_dir(&logs).unwrap();
+        let pid = u32::MAX;
+        let old_log = logs.join(format!("mj-daemon-20260930T000000.000Z-{pid}.log"));
+        fs::write(&old_log, "old daemon").unwrap();
+        let exit_dir = daemon_exits_dir(directory.path());
+        let mut record = DaemonExitRecord {
+            schema: mj_core::daemon_exit::DAEMON_EXIT_SCHEMA,
+            pid: 42,
+            waiter_pid: Some(pid),
+            launch_id: None,
+            log_file: None,
+            exited_at: String::new(),
+            exit_code: Some(3),
+            signal: None,
+            signal_name: None,
+            core_dumped: None,
+        };
+        mj_core::daemon_exit::write_daemon_exit_record(&exit_dir, &record).unwrap();
+        record.launch_id = Some("a".repeat(64));
+        mj_core::daemon_exit::write_daemon_exit_record(&exit_dir, &record).unwrap();
+        assert_eq!(
+            launch_diagnostics(
+                directory.path(),
+                Some(&"b".repeat(64)),
+                pid,
+                None,
+                &HashSet::new()
+            )
+            .unwrap(),
+            (None, None)
+        );
+        assert_eq!(
+            launch_diagnostics(directory.path(), None, pid, None, &HashSet::new()).unwrap(),
+            (Some(old_log), None)
+        );
     }
 
     #[cfg(unix)]
@@ -6656,8 +8214,13 @@ esac
             log_offset: 0,
             container: None,
             service_unit: None,
-            racing_owner: false,
+
             service_pid_unknown: false,
+
+            started_at: None,
+
+            prior_daemon_logs: HashSet::new(),
+            launch_id: None,
         };
         let (path, output) = launched.output_since_launch(&stderr).await;
         child.kill().unwrap();
@@ -6676,8 +8239,13 @@ esac
             log_offset: 0,
             container: None,
             service_unit: None,
-            racing_owner: false,
+
             service_pid_unknown: false,
+
+            started_at: None,
+
+            prior_daemon_logs: HashSet::new(),
+            launch_id: None,
         };
         let (path, output) = launched.output_since_launch(&stderr).await;
         assert_eq!(path, stderr);

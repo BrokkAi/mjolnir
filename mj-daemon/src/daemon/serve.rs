@@ -77,6 +77,7 @@ pub(super) async fn serve_client(
                 | DaemonAction::Stop
                 | DaemonAction::PrepareUpgrade
                 | DaemonAction::UpgradeBlockers
+                | DaemonAction::LaunchIdentity
         );
         let result = if let DaemonAction::ProveIdentity { ref nonce } = request.action {
             use hmac::Mac;

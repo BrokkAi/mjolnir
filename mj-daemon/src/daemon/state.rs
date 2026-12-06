@@ -140,6 +140,7 @@ impl RuntimeState {
             .quota_reserve_refresh
             .clone();
         Self {
+            launch_id: None,
             attachments: Mutex::new(BTreeMap::new()),
             phone_status: Mutex::new(WebViewerStatus::Starting),
             web_viewer: crate::web_viewer::ViewerControl::new(),

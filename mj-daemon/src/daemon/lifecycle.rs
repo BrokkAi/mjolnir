@@ -95,6 +95,22 @@ type LifecycleWork = Box<
         > + Send,
 >;
 
+fn move_lifecycle_request(kind: LifecycleKind) -> mj_core::state::move_machine::LifecycleRequest {
+    use mj_core::state::move_machine::LifecycleRequest;
+    match kind {
+        LifecycleKind::Move => LifecycleRequest::Move,
+        LifecycleKind::Suspend => LifecycleRequest::Suspend,
+        LifecycleKind::Restart => LifecycleRequest::Restart,
+        LifecycleKind::ForceDestroy => LifecycleRequest::ForceDestroy,
+        LifecycleKind::DestroyStopped | LifecycleKind::ArchiveStopped => {
+            LifecycleRequest::DestroyStopped
+        }
+        LifecycleKind::StopSubagent => LifecycleRequest::StopSubagent,
+        LifecycleKind::Park => LifecycleRequest::ChildHandback,
+        _ => LifecycleRequest::Other,
+    }
+}
+
 fn boxed_lifecycle_work<F, Fut>(work: F) -> LifecycleWork
 where
     F: FnOnce(Arc<RuntimeState>, String, LifecycleControl, SessionAdmission) -> Fut
@@ -285,11 +301,11 @@ impl RuntimeState {
                 session_id: session_id.clone(),
                 ticket: ticket.clone(),
             };
-            let preempt = start.origin == LifecycleOrigin::Person
-                && matches!(
-                    kind,
-                    LifecycleKind::ForceDestroy | LifecycleKind::StopSubagent
-                );
+            let request = move_lifecycle_request(kind);
+            let preempt = mj_core::state::move_machine::lifecycle_preempts(
+                start.origin == LifecycleOrigin::Person,
+                request,
+            );
             {
                 let mut owner = self.owner();
                 owner.ensure_available()?;
@@ -355,7 +371,18 @@ impl RuntimeState {
                                     child_close,
                                 )
                                 .is_ok();
-                        if identical {
+                        use mj_core::state::move_machine::{
+                            AdmissionInput, ContendedAdmission, admit,
+                        };
+                        let decision = admit(AdmissionInput {
+                            request,
+                            identical,
+                            person: start.origin == LifecycleOrigin::Person,
+                            first,
+                            active_automatic: active.origin == LifecycleOrigin::Automatic,
+                            active_committed: active.control.is_committed(),
+                        });
+                        if decision == ContendedAdmission::Join {
                             return self.admit_lifecycle_locked(
                                 &mut owner,
                                 session_id,
@@ -375,10 +402,10 @@ impl RuntimeState {
                                 mode = AdmissionMode::FreshRequest;
                             }
                             ensure!(
-                                start.origin == LifecycleOrigin::Person,
+                                decision != ContendedAdmission::Refuse,
                                 "another lifecycle operation is already running for session {session_id}"
                             );
-                            if first && preempt {
+                            if decision == ContendedAdmission::Preempt {
                                 (
                                     None,
                                     None,
@@ -388,9 +415,7 @@ impl RuntimeState {
                                     )),
                                 )
                             } else {
-                                if active.origin == LifecycleOrigin::Automatic
-                                    && !active.control.is_committed()
-                                {
+                                if decision == ContendedAdmission::CancelAutomaticAndWait {
                                     active.request_cancel(
                                         &session_id,
                                         "person's lifecycle request superseded automatic work",
@@ -518,9 +543,8 @@ impl RuntimeState {
         let (result, receipt, acceptance, destroy_admission) = {
             lifecycle_owner.ensure_available()?;
             ensure!(
-                matches!(
-                    kind,
-                    LifecycleKind::Move | LifecycleKind::ForceDestroy | LifecycleKind::StopSubagent
+                mj_core::state::move_machine::lifecycle_allowed_with_pending_move_queue(
+                    move_lifecycle_request(kind)
                 ) || !mj_controller::controller::move_session::move_has_pending_queue(&session_id),
                 "Move queue admission is incomplete; retry Move on the same destination before another lifecycle operation"
             );
@@ -563,14 +587,16 @@ impl RuntimeState {
             // An Unpark has no replay key. A later wake of a parked child
             // retries even when the previous caller dropped its result.
             let completed_other_request = lifecycle.get(&session_id).is_some_and(|active| {
-                !active.is_running()
-                    && (mode == AdmissionMode::FreshRequest
-                        || active.kind != kind
-                        || active.request_key != request_key
-                        || matches!(
-                            kind,
-                            LifecycleKind::Unpark | LifecycleKind::UpgradeContainer
-                        ))
+                mj_core::state::move_machine::completed_receipt_is_superseded(
+                    active.is_running(),
+                    mode == AdmissionMode::FreshRequest,
+                    active.kind == kind,
+                    active.request_key == request_key,
+                    matches!(
+                        kind,
+                        LifecycleKind::Unpark | LifecycleKind::UpgradeContainer
+                    ),
+                )
             });
             if completed_other_request {
                 ensure!(

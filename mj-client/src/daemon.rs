@@ -958,6 +958,9 @@ pub enum DaemonAction {
     /// treat any failure, including a dropped connection or an error frame,
     /// as "unknown" and say nothing about what the upgrade is waiting for.
     UpgradeBlockers,
+    /// Launch ID of this daemon, if it has an exit waiter. Older daemons may
+    /// close the connection on this unknown request; callers must reconnect.
+    LaunchIdentity,
     /// This daemon's per-start identity, build and placement. Added after
     /// protocol 74, so it is deliberately not part of the frozen management
     /// subset: a client asks only a daemon of its own protocol.
@@ -1057,6 +1060,7 @@ pub enum DaemonReply {
     /// Labels for the work holding an automatic handoff open, empty when
     /// nothing is. Answers `DaemonAction::UpgradeBlockers`.
     UpgradeBlockers(Vec<String>),
+    LaunchIdentity(Option<String>),
     Identity(DaemonIdentity),
     Status(DaemonStatus),
     Done,
@@ -1691,6 +1695,13 @@ impl DaemonClient {
         crate::http::HttpDaemonClient::from_daemon_client(self).await
     }
 
+    pub async fn launch_identity(&mut self) -> Result<Option<String>> {
+        match self.request(DaemonAction::LaunchIdentity).await? {
+            DaemonReply::LaunchIdentity(id) => Ok(id),
+            reply => bail!("unexpected daemon launch identity reply {reply:?}"),
+        }
+    }
+
     pub async fn identity(&mut self) -> Result<DaemonIdentity> {
         match self.request(DaemonAction::Identity).await? {
             DaemonReply::Identity(identity) => Ok(identity),
@@ -2239,6 +2250,10 @@ impl ManagementClient {
     /// The endpoint this management client dialed.
     pub fn metadata(&self) -> &DaemonMetadata {
         &self.inner.metadata
+    }
+
+    pub async fn launch_identity(&mut self) -> Result<Option<String>> {
+        self.inner.launch_identity().await
     }
 
     pub async fn identity(&mut self) -> Result<DaemonIdentity> {

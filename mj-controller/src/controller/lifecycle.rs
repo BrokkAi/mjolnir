@@ -2071,7 +2071,9 @@ impl Controller {
                 } else {
                     LatchExclusivity::Interrupt
                 };
-                let consent = operation.selection.consent.clone();
+                let consent = super::move_session::move_capture_authorization(operation)
+                    .consent
+                    .clone();
                 self.suspend_session_controlled_with_manager(
                     admission,
                     session_id,
@@ -2164,7 +2166,9 @@ impl Controller {
                         || (before_close.is_none() && !attempt.request_recorded()))
                 {
                     let accepted_origins = if let Some((operation, _)) = move_intent.as_ref() {
-                        operation.accepted_origins.clone()
+                        super::move_session::move_capture_authorization(operation)
+                            .origins
+                            .clone()
                     } else {
                         crate::database::load_closing_accepted_origins(session_id)?
                     };
@@ -2207,13 +2211,18 @@ impl Controller {
             let capture_consent = match preflight_result {
                 Ok(consent) => consent,
                 Err(error) => {
-                    if let Some(attempt) =
-                        origin_delta.as_ref().filter(|attempt| attempt.accepted())
-                    {
+                    let accepted_stop_recovery = origin_delta.as_ref().and_then(|attempt| {
+                        mj_core::state::move_machine::accepted_stop_failure_recovery(
+                            attempt.accepted(),
+                            attempt.request_recorded(),
+                            attempt.already_quiescent(),
+                        )
+                    });
+                    if let Some(wait_for_stop) = accepted_stop_recovery {
+                        let attempt = origin_delta.as_ref().expect("accepted stop has an attempt");
                         // The stop request may still be draining the old worker.
                         // Keep its durable intent until recovery has settled it.
-                        if attempt.request_recorded()
-                            && !attempt.already_quiescent()
+                        if wait_for_stop
                             && let Err(wait_error) = attempt.wait_for_stop(executor).await
                         {
                             return Err(
@@ -2258,7 +2267,9 @@ impl Controller {
             }
             let mut relay_sealed = false;
             let accepted_origins = if let Some((operation, _)) = move_intent.as_ref() {
-                operation.accepted_origins.clone()
+                super::move_session::move_capture_authorization(operation)
+                    .origins
+                    .clone()
             } else {
                 crate::database::load_closing_accepted_origins(session_id)?
             };

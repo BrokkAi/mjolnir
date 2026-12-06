@@ -66,29 +66,9 @@ pub fn restored_native_session_accepted(
     )
 }
 
-pub fn adopt_replacement_native_session(
-    session_id: &str,
-    opened: &str,
-    replaced_unused: Option<&str>,
-) -> Result<()> {
+pub fn adopt_replacement_native_session(session_id: &str, opened: &str) -> Result<()> {
     let _owner = require(session_id)?;
-    let session = crate::database::read_durable_session_record(session_id)?
-        .context("worker replacement session disappeared")?;
-    use mj_core::state::worker_restart_machine::{Effect, native_identity};
-    match native_identity(
-        session.native_session_id.as_deref(),
-        opened,
-        replaced_unused,
-    ) {
-        Effect::RejectIdentityMismatch => anyhow::bail!(
-            "replacement worker opened native session {opened}, expected {}",
-            session.native_session_id.as_deref().unwrap_or_default()
-        ),
-        Effect::AdoptNativeSession => crate::database::adopt_native_session_id(session_id, opened)?,
-        Effect::Wait => {}
-        _ => unreachable!("native identity returned an unrelated effect"),
-    }
-    Ok(())
+    crate::database::adopt_native_session_id(session_id, opened)
 }
 
 /// Observe a completed boot while holding ownership through the snapshot read.
@@ -124,7 +104,7 @@ pub fn observe_worker_restart_outcome(
             Effect::Wait => {},
             Effect::ActivateIntent => {
                 if let Some(opened) = snapshot.operational.native_session_id.as_deref() {
-                    adopt_replacement_native_session(session_id, opened, snapshot.operational.replaced_unused_native_session_id.as_deref())?;
+                    adopt_replacement_native_session(session_id, opened)?;
                 }
                 crate::database::activate_worker_restart(session_id, &intent.operation_id)?;
             }

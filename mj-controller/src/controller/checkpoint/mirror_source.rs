@@ -145,7 +145,14 @@ impl Controller {
             title: record.title.clone(),
             harness_kind: record.harness_kind,
             profile_id: record.last_profile.clone(),
-            native_session_id: record.native_session_id.clone().unwrap_or_default(),
+            // Legacy workers omit evidence, so their record has no barrier guarantee.
+            native_session_id: selection
+                .mirror_fields
+                .as_ref()
+                .and_then(|fields| fields.native_use_evidence.as_ref())
+                .map(|evidence| evidence.native_session_id.clone())
+                .or_else(|| record.native_session_id.clone())
+                .unwrap_or_default(),
             created_at: record.created_at.clone(),
             checkpointed_at: generation.published_at.clone(),
             hel_version: env!("CARGO_PKG_VERSION").into(),
@@ -283,7 +290,14 @@ impl Controller {
             title: record.title.clone(),
             harness_kind: record.harness_kind,
             profile_id: record.last_profile.clone(),
-            native_session_id: record.native_session_id.clone().unwrap_or_default(),
+            // Legacy workers omit evidence, so their record has no barrier guarantee.
+            native_session_id: selection
+                .mirror_fields
+                .as_ref()
+                .and_then(|fields| fields.native_use_evidence.as_ref())
+                .map(|evidence| evidence.native_session_id.clone())
+                .or_else(|| record.native_session_id.clone())
+                .unwrap_or_default(),
             created_at: record.created_at.clone(),
             checkpointed_at: generation.published_at.clone(),
             hel_version: env!("CARGO_PKG_VERSION").into(),

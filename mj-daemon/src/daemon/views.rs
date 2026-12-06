@@ -372,9 +372,10 @@ impl RuntimeState {
     }
 
     /// What the resume dialog lists: every inactive session that is not a
-    /// sub-agent, with the import de-duplication data from every record.
-    /// Only shared map handles cross the owner lock; the copies are made after.
-    pub(super) fn resume_candidates(&self) -> mj_client::daemon::ResumeCandidates {
+    /// sub-agent, with the import de-duplication data from the store and from
+    /// every record. Only shared map handles cross the owner lock; the copies
+    /// are made after.
+    pub(super) async fn resume_candidates(&self) -> Result<mj_client::daemon::ResumeCandidates> {
         let (records, subagents, moves, config, local_checkout_roots) = {
             let owner = self.owner();
             let controller = owner.controller();
@@ -401,15 +402,24 @@ impl RuntimeState {
                 local_checkout_roots,
             )
         };
+        // Read after the owner lock, from the store's own connection: nothing
+        // under the lock may wait on it. One statement, so the rows and the
+        // log come from one snapshot, and taken after the records, so every
+        // identity a park or Move replaced between the two reads is in it: the
+        // overwrite that committed has already logged what it replaced.
+        let mut adopted: BTreeSet<_> =
+            blocking(mj_controller::database::adopted_native_sessions).await?;
         let mut candidates = mj_client::daemon::ResumeCandidates {
             local_checkout_roots,
             ..mj_client::daemon::ResumeCandidates::default()
         };
         for (id, record) in &records {
+            // A record can name an identity its row does not carry: a resume or
+            // a parent recovery sets it in memory, and the lifecycle save that
+            // follows deliberately does not own the column. That cannot race
+            // the log, which only grows from committed overwrites.
             if let Some(native_session_id) = &record.native_session_id {
-                candidates
-                    .adopted_native_sessions
-                    .push((record.harness_kind, native_session_id.clone()));
+                adopted.insert((record.harness_kind, native_session_id.clone()));
             }
             if record.state.is_active()
                 || subagents.contains_key(id)
@@ -424,7 +434,8 @@ impl RuntimeState {
                 .candidates
                 .push(mj_client::daemon::ResumeCandidate::of(record, &config));
         }
-        candidates
+        candidates.adopted_native_sessions = adopted.into_iter().collect();
+        Ok(candidates)
     }
 
     /// The session `mj go` opens in `workspace_id`: `last_session_id` while it
