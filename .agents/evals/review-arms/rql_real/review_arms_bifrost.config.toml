@@ -1,0 +1,12 @@
+[mcp_servers.bifrost]
+command = "sh"
+args = ["-c", 'exec python3 -B "${RQL_SSH_CONFIG%/*}/client.py"']
+env_vars = [
+    "RQL_SESSION_ASSIGNMENT_DIR", "RQL_SSH_CONFIG", "RQL_SSH_KNOWN_HOSTS", "RQL_SSH_KEY",
+    "RQL_SSH_TARGET", "MJ_SESSION_ID",
+]
+startup_timeout_sec = 60
+# Bifrost reference/mcp-tools.md, request budgets: ordinary calls default to
+# 60 seconds; 240 seconds is the largest bounded default (run_policy).
+tool_timeout_sec = 300
+default_tools_approval_mode = "approve"

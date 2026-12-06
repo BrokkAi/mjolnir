@@ -1,0 +1,97 @@
+"""Exercise cache isolation across sealed Git snapshots using real Bifrost."""
+import json
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+
+import seal as sealed_repository
+
+BINARY = os.environ.get('BIFROST_BINARY')
+SENTINEL = 'unique_cache_blinding_sentinel_745193'
+
+
+def run(*args, cwd=None, env=None):
+    return subprocess.run(args, cwd=cwd, env=env, check=True, text=True,
+                          stdout=subprocess.PIPE, stderr=subprocess.PIPE).stdout
+
+
+def git(repo, *args):
+    return run('git', '-C', str(repo), *args).strip()
+
+
+def seal(repo, destination, revision):
+    destination.mkdir()
+    git(destination, 'init', '-q')
+    git(destination, 'fetch', '-q', '--no-tags',
+        '--upload-pack=git -c uploadpack.allowAnySHA1InWant=true upload-pack',
+        str(repo), revision)
+    git(destination, 'checkout', '-q', '--detach', 'FETCH_HEAD')
+    (destination / '.git' / 'FETCH_HEAD').unlink()
+
+
+@unittest.skipUnless(BINARY, 'set BIFROST_BINARY to run real Bifrost cache isolation')
+class CacheBlinding(unittest.TestCase):
+    def test_later_snapshot_cannot_leak_through_shared_cache(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            repo = root / 'repo'
+            repo.mkdir()
+            git(repo, 'init', '-q')
+            git(repo, 'config', 'user.email', 'test@example.com')
+            git(repo, 'config', 'user.name', 'Test')
+            (repo / 'Cargo.toml').write_text('[package]\nname="fixture"\nversion="0.1.0"\nedition="2021"\n')
+            (repo / 'src').mkdir()
+            source = repo / 'src/lib.rs'
+            source.write_text('pub fn base_function() {}\n')
+            git(repo, 'add', '.')
+            git(repo, 'commit', '-qm', 'base')
+            source.write_text('pub fn intro_function() {}\n')
+            git(repo, 'commit', '-qam', 'intro')
+            intro = git(repo, 'rev-parse', 'HEAD')
+            source.write_text(f'pub fn {SENTINEL}() {{}}\n')
+            git(repo, 'commit', '-qam', 'fix')
+            fix = git(repo, 'rev-parse', 'HEAD')
+            later, earlier = root / 'later', root / 'earlier'
+            seal(repo, later, fix)
+            env = dict(os.environ, BIFROST_CACHE_DIR=str(root / 'cache'),
+                       BIFROST_CACHE_GC='0', BIFROST_OPEN_PACKS_OFFLINE='1',
+                       BIFROST_SEMANTIC_PACK_DOWNLOAD='off')
+            def query(tree, tool, arguments):
+                result = subprocess.run([BINARY, '--root', str(tree), '--tool', tool,
+                                         '--args', json.dumps(arguments)], env=env,
+                                        text=True, capture_output=True)
+                return json.loads(result.stdout) if result.stdout else {'error': result.stderr, 'exit': result.returncode}
+            checks = [
+                ('search_symbols', {'patterns': [SENTINEL]}),
+                ('query_code', {'match': {'kind': 'function', 'name': SENTINEL}}),
+                ('get_symbol_sources', {'symbols': [SENTINEL]}),
+                ('get_symbol_sources', {'symbols': [fix + ':src/lib.rs']}),
+            ]
+            for tool, args in checks[:3]:
+                later_result = query(later, tool, args)
+                self.assertIn(SENTINEL, json.dumps(later_result['structuredContent']))
+                payload = later_result['structuredContent']
+                found = payload.get('results', payload.get('files', payload.get('sources')))
+                self.assertTrue(found, later_result)
+                print('later', tool, json.dumps(later_result))
+            self.assertTrue(any((root / 'cache').rglob('*')), 'later queries did not populate cache')
+            tree_hash = sealed_repository.seal(repo, earlier, intro, fix, Path(BINARY), root / 'cache')
+            self.assertEqual(tree_hash, git(repo, 'rev-parse', intro + '^{tree}'))
+            for tool, args in checks:
+                result = query(earlier, tool, args)
+                # Requests and diagnostic text can echo the query; inspect actual result payloads.
+                print(tool, json.dumps(result))
+                if 'error' in result:
+                    self.assertEqual(tool, 'get_symbol_sources')
+                    self.assertEqual(args['symbols'], [fix + ':src/lib.rs'])
+                    self.assertIn('not found', result['error'])
+                else:
+                    self.assertFalse(result['isError'], result)
+                if tool == 'get_symbol_sources' and 'error' not in result:
+                    self.assertFalse(result['structuredContent']['sources'], result)
+                self.assertNotIn('pub fn ' + SENTINEL, json.dumps(result))
+                if tool in ('search_symbols', 'query_code'):
+                    payload = result['structuredContent']
+                    self.assertFalse(payload.get('results', payload.get('files')), result)
