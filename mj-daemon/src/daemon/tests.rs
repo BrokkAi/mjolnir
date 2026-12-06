@@ -11548,7 +11548,11 @@ async fn accepted_stop_observation_failure_stays_closing_until_recovery() {
             .is_none()
     );
     std::fs::remove_file(fault).unwrap();
-    let operation: String = wire::read(&root, wire::ACCEPTED).unwrap().unwrap();
+    let operation = wire::read::<wire::AcceptedSuspend>(&root, wire::ACCEPTED)
+        .unwrap()
+        .unwrap()
+        .operation()
+        .to_owned();
     wire::write(
         &root,
         wire::RESTART,
@@ -11867,7 +11871,11 @@ async fn sealed_suspend_retains_its_checkpoint_when_capture_contact_fails() {
     assert!(relay_sealed(&clone.relay_root));
 
     let root = clone._directory.path().join(LATCH_RELAY_SESSION);
-    let operation: String = wire::read(&root, wire::ACCEPTED).unwrap().unwrap();
+    let operation = wire::read::<wire::AcceptedSuspend>(&root, wire::ACCEPTED)
+        .unwrap()
+        .unwrap()
+        .operation()
+        .to_owned();
     let fault = root.join("withhold-reattach");
     std::fs::write(&fault, b"fail capture observation").unwrap();
     let error = clone
@@ -11886,9 +11894,10 @@ async fn sealed_suspend_retains_its_checkpoint_when_capture_contact_fails() {
     assert_eq!(retained.checkpoint.as_deref(), Some(&checkpoint));
     assert!(retained.public_error().unwrap().contains("Retry Suspend"));
     assert_eq!(
-        wire::read::<String>(&root, wire::ACCEPTED)
+        wire::read::<wire::AcceptedSuspend>(&root, wire::ACCEPTED)
             .unwrap()
-            .as_deref(),
+            .as_ref()
+            .map(wire::AcceptedSuspend::operation),
         Some(operation.as_str())
     );
     assert!(

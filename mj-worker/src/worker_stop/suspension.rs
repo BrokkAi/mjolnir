@@ -71,6 +71,7 @@ pub fn request(
     checkout: &Path,
     child_sessions: Vec<String>,
 ) -> Result<()> {
+    wire::validate_accepted_scope(root, operation, checkout, &child_sessions, false)?;
     if wire::read::<SuspendReceipt>(root, wire::RECEIPT)?
         .is_some_and(|receipt| receipt.operation == operation)
     {
@@ -89,9 +90,19 @@ pub fn request(
         super::holder(root)? == Some(worker.pid),
         "worker no longer owns the requested checkout"
     );
-    if !wire::read::<SuspendRequest>(root, wire::REQUEST)?
-        .is_some_and(|request| request.operation == operation && request.worker == identity)
-    {
+    let existing = wire::read::<SuspendRequest>(root, wire::REQUEST)?
+        .filter(|request| request.operation == operation && request.worker == identity);
+    if let Some(existing) = existing {
+        ensure!(
+            SuspendCapture {
+                operation: existing.operation,
+                checkout: existing.checkout,
+                child_sessions: existing.child_sessions,
+            }
+            .matches_scope(checkout, &child_sessions),
+            "persisted suspend request scope does not match accepted suspend"
+        );
+    } else {
         let request = SuspendRequest {
             operation: operation.to_owned(),
             worker: identity,
@@ -238,6 +249,9 @@ pub(crate) fn terminate_session_processes(
     capture: &SuspendCapture,
     cooperative: bool,
 ) -> Result<()> {
+    if !cooperative {
+        wire::validate_capture_acceptance(root, capture)?;
+    }
     #[cfg(target_os = "linux")]
     use mj_core::subprocess::orphans::{has_children, reap_adopted_children};
 
@@ -347,7 +361,15 @@ pub async fn finish(
             checkout: request.checkout,
             child_sessions: request.child_sessions,
         };
-        let outcome = terminate_session_processes(&root, &session_id, &capture, true);
+        let accepted_scope = wire::validate_accepted_scope(
+            &root,
+            &capture.operation,
+            &capture.checkout,
+            &capture.child_sessions,
+            false,
+        );
+        let outcome = accepted_scope
+            .and_then(|()| terminate_session_processes(&root, &session_id, &capture, true));
         let error = match (
             relay_flush_error,
             outcome.err().map(|error| format!("{error:#}")),
@@ -364,4 +386,158 @@ pub async fn finish(
     })
     .await
     .context("join worker quiescence")?
+}
+
+#[cfg(test)]
+mod accepted_scope_tests {
+    use super::*;
+
+    #[cfg(target_os = "linux")]
+    fn spawn_marked_child(session_id: &str) -> std::process::Child {
+        use std::io::Read;
+        use std::process::Stdio;
+
+        let mut child = std::process::Command::new("sh")
+            .args(["-c", "printf x; read x"])
+            .env("MJ_SESSION_ID", session_id)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut ready = [0];
+        child
+            .stdout
+            .as_mut()
+            .unwrap()
+            .read_exact(&mut ready)
+            .unwrap();
+        assert_eq!(ready, [b'x']);
+        child
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn mismatched_capture_refusal_keeps_unrelated_marked_process_alive() {
+        let root = tempfile::tempdir().unwrap();
+        let unrelated = mj_core::state::new_session_id().unwrap();
+        let accepted = SuspendCapture {
+            operation: "op".into(),
+            checkout: root.path().into(),
+            child_sessions: vec!["accepted-child".into()],
+        };
+        wire::write(root.path(), wire::ACCEPTED, &accepted).unwrap();
+        let mut child = spawn_marked_child(&unrelated);
+        let marked = marked_process(child.id(), &unrelated);
+        let mut wrong = accepted;
+        wrong.child_sessions = vec![unrelated];
+        let result = terminate_session_processes(root.path(), "test-parent", &wrong, false);
+        let alive = child.try_wait().unwrap().is_none();
+        if alive {
+            child.kill().unwrap();
+        }
+        child.wait().unwrap();
+        assert!(marked, "test child must carry its session marker");
+        assert!(result.is_err());
+        assert!(
+            alive,
+            "mismatched capture must not kill the unrelated process"
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn finish_refuses_mismatched_scope_and_preserves_child() {
+        const CHILD: &str = "MJ_TEST_ACCEPTED_SCOPE_FINISH";
+        if std::env::var_os(CHILD).is_none() {
+            let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+            command
+                .args([
+                    "--exact",
+                    "worker_stop::suspension::accepted_scope_tests::finish_refuses_mismatched_scope_and_preserves_child",
+                    "--nocapture",
+                ])
+                .env(CHILD, "1");
+            let output = mj_core::subprocess::run_with_input(&mut command, &[]).unwrap();
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        }
+        let root = tempfile::tempdir().unwrap();
+        let unrelated = mj_core::state::new_session_id().unwrap();
+        let accepted = SuspendCapture {
+            operation: "operation".into(),
+            checkout: root.path().into(),
+            child_sessions: vec!["accepted-child".into()],
+        };
+        wire::write(root.path(), wire::ACCEPTED, &accepted).unwrap();
+        let mut child = spawn_marked_child(&unrelated);
+        let marked = marked_process(child.id(), &unrelated);
+        let request = SuspendRequest {
+            operation: "operation".into(),
+            worker: WorkerIdentity {
+                pid: std::process::id(),
+                start: 1,
+            },
+            checkout: root.path().into(),
+            child_sessions: vec![unrelated],
+        };
+        let result = finish(
+            root.path().into(),
+            "test-parent".into(),
+            request,
+            Some("flush failed".into()),
+        )
+        .await;
+        let alive = child.try_wait().unwrap().is_none();
+        if alive {
+            child.kill().unwrap();
+        }
+        child.wait().unwrap();
+        result.unwrap();
+        let receipt: SuspendReceipt = wire::read(root.path(), wire::RECEIPT).unwrap().unwrap();
+        let error = receipt.error.unwrap();
+        assert!(
+            marked && alive,
+            "scope refusal must preserve the marked child"
+        );
+        assert!(
+            error.contains("flush failed")
+                && error.contains("suspend scope does not match acceptance"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn request_checks_scope_before_reusing_a_receipt() {
+        let root = tempfile::tempdir().unwrap();
+        let accepted = SuspendCapture {
+            operation: "op".into(),
+            checkout: root.path().into(),
+            child_sessions: vec!["child".into()],
+        };
+        wire::write(root.path(), wire::ACCEPTED, &accepted).unwrap();
+        wire::write(
+            root.path(),
+            wire::RECEIPT,
+            &SuspendReceipt {
+                operation: "op".into(),
+                error: None,
+            },
+        )
+        .unwrap();
+        assert!(
+            request(
+                root.path(),
+                "op",
+                &root.path().join("wrong"),
+                vec!["child".into()]
+            )
+            .is_err()
+        );
+        assert!(request(root.path(), "op", root.path(), vec!["other".into()]).is_err());
+        request(root.path(), "op", root.path(), vec!["child".into()]).unwrap();
+    }
 }

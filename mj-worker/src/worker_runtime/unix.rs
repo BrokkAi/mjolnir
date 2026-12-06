@@ -2312,6 +2312,7 @@ pub async fn run_daemon_owned(
         && !durable_relay.sealed_by_close()
         && let Some(capture) = config.suspend_capture.take()
     {
+        mj_core::worker_suspend::validate_capture_acceptance(&root, &capture)?;
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         {
             super::record_startup_step(&root, "checkout-quiescence");
