@@ -106,10 +106,12 @@ impl ProviderDiscovery {
         self.refresh_requested = true;
     }
 
-    /// Start one task per enabled file-backed profile that has no reading
-    /// for its current configuration and none in flight.
+    /// Start one task per configured file-backed profile that has no reading
+    /// for its current configuration and none in flight. Switched-off
+    /// profiles are read too: a session that ran on one still names its
+    /// provider for "New session with these settings".
     fn spawn_missing(&mut self, config: &Config) {
-        for (id, profile) in config.enabled_profiles() {
+        for (id, profile) in &config.profiles {
             if !reads_files(profile)
                 || self.tasks.contains_key(id)
                 || self.resolved.get(id).is_some_and(|(seen, _, generation)| {

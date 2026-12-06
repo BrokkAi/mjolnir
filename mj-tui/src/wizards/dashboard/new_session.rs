@@ -657,18 +657,23 @@ impl DashboardState {
         // The daemon picks the profile later and, for a Mjolnir policy, draws
         // only from profiles that can delegate. So the policy is kept whenever
         // some offered profile in the provider can run it (an empty profile
-        // checks configuration alone), and is judged against the source's own
-        // profile otherwise.
+        // checks configuration alone), and is judged against one of the
+        // provider's offered profiles, none of which can, otherwise.
         let availability_profile = match &provider {
-            Some(provider)
-                if self.offered_profiles().any(|(id, profile)| {
-                    profile.kind.supports_delegation_tools()
-                        && provider_of(id, profile) == *provider
-                }) =>
-            {
-                ""
+            Some(provider) => {
+                let offered: Vec<_> = self
+                    .offered_profiles()
+                    .filter(|(id, profile)| provider_of(id, profile) == *provider)
+                    .collect();
+                if offered
+                    .iter()
+                    .any(|(_, profile)| profile.kind.supports_delegation_tools())
+                {
+                    ""
+                } else {
+                    offered.first().map_or("", |(id, _)| *id)
+                }
             }
-            Some(_) => source.last_profile.as_str(),
             None => profile_id.as_str(),
         };
         delegation.refresh_create(
