@@ -2363,32 +2363,14 @@ impl Default for ProjectMemoryEndpoint {
     }
 }
 
-// Capture both sides: overlay filesystems can report a successful operation
-// while subsequent path lookup still exposes an old inode.
-fn log_control_socket(path: &std::path::Path, operation: &str, error: Option<&anyhow::Error>) {
-    use std::os::unix::fs::MetadataExt;
-    let metadata = std::fs::symlink_metadata(path);
-    let errno = error
-        .and_then(|error| error.downcast_ref::<std::io::Error>())
-        .and_then(std::io::Error::raw_os_error);
-    let inode = metadata.as_ref().ok().map(MetadataExt::ino);
-    let links = metadata.as_ref().ok().map(MetadataExt::nlink);
-    let mode = metadata.as_ref().ok().map(MetadataExt::mode);
-    let device = metadata.as_ref().ok().map(MetadataExt::dev);
-    let file_type = metadata.as_ref().ok().map(|m| m.file_type());
-    let lookup_errno = metadata
-        .as_ref()
-        .err()
-        .and_then(std::io::Error::raw_os_error);
-    tracing::info!(socket = %path.display(), operation, success = error.is_none(),
-        ?errno, ?error, ?inode, ?links, ?mode, ?device, ?file_type, ?lookup_errno,
-        pid = std::process::id(), "control socket operation");
-}
-
 fn remove_control_socket(path: &std::path::Path, phase: &str) -> Result<()> {
-    log_control_socket(path, &format!("{phase}: before unlink"), None);
+    mj_core::local_sockets::log_socket_operation(path, &format!("{phase}: before unlink"), None);
     let result = std::fs::remove_file(path).map_err(anyhow::Error::from);
-    log_control_socket(path, &format!("{phase}: unlink"), result.as_ref().err());
+    mj_core::local_sockets::log_socket_operation(
+        path,
+        &format!("{phase}: unlink"),
+        result.as_ref().err(),
+    );
     result
 }
 
@@ -2400,9 +2382,9 @@ fn publish_control_socket(
     socket: &std::path::Path,
 ) -> Result<(UnixListener, SocketGuard)> {
     super::record_startup_step(root, "bind-socket");
-    log_control_socket(socket, "before bind", None);
+    mj_core::local_sockets::log_socket_operation(socket, "before bind", None);
     let bound = bind_owned_unix_listener(socket);
-    log_control_socket(socket, "bind", bound.as_ref().err());
+    mj_core::local_sockets::log_socket_operation(socket, "bind", bound.as_ref().err());
     let (listener, guard) =
         bound.with_context(|| format!("bind worker socket {}", socket.display()))?;
     listener
@@ -2568,7 +2550,7 @@ pub async fn run_daemon_owned(
     // relay recovers the journal in place, so getting that far would
     // corrupt the files a live worker is still writing.
     let exists = socket.exists();
-    log_control_socket(
+    mj_core::local_sockets::log_socket_operation(
         &socket,
         if exists {
             "startup: exists"
@@ -2579,7 +2561,11 @@ pub async fn run_daemon_owned(
     );
     if exists {
         let connected = connect_unix_stream(&socket);
-        log_control_socket(&socket, "startup: connect", connected.as_ref().err());
+        mj_core::local_sockets::log_socket_operation(
+            &socket,
+            "startup: connect",
+            connected.as_ref().err(),
+        );
         if connected.is_ok() {
             bail!("a worker is already running at {}", socket.display());
         }

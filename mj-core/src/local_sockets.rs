@@ -49,6 +49,33 @@ pub fn bind_unix_listener(path: &Path) -> Result<UnixListener> {
         .with_context(|| format!("bind unix socket {}", path.display()))
 }
 
+#[cfg(unix)]
+// Capture both sides: overlay filesystems can report a successful operation
+// while subsequent path lookup still exposes an old inode.
+pub fn log_socket_operation(
+    path: &std::path::Path,
+    operation: &str,
+    error: Option<&anyhow::Error>,
+) {
+    use std::os::unix::fs::MetadataExt;
+    let metadata = std::fs::symlink_metadata(path);
+    let errno = error
+        .and_then(|error| error.downcast_ref::<std::io::Error>())
+        .and_then(std::io::Error::raw_os_error);
+    let inode = metadata.as_ref().ok().map(MetadataExt::ino);
+    let links = metadata.as_ref().ok().map(MetadataExt::nlink);
+    let mode = metadata.as_ref().ok().map(MetadataExt::mode);
+    let device = metadata.as_ref().ok().map(MetadataExt::dev);
+    let file_type = metadata.as_ref().ok().map(|m| m.file_type());
+    let lookup_errno = metadata
+        .as_ref()
+        .err()
+        .and_then(std::io::Error::raw_os_error);
+    tracing::info!(socket = %path.display(), operation, success = error.is_none(),
+        ?errno, ?error, ?inode, ?links, ?mode, ?device, ?file_type, ?lookup_errno,
+        pid = std::process::id(), "unix socket operation");
+}
+
 /// Owns the filesystem entry for a bound listener.
 #[cfg(unix)]
 pub struct SocketGuard(PathBuf);
@@ -56,9 +83,10 @@ pub struct SocketGuard(PathBuf);
 #[cfg(unix)]
 impl Drop for SocketGuard {
     fn drop(&mut self) {
-        if let Err(error) = std::fs::remove_file(&self.0)
-            && error.kind() != std::io::ErrorKind::NotFound
-        {
+        log_socket_operation(&self.0, "shutdown: before unlink", None);
+        let result = std::fs::remove_file(&self.0).map_err(anyhow::Error::from);
+        log_socket_operation(&self.0, "shutdown: unlink", result.as_ref().err());
+        if let Err(error) = result {
             tracing::warn!(socket = %self.0.display(), %error, "unlink unix socket failed");
         }
     }
