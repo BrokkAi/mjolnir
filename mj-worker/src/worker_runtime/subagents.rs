@@ -2159,8 +2159,12 @@ impl SubagentEndpoint {
             .and_then(|order| order.last().map(|(_, key)| key.clone()))
             .into_iter()
             .collect();
+        let Ok(guard) = self.try_enter_quiesce_mutation() else {
+            return;
+        };
         let endpoint = self.clone();
         mj_core::runtime::spawn(async move {
+            let _guard = guard;
             let outcome = super::peer_client::submit_peer_mailbox_to_parent(
                 &local_peer,
                 &event,
@@ -2170,9 +2174,6 @@ impl SubagentEndpoint {
             let super::peer_client::PeerSubmitOutcome::Accepted { ordinal, .. } = outcome else {
                 // A refusal or an unreachable parent means the daemon still
                 // owes this report.
-                return;
-            };
-            let Ok(_guard) = endpoint.try_enter_quiesce_mutation() else {
                 return;
             };
             endpoint.confirm_parent_predecessors(&parent_id, &after_event_keys);
@@ -9043,6 +9044,102 @@ mod local_report_tests {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
         panic!("the local finish receipt was never recorded");
+    }
+
+    #[tokio::test]
+    async fn quiescence_local_finish_holds_admission_through_peer_and_receipt() {
+        use crate::worker_runtime::peer_client::test_support::delayed;
+        let pair = WorkerPair::new(INSTANCE);
+        let (endpoint, relay) = child_endpoint(&pair);
+        let (step, release) = delayed();
+        let mut parent = TestPeer::spawn(pair.parent_root.clone(), PARENT_ID, vec![step]).await;
+        let cut = relay
+            .write(|state| crate::relay::test_support::ready_checkpoint(state, "barrier-1"))
+            .await;
+        endpoint.spawn_local_finish(reportable());
+        let attempt = parent.next_attempt().await;
+        let (_events, receiver) = crate::runtime_event_channel::channel(1);
+        let event_gate = receiver.gate.as_ref().unwrap().clone();
+        let mutation_gate = relay.mutation_gate.clone();
+        let checkout = pair.child_root.clone();
+        let request = mj_core::relay::RelayRequest::RequestQuiesce {
+            operation: "operation".into(),
+            checkout,
+            child_sessions: vec![],
+            barrier_command_id: "barrier-1".into(),
+            expected: cut,
+        };
+        let event = event_gate.clone();
+        let gate = mutation_gate.clone();
+        let next = request.clone();
+        assert!(matches!(
+            relay
+                .write(move |state| super::super::unix::try_accept_quiesce(
+                    state, &event, &gate, next
+                ))
+                .await,
+            super::super::unix::QuiesceAttempt::DrainMore
+        ));
+        let (writer_started, writer_ready) = tokio::sync::oneshot::channel();
+        let (writer_release, writer_wait) = std::sync::mpsc::channel();
+        relay.write_detached(move |_| {
+            let _ = writer_started.send(());
+            writer_wait.recv().unwrap();
+        });
+        writer_ready.await.unwrap();
+        release.send(()).unwrap();
+        let key = attempt.event_key;
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let key = key.clone();
+                if parent
+                    .relay
+                    .read(move |state| {
+                        state
+                            .operational_state()
+                            .undelivered_mailbox_event_keys
+                            .contains(&key)
+                    })
+                    .await
+                {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        assert!(
+            mutation_gate.state.lock().unwrap().in_flight > 0,
+            "receipt is still waiting for the relay writer"
+        );
+        writer_release.send(()).unwrap();
+        wait_for_receipt(&endpoint, 7).await;
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while mutation_gate.state.lock().unwrap().in_flight != 0 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        let event = event_gate.clone();
+        let gate = mutation_gate.clone();
+        let decision = relay
+            .write(move |state| {
+                super::super::unix::try_accept_quiesce(state, &event, &gate, request)
+            })
+            .await;
+        assert!(matches!(
+            decision,
+            super::super::unix::QuiesceAttempt::Answer(_, None)
+        ));
+        mutation_gate.state.lock().unwrap().quiesced = true;
+        relay
+            .write(|state| state.set_quiesced_operation(Some("operation".into())))
+            .await;
+        endpoint.spawn_local_finish(reportable());
+        parent.no_attempt().await;
+        parent.shutdown();
     }
 
     #[tokio::test]

@@ -6898,6 +6898,20 @@ fn air_tasks_survive_prompt_boundaries_until_the_terminal_updates() {
 }
 
 #[test]
+fn terminal_registration_rolls_back_inventory_on_commit_failure() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut relay = claude_relay(temp.path());
+    let terminal = ActiveAgentTerminal {
+        terminal_id: "terminal".into(),
+        command: "original".into(),
+        started_at_ms: 1,
+    };
+    relay.inject_commit_write_fault();
+    assert!(relay.agent_terminal_started(terminal).is_err());
+    assert!(relay.operational_state().active_agent_terminals.is_empty());
+}
+
+#[test]
 fn background_task_stop_targets_are_live_capability_checked_and_namespaced() {
     let temp = tempfile::tempdir().unwrap();
     let mut relay = claude_relay(temp.path());

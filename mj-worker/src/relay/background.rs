@@ -1166,9 +1166,16 @@ impl DurableRelay {
         if self.closed_agent_terminals.contains(&terminal.terminal_id) {
             return Ok(false);
         }
-        self.active_agent_terminals
-            .insert(terminal.terminal_id.clone(), terminal);
-        self.persist_activity_transition()?;
+        let id = terminal.terminal_id.clone();
+        let previous = self.active_agent_terminals.insert(id.clone(), terminal);
+        if let Err(error) = self.persist_activity_transition() {
+            if let Some(previous) = previous {
+                self.active_agent_terminals.insert(id, previous);
+            } else {
+                self.active_agent_terminals.remove(&id);
+            }
+            return Err(error);
+        }
         Ok(true)
     }
 

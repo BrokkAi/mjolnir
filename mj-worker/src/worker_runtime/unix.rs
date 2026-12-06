@@ -4956,7 +4956,10 @@ pub(super) async fn serve_client_with_shared_credentials(
                     let validation = envelope.clone();
                     let gate = relay.mutation_gate.clone();
                     let shutdown = relay.quiesce_shutdown.clone();
-                    let decision = relay.write(move |state| {
+                    let (reply_tx, mut reply_rx) = oneshot::channel();
+                    relay.write_detached(move |state| {
+                        if reply_tx.is_closed() { return; }
+                        let decision = (|| {
                         let snapshot = observed.as_ref().map(|receiver| receiver.borrow().clone()).unwrap_or_default();
                         if let Some(rejection) = state.envelope_rejection(&validation) {
                             return PreparationQuiesce::Answer(snapshot, Box::new(Some(rejection)), None);
@@ -4983,7 +4986,17 @@ pub(super) async fn serve_client_with_shared_credentials(
                         } else {
                             PreparationQuiesce::Answer(snapshot, Box::new(None), None)
                         }
-                    }).await;
+                        })();
+                        let _ = reply_tx.send(decision);
+                    });
+                    let decision = tokio::select! {
+                        decision = &mut reply_rx => decision.context("relay writer closed during quiesce")?,
+                        input = reader.fill_buf() => match input {
+                            Ok([]) => return Ok(()),
+                            Err(error) => return Err(error.into()),
+                            Ok(_) => bail!("protocol error: received a request before the request_quiesce response"),
+                        },
+                    };
                     match decision {
                         PreparationQuiesce::Answer(snapshot, body, guard) => break (snapshot, *body, guard),
                         PreparationQuiesce::DrainMore => {
@@ -6829,6 +6842,91 @@ mod preparation_tests {
         assert!(relay.mutation_gate.try_enter().is_none());
         server.abort();
         let _ = server.await;
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn quiescence_disconnected_client_cannot_publish_after_writer_queue() {
+        const CHILD: &str = "MJ_TEST_QUIESCE_WRITER_DISCONNECT";
+        if std::env::var_os(CHILD).is_none() {
+            let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+            command.args(["--exact", "worker_runtime::unix::preparation_tests::quiescence_disconnected_client_cannot_publish_after_writer_queue", "--nocapture"]).env(CHILD, "1");
+            let output = mj_core::subprocess::run_with_input(&mut command, &[]).unwrap();
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        }
+        mj_core::subprocess::orphans::become_subreaper().unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let _owner = super::super::WorkerRootOwner::acquire(root.path()).unwrap();
+        super::super::record_startup_step(root.path(), "test");
+        let _signal = crate::worker_stop::suspension::SuspendSignal::install(root.path())
+            .unwrap()
+            .unwrap();
+        mj_core::worker_suspend::write(
+            root.path(),
+            mj_core::worker_suspend::ACCEPTED,
+            &mj_core::worker_suspend::SuspendCapture {
+                operation: "operation".into(),
+                checkout: root.path().into(),
+                child_sessions: vec![],
+            },
+        )
+        .unwrap();
+        let relay = test_relay(root.path());
+        let cut = relay
+            .write(|state| crate::relay::test_support::ready_checkpoint(state, "barrier-1"))
+            .await;
+        let (started_tx, started_rx) = oneshot::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        relay.write_detached(move |_| {
+            let _ = started_tx.send(());
+            release_rx.recv().unwrap();
+        });
+        started_rx.await.unwrap();
+        let (mut client, server) = UnixStream::pair().unwrap();
+        let (wake, _wakes) = mpsc::channel(1);
+        let (fatal, _fatal) = mpsc::channel(1);
+        let cancel = CancellationToken::new();
+        let handler = mj_core::runtime::spawn(serve_client_with_shared_credentials(
+            server,
+            relay.clone(),
+            wake,
+            SharedCredentials::new(Err("no login".into())),
+            ConnectionRuntime {
+                preparation_cancel: Some(cancel.clone()),
+                ..Default::default()
+            },
+            fatal,
+        ));
+        let envelope = RelayRequestEnvelope {
+            request_id: "quiesce".into(),
+            protocol_version: mj_core::relay::RELAY_PROTOCOL_VERSION,
+            request: RelayRequest::RequestQuiesce {
+                operation: "operation".into(),
+                checkout: root.path().into(),
+                child_sessions: vec![],
+                barrier_command_id: "barrier-1".into(),
+                expected: cut,
+            },
+        };
+        let mut encoded = serde_json::to_vec(&envelope).unwrap();
+        encoded.push(b'\n');
+        client.write_all(&encoded).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        drop(client);
+        tokio::time::timeout(Duration::from_secs(2), handler)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        release_tx.send(()).unwrap();
+        assert!(!relay.read(|state| state.is_quiesced()).await);
+        assert!(!root.path().join(mj_core::worker_suspend::REQUEST).exists());
+        assert!(!cancel.is_cancelled());
     }
 
     #[tokio::test]
