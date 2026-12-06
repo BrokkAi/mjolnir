@@ -126,6 +126,15 @@ impl WaitObservation {
                 .map(|prompt| prompt.command_id.clone())
                 .collect(),
         );
+        self.observe_worker_resolution(snapshot);
+    }
+
+    /// Copy worker-owned turn resolution state (`capacity_retry`,
+    /// `retry_assessment_pending`, `turn_assessment`, `quota_recovery`) from a
+    /// worker snapshot. Callers combining durable turn state with a retained
+    /// disconnected snapshot invoke this only when both describe the same
+    /// completed turn.
+    pub fn observe_worker_resolution(&mut self, snapshot: &mj_core::state::ManagedSessionSnapshot) {
         self.capacity_retry = snapshot.operational.capacity_retry.clone();
         self.retry_assessment_pending = snapshot.operational.retry_assessment_pending;
         self.turn_assessment = snapshot.operational.assessment.as_deref().cloned();

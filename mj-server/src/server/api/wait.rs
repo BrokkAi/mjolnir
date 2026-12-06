@@ -546,6 +546,31 @@ pub(super) fn build_observation(
             durable.last_turn_outcome.clone(),
             durable.queued_command_ids.clone(),
         );
+        // Worker-owned turn resolution (Jev assessment, retry/quota state) is
+        // not stored on `TurnState`. Preserve it from a retained disconnected
+        // snapshot when it still describes the same durable completion.
+        if let Some(snapshot) = live.and_then(|view| view.snapshot.as_ref())
+            && let Some(durable_outcome) = durable.last_turn_outcome.as_ref()
+        {
+            if snapshot
+                .materialized
+                .last_turn_outcome
+                .as_ref()
+                .is_some_and(|outcome| {
+                    outcome.command_id == durable_outcome.command_id
+                        && outcome.completed_ordinal == durable_outcome.completed_ordinal
+                })
+            {
+                observation.observe_worker_resolution(snapshot);
+            } else if let Some(assessment) = snapshot
+                .operational
+                .assessment
+                .as_deref()
+                .filter(|assessment| assessment.matches_completion(durable_outcome))
+            {
+                observation.turn_assessment = Some(assessment.clone());
+            }
+        }
     } else if let Some(snapshot) = live.and_then(|view| view.snapshot.as_ref()) {
         // A disconnected actor without a durable turn record still cannot
         // confirm idle.

@@ -11033,3 +11033,112 @@ async fn wait_for_clear_resolves_from_committed_turn_state_when_actor_disconnect
     );
     assert_ne!(body["next"]["state"], "turn", "{body}");
 }
+
+#[tokio::test]
+async fn wait_preserves_matching_jev_assessment_when_relay_disconnects() {
+    use mj_core::assessment::{Action, Status};
+
+    let root = tempfile::tempdir().unwrap();
+    let relay = mj_worker::relay::DurableRelay::open(root.path(), "session-1", "1.0.0").unwrap();
+    let turn = MaterializedTurnOutcome {
+        command_id: "prompt-5".into(),
+        accepted_ordinal: Some(5),
+        turn_start_position: Some(5),
+        completed_ordinal: 6,
+        completed_at_ms: 6,
+        outcome: TurnOutcomeKind::Completed {
+            stop_reason: "end_turn".into(),
+        },
+        answered_through: None,
+        diagnostic: None,
+        usage: None,
+        work_facts: None,
+    };
+    let make_disconnected_view = |assessment: mj_core::assessment::TurnAssessment| {
+        let mut materialized = mj_core::state::MaterializedSession::empty("session-1");
+        materialized.applied_event_ordinal = 6;
+        materialized.execution = MaterializedExecutionState::Idle;
+        materialized.last_turn_outcome = Some(turn.clone());
+        let mut operational = relay.operational_state();
+        operational.execution = mj_core::relay::RelayExecutionState::Idle;
+        operational.assessment = Some(Arc::new(assessment));
+        mj_client::session::ManagedSessionView {
+            attention: Default::default(),
+            connected: false,
+            connection_generation: 1,
+            error: Some(mj_client::session::ViewError::Unreachable(
+                "disconnected while Jev assessed".into(),
+            )),
+            snapshot: Some(mj_core::state::ManagedSessionSnapshot {
+                subagent_requests: Default::default(),
+                subagent_completions: Default::default(),
+                subagent_peer_accepted_requests: Default::default(),
+                subagent_queue_error: None,
+                window: mj_core::state::ProjectionWindow::of(&materialized),
+                materialized,
+                operational: operational.into(),
+                latest_credential_sync_signal: None,
+                worker_build: None,
+            }),
+        }
+    };
+
+    let (live_tx, live_rx) = watch::channel(make_disconnected_view(assessment_of(
+        &turn,
+        Status::Pending,
+        None,
+    )));
+    let backend = Arc::new(FakeBackend {
+        live_view_rx: Some(live_rx),
+        turn_states: Mutex::new(vec![Some(TurnState {
+            execution: MaterializedExecutionState::Idle,
+            active_turn: None,
+            last_turn_outcome: Some(turn.clone()),
+            queued_command_ids: Vec::new(),
+            latest_command_result_ordinal: None,
+        })]),
+        summary: Some(TurnSummary {
+            turn_number: 1,
+            turn_started_at_ms: 1,
+            last_changed_at_ms: 6,
+            final_message: Some("Which option should I use?".into()),
+            tool_calls: 0,
+        }),
+        ..FakeBackend::default()
+    });
+    let (app, _actions, _snapshot_tx, _bundles) = api_app(backend, |snapshot| {
+        let session = &mut snapshot.sessions[0];
+        session.lifecycle = ViewerLifecycleCategory::Live;
+        session.capabilities.prompt = true;
+    });
+
+    // While disconnected with a pending assessment matching the durable
+    // completion, a targeted wait must stay open rather than returning finished.
+    let mut waiting = spawn_wait(app, r#"{"turn_id":5,"timeout_secs":5}"#);
+    assert!(
+        tokio::time::timeout(Duration::from_millis(150), &mut waiting)
+            .await
+            .is_err(),
+        "pending Jev assessment on disconnected snapshot must hold targeted wait"
+    );
+
+    // Once the disconnected snapshot carries an AwaitInput verdict for that
+    // same completion, the wait answers input_required rather than finished.
+    live_tx
+        .send(make_disconnected_view(assessment_of(
+            &turn,
+            Status::Assessed,
+            Some(Action::AwaitInput),
+        )))
+        .unwrap();
+
+    let response = tokio::time::timeout(Duration::from_secs(5), waiting)
+        .await
+        .expect("wait should resolve once assessment verdict lands")
+        .unwrap()
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = json_body(response).await;
+    assert_eq!(body["outcome"], "input_required", "{body}");
+    assert_eq!(body["turn_id"], 5, "{body}");
+}
