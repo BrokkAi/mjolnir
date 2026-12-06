@@ -616,6 +616,7 @@ pub(super) fn run_relay_coordinator_with_quiesce(
                     let Some(mut request) = request else { quiesce = None; continue; };
                     if request.reply.is_closed() { continue; }
                     let gate = events.gate.clone().expect("quiescence requires a tracked runtime-event channel");
+                    let mut drain = crate::runtime_event_channel::RuntimeEventDrainGuard::new(gate.clone());
                     loop {
                         let queued = events.len();
                         let mut capturing = capture.as_ref().map(|observer| Capture {
@@ -636,25 +637,25 @@ pub(super) fn run_relay_coordinator_with_quiesce(
                         let mutation_changed = mutation_gate.changed.notified();
                         tokio::pin!(mutation_changed);
                         mutation_changed.as_mut().enable();
-                        let owned_gate = gate.clone();
                         let owned_mutation_gate = mutation_gate.clone();
                         let exited = acp_exited.clone();
                         let shutdown = relay.quiesce_shutdown.clone();
-                        let (attempt, returned) = relay.write(move |relay| {
+                        let (attempt, returned, returned_drain) = relay.write(move |relay| {
                             let attempt = if request.reply.is_closed() || exited.is_cancelled() {
                                 None
                             } else {
                                 if let Some(guard) = shutdown.try_begin_reply() {
-                                    let attempt = try_accept_quiesce(relay, &owned_gate, &owned_mutation_gate, request.request.clone());
+                                    let attempt = try_accept_quiesce_bounded(relay, &drain, &owned_mutation_gate, request.request.clone());
                                     if let QuiesceAttempt::Answer(_, Some(stop)) = &attempt { shutdown.record_accepted(stop.clone()); }
                                     Some((attempt, Some(guard)))
                                 } else {
                                     Some((QuiesceAttempt::Answer(Box::new(compaction_error(RelayErrorCode::InvalidState, "worker is shutting down")), None), None))
                                 }
                             };
-                            (attempt, request)
+                            (attempt, request, drain)
                         }).await;
                         request = returned;
+                        drain = returned_drain;
                         match attempt {
                             None => break,
                             Some((QuiesceAttempt::Answer(answer, accepted), guard)) => {
@@ -3351,6 +3352,304 @@ mod startup_tests {
             }
         ));
         assert!(!temp.path().join(mj_core::worker_suspend::REQUEST).exists());
+        coordinator.abort();
+        let _ = coordinator.await;
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn quiescence_completes_under_continuous_passive_output_and_resumes_senders_on_refusal() {
+        const CHILD: &str = "MJ_TEST_QUIESCE_PASSIVE_FLOOD";
+        if std::env::var_os(CHILD).is_none() {
+            for mode in ["accepted", "refused", "mutation"] {
+                let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+                command
+                    .args([
+                        "--exact",
+                        "worker_runtime::unix::dispatch::startup_tests::quiescence_completes_under_continuous_passive_output_and_resumes_senders_on_refusal",
+                        "--nocapture",
+                    ])
+                    .env(CHILD, mode);
+                let output = mj_core::subprocess::run_with_input(&mut command, &[]).unwrap();
+                assert!(
+                    output.status.success(),
+                    "{mode}: {}",
+                    String::from_utf8_lossy(&output.stderr)
+                );
+            }
+            return;
+        }
+        let mode = std::env::var(CHILD).unwrap();
+        mj_core::subprocess::orphans::become_subreaper().unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let _owner = crate::worker_runtime::WorkerRootOwner::acquire(temp.path()).unwrap();
+        crate::worker_runtime::record_startup_step(temp.path(), "test");
+        let _signal = crate::worker_stop::suspension::SuspendSignal::install(temp.path())
+            .unwrap()
+            .unwrap();
+        mj_core::worker_suspend::write(
+            temp.path(),
+            mj_core::worker_suspend::ACCEPTED,
+            &mj_core::worker_suspend::SuspendCapture {
+                operation: "operation".into(),
+                checkout: temp.path().into(),
+                child_sessions: vec![],
+            },
+        )
+        .unwrap();
+        let relay = Arc::new(RelayCell::new(
+            DurableRelay::open(temp.path(), "quiesce-test", "1.0.0").unwrap(),
+        ));
+        let cut = relay
+            .write(|state| crate::relay::test_support::ready_checkpoint(state, "barrier-1"))
+            .await;
+        let (events, received) = crate::runtime_event_channel::channel(4);
+        let (_wake, wakes) = mpsc::channel(1);
+        let (commands, _requests) = mpsc::channel(1);
+        let (shell_events, _shell_received) = mpsc::channel(1);
+        let shells = crate::user_shell::UserShellRegistry::new(
+            temp.path().to_owned(),
+            BTreeMap::new(),
+            shell_events,
+        );
+        let (quiesce, pending) = mpsc::unbounded_channel();
+        let acp_exited = CancellationToken::new();
+        let make_request = |reply| QuiesceRequest {
+            request: RelayRequest::RequestQuiesce {
+                operation: "operation".into(),
+                checkout: temp.path().into(),
+                child_sessions: vec![],
+                barrier_command_id: "barrier-1".into(),
+                expected: cut.clone(),
+            },
+            reply,
+        };
+        if mode == "accepted" {
+            // Flood both try_send (like user_shell live output) and async send
+            // with passive updates that leave the checkpoint cut valid.
+            let try_sender = events.clone();
+            let try_flood = mj_core::runtime::spawn(async move {
+                while let Ok(()) | Err(mpsc::error::TrySendError::Full(_)) =
+                    try_sender.try_send(RuntimeEvent::Notice {
+                        message: "passive-try".into(),
+                    })
+                {
+                    tokio::task::yield_now().await;
+                }
+            });
+            let async_sender = events.clone();
+            let async_flood = mj_core::runtime::spawn(async move {
+                while async_sender
+                    .send(RuntimeEvent::Warning {
+                        message: "passive".into(),
+                    })
+                    .await
+                    .is_ok()
+                {
+                    tokio::task::yield_now().await;
+                }
+            });
+            let mut coordinator = mj_core::runtime::spawn(run_relay_coordinator_with_quiesce(
+                relay,
+                received,
+                wakes,
+                commands,
+                shells,
+                TaskMonitors::default(),
+                None,
+                None,
+                None,
+                None,
+                None,
+                Some(pending),
+                acp_exited.clone(),
+            ));
+            let (reply, response) = oneshot::channel();
+            quiesce.send(make_request(reply)).unwrap();
+            let (answer, _guard) =
+                tokio::time::timeout(std::time::Duration::from_secs(5), response)
+                    .await
+                    .expect("bounded drain must accept under continuous passive output")
+                    .unwrap();
+            assert!(matches!(
+                answer,
+                RelayResponseBody::Ok {
+                    payload: RelayResponsePayload::QuiesceAccepted
+                }
+            ));
+            let accepted = tokio::time::timeout(
+                std::time::Duration::from_secs(5),
+                await_coordinator_after_acp(&mut coordinator, &acp_exited),
+            )
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+            assert_eq!(accepted.operation, "operation");
+            tokio::time::timeout(std::time::Duration::from_secs(5), try_flood)
+                .await
+                .unwrap()
+                .unwrap();
+            tokio::time::timeout(std::time::Duration::from_secs(5), async_flood)
+                .await
+                .unwrap()
+                .unwrap();
+            return;
+        }
+        if mode == "refused" {
+            // Queue a passive event followed by a cut-spoiling event, hold an
+            // unsent permit so the drain loop pauses admission, and prove a
+            // newly waiting async sender resumes cleanly once the cut is refused.
+            events
+                .send(RuntimeEvent::Warning {
+                    message: "passive".into(),
+                })
+                .await
+                .unwrap();
+            let held_permit = events.reserve().await.unwrap();
+            let gate = received.gate.as_ref().unwrap().clone();
+            let coordinator = mj_core::runtime::spawn(run_relay_coordinator_with_quiesce(
+                relay,
+                received,
+                wakes,
+                commands,
+                shells,
+                TaskMonitors::default(),
+                None,
+                None,
+                None,
+                None,
+                None,
+                Some(pending),
+                acp_exited,
+            ));
+            let (reply, response) = oneshot::channel();
+            quiesce.send(make_request(reply)).unwrap();
+            tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                loop {
+                    if gate.state.lock().unwrap().draining {
+                        break;
+                    }
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .expect("coordinator must pause new admissions while draining");
+            assert!(matches!(
+                events.try_send(RuntimeEvent::Warning {
+                    message: "dropped-while-draining".into(),
+                }),
+                Err(mpsc::error::TrySendError::Full(_))
+            ));
+            let waiting_sender = events.clone();
+            let waiting_send = mj_core::runtime::spawn(async move {
+                waiting_sender
+                    .send(RuntimeEvent::Warning {
+                        message: "after-refusal".into(),
+                    })
+                    .await
+            });
+            held_permit.send(RuntimeEvent::SessionStarted {
+                native_session_id: "native".into(),
+                resumed: false,
+                execution_mode: None,
+                native_continuity_lost: false,
+                replaced_unused_native_session_id: None,
+            });
+            let (answer, _guard) =
+                tokio::time::timeout(std::time::Duration::from_secs(5), response)
+                    .await
+                    .unwrap()
+                    .unwrap();
+            assert!(matches!(
+                answer,
+                RelayResponseBody::Error {
+                    error: RelayProtocolError {
+                        code: RelayErrorCode::InvalidState,
+                        ..
+                    }
+                }
+            ));
+            tokio::time::timeout(std::time::Duration::from_secs(5), waiting_send)
+                .await
+                .expect("paused async sender must resume after refusal")
+                .unwrap()
+                .unwrap();
+            events
+                .try_send(RuntimeEvent::Warning {
+                    message: "try-send-resumed".into(),
+                })
+                .unwrap();
+            coordinator.abort();
+            let _ = coordinator.await;
+            return;
+        }
+        // mode == "mutation": holding a mutation guard while emitting a runtime
+        // event must never deadlock even when quiescence had paused admission.
+        let held_permit = events.reserve().await.unwrap();
+        let gate = received.gate.as_ref().unwrap().clone();
+        let coordinator = mj_core::runtime::spawn(run_relay_coordinator_with_quiesce(
+            relay.clone(),
+            received,
+            wakes,
+            commands,
+            shells,
+            TaskMonitors::default(),
+            None,
+            None,
+            None,
+            None,
+            None,
+            Some(pending),
+            acp_exited,
+        ));
+        let (reply, response) = oneshot::channel();
+        quiesce.send(make_request(reply)).unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            loop {
+                if gate.state.lock().unwrap().draining {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        let mutation_guard = relay.mutation_gate.try_enter().unwrap();
+        let sender_under_mutation = events.clone();
+        let mutation_relay = relay.clone();
+        let mutation_task = mj_core::runtime::spawn(async move {
+            let _guard = mutation_guard;
+            sender_under_mutation
+                .send(RuntimeEvent::TerminalStarted {
+                    terminal_id: "term-1".into(),
+                    command: "true".into(),
+                    started_at_ms: 1,
+                })
+                .await
+                .unwrap();
+            mutation_relay
+                .write(|state| state.spoil_checkpoint_cut().unwrap())
+                .await;
+        });
+        drop(held_permit);
+        tokio::time::timeout(std::time::Duration::from_secs(5), mutation_task)
+            .await
+            .expect("mutation guard holder sending an event must not deadlock")
+            .unwrap();
+        let (answer, _guard) = tokio::time::timeout(std::time::Duration::from_secs(5), response)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(matches!(
+            answer,
+            RelayResponseBody::Error {
+                error: RelayProtocolError {
+                    code: RelayErrorCode::InvalidState,
+                    ..
+                }
+            }
+        ));
         coordinator.abort();
         let _ = coordinator.await;
     }

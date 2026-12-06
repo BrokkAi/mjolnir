@@ -53,12 +53,39 @@ impl Drop for QuiesceMutationGuard {
 #[derive(Default)]
 pub(crate) struct RuntimeEventState {
     pub(crate) queued: usize,
+    pub(crate) draining: bool,
     pub(crate) quiesced: bool,
 }
 #[derive(Default)]
 pub(crate) struct RuntimeEventGate {
     pub(crate) state: Mutex<RuntimeEventState>,
     pub(crate) changed: Notify,
+}
+#[cfg(unix)]
+pub(crate) struct RuntimeEventDrainGuard(Arc<RuntimeEventGate>);
+#[cfg(unix)]
+impl RuntimeEventDrainGuard {
+    pub(crate) fn new(gate: Arc<RuntimeEventGate>) -> Self {
+        Self(gate)
+    }
+
+    pub(crate) fn gate(&self) -> &RuntimeEventGate {
+        &self.0
+    }
+}
+#[cfg(unix)]
+impl Drop for RuntimeEventDrainGuard {
+    fn drop(&mut self) {
+        let mut state = self
+            .0
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if state.draining {
+            state.draining = false;
+            self.0.changed.notify_waiters();
+        }
+    }
 }
 #[derive(Clone)]
 pub struct RuntimeEventSender {
@@ -102,21 +129,58 @@ impl From<mpsc::Receiver<RuntimeEvent>> for RuntimeEventReceiver {
 }
 impl RuntimeEventSender {
     pub async fn reserve(&self) -> Result<RuntimeEventPermit<'_>, mpsc::error::SendError<()>> {
-        let permit = self.tx.reserve().await?;
-        if let Some(gate) = &self.gate {
-            let mut state = gate
-                .state
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if state.quiesced {
-                return Err(mpsc::error::SendError(()));
+        let Some(gate) = &self.gate else {
+            let permit = self.tx.reserve().await?;
+            return Ok(RuntimeEventPermit {
+                permit: Some(permit),
+                gate: None,
+            });
+        };
+        loop {
+            let changed = gate.changed.notified();
+            tokio::pin!(changed);
+            changed.as_mut().enable();
+            let paused = {
+                let state = gate
+                    .state
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if state.quiesced {
+                    return Err(mpsc::error::SendError(()));
+                }
+                state.draining
+            };
+            if paused {
+                tokio::select! {
+                    () = changed => continue,
+                    () = self.tx.closed() => return Err(mpsc::error::SendError(())),
+                }
             }
-            state.queued += 1;
+            let permit = self.tx.reserve().await?;
+            let paused = {
+                let mut state = gate
+                    .state
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if state.quiesced {
+                    return Err(mpsc::error::SendError(()));
+                }
+                if state.draining {
+                    true
+                } else {
+                    state.queued += 1;
+                    false
+                }
+            };
+            if paused {
+                drop(permit);
+                continue;
+            }
+            return Ok(RuntimeEventPermit {
+                permit: Some(permit),
+                gate: Some(gate.clone()),
+            });
         }
-        Ok(RuntimeEventPermit {
-            permit: Some(permit),
-            gate: self.gate.clone(),
-        })
     }
     // Match Tokio's channel API, including returning the unsent event.
     #[allow(clippy::result_large_err)]
@@ -153,6 +217,9 @@ impl RuntimeEventSender {
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             if state.quiesced {
                 return Err(mpsc::error::TrySendError::Closed(event));
+            }
+            if state.draining {
+                return Err(mpsc::error::TrySendError::Full(event));
             }
             state.queued += 1;
             permit.send(event);

@@ -177,11 +177,31 @@ fn quiesce_precheck(relay: &DurableRelay, request: &RelayRequest) -> Option<Rela
     }
 }
 
+#[cfg(test)]
 pub(crate) fn try_accept_quiesce(
     relay: &mut DurableRelay,
     gate: &crate::runtime_event_channel::RuntimeEventGate,
     mutation_gate: &crate::runtime_event_channel::QuiesceMutationGate,
     request: RelayRequest,
+) -> QuiesceAttempt {
+    try_accept_quiesce_inner(relay, gate, mutation_gate, request, false)
+}
+
+pub(crate) fn try_accept_quiesce_bounded(
+    relay: &mut DurableRelay,
+    drain: &crate::runtime_event_channel::RuntimeEventDrainGuard,
+    mutation_gate: &crate::runtime_event_channel::QuiesceMutationGate,
+    request: RelayRequest,
+) -> QuiesceAttempt {
+    try_accept_quiesce_inner(relay, drain.gate(), mutation_gate, request, true)
+}
+
+fn try_accept_quiesce_inner(
+    relay: &mut DurableRelay,
+    gate: &crate::runtime_event_channel::RuntimeEventGate,
+    mutation_gate: &crate::runtime_event_channel::QuiesceMutationGate,
+    request: RelayRequest,
+    pause_admission: bool,
 ) -> QuiesceAttempt {
     if let Some(answer) = quiesce_precheck(relay, &request) {
         return QuiesceAttempt::Answer(Box::new(answer), None);
@@ -195,7 +215,19 @@ pub(crate) fn try_accept_quiesce(
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let already_quiesced = relay.quiesced_operation().is_some();
-    if state.queued != 0 || (!already_quiesced && mutation.in_flight != 0) {
+    if !already_quiesced && mutation.in_flight != 0 {
+        // Never hold runtime-event admission paused while a mutation guard is
+        // live (e.g. terminal creation emits TerminalStarted before dropping it).
+        if state.draining {
+            state.draining = false;
+            gate.changed.notify_waiters();
+        }
+        return QuiesceAttempt::DrainMore;
+    }
+    if state.queued != 0 {
+        if pause_admission {
+            state.draining = true;
+        }
         return QuiesceAttempt::DrainMore;
     }
     let (answer, accepted) = accept_checked_quiesce(
@@ -204,6 +236,10 @@ pub(crate) fn try_accept_quiesce(
         |closed| {
             state.quiesced = closed;
             mutation.quiesced = closed;
+            if closed {
+                state.draining = false;
+                gate.changed.notify_waiters();
+            }
         },
         request_quiescence,
     );
