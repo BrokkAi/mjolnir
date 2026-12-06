@@ -611,12 +611,12 @@ impl OriginDeltaSuspend {
             mj_core::state::Checkout::Attached { path } => path.to_path_buf(),
             _ => bail!("managed checkout is missing"),
         };
-        let [accepted, request, receipt] = read_wire_batch(
+        let [accepted, request] = read_wire_batch(
             &backend,
             session_id,
             &root,
-            &[wire::ACCEPTED, wire::REQUEST, wire::RECEIPT],
-            "read suspend acceptance, request and receipt",
+            &[wire::ACCEPTED, wire::REQUEST],
+            "read suspend acceptance and request",
             executor,
         )?
         .try_into()
@@ -628,12 +628,7 @@ impl OriginDeltaSuspend {
                     .as_ref()
                     .is_some_and(|accepted| accepted.operation() == request.operation)
             });
-        let receipt = decode_wire::<SuspendReceipt>(&root, wire::RECEIPT, receipt)?.filter(|r| {
-            accepted
-                .as_ref()
-                .is_some_and(|a| a.operation() == r.operation)
-        });
-        let request_recorded = request.is_some() || receipt.is_some();
+        let request_recorded = request.is_some();
         // Fail closed on any same-operation scope disagreement rather than
         // discarding REQUEST: normal execution derives REQUEST from ACCEPTED,
         // and failing closed avoids assuming whether an older worker acted on it.
@@ -972,18 +967,13 @@ impl OriginDeltaSuspend {
     }
 
     fn stop_record_present(&mut self, executor: &(impl CommandExecutor + Sync)) -> Result<bool> {
-        let [request, receipt] = read_wire_batch(
+        let request: Option<SuspendRequest> = read_wire(
             &self.backend,
             &self.session_id,
             &self.root,
-            &[wire::REQUEST, wire::RECEIPT],
-            "read cut-checked stop delivery",
+            wire::REQUEST,
             executor,
-        )?
-        .try_into()
-        .map_err(|_| anyhow::anyhow!("stop delivery read returned an unexpected count"))?;
-        let request = decode_wire::<SuspendRequest>(&self.root, wire::REQUEST, request)?;
-        let receipt = decode_wire::<SuspendReceipt>(&self.root, wire::RECEIPT, receipt)?;
+        )?;
         let expected = self.capture_scope();
         let request_matches = match request {
             Some(request) if request.operation == self.operation => {
@@ -998,19 +988,19 @@ impl OriginDeltaSuspend {
         if request_matches {
             self.request_recorded = true;
         }
-        Ok(request_matches || receipt.is_some_and(|receipt| receipt.operation == self.operation))
+        Ok(request_matches)
     }
 
-    /// The accepted request, restart intent, and receipt, read together.
+    /// The accepted request and restart intent, read together.
     fn request_and_restart(
         &self,
         executor: &(impl CommandExecutor + Sync),
-    ) -> Result<(Option<SuspendRequest>, bool, bool)> {
-        let [request, restart, receipt] = read_wire_batch(
+    ) -> Result<(Option<SuspendRequest>, bool)> {
+        let [request, restart] = read_wire_batch(
             &self.backend,
             &self.session_id,
             &self.root,
-            &[wire::REQUEST, wire::RESTART, wire::RECEIPT],
+            &[wire::REQUEST, wire::RESTART],
             "read suspend request and restart",
             executor,
         )?
@@ -1023,12 +1013,7 @@ impl OriginDeltaSuspend {
         let expected = self.capture_scope();
         let request = decode_wire::<SuspendRequest>(&self.root, wire::REQUEST, request)?
             .filter(|request| request.matches_capture(&expected));
-        Ok((
-            request,
-            restart,
-            decode_wire::<SuspendReceipt>(&self.root, wire::RECEIPT, receipt)?
-                .is_some_and(|r| r.operation == self.operation),
-        ))
+        Ok((request, restart))
     }
 
     /// Wait for the original worker to exit, or for the next progress report.
@@ -1130,7 +1115,7 @@ impl OriginDeltaSuspend {
         let outcome = async {
             let initial_cancelled =
                 executor.cancellation_requested() && !executor.shutdown_interrupted();
-            let (request, restart_recorded, receipt_present) = if initial_cancelled {
+            let (request, restart_recorded) = if initial_cancelled {
                 self.request_and_restart(&cleanup)?
             } else {
                 self.request_and_restart(executor)?
@@ -1139,19 +1124,9 @@ impl OriginDeltaSuspend {
                 !executor.shutdown_interrupted(),
                 "suspend process wait was handed off"
             );
-            let worker = match request {
-                Some(request) => request.worker,
-                None if receipt_present => {
-                    if executor.cancellation_requested()
-                        && !executor.shutdown_interrupted()
-                        && !restart_recorded
-                    {
-                        self.record_restart(&anyhow::anyhow!("suspend was cancelled"), &cleanup)?;
-                    }
-                    return Ok(());
-                }
-                None => bail!("worker did not record the suspend request"),
-            };
+            let worker = request
+                .context("worker did not record the suspend request")?
+                .worker;
             let mut cancellation_recorded = restart_recorded;
             let mut displayed_notice = String::new();
             loop {
@@ -1289,50 +1264,69 @@ impl OriginDeltaSuspend {
             // Quiescence proved the original worker exited. If a worker has since
             // booted in the requested mode, observe it through the existing launch
             // owner, including when the daemon exited before recording readiness.
-            let connection =
-                if !replace_existing && self.live_worker_mode(executor)? == Some(run_mode) {
-                    let pending = crate::database::load_worker_restart(session_id)?;
-                    executor.begin_resumable_work()?;
-                    let result = controller
-                        .observe_started_worker(session_id, executor, restart)
-                        .await;
-                    executor.end_resumable_work("reattach to the retained suspend worker")?;
-                    let connection = result?;
-                    if let Some(pending) = pending {
-                        crate::database::finish_worker_restart(session_id, &pending.operation_id)?;
-                    }
-                    connection
-                } else {
+            let existing_mode = if !replace_existing {
+                executor.begin_resumable_work()?;
+                let probed = (|| {
                     ensure!(
-                        !reattach_only,
-                        "the retained suspend worker exited before reattachment"
+                        !executor.shutdown_interrupted(),
+                        "retained suspend worker probe was handed off"
                     );
-                    const LABEL: &str = "start managed clone suspend worker";
-                    // A draining handoff refuses the swap. Step aside instead of
-                    // failing the accepted suspend: either the handoff closes the
-                    // gate, which interrupts this lifecycle for shutdown and the
-                    // next daemon resumes it from its durable intent, or the drain
-                    // lapses and the swap is admitted.
-                    restart.swap_admission = Some(loop {
-                        match crate::upgrade::activity_unless_draining(LABEL) {
-                            Ok(work) => break work,
-                            Err(_) if crate::upgrade::is_draining() => {
-                                executor.begin_resumable_work()?;
-                                executor.end_resumable_work(LABEL)?;
-                            }
-                            Err(error) => return Err(error),
+                    self.live_worker_mode(executor)
+                })();
+                let readmitted = executor.end_resumable_work("probe retained suspend worker");
+                if executor.shutdown_interrupted() {
+                    readmitted?;
+                    bail!("retained suspend worker probe was handed off");
+                }
+                let mode = probed?;
+                readmitted?;
+                mode
+            } else {
+                None
+            };
+            let connection = if existing_mode == Some(run_mode) {
+                let pending = crate::database::load_worker_restart(session_id)?;
+                executor.begin_resumable_work()?;
+                let result = controller
+                    .observe_started_worker(session_id, executor, restart)
+                    .await;
+                executor.end_resumable_work("reattach to the retained suspend worker")?;
+                let connection = result?;
+                if let Some(pending) = pending {
+                    crate::database::finish_worker_restart(session_id, &pending.operation_id)?;
+                }
+                connection
+            } else {
+                ensure!(
+                    !reattach_only,
+                    "the retained suspend worker exited before reattachment"
+                );
+                const LABEL: &str = "start managed clone suspend worker";
+                // A draining handoff refuses the swap. Step aside instead of
+                // failing the accepted suspend: either the handoff closes the
+                // gate, which interrupts this lifecycle for shutdown and the
+                // next daemon resumes it from its durable intent, or the drain
+                // lapses and the swap is admitted.
+                restart.swap_admission = Some(loop {
+                    match crate::upgrade::activity_unless_draining(LABEL) {
+                        Ok(work) => break work,
+                        Err(_) if crate::upgrade::is_draining() => {
+                            executor.begin_resumable_work()?;
+                            executor.end_resumable_work(LABEL)?;
                         }
-                    });
-                    let result = controller
-                        .restart_worker_with_installed_binary(session_id, executor, restart)
-                        .await;
-                    // The restart releases admission only once the launch succeeds.
-                    // Release it here too (idempotent) so a failed launch never
-                    // waits for a draining handoff that is waiting for this hold.
-                    executor.begin_resumable_work()?;
-                    executor.end_resumable_work("record managed clone suspend worker readiness")?;
-                    result?
-                };
+                        Err(error) => return Err(error),
+                    }
+                });
+                let result = controller
+                    .restart_worker_with_installed_binary(session_id, executor, restart)
+                    .await;
+                // The restart releases admission only once the launch succeeds.
+                // Release it here too (idempotent) so a failed launch never
+                // waits for a draining handoff that is waiting for this hold.
+                executor.begin_resumable_work()?;
+                executor.end_resumable_work("record managed clone suspend worker readiness")?;
+                result?
+            };
             adopt_restarted_checkpoint_relay(admission, session_id, manager, connection).await
         })
     }
@@ -1398,7 +1392,7 @@ mod tests {
     impl CommandExecutor for RemoteShell {
         fn execute(&self, command: &CommandSpec) -> Result<CommandOutput> {
             self.purposes.lock().unwrap().push(command.purpose.clone());
-            if command.purpose == "read cut-checked stop delivery"
+            if command.purpose == format!("read suspend record {}", wire::REQUEST)
                 && self.fail_stop_readback.load(Ordering::SeqCst)
             {
                 anyhow::bail!("source temporarily unreachable");
@@ -2041,140 +2035,86 @@ if [ "$asked" -ge "$(cat "$root/dead_after")" ]; then echo dead; else echo alive
     }
 
     #[test]
-    fn cut_checked_stop_readback_recognizes_request_or_receipt_after_internal_rejection() {
+    fn cut_checked_stop_readback_requires_matching_request() {
         let (_directory, root) = worker_root(1);
         let executor = RemoteShell::default();
-        let rejected = || {
-            anyhow::Error::new(crate::worker_client::RelayRejected(
-                mj_core::relay::RelayProtocolError {
-                    code: mj_core::relay::RelayErrorCode::Internal,
-                    message: "quiesce coordinator stopped".into(),
-                    retryable: false,
-                    detail: None,
-                },
-            ))
-        };
         let mut pending = attempt(&root);
         pending.request_recorded = false;
-        assert!(
-            pending
-                .confirm_cut_checked_stop(rejected(), true, &executor)
-                .is_err()
-        );
-        assert!(!pending.request_recorded);
-        let error = pending
-            .confirm_cut_checked_stop(rejected(), false, &executor)
-            .unwrap_err();
-        assert_eq!(
-            error.downcast_ref::<LifecycleFailureReason>(),
-            Some(&LifecycleFailureReason::SuspendPending)
-        );
-
-        record_request(&root);
-        executor.fail_stop_readback.store(true, Ordering::SeqCst);
-        let error = pending
-            .confirm_cut_checked_stop(anyhow::anyhow!("lost quiescence reply"), false, &executor)
-            .unwrap_err();
-        assert_eq!(
-            error.downcast_ref::<LifecycleFailureReason>(),
-            Some(&LifecycleFailureReason::SuspendPending)
-        );
-        assert!(!pending.request_recorded);
-        executor.fail_stop_readback.store(false, Ordering::SeqCst);
-        pending.operation = "other-operation".into();
-        assert!(
-            pending
-                .confirm_cut_checked_stop(rejected(), true, &executor)
-                .is_err()
-        );
-        assert!(!pending.request_recorded);
-        pending.operation = OPERATION.into();
-        pending
-            .confirm_cut_checked_stop(rejected(), false, &executor)
-            .unwrap();
-        assert!(pending.request_recorded);
-
-        std::fs::remove_file(Path::new(&root).join(wire::REQUEST)).unwrap();
-        std::fs::write(
-            Path::new(&root).join(wire::RECEIPT),
-            serde_json::to_vec(&SuspendReceipt {
+        wire::write(
+            Path::new(&root),
+            wire::RECEIPT,
+            &SuspendReceipt {
                 operation: OPERATION.into(),
                 error: None,
-            })
-            .unwrap(),
+            },
         )
         .unwrap();
-        pending.request_recorded = false;
-        pending
-            .confirm_cut_checked_stop(rejected(), false, &executor)
-            .unwrap();
-        assert!(pending.request_recorded);
-
-        std::fs::write(Path::new(&root).join(wire::RECEIPT), b"invalid JSON").unwrap();
+        let closed = pending
+            .confirm_cut_checked_stop(anyhow::anyhow!("refused"), true, &executor)
+            .unwrap_err();
+        assert!(closed.downcast_ref::<LifecycleFailureReason>().is_none());
+        let open = pending
+            .confirm_cut_checked_stop(anyhow::anyhow!("refused"), false, &executor)
+            .unwrap_err();
+        assert_eq!(
+            open.downcast_ref::<LifecycleFailureReason>(),
+            Some(&LifecycleFailureReason::SuspendPending)
+        );
+        assert!(!pending.request_recorded);
+        record_request(&root);
+        let path = Path::new(&root).join(wire::REQUEST);
+        let mut request: SuspendRequest =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        request.checkout = "/other".into();
+        std::fs::write(&path, serde_json::to_vec(&request).unwrap()).unwrap();
+        let mismatch = pending
+            .confirm_cut_checked_stop(anyhow::anyhow!("refused"), true, &executor)
+            .unwrap_err();
+        assert_eq!(
+            mismatch.downcast_ref::<LifecycleFailureReason>(),
+            Some(&LifecycleFailureReason::SuspendPending)
+        );
+        record_request(&root);
+        executor.fail_stop_readback.store(true, Ordering::SeqCst);
         let unreadable = pending
-            .confirm_cut_checked_stop(rejected(), true, &executor)
+            .confirm_cut_checked_stop(anyhow::anyhow!("refused"), true, &executor)
             .unwrap_err();
         assert_eq!(
             unreadable.downcast_ref::<LifecycleFailureReason>(),
             Some(&LifecycleFailureReason::SuspendPending)
         );
+        executor.fail_stop_readback.store(false, Ordering::SeqCst);
+        pending
+            .confirm_cut_checked_stop(anyhow::anyhow!("lost reply"), false, &executor)
+            .unwrap();
+        assert!(pending.request_recorded);
     }
 
     #[tokio::test]
-    async fn receipt_only_cut_checked_stop_settles_and_preserves_cancellation() {
-        for mode in ["receipt", "cancelled", "both", "mismatch", "missing"] {
-            let (_directory, root) = worker_root(1);
-            let executor = RemoteShell::default();
-            let mut attempt = attempt(&root);
-            attempt.request_recorded = false;
-            if mode != "missing" {
-                wire::write(
-                    Path::new(&root),
-                    wire::RECEIPT,
-                    &SuspendReceipt {
-                        operation: if mode == "mismatch" {
-                            "other"
-                        } else {
-                            OPERATION
-                        }
-                        .into(),
-                        error: None,
-                    },
-                )
-                .unwrap();
-            }
-            if mode == "both" {
-                record_request(&root);
-            }
-            if mode == "receipt" || mode == "cancelled" || mode == "both" {
-                attempt
-                    .confirm_cut_checked_stop(anyhow::anyhow!("lost reply"), true, &executor)
-                    .unwrap();
-                if mode == "cancelled" {
-                    executor.cancelled.store(true, Ordering::SeqCst);
-                }
-                attempt.wait_for_stop(&executor).await.unwrap();
-                assert_eq!(executor.count("read suspend request and restart"), 1);
-                assert_eq!(
-                    executor.count("wait for suspend worker exit"),
-                    usize::from(mode == "both")
-                );
-                let restart: Option<SuspendReceipt> =
-                    wire::read(Path::new(&root), wire::RESTART).unwrap();
-                assert_eq!(restart.is_some(), mode == "cancelled");
-                if let Some(restart) = restart {
-                    assert_eq!(restart.operation, OPERATION);
-                    assert!(restart.error.is_some());
-                }
-            } else {
-                let error = attempt.wait_for_stop(&executor).await.unwrap_err();
-                assert_eq!(
-                    error.downcast_ref::<LifecycleFailureReason>(),
-                    Some(&LifecycleFailureReason::SuspendPending)
-                );
-                assert_eq!(executor.count("read suspend request and restart"), 1);
-            }
-        }
+    async fn receipt_without_request_never_bypasses_worker_exit_wait() {
+        let (_directory, root) = worker_root(2);
+        let executor = RemoteShell::default();
+        let attempt = attempt(&root);
+        wire::write(
+            Path::new(&root),
+            wire::RECEIPT,
+            &SuspendReceipt {
+                operation: OPERATION.into(),
+                error: None,
+            },
+        )
+        .unwrap();
+        let error = attempt.wait_for_stop(&executor).await.unwrap_err();
+        assert_eq!(
+            error.downcast_ref::<LifecycleFailureReason>(),
+            Some(&LifecycleFailureReason::SuspendPending)
+        );
+        assert!(format!("{error:#}").contains("worker did not record the suspend request"));
+        assert_eq!(executor.count("wait for suspend worker exit"), 0);
+        record_request(&root);
+        attempt.wait_for_stop(&executor).await.unwrap();
+        assert!(asked(&root) >= 2);
+        assert!(executor.count("wait for suspend worker exit") >= 1);
     }
 
     fn asked(root: &str) -> u32 {

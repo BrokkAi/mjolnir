@@ -461,8 +461,7 @@ impl Model for Cut {
                     } else {
                         recover_unsealed_source_stop(
                             !s.barrier_open || self.0 == Mutant::RestoreWithOpenBarrier,
-                            (s.request_recorded || s.receipt)
-                                && self.0 != Mutant::RestoreWithRecordedStop,
+                            s.request_recorded && self.0 != Mutant::RestoreWithRecordedStop,
                             s.checkpoint_only,
                             !s.source && !(self.0 == Mutant::RefuseDeadCancelled && s.cancel_used),
                         )

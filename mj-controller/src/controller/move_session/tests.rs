@@ -4766,7 +4766,6 @@ async fn recover_move_source_stop_fences_pending_worker_quiescence() {
             "reject",
             "stays_open",
             "pre_request",
-            "pre_receipt",
             "non_origin_checkpoint_only",
             "retry_stale",
             "running_failed",
@@ -5134,10 +5133,7 @@ async fn recover_move_source_stop_fences_pending_worker_quiescence() {
         )
         .unwrap();
     }
-    if matches!(
-        mode.as_str(),
-        "pre_receipt" | "recorded_failed" | "recorded_cancelled"
-    ) {
+    if matches!(mode.as_str(), "recorded_failed" | "recorded_cancelled") {
         wire::write(
             &root,
             wire::RECEIPT,
@@ -5514,14 +5510,22 @@ async fn recover_move_source_stop_fences_pending_worker_quiescence() {
         if mode == "stays_open" {
             assert!(format!("{error:#}").contains("could not confirm cut barrier closed"));
         }
-        assert_eq!(controller.state.sessions[id].state, SessionState::Closing);
+        assert_eq!(
+            controller.state.sessions[id].state,
+            SessionState::Closing,
+            "mode={mode}"
+        );
     } else {
         result.unwrap();
         if mode == "empty" {
             assert_eq!(controller.state.sessions[id].state, SessionState::Running);
             assert!(!root.join(wire::ACCEPTED).exists());
         } else {
-            assert_eq!(controller.state.sessions[id].state, SessionState::Closing);
+            assert_eq!(
+                controller.state.sessions[id].state,
+                SessionState::Closing,
+                "mode={mode}"
+            );
             assert!(root.join(wire::ACCEPTED).exists());
         }
     }
@@ -5596,7 +5600,7 @@ async fn source_stop_remote_probe_case(name: &str, restart: bool) {
     const CHILD: &str = "MJ_TEST_MOVE_REMOTE_PROBE_CHILD";
     if std::env::var_os(CHILD).is_none() {
         for mode in if restart {
-            vec!["origin"]
+            vec!["origin", "liveness"]
         } else {
             vec!["origin", "non_origin"]
         } {
@@ -5615,6 +5619,8 @@ async fn source_stop_remote_probe_case(name: &str, restart: bool) {
         applies: AtomicUsize,
         loads: AtomicUsize,
         origin: bool,
+        liveness_mode: bool,
+        liveness: AtomicUsize,
         checkout: PathBuf,
     }
     fn frame(name: &str, value: &str, status: u8) -> String {
@@ -5637,7 +5643,7 @@ async fn source_stop_remote_probe_case(name: &str, restart: bool) {
                         frame("accepted", "", 44) + &frame("origin0", "", 1)
                     }
                 }
-                "read suspend acceptance, request and receipt" => {
+                "read suspend acceptance and request" => {
                     assert!(
                         self.active.load(Ordering::SeqCst),
                         "remote wire load held admission"
@@ -5658,7 +5664,14 @@ async fn source_stop_remote_probe_case(name: &str, restart: bool) {
                             &serde_json::to_string(&request)?,
                             0,
                         )
-                        + &frame(mj_core::worker_suspend::RECEIPT, "", 44)
+                }
+                "probe Mjolnir worker daemon liveness" if self.liveness_mode => {
+                    assert!(
+                        self.active.load(Ordering::SeqCst),
+                        "liveness probe held admission"
+                    );
+                    self.liveness.fetch_add(1, Ordering::SeqCst);
+                    "dead\n".into()
                 }
                 _ => anyhow::bail!("non-origin fallback reached: {}", command.purpose),
             };
@@ -5691,15 +5704,20 @@ async fn source_stop_remote_probe_case(name: &str, restart: bool) {
         }
         fn end_resumable_work(&self, _: &'static str) -> anyhow::Result<()> {
             assert!(self.active.swap(false, Ordering::SeqCst));
-            self.ended.fetch_add(1, Ordering::SeqCst);
-            anyhow::ensure!(!self.origin, "injected readmission refusal");
+            let ended = self.ended.fetch_add(1, Ordering::SeqCst) + 1;
+            anyhow::ensure!(
+                !self.origin || (self.liveness_mode && ended == 1),
+                "injected readmission refusal"
+            );
             Ok(())
         }
         fn pause_deadline(&self) -> crate::targets::DeadlinePause {
             crate::targets::DeadlinePause::none()
         }
     }
-    let origin = std::env::var(CHILD).unwrap() == "origin";
+    let mode = std::env::var(CHILD).unwrap();
+    let liveness_mode = mode == "liveness";
+    let origin = mode != "non_origin";
     let _writer = crate::database::install_isolated_test_writer();
     let (mut controller, channels, _) =
         close_cut_controller_with(SessionState::Closing, false).await;
@@ -5748,6 +5766,8 @@ async fn source_stop_remote_probe_case(name: &str, restart: bool) {
         applies: AtomicUsize::new(0),
         loads: AtomicUsize::new(0),
         origin,
+        liveness_mode,
+        liveness: AtomicUsize::new(0),
         checkout,
     };
     let result = if restart {
@@ -5771,7 +5791,13 @@ async fn source_stop_remote_probe_case(name: &str, restart: bool) {
         probe.begun.load(Ordering::SeqCst),
         probe.ended.load(Ordering::SeqCst)
     );
-    assert!(probe.begun.load(Ordering::SeqCst) >= 1);
+    if liveness_mode {
+        assert_eq!(probe.liveness.load(Ordering::SeqCst), 1);
+        assert_eq!(probe.begun.load(Ordering::SeqCst), 2);
+        assert_eq!(probe.ended.load(Ordering::SeqCst), 2);
+    } else {
+        assert!(probe.begun.load(Ordering::SeqCst) >= 1);
+    }
     assert!(!probe.active.load(Ordering::SeqCst));
     if origin {
         assert_eq!(controller.state.sessions[id].state, SessionState::Closing);

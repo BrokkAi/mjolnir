@@ -7637,11 +7637,11 @@ async fn ssh_bare_origin_delta_quiescence_routes_all_wire_and_process_ops_throug
 
     fake.files.lock().unwrap().remove(wire::REQUEST);
     let reloaded = OriginDeltaSuspend::load(&controller, session_id, &fake).unwrap();
-    assert!(reloaded.request_recorded());
+    assert!(!reloaded.request_recorded());
     persisted.operation = "older-suspend".into();
     store_request(&persisted);
     let reloaded = OriginDeltaSuspend::load(&controller, session_id, &fake).unwrap();
-    assert!(reloaded.request_recorded());
+    assert!(!reloaded.request_recorded());
     fake.files.lock().unwrap().remove(wire::RECEIPT);
     let reloaded = OriginDeltaSuspend::load(&controller, session_id, &fake).unwrap();
     assert!(!reloaded.request_recorded());
@@ -7848,7 +7848,7 @@ async fn ssh_bare_origin_delta_quiescence_routes_all_wire_and_process_ops_throug
     let manager = crate::session_manager::spawn_session_manager().unwrap();
     let admission = crate::controller::test_support::session_admission(session_id);
     for (worker_alive, command, lose_stop_reply) in [
-        (false, "read suspend acceptance, request and receipt", false),
+        (false, "read suspend acceptance and request", false),
         (true, READ_REQUEST, true),
         (true, "wait for suspend worker exit", false),
         (false, "probe Mjolnir worker daemon liveness", false),
@@ -7933,7 +7933,7 @@ async fn ssh_bare_origin_delta_quiescence_routes_all_wire_and_process_ops_throug
             assert_eq!(recorded, &serde_json::to_vec(&request).unwrap());
         } else {
             assert!(
-                command == "read suspend acceptance, request and receipt" && !lose_stop_reply,
+                command == "read suspend acceptance and request" && !lose_stop_reply,
                 "the recorded stop disappeared during {command}"
             );
         }
