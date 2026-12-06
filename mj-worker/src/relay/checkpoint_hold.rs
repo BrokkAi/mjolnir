@@ -371,6 +371,11 @@ impl DurableRelay {
                 .keys()
                 .map(|id| format!("terminal:{id}")),
         );
+        current.extend(
+            self.active_monitors
+                .keys()
+                .map(|id| format!("monitor:{id}")),
+        );
         current
     }
 

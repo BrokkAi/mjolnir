@@ -3667,16 +3667,27 @@ impl DurableRelay {
         task_id: String,
         description: String,
     ) -> Result<bool> {
+        anyhow::ensure!(!self.is_quiesced(), "relay session is quiescing");
         if self.snapshot.checkpoint_barrier.is_some() || self.pending_checkpoint_barrier() {
             return Ok(false);
         }
-        self.active_monitors.insert(
-            task_id,
+        let previous_work = self.known_background_work.clone();
+        let previous = self.active_monitors.insert(
+            task_id.clone(),
             ActiveMonitor {
                 description,
                 cancelled: false,
             },
         );
+        if let Err(error) = self.note_background_work() {
+            if let Some(previous) = previous {
+                self.active_monitors.insert(task_id, previous);
+            } else {
+                self.active_monitors.remove(&task_id);
+            }
+            self.known_background_work = previous_work;
+            return Err(error);
+        }
         Ok(true)
     }
     pub(crate) fn cancel_monitor(&mut self, task_id: &str) -> bool {

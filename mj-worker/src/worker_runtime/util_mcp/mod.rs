@@ -46,6 +46,13 @@ struct Service {
     dispatch: mpsc::Sender<()>,
     cancel: CancellationToken,
     monitors: Mutex<BTreeMap<String, monitor::Monitor>>,
+    #[cfg(test)]
+    monitor_before_spawn: Mutex<
+        Option<(
+            tokio::sync::oneshot::Sender<()>,
+            std::sync::mpsc::Receiver<()>,
+        )>,
+    >,
     jobs: Mutex<BTreeMap<String, cron::Job>>,
     wakeup: Mutex<Option<(u64, JoinHandle<()>)>>,
     fetch_cache: web_fetch::FetchCache,
@@ -99,14 +106,7 @@ impl Service {
                 Ok(serde_json::from_str(&result.message).unwrap_or(Value::String(result.message)))
             }
             "web_fetch" => web_fetch::fetch(&self.fetch_cache, a).await,
-            "monitor" => {
-                let _guard = self
-                    .relay
-                    .mutation_gate
-                    .try_enter()
-                    .context("relay session is quiescing")?;
-                monitor::start(self, a)
-            }
+            "monitor" => monitor::start(self, a),
             "monitor_stop" => monitor::stop(self, &required(&a, "task_id")?).await,
             "monitor_list" => Ok(monitor::list(self)),
             "cron_create" => cron::create(self, a).await,
@@ -340,6 +340,8 @@ fn start_service(
         dispatch: dispatch_wake,
         cancel: CancellationToken::new(),
         monitors: Mutex::new(BTreeMap::new()),
+        #[cfg(test)]
+        monitor_before_spawn: Mutex::new(None),
         jobs: Mutex::new(BTreeMap::new()),
         wakeup: Mutex::new(None),
         fetch_cache: web_fetch::FetchCache::default(),
