@@ -684,10 +684,37 @@ impl DurableRelay {
         &mut self,
         resume_id: u64,
         goal: Option<mj_core::goal::GoalSnapshot>,
-    ) {
+    ) -> Result<()> {
+        anyhow::ensure!(!self.is_quiesced(), "relay session is quiescing");
         let goal = goal.or_else(|| self.snapshot.goal.snapshot.clone());
         self.pending_native_resumes
             .push(PendingNativeResume { resume_id, goal });
+        if let Err(error) = self.spoil_checkpoint_cut() {
+            self.pending_native_resumes.pop();
+            return Err(error);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn has_pending_goal_resume(&self) -> bool {
+        !self.pending_native_resumes.is_empty()
+            || self.snapshot.dispatches.values().any(|dispatch| {
+                matches!(
+                    dispatch.command,
+                    RelayCommand::GoalControl {
+                        action: mj_core::goal::GoalControlAction::Resume
+                    }
+                ) && matches!(
+                    dispatch.state,
+                    RelayDispatchState::Pending | RelayDispatchState::InFlight
+                )
+            })
+    }
+
+    pub(crate) fn has_in_flight_work_reservation(&self) -> bool {
+        self.has_pending_goal_resume()
+            || self.snapshot.clear_context_in_progress()
+            || self.configuration_dispatch_in_progress()
     }
 
     #[cfg(any(unix, test))]
@@ -717,19 +744,7 @@ impl DurableRelay {
         if self.snapshot.clear_context_in_progress() {
             blockers.push("the worker's context reset (/clear) to finish".into());
         }
-        if !self.pending_native_resumes.is_empty()
-            || self.snapshot.dispatches.values().any(|dispatch| {
-                matches!(
-                    dispatch.command,
-                    RelayCommand::GoalControl {
-                        action: mj_core::goal::GoalControlAction::Resume
-                    }
-                ) && matches!(
-                    dispatch.state,
-                    RelayDispatchState::Pending | RelayDispatchState::InFlight
-                )
-            })
-        {
+        if self.has_pending_goal_resume() {
             blockers.push("the accepted native goal resume to finish".into());
         }
         if self.configuration_dispatch_in_progress() {

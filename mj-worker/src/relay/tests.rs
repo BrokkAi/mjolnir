@@ -12825,14 +12825,16 @@ fn adoption_cut_waits_for_unledgered_native_resume_until_its_turn_ends() {
         );
         relay.claim_pending_user_shell_commands_up_to(1).unwrap();
     });
-    relay.write_blocking(move |relay| {
-        relay.native_goal_resume_sent(1, Some(
+    relay
+        .write_blocking(move |relay| {
+            relay.native_goal_resume_sent(1, Some(
         serde_json::from_value(
             serde_json::json!({"objective":"resume this goal", "createdAt":1, "status":"paused"}),
         )
         .unwrap(),
     ))
-    });
+        })
+        .unwrap();
     let mut cut = relay.write_blocking(move |relay| relay.reserve_live_baseline());
     assert!(cut.try_recv().is_err());
     assert!(relay.read_blocking(|relay| {
@@ -12909,7 +12911,9 @@ fn adoption_cut_waits_for_unledgered_native_resume_until_its_turn_ends() {
     assert!(cut.try_recv().unwrap().is_ok());
     // A local request error/timeout is not proof of rejection. A later goal
     // clear is authoritative and supersedes the already-sent resume.
-    relay.write_blocking(move |relay| relay.native_goal_resume_sent(2, None));
+    relay
+        .write_blocking(move |relay| relay.native_goal_resume_sent(2, None))
+        .unwrap();
     let mut rejected_cut = relay.write_blocking(move |relay| relay.reserve_live_baseline());
     assert!(rejected_cut.try_recv().is_err());
     // Hard-won: 1f0ee89: arrival after a marker did not tie idle to that resume.
@@ -12942,7 +12946,9 @@ fn adoption_cut_waits_for_unledgered_native_resume_until_its_turn_ends() {
         .unwrap();
     assert!(rejected_cut.try_recv().unwrap().is_ok());
     // Hard-won: 282a657: an explicit clear could not retire a resume with no known goal.
-    relay.write_blocking(move |relay| relay.native_goal_resume_sent(20, None));
+    relay
+        .write_blocking(move |relay| relay.native_goal_resume_sent(20, None))
+        .unwrap();
     assert!(relay.read_blocking(|relay| relay.pending_native_resumes[0].goal.is_none()));
     let mut unknown_cut = relay.write_blocking(move |relay| relay.reserve_live_baseline());
     relay
@@ -12965,24 +12971,30 @@ fn adoption_cut_waits_for_unledgered_native_resume_until_its_turn_ends() {
         .unwrap();
     assert!(unknown_cut.try_recv().unwrap().is_ok());
     // Hard-won: 655be2b: a definitive refusal must not retire another request.
-    relay.write_blocking(move |relay| relay.native_goal_resume_sent(3, None));
-    relay.write_blocking(move |relay| relay.native_goal_resume_sent(4, None));
+    relay
+        .write_blocking(move |relay| relay.native_goal_resume_sent(3, None))
+        .unwrap();
+    relay
+        .write_blocking(move |relay| relay.native_goal_resume_sent(4, None))
+        .unwrap();
     let mut refused_cut = relay.write_blocking(move |relay| relay.reserve_live_baseline());
     relay.write_blocking(move |relay| relay.native_goal_resume_rejected(3));
     assert!(refused_cut.try_recv().is_err());
     relay.write_blocking(move |relay| relay.native_goal_resume_rejected(4));
     assert!(refused_cut.try_recv().unwrap().is_ok());
-    relay.write_blocking(move |relay| {
-        relay.native_goal_resume_sent(
-            6,
-            Some(
-                serde_json::from_value(serde_json::json!({
-                    "objective":"new goal", "createdAt":2, "status":"paused"
-                }))
-                .unwrap(),
-            ),
-        )
-    });
+    relay
+        .write_blocking(move |relay| {
+            relay.native_goal_resume_sent(
+                6,
+                Some(
+                    serde_json::from_value(serde_json::json!({
+                        "objective":"new goal", "createdAt":2, "status":"paused"
+                    }))
+                    .unwrap(),
+                ),
+            )
+        })
+        .unwrap();
     relay.write_blocking(move |relay| relay.record_session_update(serde_json::from_value(serde_json::json!({
         "sessionUpdate":"session_info_update", "_meta":{"goal":{"objective":"new goal", "createdAt":2, "status":"paused"}}
     })).unwrap())).unwrap();
@@ -12992,7 +13004,9 @@ fn adoption_cut_waits_for_unledgered_native_resume_until_its_turn_ends() {
         "sessionUpdate":"session_info_update", "_meta":{"goal":{"objective":"new goal", "createdAt":2, "status":"complete"}}
     })).unwrap())).unwrap();
     assert!(deactivated_cut.try_recv().unwrap().is_ok());
-    relay.write_blocking(move |relay| relay.native_goal_resume_sent(5, None));
+    relay
+        .write_blocking(move |relay| relay.native_goal_resume_sent(5, None))
+        .unwrap();
     let mut exited_cut = relay.write_blocking(move |relay| relay.reserve_live_baseline());
     assert!(exited_cut.try_recv().is_err());
     relay
@@ -13112,7 +13126,7 @@ fn clear_bridge_retirement_releases_resumes_before_success_or_rollback() {
             relay.write_blocking(|state| {
                 submit_relay(state, "clear-request", RelayCommand::ClearContext);
                 assert_eq!(state.claim_pending_commands(true).unwrap().len(), 1);
-                state.native_goal_resume_sent(1, None);
+                state.native_goal_resume_sent(1, None).unwrap();
             });
             let mut cut = relay.write_blocking(move |relay| relay.reserve_live_baseline());
             assert!(cut.try_recv().is_err());
@@ -13130,7 +13144,9 @@ fn clear_bridge_retirement_releases_resumes_before_success_or_rollback() {
             // Retiring the old bridge must not retire a later bridge's work
             // when either outcome of the clear is subsequently applied.
             if replacement_has_resume {
-                relay.write_blocking(move |relay| relay.native_goal_resume_sent(2, None));
+                relay
+                    .write_blocking(move |relay| relay.native_goal_resume_sent(2, None))
+                    .unwrap();
             }
             assert!(cut.try_recv().is_err());
             crate::worker_runtime::record_runtime_event(

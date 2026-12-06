@@ -2071,7 +2071,7 @@ fn record_runtime_event_locked(
             goal,
             applied,
         } => {
-            relay.native_goal_resume_sent(resume_id, goal);
+            relay.native_goal_resume_sent(resume_id, goal)?;
             applied.acknowledge();
         }
         RuntimeEvent::NativeGoalResumeRejected { resume_id } => {

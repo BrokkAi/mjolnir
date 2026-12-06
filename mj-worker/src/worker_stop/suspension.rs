@@ -224,7 +224,18 @@ fn publish_request(
         match wire::read::<SuspendRequest>(root, wire::REQUEST) {
             Ok(None) => set_quiesced(false),
             Ok(Some(other)) if other.worker != request.worker => set_quiesced(false),
-            Ok(Some(durable)) => *durable_request = Some(durable),
+            Ok(Some(durable)) => {
+                let scope = SuspendCapture {
+                    operation: durable.operation.clone(),
+                    checkout: durable.checkout.clone(),
+                    child_sessions: durable.child_sessions.clone(),
+                };
+                if durable.operation == request.operation
+                    && scope.matches_scope(&request.checkout, &request.child_sessions)
+                {
+                    *durable_request = Some(durable);
+                }
+            }
             Err(_) => {}
         }
         return Err(error);
@@ -476,7 +487,14 @@ pub async fn finish(
             checkout: request.checkout,
             child_sessions: request.child_sessions,
         };
-        let outcome = terminate_session_processes(&root, &session_id, &capture, true);
+        let outcome = wire::validate_accepted_scope(
+            &root,
+            &capture.operation,
+            &capture.checkout,
+            &capture.child_sessions,
+            false,
+        )
+        .and_then(|()| terminate_session_processes(&root, &session_id, &capture, true));
         let error = match (
             relay_flush_error,
             outcome.err().map(|error| format!("{error:#}")),
@@ -546,7 +564,14 @@ mod publication_tests {
 
     #[test]
     fn quiescence_publication_error_uses_only_the_readable_durable_request() {
-        for scenario in ["attempted", "different", "unreadable", "absent"] {
+        for scenario in [
+            "attempted",
+            "different",
+            "checkout",
+            "children",
+            "unreadable",
+            "absent",
+        ] {
             let root = tempfile::tempdir().unwrap();
             let request = SuspendRequest {
                 operation: "attempted".into(),
@@ -568,6 +593,16 @@ mod publication_tests {
                             other.operation = "other".into();
                             wire::write(root, wire::REQUEST, &other)?;
                         }
+                        "checkout" => {
+                            let mut other = request.clone();
+                            other.checkout = root.join("different");
+                            wire::write(root, wire::REQUEST, &other)?;
+                        }
+                        "children" => {
+                            let mut other = request.clone();
+                            other.child_sessions.push("different".into());
+                            wire::write(root, wire::REQUEST, &other)?;
+                        }
                         "unreadable" => std::fs::write(root.join(wire::REQUEST), b"not json")?,
                         "absent" => {}
                         _ => unreachable!(),
@@ -584,11 +619,93 @@ mod publication_tests {
                 durable.map(|value| value.0.operation.as_str()),
                 match scenario {
                     "attempted" => Some("attempted"),
-                    "different" => Some("other"),
                     _ => None,
                 }
             );
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn spawn_marked_child(session_id: &str) -> std::process::Child {
+        use std::io::Read;
+        use std::process::Stdio;
+
+        let mut child = std::process::Command::new("sh")
+            .args(["-c", "printf x; read x"])
+            .env("MJ_SESSION_ID", session_id)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut ready = [0];
+        child
+            .stdout
+            .as_mut()
+            .unwrap()
+            .read_exact(&mut ready)
+            .unwrap();
+        assert_eq!(ready, [b'x']);
+        child
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn suspension_finish_refuses_mismatched_scope_and_preserves_child() {
+        const CHILD: &str = "MJ_TEST_SUSPENSION_FINISH_SCOPE";
+        if std::env::var_os(CHILD).is_none() {
+            let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+            command.args(["--exact", "worker_stop::suspension::publication_tests::suspension_finish_refuses_mismatched_scope_and_preserves_child", "--nocapture"]).env(CHILD, "1");
+            let output = mj_core::subprocess::run_with_input(&mut command, &[]).unwrap();
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        }
+        let root = tempfile::tempdir().unwrap();
+        let unrelated = mj_core::state::new_session_id().unwrap();
+        let accepted = SuspendCapture {
+            operation: "operation".into(),
+            checkout: root.path().into(),
+            child_sessions: vec!["accepted-child".into()],
+        };
+        wire::write(root.path(), wire::ACCEPTED, &accepted).unwrap();
+        let mut child = spawn_marked_child(&unrelated);
+        let marked = marked_process(child.id(), &unrelated);
+        let request = SuspendRequest {
+            operation: "operation".into(),
+            worker: WorkerIdentity {
+                pid: std::process::id(),
+                start: 1,
+            },
+            checkout: root.path().into(),
+            child_sessions: vec![unrelated],
+        };
+        let result = finish(
+            root.path().into(),
+            "test-parent".into(),
+            request,
+            Some("flush failed".into()),
+        )
+        .await;
+        let alive = child.try_wait().unwrap().is_none();
+        if alive {
+            child.kill().unwrap();
+        }
+        child.wait().unwrap();
+        result.unwrap();
+        let receipt: SuspendReceipt = wire::read(root.path(), wire::RECEIPT).unwrap().unwrap();
+        let error = receipt.error.unwrap();
+        assert!(
+            marked && alive,
+            "scope refusal must preserve the marked child"
+        );
+        assert!(
+            error.contains("flush failed")
+                && error.contains("suspend scope does not match acceptance"),
+            "{error}"
+        );
     }
 
     #[cfg(target_os = "linux")]
@@ -602,11 +719,7 @@ mod publication_tests {
             child_sessions: vec!["accepted-child".into()],
         };
         wire::write(root.path(), wire::ACCEPTED, &accepted).unwrap();
-        let mut child = std::process::Command::new("sleep")
-            .arg("60")
-            .env("MJ_SESSION_ID", &unrelated)
-            .spawn()
-            .unwrap();
+        let mut child = spawn_marked_child(&unrelated);
         let marked = marked_process(child.id(), &unrelated);
         let mut wrong = accepted;
         wrong.child_sessions = vec![unrelated];

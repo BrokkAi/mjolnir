@@ -144,6 +144,9 @@ impl DurableRelay {
         if !self.at_checkpoint_cut(barrier_command_id, expected) {
             return Some("close does not match the current checkpoint cut");
         }
+        if self.has_in_flight_work_reservation() {
+            return Some("in-flight session work started after the checkpoint cut");
+        }
         (self.cut_spoiled_for.as_deref() == self.snapshot.checkpoint_barrier.as_deref()).then_some(
             "background work started after the checkpoint cut or checkpoint state changed",
         )
