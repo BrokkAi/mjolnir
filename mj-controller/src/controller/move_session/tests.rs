@@ -5778,3 +5778,125 @@ async fn source_stop_remote_probe_case(name: &str, restart: bool) {
     }
     channels.shutdown.shutdown().await.unwrap();
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn legacy_cancelled_source_stop_settles_dead_and_live_workers() {
+    use crate::controller::checkpoint::stand_in::{LATCH_RELAY_SESSION, close_cut_controller_with};
+    use crate::controller::test_support::{IsolatedTest, session_admission, test_name};
+    use crate::targets::ProcessExecutor;
+    const CHILD: &str = "MJ_TEST_LEGACY_CANCELLED_SOURCE";
+    if std::env::var_os(CHILD).is_none() {
+        for mode in ["dead", "live"] {
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path().join("data/workers").join(LATCH_RELAY_SESSION);
+            let test = IsolatedTest::new(test_name(
+                module_path!(),
+                "legacy_cancelled_source_stop_settles_dead_and_live_workers",
+            ))
+            .env(CHILD, mode)
+            .env("MJ_TEST_MOVE_RECOVERY_MODE", "legacy_disconnect")
+            .env("MJ_TEST_MOVE_RECOVERY_WIRE_ROOT", &root)
+            .env(
+                "MJ_TEST_LATCH_RELAY_MAX_PROTOCOL",
+                mj_core::relay::RELAY_PROTOCOL_VERSION.to_string(),
+            )
+            .isolated_store(dir.path());
+            test.run();
+        }
+        return;
+    }
+    let dead = std::env::var(CHILD).unwrap() == "dead";
+    let _writer = crate::database::install_isolated_test_writer();
+    if !dead {
+        let relay_root = PathBuf::from(std::env::var_os("MJ_DATA_DIR").unwrap()).join("relay");
+        std::fs::create_dir_all(&relay_root).unwrap();
+        std::fs::write(relay_root.join("test-native-not-ready"), b"not ready").unwrap();
+    }
+    let (mut controller, channels, handle) =
+        close_cut_controller_with(SessionState::Closing, false).await;
+    let id = LATCH_RELAY_SESSION;
+    let root = PathBuf::from(std::env::var_os("MJ_TEST_MOVE_RECOVERY_WIRE_ROOT").unwrap());
+    std::fs::create_dir_all(&root).unwrap();
+    let checkout = root.join("plain-checkout");
+    std::fs::create_dir_all(&checkout).unwrap();
+    let session = controller.state.sessions.get_mut(id).unwrap();
+    session.project_directory = Some(checkout);
+    session.managed_worktree = None;
+    session.checkpoint = None;
+    crate::database::save_lifecycle_session(session).unwrap();
+    let mut operation = super::test_fixtures::source_recovery_operation(session);
+    operation.cancellation_requested = true;
+    operation.checkpoint = None;
+    assert!(!operation.in_place && operation.retains_source_environment());
+    crate::database::save_move_operation(&operation).unwrap();
+    assert!(
+        crate::database::load_suspend_generation(id)
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        !super::super::lifecycle::origin_delta::OriginDeltaSuspend::applies(
+            &controller,
+            id,
+            &ProcessExecutor
+        )
+        .unwrap()
+    );
+    if dead {
+        mj_core::test_hooks::install_fake_worker(
+            &root,
+            "hel",
+            "case \"$1 $2\" in 'worker liveness') echo dead;; *) exit 1;; esac",
+        );
+        std::fs::write(root.join("test-arm-disconnect"), b"armed").unwrap();
+    }
+    let admission = session_admission(id);
+    if !dead {
+        let mut lease = handle.lease_connection(&admission).await.unwrap();
+        let snapshot = lease.connection_mut().sync().await.unwrap();
+        assert!(!snapshot.operational.native_session_is_ready());
+        lease.release();
+    }
+    let outcome = tokio::time::timeout(
+        std::time::Duration::from_secs(20),
+        controller.recover_move_managed_controlled(
+            &admission,
+            operation,
+            &ProcessExecutor,
+            &channels.control,
+        ),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(outcome.outcome, "cancelled", "{outcome:?}");
+    let saved = crate::database::load_move_operation(id).unwrap().unwrap();
+    assert_eq!(saved.phase, MovePhase::Cancelled);
+    let session = crate::database::load_state().unwrap().sessions[id].clone();
+    assert_eq!(
+        session.state,
+        if dead {
+            SessionState::Error
+        } else {
+            SessionState::Running
+        }
+    );
+    if dead {
+        assert!(saved.recovery_session.is_some());
+    }
+    assert!(
+        !mj_core::state::source_cut_machine::move_awaits_source_stop_reconciliation(
+            saved.in_place,
+            saved.phase,
+            saved.queue_admission_started,
+            session.state,
+            saved.recovery_session.is_some(),
+            saved.checkpoint.is_some(),
+            crate::database::load_suspend_generation(id)
+                .unwrap()
+                .is_some(),
+        )
+    );
+    channels.shutdown.shutdown().await.unwrap();
+}

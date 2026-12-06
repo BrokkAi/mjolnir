@@ -258,6 +258,9 @@ impl LatchRelayState {
                 .unwrap();
             self.configured = true;
         }
+        if root.join("test-native-not-ready").exists() {
+            relay.set_acp_ready(false);
+        }
         if matches!(
             &request.request,
             mj_core::relay::RelayRequest::Submit {
@@ -1275,6 +1278,9 @@ fn move_recovery_test_hook(
         return false;
     };
     let mode = std::env::var("MJ_TEST_MOVE_RECOVERY_MODE").unwrap();
+    if mode == "legacy_disconnect" && root.join("test-arm-disconnect").exists() {
+        std::process::exit(0);
+    }
     let disconnect = mode == "late_disconnect"
         && root.join("test-arm-disconnect").exists()
         && matches!(request.request, mj_core::relay::RelayRequest::Status);

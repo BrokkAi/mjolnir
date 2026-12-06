@@ -3667,7 +3667,11 @@ impl Controller {
                         }
                         Ok(false) => {
                             operation.recovery_session = Some(previous.clone());
-                            let cause = anyhow::anyhow!("Move source sealed; environment retained for explicit retry");
+                            let cause = anyhow::anyhow!(if operation.cancellation_requested {
+                                "Move was cancelled; source environment retained for explicit retry"
+                            } else {
+                                "Move source sealed; environment retained for explicit retry"
+                            });
                             return Err(self.retain_failed_in_place_move(&id, &previous, cause)?);
                         }
                         Err(error) => return Err(error.context("could not restart retained Move source after stop settled")),
@@ -4112,62 +4116,138 @@ impl Controller {
                     }
                 }
             }
-            self.prepare_move_source_checkpoint(
-                admission,
-                &id,
-                executor,
-                manager,
-                operation,
-                &mut MoveSourceRelay::default(),
-            )
-            .await?;
-            let handle = manager
-                .wait_for_session(&id, std::time::Duration::from_secs(5))
-                .await?;
-            let mut lease = handle.lease_connection(admission).await?;
-            let snapshot = lease.connection_mut().sync().await?;
-            let execution = snapshot.operational.execution;
-            if operation.retains_source_environment()
-                && matches!(
-                    execution,
-                    mj_core::relay::RelayExecutionState::Closing
-                        | mj_core::relay::RelayExecutionState::Closed
-                )
+            let mut source_relay = MoveSourceRelay::lease(admission, manager, &id).await?;
+            let mut snapshot = source_relay.sync(&id).await?;
+            if snapshot
+                .as_ref()
+                .is_some_and(|s| s.operational.checkpoint_only)
+                && !operation.source_checkpoint_only
             {
-                super::checkpoint::wait_for_relay_closed(lease.connection_mut()).await?;
-                lease.release();
-                return Ok(());
+                operation.source_checkpoint_only = true;
+                crate::database::save_move_operation(operation)?;
             }
-            if matches!(
-                execution,
-                mj_core::relay::RelayExecutionState::Idle
-                    | mj_core::relay::RelayExecutionState::Running
-            ) {
-                lease.release();
-                if operation.cancellation_requested || operation.retains_source_environment() {
-                    let record = self.state.sessions.get_mut(&id).unwrap();
-                    record.state = SessionState::Running;
-                    record.updated_at = now();
-                    record.last_error = Some(
-                        "Move was interrupted before the source was sealed; source retained".into(),
-                    );
-                    crate::database::save_lifecycle_session(record)?;
-                } else {
-                    Box::pin(self.suspend_session_for_move(
-                        admission,
-                        &id,
-                        executor,
-                        manager,
-                        operation,
-                        None,
-                        SourceTargetDisposition::Destroy,
-                        MoveSourceRelay::default(),
-                    ))
-                    .await?;
+            if snapshot.is_none() {
+                let cancelled =
+                    operation.cancellation_requested || executor.cancellation_requested();
+                if !operation.in_place && operation.retains_source_environment() && cancelled {
+                    drop(source_relay);
+                    executor.begin_resumable_work()?;
+                    let probed = (|| {
+                        ensure!(
+                            !executor.shutdown_interrupted(),
+                            "Move source stop recovery was handed off"
+                        );
+                        let (backend, root) = self.worker_placement(&id)?;
+                        let output = mj_core::runtime::off_async_worker(|| {
+                            if executor.cancellation_requested() && !executor.shutdown_interrupted()
+                            {
+                                super::worker_binary::probe_worker_liveness(
+                                    &executor.shutdown_only(),
+                                    &backend,
+                                    &id,
+                                    &root,
+                                )
+                            } else {
+                                super::worker_binary::probe_worker_liveness(
+                                    executor, &backend, &id, &root,
+                                )
+                            }
+                        })?;
+                        ensure!(
+                            output.status == 0,
+                            "legacy Move source worker liveness probe failed"
+                        );
+                        match output.stdout.as_slice() {
+                            b"dead\n" => Ok(true),
+                            b"alive\n" | b"starting\n" => Ok(false),
+                            other => bail!(
+                                "unexpected legacy Move source worker liveness: {:?}",
+                                String::from_utf8_lossy(other)
+                            ),
+                        }
+                    })();
+                    let readmitted =
+                        executor.end_resumable_work("probe legacy Move source worker liveness");
+                    if executor.shutdown_interrupted() {
+                        readmitted?;
+                        bail!("Move source stop recovery was handed off");
+                    }
+                    let worker_dead = probed?;
+                    readmitted?;
+                    return match recover_unsealed_source_stop(false, false, false, worker_dead) {
+                        Some(SourceStopRecovery::SettleAcceptedStop) => Ok(()),
+                        None => bail!(
+                            "retained Move source worker is still running while relay is disconnected"
+                        ),
+                        Some(SourceStopRecovery::RestoreRunning) => {
+                            unreachable!("no closed barrier")
+                        }
+                    };
                 }
-                return Ok(());
+                self.prepare_move_source_checkpoint(
+                    admission,
+                    &id,
+                    executor,
+                    manager,
+                    operation,
+                    &mut source_relay,
+                )
+                .await?;
+                if !source_relay.is_held() {
+                    drop(source_relay);
+                    source_relay = MoveSourceRelay::lease(admission, manager, &id).await?;
+                }
+                snapshot = source_relay.sync(&id).await?;
             }
-            lease.release();
+            if let Some(snapshot) = snapshot {
+                match snapshot.operational.execution {
+                    mj_core::relay::RelayExecutionState::Closing
+                    | mj_core::relay::RelayExecutionState::Closed
+                        if operation.retains_source_environment() =>
+                    {
+                        super::checkpoint::wait_for_relay_closed(
+                            source_relay
+                                .0
+                                .as_mut()
+                                .context("source relay missing")?
+                                .connection_mut(),
+                        )
+                        .await?;
+                        drop(source_relay);
+                        return Ok(());
+                    }
+                    mj_core::relay::RelayExecutionState::Closing
+                    | mj_core::relay::RelayExecutionState::Closed => {
+                        drop(source_relay);
+                    }
+                    mj_core::relay::RelayExecutionState::Idle
+                    | mj_core::relay::RelayExecutionState::Running => {
+                        drop(source_relay);
+                        if operation.cancellation_requested
+                            || operation.retains_source_environment()
+                        {
+                            let record = self.state.sessions.get_mut(&id).unwrap();
+                            record.state = SessionState::Running;
+                            record.updated_at = now();
+                            record.last_error = Some("Move was interrupted before the source was sealed; source retained".into());
+                            crate::database::save_lifecycle_session(record)?;
+                        } else {
+                            Box::pin(self.suspend_session_for_move(
+                                admission,
+                                &id,
+                                executor,
+                                manager,
+                                operation,
+                                None,
+                                SourceTargetDisposition::Destroy,
+                                MoveSourceRelay::default(),
+                            ))
+                            .await?;
+                        }
+                        return Ok(());
+                    }
+                }
+            }
         }
         ensure!(
             !operation.retains_source_environment(),
@@ -4433,7 +4513,19 @@ impl Controller {
                     && !operation.checkpoint_retained()
                 {
                     let previous = self.state.sessions[&id].clone();
-                    ensure!(self.restart_retained_move_source(admission, &id, &previous, executor).await?, "could not restart retained Move source after interrupted stop");
+                    if !self.restart_retained_move_source(admission, &id, &previous, executor).await? {
+                        operation.recovery_session = Some(previous.clone());
+                        let cause = anyhow::anyhow!(
+                            if operation.cancellation_requested
+                                || executor.cancellation_requested()
+                            {
+                                "Move was cancelled; source environment retained for explicit retry"
+                            } else {
+                                "Move source sealed; environment retained for explicit retry"
+                            }
+                        );
+                        return Err(self.retain_failed_in_place_move(&id, &previous, cause)?);
+                    }
                     operation.source_checkpoint_only = false;
                     operation.recovery_session = None;
                     operation.source_snapshot = None;
