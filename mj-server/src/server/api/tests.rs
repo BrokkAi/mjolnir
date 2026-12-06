@@ -1401,6 +1401,7 @@ const SPAWNED_CHILD: &str = "spawned-child-1";
 struct FakeSession {
     session_id: String,
     view: ManagedSessionView,
+    live_rx: Option<watch::Receiver<ManagedSessionView>>,
     submissions: Arc<Mutex<Vec<(String, mj_core::relay::RelayCommand)>>>,
 }
 
@@ -1436,7 +1437,8 @@ impl SessionHandleBackend for FakeSession {
         &self,
         _command_id: String,
     ) -> BoxFuture<'_, AnyResult<Option<Option<String>>>> {
-        Box::pin(async { Ok(self.view.connected.then_some(None)) })
+        let connected = self.view().connected;
+        Box::pin(async move { Ok(connected.then_some(None)) })
     }
     fn clone_box(&self) -> Box<dyn SessionHandleBackend> {
         Box::new(self.clone())
@@ -1445,16 +1447,28 @@ impl SessionHandleBackend for FakeSession {
         &self.session_id
     }
     fn view(&self) -> ManagedSessionView {
-        self.view.clone()
+        self.live_rx
+            .as_ref()
+            .map(|rx| rx.borrow().clone())
+            .unwrap_or_else(|| self.view.clone())
     }
     fn is_stopped(&self) -> bool {
         false
     }
     fn has_changed(&self) -> AnyResult<bool> {
-        Ok(false)
+        match &self.live_rx {
+            Some(rx) => Ok(rx.has_changed()?),
+            None => Ok(false),
+        }
     }
     fn changed(&mut self) -> BoxFuture<'_, AnyResult<ManagedSessionView>> {
-        Box::pin(std::future::pending())
+        match &mut self.live_rx {
+            Some(rx) => Box::pin(async move {
+                rx.changed().await?;
+                Ok(rx.borrow().clone())
+            }),
+            None => Box::pin(std::future::pending()),
+        }
     }
     fn enqueue_submit(
         &self,
@@ -1569,6 +1583,7 @@ struct FakeBackend {
     /// controller snapshot deliberately disagrees with it in the tests that
     /// set this, which is the lag a configuration change has to survive.
     live_view: Option<ManagedSessionView>,
+    live_view_rx: Option<watch::Receiver<ManagedSessionView>>,
     shutdown: tokio_util::sync::CancellationToken,
     /// This server's own upgrade admission, so a test can close it without
     /// closing the process-wide gate every other test shares.
@@ -1583,8 +1598,8 @@ struct FakeBackend {
     wait_revision: std::sync::atomic::AtomicU64,
     /// What `subagent_report` answers; tests change it as a report lands.
     child_report: Mutex<Option<(bool, mj_core::subagent::SubagentReport)>>,
-    /// Durable command results, by the acceptance ordinal they answer.
-    command_results: Mutex<Vec<(u64, mj_core::event_outcome::CommandResult)>>,
+    /// Durable command results: `(accepted_ordinal, completed_ordinal, result)`.
+    command_results: Mutex<Vec<(u64, u64, mj_core::event_outcome::CommandResult)>>,
     /// The acceptance ordinals `command_result_for_ordinal` was asked for.
     command_result_queries: Mutex<Vec<u64>>,
 }
@@ -1837,7 +1852,7 @@ impl SubagentBackend for FakeBackend {
         &self,
         _session_id: String,
         accepted_ordinal: u64,
-    ) -> BoxFuture<'_, AnyResult<Option<mj_core::event_outcome::CommandResult>>> {
+    ) -> BoxFuture<'_, AnyResult<Option<mj_store::database::RecordedCommandResult>>> {
         self.command_result_queries
             .lock()
             .unwrap()
@@ -1847,8 +1862,13 @@ impl SubagentBackend for FakeBackend {
             .lock()
             .unwrap()
             .iter()
-            .find(|(ordinal, _)| *ordinal == accepted_ordinal)
-            .map(|(_, result)| result.clone());
+            .find(|(ordinal, _, _)| *ordinal == accepted_ordinal)
+            .map(
+                |(_, completed_ordinal, result)| mj_store::database::RecordedCommandResult {
+                    completed_ordinal: *completed_ordinal,
+                    result: result.clone(),
+                },
+            );
         Box::pin(async move { Ok(result) })
     }
 
@@ -1961,11 +1981,22 @@ impl SubagentBackend for FakeBackend {
         session_id: String,
     ) -> BoxFuture<'_, AnyResult<Option<SessionHandle>>> {
         let view = self.live_view.clone();
+        let live_rx = self.live_view_rx.clone();
         Box::pin(async move {
+            if let Some(live_rx) = live_rx {
+                let view = live_rx.borrow().clone();
+                return Ok(Some(SessionHandle::new(FakeSession {
+                    session_id,
+                    view,
+                    live_rx: Some(live_rx),
+                    submissions: self.submissions.clone(),
+                })));
+            }
             Ok(view.map(|view| {
                 SessionHandle::new(FakeSession {
                     session_id,
                     view,
+                    live_rx: None,
                     submissions: self.submissions.clone(),
                 })
             }))
@@ -10624,6 +10655,7 @@ async fn a_wait_on_a_cleared_context_reads_its_result_by_acceptance_ordinal() {
         turn_states: Mutex::new(vec![idle_session()]),
         command_results: Mutex::new(vec![(
             5,
+            6,
             cleared_context(
                 5,
                 mj_core::event_outcome::CommandResultKind::Succeeded,
@@ -10642,6 +10674,7 @@ async fn a_wait_on_a_cleared_context_reads_its_result_by_acceptance_ordinal() {
         turn_states: Mutex::new(vec![idle_session()]),
         command_results: Mutex::new(vec![(
             5,
+            6,
             cleared_context(
                 5,
                 mj_core::event_outcome::CommandResultKind::Rejected,
@@ -10677,5 +10710,112 @@ async fn a_wait_on_a_cleared_context_reads_its_result_by_acceptance_ordinal() {
     assert!(
         running.command_result_queries.lock().unwrap().is_empty(),
         "a running command cannot have ended"
+    );
+}
+
+#[tokio::test]
+async fn wait_for_clear_waits_for_live_snapshot_to_reach_completion_frontier() {
+    let root = tempfile::tempdir().unwrap();
+    let relay = mj_worker::relay::DurableRelay::open(root.path(), "session-1", "1.0.0").unwrap();
+    let mut pre_clear = mj_core::state::MaterializedSession::empty("session-1");
+    pre_clear.applied_event_ordinal = 5;
+    pre_clear.execution = MaterializedExecutionState::Running { started_at_ms: 1 };
+    pre_clear.last_turn_outcome = Some(MaterializedTurnOutcome {
+        command_id: "prior-prompt".into(),
+        accepted_ordinal: Some(1),
+        turn_start_position: Some(2),
+        completed_ordinal: 3,
+        completed_at_ms: 3,
+        outcome: TurnOutcomeKind::Completed {
+            stop_reason: "end_turn".into(),
+        },
+        answered_through: None,
+        diagnostic: None,
+        usage: None,
+        work_facts: None,
+    });
+    let make_view = |materialized: mj_core::state::MaterializedSession,
+                     execution: mj_core::relay::RelayExecutionState| {
+        let mut operational = relay.operational_state();
+        operational.execution = execution;
+        mj_client::session::ManagedSessionView {
+            attention: Default::default(),
+            connected: true,
+            connection_generation: 1,
+            error: None,
+            snapshot: Some(mj_core::state::ManagedSessionSnapshot {
+                subagent_requests: Default::default(),
+                subagent_completions: Default::default(),
+                subagent_peer_accepted_requests: Default::default(),
+                subagent_queue_error: None,
+                window: mj_core::state::ProjectionWindow::of(&materialized),
+                materialized,
+                operational: operational.into(),
+                latest_credential_sync_signal: None,
+                worker_build: None,
+            }),
+        }
+    };
+    let (live_tx, live_rx) = watch::channel(make_view(
+        pre_clear,
+        mj_core::relay::RelayExecutionState::Running,
+    ));
+    let mut cleared = mj_core::event_outcome::CommandResult::worker(
+        "api-clear",
+        mj_core::relay::RelayCommandKind::ClearContext,
+        mj_core::event_outcome::CommandResultKind::Succeeded,
+        None,
+        None,
+    );
+    cleared.accepted_ordinal = Some(5);
+    let backend = Arc::new(FakeBackend {
+        live_view_rx: Some(live_rx),
+        command_results: Mutex::new(vec![(5, 6, cleared)]),
+        ..FakeBackend::default()
+    });
+    let (app, _actions, _snapshot_tx, _bundles) = api_app(backend.clone(), |snapshot| {
+        let session = &mut snapshot.sessions[0];
+        session.lifecycle = ViewerLifecycleCategory::Live;
+        session.capabilities.prompt = true;
+        session.is_idle = false;
+        session.chat_phase = crate::server::ViewerChatPhase::Running;
+    });
+
+    let mut waiting = spawn_wait(app, r#"{"turn_id":5,"timeout_secs":5}"#);
+    assert!(
+        tokio::time::timeout(Duration::from_millis(150), &mut waiting)
+            .await
+            .is_err(),
+        "wait must not answer from the sidecar before the live snapshot reaches completed_ordinal"
+    );
+
+    let mut post_clear = mj_core::state::MaterializedSession::empty("session-1");
+    post_clear.applied_event_ordinal = 6;
+    post_clear.execution = MaterializedExecutionState::Idle;
+    live_tx
+        .send(make_view(
+            post_clear,
+            mj_core::relay::RelayExecutionState::Idle,
+        ))
+        .unwrap();
+
+    let response = tokio::time::timeout(Duration::from_secs(5), waiting)
+        .await
+        .expect("wait did not resolve after live snapshot reached completed_ordinal")
+        .unwrap()
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = json_body(response).await;
+    assert_eq!(body["outcome"], "finished", "{body}");
+    assert_eq!(body["turn_id"], 5, "{body}");
+    assert!(
+        body["next"].is_null(),
+        "stale running next state must not leak into the response: {body}"
+    );
+    assert_eq!(body["session"]["is_idle"], true, "{body}");
+    assert_eq!(body["session"]["chat_phase"], "idle", "{body}");
+    assert!(
+        body["session"]["last_turn_outcome"].is_null(),
+        "stale pre-clear last_turn_outcome must not leak into the response: {body}"
     );
 }

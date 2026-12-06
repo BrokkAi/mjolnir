@@ -6194,7 +6194,7 @@ impl SubagentBackend for ApiBackend {
         &self,
         session_id: String,
         accepted_ordinal: u64,
-    ) -> BoxFuture<'_, Result<Option<mj_core::event_outcome::CommandResult>>> {
+    ) -> BoxFuture<'_, Result<Option<mj_controller::database::RecordedCommandResult>>> {
         Box::pin(async move {
             blocking("load command result", move || {
                 mj_controller::database::load_command_result_for_accepted_ordinal(

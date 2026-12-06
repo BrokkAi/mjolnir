@@ -72,6 +72,15 @@ pub(super) fn load_api_events_from(
     })
 }
 
+/// A durable command result together with the relay event ordinal that
+/// recorded its completion, so callers can confirm their session observation
+/// has reached that frontier before answering from it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecordedCommandResult {
+    pub completed_ordinal: u64,
+    pub result: CommandResult,
+}
+
 /// The durable result of the command the relay accepted at `accepted_ordinal`,
 /// when one was recorded. A caller that submitted a command and was handed its
 /// acceptance ordinal finds how it ended here: the submission response carries
@@ -82,7 +91,7 @@ pub(super) fn load_api_events_from(
 pub fn load_command_result_for_accepted_ordinal(
     session_id: &str,
     accepted_ordinal: u64,
-) -> Result<Option<CommandResult>> {
+) -> Result<Option<RecordedCommandResult>> {
     load_command_result_for_accepted_ordinal_from(&database_path(), session_id, accepted_ordinal)
 }
 
@@ -90,22 +99,29 @@ pub fn load_command_result_for_accepted_ordinal_from(
     path: &Path,
     session_id: &str,
     accepted_ordinal: u64,
-) -> Result<Option<CommandResult>> {
+) -> Result<Option<RecordedCommandResult>> {
     let Ok(ordinal) = i64::try_from(accepted_ordinal) else {
         return Ok(None);
     };
     let connection = open_reader(path)?;
-    let result: Option<String> = connection
+    let row: Option<(i64, String)> = connection
         .query_row(
-            "SELECT result_json FROM session_command_results
+            "SELECT completed_ordinal, result_json FROM session_command_results
              WHERE session_id = ?1 AND accepted_ordinal = ?2",
             params![session_id, ordinal],
-            |row| row.get(0),
+            |row| Ok((row.get(0)?, row.get(1)?)),
         )
         .optional()?;
-    result
-        .map(|json| serde_json::from_str(&json).map_err(Into::into))
-        .transpose()
+    row.map(|(completed, json)| {
+        let completed_ordinal = u64::try_from(completed)
+            .with_context(|| format!("invalid negative completed_ordinal {completed}"))?;
+        let result = serde_json::from_str(&json)?;
+        Ok(RecordedCommandResult {
+            completed_ordinal,
+            result,
+        })
+    })
+    .transpose()
 }
 
 pub(super) fn insert_api_event(
@@ -2015,9 +2031,10 @@ mod tests {
         let clear = load_command_result_for_accepted_ordinal_from(&path, "session-1", 2)
             .unwrap()
             .expect("the clear's result is found by the ordinal it was accepted at");
-        assert_eq!(clear.command_id, "clear-1");
-        assert_eq!(clear.command_kind, "clear_context");
-        assert_eq!(clear.outcome, CommandResultKind::Succeeded);
+        assert_eq!(clear.completed_ordinal, 3);
+        assert_eq!(clear.result.command_id, "clear-1");
+        assert_eq!(clear.result.command_kind, "clear_context");
+        assert_eq!(clear.result.outcome, CommandResultKind::Succeeded);
 
         for other in [1, 3] {
             assert!(
@@ -2029,7 +2046,7 @@ mod tests {
         }
         let mut connection = open(&path).unwrap();
         let tx = connection.transaction().unwrap();
-        let mut duplicate = clear.clone();
+        let mut duplicate = clear.result.clone();
         duplicate.command_id = "other".into();
         insert_api_event(
             &tx,
@@ -2043,6 +2060,7 @@ mod tests {
             load_command_result_for_accepted_ordinal_from(&path, "session-1", 2)
                 .unwrap()
                 .unwrap()
+                .result
                 .command_id,
             "clear-1"
         );
@@ -2070,7 +2088,7 @@ mod tests {
         let connection = open_reader(&path).unwrap();
         let mut statement = connection
             .prepare(
-                "EXPLAIN QUERY PLAN SELECT result_json FROM session_command_results
+                "EXPLAIN QUERY PLAN SELECT completed_ordinal, result_json FROM session_command_results
                  WHERE session_id = ?1 AND accepted_ordinal = ?2",
             )
             .unwrap();
@@ -2172,6 +2190,7 @@ mod tests {
             load_command_result_for_accepted_ordinal_from(&path, "session-1", 1)
                 .unwrap()
                 .unwrap()
+                .result
                 .command_id,
             "clear-before"
         );
@@ -2179,6 +2198,7 @@ mod tests {
             load_command_result_for_accepted_ordinal_from(&path, "session-1", 4)
                 .unwrap()
                 .unwrap()
+                .result
                 .command_id,
             "clear-discarded"
         );
@@ -2201,6 +2221,7 @@ mod tests {
             load_command_result_for_accepted_ordinal_from(&path, "session-1", 1)
                 .unwrap()
                 .unwrap()
+                .result
                 .command_id,
             "clear-before"
         );
@@ -2208,6 +2229,7 @@ mod tests {
             load_command_result_for_accepted_ordinal_from(&path, "session-1", 4)
                 .unwrap()
                 .unwrap()
+                .result
                 .command_id,
             "clear-discarded"
         );
@@ -2218,6 +2240,7 @@ mod tests {
             load_command_result_for_accepted_ordinal_from(&path, "session-1", 1)
                 .unwrap()
                 .unwrap()
+                .result
                 .command_id,
             "clear-before"
         );
@@ -2255,6 +2278,7 @@ mod tests {
             load_command_result_for_accepted_ordinal_from(&path, "session-1", 1)
                 .unwrap()
                 .unwrap()
+                .result
                 .command_id,
             "clear-before"
         );
@@ -2262,6 +2286,7 @@ mod tests {
             load_command_result_for_accepted_ordinal_from(&path, "session-1", 4)
                 .unwrap()
                 .unwrap()
+                .result
                 .command_id,
             "clear-restored"
         );
@@ -2279,7 +2304,8 @@ mod tests {
         let tx = connection.transaction().unwrap();
         let mut cross_cut = load_command_result_for_accepted_ordinal_from(&path, "session-1", 1)
             .unwrap()
-            .unwrap();
+            .unwrap()
+            .result;
         cross_cut.command_id = "clear-cross-cut".into();
         cross_cut.accepted_ordinal = Some(0);
         insert_projected_api_event(
@@ -2295,6 +2321,7 @@ mod tests {
             load_command_result_for_accepted_ordinal_from(&path, "session-1", 0)
                 .unwrap()
                 .unwrap()
+                .result
                 .command_id,
             "clear-cross-cut"
         );
@@ -2309,6 +2336,7 @@ mod tests {
             load_command_result_for_accepted_ordinal_from(&path, "session-1", 1)
                 .unwrap()
                 .unwrap()
+                .result
                 .command_id,
             "clear-before"
         );

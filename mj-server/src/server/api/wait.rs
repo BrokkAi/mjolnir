@@ -313,22 +313,35 @@ async fn targeted_command_result(
     {
         return Ok(None);
     }
-    if live
+    let observed_ordinal = live
         .and_then(|view| view.snapshot.as_ref())
-        .is_some_and(|snapshot| {
-            snapshot.materialized.applied_event_ordinal < target
-                || snapshot
+        .map(|snapshot| snapshot.materialized.applied_event_ordinal);
+    if observed_ordinal.is_some_and(|ordinal| ordinal < target)
+        || live
+            .and_then(|view| view.snapshot.as_ref())
+            .is_some_and(|snapshot| {
+                snapshot
                     .materialized
                     .queued_prompts
                     .iter()
                     .any(|queued| queued.accepted_ordinal == Some(target))
-        })
+            })
     {
         return Ok(None);
     }
-    Ok(backend
+    let Some(recorded) = backend
         .command_result_for_ordinal(session_id.to_owned(), target)
-        .await?)
+        .await?
+    else {
+        return Ok(None);
+    };
+    // Projection commits the sidecar row before the session actor publishes
+    // the matching snapshot; wait for the actor to reach `completed_ordinal`
+    // so `finish_wait` reports the post-clear state from the same frontier.
+    if observed_ordinal.is_some_and(|ordinal| recorded.completed_ordinal > ordinal) {
+        return Ok(None);
+    }
+    Ok(Some(recorded.result))
 }
 
 /// When a child's pending report stops waiting on the reminder it was sent.
