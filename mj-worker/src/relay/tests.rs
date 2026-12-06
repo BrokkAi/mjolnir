@@ -14899,10 +14899,11 @@ fn reserve_suspend_monitor_exit_has_no_unprotected_gap() {
             .register_monitor("other".into(), "other".into())
             .unwrap()
     );
-    assert!(
-        !relay
+    assert_eq!(
+        relay
             .finish_monitor_with_wake("monitor", "done".into())
-            .unwrap()
+            .unwrap(),
+        MonitorFinishOutcome::Retry
     );
     assert!(relay.active_monitors.contains_key("monitor"));
     relay.snapshot.checkpoint_barrier = None;
@@ -14914,11 +14915,13 @@ fn reserve_suspend_monitor_exit_has_no_unprotected_gap() {
         expires_at_ms: i64::MAX,
         steering: None,
     });
-    assert!(
+    assert_eq!(
         relay
             .finish_monitor_with_wake("monitor", "done".into())
-            .unwrap()
+            .unwrap(),
+        MonitorFinishOutcome::Delivered
     );
+    assert!(!relay.cancel_monitor("monitor"));
     relay.active_hook_lease = None;
     assert!(
         matches!(
@@ -14928,6 +14931,43 @@ fn reserve_suspend_monitor_exit_has_no_unprotected_gap() {
         "state: {:#?}",
         relay.operational_state()
     );
+}
+
+#[test]
+fn reserve_suspend_cancelled_monitor_suppresses_retried_wake() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut relay = ready_suspend_relay(temp.path());
+    assert!(
+        relay
+            .register_monitor("monitor".into(), "watching".into())
+            .unwrap()
+    );
+    relay.snapshot.checkpoint_barrier = Some("barrier".into());
+    assert_eq!(
+        relay
+            .finish_monitor_with_wake("monitor", "done".into())
+            .unwrap(),
+        MonitorFinishOutcome::Retry
+    );
+    // Cancelling under the relay lock keeps the monitor registered until exit
+    // while preventing retried stdout or completion wakes once the barrier clears.
+    assert!(relay.cancel_monitor("monitor"));
+    assert!(relay.active_monitors.contains_key("monitor"));
+    relay.snapshot.checkpoint_barrier = None;
+    assert_eq!(
+        relay
+            .deliver_monitor_output_wake("monitor", "monitor-out", "line".into())
+            .unwrap(),
+        MonitorFinishOutcome::Cancelled
+    );
+    assert_eq!(
+        relay
+            .finish_monitor_with_wake("monitor", "done".into())
+            .unwrap(),
+        MonitorFinishOutcome::Cancelled
+    );
+    assert!(!relay.active_monitors.contains_key("monitor"));
+    assert_eq!(relay.suspend_busy_reason(None), None);
 }
 
 // Hard-won: #1765: checkpoint-only workers must accept idle suspension while refusing queued work.

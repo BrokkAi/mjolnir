@@ -880,7 +880,11 @@ impl DurableRelay {
         if !self.active_monitors.is_empty() {
             return Some(R::LiveMonitor {
                 count: self.active_monitors.len(),
-                description: self.active_monitors.values().next().cloned(),
+                description: self
+                    .active_monitors
+                    .values()
+                    .next()
+                    .map(|monitor| monitor.description.clone()),
             });
         }
         if !self.reviewer_admissions.is_empty() || self.snapshot.review_open {

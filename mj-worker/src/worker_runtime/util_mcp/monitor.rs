@@ -121,7 +121,28 @@ pub(super) fn start(s: &Arc<Service>, a: Value) -> Result<Value> {
                     && let Some(chunk) = take_utf8_chunk(&mut batch, end)
                 {
                     let text = format!("[mj-util monitor {out_id}: {description}]\n{chunk}");
-                    while !out_s.deliver_wake(&out_id, text.clone()) {
+                    loop {
+                        if out_cancel.is_cancelled() {
+                            return;
+                        }
+                        let monitor_id = out_id.clone();
+                        let wake_key = format!("{out_id}-{}", id());
+                        let wake_text = text.clone();
+                        let cancel_check = out_cancel.clone();
+                        match out_s.relay.write_blocking(move |relay| {
+                            if cancel_check.is_cancelled() {
+                                return Ok(crate::relay::MonitorFinishOutcome::Cancelled);
+                            }
+                            relay.deliver_monitor_output_wake(&monitor_id, &wake_key, wake_text)
+                        }) {
+                            Ok(crate::relay::MonitorFinishOutcome::Delivered) => {
+                                let _ = out_s.dispatch.try_send(());
+                                break;
+                            }
+                            Ok(crate::relay::MonitorFinishOutcome::Cancelled) => return,
+                            Ok(crate::relay::MonitorFinishOutcome::Retry) => {}
+                            Err(error) => tracing::error!(%error, "utility wake delivery failed"),
+                        }
                         tokio::select! {
                             _ = out_cancel.cancelled() => return,
                             _ = tokio::time::sleep(Duration::from_secs(1)) => {}
@@ -228,17 +249,26 @@ pub(super) fn start(s: &Arc<Service>, a: Value) -> Result<Value> {
                 }
             );
             loop {
+                if s.cancel.is_cancelled() || cancel.is_cancelled() {
+                    break;
+                }
                 let monitor_id = task_id.clone();
                 let wake = message.clone();
-                match s
-                    .relay
-                    .write_blocking(move |relay| relay.finish_monitor_with_wake(&monitor_id, wake))
-                {
-                    Ok(true) => {
+                let service_cancel = s.cancel.clone();
+                let monitor_cancel = cancel.clone();
+                match s.relay.write_blocking(move |relay| {
+                    if service_cancel.is_cancelled() || monitor_cancel.is_cancelled() {
+                        relay.unregister_monitor(&monitor_id);
+                        return Ok(crate::relay::MonitorFinishOutcome::Cancelled);
+                    }
+                    relay.finish_monitor_with_wake(&monitor_id, wake)
+                }) {
+                    Ok(crate::relay::MonitorFinishOutcome::Delivered) => {
                         let _ = s.dispatch.try_send(());
                         break;
                     }
-                    Ok(false) => {}
+                    Ok(crate::relay::MonitorFinishOutcome::Cancelled) => break,
+                    Ok(crate::relay::MonitorFinishOutcome::Retry) => {}
                     Err(error) => tracing::error!(%error, "monitor completion failed"),
                 }
                 tokio::select! {
@@ -261,15 +291,20 @@ pub(super) fn start(s: &Arc<Service>, a: Value) -> Result<Value> {
     Ok(view)
 }
 pub(super) async fn stop(s: &Service, id: &str) -> Result<Value> {
-    let mut done = {
+    let (cancel, mut done) = {
         let map = s.monitors.lock().unwrap();
         let m = map.get(id).context("unknown monitor")?;
-        m.cancel.cancel();
-        m.done.clone()
+        (m.cancel.clone(), m.done.clone())
     };
+    let monitor_id = id.to_owned();
+    let cancelled = s.relay.write_blocking(move |relay| {
+        Ok::<bool, anyhow::Error>(relay.cancel_monitor(&monitor_id))
+    })?;
+    cancel.cancel();
     if !*done.borrow() {
         let _ = done.changed().await;
     }
+    anyhow::ensure!(cancelled, "monitor already finished");
     Ok(json!({"task_id":id,"stopped":true}))
 }
 
