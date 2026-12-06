@@ -171,7 +171,7 @@ impl WorkerIdentity {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SuspendRequest {
     pub operation: String,
     pub worker: WorkerIdentity,
@@ -205,61 +205,4 @@ pub fn read<T: serde::de::DeserializeOwned>(root: &Path, name: &str) -> Result<O
 
 pub fn write<T: Serialize>(root: &Path, name: &str, value: &T) -> Result<()> {
     crate::config::atomic_write_existing(&root.join(name), &serde_json::to_vec(value)?)
-}
-
-#[cfg(test)]
-mod accepted_suspend_tests {
-    use super::*;
-
-    #[test]
-    fn scoped_acceptance_roundtrips_and_legacy_strings_remain_readable() {
-        let scope = SuspendCapture {
-            operation: "op".into(),
-            checkout: "/checkout".into(),
-            child_sessions: vec!["child".into()],
-        };
-        let encoded = serde_json::to_string(&AcceptedSuspend::Scoped(scope.clone())).unwrap();
-        let decoded: AcceptedSuspend = serde_json::from_str(&encoded).unwrap();
-        assert_eq!(decoded.scope(), Some(&scope));
-        assert_eq!(decoded.operation(), "op");
-        let legacy: AcceptedSuspend = serde_json::from_str("\"old\"").unwrap();
-        assert_eq!(legacy.operation(), "old");
-        assert!(legacy.scope().is_none());
-    }
-
-    #[test]
-    fn suspend_scope_matches_checkout_and_unordered_children() {
-        let scope = SuspendCapture {
-            operation: "op".into(),
-            checkout: "/checkout".into(),
-            child_sessions: vec!["a".into(), "b".into()],
-        };
-        assert!(scope.matches_scope(Path::new("/checkout"), &["b".into(), "a".into()]));
-        assert!(!scope.matches_scope(Path::new("/other"), &["a".into(), "b".into()]));
-        assert!(!scope.matches_scope(Path::new("/checkout"), &["a".into()]));
-    }
-
-    #[test]
-    fn capture_acceptance_supports_scoped_and_legacy_records() {
-        let root = tempfile::tempdir().unwrap();
-        let capture = SuspendCapture {
-            operation: "op".into(),
-            checkout: root.path().into(),
-            child_sessions: vec!["a".into(), "b".into()],
-        };
-        assert!(validate_capture_acceptance(root.path(), &capture).is_err());
-        write(root.path(), ACCEPTED, &capture).unwrap();
-        validate_capture_acceptance(root.path(), &capture).unwrap();
-        let mut other = capture.clone();
-        other.child_sessions.push("c".into());
-        assert!(validate_capture_acceptance(root.path(), &other).is_err());
-        other = capture.clone();
-        other.checkout = root.path().join("other");
-        assert!(validate_capture_acceptance(root.path(), &other).is_err());
-        other = capture.clone();
-        other.operation = "other".into();
-        assert!(validate_capture_acceptance(root.path(), &other).is_err());
-        write(root.path(), ACCEPTED, &"op").unwrap();
-        validate_capture_acceptance(root.path(), &capture).unwrap();
-    }
 }

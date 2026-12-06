@@ -24,6 +24,7 @@ pub struct SuspendSignal {
     root: PathBuf,
     worker: WorkerIdentity,
     signal: Signal,
+    last_rejected: Option<SuspendRequest>,
 }
 
 impl SuspendSignal {
@@ -43,14 +44,47 @@ impl SuspendSignal {
             root: root.to_path_buf(),
             worker,
             signal,
+            last_rejected: None,
         }))
+    }
+
+    fn poll_request(&mut self) -> Result<Option<SuspendRequest>> {
+        let Some(request) = wire::read::<SuspendRequest>(&self.root, wire::REQUEST)? else {
+            self.last_rejected = None;
+            return Ok(None);
+        };
+        if request.worker != self.worker {
+            self.last_rejected = None;
+            return Ok(None);
+        }
+        match wire::validate_accepted_scope(
+            &self.root,
+            &request.operation,
+            &request.checkout,
+            &request.child_sessions,
+            false,
+        ) {
+            Ok(()) => {
+                self.last_rejected = None;
+                Ok(Some(request))
+            }
+            Err(error) => {
+                if self.last_rejected.as_ref() != Some(&request) {
+                    tracing::warn!(
+                        operation = %request.operation,
+                        %error,
+                        "ignoring persisted suspend request whose scope does not match acceptance"
+                    );
+                    self.last_rejected = Some(request);
+                }
+                Ok(None)
+            }
+        }
     }
 
     pub async fn wait(&mut self) -> Result<SuspendRequest> {
         loop {
-            if let Some(request) = wire::read::<SuspendRequest>(&self.root, wire::REQUEST)?
-                && request.worker == self.worker
-            {
+            if let Some(request) = self.poll_request()? {
                 return Ok(request);
             }
             // The request is durable before the sender wakes us. Poll its
@@ -508,6 +542,65 @@ mod accepted_scope_tests {
                 && error.contains("suspend scope does not match acceptance"),
             "{error}"
         );
+    }
+
+    #[tokio::test]
+    async fn suspend_signal_wait_ignores_mismatched_request_until_scope_matches() {
+        let root = tempfile::tempdir().unwrap();
+        let worker = WorkerIdentity {
+            pid: 4242,
+            start: 7,
+        };
+        let mut signal = SuspendSignal {
+            root: root.path().to_path_buf(),
+            worker,
+            signal: tokio::signal::unix::signal(SignalKind::user_defined1()).unwrap(),
+            last_rejected: None,
+        };
+        let accepted = SuspendCapture {
+            operation: "op".into(),
+            checkout: root.path().into(),
+            child_sessions: vec!["child-a".into(), "child-b".into()],
+        };
+        wire::write(root.path(), wire::ACCEPTED, &accepted).unwrap();
+
+        let base = SuspendRequest {
+            operation: "op".into(),
+            worker,
+            checkout: root.path().into(),
+            child_sessions: vec!["child-b".into(), "child-a".into()],
+        };
+        for field in ["operation", "checkout", "children"] {
+            let mut bad = base.clone();
+            match field {
+                "operation" => bad.operation = "other".into(),
+                "checkout" => bad.checkout = root.path().join("other"),
+                _ => bad.child_sessions = vec!["child-a".into()],
+            }
+            wire::write(root.path(), wire::REQUEST, &bad).unwrap();
+            assert!(
+                tokio::time::timeout(std::time::Duration::from_millis(50), signal.wait())
+                    .await
+                    .is_err(),
+                "mismatched {field} must not wake shutdown"
+            );
+        }
+
+        // Scoped acceptance matches unordered child_sessions and wakes shutdown.
+        wire::write(root.path(), wire::REQUEST, &base).unwrap();
+        let matched = tokio::time::timeout(std::time::Duration::from_millis(50), signal.wait())
+            .await
+            .expect("matching scoped request must wake shutdown")
+            .unwrap();
+        assert_eq!(matched, base);
+
+        // Legacy string acceptance remains readable at the worker boundary.
+        wire::write(root.path(), wire::ACCEPTED, &"op").unwrap();
+        let legacy = tokio::time::timeout(std::time::Duration::from_millis(50), signal.wait())
+            .await
+            .expect("legacy string acceptance must remain compatible")
+            .unwrap();
+        assert_eq!(legacy, base);
     }
 
     #[test]
