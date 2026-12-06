@@ -872,6 +872,10 @@ impl DurableRelay {
 }
 
 impl DurableRelay {
+    pub(super) fn has_no_live_harness(&self, preparation: Option<&HarnessPreparation>) -> bool {
+        self.checkpoint_only || matches!(preparation, Some(HarnessPreparation::Failed { .. }))
+    }
+
     pub(super) fn suspend_busy_reason(
         &self,
         preparation: Option<&HarnessPreparation>,
@@ -894,8 +898,7 @@ impl DurableRelay {
         if state.checkpoint_barrier.is_some() || self.pending_checkpoint_barrier() {
             return Some(R::ActiveCheckpointBarrier);
         }
-        let no_live_harness =
-            self.checkpoint_only || matches!(preparation, Some(HarnessPreparation::Failed { .. }));
+        let no_live_harness = self.has_no_live_harness(preparation);
         let facts = state.facts();
         let now_ms = epoch_millis();
         if state.has_running_turn_or_retry()

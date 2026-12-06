@@ -249,6 +249,7 @@ impl DurableRelay {
     ) -> ReserveIdleAntigravityCheck {
         if self.background_work != BackgroundWorkPolicy::AntigravityTasks
             || self.has_handled_command(command_id)
+            || self.has_no_live_harness(preparation)
         {
             ReserveIdleAntigravityCheck::ProceedDirectly
         } else if suspend {

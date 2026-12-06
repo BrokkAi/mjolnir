@@ -1614,6 +1614,82 @@ async fn antigravity_reserve_suspend_preserves_transient_busy_decision() {
 }
 
 #[tokio::test]
+async fn antigravity_reserve_suspend_skips_refresh_without_live_harness() {
+    use crate::relay::ReserveIdleAntigravityCheck;
+    use mj_core::relay::{
+        HarnessPreparation, RelayRequest, RelayRequestEnvelope, RelayResponseBody,
+        RelayResponsePayload,
+    };
+    let failed = HarnessPreparation::Failed {
+        step: "start-bridge".into(),
+        error: "bridge failed to open".into(),
+        at_ms: 1,
+    };
+    for checkpoint_only in [true, false] {
+        let temp = tempfile::tempdir().unwrap();
+        let relay_root = temp.path().join("relay");
+        let mut inner = if checkpoint_only {
+            DurableRelay::open(&relay_root, crate::relay::test_support::SESSION, "test")
+                .unwrap()
+                .flush_for_clean_shutdown()
+                .unwrap();
+            DurableRelay::open_for_checkpoint(
+                &relay_root,
+                crate::relay::test_support::SESSION,
+                "test",
+            )
+            .unwrap()
+        } else {
+            DurableRelay::open(&relay_root, crate::relay::test_support::SESSION, "test").unwrap()
+        };
+        inner.set_turn_verdict_harness(HarnessKind::Antigravity);
+        inner.set_harness_turn_policy(HarnessTurnPolicy::Antigravity);
+        inner.set_background_work_policy(BackgroundWorkPolicy::AntigravityTasks);
+        let relay = Arc::new(RelayCell::new(inner));
+        let preparation = (!checkpoint_only).then(|| failed.clone());
+        relay
+            .write(move |state| {
+                state.set_acp_ready(false);
+                state.antigravity_tasks_unavailable().unwrap();
+                for suspend in [true, false] {
+                    assert!(matches!(
+                        state.reserve_idle_antigravity_check(
+                            "suspend-command",
+                            suspend,
+                            preparation.as_ref(),
+                        ),
+                        ReserveIdleAntigravityCheck::ProceedDirectly
+                    ));
+                }
+                let response = state.handle_with_preparation(
+                    RelayRequestEnvelope {
+                        request_id: "reserve".into(),
+                        protocol_version: mj_core::relay::RELAY_PROTOCOL_VERSION,
+                        request: RelayRequest::ReserveSuspendIdle {
+                            command_id: "suspend-command".into(),
+                        },
+                    },
+                    None,
+                    preparation,
+                );
+                assert!(
+                    matches!(
+                        response.body,
+                        RelayResponseBody::Ok {
+                            payload: RelayResponsePayload::SuspendReservation {
+                                ordinal: Some(_),
+                                refused: None,
+                            }
+                        }
+                    ),
+                    "checkpoint_only={checkpoint_only}: {response:?}"
+                );
+            })
+            .await;
+    }
+}
+
+#[tokio::test]
 async fn antigravity_blocked_scan_keeps_coordinator_events_responsive_and_coalesces_waiters() {
     let temp = tempfile::tempdir().unwrap();
     let databases = Databases::create(temp.path());
