@@ -11142,3 +11142,132 @@ async fn wait_preserves_matching_jev_assessment_when_relay_disconnects() {
     assert_eq!(body["outcome"], "input_required", "{body}");
     assert_eq!(body["turn_id"], 5, "{body}");
 }
+
+#[tokio::test]
+async fn wait_for_prompt_stays_open_when_relay_disconnects_with_stale_running_snapshot() {
+    use mj_core::assessment::{Action, Status};
+
+    let root = tempfile::tempdir().unwrap();
+    let relay = mj_worker::relay::DurableRelay::open(root.path(), "session-1", "1.0.0").unwrap();
+    let mut running = mj_core::state::MaterializedSession::empty("session-1");
+    running.applied_event_ordinal = 5;
+    running.execution = MaterializedExecutionState::Running { started_at_ms: 1 };
+    running.active_turn = Some(MaterializedTurn {
+        command_id: "prompt-5".into(),
+        accepted_ordinal: Some(5),
+        turn_start_position: 5,
+        started_at_ms: 1,
+        steered_into: None,
+    });
+    let mut running_operational = relay.operational_state();
+    running_operational.execution = mj_core::relay::RelayExecutionState::Running;
+    let completed_turn = MaterializedTurnOutcome {
+        command_id: "prompt-5".into(),
+        accepted_ordinal: Some(5),
+        turn_start_position: Some(5),
+        completed_ordinal: 6,
+        completed_at_ms: 6,
+        outcome: TurnOutcomeKind::Completed {
+            stop_reason: "end_turn".into(),
+        },
+        answered_through: None,
+        diagnostic: None,
+        usage: None,
+        work_facts: None,
+    };
+    let (live_tx, live_rx) = watch::channel(mj_client::session::ManagedSessionView {
+        attention: Default::default(),
+        connected: false,
+        connection_generation: 1,
+        error: Some(mj_client::session::ViewError::Unreachable(
+            "disconnected before publishing completion".into(),
+        )),
+        snapshot: Some(mj_core::state::ManagedSessionSnapshot {
+            subagent_requests: Default::default(),
+            subagent_completions: Default::default(),
+            subagent_peer_accepted_requests: Default::default(),
+            subagent_queue_error: None,
+            window: mj_core::state::ProjectionWindow::of(&running),
+            materialized: running,
+            operational: running_operational.into(),
+            latest_credential_sync_signal: None,
+            worker_build: None,
+        }),
+    });
+    // The committed store already has the prompt completion, but the worker
+    // has not published its Jev/retry resolution for it yet.
+    let backend = Arc::new(FakeBackend {
+        live_view_rx: Some(live_rx),
+        turn_states: Mutex::new(vec![Some(TurnState {
+            execution: MaterializedExecutionState::Idle,
+            active_turn: None,
+            last_turn_outcome: Some(completed_turn.clone()),
+            queued_command_ids: Vec::new(),
+            latest_command_result_ordinal: None,
+        })]),
+        summary: Some(TurnSummary {
+            turn_number: 1,
+            turn_started_at_ms: 1,
+            last_changed_at_ms: 6,
+            final_message: Some("Which option should I use?".into()),
+            tool_calls: 0,
+        }),
+        ..FakeBackend::default()
+    });
+    let (app, _actions, _snapshot_tx, _bundles) = api_app(backend, |snapshot| {
+        let session = &mut snapshot.sessions[0];
+        session.lifecycle = ViewerLifecycleCategory::Live;
+        session.capabilities.prompt = true;
+    });
+
+    let mut waiting = spawn_wait(app, r#"{"turn_id":5,"timeout_secs":5}"#);
+    assert!(
+        tokio::time::timeout(Duration::from_millis(150), &mut waiting)
+            .await
+            .is_err(),
+        "targeted prompt wait must stay open while disconnected actor retains running snapshot"
+    );
+
+    // Upon reconnect, the worker publishes the completion with Jev's AwaitInput
+    // verdict, which the wait must answer instead of raw finished.
+    let mut completed_materialized = mj_core::state::MaterializedSession::empty("session-1");
+    completed_materialized.applied_event_ordinal = 6;
+    completed_materialized.execution = MaterializedExecutionState::Idle;
+    completed_materialized.last_turn_outcome = Some(completed_turn.clone());
+    let mut completed_operational = relay.operational_state();
+    completed_operational.execution = mj_core::relay::RelayExecutionState::Idle;
+    completed_operational.assessment = Some(Arc::new(assessment_of(
+        &completed_turn,
+        Status::Assessed,
+        Some(Action::AwaitInput),
+    )));
+    live_tx
+        .send(mj_client::session::ManagedSessionView {
+            attention: Default::default(),
+            connected: true,
+            connection_generation: 2,
+            error: None,
+            snapshot: Some(mj_core::state::ManagedSessionSnapshot {
+                subagent_requests: Default::default(),
+                subagent_completions: Default::default(),
+                subagent_peer_accepted_requests: Default::default(),
+                subagent_queue_error: None,
+                window: mj_core::state::ProjectionWindow::of(&completed_materialized),
+                materialized: completed_materialized,
+                operational: completed_operational.into(),
+                latest_credential_sync_signal: None,
+                worker_build: None,
+            }),
+        })
+        .unwrap();
+
+    let response = tokio::time::timeout(Duration::from_secs(5), waiting)
+        .await
+        .expect("prompt wait should resolve after reconnect publishes worker verdict")
+        .unwrap()
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = json_body(response).await;
+    assert_eq!(body["outcome"], "input_required", "{body}");
+    assert_eq!(body["turn_id"], 5, "{body}");
+}

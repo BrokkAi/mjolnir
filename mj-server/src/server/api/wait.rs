@@ -160,7 +160,7 @@ async fn wait_for_turn(
                 report_deadline = None;
                 let live = handle.as_ref().map(SessionHandle::view);
                 relay = live.as_ref().map(RelayHealth::from);
-                let durable = match connected_snapshot(live.as_ref()) {
+                let durable = match live.as_ref().and_then(|view| view.snapshot.as_ref()) {
                     Some(_) => None,
                     None => backend.turn_state(session_id.clone()).await?,
                 };
@@ -182,7 +182,7 @@ async fn wait_for_turn(
                         &session,
                         live.as_ref(),
                         durable.as_ref(),
-                        start_status,
+                        start_status.clone(),
                     );
                     if let Some((handback_tool, report)) = &child_report {
                         let now = mj_core::clock::epoch_millis();
@@ -213,7 +213,27 @@ async fn wait_for_turn(
                     durable.as_ref(),
                 )
                 .await?;
-                observation.targeted_command_result = targeted;
+                if let Some((result, committed_turn)) = targeted {
+                    if let Some(committed_turn) = committed_turn {
+                        // A disconnected actor retained a pre-clear snapshot,
+                        // while the committed store already recorded the clear
+                        // and its post-clear turn state. Rebuild the wait
+                        // observation from that committed frontier; non-prompt
+                        // commands like `/clear` have no worker-side Jev or
+                        // retry state.
+                        let snapshot = snapshot_rx.borrow();
+                        observation = build_observation(
+                            &snapshot,
+                            &viewer_session,
+                            None,
+                            Some(&committed_turn),
+                            start_status,
+                        );
+                        observation.activity =
+                            mj_core::activity::while_disconnected(committed_turn.execution, None);
+                    }
+                    observation.targeted_command_result = Some(result);
+                }
                 if let Some(decision) = resolve_wait(&observation, &request) {
                     let mut response = finish_wait(
                         &backend,
@@ -280,19 +300,6 @@ async fn wait_for_turn(
     }
 }
 
-/// The live actor snapshot that is authoritative for this wait pass.
-///
-/// A disconnected actor can retain a pre-commit snapshot (for example if the
-/// relay connection drops while acknowledging a page already committed to
-/// SQLite), so only a connected actor's snapshot supersedes the committed
-/// durable turn state.
-fn connected_snapshot(
-    live: Option<&mj_client::session::ManagedSessionView>,
-) -> Option<&mj_core::state::ManagedSessionSnapshot> {
-    live.filter(|view| view.connected)
-        .and_then(|view| view.snapshot.as_ref())
-}
-
 /// The durable result of the command this wait targets, read by the relay
 /// acceptance ordinal the caller was handed.
 ///
@@ -301,6 +308,12 @@ fn connected_snapshot(
 /// ordinal names a command that cannot have ended — the running turn, or one
 /// still queued — so an ordinary prompt wait does not read the session's event
 /// log on every pass.
+///
+/// When a disconnected actor retains a pre-clear snapshot even though the
+/// committed store already recorded the command result, this returns that
+/// committed `TurnState` alongside the result so the caller rebuilds its
+/// observation from the committed frontier without changing how disconnected
+/// prompt waits preserve worker-owned Jev/retry state.
 async fn targeted_command_result(
     backend: &Arc<dyn SubagentBackend>,
     session_id: &str,
@@ -308,7 +321,7 @@ async fn targeted_command_result(
     observation: &WaitObservation,
     live: Option<&mj_client::session::ManagedSessionView>,
     durable: Option<&TurnState>,
-) -> Result<Option<mj_core::event_outcome::CommandResult>, ApiFailure> {
+) -> Result<Option<(mj_core::event_outcome::CommandResult, Option<TurnState>)>, ApiFailure> {
     let Some(target) = request.turn_id else {
         return Ok(None);
     };
@@ -328,15 +341,41 @@ async fn targeted_command_result(
     {
         return Ok(None);
     }
-    let connected = connected_snapshot(live);
-    let Some(observed_ordinal) = connected
+    let live_snapshot = live.and_then(|view| view.snapshot.as_ref());
+    if let Some(snapshot) = live_snapshot
+        && live.is_some_and(|view| !view.connected)
+    {
+        let Some(committed_turn) = backend.turn_state(session_id.to_owned()).await? else {
+            return Ok(None);
+        };
+        let Some(durable_ordinal) = committed_turn.latest_command_result_ordinal else {
+            return Ok(None);
+        };
+        if durable_ordinal < target {
+            return Ok(None);
+        }
+        let Some(recorded) = backend
+            .command_result_for_ordinal(session_id.to_owned(), target)
+            .await?
+        else {
+            return Ok(None);
+        };
+        if recorded.completed_ordinal > durable_ordinal {
+            return Ok(None);
+        }
+        let stale_override = (snapshot.materialized.applied_event_ordinal
+            < recorded.completed_ordinal)
+            .then_some(committed_turn);
+        return Ok(Some((recorded.result, stale_override)));
+    }
+    let Some(observed_ordinal) = live_snapshot
         .map(|snapshot| snapshot.materialized.applied_event_ordinal)
         .or_else(|| durable.and_then(|state| state.latest_command_result_ordinal))
     else {
         return Ok(None);
     };
     if observed_ordinal < target
-        || connected.is_some_and(|snapshot| {
+        || live_snapshot.is_some_and(|snapshot| {
             snapshot
                 .materialized
                 .queued_prompts
@@ -359,7 +398,7 @@ async fn targeted_command_result(
     if recorded.completed_ordinal > observed_ordinal {
         return Ok(None);
     }
-    Ok(Some(recorded.result))
+    Ok(Some((recorded.result, None)))
 }
 
 /// When a child's pending report stops waiting on the reminder it was sent.
@@ -504,12 +543,24 @@ pub(super) fn build_observation(
         start_status,
         ..WaitObservation::default()
     };
-    if let Some(snapshot) = connected_snapshot(live) {
+    if let Some(view) = live
+        && view.connected
+        && let Some(snapshot) = &view.snapshot
+    {
         observation.background_work = Some(ApiBackgroundWork::from(&*snapshot.operational));
         observation.assessment = snapshot.operational.assessment.as_deref().map(Into::into);
-        // Use activity and turn facts from the same connected actor snapshot.
-        // The viewer can lag a Jev verdict.
-        observation.activity = snapshot.operational.activity_state();
+    }
+    if let Some(snapshot) = live.and_then(|view| view.snapshot.as_ref()) {
+        // Use activity and turn facts from the same actor snapshot. The viewer
+        // can lag a Jev verdict; a disconnected actor cannot confirm idle.
+        observation.activity = if live.is_some_and(|view| view.connected) {
+            snapshot.operational.activity_state()
+        } else {
+            mj_core::activity::while_disconnected(
+                snapshot.materialized.execution,
+                snapshot.materialized.last_activity_at_ms(),
+            )
+        };
         // The daemon's quota check is published as the session's
         // activity on top of the worker's, and that is the state the
         // dashboard shows. The actor's own view never carries it.
@@ -531,14 +582,8 @@ pub(super) fn build_observation(
             ),
             _ => false,
         };
-        if live.is_some_and(|view| !view.connected)
-            || (durable.execution == MaterializedExecutionState::Idle && stale_turn_activity)
-        {
-            observation.activity = mj_core::activity::while_disconnected(
-                durable.execution,
-                live.and_then(|view| view.snapshot.as_ref())
-                    .and_then(|snapshot| snapshot.materialized.last_activity_at_ms()),
-            );
+        if durable.execution == MaterializedExecutionState::Idle && stale_turn_activity {
+            observation.activity = mj_core::activity::while_disconnected(durable.execution, None);
         }
         observation.observe_turn(
             durable.execution,
@@ -546,42 +591,6 @@ pub(super) fn build_observation(
             durable.last_turn_outcome.clone(),
             durable.queued_command_ids.clone(),
         );
-        // Worker-owned turn resolution (Jev assessment, retry/quota state) is
-        // not stored on `TurnState`. Preserve it from a retained disconnected
-        // snapshot when it still describes the same durable completion.
-        if let Some(snapshot) = live.and_then(|view| view.snapshot.as_ref())
-            && let Some(durable_outcome) = durable.last_turn_outcome.as_ref()
-        {
-            if snapshot
-                .materialized
-                .last_turn_outcome
-                .as_ref()
-                .is_some_and(|outcome| {
-                    outcome.command_id == durable_outcome.command_id
-                        && outcome.completed_ordinal == durable_outcome.completed_ordinal
-                })
-            {
-                observation.observe_worker_resolution(snapshot);
-            } else if let Some(assessment) = snapshot
-                .operational
-                .assessment
-                .as_deref()
-                .filter(|assessment| assessment.matches_completion(durable_outcome))
-            {
-                observation.turn_assessment = Some(assessment.clone());
-            }
-        }
-    } else if let Some(snapshot) = live.and_then(|view| view.snapshot.as_ref()) {
-        // A disconnected actor without a durable turn record still cannot
-        // confirm idle.
-        observation.activity = mj_core::activity::while_disconnected(
-            snapshot.materialized.execution,
-            snapshot.materialized.last_activity_at_ms(),
-        );
-        observation
-            .pending_elicitations
-            .clone_from(&snapshot.materialized.pending_elicitations);
-        observation.observe_worker_turn(snapshot);
     }
     observation
 }
