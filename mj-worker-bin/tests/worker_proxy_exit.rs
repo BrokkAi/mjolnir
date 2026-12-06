@@ -43,6 +43,14 @@ fn accept_within(listener: &UnixListener, wait: Duration) -> UnixStream {
                 stream
                     .set_nonblocking(false)
                     .expect("read the accepted proxy connection");
+                // Every fake-worker read and write fails the test instead of
+                // hanging it when the proxy stops moving bytes.
+                stream
+                    .set_read_timeout(Some(wait))
+                    .expect("bound the fake worker reads");
+                stream
+                    .set_write_timeout(Some(wait))
+                    .expect("bound the fake worker writes");
                 return stream;
             }
             Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
@@ -80,9 +88,6 @@ fn a_proxy_exits_when_its_worker_dies_while_its_client_holds_stdin_open() {
     let _client_stdout = proxy.0.stdout.take().expect("relay proxy stdout");
 
     let mut worker = accept_within(&listener, ACCEPT_WAIT);
-    worker
-        .set_read_timeout(Some(ACCEPT_WAIT))
-        .expect("bound the fake worker read");
     // The proxy forwards nothing until its client speaks first.
     client_stdin
         .write_all(b"hello\n")
@@ -139,7 +144,6 @@ fn proxy_stdin_eof_half_closes_worker_socket() {
         let _ = output_sender.send(stdout.read_to_end(&mut bytes).map(|_| bytes));
     });
     let mut worker = accept_within(&listener, ACCEPT_WAIT);
-    worker.set_read_timeout(Some(ACCEPT_WAIT)).unwrap();
     stdin.write_all(b"request").unwrap();
     let mut request = [0; 7];
     worker.read_exact(&mut request).unwrap();
