@@ -6678,6 +6678,75 @@ mod preparation_tests {
             },
         )
         .unwrap();
+        let identity: mj_core::worker_suspend::WorkerIdentity =
+            mj_core::worker_suspend::read(root.path(), mj_core::worker_suspend::CAPABILITY)
+                .unwrap()
+                .unwrap();
+        let request_path = root.path().join(mj_core::worker_suspend::REQUEST);
+        for (checkout, child_sessions) in [
+            (root.path().join("wrong"), vec![]),
+            (root.path().to_path_buf(), vec!["wrong".to_owned()]),
+        ] {
+            mj_core::worker_suspend::write(
+                root.path(),
+                mj_core::worker_suspend::REQUEST,
+                &mj_core::worker_suspend::SuspendRequest {
+                    operation: "operation".into(),
+                    worker: identity,
+                    checkout,
+                    child_sessions,
+                },
+            )
+            .unwrap();
+            let mut fenced = false;
+            assert!(
+                crate::worker_stop::suspension::request_with_gate(
+                    root.path(),
+                    "operation",
+                    root.path(),
+                    vec![],
+                    true,
+                    |v| fenced = v,
+                )
+                .is_err()
+            );
+            assert!(!fenced);
+            let QuiesceAttempt::Answer(answer, stop) = try_accept_quiesce(
+                &mut relay,
+                receiver.gate.as_ref().unwrap(),
+                &Default::default(),
+                quiesce_request.clone(),
+            ) else {
+                panic!("stale request must be refused")
+            };
+            assert!(matches!(*answer, RelayResponseBody::Error { .. }));
+            assert!(stop.is_none());
+            assert!(
+                !receiver
+                    .gate
+                    .as_ref()
+                    .unwrap()
+                    .state
+                    .lock()
+                    .unwrap()
+                    .quiesced
+            );
+            assert!(!relay.is_quiesced());
+        }
+        std::fs::remove_file(&request_path).unwrap();
+        if mode == "success" {
+            mj_core::worker_suspend::write(
+                root.path(),
+                mj_core::worker_suspend::REQUEST,
+                &mj_core::worker_suspend::SuspendRequest {
+                    operation: "operation".into(),
+                    worker: identity,
+                    checkout: root.path().into(),
+                    child_sessions: vec![],
+                },
+            )
+            .unwrap();
+        }
         let (answer, stop) = if mode == "preparation" {
             let (answer, stop) = accept_quiesce(&mut relay, quiesce_request.clone(), |_| {});
             (Box::new(answer), stop)

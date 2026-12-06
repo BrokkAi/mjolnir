@@ -497,7 +497,14 @@ impl OriginDeltaSuspend {
         // The checkout lookup can fail; an accepted suspend still applies.
         let plan = OriginPlan::for_session(controller, session_id, &backend);
         if matches!(backend, targets::TargetLocator::LocalBare { .. }) {
-            if read_wire::<String>(&backend, session_id, &root, wire::ACCEPTED, executor)?.is_some()
+            if read_wire::<wire::AcceptedSuspend>(
+                &backend,
+                session_id,
+                &root,
+                wire::ACCEPTED,
+                executor,
+            )?
+            .is_some()
             {
                 return Ok(true);
             }
@@ -586,9 +593,13 @@ impl OriginDeltaSuspend {
         )?
         .try_into()
         .map_err(|_| anyhow::anyhow!("suspend record batch returned an unexpected count"))?;
-        let accepted = decode_wire::<String>(&root, wire::ACCEPTED, accepted)?;
-        let request = decode_wire::<SuspendRequest>(&root, wire::REQUEST, request)?
-            .filter(|request| accepted.as_ref() == Some(&request.operation));
+        let accepted = decode_wire::<wire::AcceptedSuspend>(&root, wire::ACCEPTED, accepted)?;
+        let request =
+            decode_wire::<SuspendRequest>(&root, wire::REQUEST, request)?.filter(|request| {
+                accepted
+                    .as_ref()
+                    .is_some_and(|accepted| accepted.operation() == request.operation)
+            });
         let request_recorded = request.is_some();
         let child_sessions = if let Some(request) = request {
             ensure!(
@@ -598,6 +609,12 @@ impl OriginDeltaSuspend {
             // A stopped borrower can still have detached writers. Keep the
             // scope of the original stop after its worker has exited.
             request.child_sessions
+        } else if let Some(scope) = accepted.as_ref().and_then(wire::AcceptedSuspend::scope) {
+            ensure!(
+                scope.checkout == checkout_path,
+                "accepted suspend belongs to a different checkout"
+            );
+            scope.child_sessions.clone()
         } else {
             crate::database::environment_quiescence_session_ids(session_id)?
         };
@@ -610,7 +627,7 @@ impl OriginDeltaSuspend {
             request_recorded,
             accepted: accepted.is_some(),
             operation: match accepted {
-                Some(operation) => operation,
+                Some(accepted) => accepted.operation().to_owned(),
                 None => new_command_id("origin-delta-suspend")?,
             },
         })
@@ -639,7 +656,7 @@ impl OriginDeltaSuspend {
             &self.session_id,
             &self.root,
             wire::ACCEPTED,
-            &self.operation,
+            &self.capture_scope(),
             executor,
         )?;
         self.request_recorded = false;

@@ -941,12 +941,25 @@ fn verify_origin_delta_capture_scope(
     let checkout = if let Some(capture) = launch.suspend_capture {
         // The caller holds the relay barrier. This worker serves that barrier
         // only after draining writers under its root lock.
-        let operation: String = wire::read(relay_root, wire::ACCEPTED)?
+        let accepted: wire::AcceptedSuspend = wire::read(relay_root, wire::ACCEPTED)?
             .context("managed clone capture has no accepted suspend operation")?;
         ensure!(
-            capture.operation == operation,
+            capture.operation == accepted.operation(),
             "capture worker belongs to a different suspend operation"
         );
+        if let Some(scope) = accepted.scope() {
+            ensure!(
+                capture.checkout == scope.checkout,
+                "capture worker belongs to a different checkout"
+            );
+            let children: std::collections::BTreeSet<_> = capture.child_sessions.iter().collect();
+            let accepted_children: std::collections::BTreeSet<_> =
+                scope.child_sessions.iter().collect();
+            ensure!(
+                children == accepted_children,
+                "capture worker belongs to different child sessions"
+            );
+        }
         capture.checkout
     } else {
         // restart_worker_for_checkpoint can replace hel while retaining a
@@ -1621,4 +1634,56 @@ pub(super) fn validate_checkpoint_source(
         );
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod suspend_scope_tests {
+    use super::*;
+    use mj_core::worker_suspend::{self as wire, SuspendCapture};
+
+    #[test]
+    fn capture_accepts_legacy_and_scoped_suspend_and_rejects_mismatched_scope() {
+        let root = tempfile::tempdir().unwrap();
+        let scope = SuspendCapture {
+            operation: "op".into(),
+            checkout: root.path().to_owned(),
+            child_sessions: vec!["child-a".into(), "child-b".into()],
+        };
+        let launch = serde_json::json!({
+            "session_id": "session", "harness": "codex", "bridge_command": "codex-acp",
+            "bridge_args": [], "environment": {}, "cwd": root.path(),
+            "execution_policy": "configured_approvals", "run_mode": "checkpoint_only",
+            "suspend_capture": scope,
+        });
+        std::fs::write(
+            root.path().join("launch.json"),
+            serde_json::to_vec(&launch).unwrap(),
+        )
+        .unwrap();
+        let check = || {
+            verify_origin_delta_capture_scope(
+                root.path(),
+                root.path(),
+                "session",
+                &[],
+                &crate::archive::SystemGit,
+            )
+        };
+        wire::write(root.path(), wire::ACCEPTED, &"op").unwrap();
+        check().unwrap();
+        let mut accepted = scope.clone();
+        accepted.child_sessions.reverse();
+        wire::write(root.path(), wire::ACCEPTED, &accepted).unwrap();
+        check().unwrap();
+        for field in ["operation", "checkout", "children"] {
+            let mut bad = scope.clone();
+            match field {
+                "operation" => bad.operation = "other".into(),
+                "checkout" => bad.checkout = root.path().join("other"),
+                _ => bad.child_sessions.push("other".into()),
+            }
+            wire::write(root.path(), wire::ACCEPTED, &bad).unwrap();
+            assert!(check().is_err(), "{field}");
+        }
+    }
 }

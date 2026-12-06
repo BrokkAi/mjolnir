@@ -110,6 +110,15 @@ pub(crate) fn request_with_gate(
     let existing = wire::read::<SuspendRequest>(root, wire::REQUEST)?
         .filter(|request| request.operation == operation && request.worker == identity);
     let request = if let Some(existing) = existing {
+        ensure!(
+            same_scope(
+                &existing.checkout,
+                &existing.child_sessions,
+                checkout,
+                &child_sessions
+            ),
+            "persisted suspend request scope does not match accepted suspend"
+        );
         set_quiesced(true);
         wake_worker(&worker);
         existing
@@ -163,20 +172,23 @@ fn validate_scope(
         );
         if let Some(scope) = accepted.scope() {
             ensure!(
-                scope.checkout == checkout,
-                "suspend checkout does not match acceptance"
-            );
-            let requested: std::collections::BTreeSet<_> =
-                children.iter().map(String::as_str).collect();
-            let allowed: std::collections::BTreeSet<_> =
-                scope.child_sessions.iter().map(String::as_str).collect();
-            ensure!(
-                requested == allowed,
-                "suspend child sessions do not match acceptance"
+                same_scope(&scope.checkout, &scope.child_sessions, checkout, children),
+                "suspend scope does not match acceptance"
             );
         }
     }
     Ok(())
+}
+
+fn same_scope(
+    checkout_a: &Path,
+    children_a: &[String],
+    checkout_b: &Path,
+    children_b: &[String],
+) -> bool {
+    checkout_a == checkout_b
+        && children_a.iter().collect::<std::collections::BTreeSet<_>>()
+            == children_b.iter().collect::<std::collections::BTreeSet<_>>()
 }
 
 fn wake_worker(worker: &ProcessEntry) {

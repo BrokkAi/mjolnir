@@ -5390,7 +5390,11 @@ async fn interrupted_parked_suspend_with_raw_export_restores_parked_on_cancel() 
         error.downcast_ref::<LifecycleFailureReason>(),
         Some(&LifecycleFailureReason::SuspendPending)
     );
-    let accepted: String = wire::read(&worker_root, wire::ACCEPTED).unwrap().unwrap();
+    let accepted = wire::read::<wire::AcceptedSuspend>(&worker_root, wire::ACCEPTED)
+        .unwrap()
+        .unwrap()
+        .operation()
+        .to_owned();
     let restart: SuspendReceipt = wire::read(&worker_root, wire::RESTART).unwrap().unwrap();
     assert_eq!(restart.operation, accepted);
     assert_eq!(
@@ -5527,7 +5531,11 @@ async fn interrupted_stopped_raw_and_plain_suspends_roll_back() {
     let mut attempt =
         OriginDeltaSuspend::load(&controller, LATCH_RELAY_SESSION, &ProcessExecutor).unwrap();
     attempt.accept(&ProcessExecutor, false).unwrap();
-    let operation: String = wire::read(&worker_root, wire::ACCEPTED).unwrap().unwrap();
+    let operation = wire::read::<wire::AcceptedSuspend>(&worker_root, wire::ACCEPTED)
+        .unwrap()
+        .unwrap()
+        .operation()
+        .to_owned();
     wire::write(
         &worker_root,
         wire::REQUEST,
@@ -5800,7 +5808,11 @@ esac
 
     let mut attempt = OriginDeltaSuspend::load(&controller, SESSION_ID, &ProcessExecutor).unwrap();
     attempt.accept(&ProcessExecutor, true).unwrap();
-    let accepted: String = wire::read(&worker_root, wire::ACCEPTED).unwrap().unwrap();
+    let accepted = wire::read::<wire::AcceptedSuspend>(&worker_root, wire::ACCEPTED)
+        .unwrap()
+        .unwrap()
+        .operation()
+        .to_owned();
     interrupt_probe(&controller, ProbeCancellation::AtExistence).unwrap();
     interrupt_probe(&controller, ProbeCancellation::AtReadmission).unwrap();
     let shutdown = interrupt_probe(&controller, ProbeCancellation::Shutdown).unwrap_err();
@@ -5819,7 +5831,9 @@ esac
     }
     assert!(!worker_root.join(wire::RESTART).exists());
     assert_eq!(
-        wire::read::<String>(&worker_root, wire::ACCEPTED).unwrap(),
+        wire::read::<wire::AcceptedSuspend>(&worker_root, wire::ACCEPTED)
+            .unwrap()
+            .map(|value| value.operation().to_owned()),
         Some(accepted)
     );
 
@@ -5836,7 +5850,11 @@ esac
                 &worker_root,
                 wire::RESTART,
                 &SuspendReceipt {
-                    operation: wire::read(&worker_root, wire::ACCEPTED).unwrap().unwrap(),
+                    operation: wire::read::<wire::AcceptedSuspend>(&worker_root, wire::ACCEPTED)
+                        .unwrap()
+                        .unwrap()
+                        .operation()
+                        .to_owned(),
                     error: Some(reason.into()),
                 },
             )
@@ -7411,6 +7429,32 @@ async fn ssh_bare_origin_delta_quiescence_routes_all_wire_and_process_ops_throug
         "{error:#}"
     );
 
+    let mut scope = attempt.capture_scope();
+    scope.child_sessions = vec!["retained-child".into()];
+    {
+        let mut files = fake.files.lock().unwrap();
+        files.remove(wire::REQUEST);
+        files.insert(wire::ACCEPTED.into(), serde_json::to_vec(&scope).unwrap());
+    }
+    let reloaded = OriginDeltaSuspend::load(&controller, session_id, &fake).unwrap();
+    assert!(!reloaded.request_recorded());
+    assert_eq!(
+        reloaded.capture_scope().child_sessions,
+        scope.child_sessions
+    );
+    scope.checkout = checkout.join("wrong");
+    fake.files
+        .lock()
+        .unwrap()
+        .insert(wire::ACCEPTED.into(), serde_json::to_vec(&scope).unwrap());
+    let error = OriginDeltaSuspend::load(&controller, session_id, &fake)
+        .err()
+        .unwrap();
+    assert!(
+        error.to_string().contains("different checkout"),
+        "{error:#}"
+    );
+
     attempt
         .record_restart(&anyhow::anyhow!("cancelled"), &fake)
         .unwrap();
@@ -7616,8 +7660,10 @@ async fn ssh_bare_origin_delta_quiescence_routes_all_wire_and_process_ops_throug
         );
         let files = fake.files.lock().unwrap();
         assert_eq!(
-            files[wire::ACCEPTED],
-            serde_json::to_vec(&operation).unwrap()
+            serde_json::from_slice::<wire::AcceptedSuspend>(&files[wire::ACCEPTED])
+                .unwrap()
+                .operation(),
+            operation
         );
         if let Some(recorded) = files.get(wire::REQUEST) {
             assert_eq!(recorded, &serde_json::to_vec(&request).unwrap());
