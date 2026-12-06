@@ -233,6 +233,33 @@ describe('Session lifecycle dialogs', () => {
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
   });
 
+  it('requires fresh discard-all consent after a pending preflight refresh', async () => {
+    const inventory = { ...preflight, untracked: [{ ...preflight.untracked[0], identity: 'unreadable:12:100' }] };
+    let resolveRefresh!: (response: Response) => void;
+    const refresh = new Promise<Response>(resolve => { resolveRefresh = resolve; });
+    let requests = 0;
+    mockFetch({
+      '/api/v1/sessions/s1/suspend-preflight': () => ++requests === 1 ? jsonResponse(inventory) : refresh,
+      '/api/v1/actions': () => jsonResponse({ error: 'failed' }, { status: 409 }),
+    });
+    render(<SessionActionModal />);
+    openModal('suspend');
+    await screen.findByText('scratch.txt (unreadable)');
+    const checkbox = screen.getByRole('checkbox', { name: /all untracked files, nested repositories/ });
+    fireEvent.click(checkbox);
+    fireEvent.click(screen.getByRole('checkbox', { name: /these Git operations will be aborted/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'Discard all untracked and suspend' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Check again' }));
+    expect(checkbox).toBeDisabled();
+    expect(checkbox).not.toBeChecked();
+    await act(async () => resolveRefresh(jsonResponse(inventory)));
+    expect(checkbox).not.toBeChecked();
+    expect(screen.getByRole('button', { name: 'Discard all untracked and suspend' })).toBeDisabled();
+    fireEvent.click(checkbox);
+    fireEvent.click(screen.getByRole('checkbox', { name: /these Git operations will be aborted/ }));
+    expect(screen.getByRole('button', { name: 'Discard all untracked and suspend' })).toBeEnabled();
+  });
+
   it('sends discard-all and interrupt for an active managed checkout', async () => {
     const actions: ControllerAction[] = [];
     const entry = { ...preflight.untracked[0], identity: 'unreadable:12:100' };

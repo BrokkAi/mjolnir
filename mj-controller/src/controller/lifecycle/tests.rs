@@ -3994,7 +3994,7 @@ async fn final_sync_failure_retains_the_stopped_checkout() {
         .env("MJ_INSTANCE", "final-suspend-failure")
         .env(
             mj_core::test_hooks::latch_relay::LATCH_RELAY_MAX_PROTOCOL,
-            mj_core::relay::RELAY_SYNC_REPORT_DIRECTORIES_PROTOCOL.to_string(),
+            mj_core::relay::RELAY_MANAGED_WORKTREE_SYNC_PROTOCOL.to_string(),
         )
         .isolated_store(directory.path())
         .run();
@@ -6198,7 +6198,7 @@ async fn origin_delta_move_reuses_the_source_lease_until_quiescence() {
         .env(CHILD, "1")
         .env(
             mj_core::test_hooks::latch_relay::LATCH_RELAY_MAX_PROTOCOL,
-            mj_core::relay::RELAY_SYNC_REPORT_DIRECTORIES_PROTOCOL.to_string(),
+            mj_core::relay::RELAY_MANAGED_WORKTREE_SYNC_PROTOCOL.to_string(),
         )
         .env("MJ_INSTANCE", "origin-delta-move-lease")
         .isolated_store(directory.path())
@@ -6278,7 +6278,7 @@ exit 2
     let mut held_relay = source_relay.take().expect("Move holds the live relay");
     assert_eq!(
         held_relay.connection_mut().protocol_version(),
-        mj_core::relay::RELAY_SYNC_REPORT_DIRECTORIES_PROTOCOL
+        mj_core::relay::RELAY_MANAGED_WORKTREE_SYNC_PROTOCOL
     );
     let pending = "hidden context before origin-delta stop";
     held_relay
@@ -6430,7 +6430,7 @@ async fn older_worker_suspend_fails_clearly_when_lease_cannot_be_acquired_withou
         .env("MJ_INSTANCE", "older-worker-busy-lease")
         .env(
             mj_core::test_hooks::latch_relay::LATCH_RELAY_MAX_PROTOCOL,
-            (mj_core::relay::RELAY_SYNC_REPORT_DIRECTORIES_PROTOCOL - 1).to_string(),
+            (mj_core::relay::RELAY_MANAGED_WORKTREE_SYNC_PROTOCOL - 1).to_string(),
         )
         .env("MJ_WORKER_BINARY", &worker_bin)
         .isolated_store(directory.path())

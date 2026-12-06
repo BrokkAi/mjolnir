@@ -1116,6 +1116,16 @@ impl Serialize for RelayRequestEnvelope {
                 }
             }
         }
+        if self.protocol_version < super::RELAY_MANAGED_WORKTREE_SYNC_PROTOCOL
+            && request["method"] == "prepare_sync"
+            && let Some(repositories) = request["params"]["repositories"].as_array_mut()
+        {
+            for repository in repositories {
+                if let Some(repository) = repository.as_object_mut() {
+                    repository.remove("managed");
+                }
+            }
+        }
         if self.protocol_version == RELAY_LEGACY_MAILBOX_PROTOCOL {
             rewrite_protocol_33_mailbox_commands(&mut request)
                 .map_err(serde::ser::Error::custom)?;
@@ -1813,6 +1823,40 @@ mod project_memory_wire_tests {
                 .get("accepted_origin")
                 .is_none()
         );
+    }
+
+    #[test]
+    fn managed_sync_repository_is_versioned() {
+        use super::*;
+        for version in [
+            super::super::RELAY_MANAGED_WORKTREE_SYNC_PROTOCOL - 1,
+            super::super::RELAY_MANAGED_WORKTREE_SYNC_PROTOCOL,
+        ] {
+            let envelope = RelayRequestEnvelope {
+                request_id: "test".into(),
+                protocol_version: version,
+                request: RelayRequest::PrepareSync {
+                    known: vec![],
+                    repositories: vec![SyncRepository {
+                        id: "repo".into(),
+                        checkout: "/repo".into(),
+                        primary: true,
+                        managed: true,
+                        origin_override: None,
+                        accepted_origin: Default::default(),
+                        cutoff: None,
+                    }],
+                    report_directories: None,
+                },
+            };
+            let wire = serde_json::to_value(envelope).unwrap();
+            assert_eq!(
+                wire["request"]["params"]["repositories"][0]
+                    .get("managed")
+                    .is_some(),
+                version >= super::super::RELAY_MANAGED_WORKTREE_SYNC_PROTOCOL
+            );
+        }
     }
 
     #[test]

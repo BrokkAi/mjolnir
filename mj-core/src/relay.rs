@@ -281,6 +281,8 @@ pub const RELAY_CHECKPOINT_UNCERTAIN_STEERING_PROTOCOL: u32 = 103;
 /// Live checkpoint sync requests and reports.
 pub const RELAY_LIVE_SYNC_PROTOCOL: u32 = 104;
 pub const RELAY_SYNC_REPORT_DIRECTORIES_PROTOCOL: u32 = 105;
+/// `SyncRepository.managed` enables in-place external linked worktree capture (#1762).
+pub const RELAY_MANAGED_WORKTREE_SYNC_PROTOCOL: u32 = RELAY_ATOMIC_SUSPEND_PROTOCOL;
 pub const RELAY_ATOMIC_SUSPEND_PROTOCOL: u32 = 106;
 pub const RELAY_PROTOCOL_VERSION: u32 = RELAY_ATOMIC_SUSPEND_PROTOCOL;
 /// Connection-only worker CPU measurements.

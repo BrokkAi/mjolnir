@@ -138,6 +138,8 @@ export function SuspendDialog({
         if (cancelled) return;
         setPreflight(result);
         setAcknowledgeUntracked(false);
+        setAcknowledgeDiscardAllUntracked(false);
+        setLastSubmittedInterrupt(false);
         setAcknowledgeOperations(false);
         setLoading(false);
       })
@@ -332,7 +334,7 @@ export function SuspendDialog({
                     <input
                       type="checkbox"
                       checked={discardAll ? acknowledgeDiscardAllUntracked : acknowledgeUntracked}
-                      disabled={busy}
+                      disabled={busy || loading}
                       onChange={event => discardAll ? setAcknowledgeDiscardAllUntracked(event.target.checked) : setAcknowledgeUntracked(event.target.checked)}
                       className="mt-0.5 size-4 shrink-0"
                     />
@@ -363,7 +365,7 @@ export function SuspendDialog({
                   <input
                     type="checkbox"
                     checked={acknowledgeOperations}
-                    disabled={busy}
+                    disabled={busy || loading}
                     onChange={event => setAcknowledgeOperations(event.target.checked)}
                     className="mt-0.5 size-4 shrink-0"
                   />

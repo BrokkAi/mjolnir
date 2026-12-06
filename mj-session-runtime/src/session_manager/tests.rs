@@ -6741,6 +6741,100 @@ async fn final_live_sync_old_worker_fails_waiter() {
 
 #[tokio::test]
 #[cfg(unix)]
+async fn final_live_sync_managed_worker_105_fails_waiter() {
+    use mj_core::test_hooks::latch_relay::*;
+
+    const CHILD: &str = "MJ_TEST_FINAL_SYNC_MANAGED_105";
+    if std::env::var_os(CHILD).is_none() {
+        run_in_isolated_child(CHILD, "final_live_sync_managed_worker_105_fails_waiter");
+        return;
+    }
+    let _writer = crate::database::install_isolated_test_writer();
+    let record = crate::database::test_fixtures::checkpoint_test_session(LATCH_RELAY_SESSION);
+    crate::database::save_session(&record).unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let script = format!("\"$0\" --exact {CHILD_TEST} --nocapture | grep --line-buffered '^{{'");
+    let mut spec = CommandSpec::new(
+        "sh",
+        [
+            "-c".to_owned(),
+            script,
+            std::env::current_exe()
+                .unwrap()
+                .to_string_lossy()
+                .into_owned(),
+        ],
+    );
+    spec.env.insert(
+        LATCH_RELAY_ROOT.into(),
+        root.path().to_string_lossy().into_owned(),
+    );
+    spec.env.insert(
+        LATCH_RELAY_MAX_PROTOCOL.into(),
+        (mj_core::relay::RELAY_MANAGED_WORKTREE_SYNC_PROTOCOL - 1).to_string(),
+    );
+    let target = RelaySessionTarget {
+        session_id: LATCH_RELAY_SESSION.into(),
+        spec,
+        worker_recovery: None,
+        project_memory: None,
+    };
+    let (commands, receiver) = mpsc::channel(4);
+    let (_releases, releases) = mpsc::unbounded_channel();
+    let (retirement, retired) = watch::channel(false);
+    let (view, mut views) = watch::channel(ManagedSessionView::default());
+    let (updates, _updates_rx) = coalesced_update_channel();
+    updates
+        .sync_repositories
+        .set(Arc::new(|_, _| {
+            Ok(vec![mj_core::relay::SyncRepository {
+                id: "repo".into(),
+                checkout: "/repo".into(),
+                primary: true,
+                managed: true,
+                origin_override: None,
+                accepted_origin: Default::default(),
+                cutoff: None,
+            }]
+            .into())
+        }))
+        .unwrap_or_else(|_| panic!("install provider"));
+    let actor = mj_core::runtime::spawn(run_session_actor(
+        target, receiver, releases, retired, view, updates,
+    ));
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while !views.borrow().connected {
+            views.changed().await.unwrap();
+        }
+    })
+    .await
+    .expect("old worker connection");
+    let (reply, response) = oneshot::channel();
+    commands
+        .send(ActorCommand::FinalLiveSync {
+            trigger: "test",
+            history_only: false,
+            repositories: None,
+            reply,
+        })
+        .await
+        .unwrap();
+    let error = tokio::time::timeout(Duration::from_secs(10), response)
+        .await
+        .expect("final waiter must finish")
+        .unwrap()
+        .unwrap_err();
+    assert!(
+        format!("{error:#}")
+            .contains("worker does not support managed linked-worktree capture for final sync"),
+        "{error:#}"
+    );
+    retirement.send(true).unwrap();
+    actor.await.unwrap();
+}
+
+#[tokio::test]
+#[cfg(unix)]
 async fn final_live_sync_waiter_fails_when_actor_drops() {
     let (commands, receiver) = mpsc::channel(1);
     let (_releases, releases) = mpsc::unbounded_channel();
