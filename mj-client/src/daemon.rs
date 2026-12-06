@@ -1390,7 +1390,7 @@ pub fn process_is_alive(pid: u32) -> bool {
 pub fn read_metadata() -> Result<DaemonMetadata> {
     let metadata = read_metadata_any()?;
     ensure!(
-        metadata.protocol_version == PROTOCOL_VERSION,
+        same_daemon_protocol(metadata.protocol_version),
         "daemon protocol {} is incompatible with client protocol {}",
         metadata.protocol_version,
         PROTOCOL_VERSION
@@ -2160,7 +2160,7 @@ impl DaemonClient {
         acknowledge_container_recreation: bool,
     ) -> Result<()> {
         ensure!(
-            self.metadata.protocol_version == PROTOCOL_VERSION,
+            same_daemon_protocol(self.metadata.protocol_version),
             "cannot Restart a session: daemon protocol {} does not match client protocol {}; restart the daemon, then try again",
             self.metadata.protocol_version,
             PROTOCOL_VERSION
@@ -2275,6 +2275,11 @@ pub async fn connect_management() -> Result<ManagementClient> {
     Ok(ManagementClient {
         inner: DaemonClient::connect(read_metadata_any()?).await?,
     })
+}
+
+/// Whether the daemon and client use the same wire contract.
+pub fn same_daemon_protocol(protocol: u32) -> bool {
+    protocol == PROTOCOL_VERSION
 }
 
 /// Refuse to speak to a daemon whose protocol this build does not know.

@@ -1,4 +1,4 @@
-# Native Windows + Linux development install. Requires Git, OpenSSH, Rust/MSVC.
+# Native Windows client development install. Requires Git, OpenSSH, Rust/MSVC.
 # Configure the selected client's [daemon] SSH placement before running.
 [CmdletBinding()]
 param(
@@ -50,7 +50,7 @@ $remotePath = if ($RemoteCheckout.StartsWith('~/')) {
 } else { Quote-Sh $RemoteCheckout }
 $sha = (Invoke-Remote ("set -e; cd $remotePath; git rev-parse --verify " + (Quote-Sh ($Commit + '^{commit}')))).Trim()
 if ($sha -notmatch '^[0-9a-f]{40}$') { throw "Expected one full commit SHA from $SshHost; received: $sha" }
-Write-Host "Installing source $sha on both machines. To recover a partial install, rerun with -Commit $sha."
+Write-Host "Installing Windows client from source $sha."
 
 $WindowsCheckout = (Resolve-Path -LiteralPath $WindowsCheckout).Path
 $buildTree = "$WindowsCheckout-build"
@@ -75,40 +75,10 @@ try {
     }
     Assert-Clean $buildTree $sha
 
-    $remoteBuild = @'
-set -euo pipefail
-cd REMOTE_PATH
-source_tree=$PWD
-build_tree="${source_tree}-build"
-exec 9>"${build_tree}.lock"
-flock -n 9 || { echo "Another install holds ${build_tree}.lock; wait for it to finish." >&2; exit 1; }
-check_clean() {
-    if test -n "$(git -C "$build_tree" status --porcelain --untracked-files=all)"; then
-        echo "Build worktree $build_tree is dirty. Preserve edits elsewhere, then commit or remove them there and rerun. No reset or clean was performed." >&2
-        exit 1
-    fi
-}
-if test -e "$build_tree"; then
-    check_clean
-    git -C "$build_tree" checkout --detach BUILD_SHA
-else
-    git worktree add --detach "$build_tree" BUILD_SHA
-fi
-check_clean
-cd "$build_tree"
-./scripts/install.sh
-check_clean
-test "$(git rev-parse HEAD)" = BUILD_SHA || { echo "HEAD changed in $build_tree; stop other writers and rerun." >&2; exit 1; }
-installed="${CARGO_INSTALL_ROOT:-${CARGO_HOME:-$HOME/.cargo}}/bin/mj"
-echo "Linux installed executable: $installed"
-"$installed" --version
-'@
-    Invoke-Remote ($remoteBuild.Replace('REMOTE_PATH', $remotePath).Replace('BUILD_SHA', $sha))
-    Write-Host "Linux installation completed for $sha; building Windows."
     Push-Location $buildTree
     try {
         & cargo build --release --locked -p brokk-mjolnir --bin mj --target x86_64-pc-windows-msvc
-        if ($LASTEXITCODE -ne 0) { throw 'Windows build failed; Linux is already installed. Rerun at the same SHA.' }
+        if ($LASTEXITCODE -ne 0) { throw 'Windows build failed; rerun at the same SHA.' }
         Assert-Clean $buildTree $sha
         # Cargo metadata respects normal workspace/Cargo configuration; do not
         # assume target/ if the user has configured a different build directory.
@@ -133,9 +103,6 @@ echo "Linux installed executable: $installed"
         if ($LASTEXITCODE -ne 0) { throw 'Installed client could not verify the remote daemon. Check the selected instance SSH placement, then rerun at the same SHA.' }
         $status | Write-Host
         Assert-StatusPlacement -StatusLines $status
-        if (($status -join "`n") -notmatch '(?m)^\s*same_source:\s*true\s*$') {
-            throw 'Both installs ran, but daemon status did not confirm same_source: true. Check SSH placement host, remote_command and instance; rerun at the same SHA.'
-        }
-        Write-Host "Both machines installed $sha; same_source: true."
+        Write-Host "Windows client installed from $sha."
     } finally { Pop-Location }
 } finally { $lock.Dispose() }

@@ -9,7 +9,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use crate::http::{HttpProof, MAX_PROOF_RESPONSE_BYTES, proof_nonce, verify_http_api_proof};
 
 use super::{DaemonEndpoint, ssh_http_proxy::SshHttpProxy};
-use crate::build_identity::{BuildIdentity, this_build};
+use crate::build_identity::this_build;
 
 /// Whether discovery may start the remote daemon.
 #[derive(Clone, Copy)]
@@ -203,7 +203,7 @@ pub async fn discover(
         let stderr = String::from_utf8_lossy(&output.stderr);
         if output.status.code() == Some(127) {
             bail!(
-                "[daemon] remote_command {:?} was not found on {host}; install mj remotely with scripts/install.sh (or install the same release). SSH: {}",
+                "[daemon] remote_command {:?} was not found on {host}; install mj on that host through its own installation channel. SSH: {}",
                 placement.remote_command(),
                 stderr.trim()
             );
@@ -216,14 +216,25 @@ pub async fn discover(
     }
     let endpoint: DaemonEndpoint =
         serde_json::from_slice(&output.stdout).context("parse SSH daemon endpoint JSON")?;
-    let remote = BuildIdentity::parse(&endpoint.build_version)?;
-    ensure!(
-        this_build().same_source(&remote),
-        "SSH daemon build {} differs from client build {}; run scripts/dev-remote.ps1 or install the same release on both machines",
-        remote.describe(),
-        this_build().describe()
-    );
     Ok(endpoint)
+}
+
+fn ensure_remote_protocol(endpoint: &DaemonEndpoint, host: &str) -> Result<()> {
+    if !super::same_daemon_protocol(endpoint.protocol_version) {
+        let instruction = if endpoint.protocol_version < super::PROTOCOL_VERSION {
+            format!("update mj on {host} through its own installation")
+        } else {
+            "update this client through its normal installation or update path".to_owned()
+        };
+        bail!(
+            "SSH daemon build {} (protocol {}) differs from client build {} (protocol {}); {instruction}",
+            endpoint.build_version,
+            endpoint.protocol_version,
+            this_build().describe(),
+            super::PROTOCOL_VERSION
+        );
+    }
+    Ok(())
 }
 
 /// Process-private transport ownership. Dropping the lease stops and reaps SSH;
@@ -336,6 +347,10 @@ async fn open_with_ports(
 ) -> Result<SshLease> {
     let mut endpoint = discover(placement, remote_instance, intent).await?;
     loop {
+        ensure_remote_protocol(
+            &endpoint,
+            placement.host.as_deref().context("missing SSH host")?,
+        )?;
         let remote_api = endpoint.api_address.zip(
             endpoint
                 .api_token
@@ -722,6 +737,55 @@ mod tests {
         let path = std::env::var_os("MJ_SSH_DISCOVERY_PLACEMENT").unwrap();
         let placement =
             mj_core::config::DaemonConfig::load_placement(std::path::Path::new(&path)).unwrap();
+        let override_path = std::env::var_os("MJ_SSH_ENDPOINT_OVERRIDE").unwrap();
+        let override_path = std::path::Path::new(&override_path);
+        std::fs::write(override_path, r#"{"build_version":"0.0.1"}"#).unwrap();
+        let mut lease = super::open(
+            &placement,
+            Some("ssh-discovery-e2e"),
+            super::DiscoveryIntent::Start,
+            std::future::pending(),
+        )
+        .await
+        .unwrap();
+        let mut client = super::super::DaemonClient::connect_proven(lease.metadata())
+            .await
+            .unwrap();
+        client.identity().await.unwrap();
+        lease.terminate().await.unwrap();
+        for (protocol, expected) in [
+            (
+                super::super::PROTOCOL_VERSION - 1,
+                "update mj on 127.0.0.1 through its own installation",
+            ),
+            (super::super::PROTOCOL_VERSION + 1, "update this client"),
+        ] {
+            std::fs::write(
+                override_path,
+                serde_json::json!({"protocol_version": protocol, "build_version": "0.0.1"})
+                    .to_string(),
+            )
+            .unwrap();
+            let error = match super::open(
+                &placement,
+                Some("ssh-discovery-e2e"),
+                super::DiscoveryIntent::Existing,
+                std::future::pending(),
+            )
+            .await
+            {
+                Ok(_) => panic!("mismatched protocol accepted"),
+                Err(error) => error.to_string(),
+            };
+            assert!(error.contains(expected), "{error}");
+            assert!(
+                error.contains("0.0.1")
+                    && error.contains(&protocol.to_string())
+                    && error.contains(&super::super::PROTOCOL_VERSION.to_string()),
+                "{error}"
+            );
+        }
+        std::fs::remove_file(override_path).unwrap();
         let mut connector_placement = placement.clone();
         connector_placement.instance = Some("ssh-discovery-e2e".into());
         let connector =
@@ -846,6 +910,6 @@ mod tests {
         .unwrap()
         .to_string();
         assert!(error.contains("[daemon] remote_command"), "{error}");
-        assert!(error.contains("scripts/install.sh"), "{error}");
+        assert!(error.contains("installation channel"), "{error}");
     }
 }
