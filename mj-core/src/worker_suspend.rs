@@ -20,6 +20,29 @@ pub struct SuspendCapture {
     pub child_sessions: Vec<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum AcceptedSuspend {
+    Scoped(SuspendCapture),
+    Legacy(String),
+}
+
+impl AcceptedSuspend {
+    pub fn operation(&self) -> &str {
+        match self {
+            Self::Scoped(scope) => &scope.operation,
+            Self::Legacy(operation) => operation,
+        }
+    }
+
+    pub fn scope(&self) -> Option<&SuspendCapture> {
+        match self {
+            Self::Scoped(scope) => Some(scope),
+            Self::Legacy(_) => None,
+        }
+    }
+}
+
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WorkerIdentity {
     pub pid: u32,
@@ -118,4 +141,25 @@ pub fn read<T: serde::de::DeserializeOwned>(root: &Path, name: &str) -> Result<O
 
 pub fn write<T: Serialize>(root: &Path, name: &str, value: &T) -> Result<()> {
     crate::config::atomic_write_existing(&root.join(name), &serde_json::to_vec(value)?)
+}
+
+#[cfg(test)]
+mod accepted_suspend_tests {
+    use super::*;
+
+    #[test]
+    fn scoped_acceptance_roundtrips_and_legacy_strings_remain_readable() {
+        let scope = SuspendCapture {
+            operation: "op".into(),
+            checkout: "/checkout".into(),
+            child_sessions: vec!["child".into()],
+        };
+        let encoded = serde_json::to_string(&AcceptedSuspend::Scoped(scope.clone())).unwrap();
+        let decoded: AcceptedSuspend = serde_json::from_str(&encoded).unwrap();
+        assert_eq!(decoded.scope(), Some(&scope));
+        assert_eq!(decoded.operation(), "op");
+        let legacy: AcceptedSuspend = serde_json::from_str("\"old\"").unwrap();
+        assert_eq!(legacy.operation(), "old");
+        assert!(legacy.scope().is_none());
+    }
 }

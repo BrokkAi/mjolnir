@@ -8,6 +8,7 @@ mj_core::enable_test_fixtures_on_startup!();
 /// trails. Explicit RUST_LOG overrides it.
 pub const DEFAULT_WORKER_LOG_FILTER: &str = "warn,mj_jev=info,mj_guardian=info";
 
+pub mod runtime_event_channel;
 pub mod user_shell;
 pub mod worker_runtime;
 pub mod worker_stop;

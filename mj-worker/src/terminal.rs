@@ -13,7 +13,9 @@ use std::sync::{Arc, Mutex};
 
 use anyhow::{Context, Result};
 use tokio::io::AsyncReadExt;
-use tokio::sync::{mpsc, watch};
+#[cfg(test)]
+use tokio::sync::mpsc;
+use tokio::sync::watch;
 use tokio::task::{JoinHandle, JoinSet};
 
 use crate::acp::RuntimeEvent;
@@ -179,9 +181,9 @@ impl TerminalRegistry {
     pub fn create(
         &self,
         spawn: TerminalSpawn,
-        events: mpsc::Sender<RuntimeEvent>,
+        events: impl Into<crate::runtime_event_channel::RuntimeEventSender>,
     ) -> Result<String> {
-        self.create_with_id(self.allocate_id(), spawn, events)
+        self.create_with_id(self.allocate_id(), spawn, events.into())
     }
 
     pub(crate) fn connection_id(&self) -> &str {
@@ -209,7 +211,7 @@ impl TerminalRegistry {
         &self,
         terminal_id: String,
         spawn: TerminalSpawn,
-        events: mpsc::Sender<RuntimeEvent>,
+        events: crate::runtime_event_channel::RuntimeEventSender,
     ) -> Result<String> {
         let line = shell_line(&spawn.command, &spawn.args);
         let mut child = spawn_shell(&line, &spawn)?;
@@ -340,7 +342,7 @@ impl TerminalRegistry {
     /// Every group is killed before any supervisor is awaited, and the
     /// supervisors are then reaped concurrently under one deadline, so teardown
     /// costs one reap timeout rather than one per terminal.
-    pub async fn shutdown(&self, events: &mpsc::Sender<RuntimeEvent>) {
+    pub async fn shutdown(&self, events: &crate::runtime_event_channel::RuntimeEventSender) {
         let entries = std::mem::take(
             &mut *self
                 .terminals
@@ -531,7 +533,7 @@ async fn supervise(
     stderr: tokio::process::ChildStderr,
     buffer: Arc<Mutex<TerminalBuffer>>,
     exit: watch::Sender<Option<TerminalExit>>,
-    events: mpsc::Sender<RuntimeEvent>,
+    events: crate::runtime_event_channel::RuntimeEventSender,
 ) {
     // Both pipes drain concurrently: a child that fills either one stops
     // running until somebody reads it, and a blocked child never exits.
@@ -605,11 +607,14 @@ where
     }
 }
 
-async fn report(events: &mpsc::Sender<RuntimeEvent>, message: String) {
+async fn report(events: &crate::runtime_event_channel::RuntimeEventSender, message: String) {
     report_event(events, RuntimeEvent::Warning { message }).await;
 }
 
-async fn report_event(events: &mpsc::Sender<RuntimeEvent>, event: RuntimeEvent) {
+async fn report_event(
+    events: &crate::runtime_event_channel::RuntimeEventSender,
+    event: RuntimeEvent,
+) {
     // A closed channel means the relay already stopped; retain this as a
     // diagnostic because terminal cleanup can otherwise hide the first
     // failed report while still remaining cancellation-safe.
@@ -643,7 +648,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(registry.output(&id).unwrap().output, "unset|unset|explicit");
-        registry.shutdown(&events).await;
+        registry.shutdown(&events.clone().into()).await;
     }
 
     /// A harness restart or worker replacement opens a new ACP connection
@@ -672,8 +677,8 @@ mod tests {
         assert_ne!(first, second);
         assert_ne!(first, restarted);
         assert_ne!(second, restarted);
-        before_restart.shutdown(&events).await;
-        after_restart.shutdown(&events).await;
+        before_restart.shutdown(&events.clone().into()).await;
+        after_restart.shutdown(&events.clone().into()).await;
     }
 
     #[test]
@@ -777,7 +782,7 @@ mod tests {
         }
 
         let started = tokio::time::Instant::now();
-        registry.shutdown(&events).await;
+        registry.shutdown(&events.clone().into()).await;
         let elapsed = started.elapsed();
 
         assert!(

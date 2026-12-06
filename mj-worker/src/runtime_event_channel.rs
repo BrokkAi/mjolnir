@@ -1,0 +1,236 @@
+//! Serialize runtime-event admission with a worker's quiescence decision.
+use crate::acp::RuntimeEvent;
+use std::sync::{Arc, Mutex};
+use tokio::sync::{Notify, mpsc};
+
+#[cfg(unix)]
+#[derive(Default)]
+pub(crate) struct QuiesceMutationState {
+    pub(crate) in_flight: usize,
+    pub(crate) quiesced: bool,
+}
+
+#[cfg(unix)]
+#[derive(Default)]
+pub(crate) struct QuiesceMutationGate {
+    pub(crate) state: Mutex<QuiesceMutationState>,
+    pub(crate) changed: Notify,
+}
+
+#[cfg(unix)]
+pub(crate) struct QuiesceMutationGuard(Arc<QuiesceMutationGate>);
+
+#[cfg(unix)]
+impl QuiesceMutationGate {
+    pub(crate) fn try_enter(self: &Arc<Self>) -> Option<Arc<QuiesceMutationGuard>> {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if state.quiesced {
+            return None;
+        }
+        state.in_flight += 1;
+        Some(Arc::new(QuiesceMutationGuard(self.clone())))
+    }
+}
+
+#[cfg(unix)]
+impl Drop for QuiesceMutationGuard {
+    fn drop(&mut self) {
+        let mut state = self
+            .0
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.in_flight -= 1;
+        if state.in_flight == 0 {
+            self.0.changed.notify_waiters();
+        }
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct RuntimeEventState {
+    pub(crate) queued: usize,
+    pub(crate) quiesced: bool,
+}
+#[derive(Default)]
+pub(crate) struct RuntimeEventGate {
+    pub(crate) state: Mutex<RuntimeEventState>,
+    pub(crate) changed: Notify,
+}
+#[derive(Clone)]
+pub struct RuntimeEventSender {
+    tx: mpsc::Sender<RuntimeEvent>,
+    gate: Option<Arc<RuntimeEventGate>>,
+}
+#[cfg(unix)]
+pub(crate) struct RuntimeEventReceiver {
+    rx: mpsc::Receiver<RuntimeEvent>,
+    pub(crate) gate: Option<Arc<RuntimeEventGate>>,
+}
+pub struct RuntimeEventPermit<'a> {
+    permit: Option<mpsc::Permit<'a, RuntimeEvent>>,
+    gate: Option<Arc<RuntimeEventGate>>,
+}
+#[cfg(unix)]
+pub(crate) fn channel(capacity: usize) -> (RuntimeEventSender, RuntimeEventReceiver) {
+    let (tx, rx) = mpsc::channel(capacity);
+    let gate = Arc::new(RuntimeEventGate::default());
+    (
+        RuntimeEventSender {
+            tx,
+            gate: Some(gate.clone()),
+        },
+        RuntimeEventReceiver {
+            rx,
+            gate: Some(gate),
+        },
+    )
+}
+impl From<mpsc::Sender<RuntimeEvent>> for RuntimeEventSender {
+    fn from(tx: mpsc::Sender<RuntimeEvent>) -> Self {
+        Self { tx, gate: None }
+    }
+}
+#[cfg(unix)]
+impl From<mpsc::Receiver<RuntimeEvent>> for RuntimeEventReceiver {
+    fn from(rx: mpsc::Receiver<RuntimeEvent>) -> Self {
+        Self { rx, gate: None }
+    }
+}
+impl RuntimeEventSender {
+    pub async fn reserve(&self) -> Result<RuntimeEventPermit<'_>, mpsc::error::SendError<()>> {
+        let permit = self.tx.reserve().await?;
+        if let Some(gate) = &self.gate {
+            let mut state = gate
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if state.quiesced {
+                return Err(mpsc::error::SendError(()));
+            }
+            state.queued += 1;
+        }
+        Ok(RuntimeEventPermit {
+            permit: Some(permit),
+            gate: self.gate.clone(),
+        })
+    }
+    // Match Tokio's channel API, including returning the unsent event.
+    #[allow(clippy::result_large_err)]
+    pub async fn send(
+        &self,
+        event: RuntimeEvent,
+    ) -> Result<(), mpsc::error::SendError<RuntimeEvent>> {
+        let permit = match self.reserve().await {
+            Ok(permit) => permit,
+            Err(_) => return Err(mpsc::error::SendError(event)),
+        };
+        permit.send(event);
+        Ok(())
+    }
+    // Match Tokio's channel API, including returning the unsent event.
+    #[allow(clippy::result_large_err)]
+    pub fn try_send(
+        &self,
+        event: RuntimeEvent,
+    ) -> Result<(), mpsc::error::TrySendError<RuntimeEvent>> {
+        let permit = match self.tx.try_reserve() {
+            Ok(permit) => permit,
+            Err(mpsc::error::TrySendError::Full(())) => {
+                return Err(mpsc::error::TrySendError::Full(event));
+            }
+            Err(mpsc::error::TrySendError::Closed(())) => {
+                return Err(mpsc::error::TrySendError::Closed(event));
+            }
+        };
+        if let Some(gate) = &self.gate {
+            let mut state = gate
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if state.quiesced {
+                return Err(mpsc::error::TrySendError::Closed(event));
+            }
+            state.queued += 1;
+            permit.send(event);
+        } else {
+            permit.send(event);
+        }
+        Ok(())
+    }
+}
+impl RuntimeEventPermit<'_> {
+    pub fn send(mut self, event: RuntimeEvent) {
+        self.permit
+            .take()
+            .expect("reserved event permit")
+            .send(event);
+        self.gate = None;
+    }
+}
+impl Drop for RuntimeEventPermit<'_> {
+    fn drop(&mut self) {
+        if let Some(gate) = &self.gate {
+            let mut state = gate
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            state.queued -= 1;
+            gate.changed.notify_waiters();
+        }
+    }
+}
+#[cfg(unix)]
+impl RuntimeEventReceiver {
+    pub(crate) async fn recv(&mut self) -> Option<RuntimeEvent> {
+        self.rx.recv().await
+    }
+    pub(crate) fn try_recv(&mut self) -> Result<RuntimeEvent, mpsc::error::TryRecvError> {
+        self.rx.try_recv()
+    }
+    pub(crate) fn len(&self) -> usize {
+        self.rx.len()
+    }
+    pub(crate) fn applied(&self) {
+        if let Some(gate) = &self.gate {
+            let mut state = gate
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            state.queued -= 1;
+            gate.changed.notify_waiters();
+        }
+    }
+}
+
+#[cfg(unix)]
+impl std::ops::Deref for RuntimeEventReceiver {
+    type Target = mpsc::Receiver<RuntimeEvent>;
+    fn deref(&self) -> &Self::Target {
+        &self.rx
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn quiescence_waiting_on_an_unsent_permit_is_woken_when_it_is_dropped() {
+        let (sender, receiver) = channel(1);
+        let permit = sender.reserve().await.unwrap();
+        let gate = receiver.gate.as_ref().unwrap();
+        let changed = gate.changed.notified();
+        tokio::pin!(changed);
+        changed.as_mut().enable();
+        assert_eq!(gate.state.lock().unwrap().queued, 1);
+        drop(permit);
+        tokio::time::timeout(std::time::Duration::from_secs(1), changed)
+            .await
+            .unwrap();
+        assert_eq!(gate.state.lock().unwrap().queued, 0);
+    }
+}

@@ -2063,7 +2063,7 @@ fn unconstrained_permission_prefers_a_one_time_allow_and_never_cancels() {
 async fn runtime_event_delivery_waits_for_bounded_channel_capacity() {
     let (events_tx, mut events_rx) = mpsc::channel(1);
     emit_runtime_event(
-        &events_tx,
+        &events_tx.clone().into(),
         RuntimeEvent::Warning {
             message: "first".into(),
         },
@@ -2074,7 +2074,7 @@ async fn runtime_event_delivery_waits_for_bounded_channel_capacity() {
     let blocked_tx = events_tx.clone();
     let blocked = mj_core::runtime::spawn(async move {
         emit_runtime_event(
-            &blocked_tx,
+            &blocked_tx.into(),
             RuntimeEvent::Warning {
                 message: "second".into(),
             },
@@ -5171,7 +5171,9 @@ async fn acknowledged_cancel_keeps_the_bridge_for_the_next_prompt() {
 async fn cancel_notification_outcomes_preserve_events_and_error() {
     let (events, mut received) = mpsc::channel(2);
     assert_eq!(
-        report_cancel(&events, "sent".into(), Ok(())).await.unwrap(),
+        report_cancel(&events.clone().into(), "sent".into(), Ok(()))
+            .await
+            .unwrap(),
         None
     );
     assert!(
@@ -5181,7 +5183,7 @@ async fn cancel_notification_outcomes_preserve_events_and_error() {
     let error = agent_client_protocol::Error::internal_error();
     let expected = error.to_string();
     assert_eq!(
-        report_cancel(&events, "failed".into(), Err(error))
+        report_cancel(&events.clone().into(), "failed".into(), Err(error))
             .await
             .unwrap(),
         Some(expected.clone())
@@ -9642,7 +9644,7 @@ async fn session_instructions_system_prompt_contract_replays_pinned_adapters() {
                 assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
             }
             let (expected_events, _rx) = mpsc::channel(256);
-            let expected = instructions::compose(&spec, true, &expected_events)
+            let expected = instructions::compose(&spec, true, &expected_events.clone().into())
                 .await
                 .unwrap();
             if phase == "unregistered-profile" {

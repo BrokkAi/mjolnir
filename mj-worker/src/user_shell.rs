@@ -36,7 +36,7 @@ pub struct UserShellSpec {
 pub struct UserShellRegistry {
     cwd: PathBuf,
     environment: BTreeMap<String, String>,
-    events: mpsc::Sender<RuntimeEvent>,
+    events: crate::runtime_event_channel::RuntimeEventSender,
     cancellations: BTreeMap<String, Option<oneshot::Sender<()>>>,
     tasks: JoinSet<String>,
     lifetimes: tokio_util::task::TaskTracker,
@@ -53,12 +53,12 @@ impl UserShellRegistry {
     pub fn new(
         cwd: PathBuf,
         environment: BTreeMap<String, String>,
-        events: mpsc::Sender<RuntimeEvent>,
+        events: impl Into<crate::runtime_event_channel::RuntimeEventSender>,
     ) -> Self {
         Self {
             cwd,
             environment,
-            events,
+            events: events.into(),
             cancellations: BTreeMap::new(),
             tasks: JoinSet::new(),
             lifetimes: tokio_util::task::TaskTracker::new(),
@@ -150,7 +150,7 @@ fn spawn_user_shell(
     request_id: String,
     spec: UserShellSpec,
     cancelled: oneshot::Receiver<()>,
-    events: mpsc::Sender<RuntimeEvent>,
+    events: crate::runtime_event_channel::RuntimeEventSender,
     lifetimes: &tokio_util::task::TaskTracker,
 ) -> Result<tokio::task::JoinHandle<()>> {
     let shell = user_shell_program(&spec.environment)?;
@@ -327,7 +327,7 @@ async fn drain_pipe<R>(
     stdout: Arc<Mutex<HeadTailBuffer>>,
     stderr: Arc<Mutex<HeadTailBuffer>>,
     is_stdout: bool,
-    events: mpsc::Sender<RuntimeEvent>,
+    events: crate::runtime_event_channel::RuntimeEventSender,
 ) -> Result<()>
 where
     R: tokio::io::AsyncRead + Unpin,

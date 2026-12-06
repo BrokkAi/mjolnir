@@ -57,6 +57,54 @@ fn configured(temp: &tempfile::TempDir) -> DurableRelay {
     relay
 }
 
+#[test]
+fn clean_shutdown_persists_held_output_unless_close_sealed_the_cut() {
+    for sealed in [false, true] {
+        let temp = tempfile::tempdir().unwrap();
+        let mut relay = configured(&temp);
+        let cut = ready_checkpoint(&mut relay, "shutdown-barrier");
+        relay
+            .record_session_update(notification("held title"))
+            .unwrap();
+        relay
+            .record_observation(RelayObservation::Warning {
+                message: "held warning".into(),
+            })
+            .unwrap();
+        relay
+            .record_observation(RelayObservation::NativeAgent {
+                event: mj_core::native_agent::NativeAgentEvent::Update {
+                    session_id: "child".into(),
+                    update: Box::new(notification("held child output")),
+                },
+            })
+            .unwrap();
+        assert_eq!(relay.operational_state().latest_ordinal, cut.ordinal);
+        if sealed {
+            submit_relay(
+                &mut relay,
+                "shutdown-close",
+                RelayCommand::Close {
+                    barrier_command_id: "shutdown-barrier".into(),
+                    expected: cut,
+                },
+            );
+        }
+        relay.flush_for_clean_shutdown().unwrap();
+        drop(relay);
+        let reopened = DurableRelay::open(temp.path(), SESSION, "1.0.0").unwrap();
+        let events = journal(&reopened);
+        let text = serde_json::to_string(&events).unwrap();
+        for expected in ["held title", "held warning", "held child output"] {
+            assert_eq!(
+                text.contains(expected),
+                !sealed,
+                "{expected}, sealed={sealed}: {text}"
+            );
+        }
+    }
+}
+
 /// I2-3: the harness spoke after the close's cut and the worker refused the
 /// Close. Output that changes no work now waits, so the Close matches its cut,
 /// and a sealed relay drops what waited instead of writing it past the seal.

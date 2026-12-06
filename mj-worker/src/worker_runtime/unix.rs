@@ -71,6 +71,207 @@ struct PreparedConnectionServices {
     commands: mpsc::Sender<CommandRequest>,
     reviewer: Arc<ReviewCapture>,
     subagents: Option<super::subagents::SubagentEndpoint>,
+    quiesce: mpsc::UnboundedSender<QuiesceRequest>,
+}
+
+struct QuiesceRequest {
+    request: RelayRequest,
+    reply: oneshot::Sender<RelayResponseBody>,
+}
+
+pub(super) enum QuiesceAttempt {
+    DrainMore,
+    Answer(
+        Box<RelayResponseBody>,
+        Option<mj_core::worker_suspend::SuspendRequest>,
+    ),
+}
+
+enum PreparationQuiesce {
+    DrainMore,
+    Answer(PreparationSnapshot, Box<Option<RelayResponseBody>>),
+}
+
+fn quiesce_precheck(relay: &DurableRelay, request: &RelayRequest) -> Option<RelayResponseBody> {
+    let RelayRequest::RequestQuiesce {
+        operation,
+        barrier_command_id,
+        expected,
+        ..
+    } = request
+    else {
+        unreachable!("quiesce requests only")
+    };
+    if let Some(owner) = relay.quiesced_operation() {
+        return if owner == operation {
+            None
+        } else {
+            Some(compaction_error(
+                RelayErrorCode::InvalidState,
+                "worker is already quiescing for another operation",
+            ))
+        };
+    }
+    let receipt = mj_core::worker_suspend::read::<mj_core::worker_suspend::SuspendReceipt>(
+        relay.root(),
+        mj_core::worker_suspend::RECEIPT,
+    );
+    match receipt {
+        Err(error) => Some(compaction_error(
+            RelayErrorCode::Internal,
+            &format!("{error:#}"),
+        )),
+        Ok(receipt) => {
+            let complete = receipt.is_some_and(|receipt| receipt.operation == *operation);
+            let refusal = if complete {
+                None
+            } else {
+                relay.close_cut_refusal(barrier_command_id, expected)
+            };
+            if complete {
+                Some(RelayResponseBody::Ok {
+                    payload: RelayResponsePayload::QuiesceAccepted,
+                })
+            } else {
+                refusal.map(|message| RelayResponseBody::Error {
+                    error: RelayProtocolError {
+                        code: RelayErrorCode::InvalidState,
+                        message: message.into(),
+                        retryable: false,
+                        detail: None,
+                    },
+                })
+            }
+        }
+    }
+}
+
+pub(super) fn try_accept_quiesce(
+    relay: &mut DurableRelay,
+    gate: &crate::runtime_event_channel::RuntimeEventGate,
+    mutation_gate: &crate::runtime_event_channel::QuiesceMutationGate,
+    request: RelayRequest,
+) -> QuiesceAttempt {
+    if let Some(answer) = quiesce_precheck(relay, &request) {
+        return QuiesceAttempt::Answer(Box::new(answer), None);
+    }
+    let mut state = gate
+        .state
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut mutation = mutation_gate
+        .state
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let already_quiesced = relay.quiesced_operation().is_some();
+    if state.queued != 0 || (!already_quiesced && mutation.in_flight != 0) {
+        return QuiesceAttempt::DrainMore;
+    }
+    let (answer, accepted) = accept_checked_quiesce(
+        relay,
+        request,
+        |closed| {
+            state.quiesced = closed;
+            mutation.quiesced = closed;
+        },
+        request_quiescence,
+    );
+    QuiesceAttempt::Answer(Box::new(answer), accepted)
+}
+
+fn accept_quiesce(
+    relay: &mut DurableRelay,
+    request: RelayRequest,
+    set_quiesced: impl FnMut(bool),
+) -> (
+    RelayResponseBody,
+    Option<mj_core::worker_suspend::SuspendRequest>,
+) {
+    if let Some(answer) = quiesce_precheck(relay, &request) {
+        return (answer, None);
+    }
+    accept_checked_quiesce(relay, request, set_quiesced, request_quiescence)
+}
+
+fn request_quiescence(
+    root: &std::path::Path,
+    operation: &str,
+    checkout: &std::path::Path,
+    child_sessions: Vec<String>,
+    set_quiesced: &mut dyn FnMut(bool),
+) -> Result<Option<mj_core::worker_suspend::SuspendRequest>> {
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    {
+        crate::worker_stop::suspension::request_with_gate(
+            root,
+            operation,
+            checkout,
+            child_sessions,
+            true,
+            set_quiesced,
+        )
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    {
+        let _ = (root, operation, checkout, child_sessions, set_quiesced);
+        bail!("managed checkout quiescence requires Linux or macOS")
+    }
+}
+
+fn accept_checked_quiesce(
+    relay: &mut DurableRelay,
+    request: RelayRequest,
+    mut set_quiesced: impl FnMut(bool),
+    stop: impl FnOnce(
+        &std::path::Path,
+        &str,
+        &std::path::Path,
+        Vec<String>,
+        &mut dyn FnMut(bool),
+    ) -> Result<Option<mj_core::worker_suspend::SuspendRequest>>,
+) -> (
+    RelayResponseBody,
+    Option<mj_core::worker_suspend::SuspendRequest>,
+) {
+    let RelayRequest::RequestQuiesce {
+        operation,
+        checkout,
+        child_sessions,
+        ..
+    } = request
+    else {
+        unreachable!("quiesce requests only")
+    };
+    let root = relay.root().to_path_buf();
+    let already_quiesced = relay.quiesced_operation() == Some(operation.as_str());
+    let mut fence = |closed| {
+        if closed {
+            relay.set_quiesced_operation(Some(operation.clone()));
+        } else if !already_quiesced {
+            relay.set_quiesced_operation(None);
+        }
+        set_quiesced(closed || already_quiesced);
+    };
+    match stop(&root, &operation, &checkout, child_sessions, &mut fence) {
+        Ok(request) => (
+            RelayResponseBody::Ok {
+                payload: RelayResponsePayload::QuiesceAccepted,
+            },
+            request,
+        ),
+        Err(error) => {
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            let accepted = error
+                .downcast_ref::<crate::worker_stop::suspension::FencedSuspendRequest>()
+                .map(|fenced| fenced.0.clone());
+            #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+            let accepted = None;
+            (
+                compaction_error(RelayErrorCode::Internal, &format!("{error:#}")),
+                accepted,
+            )
+        }
+    }
 }
 
 #[derive(Clone, Default)]
@@ -209,8 +410,9 @@ impl Drop for SharedSubagentsShutdownGuard {
 
 struct RunningHarness {
     acp_task: tokio::task::JoinHandle<Result<()>>,
-    event_task: tokio::task::JoinHandle<Result<()>>,
+    event_task: tokio::task::JoinHandle<Result<Option<mj_core::worker_suspend::SuspendRequest>>>,
     acp_shutdown: CancellationToken,
+    acp_exited: CancellationToken,
     commands: mpsc::Sender<CommandRequest>,
     _reviewer: Arc<ReviewCapture>,
     subagent_socket_guard: Option<SharedSubagentsShutdownGuard>,
@@ -318,8 +520,8 @@ struct AcpPreparationSetup {
 struct PreparedAcpSetup {
     commands_tx: mpsc::Sender<CommandRequest>,
     commands_rx: mpsc::Receiver<CommandRequest>,
-    events_tx: mpsc::Sender<RuntimeEvent>,
-    events_rx: mpsc::Receiver<RuntimeEvent>,
+    events_tx: crate::runtime_event_channel::RuntimeEventSender,
+    events_rx: crate::runtime_event_channel::RuntimeEventReceiver,
     user_shells: crate::user_shell::UserShellRegistry,
     reviewer: Arc<ReviewCapture>,
     subagents: Option<super::subagents::SubagentEndpoint>,
@@ -333,8 +535,10 @@ struct PreparedAcpSetup {
 
 struct StartedBridgeTasks {
     acp_shutdown: Option<CancellationToken>,
+    acp_exited: Option<CancellationToken>,
     acp_task: Option<tokio::task::JoinHandle<Result<()>>>,
-    event_task: Option<tokio::task::JoinHandle<Result<()>>>,
+    event_task:
+        Option<tokio::task::JoinHandle<Result<Option<mj_core::worker_suspend::SuspendRequest>>>>,
     harness_gc: Option<tokio::task::JoinHandle<()>>,
     commands: Option<mpsc::Sender<CommandRequest>>,
     reviewer: Option<Arc<ReviewCapture>>,
@@ -348,6 +552,7 @@ impl StartedBridgeTasks {
     fn into_running(mut self) -> RunningHarness {
         RunningHarness {
             acp_shutdown: self.acp_shutdown.take().expect("ACP task was started"),
+            acp_exited: self.acp_exited.take().expect("ACP task was started"),
             acp_task: self.acp_task.take().expect("ACP task was started"),
             event_task: self
                 .event_task
@@ -409,7 +614,7 @@ fn build_acp_setup(setup: AcpPreparationSetup) -> Result<PreparedAcpSetup> {
         managed_cache_root,
     } = setup;
     let (commands_tx, commands_rx) = mpsc::channel(32);
-    let (events_tx, events_rx) = mpsc::channel(ACP_EVENT_CHANNEL_CAPACITY);
+    let (events_tx, events_rx) = crate::runtime_event_channel::channel(ACP_EVENT_CHANNEL_CAPACITY);
     let user_shells = crate::user_shell::UserShellRegistry::new(
         config.cwd.clone(),
         session_environment.clone(),
@@ -621,7 +826,7 @@ async fn publish_started(
     let has_wakes = dispatch_wakes.is_some();
     relay
         .write(move |state| {
-            if state.sealed_by_close() {
+            if state.sealed_by_close() || state.is_quiesced() {
                 cancel.cancel();
             }
             if cancel.is_cancelled() {
@@ -675,6 +880,7 @@ async fn start_bridge(
         managed_cache_root,
         harness,
     } = setup;
+    let (quiesce_tx, quiesce_rx) = mpsc::unbounded_channel();
     let dispatch_wakes = publish_started(
         &relay,
         cancel,
@@ -684,13 +890,16 @@ async fn start_bridge(
             commands: commands_tx.clone(),
             reviewer: reviewer.clone(),
             subagents: subagents.clone(),
+            quiesce: quiesce_tx,
         },
     )
     .await?;
     task_monitors.util_mcp = util_mcp_guard.as_ref().map(|guard| guard.0.clone());
     let acp_shutdown = CancellationToken::new();
+    let acp_exited = CancellationToken::new();
     let mut started = StartedBridgeTasks {
         acp_shutdown: Some(acp_shutdown.clone()),
+        acp_exited: Some(acp_exited.clone()),
         acp_task: None,
         event_task: None,
         harness_gc: managed_cache_root
@@ -720,6 +929,8 @@ async fn start_bridge(
         HarnessStartup::new(),
         Some(antigravity_refresh),
         started.subagents.clone(),
+        Some(quiesce_rx),
+        acp_exited,
     )));
     Ok(started)
 }
@@ -2706,6 +2917,7 @@ pub async fn run_daemon_owned(
         mut acp_task,
         mut event_task,
         acp_shutdown,
+        acp_exited,
         commands: acp_commands_tx,
         subagent_socket_guard,
         util_mcp_guard,
@@ -2747,7 +2959,13 @@ pub async fn run_daemon_owned(
             }
             result = &mut event_task => {
                 match result {
-                    Ok(Ok(())) => {
+                    Ok(Ok(Some(request))) => {
+                        suspend_request = Some(request);
+                        acp_shutdown.cancel();
+                        let _ = acp_task.await;
+                        None
+                    }
+                    Ok(Ok(None)) => {
                         acp_shutdown.cancel();
                         Some(acp_task.await)
                     }
@@ -2772,8 +2990,10 @@ pub async fn run_daemon_owned(
                 }
             }
             result = &mut acp_task => {
-                event_task.await.context("relay event task stopped")??;
-                Some(result)
+                match await_coordinator_after_acp(&mut event_task, &acp_exited).await? {
+                    Some(request) => { suspend_request = Some(request); None }
+                    None => Some(result),
+                }
             }
             request = wait_for_suspend(&mut suspend_signal) => {
                 suspend_request = Some(request?);
@@ -4587,9 +4807,25 @@ pub(super) async fn serve_client_with_shared_credentials(
                 write_logged_response(&mut writer, &response, &session_id, "incompatible").await?;
                 continue;
             }
+            let mut mutation_guard = if crate::relay::quiesced_request(&envelope.request) == crate::relay::QuiescedRequest::Mutate {
+                match relay.mutation_gate.try_enter() {
+                    Some(guard) => Some(guard),
+                    None => {
+                        let operation = envelope.request.method_name();
+                        let response = RelayResponseEnvelope {
+                            request_id: envelope.request_id,
+                            protocol_version: envelope.protocol_version,
+                            body: compaction_error(RelayErrorCode::InvalidState, "relay session is quiescing"),
+                        };
+                        write_logged_response(&mut writer, &response, &session_id, operation).await?;
+                        continue;
+                    }
+                }
+            } else { None };
             if matches!(envelope.request, RelayRequest::PrepareSync { .. } | RelayRequest::ReadSyncRange { .. } | RelayRequest::ReleaseSync { .. }) {
                 let operation = envelope.request.method_name();
                 let response = live_sync_response(&relay, envelope, &mut live_sync).await;
+                drop(mutation_guard.take());
                 write_logged_response(&mut writer, &response, &session_id, operation).await?;
                 continue;
             }
@@ -4597,6 +4833,85 @@ pub(super) async fn serve_client_with_shared_credentials(
                 .as_ref()
                 .map(|receiver| receiver.borrow().clone())
                 .unwrap_or_default();
+            if matches!(&envelope.request, RelayRequest::RequestQuiesce { .. }) {
+                let mut status = preparation.clone();
+                let mut status_open = status.is_some();
+                let mut monitor_peer = true;
+                let (snapshot, immediate) = loop {
+                    let changed = relay.mutation_gate.changed.notified();
+                    tokio::pin!(changed);
+                    changed.as_mut().enable();
+                    let observed = status.clone();
+                    let cancel = preparation_cancel.clone();
+                    let request = envelope.request.clone();
+                    let validation = envelope.clone();
+                    let gate = relay.mutation_gate.clone();
+                    let decision = relay.write(move |state| {
+                        let snapshot = observed.as_ref().map(|receiver| receiver.borrow().clone()).unwrap_or_default();
+                        if let Some(rejection) = state.envelope_rejection(&validation) {
+                            return PreparationQuiesce::Answer(snapshot, Box::new(Some(rejection)));
+                        }
+                        if snapshot.is_pending() || state.is_quiesced() {
+                            if let Some(answer) = quiesce_precheck(state, &request) {
+                                return PreparationQuiesce::Answer(snapshot, Box::new(Some(answer)));
+                            }
+                            let mut mutation = gate.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                            if !state.is_quiesced() && mutation.in_flight != 0 {
+                                return PreparationQuiesce::DrainMore;
+                            }
+                            let mut fenced = false;
+                            let (response, stop) = accept_quiesce(state, request, |closed| {
+                                mutation.quiesced = closed;
+                                fenced = closed;
+                            });
+                            if (fenced || stop.is_some()) && let Some(cancel) = cancel { cancel.cancel(); }
+                            PreparationQuiesce::Answer(snapshot, Box::new(Some(response)))
+                        } else {
+                            PreparationQuiesce::Answer(snapshot, Box::new(None))
+                        }
+                    }).await;
+                    match decision {
+                        PreparationQuiesce::Answer(snapshot, body) => break (snapshot, *body),
+                        PreparationQuiesce::DrainMore => {
+                            tokio::select! {
+                                () = &mut changed => {},
+                                input = reader.fill_buf(), if monitor_peer => match input {
+                                    Ok([]) => return Ok(()),
+                                    Err(error) => return Err(error.into()),
+                                    Ok(_) => monitor_peer = false,
+                                },
+                                result = async { status.as_mut().expect("guarded preparation watch").changed().await }, if status_open => {
+                                    if result.is_err() { status_open = false; }
+                                },
+                            }
+                        }
+                    }
+                };
+                let body = if let Some(body) = immediate {
+                    body
+                } else if let Some(services) = snapshot.services {
+                    let (reply, mut response) = oneshot::channel();
+                    if services.quiesce.send(QuiesceRequest { request: envelope.request, reply }).is_ok() {
+                        let answer = tokio::select! {
+                            answer = &mut response => answer,
+                            input = reader.fill_buf() => match input {
+                                Ok([]) => return Ok(()),
+                                Err(error) => return Err(error.into()),
+                                Ok(_) => response.await,
+                            },
+                        };
+                        answer.unwrap_or_else(|_| compaction_error(RelayErrorCode::Internal, "quiesce coordinator stopped"))
+                    } else {
+                        compaction_error(RelayErrorCode::Internal, "quiesce coordinator stopped")
+                    }
+                } else {
+                    compaction_error(RelayErrorCode::InvalidState, "worker cannot quiesce")
+                };
+                let response = RelayResponseEnvelope { request_id: envelope.request_id, protocol_version: envelope.protocol_version, body };
+                drop(mutation_guard.take());
+                write_logged_response(&mut writer, &response, &session_id, "request_quiesce").await?;
+                continue;
+            }
             let prepared_services = prep_snapshot.services.clone();
             let request_commands = prepared_services
                 .as_ref()
@@ -4659,21 +4974,29 @@ pub(super) async fn serve_client_with_shared_credentials(
                     protocol_version: envelope.protocol_version,
                     body,
                 };
+                drop(mutation_guard.take());
                 write_logged_response(&mut writer, &response, &session_id, "wait_for_change")
                     .await?;
                 continue;
             }
             if let RelayRequest::SetOperatorAway { away, revision } = &envelope.request {
                 let (away, revision) = (*away, *revision);
-                let state = relay.write(move |relay| {
-                    relay.operator_away.set(mj_core::state::OperatorPresence { away, revision });
-                    relay.operational_state()
+                let guard = mutation_guard.clone();
+                let body = relay.write(move |relay| {
+                    let _guard = guard;
+                    if relay.is_quiesced() {
+                        compaction_error(RelayErrorCode::InvalidState, "relay session is quiescing")
+                    } else {
+                        relay.operator_away.set(mj_core::state::OperatorPresence { away, revision });
+                        RelayResponseBody::Ok { payload: RelayResponsePayload::Status(relay.operational_state()) }
+                    }
                 }).await;
                 let response = RelayResponseEnvelope {
                     protocol_version: envelope.protocol_version,
                     request_id: envelope.request_id,
-                    body: RelayResponseBody::Ok { payload: RelayResponsePayload::Status(state) },
+                    body,
                 };
+                drop(mutation_guard.take());
                 write_logged_response(&mut writer, &response, &session_id, "set_operator_away").await?;
                 continue;
             }
@@ -4690,6 +5013,7 @@ pub(super) async fn serve_client_with_shared_credentials(
                             let blockers = relay.read(|relay| relay.adoption_blockers()).await;
                             if previous.as_ref() != Some(&blockers) {
                                 if !blockers.is_empty() {
+                                    drop(mutation_guard.take());
                                     write_logged_response(&mut writer, &RelayResponseEnvelope {
                                         request_id: envelope.request_id.clone(), protocol_version: envelope.protocol_version,
                                         body: RelayResponseBody::Ok { payload: RelayResponsePayload::LiveBaselineWaiting { blockers: blockers.clone() } },
@@ -4716,6 +5040,7 @@ pub(super) async fn serve_client_with_shared_credentials(
                         Ok(Some(cut)) => Some(cut),
                         Ok(None) => return Ok(()),
                         Err(error) => {
+                            drop(mutation_guard.take());
                             write_logged_response(&mut writer, &RelayResponseEnvelope {
                                 request_id: envelope.request_id.clone(), protocol_version: envelope.protocol_version,
                                 body: compaction_error(RelayErrorCode::InvalidState, &format!("{error:#}")),
@@ -4736,6 +5061,7 @@ pub(super) async fn serve_client_with_shared_credentials(
                     Ok(payload) => RelayResponseBody::Ok { payload },
                     Err(error) => compaction_error(RelayErrorCode::InvalidRequest, &format!("{error:#}")),
                 };
+                drop(mutation_guard.take());
                 write_logged_response(&mut writer, &RelayResponseEnvelope { request_id, protocol_version, body }, &session_id, "live_baseline").await?;
                 continue;
             }
@@ -4752,8 +5078,10 @@ pub(super) async fn serve_client_with_shared_credentials(
                 let request_id = envelope.request_id.clone();
                 let protocol_version = envelope.protocol_version;
                 let store = mj_core::attachment::AttachmentStore::worker(&relay_root);
+                let blocking_guard = mutation_guard.clone();
                 let body =
                     match mj_core::runtime::spawn_blocking(move || -> Result<RelayResponsePayload> {
+                        let _guard = blocking_guard;
                         use base64::Engine as _;
                         let base64 = base64::engine::general_purpose::STANDARD;
                         match envelope.request {
@@ -4809,6 +5137,7 @@ pub(super) async fn serve_client_with_shared_credentials(
                             &format!("attachment task failed: {error}"),
                         ),
                     };
+                drop(mutation_guard.take());
                 write_logged_response(
                     &mut writer,
                     &RelayResponseEnvelope {
@@ -4831,6 +5160,7 @@ pub(super) async fn serve_client_with_shared_credentials(
                     } },
                 };
                 let response = RelayResponseEnvelope { request_id: envelope.request_id, protocol_version: envelope.protocol_version, body };
+                drop(mutation_guard.take());
                 write_logged_response(&mut writer, &response, &session_id, "cpu_usage").await?;
                 continue;
             }
@@ -4846,7 +5176,9 @@ pub(super) async fn serve_client_with_shared_credentials(
                 let held = relay.read(|relay| relay.in_place_move_hold_active()).await;
                 let root = relay_root.clone();
                 let request = envelope.request.clone();
+                let blocking_guard = mutation_guard.clone();
                 let result = mj_core::runtime::spawn_blocking(move || -> Result<RelayResponsePayload> {
+                    let _guard = blocking_guard;
                     if held || super::reload_commit::retired_logins_deferred(&root)? {
                         anyhow::ensure!(matches!(request, RelayRequest::ReadRetiredLogins { .. }), "reload holds retired login acknowledgements");
                         return Ok(RelayResponsePayload::RetiredLogins { logins: Vec::new(), has_more: false, deferred: true });
@@ -4871,6 +5203,7 @@ pub(super) async fn serve_client_with_shared_credentials(
                         code: RelayErrorCode::Internal, message: format!("retired login operation failed: {error:#}"), retryable: true, detail: None,
                     } },
                 };
+                drop(mutation_guard.take());
                 write_logged_response(&mut writer, &RelayResponseEnvelope {
                     request_id: envelope.request_id, protocol_version: envelope.protocol_version, body,
                 }, &session_id, "retired_login").await?;
@@ -4907,7 +5240,7 @@ pub(super) async fn serve_client_with_shared_credentials(
                     // via `credentials.drain().await`, every pre-hold request
                     // finishes before `InPlaceMoveDispatchHeld` replies, and
                     // every post-hold request observes the hold and refuses.
-                    let current_credentials = credentials.read().await;
+                    let current_credentials = credentials.0.clone().read_owned().await;
                     let (move_held, login_identity) = relay.read(|observed| (observed.in_place_move_hold_active(), observed.login_identity.clone())).await;
                     if move_held {
                         RelayResponseEnvelope {
@@ -4923,21 +5256,25 @@ pub(super) async fn serve_client_with_shared_credentials(
                             },
                         }
                     } else {
-                        credential_response(
-                            envelope,
-                            &current_credentials,
-                            &relay_root,
-                            &login_identity,
-                        )
-                        .await
+                        let guard = mutation_guard.clone();
+                        let root = relay_root.clone();
+                        let task = mj_core::runtime::spawn(async move {
+                            let _guard = guard;
+                            credential_response(envelope, &current_credentials, &root, &login_identity).await
+                        });
+                        task.await.context("credential response task stopped")?
                     }
                 };
                 if login_installed && matches!(response.body, RelayResponseBody::Ok { .. }) {
-                    wake_dispatch_async(&relay, &dispatch_wake).await?;
+                    let relay = relay.clone();
+                    let wake = dispatch_wake.clone();
+                    let guard = mutation_guard.clone();
+                    mj_core::runtime::spawn(async move { let _guard = guard; wake_dispatch_async(&relay, &wake).await }).await.context("credential wake task stopped")??;
                 } else if login_observed {
                     // A failed read can withdraw the previous observation.
                     relay.write(|_| ()).await;
                 }
+                drop(mutation_guard.take());
                 write_logged_response(&mut writer, &response, &session_id, operation).await?;
                 continue;
             }
@@ -4957,6 +5294,7 @@ pub(super) async fn serve_client_with_shared_credentials(
                     &session_id,
                     relay.read(|relay| relay.tools_in_flight()).await,
                     cancel.clone(),
+                    mutation_guard.clone(),
                 );
                 tokio::pin!(response);
                 // The relay protocol is strictly request-then-response per connection.
@@ -4982,25 +5320,48 @@ pub(super) async fn serve_client_with_shared_credentials(
                     }
                 };
                 let Some(response) = response else { return Ok(()) };
+                drop(mutation_guard.take());
                 write_logged_response(&mut writer, &response, &session_id, operation).await?;
                 continue;
             }
-            let guardian_payload = match &envelope.request {
-                RelayRequest::GuardianRequests => Some(RelayResponsePayload::GuardianRequests {
+            let guardian_body = match &envelope.request {
+                RelayRequest::GuardianRequests => Some(RelayResponseBody::Ok { payload: RelayResponsePayload::GuardianRequests {
                     requests: relay.guardian.requests().iter()
-                        .map(|request| request.for_protocol(envelope.protocol_version))
-                        .collect(),
-                }),
+                        .map(|request| request.for_protocol(envelope.protocol_version)).collect(),
+                } }),
                 RelayRequest::CompleteGuardianRequest { result } => {
-                    relay.guardian.complete(result.clone());
-                    Some(RelayResponsePayload::GuardianRequestCompleted)
+                    let result = result.clone();
+                    let guardian = relay.guardian.clone();
+                    let guard = mutation_guard.clone();
+                    Some(relay.write(move |relay| {
+                        let _guard = guard;
+                        if relay.is_quiesced() { return compaction_error(RelayErrorCode::InvalidState, "relay session is quiescing"); }
+                        if let Err(error) = relay.spoil_checkpoint_cut() { return compaction_error(RelayErrorCode::Internal, &format!("{error:#}")); }
+                        guardian.complete(result);
+                        RelayResponseBody::Ok { payload: RelayResponsePayload::GuardianRequestCompleted }
+                    }).await)
                 }
                 _ => None,
             };
-            if let Some(payload) = guardian_payload {
+            if let Some(body) = guardian_body {
                 let operation = envelope.request.method_name();
-                let body = RelayResponseBody::Ok { payload };
+                drop(mutation_guard.take());
                 write_logged_response(&mut writer, &RelayResponseEnvelope { request_id: envelope.request_id, protocol_version: envelope.protocol_version, body }, &session_id, operation).await?;
+                continue;
+            }
+            if let RelayRequest::CompleteHistoryRequest { result } = &envelope.request {
+                let result = result.clone();
+                let history = project_memory.history.clone();
+                let guard = mutation_guard.clone();
+                let body = relay.write(move |relay| {
+                    let _guard = guard;
+                    if relay.is_quiesced() { return compaction_error(RelayErrorCode::InvalidState, "relay session is quiescing"); }
+                    if let Err(error) = relay.spoil_checkpoint_cut() { return compaction_error(RelayErrorCode::Internal, &format!("{error:#}")); }
+                    history.complete(result);
+                    RelayResponseBody::Ok { payload: RelayResponsePayload::HistoryRequestCompleted }
+                }).await;
+                drop(mutation_guard.take());
+                write_logged_response(&mut writer, &RelayResponseEnvelope { request_id: envelope.request_id, protocol_version: envelope.protocol_version, body }, &session_id, "complete_history_request").await?;
                 continue;
             }
             if matches!(&envelope.request, RelayRequest::HistoryQuery { .. } | RelayRequest::HistoryRequests | RelayRequest::CompleteHistoryRequest { .. }) {
@@ -5010,10 +5371,6 @@ pub(super) async fn serve_client_with_shared_credentials(
                         let requests = project_memory.history.requests_for_protocol(envelope.protocol_version);
                         daemon_queue_resumed(&presence, connection_id, false, &relay, &dispatch_wake).await;
                         Ok(RelayResponsePayload::HistoryRequests { requests })
-                    }
-                    RelayRequest::CompleteHistoryRequest { result } => {
-                        project_memory.history.complete(result);
-                        Ok(RelayResponsePayload::HistoryRequestCompleted)
                     }
                     RelayRequest::HistoryQuery { query } => {
                         let unavailable = project_memory.config.read().expect("project memory config lock")
@@ -5048,6 +5405,7 @@ pub(super) async fn serve_client_with_shared_credentials(
                         None => compaction_error(RelayErrorCode::Internal, &format!("{error:#}")),
                     },
                 };
+                drop(mutation_guard.take());
                 write_logged_response(&mut writer, &RelayResponseEnvelope { request_id: envelope.request_id, protocol_version: envelope.protocol_version, body }, &session_id, operation).await?;
                 continue;
             }
@@ -5066,8 +5424,13 @@ pub(super) async fn serve_client_with_shared_credentials(
                         "session is closed; review capture is unavailable".into(),
                     )
                 } else {
-                    review_capture_response(envelope, request_reviewer).await
+                    let guard = mutation_guard.clone();
+                    mj_core::runtime::spawn(async move {
+                        let _guard = guard;
+                        review_capture_response(envelope, request_reviewer).await
+                    }).await.context("review response task stopped")?
                 };
+                drop(mutation_guard.take());
                 write_logged_response(&mut writer, &response, &session_id, operation).await?;
                 continue;
             }
@@ -5109,8 +5472,15 @@ pub(super) async fn serve_client_with_shared_credentials(
                         "this worker uses poll_subagent_queue; historical reply snapshots are no longer served",
                     ),
                     (Some(endpoint), RelayRequest::CompleteSubagentRequest { result }) => {
-                        match endpoint.complete(result) {
-                            Ok(delivered_to_waiter) => RelayResponseBody::Ok {
+                        let endpoint = endpoint.clone();
+                        let guard = mutation_guard.clone();
+                        let result = relay.write(move |relay| {
+                            let _guard = guard;
+                            if relay.is_quiesced() { return None; }
+                            Some(relay.spoil_checkpoint_cut().and_then(|()| endpoint.complete(result)))
+                        }).await;
+                        match result {
+                            Some(Ok(delivered_to_waiter)) => RelayResponseBody::Ok {
                                 payload: if protocol_version
                                     >= mj_core::relay::RELAY_SUBAGENT_DELIVERY_PROTOCOL
                                 {
@@ -5121,24 +5491,38 @@ pub(super) async fn serve_client_with_shared_credentials(
                                     RelayResponsePayload::SubagentRequestCompleted
                                 },
                             },
-                            Err(error) => compaction_error(
+                            None => compaction_error(RelayErrorCode::InvalidState, "relay session is quiescing"),
+                            Some(Err(error)) => compaction_error(
                                 RelayErrorCode::Internal,
                                 &format!("persist sub-agent result: {error:#}"),
                             ),
                         }
                     }
                     (Some(endpoint), RelayRequest::ClaimSubagentRequests { request_ids }) => {
-                        claim_subagent_requests_body(Some(endpoint), &request_ids)
+                        let endpoint = endpoint.clone();
+                        let guard = mutation_guard.clone();
+                        relay.write(move |relay| {
+                            let _guard = guard;
+                            if relay.is_quiesced() { return compaction_error(RelayErrorCode::InvalidState, "relay session is quiescing"); }
+                            claim_subagent_requests_body(Some(&endpoint), &request_ids)
+                        }).await
                     }
                     (None, RelayRequest::ClaimSubagentRequests { .. }) => {
                         claim_subagent_requests_body(None, &[])
                     }
                     (Some(endpoint), RelayRequest::SetSubagentAdmission { open }) => {
-                        match endpoint.set_mutating_admission(open) {
-                            Ok(()) => RelayResponseBody::Ok {
+                        let endpoint = endpoint.clone();
+                        let guard = mutation_guard.clone();
+                        let result = relay.write(move |relay| {
+                            let _guard = guard;
+                            (!relay.is_quiesced()).then(|| endpoint.set_mutating_admission(open))
+                        }).await;
+                        match result {
+                            Some(Ok(())) => RelayResponseBody::Ok {
                                 payload: RelayResponsePayload::SubagentAdmissionChanged { open },
                             },
-                            Err(error) => compaction_error(
+                            None => compaction_error(RelayErrorCode::InvalidState, "relay session is quiescing"),
+                            Some(Err(error)) => compaction_error(
                                 RelayErrorCode::Internal,
                                 &format!("change sub-agent admission: {error:#}"),
                             ),
@@ -5155,6 +5539,7 @@ pub(super) async fn serve_client_with_shared_credentials(
                     _ => unreachable!(),
                     }
                 };
+                drop(mutation_guard.take());
                 write_logged_response(
                     &mut writer,
                     &RelayResponseEnvelope {
@@ -5176,8 +5561,15 @@ pub(super) async fn serve_client_with_shared_credentials(
                 {
                     unavailable_request(envelope, message)
                 } else {
-                    elicitation_response(envelope, request_commands.as_ref()).await
+                    let guard = mutation_guard.clone();
+                    let relay = relay.clone();
+                    let commands = request_commands.clone();
+                    mj_core::runtime::spawn(async move {
+                        let _guard = guard;
+                        elicitation_response(envelope, commands.as_ref(), &relay).await
+                    }).await.context("elicitation response task stopped")?
                 };
+                drop(mutation_guard.take());
                 write_logged_response(&mut writer, &response, &session_id, "respond_elicitation")
                     .await?;
                 continue;
@@ -5188,8 +5580,15 @@ pub(super) async fn serve_client_with_shared_credentials(
                 {
                     unavailable_request(envelope, message)
                 } else {
-                    background_task_stop_response(envelope, request_commands.as_ref(), &relay).await
+                    let guard = mutation_guard.clone();
+                    let relay = relay.clone();
+                    let commands = request_commands.clone();
+                    mj_core::runtime::spawn(async move {
+                        let _guard = guard;
+                        background_task_stop_response(envelope, commands.as_ref(), &relay).await
+                    }).await.context("background stop response task stopped")?
                 };
+                drop(mutation_guard.take());
                 write_logged_response(&mut writer, &response, &session_id, "stop_background_task")
                     .await?;
                 continue;
@@ -5200,17 +5599,19 @@ pub(super) async fn serve_client_with_shared_credentials(
                 {
                     unavailable_request(envelope, message)
                 } else {
-                    Box::pin(restart_harness_in_place_response(
-                        envelope,
-                        request_commands.as_ref(),
-                        &relay,
-                        &credentials,
-                        &relay_root,
-                        &shared_subagents,
-                        preparation_tx.as_ref(),
-                    ))
-                    .await
+                    let guard = mutation_guard.clone();
+                    let relay = relay.clone();
+                    let commands = request_commands.clone();
+                    let credentials = credentials.clone();
+                    let root = relay_root.clone();
+                    let subagents = shared_subagents.clone();
+                    let preparation_tx = preparation_tx.clone();
+                    mj_core::runtime::spawn(async move {
+                        let _guard = guard;
+                        Box::pin(restart_harness_in_place_response(envelope, commands.as_ref(), &relay, &credentials, &root, &subagents, preparation_tx.as_ref())).await
+                    }).await.context("harness restart response task stopped")?
                 };
+                drop(mutation_guard.take());
                 write_logged_response(
                     &mut writer,
                     &response,
@@ -5248,29 +5649,39 @@ pub(super) async fn serve_client_with_shared_credentials(
                 use crate::relay::ReserveIdleAntigravityCheck;
                 let command_id = command_id.clone();
                 let request = envelope.clone();
-                let immediate = relay.write(move |state| {
-                    if let Some(body) = state.envelope_rejection(&request) {
-                        Some(RelayResponseEnvelope { request_id: request.request_id.clone(), protocol_version: request.protocol_version, body })
-                    } else { match state.reserve_idle_antigravity_check(&command_id) {
-                        ReserveIdleAntigravityCheck::ProceedDirectly => Some(state.handle(request)),
-                        ReserveIdleAntigravityCheck::RejectNow => Some(state.reserve_idle_after_antigravity_refresh(request, None)),
-                        ReserveIdleAntigravityCheck::RefreshFirst => None,
-                    } }
-                }).await;
-                if let Some(response) = immediate { Some(response) } else {
-                    let synced_epoch = if let Some(tx) = &antigravity_refresh {
-                        let (reply, result) = oneshot::channel();
-                        if tx.send(reply).await.is_ok() { result.await.ok().flatten() } else { None }
-                    } else { None };
-                    let request = envelope.clone();
-                    Some(relay.write(move |relay| relay.reserve_idle_after_antigravity_refresh(request, synced_epoch)).await)
-                }
+                let guard = mutation_guard.clone();
+                let relay = relay.clone();
+                let refresh = antigravity_refresh.clone();
+                Some(mj_core::runtime::spawn(async move {
+                    let _guard = guard;
+                    let first = request.clone();
+                    let immediate = relay.write(move |state| {
+                        if let Some(body) = state.envelope_rejection(&first) {
+                            Some(RelayResponseEnvelope { request_id: first.request_id.clone(), protocol_version: first.protocol_version, body })
+                        } else if state.is_quiesced() { Some(state.handle(first)) }
+                        else { match state.reserve_idle_antigravity_check(&command_id) {
+                            ReserveIdleAntigravityCheck::ProceedDirectly => Some(state.handle(first)),
+                            ReserveIdleAntigravityCheck::RejectNow => Some(state.reserve_idle_after_antigravity_refresh(first, None)),
+                            ReserveIdleAntigravityCheck::RefreshFirst => None,
+                        } }
+                    }).await;
+                    if let Some(response) = immediate { response } else {
+                        let synced_epoch = if let Some(tx) = refresh {
+                            let (reply, result) = oneshot::channel();
+                            if tx.send(reply).await.is_ok() { result.await.ok().flatten() } else { None }
+                        } else { None };
+                        relay.write(move |relay| relay.reserve_idle_after_antigravity_refresh(request, synced_epoch)).await
+                    }
+                }).await.context("idle reservation task stopped")?)
             } else { None };
             let result = if let Some(response) = reservation_response { Ok(response) }
             else if matches!(envelope.request, RelayRequest::AntigravityStop { .. }) {
-                Ok(handle_antigravity_stop(&relay, envelope, &credentials).await)
+                let guard = mutation_guard.clone();
+                let relay = relay.clone();
+                let credentials = credentials.clone();
+                Ok(mj_core::runtime::spawn(async move { let _guard = guard; handle_antigravity_stop(&relay, envelope, &credentials).await }).await.context("antigravity stop response task stopped")?)
             } else {
-                handle_request_with_gate(&relay, envelope, attach_preparation, empty_drain).await
+                handle_request_with_gate(&relay, envelope, attach_preparation, empty_drain, mutation_guard.clone()).await
             };
             let mut response = match result {
                 Ok(response) => response,
@@ -5307,9 +5718,11 @@ pub(super) async fn serve_client_with_shared_credentials(
             if preparation.is_some() && current_preparation.is_pending() && !empty_drain {
                 let preparation = preparation.clone();
                 let cancel = preparation_cancel.clone();
+                let guard = mutation_guard.clone();
                 current_preparation = relay.write(move |state| -> Result<_> {
+                    let _guard = guard;
                     let snapshot = preparation.as_ref().map(|receiver| receiver.borrow().clone()).unwrap_or_default();
-                    if snapshot.is_pending() {
+                    if snapshot.is_pending() && !state.is_quiesced() {
                         state.dispatch_preparation_lifecycle()?;
                         if state.sealed_by_close() && let Some(cancel) = cancel { cancel.cancel(); }
                     }
@@ -5363,12 +5776,16 @@ pub(super) async fn serve_client_with_shared_credentials(
                 || drain_changed_lease
                 || drain_antigravity
             {
-                wake_dispatch_async(&relay, &dispatch_wake).await?;
+                let relay = relay.clone();
+                let wake = dispatch_wake.clone();
+                let guard = mutation_guard.clone();
+                mj_core::runtime::spawn(async move { let _guard = guard; wake_dispatch_async(&relay, &wake).await }).await.context("dispatch wake task stopped")??;
             }
             overlay_preparation_state(&mut response, &current_preparation);
             // Dispatch is driven from durable state, not from delivery of
             // the acknowledgement. A controller can disappear after its
             // request reaches the relay but before the response write.
+            drop(mutation_guard.take());
             write_logged_response(&mut writer, &response, &session_id, operation).await?;
         }
         Ok(())
@@ -5418,6 +5835,1034 @@ mod preparation_tests {
         Arc::new(RelayCell::new(
             DurableRelay::open(root, "preparation-test", "1.0.0").unwrap(),
         ))
+    }
+
+    #[test]
+    fn quiescence_refuses_a_spoiled_cut_without_recording_a_request() {
+        let root = tempfile::tempdir().unwrap();
+        let mut relay = DurableRelay::open(root.path(), "quiesce-test", "1.0.0").unwrap();
+        let cut = crate::relay::test_support::ready_checkpoint(&mut relay, "barrier-1");
+        relay
+            .record_observation(RelayObservation::SessionRestarted)
+            .unwrap();
+        let (answer, stop) = accept_quiesce(
+            &mut relay,
+            RelayRequest::RequestQuiesce {
+                operation: "operation".into(),
+                checkout: root.path().into(),
+                child_sessions: vec![],
+                barrier_command_id: "barrier-1".into(),
+                expected: cut,
+            },
+            |_| {},
+        );
+        assert!(matches!(
+            answer,
+            RelayResponseBody::Error {
+                error: RelayProtocolError {
+                    code: RelayErrorCode::InvalidState,
+                    ..
+                }
+            }
+        ));
+        assert!(stop.is_none());
+        assert!(!root.path().join(mj_core::worker_suspend::REQUEST).exists());
+    }
+
+    #[tokio::test]
+    async fn quiescence_refuses_a_spoiled_cut_with_an_outstanding_permit() {
+        let root = tempfile::tempdir().unwrap();
+        let mut relay = DurableRelay::open(root.path(), "quiesce-test", "1.0.0").unwrap();
+        let cut = crate::relay::test_support::ready_checkpoint(&mut relay, "barrier-1");
+        relay
+            .record_observation(RelayObservation::SessionRestarted)
+            .unwrap();
+        let (sender, receiver) = crate::runtime_event_channel::channel(1);
+        let _permit = sender.reserve().await.unwrap();
+        let mutation_gate = Arc::new(crate::runtime_event_channel::QuiesceMutationGate::default());
+        let _mutation = mutation_gate.try_enter().unwrap();
+        let decision = try_accept_quiesce(
+            &mut relay,
+            receiver.gate.as_ref().unwrap(),
+            &mutation_gate,
+            RelayRequest::RequestQuiesce {
+                operation: "operation".into(),
+                checkout: root.path().into(),
+                child_sessions: vec![],
+                barrier_command_id: "barrier-1".into(),
+                expected: cut,
+            },
+        );
+        let QuiesceAttempt::Answer(answer, None) = decision else {
+            panic!("spoiled cut must be refused immediately")
+        };
+        assert!(matches!(
+            *answer,
+            RelayResponseBody::Error {
+                error: RelayProtocolError {
+                    code: RelayErrorCode::InvalidState,
+                    ..
+                }
+            }
+        ));
+        assert!(!root.path().join(mj_core::worker_suspend::REQUEST).exists());
+        assert!(mutation_gate.try_enter().is_some());
+    }
+
+    #[test]
+    fn quiescence_native_agent_spawn_spoils_the_cut_for_close() {
+        let root = tempfile::tempdir().unwrap();
+        let mut relay = DurableRelay::open(root.path(), "quiesce-test", "1.0.0").unwrap();
+        let cut = crate::relay::test_support::ready_checkpoint(&mut relay, "barrier-1");
+        relay
+            .record_observation(RelayObservation::NativeAgent {
+                event: mj_core::native_agent::NativeAgentEvent::Spawned {
+                    session_id: "child".into(),
+                    parent_session_id: None,
+                    name: "child".into(),
+                    task: "work".into(),
+                    capabilities: Default::default(),
+                },
+            })
+            .unwrap();
+        assert!(relay.operational_state().latest_ordinal > cut.ordinal);
+        let (_, receiver) = crate::runtime_event_channel::channel(1);
+        let decision = try_accept_quiesce(
+            &mut relay,
+            receiver.gate.as_ref().unwrap(),
+            &Default::default(),
+            RelayRequest::RequestQuiesce {
+                operation: "operation".into(),
+                checkout: root.path().into(),
+                child_sessions: vec![],
+                barrier_command_id: "barrier-1".into(),
+                expected: cut.clone(),
+            },
+        );
+        let QuiesceAttempt::Answer(answer, None) = decision else {
+            panic!("spawn must spoil the cut")
+        };
+        assert!(matches!(
+            *answer,
+            RelayResponseBody::Error {
+                error: RelayProtocolError {
+                    code: RelayErrorCode::InvalidState,
+                    ..
+                }
+            }
+        ));
+        let response = relay.handle(crate::relay::test_support::relay_request(
+            "close",
+            RelayRequest::Submit {
+                command_id: "close-command".into(),
+                command: RelayCommand::Close {
+                    barrier_command_id: "barrier-1".into(),
+                    expected: cut,
+                },
+            },
+        ));
+        assert!(
+            matches!(
+                &response.body,
+                RelayResponseBody::Error {
+                    error: RelayProtocolError {
+                        code: RelayErrorCode::InvalidState,
+                        ..
+                    }
+                }
+            ),
+            "{:?}",
+            response.body
+        );
+    }
+
+    #[test]
+    fn quiescence_partial_publication_fences_preparation() {
+        let root = tempfile::tempdir().unwrap();
+        let mut relay = DurableRelay::open(root.path(), "quiesce-test", "1.0.0").unwrap();
+        let cut = crate::relay::test_support::ready_checkpoint(&mut relay, "barrier-1");
+        let request = RelayRequest::RequestQuiesce {
+            operation: "operation".into(),
+            checkout: root.path().into(),
+            child_sessions: vec![],
+            barrier_command_id: "barrier-1".into(),
+            expected: cut,
+        };
+        assert!(quiesce_precheck(&relay, &request).is_none());
+        let mut fenced = false;
+        let (answer, stop) = accept_checked_quiesce(
+            &mut relay,
+            request,
+            |closed| fenced = closed,
+            |root, operation, checkout, child_sessions, set_quiesced| {
+                let request = mj_core::worker_suspend::SuspendRequest {
+                    operation: operation.into(),
+                    checkout: checkout.into(),
+                    child_sessions,
+                    worker: mj_core::worker_suspend::WorkerIdentity { pid: 42, start: 1 },
+                };
+                crate::worker_stop::suspension::publish_and_wake(
+                    root,
+                    &request,
+                    &mut |closed| set_quiesced(closed),
+                    |root, request| {
+                        mj_core::worker_suspend::write(
+                            root,
+                            mj_core::worker_suspend::REQUEST,
+                            request,
+                        )?;
+                        anyhow::bail!("injected post-rename failure")
+                    },
+                    || {},
+                )?;
+                Ok(Some(request))
+            },
+        );
+        assert!(matches!(answer, RelayResponseBody::Error { .. }));
+        assert_eq!(stop.unwrap().operation, "operation");
+        assert!(fenced);
+    }
+
+    #[test]
+    fn quiescence_unreadable_publication_fences_without_inventing_a_stop() {
+        let root = tempfile::tempdir().unwrap();
+        let mut relay = DurableRelay::open(root.path(), "quiesce-test", "1.0.0").unwrap();
+        let cut = crate::relay::test_support::ready_checkpoint(&mut relay, "barrier-1");
+        let request = RelayRequest::RequestQuiesce {
+            operation: "operation".into(),
+            checkout: root.path().into(),
+            child_sessions: vec![],
+            barrier_command_id: "barrier-1".into(),
+            expected: cut,
+        };
+        let mut fenced = false;
+        let mut woke = false;
+        let (answer, stop) = accept_checked_quiesce(
+            &mut relay,
+            request,
+            |closed| fenced = closed,
+            |root, operation, checkout, children, set| {
+                let request = mj_core::worker_suspend::SuspendRequest {
+                    operation: operation.into(),
+                    checkout: checkout.into(),
+                    child_sessions: children,
+                    worker: mj_core::worker_suspend::WorkerIdentity { pid: 42, start: 1 },
+                };
+                crate::worker_stop::suspension::publish_and_wake(
+                    root,
+                    &request,
+                    &mut |closed| set(closed),
+                    |root, _| {
+                        std::fs::write(root.join(mj_core::worker_suspend::REQUEST), b"not json")?;
+                        anyhow::bail!("failed")
+                    },
+                    || woke = true,
+                )?;
+                Ok(Some(request))
+            },
+        );
+        assert!(matches!(answer, RelayResponseBody::Error { .. }));
+        assert!(stop.is_none());
+        assert!(fenced && woke);
+    }
+
+    #[test]
+    fn quiescence_unpublished_failure_keeps_relay_admission_open() {
+        let root = tempfile::tempdir().unwrap();
+        let mut relay = DurableRelay::open(root.path(), "quiesce-test", "1.0.0").unwrap();
+        let cut = crate::relay::test_support::ready_checkpoint(&mut relay, "barrier-1");
+        let request = RelayRequest::RequestQuiesce {
+            operation: "operation".into(),
+            checkout: root.path().into(),
+            child_sessions: vec![],
+            barrier_command_id: "barrier-1".into(),
+            expected: cut,
+        };
+        let mutation_gate = Arc::new(crate::runtime_event_channel::QuiesceMutationGate::default());
+        let mut mutation = mutation_gate.state.lock().unwrap();
+        let (_, stopped) = accept_checked_quiesce(
+            &mut relay,
+            request,
+            |closed| mutation.quiesced = closed,
+            |root, operation, checkout, children, set| {
+                let request = mj_core::worker_suspend::SuspendRequest {
+                    operation: operation.into(),
+                    checkout: checkout.into(),
+                    child_sessions: children,
+                    worker: mj_core::worker_suspend::WorkerIdentity { pid: 42, start: 1 },
+                };
+                crate::worker_stop::suspension::publish_and_wake(
+                    root,
+                    &request,
+                    &mut |closed| set(closed),
+                    |_, _| anyhow::bail!("not published"),
+                    || {},
+                )?;
+                Ok(Some(request))
+            },
+        );
+        assert!(stopped.is_none());
+        drop(mutation);
+        assert!(mutation_gate.try_enter().is_some());
+        assert!(!relay.is_quiesced());
+        let response = relay.handle(crate::relay::test_support::relay_request(
+            "submit",
+            RelayRequest::Submit {
+                command_id: "new-prompt".into(),
+                command: RelayCommand::Prompt {
+                    prompt: vec![agent_client_protocol::v1::schema::ContentBlock::from(
+                        "work",
+                    )],
+                },
+            },
+        ));
+        assert!(matches!(
+            response.body,
+            RelayResponseBody::Ok {
+                payload: RelayResponsePayload::Accepted { .. }
+            }
+        ));
+    }
+
+    #[tokio::test]
+    async fn quiescence_rejects_connection_controls_before_dispatch() {
+        let root = tempfile::tempdir().unwrap();
+        let relay = test_relay(root.path());
+        relay
+            .write(|relay| relay.set_quiesced_operation(Some("operation".into())))
+            .await;
+        let (commands, mut received) = mpsc::channel(4);
+        let response = elicitation_response(
+            crate::relay::test_support::relay_request(
+                "answer",
+                RelayRequest::RespondElicitation {
+                    elicitation_id: "question".into(),
+                    response: mj_core::elicitation::ElicitationResponse::Cancel,
+                },
+            ),
+            Some(&commands),
+            &relay,
+        )
+        .await;
+        assert!(matches!(
+            response.body,
+            RelayResponseBody::Error {
+                error: RelayProtocolError {
+                    code: RelayErrorCode::InvalidState,
+                    ..
+                }
+            }
+        ));
+        let response = background_task_stop_response(
+            crate::relay::test_support::relay_request(
+                "stop",
+                RelayRequest::StopBackgroundTask {
+                    background_task_id: "task".into(),
+                },
+            ),
+            Some(&commands),
+            &relay,
+        )
+        .await;
+        assert!(matches!(
+            response.body,
+            RelayResponseBody::Error {
+                error: RelayProtocolError {
+                    code: RelayErrorCode::InvalidState,
+                    ..
+                }
+            }
+        ));
+        assert!(received.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn quiescence_socket_rejects_file_mutations_but_allows_status() {
+        let temp = tempfile::tempdir().unwrap();
+        let relay = test_relay(temp.path());
+        let mutation_gate = relay.mutation_gate.clone();
+        relay
+            .write(move |relay| {
+                mutation_gate.state.lock().unwrap().quiesced = true;
+                relay.set_quiesced_operation(Some("operation".into()));
+            })
+            .await;
+        let (client, server) = UnixStream::pair().unwrap();
+        let (wake, _wakes) = mpsc::channel(4);
+        let (fatal, _fatal_reports) = mpsc::channel(1);
+        let handler = mj_core::runtime::spawn(serve_client_with_shared_credentials(
+            server,
+            relay.clone(),
+            wake,
+            SharedCredentials::new(Err("no login".into())),
+            ConnectionRuntime::default(),
+            fatal,
+        ));
+        let (read, mut writer) = client.into_split();
+        let mut reader = BufReader::new(read);
+        for operation in [
+            RelayRequest::InstallCredentials {
+                data: "data".into(),
+            },
+            RelayRequest::InstallGithubToken {
+                data: "data".into(),
+            },
+            RelayRequest::RemoveAwsCredentials,
+            RelayRequest::ProjectMemoryTransfer {
+                action: mj_core::relay::ProjectMemoryTransferAction::CommitUpload {
+                    transfer_id: 1,
+                },
+            },
+            RelayRequest::ProjectMemoryTransfer {
+                action: mj_core::relay::ProjectMemoryTransferAction::BeginTurnSnapshot {
+                    absorbed: None,
+                    head_version: mj_core::project_memory::ProjectMemorySnapshot::default()
+                        .version(),
+                },
+            },
+            RelayRequest::PollSubagentQueue {
+                acknowledged: Some(1),
+            },
+            RelayRequest::AckRetiredLogin {
+                id: "id".into(),
+                fingerprint: "fingerprint".into(),
+            },
+        ] {
+            let answer = request(&mut reader, &mut writer, "file-mutation", operation).await;
+            assert!(matches!(
+                answer.body,
+                RelayResponseBody::Error {
+                    error: RelayProtocolError {
+                        code: RelayErrorCode::InvalidState,
+                        ..
+                    }
+                }
+            ));
+        }
+        assert!(matches!(
+            crate::relay::quiesced_request(&RelayRequest::PollSubagentQueue { acknowledged: None }),
+            crate::relay::QuiescedRequest::Inspect
+        ));
+        use mj_core::relay::ProjectMemoryTransferAction as Action;
+        for action in [
+            Action::BeginSnapshot,
+            Action::ReadSnapshotPage {
+                transfer_id: 1,
+                offset: 0,
+            },
+            Action::BeginUpload {
+                kind: mj_core::relay::ProjectMemoryUploadKind::InstallSnapshot,
+                total_bytes: 0,
+            },
+            Action::AppendUpload {
+                transfer_id: 1,
+                offset: 0,
+                chunk: String::new(),
+            },
+            Action::Abort { transfer_id: 1 },
+        ] {
+            assert!(matches!(
+                crate::relay::quiesced_request(&RelayRequest::ProjectMemoryTransfer { action }),
+                crate::relay::QuiescedRequest::Inspect
+            ));
+        }
+        let answer = request(&mut reader, &mut writer, "status", RelayRequest::Status).await;
+        assert!(matches!(
+            answer.body,
+            RelayResponseBody::Ok {
+                payload: RelayResponsePayload::Status(_)
+            }
+        ));
+        writer.shutdown().await.unwrap();
+        handler.await.unwrap().unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn quiescence_does_not_wait_for_daemon_routed_subagent_reply() {
+        const CHILD: &str = "MJ_TEST_QUIESCE_SUBAGENT_WAIT";
+        if std::env::var_os(CHILD).is_none() {
+            let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+            command.args(["--exact", "worker_runtime::unix::preparation_tests::quiescence_does_not_wait_for_daemon_routed_subagent_reply", "--nocapture"]).env(CHILD, "1");
+            let output = mj_core::subprocess::run_with_input(&mut command, &[]).unwrap();
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        }
+        mj_core::subprocess::orphans::become_subreaper().unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let _owner = super::super::WorkerRootOwner::acquire(root.path()).unwrap();
+        super::super::record_startup_step(root.path(), "test");
+        let _signal = crate::worker_stop::suspension::SuspendSignal::install(root.path())
+            .unwrap()
+            .unwrap();
+        mj_core::worker_suspend::write(
+            root.path(),
+            mj_core::worker_suspend::ACCEPTED,
+            &mj_core::worker_suspend::SuspendCapture {
+                operation: "operation".into(),
+                checkout: root.path().into(),
+                child_sessions: vec![],
+            },
+        )
+        .unwrap();
+        let relay = test_relay(root.path());
+        let presence = Arc::new(
+            super::super::daemon_presence::DaemonPresence::open_with_grace(
+                root.path(),
+                Duration::from_secs(2),
+            ),
+        );
+        let connection = presence.connect();
+        presence.queue_drained(connection.connection_id());
+        let endpoint = super::super::subagents::open_endpoint(
+            root.path(),
+            relay.clone(),
+            None,
+            false,
+            Some(presence),
+        )
+        .unwrap();
+        let socket = super::super::subagents::serve(
+            &tokio::runtime::Handle::current(),
+            root.path(),
+            &endpoint,
+        )
+        .unwrap();
+        let mut subagent =
+            UnixStream::connect(root.path().join(super::super::subagents::SUBAGENT_SOCKET))
+                .await
+                .unwrap();
+        let tool_request = mj_core::subagent::SubagentToolRequest {
+            originating_command_id: None,
+            request_id: "daemon-wait-request".into(),
+            created_at_ms: 1,
+            action: mj_core::subagent::SubagentToolAction::ListAgents,
+        };
+        let mut frame = serde_json::to_vec(&tool_request).unwrap();
+        frame.push(b'\n');
+        subagent.write_all(&frame).await.unwrap();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while endpoint.snapshot().0.is_empty() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        let cut = relay
+            .write(|relay| crate::relay::test_support::ready_checkpoint(relay, "barrier-1"))
+            .await;
+        let (_status, preparation) = watch::channel(PreparationSnapshot {
+            state: Some(mj_core::relay::HarnessPreparation::Preparing {
+                step: "test".into(),
+                since_ms: 0,
+            }),
+            ..Default::default()
+        });
+        let cancel = CancellationToken::new();
+        let (wake, _wakes) = mpsc::channel(1);
+        let (server, mut reader, mut writer) = start_control_server(
+            root.path(),
+            relay.clone(),
+            wake,
+            preparation,
+            cancel.clone(),
+        )
+        .await;
+        let answer = tokio::time::timeout(
+            Duration::from_secs(2),
+            request(
+                &mut reader,
+                &mut writer,
+                "quiesce",
+                RelayRequest::RequestQuiesce {
+                    operation: "operation".into(),
+                    checkout: root.path().into(),
+                    child_sessions: vec![],
+                    barrier_command_id: "barrier-1".into(),
+                    expected: cut,
+                },
+            ),
+        )
+        .await
+        .unwrap();
+        assert!(matches!(
+            answer.body,
+            RelayResponseBody::Ok {
+                payload: RelayResponsePayload::QuiesceAccepted
+            }
+        ));
+        assert!(cancel.is_cancelled());
+        assert_eq!(endpoint.snapshot().0.len(), 1);
+        drop(connection);
+        let mut response = String::new();
+        let mut subagent = BufReader::new(subagent);
+        let read = tokio::time::timeout(Duration::from_secs(5), subagent.read_line(&mut response))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            read, 0,
+            "unavailable handling must be rejected after quiescence"
+        );
+        assert_eq!(
+            endpoint.snapshot().0.len(),
+            1,
+            "the quiesced queue must not be withdrawn"
+        );
+        drop(socket);
+        server.abort();
+        let _ = server.await;
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn quiescence_preparation_waits_for_cancelled_blocking_mutation() {
+        const CHILD: &str = "MJ_TEST_PREPARATION_MUTATION_GATE";
+        if std::env::var_os(CHILD).is_none() {
+            let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+            command.args(["--exact", "worker_runtime::unix::preparation_tests::quiescence_preparation_waits_for_cancelled_blocking_mutation", "--nocapture"]).env(CHILD, "1");
+            let output = mj_core::subprocess::run_with_input(&mut command, &[]).unwrap();
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        }
+        mj_core::subprocess::orphans::become_subreaper().unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let _owner = super::super::WorkerRootOwner::acquire(root.path()).unwrap();
+        super::super::record_startup_step(root.path(), "test");
+        let _signal = crate::worker_stop::suspension::SuspendSignal::install(root.path())
+            .unwrap()
+            .unwrap();
+        mj_core::worker_suspend::write(
+            root.path(),
+            mj_core::worker_suspend::ACCEPTED,
+            &mj_core::worker_suspend::SuspendCapture {
+                operation: "operation".into(),
+                checkout: root.path().into(),
+                child_sessions: vec![],
+            },
+        )
+        .unwrap();
+        let relay = test_relay(root.path());
+        let cut = relay
+            .write(|relay| crate::relay::test_support::ready_checkpoint(relay, "barrier-1"))
+            .await;
+        let (release, release_rx) = std::sync::mpsc::channel();
+        let block = Arc::new(ProjectMemoryIoBlock {
+            started: Default::default(),
+            release: std::sync::Mutex::new(release_rx),
+            panic_after_release: false,
+        });
+        let mut memory = ProjectMemoryEndpoint::new(None);
+        memory.io_block = Some(block.clone());
+        let (mut mutation_client, mutation_server) = UnixStream::pair().unwrap();
+        let (mutation_wake, _mutation_wakes) = mpsc::channel(1);
+        let (fatal, _fatal_reports) = mpsc::channel(1);
+        let mutation_task = mj_core::runtime::spawn(serve_client_with_shared_credentials(
+            mutation_server,
+            relay.clone(),
+            mutation_wake,
+            SharedCredentials::new(Err("no login".into())),
+            ConnectionRuntime {
+                project_memory: memory,
+                ..Default::default()
+            },
+            fatal,
+        ));
+        let envelope = RelayRequestEnvelope {
+            request_id: "blocked-mutation".into(),
+            protocol_version: mj_core::relay::RELAY_PROTOCOL_VERSION,
+            request: RelayRequest::ProjectMemoryTransfer {
+                action: mj_core::relay::ProjectMemoryTransferAction::CommitUpload {
+                    transfer_id: 1,
+                },
+            },
+        };
+        let mut bytes = serde_json::to_vec(&envelope).unwrap();
+        bytes.push(b'\n');
+        mutation_client.write_all(&bytes).await.unwrap();
+        tokio::time::timeout(Duration::from_secs(5), block.started.notified())
+            .await
+            .unwrap();
+        mutation_task.abort();
+        let _ = mutation_task.await;
+        let (_status, preparation) = watch::channel(PreparationSnapshot {
+            state: Some(mj_core::relay::HarnessPreparation::Preparing {
+                step: "test".into(),
+                since_ms: 0,
+            }),
+            ..Default::default()
+        });
+        let cancel = CancellationToken::new();
+        let (wake, _wakes) = mpsc::channel(1);
+        let (server, mut reader, mut writer) = start_control_server(
+            root.path(),
+            relay.clone(),
+            wake,
+            preparation,
+            cancel.clone(),
+        )
+        .await;
+        let checkout = root.path().to_owned();
+        let mut request_task = mj_core::runtime::spawn(async move {
+            request(
+                &mut reader,
+                &mut writer,
+                "quiesce",
+                RelayRequest::RequestQuiesce {
+                    operation: "operation".into(),
+                    checkout,
+                    child_sessions: vec![],
+                    barrier_command_id: "barrier-1".into(),
+                    expected: cut,
+                },
+            )
+            .await
+        });
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), &mut request_task)
+                .await
+                .is_err()
+        );
+        assert!(!cancel.is_cancelled());
+        release.send(Ok(())).unwrap();
+        let answer = tokio::time::timeout(Duration::from_secs(5), request_task)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(matches!(
+            answer.body,
+            RelayResponseBody::Ok {
+                payload: RelayResponsePayload::QuiesceAccepted
+            }
+        ));
+        assert!(cancel.is_cancelled());
+        assert!(relay.mutation_gate.try_enter().is_none());
+        server.abort();
+        let _ = server.await;
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn quiescence_accepts_a_live_cut_and_wakes_its_worker() {
+        const CHILD: &str = "MJ_TEST_CUT_CHECKED_QUIESCE_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            for mode in ["success", "partial", "preparation"] {
+                let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+                command.args(["--exact", "worker_runtime::unix::preparation_tests::quiescence_accepts_a_live_cut_and_wakes_its_worker", "--nocapture"]).env(CHILD, mode);
+                let output = mj_core::subprocess::run_with_input(&mut command, &[]).unwrap();
+                assert!(
+                    output.status.success(),
+                    "{mode}: {}",
+                    String::from_utf8_lossy(&output.stderr)
+                );
+            }
+            return;
+        }
+        mj_core::subprocess::orphans::become_subreaper().unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let mode = std::env::var(CHILD).unwrap();
+        let partial = mode == "partial";
+        if partial {
+            std::fs::write(
+                root.path().join("test-fail-after-suspend-publication"),
+                b"fail",
+            )
+            .unwrap();
+        }
+        let _owner = super::super::WorkerRootOwner::acquire(root.path()).unwrap();
+        super::super::record_startup_step(root.path(), "test");
+        let mut signal = crate::worker_stop::suspension::SuspendSignal::install(root.path())
+            .unwrap()
+            .unwrap();
+        mj_core::worker_suspend::write(
+            root.path(),
+            mj_core::worker_suspend::ACCEPTED,
+            &mj_core::worker_suspend::SuspendCapture {
+                operation: "operation".into(),
+                checkout: root.path().into(),
+                child_sessions: vec![],
+            },
+        )
+        .unwrap();
+        let mut relay = DurableRelay::open(root.path(), "quiesce-test", "1.0.0").unwrap();
+        let cut = crate::relay::test_support::ready_checkpoint(&mut relay, "barrier-1");
+        let update = || {
+            serde_json::from_value(serde_json::json!({"sessionUpdate": "session_info_update", "title": "quiesce held title"})).unwrap()
+        };
+        relay.record_session_update(update()).unwrap();
+        relay
+            .record_observation(RelayObservation::Warning {
+                message: "quiesce held warning".into(),
+            })
+            .unwrap();
+        relay
+            .record_observation(RelayObservation::NativeAgent {
+                event: mj_core::native_agent::NativeAgentEvent::Update {
+                    session_id: "child".into(),
+                    update: Box::new(update()),
+                },
+            })
+            .unwrap();
+        assert_eq!(relay.operational_state().latest_ordinal, cut.ordinal);
+        let (events, receiver) = crate::runtime_event_channel::channel(4);
+        let quiesce_request = RelayRequest::RequestQuiesce {
+            operation: "operation".into(),
+            checkout: root.path().into(),
+            child_sessions: vec![],
+            barrier_command_id: "barrier-1".into(),
+            expected: cut.clone(),
+        };
+        // Reject stale or unrelated scopes without fencing the event gate.
+        let accepted_path = root.path().join(mj_core::worker_suspend::ACCEPTED);
+        std::fs::remove_file(&accepted_path).unwrap();
+        for scope in [
+            None,
+            Some(("other", root.path().to_path_buf(), vec![])),
+            Some(("operation", root.path().join("other"), vec![])),
+            Some((
+                "operation",
+                root.path().to_path_buf(),
+                vec!["unrelated".to_owned()],
+            )),
+        ] {
+            if let Some((operation, checkout, child_sessions)) = scope {
+                mj_core::worker_suspend::write(
+                    root.path(),
+                    mj_core::worker_suspend::ACCEPTED,
+                    &mj_core::worker_suspend::SuspendCapture {
+                        operation: operation.into(),
+                        checkout,
+                        child_sessions,
+                    },
+                )
+                .unwrap();
+            }
+            let QuiesceAttempt::Answer(answer, stop) = try_accept_quiesce(
+                &mut relay,
+                receiver.gate.as_ref().unwrap(),
+                &Default::default(),
+                quiesce_request.clone(),
+            ) else {
+                panic!("scope refusal must answer immediately")
+            };
+            assert!(matches!(*answer, RelayResponseBody::Error { .. }));
+            assert!(stop.is_none());
+            assert!(!relay.is_quiesced());
+            assert!(
+                !receiver
+                    .gate
+                    .as_ref()
+                    .unwrap()
+                    .state
+                    .lock()
+                    .unwrap()
+                    .quiesced
+            );
+            assert!(!root.path().join(mj_core::worker_suspend::REQUEST).exists());
+        }
+        mj_core::worker_suspend::write(
+            root.path(),
+            mj_core::worker_suspend::ACCEPTED,
+            &mj_core::worker_suspend::SuspendCapture {
+                operation: "operation".into(),
+                checkout: root.path().into(),
+                child_sessions: vec![],
+            },
+        )
+        .unwrap();
+        let (answer, stop) = if mode == "preparation" {
+            let (answer, stop) = accept_quiesce(&mut relay, quiesce_request.clone(), |_| {});
+            (Box::new(answer), stop)
+        } else {
+            let QuiesceAttempt::Answer(answer, stop) = try_accept_quiesce(
+                &mut relay,
+                receiver.gate.as_ref().unwrap(),
+                &Default::default(),
+                quiesce_request.clone(),
+            ) else {
+                panic!("empty gate must accept the request")
+            };
+            (answer, stop)
+        };
+        if partial {
+            assert!(matches!(*answer, RelayResponseBody::Error { .. }));
+        } else {
+            assert!(matches!(
+                *answer,
+                RelayResponseBody::Ok {
+                    payload: RelayResponsePayload::QuiesceAccepted
+                }
+            ));
+        }
+        assert!(stop.is_some());
+        let ordinal = relay.operational_state().latest_ordinal;
+        let command = RelayRequest::Submit {
+            command_id: "new-prompt".into(),
+            command: RelayCommand::Prompt {
+                prompt: vec![agent_client_protocol::v1::schema::ContentBlock::from(
+                    "new work",
+                )],
+            },
+        };
+        let peer = RelayRequest::SubmitPeerMailbox {
+            command_id: "mailbox-new".into(),
+            event: mj_core::mailbox::MailboxEvent {
+                key: "new".into(),
+                source: "test".into(),
+                wake: false,
+                created_at_ms: 0,
+                body: mj_core::mailbox::MailboxEventBody::PlainText {
+                    text: "message".into(),
+                },
+            },
+            after_event_keys: vec![],
+        };
+        for request in [
+            command,
+            peer,
+            RelayRequest::ReserveIdle {
+                command_id: "new-reservation".into(),
+            },
+            RelayRequest::UpdateCommandRetention {
+                operation_id: Some("new-operation".into()),
+                command_ids: Default::default(),
+                reconcile_legacy: false,
+            },
+            RelayRequest::DrainMailbox {
+                hook_event: "PostToolUse".into(),
+                conversation_id: None,
+                initial_num_steps: None,
+            },
+            RelayRequest::AckMailbox {
+                lease_id: "lease".into(),
+            },
+            RelayRequest::InstallPromptContext {
+                text: "new context".into(),
+            },
+        ] {
+            let response = relay.handle(crate::relay::test_support::relay_request(
+                "reject-work",
+                request,
+            ));
+            assert!(matches!(
+                response.body,
+                RelayResponseBody::Error {
+                    error: RelayProtocolError {
+                        code: RelayErrorCode::InvalidState,
+                        ..
+                    }
+                }
+            ));
+        }
+        assert!(matches!(
+            relay
+                .handle(crate::relay::test_support::relay_request(
+                    "inspect",
+                    RelayRequest::Status
+                ))
+                .body,
+            RelayResponseBody::Ok {
+                payload: RelayResponsePayload::Status(_)
+            }
+        ));
+        assert!(
+            crate::relay::quiesced_request(&RelayRequest::Acknowledge {
+                through_ordinal: cut.ordinal,
+                through_digest: cut.digest.clone()
+            }) == crate::relay::QuiescedRequest::Inspect
+        );
+        let acknowledged = relay.handle(crate::relay::test_support::relay_request(
+            "acknowledge",
+            RelayRequest::Acknowledge {
+                through_ordinal: 0,
+                through_digest: mj_core::relay::RELAY_EVENT_GENESIS_DIGEST.into(),
+            },
+        ));
+        assert!(matches!(
+            acknowledged.body,
+            RelayResponseBody::Ok {
+                payload: RelayResponsePayload::Acknowledged { .. }
+            }
+        ));
+        let retry = relay.handle(crate::relay::test_support::relay_request(
+            "retry-barrier",
+            RelayRequest::Submit {
+                command_id: "barrier-1".into(),
+                command: RelayCommand::BeginCheckpoint {
+                    reason: None,
+                    preserves_uncertain_steering: false,
+                },
+            },
+        ));
+        assert!(matches!(
+            retry.body,
+            RelayResponseBody::Ok {
+                payload: RelayResponsePayload::Accepted { .. }
+            }
+        ));
+        assert_eq!(relay.operational_state().latest_ordinal, ordinal);
+        if mode == "preparation" {
+            let mut other = quiesce_request.clone();
+            if let RelayRequest::RequestQuiesce { operation, .. } = &mut other {
+                *operation = "other-operation".into();
+            }
+            let (other, _) = accept_quiesce(&mut relay, other, |_| {});
+            assert!(matches!(
+                other,
+                RelayResponseBody::Error {
+                    error: RelayProtocolError {
+                        code: RelayErrorCode::InvalidState,
+                        ..
+                    }
+                }
+            ));
+            let (retry, _) = accept_quiesce(&mut relay, quiesce_request, |_| {});
+            assert!(matches!(
+                retry,
+                RelayResponseBody::Ok {
+                    payload: RelayResponsePayload::QuiesceAccepted
+                }
+            ));
+            let durable = mj_core::worker_suspend::read::<mj_core::worker_suspend::SuspendRequest>(
+                root.path(),
+                mj_core::worker_suspend::REQUEST,
+            )
+            .unwrap()
+            .unwrap();
+            assert_eq!(durable.operation, "operation");
+        }
+        assert!(
+            mode == "preparation"
+                || events
+                    .send(RuntimeEvent::Warning {
+                        message: "after quiescence".into()
+                    })
+                    .await
+                    .is_err()
+        );
+        let request = tokio::time::timeout(Duration::from_secs(5), signal.wait())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(request.operation, "operation");
+        assert_eq!(request.worker.pid, std::process::id());
+        relay.flush_for_clean_shutdown().unwrap();
+        drop(relay);
+        let reopened = DurableRelay::open(root.path(), "quiesce-test", "1.0.0").unwrap();
+        let recorded = reopened
+            .events_after(0, mj_core::relay::RELAY_EVENT_GENESIS_DIGEST)
+            .unwrap();
+        let text = serde_json::to_string(&recorded).unwrap();
+        assert!(text.contains("quiesce held warning"));
+        assert_eq!(text.matches("quiesce held title").count(), 2);
     }
 
     #[tokio::test]
@@ -6040,6 +7485,7 @@ mod preparation_tests {
         let prepared = PreparationSnapshot {
             state: Some(mj_core::relay::HarnessPreparation::Started),
             services: Some(Arc::new(PreparedConnectionServices {
+                quiesce: mpsc::unbounded_channel().0,
                 commands: commands.clone(),
                 reviewer: Arc::new(ReviewCapture {
                     session_id: "preparation-test".into(),
@@ -6361,6 +7807,7 @@ mod preparation_tests {
             let mut dispatch_wakes = Some(dispatch_wakes);
             let (commands, _command_requests) = mpsc::channel(1);
             let services = || PreparedConnectionServices {
+                quiesce: mpsc::unbounded_channel().0,
                 commands: commands.clone(),
                 reviewer: Arc::new(ReviewCapture {
                     session_id: "preparation-test".into(),
@@ -7408,6 +8855,7 @@ mod preparation_tests {
         let (commands, _receiver) = mpsc::channel(1);
         let (preparation_tx, preparation_rx) = watch::channel(PreparationSnapshot {
             services: Some(Arc::new(PreparedConnectionServices {
+                quiesce: mpsc::unbounded_channel().0,
                 commands,
                 reviewer: Arc::new(ReviewCapture {
                     session_id: "session-1".into(),
@@ -7551,6 +8999,7 @@ mod preparation_tests {
         let (preparation_tx, preparation_rx) = watch::channel(PreparationSnapshot {
             state: Some(mj_core::relay::HarnessPreparation::Started),
             services: Some(Arc::new(PreparedConnectionServices {
+                quiesce: mpsc::unbounded_channel().0,
                 commands: commands.clone(),
                 reviewer: Arc::new(ReviewCapture {
                     session_id: "session-1".into(),

@@ -1,5 +1,121 @@
 use super::*;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum QuiescedRequest {
+    Inspect,
+    Retry,
+    Mutate,
+}
+
+/// Whether a transfer action changes the shared project-memory tree.
+pub(crate) fn project_memory_transfer_mutates(action: &ProjectMemoryTransferAction) -> bool {
+    match action {
+        ProjectMemoryTransferAction::CommitUpload { .. }
+        | ProjectMemoryTransferAction::BeginTurnSnapshot { .. } => true,
+        ProjectMemoryTransferAction::BeginSnapshot
+        | ProjectMemoryTransferAction::ReadSnapshotPage { .. }
+        | ProjectMemoryTransferAction::BeginUpload { .. }
+        | ProjectMemoryTransferAction::AppendUpload { .. }
+        | ProjectMemoryTransferAction::Abort { .. } => false,
+    }
+}
+
+/// Classify every wire request so new variants must choose an admission rule.
+pub(crate) fn quiesced_request(request: &RelayRequest) -> QuiescedRequest {
+    use QuiescedRequest as Q;
+    match request {
+        RelayRequest::ProjectMemoryTransfer { action } => {
+            if project_memory_transfer_mutates(action) {
+                Q::Mutate
+            } else {
+                Q::Inspect
+            }
+        }
+        RelayRequest::RequestQuiesce { .. }
+        | RelayRequest::Submit { .. }
+        | RelayRequest::SubmitPeerMailbox { .. } => Q::Retry,
+        RelayRequest::Hello { .. }
+        | RelayRequest::Status
+        | RelayRequest::Attach { .. }
+        | RelayRequest::Acknowledge { .. }
+        | RelayRequest::ReadSyncRange { .. }
+        | RelayRequest::PrepareSync { .. }
+        | RelayRequest::ReleaseSync { .. }
+        | RelayRequest::CommandRetentionStatus
+        | RelayRequest::BeginLiveBaseline
+        | RelayRequest::ReadLiveBaselinePage { .. }
+        | RelayRequest::AbortLiveBaseline
+        | RelayRequest::ReadQueuedCommand { .. }
+        | RelayRequest::ReadCheckpointMailbox { .. }
+        | RelayRequest::ReadCheckpointQuotaInput { .. }
+        | RelayRequest::ReadCheckpointMailboxPage { .. }
+        | RelayRequest::ReadCheckpointNativeUse { .. }
+        | RelayRequest::ReadPendingElicitation { .. }
+        | RelayRequest::AttachmentPresent { .. }
+        | RelayRequest::ReadAttachment { .. }
+        | RelayRequest::FileAttachmentPresent { .. }
+        | RelayRequest::ReadFileAttachment { .. }
+        | RelayRequest::ProjectMemorySnapshot
+        | RelayRequest::CpuUsage
+        | RelayRequest::CredentialState
+        | RelayRequest::ReadCredentials
+        | RelayRequest::ReadRetiredLogins { .. }
+        | RelayRequest::SkillsState
+        | RelayRequest::GithubTokenState
+        | RelayRequest::AwsCredentialsState
+        | RelayRequest::AwsCredentialsScope
+        | RelayRequest::SlopcopLoginState
+        | RelayRequest::SubagentRequests
+        | RelayRequest::PollSubagentQueue { acknowledged: None }
+        | RelayRequest::WaitForChange { .. }
+        | RelayRequest::HistoryQuery { .. }
+        | RelayRequest::HistoryRequests
+        | RelayRequest::GuardianRequests => Q::Inspect,
+        RelayRequest::PollSubagentQueue {
+            acknowledged: Some(_),
+        }
+        | RelayRequest::ClaimSubagentRequests { .. }
+        | RelayRequest::AntigravityStop { .. }
+        | RelayRequest::HoldInPlaceMoveDispatch { .. }
+        | RelayRequest::DiscardHeldMoveCommands { .. }
+        | RelayRequest::SubmitFront { .. }
+        | RelayRequest::ReleaseInPlaceMoveDispatch { .. }
+        | RelayRequest::RestartHarnessInPlace { .. }
+        | RelayRequest::UpdateCommandRetention { .. }
+        | RelayRequest::DrainMailbox { .. }
+        | RelayRequest::AckMailbox { .. }
+        | RelayRequest::ReserveIdle { .. }
+        | RelayRequest::InstallAttachment { .. }
+        | RelayRequest::InstallFileAttachment { .. }
+        | RelayRequest::InstallPromptContext { .. }
+        | RelayRequest::InstallProjectMemorySnapshot { .. }
+        | RelayRequest::ReplaceProjectMemoryTree { .. }
+        | RelayRequest::AckRetiredLogin { .. }
+        | RelayRequest::InstallCredentials { .. }
+        | RelayRequest::InstallSkills { .. }
+        | RelayRequest::InstallGithubToken { .. }
+        | RelayRequest::RemoveGithubToken
+        | RelayRequest::InstallAwsCredentials { .. }
+        | RelayRequest::RemoveAwsCredentials
+        | RelayRequest::InstallSlopcopLogin { .. }
+        | RelayRequest::RemoveSlopcopLogin
+        | RelayRequest::RespondElicitation { .. }
+        | RelayRequest::StopBackgroundTask { .. }
+        | RelayRequest::SetOperatorAway { .. }
+        | RelayRequest::SetSubagentAdmission { .. }
+        | RelayRequest::CompleteHistoryRequest { .. }
+        | RelayRequest::CompleteGuardianRequest { .. }
+        | RelayRequest::CompleteSubagentRequest { .. } => Q::Mutate,
+        RelayRequest::Reviewer { request, .. } => match request {
+            mj_core::relay::ReviewerRequest::ResolveRepositories { .. } => Q::Inspect,
+            mj_core::relay::ReviewerRequest::CaptureDelta { .. }
+            | mj_core::relay::ReviewerRequest::RecordReviewed { .. }
+            | mj_core::relay::ReviewerRequest::RecordOverridden { .. }
+            | mj_core::relay::ReviewerRequest::SetReviewBase { .. } => Q::Mutate,
+        },
+    }
+}
+
 impl DurableRelay {
     /// Validate the authoritative scan and reserve its idle state under one lock.
     #[cfg(unix)]
@@ -18,6 +134,9 @@ impl DurableRelay {
         let RelayRequest::ReserveIdle { command_id } = &envelope.request else {
             unreachable!("idle reservation only")
         };
+        if self.is_quiesced() {
+            return self.handle(envelope);
+        }
         if !self.has_handled_command(command_id)
             && (synced_epoch.is_none()
                 || (self.background_work == BackgroundWorkPolicy::AntigravityTasks
@@ -154,6 +273,14 @@ impl DurableRelay {
     ) -> Result<RelayResponseBody> {
         if let Some(body) = self.envelope_rejection(envelope) {
             return Ok(body);
+        }
+        if self.is_quiesced() && quiesced_request(&envelope.request) == QuiescedRequest::Mutate {
+            return Ok(relay_error(
+                RelayErrorCode::InvalidState,
+                "relay session is quiescing",
+                false,
+                None,
+            ));
         }
 
         let payload = match &envelope.request {
@@ -639,7 +766,8 @@ impl DurableRelay {
                 self.install_prompt_context(text.clone())?;
                 RelayResponsePayload::PromptContextInstalled
             }
-            RelayRequest::PrepareSync { .. }
+            RelayRequest::RequestQuiesce { .. }
+            | RelayRequest::PrepareSync { .. }
             | RelayRequest::ReadSyncRange { .. }
             | RelayRequest::ReleaseSync { .. }
             | RelayRequest::AttachmentPresent { .. }
@@ -731,6 +859,7 @@ impl DurableRelay {
     }
 
     pub fn install_prompt_context(&mut self, text: String) -> Result<()> {
+        anyhow::ensure!(!self.is_quiesced(), "relay session is quiescing");
         if text.trim().is_empty() {
             bail!("pending prompt context is empty");
         }

@@ -22,7 +22,7 @@ pub(super) async fn drive<T: ConnectTo<Client>>(
     transport: T,
     spec: LaunchSpec,
     requests: &mut mpsc::Receiver<CommandRequest>,
-    events: mpsc::Sender<RuntimeEvent>,
+    events: impl Into<crate::runtime_event_channel::RuntimeEventSender> + Send,
     opened: Arc<Mutex<Option<OpenedSession>>>,
     replacing_previous_bridge: bool,
 ) -> Result<Option<SessionRestart>> {
@@ -31,7 +31,7 @@ pub(super) async fn drive<T: ConnectTo<Client>>(
         transport,
         spec,
         requests,
-        events,
+        events.into(),
         opened,
         BridgeSessionOpen {
             replacing_previous_bridge,
@@ -49,7 +49,7 @@ pub(super) async fn drive_bridge<T>(
     transport: T,
     spec: LaunchSpec,
     requests: &mut mpsc::Receiver<CommandRequest>,
-    events: mpsc::Sender<RuntimeEvent>,
+    events: impl Into<crate::runtime_event_channel::RuntimeEventSender> + Send,
     opened: Arc<Mutex<Option<OpenedSession>>>,
     session_open: BridgeSessionOpen<'_>,
 ) -> Result<Option<SessionRestart>>
@@ -61,7 +61,7 @@ where
         transport,
         spec,
         requests,
-        events,
+        events.into(),
         opened,
         session_open,
         BridgeOwned {
@@ -89,7 +89,7 @@ pub(super) async fn drive_with_terminals<T>(
     transport: T,
     spec: LaunchSpec,
     requests: &mut mpsc::Receiver<CommandRequest>,
-    events: mpsc::Sender<RuntimeEvent>,
+    events: crate::runtime_event_channel::RuntimeEventSender,
     opened: Arc<Mutex<Option<OpenedSession>>>,
     session_open: BridgeSessionOpen<'_>,
     owned: BridgeOwned,
@@ -1866,7 +1866,7 @@ pub(super) async fn drive_connection(
     connection: ConnectionTo<Agent>,
     spec: &LaunchSpec,
     requests: &mut mpsc::Receiver<CommandRequest>,
-    events: &mpsc::Sender<RuntimeEvent>,
+    events: &crate::runtime_event_channel::RuntimeEventSender,
     terminals: TerminalRegistry,
     pending_elicitations: PendingElicitations,
     plan_implementation_slot: PlanImplementationSlot,
@@ -1907,7 +1907,7 @@ pub(super) async fn apply_cancel(
     connection: &ConnectionTo<Agent>,
     session_id: &SessionId,
     cancel_id: String,
-    events: &mpsc::Sender<RuntimeEvent>,
+    events: &crate::runtime_event_channel::RuntimeEventSender,
     terminals: &TerminalRegistry,
     pending: &PendingElicitations,
 ) -> Result<Option<String>> {
@@ -1916,7 +1916,7 @@ pub(super) async fn apply_cancel(
 }
 
 pub(super) async fn report_cancel(
-    events: &mpsc::Sender<RuntimeEvent>,
+    events: &crate::runtime_event_channel::RuntimeEventSender,
     cancel_id: String,
     outcome: std::result::Result<(), agent_client_protocol::Error>,
 ) -> Result<Option<String>> {
@@ -2043,7 +2043,7 @@ pub(super) fn start_steer(
 }
 
 pub(super) async fn settle_steer(
-    events: &mpsc::Sender<RuntimeEvent>,
+    events: &crate::runtime_event_channel::RuntimeEventSender,
     pending: PendingSteer,
     outcome: std::result::Result<serde_json::Value, agent_client_protocol::Error>,
 ) -> Result<()> {
@@ -2130,7 +2130,7 @@ pub(super) async fn settle_steer(
 /// The acknowledgement normally follows at once; without it within two
 /// seconds, delivery is reported as unconfirmed and the queued input is held.
 pub(super) async fn settle_steer_at_turn_end(
-    events: &mpsc::Sender<RuntimeEvent>,
+    events: &crate::runtime_event_channel::RuntimeEventSender,
     pending_steer: &mut Option<PendingSteer>,
 ) -> Result<()> {
     let Some(mut pending) = pending_steer.take() else {
@@ -2236,14 +2236,14 @@ fn selected_permission_decision(
 
 /// The original ACP responder closes the form; no later RPC can cancel a reused id.
 async fn record_delegated_question(
-    events: &mpsc::Sender<RuntimeEvent>,
+    events: &crate::runtime_event_channel::RuntimeEventSender,
     request: ElicitationRequest,
 ) -> std::result::Result<(), agent_client_protocol::Error> {
     record_refused_question(events, request, "cancel").await
 }
 
 async fn record_refused_question(
-    events: &mpsc::Sender<RuntimeEvent>,
+    events: &crate::runtime_event_channel::RuntimeEventSender,
     request: ElicitationRequest,
     action: &str,
 ) -> std::result::Result<(), agent_client_protocol::Error> {

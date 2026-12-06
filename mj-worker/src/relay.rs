@@ -43,6 +43,8 @@ mod reporting;
 pub(crate) use reporting::LocalHandbackRecord;
 mod requests;
 #[cfg(unix)]
+pub(crate) use requests::{QuiescedRequest, project_memory_transfer_mutates, quiesced_request};
+#[cfg(unix)]
 mod reviewer_admission;
 #[cfg(unix)]
 pub(crate) use reviewer_admission::ReviewerAdmission;
@@ -282,6 +284,8 @@ fn local_turn_belongs_to(turn: &LocalTurnReport, command_id: &str) -> bool {
 
 /// Serialized owner of the durable relay.
 pub struct RelayCell {
+    #[cfg(unix)]
+    pub(crate) mutation_gate: Arc<crate::runtime_event_channel::QuiesceMutationGate>,
     tx: Option<tokio::sync::mpsc::UnboundedSender<writer::WriterCommand>>,
     writer_thread: std::sync::Mutex<Option<std::thread::JoinHandle<()>>>,
     #[cfg_attr(not(unix), allow(dead_code))]
@@ -308,6 +312,8 @@ impl RelayCell {
         let released = tokio::sync::watch::Sender::new(0);
         let (tx, thread) = writer::spawn(relay, released.clone(), drain_gate.clone());
         Self {
+            #[cfg(unix)]
+            mutation_gate: Default::default(),
             root,
             session_id,
             drain_gate,
@@ -370,6 +376,8 @@ struct BufferedSessionChunk {
 }
 
 pub struct DurableRelay {
+    #[cfg(unix)]
+    quiesced_operation: Option<String>,
     active_hook_lease: Option<mj_core::relay::MailboxHookLease>,
     // Process-local measurements; relay mutations are serialized by RelayCell.
     pub(crate) timing: RelayTiming,
@@ -581,6 +589,26 @@ pub(crate) struct RelayTiming {
 }
 
 impl DurableRelay {
+    #[cfg(unix)]
+    pub(crate) fn quiesced_operation(&self) -> Option<&str> {
+        self.quiesced_operation.as_deref()
+    }
+
+    pub(crate) fn is_quiesced(&self) -> bool {
+        #[cfg(unix)]
+        {
+            self.quiesced_operation.is_some()
+        }
+        #[cfg(not(unix))]
+        {
+            false
+        }
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn set_quiesced_operation(&mut self, operation: Option<String>) {
+        self.quiesced_operation = operation;
+    }
     #[cfg(test)]
     pub(crate) fn inject_commit_write_fault(&mut self) {
         self.db.set_fault(db::RelayCommitFault::Write);
@@ -605,6 +633,9 @@ impl DurableRelay {
 
     #[cfg(any(unix, test))]
     pub(crate) fn resume_after_adoption_wait(&mut self) -> Result<()> {
+        if self.is_quiesced() {
+            return Ok(());
+        }
         self.promote_next_queued_command()?;
         Ok(())
     }
@@ -1069,6 +1100,8 @@ impl DurableRelay {
             closed_agent_terminals: BTreeSet::new(),
             agent_terminal_tool_calls: BTreeMap::new(),
             held_writes: VecDeque::new(),
+            #[cfg(unix)]
+            quiesced_operation: None,
             hold_ended_for: None,
             cut_spoiled_for: None,
             checkpoint_mailbox_text: None,
@@ -2096,6 +2129,10 @@ impl DurableRelay {
 
     #[cfg_attr(not(unix), allow(dead_code))]
     pub(crate) fn flush_for_clean_shutdown(&mut self) -> Result<()> {
+        if !self.close_pending() {
+            self.end_checkpoint_hold()?;
+            self.settle_held_writes()?;
+        }
         self.flush_pending_text_chunk()?;
         if self.snapshot.acknowledged_through > self.durable_acknowledged_through {
             self.persist_snapshot()?;

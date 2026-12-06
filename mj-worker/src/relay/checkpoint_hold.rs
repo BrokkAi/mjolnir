@@ -9,7 +9,7 @@
 //! move it between the daemon's look and its Close (campaign finding I2-3).
 //!
 //! What waits is output that changes no agent work: harness notifications,
-//! notices and warnings, native-agent reports. The relay decides this at the
+//! notices and warnings, native-agent output updates. The relay decides this at the
 //! one place every journal write passes, `append_relay_event`: anything it is
 //! about to journal other than those, and other than the barrier's own
 //! commands and a Close sealed at the cut, ends the hold, with the held
@@ -53,7 +53,9 @@ fn observation_can_wait(observation: &RelayObservation) -> bool {
         RelayObservation::SessionUpdate { .. }
             | RelayObservation::Notice { .. }
             | RelayObservation::Warning { .. }
-            | RelayObservation::NativeAgent { .. }
+            | RelayObservation::NativeAgent {
+                event: mj_core::native_agent::NativeAgentEvent::Update { .. }
+            }
     )
 }
 
@@ -134,7 +136,7 @@ impl DurableRelay {
     /// still the one the barrier made. The only place Close acceptance reads
     /// the cut: the barrier, its ready cursor, the journal frontier, and
     /// whether work started after it.
-    pub(super) fn close_cut_refusal(
+    pub(crate) fn close_cut_refusal(
         &self,
         barrier_command_id: &str,
         expected: &RelayCursor,
@@ -346,7 +348,7 @@ impl DurableRelay {
     }
 
     /// Spoil the ready barrier's cut for changes the frontier cannot show.
-    pub(super) fn spoil_checkpoint_cut(&mut self) -> Result<()> {
+    pub(crate) fn spoil_checkpoint_cut(&mut self) -> Result<()> {
         if self.snapshot.checkpoint_ready_through.is_none() {
             return Ok(());
         }

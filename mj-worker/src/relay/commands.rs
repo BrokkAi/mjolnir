@@ -672,6 +672,17 @@ impl DurableRelay {
         self.submit_command_inner(command_id, command, false)
     }
 
+    fn quiesced_rejection(&self) -> Option<RelayProtocolError> {
+        self.is_quiesced().then(|| {
+            relay_protocol_error(
+                RelayErrorCode::InvalidState,
+                "relay session is quiescing",
+                false,
+                None,
+            )
+        })
+    }
+
     fn verify_expected_store_id(&self, expected_store_id: &str) -> Option<RelayProtocolError> {
         if expected_store_id.trim().is_empty() {
             return Some(relay_protocol_error(
@@ -730,6 +741,9 @@ impl DurableRelay {
                 None,
             )));
         }
+        if let Some(error) = self.quiesced_rejection() {
+            return Ok(Err(error));
+        }
         let captured_pending_command_ids: Vec<String> = self
             .snapshot
             .queued_prompts
@@ -754,6 +768,9 @@ impl DurableRelay {
         expected_store_id: &str,
         command_ids: &[String],
     ) -> Result<std::result::Result<RelayResponsePayload, RelayProtocolError>> {
+        if let Some(error) = self.quiesced_rejection() {
+            return Ok(Err(error));
+        }
         if let Some(error) = self.verify_expected_store_id(expected_store_id) {
             return Ok(Err(error));
         }
@@ -867,6 +884,9 @@ impl DurableRelay {
         expected_store_id: &str,
         expected_harness_restarted: Option<bool>,
     ) -> Result<std::result::Result<RelayResponsePayload, RelayProtocolError>> {
+        if let Some(error) = self.quiesced_rejection() {
+            return Ok(Err(error));
+        }
         if let Some(error) = self.verify_expected_store_id(expected_store_id) {
             return Ok(Err(error));
         }
@@ -1002,6 +1022,9 @@ impl DurableRelay {
         }
         if hold.harness_restarted {
             return Ok(InPlaceHarnessRestartDecision::AlreadyRestarted);
+        }
+        if let Some(error) = self.quiesced_rejection() {
+            return Err(Box::new(error));
         }
         if self.turn_in_progress() || self.effectful_command_in_progress() {
             return Err(Box::new(relay_protocol_error(
@@ -1179,7 +1202,8 @@ impl DurableRelay {
                 .flat_map(|lease| &lease.events)
                 .any(|existing| existing.key == event.key);
         if !already_accepted {
-            if self.checkpoint_only
+            if self.is_quiesced()
+                || self.checkpoint_only
                 || !matches!(
                     self.snapshot.execution,
                     RelayExecutionState::Idle | RelayExecutionState::Running
@@ -1308,8 +1332,9 @@ impl DurableRelay {
             }
             SubmitResult::Duplicate(accepted_ordinal) => {
                 // Resume relay-local work if a previous commit reported an error.
-                if normalized.as_ref().unwrap_or(&command).is_relay_local()
-                    || self.is_relay_local_interrupt(command_id)
+                if !self.is_quiesced()
+                    && (normalized.as_ref().unwrap_or(&command).is_relay_local()
+                        || self.is_relay_local_interrupt(command_id))
                 {
                     self.finish_relay_local_command(command_id)?;
                 }
@@ -1343,6 +1368,9 @@ impl DurableRelay {
                 command_id: command_id.to_owned(),
                 ordinal: self.snapshot.latest_ordinal,
             }));
+        }
+        if let Some(error) = self.quiesced_rejection() {
+            return Ok(Err(error));
         }
         if let Err(error) =
             ensure_serialized_budget(&command, RELAY_COMMAND_BYTE_BUDGET, "relay command")
@@ -3425,6 +3453,9 @@ impl DurableRelay {
         &mut self,
         command_id: &str,
     ) -> Result<Option<u64>> {
+        if self.is_quiesced() {
+            return Ok(None);
+        }
         let Some(dispatch) = self.snapshot.dispatches.get(command_id) else {
             return Ok(None);
         };
@@ -3800,6 +3831,7 @@ impl DurableRelay {
         conversation_id: Option<&str>,
         initial_num_steps: Option<i64>,
     ) -> Result<RelayResponsePayload> {
+        anyhow::ensure!(!self.is_quiesced(), "relay session is quiescing");
         anyhow::ensure!(
             matches!(hook_event, "PostToolUse" | "PostToolBatch"),
             "unsupported mailbox hook event"
@@ -3920,6 +3952,7 @@ impl DurableRelay {
     }
 
     pub(super) fn ack_mailbox(&mut self, lease_id: &str) -> Result<RelayResponsePayload> {
+        anyhow::ensure!(!self.is_quiesced(), "relay session is quiescing");
         let Some(lease) = self.active_hook_lease.as_ref() else {
             return Ok(RelayResponsePayload::MailboxAcknowledged {
                 acknowledged: false,
