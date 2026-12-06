@@ -1,6 +1,16 @@
 use super::*;
 use mj_core::guardian::ManualPermissionDecision;
 
+#[cfg(test)]
+pub(super) struct TerminalSpawnTestGate {
+    pub reached: tokio::sync::oneshot::Sender<()>,
+    pub release: tokio::sync::oneshot::Receiver<()>,
+}
+
+#[cfg(test)]
+pub(super) static TERMINAL_SPAWN_TEST_GATE: std::sync::Mutex<Option<TerminalSpawnTestGate>> =
+    std::sync::Mutex::new(None);
+
 /// How long a `session/cancel` may take to settle `session/prompt` before Hel
 /// kills the bridge and reloads the native session. A cooperative cancel can
 /// flush thinking; this bound is for the case that never acks.
@@ -926,9 +936,25 @@ where
                     }).await.map_err(|_| relay_event_channel_error())?;
                     announced = true;
                     if registered {
+                        #[cfg(test)]
+                        {
+                            let gate = TERMINAL_SPAWN_TEST_GATE.lock().unwrap().take();
+                            if let Some(gate) = gate {
+                                let _ = gate.reached.send(());
+                                let _ = gate.release.await;
+                            }
+                        }
                         mj_core::test_hooks::reach_test_hook("adoption_terminal_admitted_before_spawn")?;
                     }
-                    create_terminals.create_with_id(terminal_id.clone(), spawn, create_events.clone())
+                    let spawned_id = create_terminals.create_with_id(terminal_id.clone(), spawn, create_events.clone())?;
+                    if let Ok(Some(owner)) = &owner {
+                        owner.write(|relay| {
+                            if let Err(error) = relay.spoil_checkpoint_cut() {
+                                tracing::warn!(%error, "could not invalidate checkpoint cut after starting terminal");
+                            }
+                        }).await;
+                    }
+                    Ok::<_, anyhow::Error>(spawned_id)
                 }.await;
                 match spawned {
                     Ok(terminal_id) => {

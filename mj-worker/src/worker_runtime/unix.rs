@@ -82,7 +82,7 @@ struct QuiesceRequest {
     )>,
 }
 
-pub(super) enum QuiesceAttempt {
+pub(crate) enum QuiesceAttempt {
     DrainMore,
     Answer(
         Box<RelayResponseBody>,
@@ -177,7 +177,7 @@ fn quiesce_precheck(relay: &DurableRelay, request: &RelayRequest) -> Option<Rela
     }
 }
 
-pub(super) fn try_accept_quiesce(
+pub(crate) fn try_accept_quiesce(
     relay: &mut DurableRelay,
     gate: &crate::runtime_event_channel::RuntimeEventGate,
     mutation_gate: &crate::runtime_event_channel::QuiesceMutationGate,
