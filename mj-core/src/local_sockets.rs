@@ -49,6 +49,37 @@ pub fn bind_unix_listener(path: &Path) -> Result<UnixListener> {
         .with_context(|| format!("bind unix socket {}", path.display()))
 }
 
+/// Owns the filesystem entry for a bound listener.
+#[cfg(unix)]
+pub struct SocketGuard(PathBuf);
+
+#[cfg(unix)]
+impl Drop for SocketGuard {
+    fn drop(&mut self) {
+        if let Err(error) = std::fs::remove_file(&self.0)
+            && error.kind() != std::io::ErrorKind::NotFound
+        {
+            tracing::warn!(socket = %self.0.display(), %error, "unlink unix socket failed");
+        }
+    }
+}
+
+/// Bind an owner-only worker socket and retain its full path for cleanup.
+#[cfg(unix)]
+pub fn bind_owned_unix_listener(path: &Path) -> Result<(UnixListener, SocketGuard)> {
+    use std::os::unix::fs::PermissionsExt;
+    let path = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir()?.join(path)
+    };
+    let listener = bind_unix_listener(&path)?;
+    let guard = SocketGuard(path);
+    std::fs::set_permissions(&guard.0, std::fs::Permissions::from_mode(0o600))
+        .with_context(|| format!("restrict unix socket {}", guard.0.display()))?;
+    Ok((listener, guard))
+}
+
 /// Connect to a Unix socket at `path`, working around `sun_path` length limits.
 #[cfg(unix)]
 pub fn connect_unix_stream(path: &Path) -> Result<UnixStream> {

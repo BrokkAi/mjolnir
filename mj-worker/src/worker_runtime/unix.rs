@@ -19,7 +19,7 @@ use std::sync::{Arc, Mutex};
 
 use agent_client_protocol::v1::schema::SessionUpdate;
 use anyhow::{Context, Result, bail};
-use mj_core::local_sockets::{bind_unix_listener, connect_unix_stream};
+use mj_core::local_sockets::{SocketGuard, bind_owned_unix_listener, connect_unix_stream};
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::{mpsc, oneshot, watch};
@@ -2363,16 +2363,6 @@ impl Default for ProjectMemoryEndpoint {
     }
 }
 
-pub(super) struct SocketGuard(pub(super) PathBuf);
-
-impl Drop for SocketGuard {
-    fn drop(&mut self) {
-        remove_control_socket(&self.0, "shutdown").unwrap_or_else(|error| {
-            tracing::warn!(%error, socket = %self.0.display(), "control socket shutdown cleanup failed");
-        });
-    }
-}
-
 // Capture both sides: overlay filesystems can report a successful operation
 // while subsequent path lookup still exposes an old inode.
 fn log_control_socket(path: &std::path::Path, operation: &str, error: Option<&anyhow::Error>) {
@@ -2411,20 +2401,15 @@ fn publish_control_socket(
 ) -> Result<(UnixListener, SocketGuard)> {
     super::record_startup_step(root, "bind-socket");
     log_control_socket(socket, "before bind", None);
-    let bound = bind_unix_listener(socket);
+    let bound = bind_owned_unix_listener(socket);
     log_control_socket(socket, "bind", bound.as_ref().err());
-    let listener = bound.with_context(|| format!("bind worker socket {}", socket.display()))?;
+    let (listener, guard) =
+        bound.with_context(|| format!("bind worker socket {}", socket.display()))?;
     listener
         .set_nonblocking(true)
         .with_context(|| format!("set worker socket {} nonblocking", socket.display()))?;
     let listener = UnixListener::from_std(listener)
         .with_context(|| format!("register worker socket {}", socket.display()))?;
-    let guard = SocketGuard(socket.to_owned());
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(socket, std::fs::Permissions::from_mode(0o600))?;
-    }
     super::record_startup_step(root, "serving");
     Ok((listener, guard))
 }
@@ -6019,6 +6004,7 @@ mod preparation_tests {
                 String::from_utf8_lossy(&output.stdout),
                 String::from_utf8_lossy(&output.stderr)
             );
+            assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
             return;
         }
         let temp = tempfile::tempdir().unwrap();
