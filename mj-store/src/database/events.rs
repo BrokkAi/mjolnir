@@ -2108,6 +2108,23 @@ mod tests {
                 .any(|line| line.contains("SCAN session_command_results")),
             "{plan:?}"
         );
+        let mut max_statement = connection
+            .prepare(
+                "EXPLAIN QUERY PLAN SELECT MAX(completed_ordinal) FROM session_command_results
+                 WHERE session_id = ?1",
+            )
+            .unwrap();
+        let max_plan: Vec<String> = max_statement
+            .query_map(["session-1"], |row| row.get(3))
+            .unwrap()
+            .map(|row| row.unwrap())
+            .collect();
+        assert!(
+            max_plan.iter().any(|line| line.contains(
+                "SEARCH session_command_results USING COVERING INDEX session_command_results_completed"
+            )),
+            "{max_plan:?}"
+        );
         assert!(
             load_command_result_for_accepted_ordinal_from(&path, "session-1", u64::MAX)
                 .unwrap()

@@ -4331,6 +4331,8 @@ PRAGMA user_version=171;"#)?;
                 result_json TEXT NOT NULL CHECK(json_valid(result_json)),
                 PRIMARY KEY (session_id, accepted_ordinal)
             ) WITHOUT ROWID, STRICT;
+             CREATE INDEX IF NOT EXISTS session_command_results_completed
+                 ON session_command_results (session_id, completed_ordinal);
              UPDATE schema_compatibility SET minimum_compatible_version = {COMMAND_RESULTS_REVISION} WHERE singleton = 1;
              INSERT INTO schema_migrations(version, applied_at) VALUES ({COMMAND_RESULTS_REVISION}, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
              PRAGMA user_version={COMMAND_RESULTS_REVISION};"
