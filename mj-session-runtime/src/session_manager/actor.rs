@@ -7,7 +7,7 @@ struct PendingFinalSync {
     trigger: &'static str,
     repositories: Option<Vec<mj_core::relay::SyncRepository>>,
     history_only: bool,
-    replies: Vec<oneshot::Sender<Result<FinalSyncReceipt>>>,
+    reply: oneshot::Sender<Result<FinalSyncReceipt>>,
 }
 
 fn schedule_memory_sync(
@@ -545,7 +545,7 @@ async fn run_session_actor_inner(
     let mut memory_pending = false;
     let mut live_pending = None;
     let mut final_pending: VecDeque<PendingFinalSync> = VecDeque::new();
-    let mut final_active: Vec<oneshot::Sender<Result<FinalSyncReceipt>>> = Vec::new();
+    let mut final_active: Option<oneshot::Sender<Result<FinalSyncReceipt>>> = None;
     let mut live_result = None;
     let (projection_tx, mut projection_rx) = mpsc::unbounded_channel();
     let live_last_error = Arc::new(Mutex::new(None));
@@ -599,11 +599,9 @@ async fn run_session_actor_inner(
             && !final_pending.is_empty()
         {
             for pending in final_pending.drain(..) {
-                for reply in pending.replies {
-                    let _ = reply.send(Err(anyhow::anyhow!(
-                        "worker does not support live sync (protocol too old)"
-                    )));
-                }
+                let _ = pending.reply.send(Err(anyhow::anyhow!(
+                    "worker does not support live sync (protocol too old)"
+                )));
             }
             live_pending = None;
         }
@@ -648,7 +646,14 @@ async fn run_session_actor_inner(
                             projection,
                         )
                         .await
-                        .map(Some)
+                        .map(|publication| {
+                            Some(FinalSyncReceipt {
+                                generation: publication.generation,
+                                worker_fields_ordinal: publication.worker_fields_ordinal,
+                                published_at_ms: publication.published_at_ms,
+                                sync_exclusion: guard,
+                            })
+                        })
                     } else {
                         super::live_sync_run::run_live_sync(
                             &target,
@@ -658,6 +663,7 @@ async fn run_session_actor_inner(
                             inputs,
                         )
                         .await
+                        .map(|_| None)
                     }
                 }
                 .await;
@@ -671,10 +677,7 @@ async fn run_session_actor_inner(
         );
         if was_idle && memory_task.is_some() {
             live_result = Some(result_rx);
-            final_active = final_pending
-                .pop_front()
-                .map(|pending| pending.replies)
-                .unwrap_or_default();
+            final_active = final_pending.pop_front().map(|pending| pending.reply);
             cancel_on_drop = memory_cancel.clone().map(|cancel| cancel.drop_guard());
         }
         let usable = connection.is_some() && !lifecycle.is_leased();
@@ -1023,13 +1026,9 @@ async fn run_session_actor_inner(
                     let result = result.try_recv().unwrap_or_else(|_| {
                         Err(anyhow::anyhow!("live sync task ended without a result"))
                     });
-                    for reply in final_active.drain(..) {
+                    if let Some(reply) = final_active.take() {
                         let answer = result
-                            .as_ref()
-                            .map_err(|e| anyhow::anyhow!("final live sync failed: {e:#}"))
-                            .and_then(|receipt| {
-                                receipt.clone().context("final sync produced no receipt")
-                            });
+                            .and_then(|receipt| receipt.context("final sync produced no receipt"));
                         let _ = reply.send(answer);
                     }
                 }
@@ -1549,11 +1548,9 @@ async fn run_session_actor_inner(
                                         _ => unreachable!(),
                                     };
                                     for pending in final_pending.drain(..) {
-                                        for reply in pending.replies {
-                                            let _ = reply.send(Err(anyhow::anyhow!(
-                                                "the session's target is missing; {detail}"
-                                            )));
-                                        }
+                                        let _ = pending.reply.send(Err(anyhow::anyhow!(
+                                            "the session's target is missing; {detail}"
+                                        )));
                                     }
                                     live_pending = None;
                                     let snapshot = view_tx.borrow().snapshot.clone();
@@ -1654,19 +1651,12 @@ async fn run_session_actor_inner(
                         history_only,
                         reply,
                     } => {
-                        if let Some(pending) = final_pending.back_mut()
-                            && pending.repositories == repositories
-                            && pending.history_only == history_only
-                        {
-                            pending.replies.push(reply);
-                        } else {
-                            final_pending.push_back(PendingFinalSync {
-                                trigger,
-                                repositories,
-                                history_only,
-                                replies: vec![reply],
-                            });
-                        }
+                        final_pending.push_back(PendingFinalSync {
+                            trigger,
+                            repositories,
+                            history_only,
+                            reply,
+                        });
                     }
                     ActorCommand::Submit {
                         queued_at,
