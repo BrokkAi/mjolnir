@@ -38,7 +38,7 @@ impl RelayClient {
         &mut self,
         role: Option<&str>,
         trees: std::collections::BTreeMap<std::path::PathBuf, (String, String)>,
-        stacked: std::collections::BTreeSet<std::path::PathBuf>,
+        stacked: std::collections::BTreeMap<std::path::PathBuf, String>,
     ) -> Result<()> {
         let request =
             self.reviewer_request(role, ReviewerRequest::RecordReviewed { trees, stacked })?;
@@ -57,7 +57,7 @@ impl RelayClient {
         &mut self,
         role: Option<&str>,
         trees: std::collections::BTreeMap<std::path::PathBuf, (String, String)>,
-        stacked: std::collections::BTreeSet<std::path::PathBuf>,
+        stacked: std::collections::BTreeMap<std::path::PathBuf, String>,
     ) -> Result<()> {
         let request =
             self.reviewer_request(role, ReviewerRequest::RecordOverridden { trees, stacked })?;

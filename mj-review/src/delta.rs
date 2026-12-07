@@ -141,7 +141,7 @@ mod tests {
     #[test]
     fn trees_unchanged_compares_tree_ids_not_the_diff() {
         let delta = |baseline: &str, current: &str| RepoDelta {
-            stacked: false,
+            stacked: None,
             baseline_tree: Some(baseline.into()),
             current_tree: current.into(),
             ..RepoDelta::default()
@@ -151,7 +151,7 @@ mod tests {
         // gives for a submodule-only change, still needs a reviewer.
         assert!(!trees_unchanged(&[delta("tree1", "tree2")]));
         assert!(!trees_unchanged(&[RepoDelta {
-            stacked: false,
+            stacked: None,
             current_tree: "tree1".into(),
             ..RepoDelta::default()
         }]));
@@ -183,7 +183,7 @@ mod tests {
     fn delta(root: &str, patch: &str) -> RepoDelta {
         let summary = RawDiffSummary::from_patch(patch);
         RepoDelta {
-            stacked: false,
+            stacked: None,
             base_commit: None,
             head_commit: None,
             base_kind: None,

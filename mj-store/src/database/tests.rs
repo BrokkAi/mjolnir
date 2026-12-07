@@ -5755,7 +5755,7 @@ fn review_partials_commit_with_outcomes_and_are_not_repeated_after_reload() {
         ["/workspace/app", "/workspace/other"]
             .into_iter()
             .map(|root| mj_core::relay::RepoDelta {
-                stacked: false,
+                stacked: None,
                 root: root.into(),
                 base_commit: Some("basecommit".into()),
                 head_commit: Some("headcommit".into()),
@@ -6098,7 +6098,7 @@ fn a_finished_review_keeps_each_reviewers_output_after_its_session_is_destroyed(
         std::num::NonZeroUsize::new(2).unwrap(),
     );
     driver.delta_captured(vec![mj_core::relay::RepoDelta {
-        stacked: false,
+        stacked: None,
         root: "/workspace/app".into(),
         base_commit: Some("basecommit".into()),
         head_commit: Some("headcommit".into()),
@@ -6361,7 +6361,7 @@ fn a_failed_reviewer_keeps_no_handback_from_another_command() {
         std::num::NonZeroUsize::MIN,
     );
     driver.delta_captured(vec![mj_core::relay::RepoDelta {
-        stacked: false,
+        stacked: None,
         root: "/workspace/app".into(),
         base_commit: Some("basecommit".into()),
         head_commit: Some("headcommit".into()),
@@ -6437,7 +6437,7 @@ fn a_cancelled_review_keeps_the_host_decision_over_its_stored_verdict() {
         std::num::NonZeroUsize::MIN,
     );
     driver.delta_captured(vec![mj_core::relay::RepoDelta {
-        stacked: false,
+        stacked: None,
         root: "/workspace/app".into(),
         base_commit: Some("basecommit".into()),
         head_commit: Some("headcommit".into()),
@@ -10065,7 +10065,7 @@ fn closing_one_of_two_open_reviews_finishes_only_that_review() {
             std::num::NonZeroUsize::new(1).unwrap(),
         );
         driver.delta_captured(vec![mj_core::relay::RepoDelta {
-            stacked: false,
+            stacked: None,
             root: root.into(),
             base_commit: Some("base".into()),
             head_commit: Some("head".into()),

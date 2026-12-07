@@ -51,7 +51,7 @@ impl ReviewCapture {
                             &root,
                             &tree,
                             &commit,
-                            stacked.contains(&root),
+                            stacked.get(&root).map(String::as_str),
                         )?;
                     }
                     Ok(())
@@ -65,12 +65,22 @@ impl ReviewCapture {
             mj_core::relay::ReviewerRequest::RecordOverridden { trees, stacked } => {
                 mj_core::runtime::spawn_blocking(move || -> Result<()> {
                     for (root, (tree, commit)) in trees {
-                        let record = if stacked.contains(&root) {
-                            mj_checkpoint::archive::record_stacked_overridden_tree
+                        if let Some(id) = stacked.get(&root) {
+                            mj_checkpoint::archive::record_stacked_overridden_tree(
+                                &mj_checkpoint::archive::SystemGit,
+                                &root,
+                                &tree,
+                                &commit,
+                                id,
+                            )?;
                         } else {
-                            mj_checkpoint::archive::record_overridden_tree
-                        };
-                        record(&mj_checkpoint::archive::SystemGit, &root, &tree, &commit)?;
+                            mj_checkpoint::archive::record_overridden_tree(
+                                &mj_checkpoint::archive::SystemGit,
+                                &root,
+                                &tree,
+                                &commit,
+                            )?;
+                        }
                     }
                     Ok(())
                 })
@@ -143,7 +153,7 @@ impl ReviewCapture {
                         },
                     )?;
                     let mut delta = capture.delta;
-                    delta.stacked = capture.stacked;
+                    delta.stacked = capture.stacked.clone();
                     delta.base_commit = capture.base.commit().map(str::to_owned);
                     delta.head_commit = Some(capture.head_commit);
                     Ok(delta)
@@ -1126,6 +1136,7 @@ mod tests {
             operation: tokio::sync::Mutex::new(()),
         });
         let mut tree = String::new();
+        let mut remote_id = String::new();
         for (default_base, expected, stacked) in [
             (false, prerequisite.trim(), true),
             (true, base.trim(), false),
@@ -1146,14 +1157,17 @@ mod tests {
                 panic!("missing capture")
             };
             assert_eq!(repositories[0].base_commit.as_deref(), Some(expected));
-            assert_eq!(repositories[0].stacked, stacked);
+            assert_eq!(repositories[0].stacked.is_some(), stacked);
+            if let Some(id) = &repositories[0].stacked {
+                remote_id = id.clone();
+            }
             tree = repositories[0].current_tree.clone();
         }
         let trees = std::collections::BTreeMap::from([(
             root.clone(),
             (tree.clone(), head.trim().to_owned()),
         )]);
-        let stacked = std::collections::BTreeSet::from([root.clone()]);
+        let stacked = std::collections::BTreeMap::from([(root.clone(), remote_id.clone())]);
         capture
             .handle(ReviewerRequest::RecordReviewed {
                 trees: trees.clone(),
@@ -1167,7 +1181,11 @@ mod tests {
             .unwrap();
         for tier in ["reviewed-stacked", "overridden-stacked"] {
             assert_eq!(
-                git(&root, &["rev-parse", &format!("refs/mj/{tier}/{tree}")]).trim(),
+                git(
+                    &root,
+                    &["rev-parse", &format!("refs/mj/{tier}/{remote_id}/{tree}")]
+                )
+                .trim(),
                 head.trim()
             );
         }

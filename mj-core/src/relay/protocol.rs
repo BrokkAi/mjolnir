@@ -780,15 +780,15 @@ pub enum ReviewerRequest {
     /// review baselines, pinning each so a later `git gc` cannot collect it.
     RecordReviewed {
         trees: std::collections::BTreeMap<std::path::PathBuf, (String, String)>,
-        #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
-        stacked: std::collections::BTreeSet<std::path::PathBuf>,
+        #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+        stacked: std::collections::BTreeMap<std::path::PathBuf, String>,
     },
     /// Record `trees` as overridden: a push of that tree is allowed, but unlike
     /// `RecordReviewed` it does not become the base of the next push review.
     RecordOverridden {
         trees: std::collections::BTreeMap<std::path::PathBuf, (String, String)>,
-        #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
-        stacked: std::collections::BTreeSet<std::path::PathBuf>,
+        #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+        stacked: std::collections::BTreeMap<std::path::PathBuf, String>,
     },
     /// Make `commit` the base of the next push review of one repository. The
     /// worker resolves `path` like a scoped capture (the working directory when
@@ -809,8 +809,8 @@ pub enum ReviewerRequest {
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RepoDelta {
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub stacked: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stacked: Option<String>,
     pub root: std::path::PathBuf,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base_commit: Option<String>,
@@ -2145,7 +2145,10 @@ mod stacked_review_protocol_tests {
         for (overridden, expected) in [(false, 43), (true, 52)] {
             for stacked in [
                 Default::default(),
-                std::collections::BTreeSet::from([std::path::PathBuf::from("/repo")]),
+                std::collections::BTreeMap::from([(
+                    std::path::PathBuf::from("/repo"),
+                    "a".repeat(40),
+                )]),
             ] {
                 let request = if overridden {
                     ReviewerRequest::RecordOverridden {
@@ -2175,7 +2178,7 @@ mod stacked_review_protocol_tests {
                 .get("stacked")
                 .is_none()
         );
-        delta.stacked = true;
+        delta.stacked = Some("a".repeat(40));
         assert_eq!(
             serde_json::from_value::<RepoDelta>(serde_json::to_value(&delta).unwrap()).unwrap(),
             delta

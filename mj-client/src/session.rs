@@ -64,14 +64,14 @@ pub enum ReviewerAction {
     },
     RecordReviewed {
         trees: std::collections::BTreeMap<std::path::PathBuf, (String, String)>,
-        #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
-        stacked: std::collections::BTreeSet<std::path::PathBuf>,
+        #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+        stacked: std::collections::BTreeMap<std::path::PathBuf, String>,
     },
     /// Record trees as overridden: pushable, but not the next review base.
     RecordOverridden {
         trees: std::collections::BTreeMap<std::path::PathBuf, (String, String)>,
-        #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
-        stacked: std::collections::BTreeSet<std::path::PathBuf>,
+        #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+        stacked: std::collections::BTreeMap<std::path::PathBuf, String>,
     },
     /// Make a reviewed or overridden commit the next push review base.
     SetReviewBase {

@@ -14,7 +14,7 @@ fn seed() -> TurnReviewSeed {
 
 fn changed_delta() -> Vec<RepoDelta> {
     vec![RepoDelta {
-        stacked: false,
+        stacked: None,
         base_commit: None,
         head_commit: None,
         base_kind: None,

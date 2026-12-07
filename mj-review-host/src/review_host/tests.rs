@@ -1025,7 +1025,7 @@ async fn a_review_waits_for_the_recovery_copy_instead_of_giving_up() {
     );
     let _ = reply.send(Ok(ReviewerOutcome::Delta {
         repositories: vec![mj_core::relay::RepoDelta {
-            stacked: false,
+            stacked: None,
             base_commit: Some("basecommit".into()),
             head_commit: Some("headcommit".into()),
             base_kind: None,
@@ -1085,7 +1085,7 @@ async fn a_review_refused_for_another_reason_does_not_wait() {
         .await;
     let _ = reply.send(Ok(ReviewerOutcome::Delta {
         repositories: vec![mj_core::relay::RepoDelta {
-            stacked: false,
+            stacked: None,
             base_commit: Some("basecommit".into()),
             head_commit: Some("headcommit".into()),
             base_kind: None,
@@ -1687,7 +1687,7 @@ async fn a_capture_the_recovery_copy_refused_is_retried_before_choosing_a_review
     );
     let _ = reply.send(Ok(ReviewerOutcome::Delta {
         repositories: vec![mj_core::relay::RepoDelta {
-            stacked: false,
+            stacked: None,
             base_commit: Some("basecommit".into()),
             head_commit: Some("headcommit".into()),
             base_kind: None,
@@ -1743,7 +1743,7 @@ async fn persistence_is_nonblocking_ordered_and_drained_on_shutdown() {
     let open_gate = environment.block_saves();
     let _ = reply.send(Ok(ReviewerOutcome::Delta {
         repositories: vec![mj_core::relay::RepoDelta {
-            stacked: false,
+            stacked: None,
             base_commit: Some("basecommit".into()),
             head_commit: Some("headcommit".into()),
             base_kind: None,
@@ -1848,7 +1848,7 @@ async fn a_review_open_at_a_restart_keeps_its_child_and_baseline() {
         .await;
     let _ = reply.send(Ok(ReviewerOutcome::Delta {
         repositories: vec![mj_core::relay::RepoDelta {
-            stacked: false,
+            stacked: None,
             base_commit: Some("basecommit".into()),
             head_commit: Some("headcommit".into()),
             base_kind: None,
@@ -2028,7 +2028,7 @@ async fn a_failed_review_closes_without_advancing_coverage() {
         .await;
     let _ = reply.send(Ok(ReviewerOutcome::Delta {
         repositories: vec![mj_core::relay::RepoDelta {
-            stacked: false,
+            stacked: None,
             base_commit: Some("basecommit".into()),
             head_commit: Some("headcommit".into()),
             base_kind: None,
@@ -2602,7 +2602,7 @@ async fn open_a_review_to_its_first_poll(
     reply
         .send(Ok(ReviewerOutcome::Delta {
             repositories: vec![mj_core::relay::RepoDelta {
-                stacked: false,
+                stacked: None,
                 base_commit: Some("basecommit".into()),
                 head_commit: Some("headcommit".into()),
                 base_kind: None,
@@ -2851,7 +2851,7 @@ async fn restart_between_reviewer_registration_and_id_save_keeps_the_adopted_chi
     reply
         .send(Ok(ReviewerOutcome::Delta {
             repositories: vec![mj_core::relay::RepoDelta {
-                stacked: false,
+                stacked: None,
                 root: "/workspace/app".into(),
                 baseline_tree: Some("base".into()),
                 current_tree: "new".into(),
@@ -4000,7 +4000,7 @@ async fn push_path_reaches_capture_and_old_worker_refuses_it() {
     reply
         .send(Ok(ReviewerOutcome::Delta {
             repositories: vec![mj_core::relay::RepoDelta {
-                stacked: false,
+                stacked: None,
                 root: "/workspace/linked".into(),
                 base_commit: Some("aaaaaaa123".into()),
                 head_commit: Some("bbbbbbb456".into()),
@@ -4063,7 +4063,7 @@ async fn a_review_request_with_review_off_records_the_tree_and_chooses_no_review
     reply
         .send(Ok(ReviewerOutcome::Delta {
             repositories: vec![mj_core::relay::RepoDelta {
-                stacked: false,
+                stacked: None,
                 root: "/workspace/repo".into(),
                 base_commit: Some("aaaaaaa123".into()),
                 head_commit: Some("bbbbbbb456".into()),
@@ -4167,7 +4167,7 @@ async fn open_commit_review_with_delta(
     reply
         .send(Ok(ReviewerOutcome::Delta {
             repositories: vec![delta.unwrap_or_else(|| mj_core::relay::RepoDelta {
-                stacked: false,
+                stacked: None,
                 root: "/workspace/app".into(),
                 base_commit: Some("aaaaaaa123".into()),
                 head_commit: Some("bbbbbbb456".into()),
@@ -4265,7 +4265,7 @@ async fn review_starts_report_child_registration_refusal_to_their_callers() {
         reply
             .send(Ok(ReviewerOutcome::Delta {
                 repositories: vec![mj_core::relay::RepoDelta {
-                    stacked: false,
+                    stacked: None,
                     root: "/workspace/app".into(),
                     base_commit: Some("aaaaaaa123".into()),
                     head_commit: Some("bbbbbbb456".into()),
@@ -4332,7 +4332,7 @@ async fn empty_push_delta_records_clean_tree_without_a_reviewer() {
     reply
         .send(Ok(ReviewerOutcome::Delta {
             repositories: vec![mj_core::relay::RepoDelta {
-                stacked: false,
+                stacked: None,
                 baseline_tree: Some("newtree".into()),
                 ..push_delta("/workspace/app", "newtree")
             }],
@@ -4420,7 +4420,7 @@ async fn stacked_empty_push_delta_records_scoped_receipt() {
     reply
         .send(Ok(ReviewerOutcome::Delta {
             repositories: vec![mj_core::relay::RepoDelta {
-                stacked: true,
+                stacked: Some("a".repeat(40)),
                 baseline_tree: Some("newtree".into()),
                 ..push_delta("/workspace/app", "newtree")
             }],
@@ -4436,7 +4436,7 @@ async fn stacked_empty_push_delta_records_scoped_receipt() {
                     RemoteSessionRequest::Reviewer { action, reply, .. } => {
                         match &action {
                             ReviewerAction::RecordReviewed { trees, stacked } => {
-                                assert_eq!(stacked, &std::collections::BTreeSet::from([PathBuf::from("/workspace/app")]));
+                                assert_eq!(stacked, &std::collections::BTreeMap::from([(PathBuf::from("/workspace/app"), "a".repeat(40))]));
                                 assert_eq!(
                                     trees[&PathBuf::from("/workspace/app")],
                                     ("newtree".into(), "bbbbbbb456".into())
@@ -4510,7 +4510,7 @@ async fn old_git_push_delta_records_warning_and_clean_tree_without_reviewer() {
     reply
         .send(Ok(ReviewerOutcome::Delta {
             repositories: vec![mj_core::relay::RepoDelta {
-            stacked: false,
+            stacked: None,
                 baseline_tree: Some("newtree".into()),
                 push_review_warning: Some("Pushed without review: Git 2.34.1 in /workspace/app is older than 2.39.5. Upgrade Git to review merged work.".into()),
                 ..push_delta("/workspace/app", "newtree")
@@ -4969,7 +4969,7 @@ async fn refused_overlapping_review(
 
 fn push_delta(root: &str, tree: &str) -> mj_core::relay::RepoDelta {
     mj_core::relay::RepoDelta {
-        stacked: false,
+        stacked: None,
         root: root.into(),
         base_commit: Some("aaaaaaa123".into()),
         head_commit: Some("bbbbbbb456".into()),
@@ -7814,7 +7814,7 @@ async fn stacked_findings_survive_restart_and_override_keeps_their_scope() {
     let request = begin_scoped(&host, &session, &["/workspace/app"]);
     let (_, reply) = next_scoped_capture(&mut manager).await;
     let mut delta = push_delta("/workspace/app", "newtree");
-    delta.stacked = true;
+    delta.stacked = Some("a".repeat(40));
     reply
         .send(Ok(ReviewerOutcome::Delta {
             repositories: vec![delta.clone()],
@@ -7833,7 +7833,7 @@ async fn stacked_findings_survive_restart_and_override_keeps_their_scope() {
     .await;
     assert_eq!(
         environment.state().push_findings[0].stacked,
-        std::collections::BTreeSet::from([PathBuf::from("/workspace/app")])
+        std::collections::BTreeMap::from([(PathBuf::from("/workspace/app"), "a".repeat(40))])
     );
     host.shutdown().await.unwrap();
     // Exercise the stored JSON representation before restoring the host.
@@ -7865,7 +7865,7 @@ async fn stacked_findings_survive_restart_and_override_keeps_their_scope() {
         .next_reviewer(|_, action| matches!(action, ReviewerAction::RecordOverridden { .. }))
         .await;
     assert!(
-        matches!(&action, ReviewerAction::RecordOverridden { stacked, .. } if *stacked == std::collections::BTreeSet::from([PathBuf::from("/workspace/app")]))
+        matches!(&action, ReviewerAction::RecordOverridden { stacked, .. } if *stacked == std::collections::BTreeMap::from([(PathBuf::from("/workspace/app"), "a".repeat(40))]))
     );
     reply.send(answer_for(&action)).unwrap();
     assert!(request.await.unwrap().is_ok());
@@ -7883,7 +7883,7 @@ async fn stacked_clean_review_records_scoped_receipt() {
     let request = begin_scoped(&host, &session, &["/workspace/app"]);
     let (_, reply) = next_scoped_capture(&mut manager).await;
     let mut delta = push_delta("/workspace/app", "newtree");
-    delta.stacked = true;
+    delta.stacked = Some("a".repeat(40));
     reply
         .send(Ok(ReviewerOutcome::Delta {
             repositories: vec![delta],
@@ -7904,7 +7904,7 @@ async fn stacked_clean_review_records_scoped_receipt() {
         .next_reviewer(|_, action| matches!(action, ReviewerAction::RecordReviewed { .. }))
         .await;
     assert!(
-        matches!(&action, ReviewerAction::RecordReviewed { stacked, .. } if *stacked == std::collections::BTreeSet::from([PathBuf::from("/workspace/app")]))
+        matches!(&action, ReviewerAction::RecordReviewed { stacked, .. } if *stacked == std::collections::BTreeMap::from([(PathBuf::from("/workspace/app"), "a".repeat(40))]))
     );
     reply.send(answer_for(&action)).unwrap();
     finished.await.unwrap().unwrap();

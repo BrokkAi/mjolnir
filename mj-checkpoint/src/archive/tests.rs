@@ -1963,9 +1963,9 @@ fn review_refs_round_trip_with_non_commit_tips_and_restore_conflicts() {
             );
             let overridden = reviewed.replace("refs/mj/reviewed/", "refs/mj/overridden/");
             let stacked_reviewed =
-                reviewed.replace("refs/mj/reviewed/", "refs/mj/reviewed-stacked/");
+                reviewed.replace("refs/mj/reviewed/", "refs/mj/reviewed-stacked/abc/");
             let stacked_overridden =
-                reviewed.replace("refs/mj/reviewed/", "refs/mj/overridden-stacked/");
+                reviewed.replace("refs/mj/reviewed/", "refs/mj/overridden-stacked/abc/");
             let start = format!(
                 "refs/mj/session-start/{}/{}",
                 digest_bytes(b"moving"),

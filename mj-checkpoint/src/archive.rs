@@ -3090,7 +3090,7 @@ pub use git::{
     record_reviewed_tree, record_stacked_overridden_tree, remote_workspace_base,
     restore_git_snapshot, session_bundle_bytes, session_diff, session_diff_details,
     session_diff_patch, session_diff_patch_bytes, session_start_scope, tree_without_paths,
-    validate_symlink_target,
+    validate_review_remote_id, validate_symlink_target,
 };
 pub(crate) use git::{
     LegacyRestoreOptions, ensure_no_symlink_ancestors, restore_git_snapshot_for_session,

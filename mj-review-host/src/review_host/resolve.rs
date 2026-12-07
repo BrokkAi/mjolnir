@@ -215,8 +215,7 @@ impl HostState {
                         .collect(),
                     stacked: deltas
                         .iter()
-                        .filter(|d| d.stacked)
-                        .map(|d| d.root.clone())
+                        .filter_map(|d| d.stacked.as_ref().map(|id| (d.root.clone(), id.clone())))
                         .collect(),
                     synthesis: synthesis.clone(),
                 });
@@ -405,10 +404,9 @@ pub async fn record_approval(completion: PushCompletion) -> Result<Approval, Str
             )
         })
         .collect();
-    let stacked: std::collections::BTreeSet<_> = deltas
+    let stacked: std::collections::BTreeMap<_, _> = deltas
         .iter()
-        .filter(|d| d.stacked)
-        .map(|d| d.root.clone())
+        .filter_map(|d| d.stacked.as_ref().map(|id| (d.root.clone(), id.clone())))
         .collect();
     let recorded = tokio::select! {
         biased;

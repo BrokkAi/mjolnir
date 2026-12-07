@@ -1263,6 +1263,18 @@ pub fn record_reviewed_tree(
     )
 }
 
+/// Validate a remote identity before embedding it in a Git ref.
+pub fn validate_review_remote_id(id: &str) -> Result<()> {
+    anyhow::ensure!(
+        !id.is_empty()
+            && id
+                .bytes()
+                .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c)),
+        "invalid review remote identity"
+    );
+    Ok(())
+}
+
 /// Records an overridden review of `tree` at `commit`. A push of the tree is
 /// allowed, but capture never takes the commit as the base of the next review.
 pub fn record_overridden_tree(
@@ -1285,11 +1297,13 @@ pub fn record_stacked_overridden_tree(
     repository: &Path,
     tree: &str,
     commit: &str,
+    remote_id: &str,
 ) -> Result<()> {
+    validate_review_remote_id(remote_id)?;
     pin_review_tree(
         runner,
         repository,
-        &format!("refs/mj/overridden-stacked/{tree}"),
+        &format!("refs/mj/overridden-stacked/{remote_id}/{tree}"),
         commit,
     )
 }
