@@ -1030,7 +1030,14 @@ func (w WikiIndexer) WatchAfter(ctx context.Context, epoch string, after uint64)
 // SyncNow requests a pass and waits for one that covers it. A later
 // successful pass also covers everything this request needed.
 func (w WikiIndexer) SyncNow(ctx context.Context, full bool) error {
-	target := w.RequestSync(full)
+	return w.waitCovered(ctx, w.RequestSync(full))
+}
+
+// waitCovered waits until a finished pass covers generation target, or
+// ctx ends. It is the waiting half of SyncNow, apart from the request so a
+// test can make the request and the wait at separate steps, as Rust's lazily
+// polled future lets it.
+func (w WikiIndexer) waitCovered(ctx context.Context, target uint64) error {
 	for {
 		changed, stop := w.inner.updates.Subscribe()
 		state := w.inner.updates.Borrow()
