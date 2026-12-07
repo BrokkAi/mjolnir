@@ -383,17 +383,10 @@ func TestRunningMissingContainerIsDistinctFromADisconnectedWorker(t *testing.T) 
 		sessionID := "0123456789abcdef0123456789abcdef"
 		controller := StoppedPodmanCleanupController(sessionID)
 		controller.State.Sessions.IndexMut(sessionID).State = core.SessionStateRunning
-		// The lifecycle fixtures are another unit's stubs: their executor
-		// does not yet implement core.CommandExecutor, so the test waits for it.
 		deferred := func(status int32) core.CommandExecutor {
 			fixture := &DeferredCleanupExecutor{}
 			fixture.Statuses.With(func(statuses *[]int32) { *statuses = []int32{status} })
-			var executor any = fixture
-			implemented, ok := executor.(core.CommandExecutor)
-			if !ok {
-				t.Skip("needs lifecycle/test_fixtures.rs DeferredCleanupExecutor (ctl-u08 not yet ported)")
-			}
-			return implemented
+			return fixture
 		}
 		classified, err := ClassifyTargetLoss(&controller, sessionID, deferred(1))
 		requireNoError(t, err)
