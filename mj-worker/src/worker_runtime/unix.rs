@@ -1013,14 +1013,6 @@ async fn start_bridge(
     Ok(started)
 }
 
-struct AbortTaskOnDrop(tokio::task::AbortHandle);
-
-impl Drop for AbortTaskOnDrop {
-    fn drop(&mut self) {
-        self.0.abort();
-    }
-}
-
 struct CancelPreparationOnDrop(CancellationToken);
 
 impl Drop for CancelPreparationOnDrop {
@@ -2529,7 +2521,26 @@ pub async fn run_daemon(root: PathBuf, config: WorkerLaunchConfig) -> Result<()>
 
 pub async fn run_daemon_owned(
     owner: &super::WorkerRootOwner,
+    config: WorkerLaunchConfig,
+) -> Result<()> {
+    // Clients watch their connection for the worker's death and then read its
+    // exit record, so the record is written before they are disconnected. The
+    // body never disconnects them on a failure; this does, after recording.
+    let clients = std::sync::OnceLock::new();
+    let result = run_daemon_body(owner, config, &clients).await;
+    if let Err(error) = &result {
+        owner.record_exit_error(error);
+    }
+    if let Some(clients) = clients.get() {
+        clients.abort();
+    }
+    result
+}
+
+async fn run_daemon_body(
+    owner: &super::WorkerRootOwner,
     mut config: WorkerLaunchConfig,
+    clients: &std::sync::OnceLock<tokio::task::AbortHandle>,
 ) -> Result<()> {
     let root = owner.root().to_owned();
     config
@@ -2907,7 +2918,7 @@ pub async fn run_daemon_owned(
         },
         fatal_tx.clone(),
     ));
-    let _abort_clients_on_drop = AbortTaskOnDrop(client_task.abort_handle());
+    let _ = clients.set(client_task.abort_handle());
 
     let preparation_setup = HarnessPreparationSetup {
         dispatch_wake: dispatch_wake_tx.clone(),
@@ -2948,7 +2959,6 @@ pub async fn run_daemon_owned(
         fatal = fatal_rx.recv() => {
             relay.quiesce_shutdown.close();
             stop_preparation(&preparation_cancel, &mut prep_task).await;
-            client_task.abort();
             return Err(fatal.unwrap_or_else(|| anyhow::anyhow!("relay failure report was lost"))
                 .context("relay durable state became unwritable"));
         }
@@ -2987,7 +2997,6 @@ pub async fn run_daemon_owned(
                     && let Err(persist_error) = durable.mark_in_place_harness_failed_after_commit(&operation_id, &store_id, message)
                 { tracing::warn!(%persist_error, "could not persist committed reload preparation failure"); }
             }).await;
-            client_task.abort();
             return Err(error);
         }
         Ok(PreparationOutcome::Cancelled(dispatch_wakes)) => {
@@ -3004,7 +3013,6 @@ pub async fn run_daemon_owned(
                 }
                 fatal = fatal_rx.recv() => {
                     relay.quiesce_shutdown.close();
-                    client_task.abort();
                     return Err(fatal.unwrap_or_else(|| anyhow::anyhow!("relay failure report was lost"))
                         .context("relay durable state became unwritable"));
                 }
@@ -3034,7 +3042,6 @@ pub async fn run_daemon_owned(
                 )
                 .await;
             }
-            client_task.abort();
             return Err(anyhow::anyhow!("harness preparation task stopped: {error}"));
         }
     };
@@ -3189,7 +3196,11 @@ pub async fn run_daemon_owned(
                 .await;
         }
         // Includes a harness that did not open its session: the coordinator's
-        // typed startup failure ends the worker and reaches the exit record.
+        // typed startup failure ends the worker and reaches the exit record,
+        // which is written before the clients are disconnected.
+        if let Err(error) = &acp_result {
+            owner.record_exit_error(error);
+        }
         client_task.abort();
         let _ = client_task.await;
         let flush = relay.write(|relay| relay.flush_for_clean_shutdown()).await;
@@ -3208,7 +3219,6 @@ pub async fn run_daemon_owned(
     tokio::select! {
         fatal = fatal_rx.recv() => {
             relay.quiesce_shutdown.close();
-            client_task.abort();
             Err(fatal.unwrap_or_else(|| anyhow::anyhow!("relay failure report was lost"))
                 .context("relay durable state became unwritable"))
         }

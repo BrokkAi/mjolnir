@@ -1013,9 +1013,10 @@ fn in_isolated_worker_exit_child(name: &str) -> bool {
 
 /// Observe a restarted worker that accepts the relay connection, answers
 /// readiness once, and then exits while its harness starts, leaving `refusal`
-/// as the harness startup failure in `worker-exit.json`.
+/// as the harness startup failure in `worker-exit.json` under `reason`.
 #[cfg(unix)]
 async fn observe_worker_that_exits_during_harness_startup(
+    reason: &str,
     refusal: &str,
 ) -> (Controller, anyhow::Error) {
     let directory = tempfile::tempdir().unwrap();
@@ -1026,7 +1027,7 @@ async fn observe_worker_that_exits_during_harness_startup(
     std::fs::write(
         root.join(mj_core::relay::WORKER_EXIT_FILE),
         serde_json::json!({
-            "reason": refusal,
+            "reason": reason,
             "harness_startup_failure": {"message": refusal},
         })
         .to_string(),
@@ -1099,7 +1100,9 @@ async fn a_restarted_worker_that_dies_during_harness_startup_reports_why() {
         return;
     }
     let _writer = crate::database::install_isolated_test_writer();
-    let (_, error) = observe_worker_that_exits_during_harness_startup(NO_NATIVE_HISTORY).await;
+    let (_, error) =
+        observe_worker_that_exits_during_harness_startup(NO_NATIVE_HISTORY, NO_NATIVE_HISTORY)
+            .await;
     // The transport died after the worker had answered, so it left no worker,
     // and the worker's own refusal leads the chain.
     assert!(
@@ -1113,10 +1116,10 @@ async fn a_restarted_worker_that_dies_during_harness_startup_reports_why() {
         failure.message.contains("has no native history"),
         "{failure}"
     );
+    // The recorded failure leads; the probe's account of the exit follows it.
+    assert_eq!(error.to_string(), NO_NATIVE_HISTORY);
     assert!(
-        error
-            .to_string()
-            .contains("the worker exited: Claude Code has no native history"),
+        format!("{error:#}").contains("the worker exited: Claude Code has no native history"),
         "{error:#}"
     );
 }
@@ -1132,7 +1135,8 @@ async fn repair_names_the_missing_native_history_a_dying_worker_recorded() {
     }
     let _writer = crate::database::install_isolated_test_writer();
     let (mut controller, error) =
-        observe_worker_that_exits_during_harness_startup(NO_NATIVE_HISTORY).await;
+        observe_worker_that_exits_during_harness_startup(NO_NATIVE_HISTORY, NO_NATIVE_HISTORY)
+            .await;
     let error = controller
         .settle_repair_failure(LATCH_RELAY_SESSION, error)
         .unwrap();
@@ -1163,7 +1167,8 @@ async fn repair_names_a_harness_startup_refusal_without_promising_a_retry() {
     }
     let _writer = crate::database::install_isolated_test_writer();
     let refusal = "select required ACP execution mode auto: auto mode unavailable for this model";
-    let (mut controller, error) = observe_worker_that_exits_during_harness_startup(refusal).await;
+    let (mut controller, error) =
+        observe_worker_that_exits_during_harness_startup(refusal, refusal).await;
     let error = controller
         .settle_repair_failure(LATCH_RELAY_SESSION, error)
         .unwrap();
@@ -1183,6 +1188,58 @@ async fn repair_names_a_harness_startup_refusal_without_promising_a_retry() {
     }
 }
 
+// Hard-won: #1786: the recorded harness failure was replaced by the exit reason, which can say something else.
+#[cfg(unix)]
+#[tokio::test]
+async fn repair_judges_the_recorded_failure_not_the_exit_reason_header() {
+    if !in_isolated_worker_exit_child(
+        "repair_judges_the_recorded_failure_not_the_exit_reason_header",
+    ) {
+        return;
+    }
+    let _writer = crate::database::install_isolated_test_writer();
+    // A full disk named by the recorded failure keeps the exit retryable even
+    // when the exit reason leads with something else.
+    let full_disk = "write the harness home: No space left on device (os error 28)";
+    let reason = format!("ACP cleanup also failed\n{full_disk}");
+    let (mut controller, error) =
+        observe_worker_that_exits_during_harness_startup(&reason, full_disk).await;
+    controller
+        .settle_repair_failure(LATCH_RELAY_SESSION, error)
+        .unwrap();
+    let last_error = crate::database::load_session_record(LATCH_RELAY_SESSION)
+        .unwrap()
+        .unwrap()
+        .last_error
+        .unwrap();
+    assert!(last_error.contains(full_disk), "{last_error}");
+    assert!(
+        last_error.ends_with("Retry Resume when the target is reachable."),
+        "{last_error}"
+    );
+
+    // A recorded instruction spread over lines survives whole, on one line,
+    // under an exit reason whose header and bridge stderr say otherwise.
+    let split = NO_NATIVE_HISTORY.replacen(". The session", ".\nThe session", 1);
+    let reason = format!("ACP cleanup also failed: No space left on device\n{split}");
+    let (mut controller, error) =
+        observe_worker_that_exits_during_harness_startup(&reason, &split).await;
+    let error = controller
+        .settle_repair_failure(LATCH_RELAY_SESSION, error)
+        .unwrap();
+    assert!(
+        super::super::resume::is_missing_native_history_error(&error),
+        "{error:#}"
+    );
+    let last_error = crate::database::load_session_record(LATCH_RELAY_SESSION)
+        .unwrap()
+        .unwrap()
+        .last_error
+        .unwrap();
+    assert_eq!(last_error, NO_NATIVE_HISTORY);
+    assert_eq!(format!("{error:#}"), NO_NATIVE_HISTORY);
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn repair_keeps_a_disk_full_harness_startup_exit_retryable() {
@@ -1191,7 +1248,8 @@ async fn repair_keeps_a_disk_full_harness_startup_exit_retryable() {
     }
     let _writer = crate::database::install_isolated_test_writer();
     let refusal = "write the harness home: No space left on device (os error 28)";
-    let (mut controller, error) = observe_worker_that_exits_during_harness_startup(refusal).await;
+    let (mut controller, error) =
+        observe_worker_that_exits_during_harness_startup(refusal, refusal).await;
     let error = controller
         .settle_repair_failure(LATCH_RELAY_SESSION, error)
         .unwrap();

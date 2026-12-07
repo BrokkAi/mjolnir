@@ -11,6 +11,9 @@ use mj_core::file_lock::FileLock;
 pub struct WorkerRootOwner {
     root: PathBuf,
     _file: FileLock,
+    /// Set once this run's exit record is written, so the first writer is
+    /// the only one: a later write would race a controller already reading it.
+    exit_recorded: std::sync::atomic::AtomicBool,
 }
 
 const PROBE_HOLD_ALLOWANCE: std::time::Duration = std::time::Duration::from_millis(250);
@@ -79,11 +82,36 @@ impl WorkerRootOwner {
         if mj_core::local_sockets::connect_unix_stream(&root.join("control.sock")).is_ok() {
             bail!("a worker is already running at {}", root.display());
         }
-        Ok(Self { root, _file: file })
+        Ok(Self::new(root, file))
+    }
+
+    fn new(root: PathBuf, file: FileLock) -> Self {
+        Self {
+            root,
+            _file: file,
+            exit_recorded: std::sync::atomic::AtomicBool::new(false),
+        }
     }
 
     pub fn root(&self) -> &Path {
         &self.root
+    }
+
+    /// Record `error` as this worker's exit, unless an exit was already
+    /// recorded. Returns whether this call wrote it.
+    pub fn record_exit_error(&self, error: &anyhow::Error) -> bool {
+        use std::sync::atomic::Ordering;
+        let first = !self.exit_recorded.swap(true, Ordering::AcqRel);
+        if first {
+            crate::exit_record::record_worker_error(&self.root, error);
+        }
+        first
+    }
+
+    /// Whether [`Self::record_exit_error`] has run.
+    pub fn exit_recorded(&self) -> bool {
+        self.exit_recorded
+            .load(std::sync::atomic::Ordering::Acquire)
     }
 
     /// The descriptor is inherited only by login re-exec, never by harnesses.
@@ -123,7 +151,7 @@ impl WorkerRootOwner {
         file.file()
             .try_lock()
             .context("retain inherited worker root ownership")?;
-        let owner = Self { root, _file: file };
+        let owner = Self::new(root, file);
         owner.set_reexec_inheritance(false)?;
         Ok(owner)
     }

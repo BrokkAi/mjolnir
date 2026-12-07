@@ -650,20 +650,24 @@ pub(in crate::controller) fn is_missing_native_history_error(error: &anyhow::Err
 }
 
 /// The harness startup refusal a worker recorded in `worker-exit.json`, when
-/// repeating the start would only repeat the refusal. A harness that failed to
-/// open for lack of space is not one: it restarts once space returns. Judged
-/// by the failure's own first line, because the rest of the exit reason can
-/// carry bridge stderr from an earlier, unrelated full disk.
+/// repeating the start would only repeat the refusal, with its text on one
+/// line. A harness that failed to open for lack of space is not one: it
+/// restarts once space returns. That is judged by the recorded failure itself,
+/// as `WorkerExitRecord::harness_failed_to_open` does, because the exit reason
+/// around it can carry bridge stderr from an earlier, unrelated full disk.
 fn harness_startup_refusal(
     error: &anyhow::Error,
 ) -> Option<(&mj_core::relay::WorkerHarnessStartupFailure, String)> {
     let failure = error.downcast_ref::<mj_core::relay::WorkerHarnessStartupFailure>()?;
-    let line = failure
+    let message = failure
         .message
         .lines()
         .map(str::trim)
-        .find(|line| !line.is_empty())?;
-    (!mj_core::targets::storage::reports_no_space(line)).then(|| (failure, line.to_owned()))
+        .filter(|line| !line.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    (!message.is_empty() && !mj_core::targets::storage::reports_no_space(&failure.message))
+        .then_some((failure, message))
 }
 
 /// The worker's own sentence for a refused harness start, without the relay

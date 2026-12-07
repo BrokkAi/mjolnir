@@ -394,30 +394,14 @@ enum WorkerCommand {
 }
 
 fn write_worker_exit_record(root: &Path, reason: &str) {
-    write_worker_exit_record_details(root, reason, None, None);
-}
-
-/// The exit record, plus the sentence a refusal wants the person who asked to
-/// read.
-///
-/// A worker refuses before it has a control socket, so this file is its only
-/// way to say anything. The controller lifts `refusal` back onto the error
-/// chain, which turns the failure into a 409 carrying this text instead of a
-/// generic 500.
-fn write_worker_exit_record_details(
-    root: &Path,
-    reason: &str,
-    refusal: Option<&str>,
-    startup_failure: Option<&mj_core::relay::WorkerHarnessStartupFailure>,
-) {
     if !root.is_dir() {
         return;
     }
     if let Err(error) = mj_worker::exit_record::write_with_recent_log(
         root,
         reason,
-        refusal,
-        startup_failure,
+        None,
+        None,
         &mj_core::logging::stderr_writer().recent_log(),
     ) {
         mj_core::diagnostic_stderr!("Mjolnir: could not write worker exit record: {error:#}");
@@ -717,7 +701,9 @@ fn main() -> Result<()> {
     }
     // The exit record is written before the runtime drops: dropping it closes
     // every control.sock client, and a controller that sees that close then
-    // reads this file, so it has to be on disk already.
+    // reads this file, so it has to be on disk already. Errors from the worker
+    // run itself are recorded by `run_daemon_owned` before it disconnects its
+    // clients; this covers the rest.
     let runtime = build_worker_runtime(&cli, exit_root.as_deref(), root_owner.as_ref());
     let (result, runtime) = match runtime {
         Ok(runtime) => (
@@ -726,17 +712,14 @@ fn main() -> Result<()> {
         ),
         Err(error) => (Err(error), None),
     };
-    if let Err(error) = &result
-        && error.downcast_ref::<ExportRefused>().is_none()
-    {
-        // Logged first so the exit record's recent log carries it.
-        tracing::error!(
-            error = format!("{error:#}"),
-            "Mjolnir worker exited with an error"
-        );
-    }
     if let Some(root) = &exit_root {
-        record_worker_exit(root, &result);
+        record_worker_exit(
+            root,
+            root_owner
+                .as_ref()
+                .is_some_and(WorkerRootOwner::exit_recorded),
+            &result,
+        );
     }
     drop(runtime);
     if let Err(error) = &result
@@ -756,24 +739,15 @@ fn main() -> Result<()> {
     result
 }
 
-/// Write the worker's exit record for `result`. An `ExportRefused` is a
-/// precondition the caller can fix and has its own exit path, so it leaves no
-/// record.
-fn record_worker_exit(root: &Path, result: &Result<()>) {
+/// Write the worker's exit record for `result`, unless one was already
+/// written. An `ExportRefused` is a precondition the caller can fix and has
+/// its own exit path, so it leaves no record.
+fn record_worker_exit(root: &Path, already_recorded: bool, result: &Result<()>) {
     match result {
+        _ if already_recorded => {}
         Ok(()) => write_worker_exit_record(root, "worker stopped"),
-        Err(error) if error.downcast_ref::<ExportRefused>().is_some() => {}
-        Err(error) => {
-            let refusal = mj_core::refusal::Refusal::of(error);
-            let startup_failure =
-                error.downcast_ref::<mj_core::relay::WorkerHarnessStartupFailure>();
-            write_worker_exit_record_details(
-                root,
-                &mj_worker::acp::worker_exit_reason(error),
-                refusal.as_ref().map(mj_core::refusal::Refusal::message),
-                startup_failure,
-            );
-        }
+        Err(error) if error.is::<ExportRefused>() => {}
+        Err(error) => mj_worker::exit_record::record_worker_error(root, error),
     }
 }
 

@@ -604,3 +604,106 @@ for line in sys.stdin:
         assert!(!methods.contains("session/prompt"), "{methods}");
     }
 }
+
+// Hard-won: #1786: a worker closed its control connections before writing the exit record that explained why.
+#[test]
+fn a_client_that_sees_the_worker_close_finds_its_exit_record_already_written() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("worker");
+    let home = temp.path().join("harness-home");
+    std::fs::create_dir(&home).unwrap();
+    let release = temp.path().join("release-refusal");
+    let script = temp.path().join("bridge.py");
+    // The bridge refuses the seeded model only once the test has connected,
+    // so the refusal happens while a client is attached.
+    std::fs::write(
+        &script,
+        r#"import json, os, sys, time
+for line in sys.stdin:
+    request = json.loads(line)
+    method = request["method"]
+    if "id" not in request:
+        continue
+    response = {"jsonrpc": "2.0", "id": request["id"]}
+    if method == "initialize":
+        response["result"] = {"protocolVersion": 1}
+    elif method == "session/new":
+        response["result"] = {"sessionId": "test", "modes": {
+            "currentModeId": "agent", "availableModes": [{"id": "agent", "name": "Agent"}]},
+            "configOptions": [
+            {"id": "model", "name": "Model", "type": "select", "currentValue": "default",
+             "options": [{"value": "default", "name": "Default"},
+                         {"value": "selected", "name": "Selected"}]}]}
+    elif method == "session/set_config_option":
+        while not os.path.exists(sys.argv[1]):
+            time.sleep(0.01)
+        response["error"] = {"code": -32603, "message": "selected model refused"}
+    else:
+        response["result"] = {}
+    print(json.dumps(response), flush=True)
+"#,
+    )
+    .unwrap();
+    let config = temp.path().join("launch.json");
+    let launch = serde_json::json!({
+        "session_id": SESSION_ID, "harness": "codex",
+        "bridge_command": "python3", "bridge_args": [script, release],
+        "environment": {}, "target_environment": {"MJ_INSTANCE": "qa-exit-record-before-eof"},
+        "cwd": temp.path(), "execution_policy": "configured_approvals",
+        "harness_home": home,
+        "initial_commands": [
+            {"command_id": "seed-model", "command": RelayCommand::SetConfig {
+                key: "model".into(), value: "selected".into()
+            }},
+            {"command_id": "seed-brief", "command": RelayCommand::Prompt {
+                prompt: vec![ContentBlock::Text(TextContent::new("do the work"))]
+            }}
+        ]
+    });
+    std::fs::write(&config, serde_json::to_vec(&launch).unwrap()).unwrap();
+
+    let mut worker = std::process::Command::new(env!("CARGO_BIN_EXE_mj-worker"))
+        .args(["worker", "run", "--root"])
+        .arg(&root)
+        .arg("--config")
+        .arg(&config)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let deadline = Instant::now() + IO_TIMEOUT;
+    let mut client = loop {
+        match std::os::unix::net::UnixStream::connect(root.join("control.sock")) {
+            Ok(stream) => break stream,
+            Err(error) => {
+                assert!(Instant::now() < deadline, "no control socket: {error}");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+    };
+    client.set_read_timeout(Some(IO_TIMEOUT)).unwrap();
+    std::fs::write(&release, b"").unwrap();
+
+    // The worker never writes to this client, so the first read returns when
+    // the worker closes the connection. Nothing may be awaited after that.
+    let mut byte = [0_u8; 1];
+    let closed = std::io::Read::read(&mut client, &mut byte);
+    let record = std::fs::read(root.join(mj_core::relay::WORKER_EXIT_FILE));
+    let _ = worker.kill();
+    let _ = worker.wait();
+    assert!(
+        matches!(closed, Ok(0))
+            || closed
+                .as_ref()
+                .is_err_and(|error| error.kind() == std::io::ErrorKind::ConnectionReset),
+        "the worker did not close its client: {closed:?}"
+    );
+    let record: serde_json::Value = serde_json::from_slice(&record.unwrap()).unwrap();
+    assert!(
+        record["harness_startup_failure"]["message"]
+            .as_str()
+            .is_some_and(|message| message.contains("selected model refused")),
+        "the client saw the close before the exit record: {record}"
+    );
+}
