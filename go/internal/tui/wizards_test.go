@@ -5904,7 +5904,7 @@ func moveRecoveryReviewShowsCheckpointTime(t *testing.T) {
 	dashboard := dashboardWithSession(runningSession())
 	requestID := openMoveReview(t, dashboard)
 	preparation := movePreparation()
-	preparation.MarkSourceRecovery(core.MoveRecoveryNotice{CreatedAt: "2026-12-04T12:00:00Z", LiveCheckpoint: true}, "mirror:1")
+	preparation.SourceRecovery = &core.MoveRecoveryNotice{CreatedAt: "2026-12-04T12:00:00Z", LiveCheckpoint: true}
 	if !dashboard.ApplyMovePreparation(requestID, preparation) {
 		t.Fatal("the preparation was not applied")
 	}

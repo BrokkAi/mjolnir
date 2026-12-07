@@ -1553,6 +1553,15 @@ func moveSession(ctx context.Context, args moveArgs) error {
 		}
 		return fmt.Errorf("prepare move: %w", withClearResourcesHint(err, sizedByFlags))
 	}
+	if hint, ok := preparation.RecoveryHint(); ok {
+		if args.json {
+			outcome := moveErrorOutcome(&preparation, hint)
+			if printErr := printMoveJSON(&outcome); printErr != nil {
+				return printErr
+			}
+		}
+		return errors.New(hint)
+	}
 	if args.dryRun {
 		if args.json {
 			encoded, err := core.SerdeJSONPretty(preparation)
@@ -1633,13 +1642,6 @@ func moveSession(ctx context.Context, args moveArgs) error {
 		queue = &chosen
 	}
 
-	if recovery := preparation.SourceRecovery; !args.json && recovery != nil {
-		kind := "checkpoint archive"
-		if recovery.LiveCheckpoint {
-			kind = "live checkpoint"
-		}
-		fmt.Fprintf(os.Stderr, "Source host is gone. Restore from the %s taken at %s; later work is not included.\n", kind, recovery.CreatedAt)
-	}
 	printMoveConversion(&preparation)
 	if !args.json {
 		printMoveDestinationSize(&preparation)

@@ -894,7 +894,7 @@ func renderReviewWizard(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboa
 			warning,
 		))
 	}
-	if moving && view.activeInterruption {
+	if moving && view.activeInterruption && view.preparationError == nil {
 		interruption := "Active work will be interrupted; the session is restored into a fresh environment."
 		if view.inPlaceMove {
 			interruption = "Active work will be interrupted; the session keeps its environment."
@@ -919,7 +919,7 @@ func renderReviewWizard(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboa
 		} else if view.preparationError != nil {
 			lines = append(lines,
 				blank,
-				chat.StyledLine("Move preparation failed: "+*view.preparationError, errorStyle),
+				chat.StyledLine(*view.preparationError, errorStyle),
 				blank,
 				chat.StyledLine("Press Retry to check the destination again.", mutedForeground),
 			)

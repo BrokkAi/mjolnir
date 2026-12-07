@@ -6,7 +6,6 @@ package core
 
 import (
 	"bytes"
-	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -492,16 +491,23 @@ func (n *MoveRecoveryNotice) UnmarshalJSON(data []byte) error {
 	return stateDecodeStrict(data, (*plain)(n))
 }
 
-// MarkSourceRecovery binds confirmation to the exact recovery copy selected
-// by Resume.
-func (p *MovePreparation) MarkSourceRecovery(notice MoveRecoveryNotice, identity string) {
-	identityHash := sha256.Sum256([]byte(identity))
-	p.Fingerprint = fmt.Sprintf("%s:source-recovery:%s", p.Fingerprint, LowerHex(identityHash[:]))
-	p.SourceRecovery = &notice
-	p.SourceUnavailable = true
-	p.ContainerUpgrade = nil
-	p.Active = false
-	p.InPlace = false
+// RecoveryHint explains how to recover a session whose source host is gone;
+// false when the source is not.
+func (p *MovePreparation) RecoveryHint() (string, bool) {
+	recovery := p.SourceRecovery
+	if recovery == nil {
+		return "", false
+	}
+	kind := "checkpoint archive"
+	if recovery.LiveCheckpoint {
+		kind = "live checkpoint"
+	}
+	target := p.SourceTargetTemplateID
+	if p.Selection.TargetTemplateID != nil {
+		target = *p.Selection.TargetTemplateID
+	}
+	return fmt.Sprintf("Source host is gone. Resume will restore from the %s taken at %s; later work is not included. Run `mj resume %s --target %s`.",
+		kind, recovery.CreatedAt, p.Selection.SessionID, target), true
 }
 
 // SkipKeepSize is one skipped `.mj/keep/` path and its size in bytes,
