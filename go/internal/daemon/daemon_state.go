@@ -356,7 +356,7 @@ func (r *RuntimeState) childReview(ctx context.Context, childID string) childRev
 		}
 		return childReviewClosed
 	}
-	var unknown *reviewhost.OpenReviewUnknown
+	var unknown reviewhost.OpenReviewUnknown
 	if !errors.As(err, &unknown) {
 		// Not an answer the host can give: treat the review as undecided.
 		slog.Warn("could not ask the review host whether the child's review is open", "child_session_id", childID, "error", err)
@@ -2222,4 +2222,18 @@ func runRoleSyncRequest(path string, owner *controller.Mutex[runtimeStateOwner],
 		}
 		request.ack.Send(outcome)
 	}
+}
+
+// goLogged runs work on its own goroutine, as Rust's `spawn` does, and logs a
+// panic instead of losing it: nothing joins these tasks, so a failure that
+// is not reported here is not reported at all.
+func goLogged(what string, work func()) {
+	go func() {
+		defer func() {
+			if recovered := recover(); recovered != nil {
+				slog.Error("a background task panicked", "task", what, "panic", recovered, "stack", string(debug.Stack()))
+			}
+		}()
+		work()
+	}()
 }
