@@ -68,7 +68,28 @@ type SetupOperations interface {
 //	/setup/profiles/rename => POST rename_profile
 //	/setup/targets/rename => POST rename_target
 func setupRoutes() *Router {
-	panic("unported: mj-server/src/server/api/terminal_operations/setup.rs routes")
+	return NewRouter().
+		Route(http.MethodGet, "/setup/configuration", setupConfig).
+		Route(http.MethodGet, "/setup/first-run/due", firstRunSetupDue).
+		Route(http.MethodPost, "/setup/first-run", runFirstRunSetup).
+		Route(http.MethodPost, "/setup/doctor", runDoctor).
+		Route(http.MethodPost, "/setup/save", saveSetup).
+		Route(http.MethodGet, "/terminal/api-credential", apiCredential).
+		Route(http.MethodGet, "/terminal/web-viewer/access", webAccess).
+		Route(http.MethodPost, "/terminal/web-viewer/recover", recoverWebViewer).
+		Route(http.MethodGet, "/terminal/web-viewer/listeners", inspectWebListener).
+		Route(http.MethodPost, "/terminal/spinner-style", saveSpinnerStyle).
+		Route(http.MethodPost, "/terminal/quota/preferences", setQuotaPreferences).
+		Route(http.MethodPost, "/terminal/quota/preferred", setQuotaPreferred).
+		Route(http.MethodPost, "/terminal/availability/check", checkAvailability).
+		Route(http.MethodGet, "/terminal/capacity", hostCapacity).
+		Route(http.MethodPost, "/terminal/capacity/refresh", refreshCapacity).
+		Route(http.MethodPost, "/terminal/quota/refresh", refreshQuota).
+		Route(http.MethodPost, "/terminal/quota/probe", probeQuotaProfiles).
+		Route(http.MethodPost, "/terminal/subagent-options", setupSubagentOptions).
+		Route(http.MethodPost, "/terminal/profile-capabilities/warm", warmProfileCapabilities).
+		Route(http.MethodPost, "/setup/profiles/rename", renameProfile).
+		Route(http.MethodPost, "/setup/targets/rename", renameTarget)
 }
 
 // Each handler is `Json<Request>` in, `Json<Reply>` out.

@@ -173,16 +173,19 @@ func TurnReviewDriverRestore(snapshot core.ReviewDriverSnapshot) (*TurnReviewDri
 			return nil, errors.New("review snapshot verdict disagrees with its completed slots")
 		}
 	}
+	// Rust's `restore` takes the snapshot by value, so the driver edits its own
+	// copy of the roles in place; a snapshot the host keeps (the one a failed
+	// outcome save rolls back to) must not change with it.
 	driver := &TurnReviewDriver{
 		reviewID:       snapshot.ReviewID,
 		seed:           snapshot.Seed,
 		phase:          snapshot.Phase,
 		lastVerdict:    snapshot.LastVerdict,
-		deltas:         snapshot.Deltas,
-		roles:          snapshot.Roles,
+		deltas:         slices.Clone(snapshot.Deltas),
+		roles:          slices.Clone(snapshot.Roles),
 		sequence:       snapshot.Sequence,
 		briefWriter:    snapshot.BriefWriter,
-		replayRequests: snapshot.ReplayRequests,
+		replayRequests: slices.Clone(snapshot.ReplayRequests),
 	}
 	if _, ok := driver.phase.(core.TurnReviewPhaseRunning); ok {
 		driver.phase = core.TurnReviewPhaseRunning{Roles: driver.roleStatuses()}
