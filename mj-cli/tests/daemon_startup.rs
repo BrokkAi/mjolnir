@@ -539,6 +539,15 @@ fn wait_for_daemon_exit_test(mut ready: impl FnMut() -> bool, failure: &str) {
         std::thread::sleep(Duration::from_millis(20));
     }
 }
+#[cfg(unix)]
+fn wait_for_manual_daemon_ready(mut ready: impl FnMut() -> bool, failure: &str) {
+    use std::time::{Duration, Instant};
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !ready() {
+        assert!(Instant::now() < deadline, "{failure}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
 
 #[cfg(unix)]
 fn daemon_diagnostic_log(data: &std::path::Path, pid: u32) -> std::path::PathBuf {
@@ -825,7 +834,7 @@ fn daemon_startup_without_launch_id_keeps_manual_launch_compatible() {
         .stderr(Stdio::null())
         .spawn()
         .unwrap();
-    wait_for_daemon_exit_test(
+    wait_for_manual_daemon_ready(
         || data.join("daemon.json").exists(),
         "manual daemon did not publish metadata",
     );
@@ -936,7 +945,7 @@ fn daemon_stop_ignores_a_predecessors_sidecar_for_a_manual_daemon() {
         .stderr(Stdio::null())
         .spawn()
         .unwrap();
-    wait_for_daemon_exit_test(
+    wait_for_manual_daemon_ready(
         || layout.daemon_json().exists(),
         "manual daemon did not publish metadata",
     );
