@@ -11,11 +11,30 @@ package server
 import (
 	"context"
 	"net/http"
+
+	"github.com/BrokkAi/mjolnir/go/internal/client"
 )
 
 // requestUI is `POST /api/v1/ui/requests`. Extractors:
 // Json<client.UiRequestBody>; it answers a client.UiRequestReceipt, or the
 // refusal the backend gives as an ApiFailure.
 func requestUI(ctx context.Context, state *serverState, r *http.Request) (*Response, error) {
-	panic("unported: mj-server/src/server/api/ui.rs request_ui")
+	body, err := ExtractJSON[client.UiRequestBody](r, false)
+	if err != nil {
+		return nil, err
+	}
+	backend, err := backend(state)
+	if err != nil {
+		return nil, err
+	}
+	receipt, refusal := backend.RequestUI(body)
+	switch refusal := refusal.(type) {
+	case nil:
+		return JSONResponse(http.StatusOK, receipt), nil
+	case client.UiRequestRefusalInvalid:
+		return nil, ApiFailureBadRequest(refusal.String())
+	default:
+		// UiRequestRefusalNoDashboard: nobody is looking.
+		return nil, ApiFailureConflict(refusal.String())
+	}
 }
