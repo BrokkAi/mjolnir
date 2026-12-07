@@ -2413,7 +2413,7 @@ pub async fn deliver_submit(
             operation = "submit",
             %command_id,
             retryable = !is_final_rejection(error),
-            error = %error,
+            error = %format_args!("{error:#}"),
             "relay command submission failed"
         );
     }
@@ -2505,6 +2505,17 @@ impl std::fmt::Display for SubmissionFenced {
 
 impl std::error::Error for SubmissionFenced {}
 
+#[derive(Debug)]
+pub(super) struct SubmissionCheckFailed;
+
+impl std::fmt::Display for SubmissionCheckFailed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("actor submission check failed")
+    }
+}
+
+impl std::error::Error for SubmissionCheckFailed {}
+
 /// Mailbox admission declined before sending. The text is the reason the
 /// outbox logs while the event waits.
 #[derive(Debug)]
@@ -2522,6 +2533,7 @@ pub(super) fn submission_drops_connection(error: &anyhow::Error) -> bool {
     !is_final_rejection(error)
         && error.downcast_ref::<MailboxAdmissionDeferred>().is_none()
         && error.downcast_ref::<SubmissionFenced>().is_none()
+        && error.downcast_ref::<SubmissionCheckFailed>().is_none()
 }
 
 pub fn is_submission_fenced(error: &anyhow::Error) -> bool {
@@ -2672,6 +2684,7 @@ pub async fn submit_actor_command(
             {
                 Ok(snapshot) => snapshot,
                 Err(error) => {
+                    let error = error.context(SubmissionCheckFailed);
                     return Err(if attempt == 1 {
                         error.context(NotSent)
                     } else {

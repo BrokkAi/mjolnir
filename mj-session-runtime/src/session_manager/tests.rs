@@ -4574,6 +4574,79 @@ async fn broken_delegation_transport_preserves_worker_control_and_idle_reservati
 
 #[cfg(unix)]
 #[tokio::test]
+async fn actor_submission_check_failure_keeps_connection() {
+    const CHILD: &str = "MJ_TEST_ACTOR_SUBMISSION_CHECK_FAILURE";
+    if std::env::var_os(CHILD).is_none() {
+        run_in_isolated_child(CHILD, "actor_submission_check_failure_keeps_connection");
+        return;
+    }
+    for not_sent in [false, true] {
+        let error = anyhow::anyhow!("lookup failed").context(actor::SubmissionCheckFailed);
+        let error = if not_sent {
+            error.context(actor::NotSent)
+        } else {
+            error
+        };
+        assert!(!actor::submission_drops_connection(&error));
+    }
+    let _writer = crate::database::install_isolated_test_writer();
+    register_leased_relay_session();
+    let root = tempfile::tempdir().unwrap();
+    let relay = Arc::new(Mutex::new(
+        mj_worker::relay::DurableRelay::open(root.path(), LEASED_RELAY_SESSION, "test").unwrap(),
+    ));
+    let target = leased_relay_target(root.path());
+    let (client, peer) = relay_ack_race_peer(relay.clone(), None);
+    let mut connection = Some(
+        StandaloneSession::connect_inner(&target, Some(client), None)
+            .await
+            .unwrap(),
+    );
+    let before = relay.lock().unwrap().latest_ordinal();
+    let event = mj_core::mailbox::MailboxEvent {
+        key: "missing-event".into(),
+        source: "test".into(),
+        wake: false,
+        created_at_ms: 1,
+        body: mj_core::mailbox::MailboxEventBody::PlainText {
+            text: "not sent".into(),
+        },
+    };
+    let (updates, _receiver) = coalesced_update_channel();
+    let (view, _) = watch::channel(ManagedSessionView::default());
+    let (reply, result) = oneshot::channel();
+    let mut repair_waiting = None;
+    actor::deliver_submit(
+        &target,
+        &mut connection,
+        DeferredSubmit {
+            queued_at: Instant::now(),
+            command_id: "missing-event".into(),
+            command: RelayCommand::DeliverMailboxEvent { event },
+            reply,
+        },
+        &view,
+        &updates,
+        &mut repair_waiting,
+    )
+    .await;
+    let failure = result.await.unwrap().unwrap_err();
+    assert!(!failure.unconfirmed && !failure.submission_fenced);
+    assert!(
+        failure
+            .message
+            .contains("the command was not sent to the worker")
+    );
+    assert!(failure.message.contains("actor submission check failed"));
+    assert!(connection.is_some());
+    assert_eq!(relay.lock().unwrap().latest_ordinal(), before);
+    drop(connection);
+    peer.abort();
+    let _ = peer.await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
 async fn actor_retry_fenced_after_reconnect_keeps_connection() {
     const CHILD: &str = "MJ_TEST_RETRY_RECONNECT_FENCE";
     if std::env::var_os(CHILD).is_none() {
