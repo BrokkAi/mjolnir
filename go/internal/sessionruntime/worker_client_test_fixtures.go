@@ -7,7 +7,16 @@
 
 package sessionruntime
 
-import "github.com/BrokkAi/mjolnir/go/internal/core"
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strconv"
+
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/targets"
+)
 
 const SessionID = "018f9dd2-a3b4-7c8d-9000-123456789abc"
 
@@ -15,7 +24,19 @@ const SessionID = "018f9dd2-a3b4-7c8d-9000-123456789abc"
 //
 // The command only fails if run; tests that collect skills never run it.
 func SkillsSyncTarget(profileHome string) core.CredentialSyncTarget {
-	panic("unported: mj-session-runtime/src/worker_client/test_fixtures.rs skills_sync_target")
+	return core.CredentialSyncTarget{
+		SessionID:          SessionID,
+		ProfileID:          "work",
+		Harness:            core.HarnessKindClaude,
+		ProfileHome:        profileHome,
+		SkillSources:       core.SkillSourcesForHome(profileHome),
+		AwsCredentials:     nil,
+		SkipsLoginFileSync: false,
+		SyncGithubToken:    false,
+		Github:             core.DefaultGithubConfig(),
+		SkillsScope:        core.SkillsScopeLocalhost,
+		Spec:               core.NewCommandSpec("sh", []string{"-c", "exit 1"}),
+	}
 }
 
 // AwsSyncRelay plays a worker that keeps, in the directory named by its third
@@ -126,23 +147,84 @@ for line in sys.stdin:
 // role, whose GitHub token comes from tokenFile and whose skills come from
 // home.
 func AwsSyncSession(home string, root string, tokenFile string, awsCli string) core.CredentialSyncTarget {
-	panic("unported: mj-session-runtime/src/worker_client/test_fixtures.rs aws_sync_session")
+	return AwsSyncSessionNamed(home, root, tokenFile, awsCli, SessionID, nil)
 }
 
 // AwsSyncSessionNamed is AwsSyncSession for a named session, whose worker may
 // wait for a file before answering about its AWS credentials (nil: it does not
 // wait).
 func AwsSyncSessionNamed(home string, root string, tokenFile string, awsCli string, sessionID string, workerWaitsFor *string) core.CredentialSyncTarget {
-	panic("unported: mj-session-runtime/src/worker_client/test_fixtures.rs aws_sync_session_named")
+	if err := os.MkdirAll(filepath.Join(home, "skills/review"), 0o755); err != nil {
+		panic(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, "skills/review/SKILL.md"), []byte("review"), 0o644); err != nil {
+		panic(err)
+	}
+	// Staged, as launch does, under the profile the host environment names.
+	if err := os.WriteFile(filepath.Join(root, "aws-config"), []byte("[profile bedrock]\ncredential_process = cat aws\n"), 0o644); err != nil {
+		panic(err)
+	}
+	target := SkillsSyncTarget(home)
+	target.SessionID = sessionID
+	target.SkipsLoginFileSync = true
+	target.SyncGithubToken = true
+	target.Github = core.DefaultGithubConfig()
+	target.Github.SessionTokenPath = &tokenFile
+	target.SkillsScope = core.SkillsScopeIsolated
+	arguments := []string{"-u", "-c", AwsSyncRelay, strconv.FormatUint(uint64(core.RelayProtocolVersion), 10), sessionID, root}
+	if workerWaitsFor != nil {
+		arguments = append(arguments, *workerWaitsFor)
+	}
+	target.Spec = core.NewCommandSpec("python3", arguments).WithPurpose("AWS sync test relay")
+	role := RoleConfig()
+	target.AwsCredentials = &core.AwsCredentialSource{
+		Environment: map[string]string{
+			"PATH":        awsCli,
+			"AWS_PROFILE": "bedrock",
+		},
+		Role:  &role,
+		Mints: true,
+	}
+	return target
 }
 
 // RoleConfig is the role the AWS sync tests configure.
 func RoleConfig() core.AwsRoleConfig {
-	panic("unported: mj-session-runtime/src/worker_client/test_fixtures.rs role_config")
+	return core.AwsRoleConfig{
+		RoleARN:           "arn:aws:iam::123456789012:role/mj-bedrock",
+		SessionPolicy:     nil,
+		SessionPolicyARNs: []string{},
+		DurationSeconds:   nil,
+		SourceIdentity:    false,
+	}
 }
 
 // GrantingAwsCli is an `aws` that answers every `sts assume-role` with the
 // recorded output, expiring far in the future.
 func GrantingAwsCli(dir string) string {
-	panic("unported: mj-session-runtime/src/worker_client/test_fixtures.rs granting_aws_cli")
+	bin := filepath.Join(dir, "granting-bin")
+	if err := os.Mkdir(bin, 0o755); err != nil {
+		panic(err)
+	}
+	var recorded map[string]any
+	if err := json.Unmarshal([]byte(targets.TestFixturesAssumeRole), &recorded); err != nil {
+		panic(err)
+	}
+	recorded["Credentials"].(map[string]any)["Expiration"] = "2099-01-01T00:00:00+00:00"
+	encoded, err := core.SerdeJSON(recorded)
+	if err != nil {
+		panic(err)
+	}
+	output := filepath.Join(dir, "granted.json")
+	if err := os.WriteFile(output, encoded, 0o644); err != nil {
+		panic(err)
+	}
+	aws := filepath.Join(bin, "aws")
+	if err := os.WriteFile(aws, []byte(fmt.Sprintf("#!/bin/sh\nexec /bin/cat %s\n", output)), 0o644); err != nil {
+		panic(err)
+	}
+	if err := os.Chmod(aws, 0o700); err != nil {
+		panic(err)
+	}
+	return bin
 }
