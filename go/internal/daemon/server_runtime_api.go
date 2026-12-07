@@ -1,0 +1,1886 @@
+// Port of mj-daemon/src/server_runtime/api.rs.
+
+// The daemon half of the documented HTTP API.
+//
+// `server::api` serves the `/api/v1` routes against the
+// [`SubagentBackend`](crate::server::api::SubagentBackend) trait, so its
+// route tests can use a fake. This module is the daemon's implementation.
+//
+// Every database read runs on `spawn_blocking`: the web server's handlers run
+// on the async runtime, and a synchronous SQLite read on that thread would
+// stall unrelated requests.
+
+package daemon
+
+import (
+	"context"
+	"sync/atomic"
+	"time"
+
+	"github.com/BrokkAi/acp-go/schema"
+	"github.com/BrokkAi/mjolnir/go/internal/accounts"
+	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
+	"github.com/BrokkAi/mjolnir/go/internal/client"
+	"github.com/BrokkAi/mjolnir/go/internal/controller"
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/profilecatalog"
+	"github.com/BrokkAi/mjolnir/go/internal/server"
+	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
+	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
+	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/targets"
+)
+
+type delegationQueueConnecting struct{}
+
+// Rust: `Display::fmt`.
+func (d *delegationQueueConnecting) Error() string {
+	panic("unported: mj-daemon/src/server_runtime/api.rs DelegationQueueConnecting::fmt")
+}
+
+// Legacy constructor input. Startup state now comes from the durable owner;
+// retain the argument so existing backend callers do not need a second path.
+type SessionStateSource = func(string) (core.SessionState, bool)
+
+// What the export operations need from the daemon beyond a session's live
+// actor: the durable record, and a checkpoint on demand.
+//
+// It is a trait rather than the daemon runtime itself so the backend can be
+// built in a test without one. Startup admission and status also go through
+// this runtime, keeping their durable owner shared by every control surface.
+type ExportRuntime interface {
+	// (Rust provides a default body.)
+	RecordSupervisorCheckin(sessionID string)
+	// (Rust provides a default body.)
+	SubmitHumanPrompt(ctx context.Context, handle *client.SessionHandle, commandID string, prompt []schema.ContentBlock, historyText *string) (uint64, error)
+	// (Rust provides a default body.)
+	CheckpointForExport(ctx context.Context, record core.SessionRecord) (core.SessionRecord, *checkpoint.TransientArchive, error)
+	// (Rust provides a default body.)
+	SubscribeGithub(ctx context.Context, session string, target string, requestedAtMs int64) (any, error)
+	// Fetch `path` of `session` into `parent` entirely on one remote SSH host,
+	// when both sessions run there. `Ok(None)` means they do not, so the caller
+	// moves the payload through the daemon. On success: the destination
+	// worker's `store-fetch` output.
+	// (Rust provides a default body.)
+	TryFetchSameHost(ctx context.Context, parent string, session string, path string) ([]byte, bool, error)
+	// (Rust provides a default body.)
+	DashboardBackend() (server.DashboardBackend, bool)
+	// (Rust provides a default body.)
+	StopViewerBackgroundTask(ctx context.Context, sessionID string, backgroundTaskID string) error
+	// (Rust provides a default body.)
+	PurgeUntracked(ctx context.Context, request server.PurgeUntrackedRequest, cancelled *atomic.Bool) (server.PurgeUntrackedResponse, error)
+	// (Rust provides a default body.)
+	ResolveSuspendBlockers(ctx context.Context, sessionID string) (core.ResolveSuspendBlockersResponse, error)
+	// (Rust provides a default body.)
+	SuspendPreflight(ctx context.Context, sessionID string, dryRun bool, withoutCheckpoint bool, historyOnly bool) (core.SuspendPreflight, error)
+	// (Rust provides a default body.)
+	PreviewContainerUpgrade(ctx context.Context, sessionID string) (core.ContainerUpgradePreview, error)
+	// (Rust provides a default body.)
+	SetContainerSettings(ctx context.Context, sessionID string, settings core.ContainerSettingsChange) (core.ContainerUpgradePreview, bool, error)
+	// (Rust provides a default body.)
+	ProjectCatalog(ctx context.Context, refresh bool, retry bool) (core.ProjectCatalogView, error)
+	// (Rust provides a default body.)
+	PrepareMove(ctx context.Context, selection core.MoveSelection) (core.MovePreparation, error)
+	// (Rust provides a default body.)
+	CreateViewerBundle(ctx context.Context, source string, exactSources *[]string, discovered bool) (controller.QuickBundleCreation, error)
+	// (Rust provides a default body.)
+	PushNotice(sessionID string, message string)
+	// (Rust provides a default body.)
+	WorkspaceAdmission(ctx context.Context, sessionID string, cancelled *atomic.Bool) (core.SessionAdmission, error)
+	// (Rust provides a default body.)
+	RequestReview(ctx context.Context, sessionID string, paths []string) (any, error)
+	// (Rust provides a default body.)
+	OverrideReview(ctx context.Context, sessionID string, path *string, overrides []core.ReviewOverride) (any, error)
+	// (Rust provides a default body.)
+	SetReviewBaseline(ctx context.Context, sessionID string, commit string, path *string) (any, error)
+	// (Rust provides a default body.)
+	SubagentConfig() core.SubagentConfig
+	// (Rust provides a default body.)
+	QuotaTelemetry() accounts.QuotaTelemetrySnapshot
+	// (Rust provides a default body.)
+	PublishedQuotaProjections() []core.ProfileQuotaProjection
+	// (Rust provides a default body.)
+	QuotaTelemetryStore() accounts.QuotaTelemetryStore
+	// (Rust provides a default body.)
+	PowerRanking() accounts.PowerRankingSnapshot
+	// (Rust provides a default body.)
+	RecordPlacement(profileID string, category string)
+	// Whether a child is still waiting for its review's verdict. A child's
+	// handback or ended turn is not final while it is.
+	// (Rust provides a default body.)
+	ChildReview(ctx context.Context, childSessionID string) childReview
+	// (Rust provides a default body.)
+	QueueStartup(ctx context.Context, sessionID string, groupID string, followup store.StartFollowup) error
+	// Hold one peer message until `session_id` finishes starting. The default
+	// has no startup queue, so a backend that can deliver the message now
+	// must override this.
+	// (Rust provides a default body.)
+	QueueStartupSessionMessage(ctx context.Context, sessionID string, message queuedSessionMessage) error
+	// (Rust provides a default body.)
+	StartupStatus(ctx context.Context, sessionID string) (sessionruntime.StartStatus, error)
+	// (Rust provides a default body.)
+	StartupContext(ctx context.Context, sessionID string) (*string, sessionruntime.StartStatus, error)
+	// (Rust provides a default body.)
+	DismissStartupStatus(ctx context.Context, sessionID string, groupID *string) error
+	// (Rust provides a default body.)
+	CancelStartup(ctx context.Context, sessionID string) error
+	// The in-memory record for a session, or `None` when the daemon holds
+	// none.
+	SessionRecord(sessionID string) (core.SessionRecord, bool)
+	// (Rust provides a default body.)
+	RuntimeProjection() (client.RuntimeProjection, bool, error)
+	// Whether a close the daemon admitted is still running for this session.
+	//
+	// The record alone cannot answer this: a close cancels the previous owner
+	// of the session before it writes `Closing`, so between admission and that
+	// write the record still says whatever it said. A backend without a daemon
+	// has no close in flight.
+	// (Rust provides a default body.)
+	CloseIsRequested(sessionID string) bool
+	// (Rust provides a default body.)
+	WorkspaceSession(ctx context.Context, sessionID string) (sessionruntime.ManagedSessionHandle, error)
+	// (Rust provides a default body.)
+	SpawnSubagent(ctx context.Context, request sessiontypes.RegisterSubagentRequest) (core.SubagentRecord, error)
+	// (Rust provides a default body.)
+	SpawnOrchestrator(ctx context.Context, parent string, request core.SubagentToolRequest, prepared *store.PreparedDelegation) (core.SubagentRecord, error)
+	// (Rust provides a default body.)
+	CloseOrchestrator(ctx context.Context, sessionID string) (any, error)
+	// (Rust provides a default body.)
+	CloseSubagentRequest(ctx context.Context, sessionID string, parent string, request string) error
+	// (Rust provides a default body.)
+	CloseSubagent(ctx context.Context, sessionID string) error
+	// Whether a park of this child is still running. A backend without a
+	// daemon parks nothing.
+	// (Rust provides a default body.)
+	SubagentParkRunning(sessionID string) bool
+	// (Rust provides a default body.)
+	ChildParkSnapshot(sessionID string) (*core.SessionRecord, bool)
+	// Stop an idle child's worker and keep everything else, once its parent
+	// has been told its turn ended (#1161).
+	// (Rust provides a default body.)
+	ParkSubagent(ctx context.Context, sessionID string) (controller.ParkOutcome, error)
+	// Start a parked child's worker again. A child that is not parked needs
+	// nothing.
+	// (Rust provides a default body.)
+	UnparkSubagent(ctx context.Context, sessionID string) error
+	// Refresh the daemon's shared workspace feed before a new workspace is
+	// returned to callers. Test backends without a daemon have no feed.
+	// (Rust provides a default body.)
+	RefreshWorkspaces(ctx context.Context) error
+	// (Rust provides a default body.)
+	CloseWorkspace(ctx context.Context, id string, admission *core.UpgradeWork) error
+	// (Rust provides a default body.)
+	CancelWorkspaceClose(id string) error
+	// (Rust provides a default body.)
+	ListWorkspaceDrafts(ctx context.Context) ([]client.WorkspaceDrafts, error)
+	// (Rust provides a default body.)
+	RemoveProject(ctx context.Context, id string) error
+	// (Rust provides a default body.)
+	SessionWorkingContext(ctx context.Context, sessionID string) (client.SessionWorkingContext, bool, error)
+	// (Rust provides a default body.)
+	SessionGitStatus(ctx context.Context, sessionID string) (core.SessionGitStatus, bool, error)
+	// (Rust provides a default body.)
+	WikiSyncRequest() (client.WikiSyncStatus, error)
+	// (Rust provides a default body.)
+	WikiSyncWatch(ctx context.Context, epoch string, after uint64) (client.WikiSyncStatus, error)
+	// (Rust provides a default body.)
+	WikiSearch(ctx context.Context, query string, limit int) (client.WikiSearchPage, error)
+	// (Rust provides a default body.)
+	WikiBrief(ctx context.Context, wikiID string, maxChars int) (string, bool, error)
+	// (Rust provides a default body.)
+	WikiHits(ctx context.Context, wikiID string, query string, contextMessages int, perMessageChars int) (client.WikiHitTranscript, bool, error)
+	// (Rust provides a default body.)
+	WikiSession(ctx context.Context, wikiID string) (client.WikiSessionInfo, bool, error)
+	// (Rust provides a default body.)
+	WikiRestore(ctx context.Context, request client.WikiRestoreRequest) (client.RegisteredSession, bool, error)
+	// Publish a dashboard request (`mj ui`) to the attached dashboards.
+	// (Rust provides a default body.)
+	RequestUI(body client.UiRequestBody) (client.UiRequestReceipt, error)
+}
+
+// Rust: `ExportRuntime::record_supervisor_checkin`.
+func (r *RuntimeState) RecordSupervisorCheckin(sessionID string) {
+	panic("unported: mj-daemon/src/server_runtime/api.rs RuntimeState::record_supervisor_checkin")
+}
+
+// Rust: `ExportRuntime::submit_human_prompt`.
+func (r *RuntimeState) SubmitHumanPrompt(ctx context.Context, handle *client.SessionHandle, commandID string, prompt []schema.ContentBlock, historyText *string) (uint64, error) {
+	panic("unported: mj-daemon/src/server_runtime/api.rs RuntimeState::submit_human_prompt")
+}
+
+// Rust: `ExportRuntime::checkpoint_for_export`.
+func (r *RuntimeState) CheckpointForExport(ctx context.Context, record core.SessionRecord) (core.SessionRecord, *checkpoint.TransientArchive, error) {
+	panic("unported: mj-daemon/src/server_runtime/api.rs RuntimeState::checkpoint_for_export")
+}
+
+// Rust: `ExportRuntime::subscribe_github`.
+func (r *RuntimeState) SubscribeGithub(ctx context.Context, session string, target string, requestedAtMs int64) (any, error) {
+	panic("unported: mj-daemon/src/server_runtime/api.rs RuntimeState::subscribe_github")
+}
+
+// Rust: `ExportRuntime::try_fetch_same_host`.
+func (r *RuntimeState) TryFetchSameHost(ctx context.Context, parent string, session string, path string) ([]byte, bool, error) {
+	panic("unported: mj-daemon/src/server_runtime/api.rs RuntimeState::try_fetch_same_host")
+}
+
+// Rust: `ExportRuntime::dashboard_backend`.
+func (r *RuntimeState) DashboardBackend() (server.DashboardBackend, bool) {
+	panic("unported: mj-daemon/src/server_runtime/api.rs RuntimeState::dashboard_backend")
+}
+
+// Rust: `ExportRuntime::stop_viewer_background_task`.
+func (r *RuntimeState) StopViewerBackgroundTask(ctx context.Context, sessionID string, backgroundTaskID string) error {
+	panic("unported: mj-daemon/src/server_runtime/api.rs RuntimeState::stop_viewer_background_task")
+}
+
+// Rust: `ExportRuntime::purge_untracked`.
+func (r *RuntimeState) PurgeUntracked(ctx context.Context, request server.PurgeUntrackedRequest, cancelled *atomic.Bool) (server.PurgeUntrackedResponse, error) {
+	panic("unported: mj-daemon/src/server_runtime/api.rs RuntimeState::purge_untracked")
+}
+
+// Rust: `ExportRuntime::resolve_suspend_blockers`.
+func (r *RuntimeState) ResolveSuspendBlockers2(ctx context.Context, sessionID string) (core.ResolveSuspendBlockersResponse, error) {
+	panic("unported: mj-daemon/src/server_runtime/api.rs RuntimeState::resolve_suspend_blockers")
+}
+
+// Rust: `ExportRuntime::suspend_preflight`.
+func (r *RuntimeState) SuspendPreflight2(ctx context.Context, sessionID string, dryRun bool, withoutCheckpoint bool, historyOnly bool) (core.SuspendPreflight, error) {
+	panic("unported: mj-daemon/src/server_runtime/api.rs RuntimeState::suspend_preflight")
+}
+
+// Rust: `ExportRuntime::preview_container_upgrade`.
+func (r *RuntimeState) PreviewContainerUpgrade2(ctx context.Context, sessionID string) (core.ContainerUpgradePreview, error) {
+	panic("unported: mj-daemon/src/server_runtime/api.rs RuntimeState::preview_container_upgrade")
+}
+
+// Rust: `ExportRuntime::set_container_settings`.
+func (r *RuntimeState) SetContainerSettings(ctx context.Context, sessionID string, settings core.ContainerSettingsChange) (core.ContainerUpgradePreview, bool, error) {
+	panic("unported: mj-daemon/src/server_runtime/api.rs RuntimeState::set_container_settings")
+}
+
+// Rust: `ExportRuntime::project_catalog`.
+func (r *RuntimeState) ProjectCatalog2(ctx context.Context, refresh bool, retry bool) (core.ProjectCatalogView, error) {
+	panic("unported: mj-daemon/src/server_runtime/api.rs RuntimeState::project_catalog")
+}
+
+// Rust: `ExportRuntime::prepare_move`.
+func (r *RuntimeState) PrepareMove(ctx context.Context, selection core.MoveSelection) (core.MovePreparation, error) {
+	panic("unported: mj-daemon/src/server_runtime/api.rs RuntimeState::prepare_move")
+}
+
+// Rust: `ExportRuntime::create_viewer_bundle`.
+func (r *RuntimeState) CreateViewerBundle(ctx context.Context, source string, exactSources *[]string, discovered bool) (controller.QuickBundleCreation, error) {
+	panic("unported: mj-daemon/src/server_runtime/api.rs RuntimeState::create_viewer_bundle")
+}
+
+// Rust: `ExportRuntime::push_notice`.
+func (r *RuntimeState) PushNotice(sessionID string, message string) {
+	panic("unported: mj-daemon/src/server_runtime/api.rs RuntimeState::push_notice")
+}
+
+// Rust: `ExportRuntime::workspace_admission`.
+func (r *RuntimeState) WorkspaceAdmission(ctx context.Context, sessionID string, cancelled *atomic.Bool) (core.SessionAdmission, error) {
+	panic("unported: mj-daemon/src/server_runtime/api.rs RuntimeState::workspace_admission")
+}
+
+// Rust: `ExportRuntime::request_review`.
+func (r *RuntimeState) RequestReview(ctx context.Context, sessionID string, paths []string) (any, error) {
+	panic("unported: mj-daemon/src/server_runtime/api.rs RuntimeState::request_review")
+}
+
+// Rust: `ExportRuntime::override_review`.
+func (r *RuntimeState) OverrideReview(ctx context.Context, sessionID string, path *string, overrides []core.ReviewOverride) (any, error) {
+	panic("unported: mj-daemon/src/server_runtime/api.rs RuntimeState::override_review")
+}
+
+// Rust: `ExportRuntime::set_review_baseline`.
+func (r *RuntimeState) SetReviewBaseline(ctx context.Context, sessionID string, commit string, path *string) (any, error) {
+	panic("unported: mj-daemon/src/server_runtime/api.rs RuntimeState::set_review_baseline")
+}
+
+// Rust: `ExportRuntime::subagent_config`.
+func (r *RuntimeState) SubagentConfig() core.SubagentConfig {
+	panic("unported: mj-daemon/src/server_runtime/api.rs RuntimeState::subagent_config")
+}
+
+// Rust: `ExportRuntime::quota_telemetry`.
+func (r *RuntimeState) QuotaTelemetry() accounts.QuotaTelemetrySnapshot {
+	panic("unported: mj-daemon/src/server_runtime/api.rs RuntimeState::quota_telemetry")
+}
+
+// Rust: `ExportRuntime::published_quota_projections`.
+func (r *RuntimeState) PublishedQuotaProjections() []core.ProfileQuotaProjection {
+	panic("unported: mj-daemon/src/server_runtime/api.rs RuntimeState::published_quota_projections")
+}
+
+// Rust: `ExportRuntime::quota_telemetry_store`.
+func (r *RuntimeState) QuotaTelemetryStore() accounts.QuotaTelemetryStore {
+	panic("unported: mj-daemon/src/server_runtime/api.rs RuntimeState::quota_telemetry_store")
+}
+
+// Rust: `ExportRuntime::power_ranking`.
+func (r *RuntimeState) PowerRanking() accounts.PowerRankingSnapshot {
+	panic("unported: mj-daemon/src/server_runtime/api.rs RuntimeState::power_ranking")
+}
+
+// Rust: `ExportRuntime::record_placement`.
+func (r *RuntimeState) RecordPlacement(profileID string, category string) {
+	panic("unported: mj-daemon/src/server_runtime/api.rs RuntimeState::record_placement")
+}
+
+// Rust: `ExportRuntime::child_review`.
+func (r *RuntimeState) ChildReview(ctx context.Context, childSessionID string) childReview {
+	panic("unported: mj-daemon/src/server_runtime/api.rs RuntimeState::child_review")
+}
+
+// Rust: `ExportRuntime::queue_startup`.
+func (r *RuntimeState) QueueStartup(ctx context.Context, sessionID string, groupID string, followup store.StartFollowup) error {
+	panic("unported: mj-daemon/src/server_runtime/api.rs RuntimeState::queue_startup")
+}
+
+// Rust: `ExportRuntime::queue_startup_session_message`.
+func (r *RuntimeState) QueueStartupSessionMessage(ctx context.Context, sessionID string, message queuedSessionMessage) error {
+	panic("unported: mj-daemon/src/server_runtime/api.rs RuntimeState::queue_startup_session_message")
+}
+
+// Rust: `ExportRuntime::startup_status`.
+func (r *RuntimeState) StartupStatus(ctx context.Context, sessionID string) (sessionruntime.StartStatus, error) {
+	panic("unported: mj-daemon/src/server_runtime/api.rs RuntimeState::startup_status")
+}
+
+// Rust: `ExportRuntime::startup_context`.
+func (r *RuntimeState) StartupContext(ctx context.Context, sessionID string) (*string, sessionruntime.StartStatus, error) {
+	panic("unported: mj-daemon/src/server_runtime/api.rs RuntimeState::startup_context")
+}
+
+// Rust: `ExportRuntime::dismiss_startup_status`.
+func (r *RuntimeState) DismissStartupStatus(ctx context.Context, sessionID string, groupID *string) error {
+	panic("unported: mj-daemon/src/server_runtime/api.rs RuntimeState::dismiss_startup_status")
+}
+
+// Rust: `ExportRuntime::cancel_startup`.
+func (r *RuntimeState) CancelStartup(ctx context.Context, sessionID string) error {
+	panic("unported: mj-daemon/src/server_runtime/api.rs RuntimeState::cancel_startup")
+}
+
+// Rust: `ExportRuntime::session_record`.
+func (r *RuntimeState) SessionRecord2(sessionID string) (core.SessionRecord, bool) {
+	panic("unported: mj-daemon/src/server_runtime/api.rs RuntimeState::session_record")
+}
+
+// Rust: `ExportRuntime::runtime_projection`.
+func (r *RuntimeState) RuntimeProjection() (client.RuntimeProjection, bool, error) {
+	panic("unported: mj-daemon/src/server_runtime/api.rs RuntimeState::runtime_projection")
+}
+
+// Rust: `ExportRuntime::close_is_requested`.
+func (r *RuntimeState) CloseIsRequested2(sessionID string) bool {
+	panic("unported: mj-daemon/src/server_runtime/api.rs RuntimeState::close_is_requested")
+}
+
+// Rust: `ExportRuntime::workspace_session`.
+func (r *RuntimeState) WorkspaceSession(ctx context.Context, sessionID string) (sessionruntime.ManagedSessionHandle, error) {
+	panic("unported: mj-daemon/src/server_runtime/api.rs RuntimeState::workspace_session")
+}
+
+// Rust: `ExportRuntime::spawn_subagent`.
+func (r *RuntimeState) SpawnSubagent(ctx context.Context, request sessiontypes.RegisterSubagentRequest) (core.SubagentRecord, error) {
+	panic("unported: mj-daemon/src/server_runtime/api.rs RuntimeState::spawn_subagent")
+}
+
+// Rust: `ExportRuntime::spawn_orchestrator`.
+func (r *RuntimeState) SpawnOrchestrator(ctx context.Context, parent string, request core.SubagentToolRequest, prepared *store.PreparedDelegation) (core.SubagentRecord, error) {
+	panic("unported: mj-daemon/src/server_runtime/api.rs RuntimeState::spawn_orchestrator")
+}
+
+// Rust: `ExportRuntime::close_orchestrator`.
+func (r *RuntimeState) CloseOrchestrator(ctx context.Context, sessionID string) (any, error) {
+	panic("unported: mj-daemon/src/server_runtime/api.rs RuntimeState::close_orchestrator")
+}
+
+// Rust: `ExportRuntime::close_subagent_request`.
+func (r *RuntimeState) CloseSubagentRequest2(ctx context.Context, sessionID string, parent string, request string) error {
+	panic("unported: mj-daemon/src/server_runtime/api.rs RuntimeState::close_subagent_request")
+}
+
+// Rust: `ExportRuntime::close_subagent`.
+func (r *RuntimeState) CloseSubagent(ctx context.Context, sessionID string) error {
+	panic("unported: mj-daemon/src/server_runtime/api.rs RuntimeState::close_subagent")
+}
+
+// Rust: `ExportRuntime::subagent_park_running`.
+func (r *RuntimeState) SubagentParkRunning2(sessionID string) bool {
+	panic("unported: mj-daemon/src/server_runtime/api.rs RuntimeState::subagent_park_running")
+}
+
+// Rust: `ExportRuntime::child_park_snapshot`.
+func (r *RuntimeState) ChildParkSnapshot(sessionID string) (*core.SessionRecord, bool) {
+	panic("unported: mj-daemon/src/server_runtime/api.rs RuntimeState::child_park_snapshot")
+}
+
+// Rust: `ExportRuntime::park_subagent`.
+func (r *RuntimeState) ParkSubagent2(ctx context.Context, sessionID string) (controller.ParkOutcome, error) {
+	panic("unported: mj-daemon/src/server_runtime/api.rs RuntimeState::park_subagent")
+}
+
+// Rust: `ExportRuntime::unpark_subagent`.
+func (r *RuntimeState) UnparkSubagent2(ctx context.Context, sessionID string) error {
+	panic("unported: mj-daemon/src/server_runtime/api.rs RuntimeState::unpark_subagent")
+}
+
+// Rust: `ExportRuntime::refresh_workspaces`.
+func (r *RuntimeState) RefreshWorkspaces(ctx context.Context) error {
+	panic("unported: mj-daemon/src/server_runtime/api.rs RuntimeState::refresh_workspaces")
+}
+
+// Rust: `ExportRuntime::close_workspace`.
+func (r *RuntimeState) CloseWorkspace2(ctx context.Context, id string, admission *core.UpgradeWork) error {
+	panic("unported: mj-daemon/src/server_runtime/api.rs RuntimeState::close_workspace")
+}
+
+// Rust: `ExportRuntime::cancel_workspace_close`.
+func (r *RuntimeState) CancelWorkspaceClose(id string) error {
+	panic("unported: mj-daemon/src/server_runtime/api.rs RuntimeState::cancel_workspace_close")
+}
+
+// Rust: `ExportRuntime::list_workspace_drafts`.
+func (r *RuntimeState) ListWorkspaceDrafts(ctx context.Context) ([]client.WorkspaceDrafts, error) {
+	panic("unported: mj-daemon/src/server_runtime/api.rs RuntimeState::list_workspace_drafts")
+}
+
+// Rust: `ExportRuntime::remove_project`.
+func (r *RuntimeState) RemoveProject2(ctx context.Context, id string) error {
+	panic("unported: mj-daemon/src/server_runtime/api.rs RuntimeState::remove_project")
+}
+
+// Rust: `ExportRuntime::session_working_context`.
+func (r *RuntimeState) SessionWorkingContext(ctx context.Context, sessionID string) (client.SessionWorkingContext, bool, error) {
+	panic("unported: mj-daemon/src/server_runtime/api.rs RuntimeState::session_working_context")
+}
+
+// Rust: `ExportRuntime::session_git_status`.
+func (r *RuntimeState) SessionGitStatus(ctx context.Context, sessionID string) (core.SessionGitStatus, bool, error) {
+	panic("unported: mj-daemon/src/server_runtime/api.rs RuntimeState::session_git_status")
+}
+
+// Rust: `ExportRuntime::wiki_sync_request`.
+func (r *RuntimeState) WikiSyncRequest() (client.WikiSyncStatus, error) {
+	panic("unported: mj-daemon/src/server_runtime/api.rs RuntimeState::wiki_sync_request")
+}
+
+// Rust: `ExportRuntime::wiki_sync_watch`.
+func (r *RuntimeState) WikiSyncWatch(ctx context.Context, epoch string, after uint64) (client.WikiSyncStatus, error) {
+	panic("unported: mj-daemon/src/server_runtime/api.rs RuntimeState::wiki_sync_watch")
+}
+
+// Rust: `ExportRuntime::wiki_search`.
+func (r *RuntimeState) WikiSearch2(ctx context.Context, query string, limit int) (client.WikiSearchPage, error) {
+	panic("unported: mj-daemon/src/server_runtime/api.rs RuntimeState::wiki_search")
+}
+
+// Rust: `ExportRuntime::wiki_brief`.
+func (r *RuntimeState) WikiBrief2(ctx context.Context, wikiID string, maxChars int) (string, bool, error) {
+	panic("unported: mj-daemon/src/server_runtime/api.rs RuntimeState::wiki_brief")
+}
+
+// Rust: `ExportRuntime::wiki_hits`.
+func (r *RuntimeState) WikiHits2(ctx context.Context, wikiID string, query string, contextMessages int, perMessageChars int) (client.WikiHitTranscript, bool, error) {
+	panic("unported: mj-daemon/src/server_runtime/api.rs RuntimeState::wiki_hits")
+}
+
+// Rust: `ExportRuntime::wiki_session`.
+func (r *RuntimeState) WikiSession2(ctx context.Context, wikiID string) (client.WikiSessionInfo, bool, error) {
+	panic("unported: mj-daemon/src/server_runtime/api.rs RuntimeState::wiki_session")
+}
+
+// Rust: `ExportRuntime::wiki_restore`.
+func (r *RuntimeState) WikiRestore(ctx context.Context, request client.WikiRestoreRequest) (client.RegisteredSession, bool, error) {
+	panic("unported: mj-daemon/src/server_runtime/api.rs RuntimeState::wiki_restore")
+}
+
+// Rust: `ExportRuntime::request_ui`.
+func (r *RuntimeState) RequestUI(body client.UiRequestBody) (client.UiRequestReceipt, error) {
+	panic("unported: mj-daemon/src/server_runtime/api.rs RuntimeState::request_ui")
+}
+
+// How long each attempt to reach the session actor, or to observe a view
+// change, blocks before the record state is re-read.
+const startPoll time.Duration = 5 * time.Second
+
+// How long one worker export command may run. A diff of a large checkout over
+// SSH is slow; a target that has stopped answering must not hold the caller's
+// HTTP request open indefinitely.
+const exportTimeout time.Duration = 5 * 60 * time.Second
+
+// How long a restarted sub-agent's session actor has to connect to the
+// worker the restart already proved ready.
+const unparkAttachTimeout time.Duration = 60 * time.Second
+
+// The daemon accepted a parked child's wake, so its record is `Running` with
+// a durable boot intent, but the session was not ready for a prompt within
+// [`UNPARK_ATTACH_TIMEOUT`]. The child is still starting; the wake did not
+// fail. A caller with a delivery deadline keeps waiting for readiness
+// instead of reporting the delivery as failed (#1395).
+type wakeNotReady struct {
+	value string
+}
+
+// Rust: `Display::fmt`.
+func (w *wakeNotReady) Error() string {
+	panic("unported: mj-daemon/src/server_runtime/api.rs WakeNotReady::fmt")
+}
+
+// Clap's exit code for a usage failure, which is what a worker binary too old
+// to know the export subcommands answers.
+const clapUsageExitCode int32 = 2
+
+// The status a POSIX shell, SSH, or container exec reports when the command
+// path does not exist: a worker root whose `hel` is absent.
+const controlNotFoundExitCode int32 = 127
+
+// The backend the `/api/v1` routes drive sessions through.
+type ApiBackend struct {
+	sessions       client.SessionControl
+	bundleSlots    *controller.Semaphore
+	preflightSlots *controller.Semaphore
+	// The daemon operations the export path needs: session records, and the
+	// checkpoint a bundle export is read from.
+	exports ExportRuntime
+	// Latest background-refreshed quota reports, used to rank configured
+	// session and sub-agent profile choices without exposing credential
+	// aliases to their callers.
+	quotaReports      *controller.Mutex[accounts.QuotaReportMap]
+	quotaPublications *sessionruntime.WatchReceiver[accounts.QuotaReportMap]
+	quotaRefresh      *core.Unbounded[quotaRefreshIntent]
+	// Profiles whose login the credential sync found refused; session and
+	// sub-agent selection refuse them until their login file changes.
+	rejectedLogins *controller.Mutex[core.RejectedLogins]
+	// The capabilities user-facing selection and sub-agent operations use.
+	// The catalogue discovers them in the background, so a call waits for a
+	// profile the pass has not published instead of starting another probe.
+	profileCatalogField *profilecatalog.ProfileCatalog
+}
+
+type childObservation struct {
+	record  *core.SessionRecord
+	parking bool
+	active  bool
+	view    *client.ManagedSessionView
+}
+
+type notificationChildSnapshot struct {
+	relation core.SubagentRecord
+	progress childProgress
+	record   *core.SessionRecord
+	state    string
+	output   *string
+	finished bool
+	identity *core.SubagentFinishIdentity
+}
+
+type quotaRead interface{ isQuotaRead() }
+
+type quotaReadReady struct {
+	value client.ProfileQuota
+}
+
+type quotaReadPending struct {
+	value quotaWait
+}
+
+func (quotaReadReady) isQuotaRead()   {}
+func (quotaReadPending) isQuotaRead() {}
+
+type quotaWait struct {
+	receiver *sessionruntime.WatchReceiver[accounts.QuotaReportMap]
+}
+
+func (q *quotaWait) wait(ctx context.Context) error {
+	panic("unported: mj-daemon/src/server_runtime/api.rs QuotaWait::wait")
+}
+
+// Partition `ids` into eligible profiles and those unavailable because
+// their login was refused or their required native login file is missing.
+//
+// Runs filesystem checks on a blocking thread pool so the Tokio reactor
+// never blocks on disk I/O.
+func (a *ApiBackend) filterEligibleProfiles(ctx context.Context, ids []struct {
+	V0 string
+	V1 core.HarnessKind
+}, config *core.Config) ([]struct {
+	V0 string
+	V1 core.HarnessKind
+}, []struct {
+	V0 string
+	V1 string
+}, error) {
+	panic("unported: mj-daemon/src/server_runtime/api.rs ApiBackend::filter_eligible_profiles")
+}
+
+func (a *ApiBackend) discoverProfileCandidates(ctx context.Context, ids []struct {
+	V0 string
+	V1 core.HarnessKind
+}, candidateKind string) (accounts.SubagentCandidates, error) {
+	panic("unported: mj-daemon/src/server_runtime/api.rs ApiBackend::discover_profile_candidates")
+}
+
+func (a *ApiBackend) reviewerCandidates(ctx context.Context) (accounts.SubagentCandidates, error) {
+	panic("unported: mj-daemon/src/server_runtime/api.rs ApiBackend::reviewer_candidates")
+}
+
+func (a *ApiBackend) startFollowupWithID(ctx context.Context, sessionID string, followup store.StartFollowup, groupID string) error {
+	panic("unported: mj-daemon/src/server_runtime/api.rs ApiBackend::start_followup_with_id")
+}
+
+// Rust: `ApiBackend::new`.
+func NewApiBackend(sessions client.SessionControl, sessionStates SessionStateSource, exports ExportRuntime) ApiBackend {
+	panic("unported: mj-daemon/src/server_runtime/api.rs ApiBackend::new")
+}
+
+func (a *ApiBackend) withQuotaReports(quotaReports *controller.Mutex[accounts.QuotaReportMap]) ApiBackend {
+	panic("unported: mj-daemon/src/server_runtime/api.rs ApiBackend::with_quota_reports")
+}
+
+func (a *ApiBackend) withQuotaPublications(publications *sessionruntime.WatchReceiver[accounts.QuotaReportMap]) ApiBackend {
+	panic("unported: mj-daemon/src/server_runtime/api.rs ApiBackend::with_quota_publications")
+}
+
+func (a *ApiBackend) withQuotaRefresh(refresh *core.Unbounded[quotaRefreshIntent]) ApiBackend {
+	panic("unported: mj-daemon/src/server_runtime/api.rs ApiBackend::with_quota_refresh")
+}
+
+// Full poller-owned report, including model-scoped allowances omitted
+// from user-facing quota projections.
+func (a *ApiBackend) quotaReport(profileID string, wantedIdentity string) (quotaRead, error) {
+	panic("unported: mj-daemon/src/server_runtime/api.rs ApiBackend::quota_report")
+}
+
+func (a *ApiBackend) WithRejectedLogins(rejectedLogins *controller.Mutex[core.RejectedLogins]) ApiBackend {
+	panic("unported: mj-daemon/src/server_runtime/api.rs ApiBackend::with_rejected_logins")
+}
+
+func (a *ApiBackend) WithProfileCatalog(profileCatalog *profilecatalog.ProfileCatalog) ApiBackend {
+	panic("unported: mj-daemon/src/server_runtime/api.rs ApiBackend::with_profile_catalog")
+}
+
+func (a *ApiBackend) profileCatalog() *profilecatalog.ProfileCatalog {
+	panic("unported: mj-daemon/src/server_runtime/api.rs ApiBackend::profile_catalog")
+}
+
+// Durably claim a dispatched sub-agent request before any side effect.
+//
+// Claiming at the dispatcher's single pending-to-executing transition
+// covers non-durable tools such as `list_agents` too. A worker that has
+// already withdrawn the request is reported as not claimed, and the
+// caller retires it without executing anything.
+func (a *ApiBackend) claimSubagentRequests(ctx context.Context, parent string, requestIDs []string) (client.SubagentRequestClaim, error) {
+	panic("unported: mj-daemon/src/server_runtime/api.rs ApiBackend::claim_subagent_requests")
+}
+
+// Recover the immutable effect selection before doing any external work.
+//
+// `peer_accepted` says a colocated target worker already accepted this
+// request before the daemon caught up. Its mailbox route must then be
+// preserved even when the target's relay protocol is not published yet:
+// otherwise the catch-up would submit a second turn under another command
+// ID.
+func (a *ApiBackend) executeSubagentToolDurableWithPeer(ctx context.Context, parent string, request core.SubagentToolRequest, peerAccepted bool) (delegationResult, error) {
+	panic("unported: mj-daemon/src/server_runtime/api.rs ApiBackend::execute_subagent_tool_durable_with_peer")
+}
+
+// Store a resolved target in durable MCP requests so a replay does not
+// reinterpret a prefix after the session set changes.
+func (a *ApiBackend) canonicalizeSubagentTarget(ctx context.Context, parentSessionID string, request *core.SubagentToolRequest) error {
+	panic("unported: mj-daemon/src/server_runtime/api.rs ApiBackend::canonicalize_subagent_target")
+}
+
+// Whether the child's worker still queues a handback the daemon has not
+// executed, by the rule child completion uses. A child that is not live
+// has published no queue, so nothing of its is pending here.
+func (a *ApiBackend) childHandbackPending(ctx context.Context, childID string) (bool, error) {
+	panic("unported: mj-daemon/src/server_runtime/api.rs ApiBackend::child_handback_pending")
+}
+
+// For an ordinary worker child's handback, whether its review is open,
+// asked once so the decision rests on one answer. `None` for any other
+// action and for reviewers and oracles, which have no review of their
+// own and so never wait for the review host.
+func (a *ApiBackend) handbackReview(ctx context.Context, requester string, request *core.SubagentToolRequest) (childReview, bool, error) {
+	panic("unported: mj-daemon/src/server_runtime/api.rs ApiBackend::handback_review")
+}
+
+func (a *ApiBackend) executeSubagentToolPrepared(ctx context.Context, parentSessionID string, request core.SubagentToolRequest, prepared *store.PreparedDelegation, handbackReview *childReview, peerAccepted bool) core.SubagentToolResult {
+	panic("unported: mj-daemon/src/server_runtime/api.rs ApiBackend::execute_subagent_tool_prepared")
+}
+
+func (a *ApiBackend) executeSubagentToolInner(ctx context.Context, parentSessionID string, request *core.SubagentToolRequest, prepared *store.PreparedDelegation, handbackReview *childReview, peerAccepted bool) (any, error) {
+	panic("unported: mj-daemon/src/server_runtime/api.rs ApiBackend::execute_subagent_tool_inner")
+}
+
+// Start a parked child's worker again and wait until its session can
+// take a prompt. Returns whether there was a park to wait for or undo; a
+// running child with no park in progress needs nothing and returns
+// false. A failed wake reports the outcome of the lifecycle operation.
+func (a *ApiBackend) unparkChild(ctx context.Context, childID string) (bool, error) {
+	panic("unported: mj-daemon/src/server_runtime/api.rs ApiBackend::unpark_child")
+}
+
+// What the store and the start tracker say about each of `ids`.
+func (a *ApiBackend) childSnapshots(ctx context.Context, ids []string) ([]struct {
+	V0 string
+	V1 *core.MaterializedSessionSummary
+	V2 childProgress
+}, map[string]sessionruntime.StartStatus, error) {
+	panic("unported: mj-daemon/src/server_runtime/api.rs ApiBackend::child_snapshots")
+}
+
+// What the child's worker says about the processes its last turn left.
+// A session that cannot be running has no such processes to wait for; one
+// that may be running but has no connected worker view is unknown, which
+// is not the same as none.
+func (a *ApiBackend) liveWork(ctx context.Context, childSessionID string) (core.Liveness, error) {
+	panic("unported: mj-daemon/src/server_runtime/api.rs ApiBackend::live_work")
+}
+
+func (a *ApiBackend) resolveChildStates(ctx context.Context, children []struct {
+	V0 string
+	V1 *core.MaterializedSessionSummary
+	V2 childProgress
+}, observations []childObservation) error {
+	panic("unported: mj-daemon/src/server_runtime/api.rs ApiBackend::resolve_child_states")
+}
+
+func (a *ApiBackend) childState(ctx context.Context, id string, progress *childProgress, profile *string, actorConnected bool) (childState, error) {
+	panic("unported: mj-daemon/src/server_runtime/api.rs ApiBackend::child_state")
+}
+
+func (a *ApiBackend) currentChildProfileLogin(ctx context.Context, profileID string) (core.LoginFingerprint, error) {
+	panic("unported: mj-daemon/src/server_runtime/api.rs ApiBackend::current_child_profile_login")
+}
+
+func (a *ApiBackend) describeChildProfileFailure(ctx context.Context, id string, command string, diagnostic core.TurnDiagnostic) (string, bool, error) {
+	panic("unported: mj-daemon/src/server_runtime/api.rs ApiBackend::describe_child_profile_failure")
+}
+
+// Resolve every child that can still be reported, and the existing
+// finished predicate, from one current observation for a parent
+// notification. A cleanly stopped child is never news (see
+// [`subagent_status`]), so its record is not read; a parent can hold
+// thousands of them.
+func (a *ApiBackend) notificationChildren(ctx context.Context, parentID string) (inputProgress, []notificationChildSnapshot, error) {
+	panic("unported: mj-daemon/src/server_runtime/api.rs ApiBackend::notification_children")
+}
+
+// Commit each new finish and its durable mailbox event together.
+func (a *ApiBackend) reconcileParentReports(ctx context.Context, parentID string) error {
+	panic("unported: mj-daemon/src/server_runtime/api.rs ApiBackend::reconcile_parent_reports")
+}
+
+// Reconcile the parent's reports and say, for one child's finish at
+// `ordinal`, whether the parent has been told. The report and the
+// `reported_finish` marker it moves are written in one transaction, so that
+// marker is the fact: it is read from the store after the reconcile, not
+// from the committed snapshot, which refreshes after the write returns.
+func (a *ApiBackend) reconcileChildReport(ctx context.Context, parentID string, childID string, ordinal uint64) (childReport, error) {
+	panic("unported: mj-daemon/src/server_runtime/api.rs ApiBackend::reconcile_child_report")
+}
+
+type activeChildSummary struct {
+	ChildSessionID string
+	TaskName       string
+}
+
+func orchestratorActiveChildrenSync(orchestratorID string) ([]activeChildSummary, error) {
+	panic("unported: mj-daemon/src/server_runtime/api.rs orchestrator_active_children_sync")
+}
+
+func (a *ApiBackend) orchestratorActiveChildren(ctx context.Context, orchestratorID string) ([]activeChildSummary, error) {
+	panic("unported: mj-daemon/src/server_runtime/api.rs ApiBackend::orchestrator_active_children")
+}
+
+func (a *ApiBackend) reconcileChildren(ctx context.Context, parentID string) (reconciled, error) {
+	panic("unported: mj-daemon/src/server_runtime/api.rs ApiBackend::reconcile_children")
+}
+
+// What `reconcile_children` would have said about a child it skipped:
+// one that is cleanly stopped, or that is not this parent's child at all.
+// The checks keep `reconcile_children`'s order.
+func (a *ApiBackend) unreconciledChildReport(ctx context.Context, parentID string, childID string) (childReport, error) {
+	panic("unported: mj-daemon/src/server_runtime/api.rs ApiBackend::unreconciled_child_report")
+}
+
+// The child's relation when it belongs to this parent.
+func (a *ApiBackend) ownedRelation(ctx context.Context, parentID string, childID string) (core.SubagentRecord, bool, error) {
+	panic("unported: mj-daemon/src/server_runtime/api.rs ApiBackend::owned_relation")
+}
+
+func (a *ApiBackend) requireOwnedChild(ctx context.Context, parentID string, childID string) error {
+	panic("unported: mj-daemon/src/server_runtime/api.rs ApiBackend::require_owned_child")
+}
+
+func (a *ApiBackend) resolveOwnedChild(ctx context.Context, parentID string, requestedID string) (string, error) {
+	panic("unported: mj-daemon/src/server_runtime/api.rs ApiBackend::resolve_owned_child")
+}
+
+// Decide what a child that ended its turn owes before its report can go
+// to the parent, and send the one prompt that decision calls for: a
+// handback reminder, or, for a child held while processes it started
+// run, the follow-up that is due. The parent's completion report waits
+// for that prompt's turn, including after daemon recovery.
+//
+// The caller passes the turn, the worker's liveness, what is queued or
+// running and whether a harness turn of the worker's own may be about to
+// open, all from the live snapshot it just saw: the store's copy can lag
+// it, and deciding from an older turn could skip a prompt the parent
+// needs.
+func (a *ApiBackend) RemindSubagentToHandBack(ctx context.Context, childSessionID string, handbackTool bool, lastTurn *core.MaterializedTurnOutcome, liveness *core.Liveness, inFlight []string, turnImminentUntilMs *int64) (ReportNudge, error) {
+	panic("unported: mj-daemon/src/server_runtime/api.rs ApiBackend::remind_subagent_to_hand_back")
+}
+
+// The worker's own answer, read now, to whether a harness turn of its own
+// may be about to open. A submitted wake can be refused on that fact
+// before the observation that decided the wake caught up with it.
+func (a *ApiBackend) liveTurnImminentUntilMs(ctx context.Context, childSessionID string) (int64, bool) {
+	panic("unported: mj-daemon/src/server_runtime/api.rs ApiBackend::live_turn_imminent_until_ms")
+}
+
+// The processes a handback reminder names, for a child whose worker can
+// carry them (relay protocol 67 or later).
+func (a *ApiBackend) reminderRunningLines(ctx context.Context, childSessionID string, lastTurn *core.MaterializedTurnOutcome) []string {
+	panic("unported: mj-daemon/src/server_runtime/api.rs ApiBackend::reminder_running_lines")
+}
+
+// Whether the park of a child that was just reported waits for its
+// parent's turn. It does while the processes the child's last turn left
+// are alive and the parent is still running the turn that received (or
+// will receive) the child's report: the parent may tell the child to
+// continue, and a park stops those processes.
+//
+// The parent's worker owns the delivery facts, read from its live
+// snapshot each time; the outbox row says whether it accepted the report.
+// A parent that is not running, or a child whose processes are gone,
+// opens the gate.
+func (a *ApiBackend) ParkWaitsForParentTurn(ctx context.Context, parentSessionID string, childSessionID string, completedOrdinal uint64, liveness *core.WorkLiveness) (bool, error) {
+	panic("unported: mj-daemon/src/server_runtime/api.rs ApiBackend::park_waits_for_parent_turn")
+}
+
+// Return the worker's atomic idle reservation outcome. The coordinator
+// retains a busy park separately from the already delivered notice.
+func (a *ApiBackend) ParkSubagent(ctx context.Context, childSessionID string) (controller.ParkOutcome, error) {
+	panic("unported: mj-daemon/src/server_runtime/api.rs ApiBackend::park_subagent")
+}
+
+// Refuse an export that needs the target when the session no longer has
+// one. The record drops its locator on stop, so this is the honest answer
+// rather than a command that cannot be addressed anywhere.
+func (a *ApiBackend) requireLiveTarget(sessionID string) error {
+	panic("unported: mj-daemon/src/server_runtime/api.rs ApiBackend::require_live_target")
+}
+
+// Refuse a push while the agent is still working. A push mid-turn would
+// publish a tree the agent is in the middle of changing.
+func (a *ApiBackend) requireIdleTurn(ctx context.Context, sessionID string) error {
+	panic("unported: mj-daemon/src/server_runtime/api.rs ApiBackend::require_idle_turn")
+}
+
+// Whether a session in this state may have a worker running its turn.
+func recordMayBeRunning(state core.SessionState) bool {
+	panic("unported: mj-daemon/src/server_runtime/api.rs record_may_be_running")
+}
+
+func pendingSpawnEntries(ctx context.Context, parent string, snapshot *core.ManagedSessionSnapshot) (map[string]any, error) {
+	panic("unported: mj-daemon/src/server_runtime/api.rs pending_spawn_entries")
+}
+
+// The liveness a connected worker view publishes; without one it is unknown.
+func livenessOf(view *client.ManagedSessionView) core.Liveness {
+	panic("unported: mj-daemon/src/server_runtime/api.rs liveness_of")
+}
+
+// Lists profiles that could not be checked, each with its reason.
+func formatUnavailableReasons(unavailable []struct {
+	V0 string
+	V1 string
+}) string {
+	panic("unported: mj-daemon/src/server_runtime/api.rs format_unavailable_reasons")
+}
+
+// Whether the parent turn that received a child's report has ended: the
+// parent's worker accepted the event, the snapshot shows that acceptance, the
+// event is no longer waiting for the agent, and the parent is idle. A parent
+// that is idle with the event delivered ended the turn it was delivered in;
+// one with the event still waiting is about to run it.
+func reportTurnEnded(key string, acceptedOrdinal *uint64, parent *core.ManagedSessionSnapshot) bool {
+	panic("unported: mj-daemon/src/server_runtime/api.rs report_turn_ended")
+}
+
+// What a child owes before its report can go to the parent, after the prompt
+// that was due has been sent.
+type ReportNudge interface{ isReportNudge() }
+
+// Nothing is owed: report the turn as it stands.
+type ReportNudgeNotOwed struct{}
+
+// A reminder is on its way or already ran; the child's next turn is what
+// will be judged.
+type ReportNudgePending struct{}
+
+// A hold follow-up is queued or was just sent. Unlike a reminder it is
+// not marked done: a queue that drops it is seen on the next observation
+// and it is sent again under the same id.
+type ReportNudgeFollowUpSent struct{}
+
+// The child waits on processes it started, or on a harness turn of its
+// own that may be about to open. Nothing is reported or stopped before
+// this time, unless the worker publishes a change first.
+type ReportNudgeHolding struct {
+	RecheckAtMs int64
+}
+
+func (ReportNudgeNotOwed) isReportNudge()      {}
+func (ReportNudgePending) isReportNudge()      {}
+func (ReportNudgeFollowUpSent) isReportNudge() {}
+func (ReportNudgeHolding) isReportNudge()      {}
+
+// The notice that tells a parent one message to its child was not delivered:
+// the child's own state, whether it can take the message again, what is still
+// queued for it, and that one failed delivery. What the child's finish says
+// (its output, facts and failure) is its finish report's to tell.
+//
+// A question to the oracle takes the oracle's report path, which names no
+// session and points to `ask_oracle`; `send_message` refuses the oracle.
+// Every worker's oracle path heads a report "answered" only for the state
+// `completed`, so the notice carries the question's outcome as its state.
+func failedDeliveryNotice(inputs *inputProgress, child *notificationChildSnapshot, failed *failedDelivery) (store.FailedDeliveryNotice, error) {
+	panic("unported: mj-daemon/src/server_runtime/api.rs failed_delivery_notice")
+}
+
+// What makes a child's finish new for its parent. A failed message delivery
+// is not part of it: it keeps the child's own state (#1381) and is told by a
+// notice of its own (#1459), so a failure never hides, moves or repeats a
+// finish.
+func finishIdentity(state string, output *string, progress *childProgress) core.SubagentFinishIdentity {
+	panic("unported: mj-daemon/src/server_runtime/api.rs finish_identity")
+}
+
+// Classify a child session and choose the output its parent reads.
+//
+// `finished_turn_message` is what the child's last finished turn answered.
+// A finished child reports that, not the newest agent message anywhere in its
+// session: a harness records messages outside any turn — a resume notice, for
+// one — and those would otherwise stand in for the child's report. It falls
+// back to the session-wide message only for a child with no recorded turn
+// span, which has no report of its own to lose. A running child keeps showing
+// its newest message, which is the point of looking at a running child.
+//
+// `closing` says a close the daemon admitted is still running for this child.
+// A close is not instant: it cancels whatever owned the session, persists its
+// final conversation, seals the relay and tears the child's process tree down.
+// The record only says `Closing` once that is under way. Without this, a child whose turn had
+// finished reported `completed` the moment its close was admitted, so a parent
+// that closed a child and spawned its replacement stacked the two process
+// trees inside one container (#1087). This is the projection the daemon's own
+// viewer applies, down to leaving a record that already says `Stopped` alone.
+func subagentStatus(record *core.SessionRecord, summary *core.MaterializedSessionSummary, start sessionruntime.StartStatus, finishedTurnMessage *string, closing bool, progress *childProgress) (string, *string, bool) {
+	panic("unported: mj-daemon/src/server_runtime/api.rs subagent_status")
+}
+
+// A child's turns as the readers see them (the committed snapshot, or the
+// store in a process without the writer): the completion ordinal of its last
+// finished turn, and whether a turn is running now.
+func loadChildTurns(childID string) (*uint64, bool, error) {
+	panic("unported: mj-daemon/src/server_runtime/api.rs load_child_turns")
+}
+
+// What a reconcile found for each of a parent's children.
+//
+// Rust derives: Default
+type reconciled struct {
+	parentClosing bool
+	children      map[string]childDisposition
+}
+
+type childDisposition interface{ isChildDisposition() }
+
+// The child's finish is reported, now or earlier.
+type childDispositionReported struct{}
+
+// There is no report to make, and why.
+type childDispositionNotNews struct {
+	value string
+}
+
+// The reconcile's view of the child is that it has not finished. That is not
+// "not news": it can be a child that did finish seen through a view that is
+// behind, or one that went on to a newer turn; the caller, which holds the
+// ending it asks about, tells which.
+type childDispositionNotFinished struct{}
+
+func (childDispositionReported) isChildDisposition()    {}
+func (childDispositionNotNews) isChildDisposition()     {}
+func (childDispositionNotFinished) isChildDisposition() {}
+
+// Whether the parent has been told of one child's finish.
+type childReport interface{ isChildReport() }
+
+// The report is enqueued and the child's marker covers the finish.
+type childReportTold struct{}
+
+// There is nothing to tell, for the reason given: the finish is not news.
+type childReportNotNews struct {
+	value string
+}
+
+// The reconcile does not see the child as finished.
+type childReportNotFinished struct{}
+
+// News, but not reported yet: the readers' snapshot has not caught up with
+// the finish, or the enqueue skipped it. Ask again.
+type childReportAwaiting struct{}
+
+func (childReportTold) isChildReport()        {}
+func (childReportNotNews) isChildReport()     {}
+func (childReportNotFinished) isChildReport() {}
+func (childReportAwaiting) isChildReport()    {}
+
+type childReportSelection interface{ isChildReportSelection() }
+
+type childReportSelectionUnloaded struct{}
+
+type childReportSelectionSelected struct {
+	value *store.ChildReportView
+}
+
+func (childReportSelectionUnloaded) isChildReportSelection() {}
+func (childReportSelectionSelected) isChildReportSelection() {}
+
+// What the store says about a child's answer to its parent's newest prompt.
+type childProgress struct {
+	// The completed turn observed here owns only this transcript span.
+	FinishedSpan *struct {
+		V0 uint64
+		V1 uint64
+	}
+	reportView          childReportSelection
+	unansweredEventKeys []string
+	// Stable terminal-failure generation even when the turn has no span.
+	LastCompletedOrdinal *uint64
+	// Where the child's report stands after its last finished turn.
+	Report core.ReportState
+	// The newest prompt the parent gave the child, by acceptance ordinal.
+	AwaitedOrdinal *uint64
+	// The outcome owning the child's answer.
+	Answer         *core.MaterializedTurnOutcome
+	state          childState
+	failureMessage *string
+	wakeError      *string
+	// The directory on the parent's target where the child writes the
+	// details its report points to.
+	ReportDir *string
+}
+
+// The one verdict shared by reports, their metadata, and park admission.
+type childState interface{ isChildState() }
+
+type childStateNoFailure struct{}
+
+// The matching worker publication is still pending or resolves this turn.
+type childStateWaitingForWorker struct{}
+
+type childStateDeciding struct{}
+
+type childStateRefused struct {
+	profileID string
+}
+
+type childStateRetryOwed struct{}
+
+type childStateRetryableFailure struct {
+	reason string
+}
+
+type childStateFailed struct {
+	state           string
+	reason          string
+	providerFailure bool
+}
+
+func (childStateNoFailure) isChildState()        {}
+func (childStateWaitingForWorker) isChildState() {}
+func (childStateDeciding) isChildState()         {}
+func (childStateRefused) isChildState()          {}
+func (childStateRetryOwed) isChildState()        {}
+func (childStateRetryableFailure) isChildState() {}
+func (childStateFailed) isChildState()           {}
+
+// Rust: `ChildState::from_login_verdict`.
+func childStateFromLoginVerdict(profileID string, verdict core.LoginFailureVerdict, detail string) childState {
+	panic("unported: mj-daemon/src/server_runtime/api.rs ChildState::from_login_verdict")
+}
+
+// Rust: `ChildState::failure_output`.
+func childStateFailureOutput(self childState) (string, string, bool) {
+	panic("unported: mj-daemon/src/server_runtime/api.rs ChildState::failure_output")
+}
+
+// Whether the child still owes its initial answer or the parent's newest
+// prompt. Registration publishes an idle child before startup or prompt
+// acceptance exists; only a recorded finished turn can end that wait.
+// `submitted` is the first prompt's ordinal while startup remembers it.
+func (c *childProgress) awaitingPrompt(submitted *uint64) bool {
+	panic("unported: mj-daemon/src/server_runtime/api.rs ChildProgress::awaiting_prompt")
+}
+
+func (c *childProgress) reportSpan() (uint64, uint64, bool) {
+	panic("unported: mj-daemon/src/server_runtime/api.rs ChildProgress::report_span")
+}
+
+func applyProjectedChildReport(progress *childProgress, view *store.ChildReportView, deliveries []store.ProjectedMailboxDelivery) {
+	panic("unported: mj-daemon/src/server_runtime/api.rs apply_projected_child_report")
+}
+
+func synthesizedChildSummary(id string, execution core.MaterializedExecutionState) core.MaterializedSessionSummary {
+	panic("unported: mj-daemon/src/server_runtime/api.rs synthesized_child_summary")
+}
+
+// The facts a child's progress reads, whichever snapshot they came from.
+type childProgressFacts struct {
+	handbackTool   bool
+	report         *core.SubagentReport
+	active         *core.MaterializedTurn
+	last           *core.MaterializedTurnOutcome
+	wakeError      *string
+	failureMessage *string
+}
+
+// The one assembly rule for a child's progress. Committed records and store
+// snapshots both supply the same facts, so the two paths cannot disagree.
+func assembleChildProgress(facts childProgressFacts, liveness *core.Liveness) childProgress {
+	panic("unported: mj-daemon/src/server_runtime/api.rs assemble_child_progress")
+}
+
+// Derive one child's progress from a store snapshot.
+func childProgressFromSnapshot(snapshot *store.ChildProgressSnapshot, liveness *core.Liveness) childProgress {
+	panic("unported: mj-daemon/src/server_runtime/api.rs child_progress_from_snapshot")
+}
+
+// A failed wake owns the failure even if an earlier turn delivered a report.
+func childWakeError(record *core.SessionRecord) (string, bool) {
+	panic("unported: mj-daemon/src/server_runtime/api.rs child_wake_error")
+}
+
+// One child's entry in a parent notification. A handback is already within the
+// cap; a last message that stands in for one is not, so every output is
+// bounded here and marked when it was cut.
+func waitAgentEntry(id string, state string, output *string, finished bool, progress *childProgress, oracle bool) any {
+	panic("unported: mj-daemon/src/server_runtime/api.rs wait_agent_entry")
+}
+
+// The `facts` object of a `list_agents` entry: the lines of what the child's
+// worker observed when its last turn ended, rendered by the same code as the
+// mailbox report.
+func workFactsEntry(facts *core.WorkFacts, nowMs uint64) any {
+	panic("unported: mj-daemon/src/server_runtime/api.rs work_facts_entry")
+}
+
+// The facts a finished child's report carries: what its worker recorded in the
+// outcome that ended its last turn, or why there are none. A prompt outcome
+// without them is from a worker that predates the capture; an ending that was
+// not a completed prompt took no observation.
+func finishFacts(progress *childProgress) core.WorkFacts {
+	panic("unported: mj-daemon/src/server_runtime/api.rs finish_facts")
+}
+
+// What the session list calls a child now, bounded to one line, or the task
+// name it was spawned with when the daemon holds no record. A person may
+// have renamed the child since it was spawned.
+func listTargets(projection *client.RuntimeProjection, parentID string, now uint64) (any, error) {
+	panic("unported: mj-daemon/src/server_runtime/api.rs list_targets")
+}
+
+func listedAgentRole(relation *core.SubagentRecord, category *string) string {
+	panic("unported: mj-daemon/src/server_runtime/api.rs listed_agent_role")
+}
+
+func liveDirectChildren(projection *client.RuntimeProjection) map[string]int {
+	panic("unported: mj-daemon/src/server_runtime/api.rs live_direct_children")
+}
+
+func agentRepoURLs(record *core.SessionRecord, projection *client.RuntimeProjection) []string {
+	panic("unported: mj-daemon/src/server_runtime/api.rs agent_repo_urls")
+}
+
+func liveAgentSelection(projection *client.RuntimeProjection, detail *store.SubagentListingDetails, currentProfile *string) core.UsageSelection {
+	panic("unported: mj-daemon/src/server_runtime/api.rs live_agent_selection")
+}
+
+func liveChildName(record *core.SessionRecord, taskName string) string {
+	panic("unported: mj-daemon/src/server_runtime/api.rs live_child_name")
+}
+
+// Say in a notification or `list_agents` entry that the child is parked: its turn
+// ended and its worker is stopped, so it holds no processes, and the next
+// `send_message` starts it again. Its state is reported as for any finished
+// child; only a parked child carries the field.
+func markParked(entry any, record *core.SessionRecord) {
+	panic("unported: mj-daemon/src/server_runtime/api.rs mark_parked")
+}
+
+// Say in a notification or `list_agents` entry that a child whose last turn
+// failed or was interrupted can still be given work: `send_message` runs it
+// again. [`SessionState::can_receive_child_work`] decides this for every
+// delivery, so this statement and a later `send_message` cannot disagree. A
+// child whose login the provider refused is repaired first, so it is not
+// marked.
+func markPromptable(entry any, state string, progress *childProgress, record *core.SessionRecord) {
+	panic("unported: mj-daemon/src/server_runtime/api.rs mark_promptable")
+}
+
+// Where a finished child's `output` came from: its handback, or the last
+// message of its turn when it handed nothing back. Unfinished and failed
+// children have no report.
+func reportSource(state string, report core.ReportState) (string, bool) {
+	panic("unported: mj-daemon/src/server_runtime/api.rs report_source")
+}
+
+func loadStartupStatus(ctx context.Context, sessionID string) (sessionruntime.StartStatus, error) {
+	panic("unported: mj-daemon/src/server_runtime/api.rs load_startup_status")
+}
+
+func loadStartupContext(ctx context.Context, sessionID string) (*string, sessionruntime.StartStatus, error) {
+	panic("unported: mj-daemon/src/server_runtime/api.rs load_startup_context")
+}
+
+func startupContext(status *store.StartupGroupStatus) (*string, sessionruntime.StartStatus, error) {
+	panic("unported: mj-daemon/src/server_runtime/api.rs startup_context")
+}
+
+func submitPromptWithID(ctx context.Context, handle *client.SessionHandle, text string, commandID *string) (uint64, error) {
+	panic("unported: mj-daemon/src/server_runtime/api.rs submit_prompt_with_id")
+}
+
+// Run one blocking database read off the async runtime, keeping its context.
+func apiBlocking[T any](ctx context.Context, label string, job func() (T, error)) (T, error) {
+	panic("unported: mj-daemon/src/server_runtime/api.rs blocking")
+}
+
+// Run one blocking export step off the async runtime.
+func exportBlocking[T any](ctx context.Context, label string, job func() (T, error)) (T, error) {
+	panic("unported: mj-daemon/src/server_runtime/api.rs export_blocking")
+}
+
+// Where one session's work lives on its target.
+func exportLayout(ctx context.Context, sessionID string) (controller.SessionExportLayout, error) {
+	panic("unported: mj-daemon/src/server_runtime/api.rs export_layout")
+}
+
+// The directory on the target the session's agent runs in.
+//
+// It is the primary repository's directory for every target kind: a bundle
+// session's harness is launched in `<workspace root>/<primary destination>`,
+// and a bare project session's in its selected project directory, whose
+// parent is the layout's workspace root. A relative export path resolves
+// here so it means what it meant to the agent that wrote the file (#1079).
+func agentWorkingDirectory(layout *controller.SessionExportLayout) (string, error) {
+	panic("unported: mj-daemon/src/server_runtime/api.rs agent_working_directory")
+}
+
+// The arguments of `worker diff` for a live session: the repository it works
+// in and the base to compare against.
+func sessionDiffArguments(layout *controller.SessionExportLayout, options server.DiffOptions) ([]string, error) {
+	panic("unported: mj-daemon/src/server_runtime/api.rs session_diff_arguments")
+}
+
+// The arguments naming the commit an export compares against: the caller's
+// own, else the session's recorded launch base.
+func sessionBaseArguments(layout *controller.SessionExportLayout, requested *string) []string {
+	panic("unported: mj-daemon/src/server_runtime/api.rs session_base_arguments")
+}
+
+func primaryRepository(layout *controller.SessionExportLayout) (*checkpoint.CheckpointRepositorySpec, error) {
+	panic("unported: mj-daemon/src/server_runtime/api.rs primary_repository")
+}
+
+// The root a file export hands the target, and the path to look up inside it.
+//
+// A path resolves in the directory the agent runs in, so a plain `secret.txt`
+// means the file the agent wrote (#1079). What bounds it depends on the
+// layout:
+//
+//   - With more than one repository, the others sit beside the primary one under
+//     the workspace root, so `..` has to reach them. `../other/file` names what
+//     `other/file` named when paths resolved at the workspace root, and the
+//     workspace root is the boundary.
+//   - With one repository there is no sibling to reach, and the workspace root
+//     is not a boundary Hel owns: for a bare project session it is the parent
+//     directory holding the user's other projects. The agent's own directory is
+//     the boundary there, so `../other-project/.env` is refused.
+//
+// The returned path carries no `..` of its own, so the target-side read keeps
+// both its own refusal of a path that tries to leave the root it is handed and
+// its canonicalizing check against symlinks out of that root. Nothing on the
+// target has to know about this, which keeps older installed workers working.
+func exportRootAndPath(layout *controller.SessionExportLayout, relative string) (string, string, error) {
+	panic("unported: mj-daemon/src/server_runtime/api.rs export_root_and_path")
+}
+
+// The worker `fetch` invocation for a path a caller asked to read.
+//
+// A relative path resolves in the agent's directory, bounded as
+// [`export_root_and_path`] describes. An absolute path is taken as the target
+// spells it. Either way the target resolves symlinks and accepts the result
+// only inside the export root, the session's sub-agent report root, or the
+// target's temporary directory (#1327): the places a session's evidence lives.
+func fetchArguments(layout *controller.SessionExportLayout, path string, mode checkpoint.FetchMode) ([]string, error) {
+	panic("unported: mj-daemon/src/server_runtime/api.rs fetch_arguments")
+}
+
+type countingReader[R any] struct {
+	inner R
+	bytes uint64
+}
+
+// Rust: `Read::read`.
+func (c *countingReader[R]) Read(buf []byte) (int, error) {
+	panic("unported: mj-daemon/src/server_runtime/api.rs CountingReader::read")
+}
+
+func writeWorkspaceFile(ctx context.Context, exports ExportRuntime, sessionID string, path string, body server.UploadBody, expectedLen *uint64, overwrite bool, cancelled *atomic.Bool) (uint64, error) {
+	panic("unported: mj-daemon/src/server_runtime/api.rs write_workspace_file")
+}
+
+// Run one `hel worker ...` command on the session's target and return its
+// standard output.
+func workerCommand(ctx context.Context, layout controller.SessionExportLayout, sessionID string, arguments []string, purpose string) ([]byte, error) {
+	panic("unported: mj-daemon/src/server_runtime/api.rs worker_command")
+}
+
+func workerCommandWithInput(ctx context.Context, layout controller.SessionExportLayout, sessionID string, arguments []string, purpose string, input *[]byte) ([]byte, error) {
+	panic("unported: mj-daemon/src/server_runtime/api.rs worker_command_with_input")
+}
+
+// Whether a worker command must be retried through the staged control
+// worker because the root's own `hel` cannot run it.
+//
+// An older `hel` answers clap's usage failure. A root whose `hel` is absent
+// answers 127 through a POSIX shell, SSH, or container exec; a local target
+// reports the failed lookup as a `NotFound` I/O error instead.
+func shouldStageControlWorker(locator *core.TargetsTargetLocator, result sessionruntime.Result[core.CommandOutput]) bool {
+	panic("unported: mj-daemon/src/server_runtime/api.rs should_stage_control_worker")
+}
+
+// Install a renewed GitHub App token on a session, through its live actor
+// when one is attached and directly in its worker root otherwise.
+//
+// A session in `Error` keeps its target and worker root; an export such as a
+// branch push must still be able to authenticate there.
+func installRenewedSessionGithubToken(ctx context.Context, sessions *client.SessionControl, sessionID string, layout *controller.SessionExportLayout, token string) error {
+	panic("unported: mj-daemon/src/server_runtime/api.rs install_renewed_session_github_token")
+}
+
+// Run a worker command, staging `stager`'s control worker beside a root
+// whose own `hel` is too old to know the subcommand, or is missing.
+func workerCommandStaging(ctx context.Context, layout controller.SessionExportLayout, sessionID string, arguments []string, purpose string, input *[]byte, stager targets.ControlWorkerStager) ([]byte, error) {
+	panic("unported: mj-daemon/src/server_runtime/api.rs worker_command_staging")
+}
+
+func workerCommandSpec(layout controller.SessionExportLayout, session string, arguments []string, purpose string) (core.CommandSpec, error) {
+	panic("unported: mj-daemon/src/server_runtime/api.rs worker_command_spec")
+}
+
+// `worker <arguments>` run by `binary`, a file in the session's worker root.
+func workerCommandSpecFor(layout *controller.SessionExportLayout, session string, binaryArg string, arguments []string, purpose string) (core.CommandSpec, error) {
+	panic("unported: mj-daemon/src/server_runtime/api.rs worker_command_spec_for")
+}
+
+func workerOutput(output core.CommandOutput, purpose string) ([]byte, error) {
+	panic("unported: mj-daemon/src/server_runtime/api.rs worker_output")
+}
+
+// The worker's own words for why it refused, or a plain statement when it
+// said nothing.
+//
+// A refusing worker prints its reason on standard output, where nothing else
+// is written once it has refused. Standard error also carries the worker's
+// log, so reading the reason from there put a DEBUG line in front of it
+// whenever `RUST_LOG` was set (F-13). A worker from before that change
+// prints the reason only on standard error, which is still read then.
+func refusalReason(stdout []byte, stderr []byte, purpose string) string {
+	panic("unported: mj-daemon/src/server_runtime/api.rs refusal_reason")
+}
+
+func (a *ApiBackend) viewerProjection() (client.RuntimeProjection, error) {
+	panic("unported: mj-daemon/src/server_runtime/api.rs ApiBackend::viewer_projection")
+}
+
+func (a *ApiBackend) preflightSlot(ctx context.Context) *controller.SemaphorePermit {
+	panic("unported: mj-daemon/src/server_runtime/api.rs ApiBackend::preflight_slot")
+}
+
+func viewerUnavailable() server.ApiFailure {
+	panic("unported: mj-daemon/src/server_runtime/api.rs viewer_unavailable")
+}
+
+func viewerActivity(label string) (*core.UpgradeWork, error) {
+	panic("unported: mj-daemon/src/server_runtime/api.rs viewer_activity")
+}
+
+func joinViewerTask[T any](result sessionruntime.Result[T]) (T, error) {
+	panic("unported: mj-daemon/src/server_runtime/api.rs join_viewer_task")
+}
+
+func storedViewerWork[T any](ctx context.Context, label string, work func() (T, error)) (T, error, error) {
+	panic("unported: mj-daemon/src/server_runtime/api.rs stored_viewer_work")
+}
+
+func savedProject(ctx context.Context, created *controller.QuickBundleCreation) (core.SavedProject, error) {
+	panic("unported: mj-daemon/src/server_runtime/api.rs saved_project")
+}
+
+func bundleFailure(errorArg controller.QuickBundleFailure) server.BundleFailure {
+	panic("unported: mj-daemon/src/server_runtime/api.rs bundle_failure")
+}
+
+// Rust: `SubagentBackend::live_checkpoint_published_at`.
+func (a *ApiBackend) LiveCheckpointPublishedAt(ctx context.Context, sessionID string) (string, bool, error) {
+	panic("unported: mj-daemon/src/server_runtime/api.rs ApiBackend::live_checkpoint_published_at")
+}
+
+// Rust: `SubagentBackend::dashboard_backend`.
+func (a *ApiBackend) DashboardBackend() (server.DashboardBackend, bool) {
+	panic("unported: mj-daemon/src/server_runtime/api.rs ApiBackend::dashboard_backend")
+}
+
+// The store's report plus the weekly quota each enabled quota-bearing
+// profile consumed over its span. The quota poller's publications give
+// the identities its history is stored under; nothing is cached here.
+// Rust: `SubagentBackend::guardian_stats`.
+func (a *ApiBackend) GuardianStats(ctx context.Context) (core.GuardianStatsResponse, error) {
+	panic("unported: mj-daemon/src/server_runtime/api.rs ApiBackend::guardian_stats")
+}
+
+// Rust: `SubagentBackend::usage_report`.
+func (a *ApiBackend) UsageReport(ctx context.Context, query core.SessionUsageQuery) (core.SessionUsageReport, error) {
+	panic("unported: mj-daemon/src/server_runtime/api.rs ApiBackend::usage_report")
+}
+
+// Rust: `SubagentBackend::create_bundle`.
+func (a *ApiBackend) CreateBundle(ctx context.Context, source string, exactSources *[]string, discovered bool, includeProject bool, admission *core.UpgradeWork) (server.CreateBundleResponse, error, error) {
+	panic("unported: mj-daemon/src/server_runtime/api.rs ApiBackend::create_bundle")
+}
+
+// Rust: `SubagentBackend::preflight_new`.
+func (a *ApiBackend) PreflightNew(ctx context.Context, request client.NewSessionPreflightRequest, direct bool, admission *core.UpgradeWork, shutdown context.Context) (client.PreflightNew, error, error) {
+	panic("unported: mj-daemon/src/server_runtime/api.rs ApiBackend::preflight_new")
+}
+
+// Rust: `SubagentBackend::preflight_resume`.
+func (a *ApiBackend) PreflightResume(ctx context.Context, sessionID string, targetID string) (server.PreflightResume, error, error) {
+	panic("unported: mj-daemon/src/server_runtime/api.rs ApiBackend::preflight_resume")
+}
+
+// Rust: `SubagentBackend::complete_path`.
+func (a *ApiBackend) CompletePath(ctx context.Context, host core.CompletionHost, prefix string, kind core.CompletionKind) (core.PathCompletion, error, error) {
+	panic("unported: mj-daemon/src/server_runtime/api.rs ApiBackend::complete_path")
+}
+
+// Rust: `SubagentBackend::discover_projects`.
+func (a *ApiBackend) DiscoverProjects(ctx context.Context, request core.ProjectDiscoveryRequest) (core.ProjectDiscovery, error, error) {
+	panic("unported: mj-daemon/src/server_runtime/api.rs ApiBackend::discover_projects")
+}
+
+// Rust: `SubagentBackend::project_catalog`.
+func (a *ApiBackend) ProjectCatalog(ctx context.Context, refresh bool, retry bool) (core.ProjectCatalogView, error, error) {
+	panic("unported: mj-daemon/src/server_runtime/api.rs ApiBackend::project_catalog")
+}
+
+// Rust: `SubagentBackend::prepare_move`.
+func (a *ApiBackend) PrepareMove(ctx context.Context, selection core.MoveSelection, direct bool) (core.MovePreparation, error, error) {
+	panic("unported: mj-daemon/src/server_runtime/api.rs ApiBackend::prepare_move")
+}
+
+// Rust: `SubagentBackend::mark_conversation_read`.
+func (a *ApiBackend) MarkConversationRead(ctx context.Context, clientID string, sessionID string, through uint64) (error, error) {
+	panic("unported: mj-daemon/src/server_runtime/api.rs ApiBackend::mark_conversation_read")
+}
+
+// Rust: `SubagentBackend::client_state`.
+func (a *ApiBackend) ClientState(ctx context.Context, clientID string, sessionID string) (server.ViewerClientState, error, error) {
+	panic("unported: mj-daemon/src/server_runtime/api.rs ApiBackend::client_state")
+}
+
+// Rust: `SubagentBackend::save_draft`.
+func (a *ApiBackend) SaveDraft(ctx context.Context, clientID string, sessionID string, draft string) (error, error) {
+	panic("unported: mj-daemon/src/server_runtime/api.rs ApiBackend::save_draft")
+}
+
+// Rust: `SubagentBackend::mark_workspace_read`.
+func (a *ApiBackend) MarkWorkspaceRead(ctx context.Context, clientID string, workspaceID string) (error, error) {
+	panic("unported: mj-daemon/src/server_runtime/api.rs ApiBackend::mark_workspace_read")
+}
+
+// Rust: `SubagentBackend::prompt_history`.
+func (a *ApiBackend) PromptHistory(ctx context.Context, sessionID string, query string, scope string) (server.ViewerPromptHistory, error, error) {
+	panic("unported: mj-daemon/src/server_runtime/api.rs ApiBackend::prompt_history")
+}
+
+// Rust: `SubagentBackend::set_container_settings`.
+func (a *ApiBackend) SetContainerSettings(ctx context.Context, sessionID string, resourceAllocation core.SessionResourceAllocation, mounts []core.AdditionalMount) (core.ContainerUpgradePreview, bool, error, error) {
+	panic("unported: mj-daemon/src/server_runtime/api.rs ApiBackend::set_container_settings")
+}
+
+// Rust: `SubagentBackend::container_upgrade_preview`.
+func (a *ApiBackend) ContainerUpgradePreview(ctx context.Context, sessionID string) (core.ContainerUpgradePreview, error, error) {
+	panic("unported: mj-daemon/src/server_runtime/api.rs ApiBackend::container_upgrade_preview")
+}
+
+// Rust: `SubagentBackend::resolve_suspend_blockers`.
+func (a *ApiBackend) ResolveSuspendBlockers(ctx context.Context, sessionID string) (core.ResolveSuspendBlockersResponse, error, error) {
+	panic("unported: mj-daemon/src/server_runtime/api.rs ApiBackend::resolve_suspend_blockers")
+}
+
+// Rust: `SubagentBackend::suspend_preflight`.
+func (a *ApiBackend) SuspendPreflight(ctx context.Context, sessionID string, dryRun bool, withoutCheckpoint bool, historyOnly bool) (core.SuspendPreflight, error, error) {
+	panic("unported: mj-daemon/src/server_runtime/api.rs ApiBackend::suspend_preflight")
+}
+
+// Rust: `SubagentBackend::purge_untracked`.
+func (a *ApiBackend) PurgeUntracked(ctx context.Context, request server.PurgeUntrackedRequest) (server.PurgeUntrackedResponse, error, error) {
+	panic("unported: mj-daemon/src/server_runtime/api.rs ApiBackend::purge_untracked")
+}
+
+// Rust: `SubagentBackend::stop_background_task`.
+func (a *ApiBackend) StopBackgroundTask(ctx context.Context, sessionID string, backgroundTaskID string) (error, error) {
+	panic("unported: mj-daemon/src/server_runtime/api.rs ApiBackend::stop_background_task")
+}
+
+// Rust: `SubagentBackend::push_notice`.
+func (a *ApiBackend) PushNotice(sessionID string, message string) {
+	panic("unported: mj-daemon/src/server_runtime/api.rs ApiBackend::push_notice")
+}
+
+// Rust: `SubagentBackend::subagent_work_liveness`.
+func (a *ApiBackend) SubagentWorkLiveness(ctx context.Context, childSessionID string) core.Liveness {
+	panic("unported: mj-daemon/src/server_runtime/api.rs ApiBackend::subagent_work_liveness")
+}
+
+// Rust: `SubagentBackend::profile_login_errors`.
+func (a *ApiBackend) ProfileLoginErrors() (map[string]string, error) {
+	panic("unported: mj-daemon/src/server_runtime/api.rs ApiBackend::profile_login_errors")
+}
+
+// Rust: `SubagentBackend::subagent_config`.
+func (a *ApiBackend) SubagentConfig(ctx context.Context) (core.SubagentConfig, error) {
+	panic("unported: mj-daemon/src/server_runtime/api.rs ApiBackend::subagent_config")
+}
+
+// Rust: `SubagentBackend::quota_telemetry`.
+func (a *ApiBackend) QuotaTelemetry(ctx context.Context) (accounts.QuotaTelemetrySnapshot, error) {
+	panic("unported: mj-daemon/src/server_runtime/api.rs ApiBackend::quota_telemetry")
+}
+
+// Rust: `SubagentBackend::quota_telemetry_store`.
+func (a *ApiBackend) QuotaTelemetryStore() accounts.QuotaTelemetryStore {
+	panic("unported: mj-daemon/src/server_runtime/api.rs ApiBackend::quota_telemetry_store")
+}
+
+// Rust: `SubagentBackend::power_ranking`.
+func (a *ApiBackend) PowerRanking(ctx context.Context) (accounts.PowerRankingSnapshot, error) {
+	panic("unported: mj-daemon/src/server_runtime/api.rs ApiBackend::power_ranking")
+}
+
+// Rust: `SubagentBackend::record_placement`.
+func (a *ApiBackend) RecordPlacement(profileID string, category string) {
+	panic("unported: mj-daemon/src/server_runtime/api.rs ApiBackend::record_placement")
+}
+
+// Rust: `SubagentBackend::wait_revision`.
+func (a *ApiBackend) WaitRevision(sessionID string) (uint64, bool, error) {
+	panic("unported: mj-daemon/src/server_runtime/api.rs ApiBackend::wait_revision")
+}
+
+// Rust: `SubagentBackend::validate_github_bundle`.
+func (a *ApiBackend) ValidateGithubBundle(ctx context.Context, bundleID string) error {
+	panic("unported: mj-daemon/src/server_runtime/api.rs ApiBackend::validate_github_bundle")
+}
+
+// Rust: `SubagentBackend::github_token`.
+func (a *ApiBackend) GithubToken(ctx context.Context, owner *string, repositories []struct {
+	V0 string
+	V1 string
+}) (string, error) {
+	panic("unported: mj-daemon/src/server_runtime/api.rs ApiBackend::github_token")
+}
+
+// Rust: `SubagentBackend::subagent_report`.
+func (a *ApiBackend) SubagentReport(ctx context.Context, sessionID string) (bool, core.SubagentReport, bool, error) {
+	panic("unported: mj-daemon/src/server_runtime/api.rs ApiBackend::subagent_report")
+}
+
+// Create the workspace, then republish the list so the terminal tabs and
+// the viewer see it without waiting for the next daemon action.
+// Rust: `SubagentBackend::create_workspace`.
+func (a *ApiBackend) CreateWorkspace(ctx context.Context, name string) (core.WorkspaceRecord, error) {
+	panic("unported: mj-daemon/src/server_runtime/api.rs ApiBackend::create_workspace")
+}
+
+// Rust: `SubagentBackend::refresh_workspaces`.
+func (a *ApiBackend) RefreshWorkspaces(ctx context.Context) error {
+	panic("unported: mj-daemon/src/server_runtime/api.rs ApiBackend::refresh_workspaces")
+}
+
+// Rust: `SubagentBackend::close_workspace`.
+func (a *ApiBackend) CloseWorkspace(ctx context.Context, id string, admission *core.UpgradeWork) error {
+	panic("unported: mj-daemon/src/server_runtime/api.rs ApiBackend::close_workspace")
+}
+
+// Rust: `SubagentBackend::cancel_workspace_close`.
+func (a *ApiBackend) CancelWorkspaceClose(id string) error {
+	panic("unported: mj-daemon/src/server_runtime/api.rs ApiBackend::cancel_workspace_close")
+}
+
+// Rust: `SubagentBackend::list_workspace_drafts`.
+func (a *ApiBackend) ListWorkspaceDrafts(ctx context.Context) ([]client.WorkspaceDrafts, error) {
+	panic("unported: mj-daemon/src/server_runtime/api.rs ApiBackend::list_workspace_drafts")
+}
+
+// Rust: `SubagentBackend::remove_project`.
+func (a *ApiBackend) RemoveProject(ctx context.Context, id string) error {
+	panic("unported: mj-daemon/src/server_runtime/api.rs ApiBackend::remove_project")
+}
+
+// Rust: `SubagentBackend::profile_config`.
+func (a *ApiBackend) ProfileConfig(ctx context.Context, profile string, model *string, refresh bool) (core.ProfileConfig, error) {
+	panic("unported: mj-daemon/src/server_runtime/api.rs ApiBackend::profile_config")
+}
+
+// Rust: `SubagentBackend::unrestricted_profile_config`.
+func (a *ApiBackend) UnrestrictedProfileConfig(ctx context.Context, profile string) (core.ProfileConfig, error) {
+	panic("unported: mj-daemon/src/server_runtime/api.rs ApiBackend::unrestricted_profile_config")
+}
+
+// Rust: `SubagentBackend::warm_profile_capabilities`.
+func (a *ApiBackend) WarmProfileCapabilities(config *core.Config) {
+	panic("unported: mj-daemon/src/server_runtime/api.rs ApiBackend::warm_profile_capabilities")
+}
+
+// Rust: `SubagentBackend::profile_capabilities_snapshot`.
+func (a *ApiBackend) ProfileCapabilitiesSnapshot() (core.ProfileCapabilitiesSnapshot, bool) {
+	panic("unported: mj-daemon/src/server_runtime/api.rs ApiBackend::profile_capabilities_snapshot")
+}
+
+// Rust: `SubagentBackend::subagent_candidates`.
+func (a *ApiBackend) SubagentCandidates(ctx context.Context, parentProfile string) (accounts.SubagentCandidates, error) {
+	panic("unported: mj-daemon/src/server_runtime/api.rs ApiBackend::subagent_candidates")
+}
+
+// Rust: `SubagentBackend::reviewer_candidates`.
+func (a *ApiBackend) ReviewerCandidates(ctx context.Context) (accounts.SubagentCandidates, error) {
+	panic("unported: mj-daemon/src/server_runtime/api.rs ApiBackend::reviewer_candidates")
+}
+
+// Rust: `SubagentBackend::reviewer_candidates_for_model`.
+func (a *ApiBackend) ReviewerCandidatesForModel(ctx context.Context, model string, tried []string) (accounts.SubagentCandidates, error) {
+	panic("unported: mj-daemon/src/server_runtime/api.rs ApiBackend::reviewer_candidates_for_model")
+}
+
+// Rust: `SubagentBackend::reviewer_autoconfigure_candidates`.
+func (a *ApiBackend) ReviewerAutoconfigureCandidates(ctx context.Context) (accounts.SubagentCandidates, error) {
+	panic("unported: mj-daemon/src/server_runtime/api.rs ApiBackend::reviewer_autoconfigure_candidates")
+}
+
+// Rust: `SubagentBackend::cached_model_efforts`.
+func (a *ApiBackend) CachedModelEfforts(profile string, model string) ([]core.SessionConfigChoice, bool) {
+	panic("unported: mj-daemon/src/server_runtime/api.rs ApiBackend::cached_model_efforts")
+}
+
+// Rust: `SubagentBackend::reviewer_ready_candidates`.
+func (a *ApiBackend) ReviewerReadyCandidates(ctx context.Context, model string) (accounts.SubagentCandidates, error) {
+	panic("unported: mj-daemon/src/server_runtime/api.rs ApiBackend::reviewer_ready_candidates")
+}
+
+// Rust: `SubagentBackend::session_profile_candidates`.
+func (a *ApiBackend) SessionProfileCandidates(ctx context.Context) (accounts.SubagentCandidates, error) {
+	panic("unported: mj-daemon/src/server_runtime/api.rs ApiBackend::session_profile_candidates")
+}
+
+// Rust: `SubagentBackend::session_working_context`.
+func (a *ApiBackend) SessionWorkingContext(ctx context.Context, sessionID string) (client.SessionWorkingContext, bool, error) {
+	panic("unported: mj-daemon/src/server_runtime/api.rs ApiBackend::session_working_context")
+}
+
+// Rust: `SubagentBackend::session_git_status`.
+func (a *ApiBackend) SessionGitStatus(ctx context.Context, sessionID string) (core.SessionGitStatus, bool, error) {
+	panic("unported: mj-daemon/src/server_runtime/api.rs ApiBackend::session_git_status")
+}
+
+// Rust: `SubagentBackend::wiki_sync_request`.
+func (a *ApiBackend) WikiSyncRequest() (client.WikiSyncStatus, error) {
+	panic("unported: mj-daemon/src/server_runtime/api.rs ApiBackend::wiki_sync_request")
+}
+
+// Rust: `SubagentBackend::wiki_sync_watch`.
+func (a *ApiBackend) WikiSyncWatch(ctx context.Context, epoch string, after uint64) (client.WikiSyncStatus, error) {
+	panic("unported: mj-daemon/src/server_runtime/api.rs ApiBackend::wiki_sync_watch")
+}
+
+// Rust: `SubagentBackend::wiki_search`.
+func (a *ApiBackend) WikiSearch(ctx context.Context, query string, limit int) (client.WikiSearchPage, error) {
+	panic("unported: mj-daemon/src/server_runtime/api.rs ApiBackend::wiki_search")
+}
+
+// Rust: `SubagentBackend::request_ui`.
+func (a *ApiBackend) RequestUI(body client.UiRequestBody) (client.UiRequestReceipt, error) {
+	panic("unported: mj-daemon/src/server_runtime/api.rs ApiBackend::request_ui")
+}
+
+// Rust: `SubagentBackend::wiki_brief`.
+func (a *ApiBackend) WikiBrief(ctx context.Context, wikiID string, maxChars int) (string, bool, error) {
+	panic("unported: mj-daemon/src/server_runtime/api.rs ApiBackend::wiki_brief")
+}
+
+// Rust: `SubagentBackend::wiki_hits`.
+func (a *ApiBackend) WikiHits(ctx context.Context, wikiID string, query string, contextMessages int, perMessageChars int) (client.WikiHitTranscript, bool, error) {
+	panic("unported: mj-daemon/src/server_runtime/api.rs ApiBackend::wiki_hits")
+}
+
+// Rust: `SubagentBackend::wiki_session`.
+func (a *ApiBackend) WikiSession(ctx context.Context, wikiID string) (client.WikiSessionInfo, bool, error) {
+	panic("unported: mj-daemon/src/server_runtime/api.rs ApiBackend::wiki_session")
+}
+
+// Rust: `SubagentBackend::wiki_restore`.
+func (a *ApiBackend) WikiRestore(ctx context.Context, request client.WikiRestoreRequest) (client.RegisteredSession, bool, error) {
+	panic("unported: mj-daemon/src/server_runtime/api.rs ApiBackend::wiki_restore")
+}
+
+// Rust: `SubagentBackend::start_subagent`.
+func (a *ApiBackend) StartSubagent(ctx context.Context, request sessiontypes.RegisterSubagentRequest) (core.SubagentRecord, error) {
+	panic("unported: mj-daemon/src/server_runtime/api.rs ApiBackend::start_subagent")
+}
+
+// Rust: `SubagentBackend::cancel_start`.
+func (a *ApiBackend) CancelStart(ctx context.Context, sessionID string) error {
+	panic("unported: mj-daemon/src/server_runtime/api.rs ApiBackend::cancel_start")
+}
+
+// Rust: `SubagentBackend::set_config`.
+func (a *ApiBackend) SetConfig(ctx context.Context, sessionID string, key string, value string) error {
+	panic("unported: mj-daemon/src/server_runtime/api.rs ApiBackend::set_config")
+}
+
+// Rust: `SubagentBackend::session_handle`.
+func (a *ApiBackend) SessionHandle(ctx context.Context, sessionID string) (client.SessionHandle, bool, error) {
+	panic("unported: mj-daemon/src/server_runtime/api.rs ApiBackend::session_handle")
+}
+
+// Rust: `SubagentBackend::prompt`.
+func (a *ApiBackend) Prompt(ctx context.Context, sessionID string, text string) (uint64, error) {
+	panic("unported: mj-daemon/src/server_runtime/api.rs ApiBackend::prompt")
+}
+
+// Rust: `SubagentBackend::prompt_with_id`.
+func (a *ApiBackend) PromptWithID(ctx context.Context, sessionID string, text string, commandID *string) (uint64, error) {
+	panic("unported: mj-daemon/src/server_runtime/api.rs ApiBackend::prompt_with_id")
+}
+
+// Rust: `SubagentBackend::submit_human_prompt_with_id`.
+func (a *ApiBackend) SubmitHumanPromptWithID(ctx context.Context, sessionID string, text string, commandID *string) (uint64, error) {
+	panic("unported: mj-daemon/src/server_runtime/api.rs ApiBackend::submit_human_prompt_with_id")
+}
+
+// Rust: `SubagentBackend::record_user_prompt`.
+func (a *ApiBackend) RecordUserPrompt(ctx context.Context, sessionID string, commandID string, text string) {
+	panic("unported: mj-daemon/src/server_runtime/api.rs ApiBackend::record_user_prompt")
+}
+
+// Rust: `SubagentBackend::resolve_message_target`.
+func (a *ApiBackend) ResolveMessageTarget(ctx context.Context, requestedID string) (string, error) {
+	panic("unported: mj-daemon/src/server_runtime/api.rs ApiBackend::resolve_message_target")
+}
+
+// Rust: `SubagentBackend::deliver_message`.
+func (a *ApiBackend) DeliverMessage(ctx context.Context, senderSessionID string, targetSessionID string, text string, requestID string, createdAtMs int64) (server.SessionMessageResponse, error) {
+	panic("unported: mj-daemon/src/server_runtime/api.rs ApiBackend::deliver_message")
+}
+
+// Rust: `SubagentBackend::turn_state`.
+func (a *ApiBackend) TurnState(ctx context.Context, sessionID string) (server.TurnState, bool, error) {
+	panic("unported: mj-daemon/src/server_runtime/api.rs ApiBackend::turn_state")
+}
+
+// Rust: `SubagentBackend::turn_summary`.
+func (a *ApiBackend) TurnSummary(ctx context.Context, sessionID string, turn sessionruntime.TurnSpan) (core.TurnSummary, error) {
+	panic("unported: mj-daemon/src/server_runtime/api.rs ApiBackend::turn_summary")
+}
+
+// Rust: `SubagentBackend::start_followup`.
+func (a *ApiBackend) StartFollowup(ctx context.Context, sessionID string, followup store.StartFollowup) error {
+	panic("unported: mj-daemon/src/server_runtime/api.rs ApiBackend::start_followup")
+}
+
+// Rust: `SubagentBackend::start_status`.
+func (a *ApiBackend) StartStatus(ctx context.Context, sessionID string) (sessionruntime.StartStatus, error) {
+	panic("unported: mj-daemon/src/server_runtime/api.rs ApiBackend::start_status")
+}
+
+// Rust: `SubagentBackend::transcript`.
+func (a *ApiBackend) Transcript(ctx context.Context, sessionID string, afterSeq uint64, limit int, roles []core.TranscriptRole, finishedOnly bool) (core.TranscriptPage, bool, error) {
+	panic("unported: mj-daemon/src/server_runtime/api.rs ApiBackend::transcript")
+}
+
+// Rust: `SubagentBackend::diff`.
+func (a *ApiBackend) Diff(ctx context.Context, sessionID string, options server.DiffOptions) (string, error) {
+	panic("unported: mj-daemon/src/server_runtime/api.rs ApiBackend::diff")
+}
+
+// Rust: `SubagentBackend::export_patch`.
+func (a *ApiBackend) ExportPatch(ctx context.Context, sessionID string) (server.ExportPatch, error) {
+	panic("unported: mj-daemon/src/server_runtime/api.rs ApiBackend::export_patch")
+}
+
+// Rust: `SubagentBackend::read_file`.
+func (a *ApiBackend) ReadFile(ctx context.Context, sessionID string, path string, mode checkpoint.FetchMode) (checkpoint.FetchedPath, error) {
+	panic("unported: mj-daemon/src/server_runtime/api.rs ApiBackend::read_file")
+}
+
+// Rust: `SubagentBackend::read_context_file`.
+func (a *ApiBackend) ReadContextFile(ctx context.Context, sessionID string, path string) ([]byte, error) {
+	panic("unported: mj-daemon/src/server_runtime/api.rs ApiBackend::read_context_file")
+}
+
+// Rust: `SubagentBackend::write_file`.
+func (a *ApiBackend) WriteFile(ctx context.Context, sessionID string, path string, body server.UploadBody, expectedLen *uint64, overwrite bool) (uint64, error) {
+	panic("unported: mj-daemon/src/server_runtime/api.rs ApiBackend::write_file")
+}
+
+// Rust: `SubagentBackend::push_branch`.
+func (a *ApiBackend) PushBranch(ctx context.Context, sessionID string, branch string) (server.PushedBranch, error) {
+	panic("unported: mj-daemon/src/server_runtime/api.rs ApiBackend::push_branch")
+}
+
+// Rust: `SubagentBackend::bundle`.
+func (a *ApiBackend) Bundle(ctx context.Context, sessionID string) (server.BundleExport, error) {
+	panic("unported: mj-daemon/src/server_runtime/api.rs ApiBackend::bundle")
+}
+
+// Rebuild a stopped session's work from its stored checkpoint in a scratch
+// checkout, which can take minutes for a large repository. It is blocking
+// work that owns nothing the daemon must wait for at handoff, so it holds no
+// admission; dropping this future (the client left, or the server is
+// stopping) cancels its archive reads and Git processes.
+func exportFromCheckpoint[T any](ctx context.Context, record core.SessionRecord, export func(*core.SessionRecord, *core.CancellableProcessExecutor) (T, error)) (T, error) {
+	panic("unported: mj-daemon/src/server_runtime/api.rs export_from_checkpoint")
+}
+
+func bundleFromStoredCheckpoint(ctx context.Context, record core.SessionRecord) (server.BundleExport, error) {
+	panic("unported: mj-daemon/src/server_runtime/api.rs bundle_from_stored_checkpoint")
+}
+
+func refreshedProfileChoices(ctx context.Context, model *string, discover func(context.Context, *string) (core.ProfileConfig, error)) (core.ProfileConfig, *string, error) {
+	panic("unported: mj-daemon/src/server_runtime/api.rs refreshed_profile_choices")
+}
+
+func subagentMessageResult(ctx context.Context, delivery server.SessionMessageResponse, requestID string) (any, error) {
+	panic("unported: mj-daemon/src/server_runtime/api.rs subagent_message_result")
+}

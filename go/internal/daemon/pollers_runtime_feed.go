@@ -1,10 +1,13 @@
-// Port of mj-daemon/src/pollers/runtime_feed.rs (the dashboard's side so
-// far).
+// Port of mj-daemon/src/pollers/runtime_feed.rs.
 
 package daemon
 
 import (
+	"context"
+	"time"
+
 	"github.com/BrokkAi/mjolnir/go/internal/client"
+	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 )
@@ -98,4 +101,136 @@ type RuntimeStateUpdate struct {
 	// headroom per deployment host. Terminal surfaces consume this instead
 	// of recalculating it.
 	ContainerCapacities map[string]client.RuntimeContainerCapacity
+}
+
+// Rust: `From::from` for `RuntimeLaunchConfig`.
+func RuntimeLaunchConfigFromRuntimeMetadata(metadata *client.RuntimeMetadata) RuntimeLaunchConfig {
+	panic("unported: mj-daemon/src/pollers/runtime_feed.rs RuntimeLaunchConfig::from")
+}
+
+// What a session looked like the last time a view was published for it.
+//
+// The poller compares this before reading anything, so a session that has not
+// moved costs one comparison rather than a full transcript load. Nothing here
+// grows with the transcript: the projection is identified by its ordinal and
+// digest, and the operational state is bounded by the relay's own command and
+// configuration surface.
+type publishedView struct {
+	attention         core.SessionAttention
+	projectionOrdinal uint64
+	projectionDigest  string
+	operational       *core.SharedSnapshot[core.RelayOperationalState]
+	connected         bool
+	error             *string
+}
+
+// Rust: `PublishedView::of`.
+func publishedViewOf(runtimeArg *client.RuntimeSessionView) publishedView {
+	panic("unported: mj-daemon/src/pollers/runtime_feed.rs PublishedView::of")
+}
+
+func (p *publishedView) matches(runtimeArg *client.RuntimeSessionView) bool {
+	panic("unported: mj-daemon/src/pollers/runtime_feed.rs PublishedView::matches")
+}
+
+const projectionConvergenceRetries uint8 = 20
+
+const projectionConvergenceRetryDelay time.Duration = 50 * time.Millisecond
+
+type projectionMismatch struct {
+	publishedOrdinal uint64
+	publishedDigest  string
+	durableOrdinal   uint64
+	durableDigest    string
+}
+
+// Rust derives: Default
+type projectionConvergence struct {
+	attempts map[string]struct {
+		V0 projectionMismatch
+		V1 uint8
+	}
+}
+
+func (p *projectionConvergence) converged(sessionID string) {
+	panic("unported: mj-daemon/src/pollers/runtime_feed.rs ProjectionConvergence::converged")
+}
+
+// Give a lifecycle rollback and the daemon's cached relay view a bounded
+// window to converge. Repeating the same mismatch eventually reports the
+// integrity failure instead of hiding it indefinitely.
+func (p *projectionConvergence) shouldRetry(sessionID string, mismatch projectionMismatch) bool {
+	panic("unported: mj-daemon/src/pollers/runtime_feed.rs ProjectionConvergence::should_retry")
+}
+
+// Read-only updates shared by the dashboard and workspace preview. A snapshot
+// precedes its session views, so consumers can establish membership first.
+type RuntimeFeedUpdate interface{ isRuntimeFeedUpdate() }
+
+type RuntimeFeedUpdateSnapshot struct {
+	Value *client.RuntimeProjection
+}
+
+type RuntimeFeedUpdateSession struct {
+	SessionID string
+	View      *client.ManagedSessionView
+}
+
+// The daemon no longer runs an actor for this session, so it has no view.
+type RuntimeFeedUpdateSessionRemoved struct {
+	Value string
+}
+
+type RuntimeFeedUpdateError struct {
+	Value string
+}
+
+func (RuntimeFeedUpdateSnapshot) isRuntimeFeedUpdate()       {}
+func (RuntimeFeedUpdateSession) isRuntimeFeedUpdate()        {}
+func (RuntimeFeedUpdateSessionRemoved) isRuntimeFeedUpdate() {}
+func (RuntimeFeedUpdateError) isRuntimeFeedUpdate()          {}
+
+// Dropping a subscription cancels even a pending daemon long poll. The task
+// owns no writer or relay connection; blocking projection reads are bounded.
+type RuntimeFeed struct {
+	Updates *sessionruntime.MpscReceiver[RuntimeFeedUpdate]
+	task    *core.JoinHandle[struct{}]
+}
+
+// Rust: `Drop::drop`.
+func (r *RuntimeFeed) Drop() {
+	panic("unported: mj-daemon/src/pollers/runtime_feed.rs RuntimeFeed::drop")
+}
+
+type storedProjection = *struct {
+	V0 core.MaterializedSession
+	V1 core.ProjectionWindow
+}
+
+var projectionReaders = controller.NewSemaphore(4)
+
+// A tail fetched at a cursor the daemon no longer holds. The feed takes a
+// new snapshot and fetches again; nothing about the session is wrong.
+type tailCursorExpired struct{}
+
+// Rust: `Display::fmt`.
+func (t *tailCursorExpired) Error() string {
+	panic("unported: mj-daemon/src/pollers/runtime_feed.rs TailCursorExpired::fmt")
+}
+
+func spawnRuntimeFeedWith(workspaceID string, poll func(context.Context, string, uint64) (client.RuntimeProjection, error), load func(context.Context, string) (storedProjection, error)) RuntimeFeed {
+	panic("unported: mj-daemon/src/pollers/runtime_feed.rs spawn_runtime_feed_with")
+}
+
+// A stopped daemon is a state the person can act on, not an I/O error.
+func refreshFailureNotice(errorArg error) string {
+	panic("unported: mj-daemon/src/pollers/runtime_feed.rs refresh_failure_notice")
+}
+
+func runRuntimeFeed(ctx context.Context, workspaceID string, poll func(context.Context, string, uint64) (client.RuntimeProjection, error), load func(context.Context, string) (storedProjection, error), tx sessionruntime.MpscSender[RuntimeFeedUpdate]) error {
+	panic("unported: mj-daemon/src/pollers/runtime_feed.rs run_runtime_feed")
+}
+
+func runtimeProjectionView(runtimeArg client.RuntimeSessionView, stored sessionruntime.Result[storedProjection], convergence *projectionConvergence) (client.ManagedSessionView, bool) {
+	panic("unported: mj-daemon/src/pollers/runtime_feed.rs runtime_projection_view")
 }
