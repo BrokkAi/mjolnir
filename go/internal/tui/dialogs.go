@@ -107,14 +107,45 @@ type ImportSessionOption struct {
 	NativelyArchived bool
 }
 
+// ImportScan is where one profile's native session scan stands. Completion
+// is its own state, so a result that carries no counts cannot read as "not
+// started". The variants are ImportScanPending, ImportScanRunning,
+// ImportScanDone and ImportScanFailed.
+type ImportScan interface{ isImportScan() }
+
+// ImportScanPending: the scan has not reported anything yet. It is also what
+// a profile option with no Scan reads as.
+type ImportScanPending struct{}
+
+// ImportScanRunning: the scan has looked at Scanned of Total sessions.
+type ImportScanRunning struct{ Scanned, Total int }
+
+// ImportScanDone: the scan finished having covered Total sessions.
+type ImportScanDone struct{ Total int }
+
+// ImportScanFailed: the scan ended with this error.
+type ImportScanFailed struct{ Message string }
+
+func (ImportScanPending) isImportScan() {}
+func (ImportScanRunning) isImportScan() {}
+func (ImportScanDone) isImportScan()    {}
+func (ImportScanFailed) isImportScan()  {}
+
 // ImportProfileOption is one profile's native sessions in the import list.
 type ImportProfileOption struct {
 	ProfileID   string
 	HarnessKind core.HarnessKind
 	Sessions    []ImportSessionOption
-	// ScanProgress is (scanned, total) while the scan runs; nil otherwise.
-	ScanProgress *[2]int
-	Error        *string
+	// Scan is the profile's scan state; nil reads as ImportScanPending.
+	Scan ImportScan
+}
+
+// scanState is the profile's Scan, with the zero value read as Pending.
+func (p *ImportProfileOption) scanState() ImportScan {
+	if p.Scan == nil {
+		return ImportScanPending{}
+	}
+	return p.Scan
 }
 
 // NoticeLogDialog is the notice log: the last notices the footer showed,

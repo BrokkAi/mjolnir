@@ -54,10 +54,10 @@ func resumeNative(id, title string, lastActivityMs int64) ImportSessionOption {
 
 func resumeCodexProfile(sessions []ImportSessionOption) ImportProfileOption {
 	return ImportProfileOption{
-		ProfileID:    "codex-1",
-		HarnessKind:  core.HarnessKindCodex,
-		Sessions:     sessions,
-		ScanProgress: &[2]int{1, 1},
+		ProfileID:   "codex-1",
+		HarnessKind: core.HarnessKindCodex,
+		Sessions:    sessions,
+		Scan:        ImportScanDone{Total: 1},
 	}
 }
 
@@ -1910,11 +1910,10 @@ func TestProviderArchiveMetadataDoesNotMoveTheSelectedRow(t *testing.T) {
 // A scan that failed is reported rather than dropped.
 func TestAFailedProfileScanIsReportedInTheDialog(t *testing.T) {
 	dashboard := resumeNewDashboard(config(), resumeStateWith(nil))
-	failure := "permission denied"
 	openResumeDialog(dashboard, 1, []ImportProfileOption{{
 		ProfileID:   "codex-1",
 		HarnessKind: core.HarnessKindCodex,
-		Error:       &failure,
+		Scan:        ImportScanFailed{Message: "permission denied"},
 	}})
 	resumeSwitchToImport(t, dashboard)
 	rendered := strings.Join(bufferLines(resumeRenderedBuffer(dashboard, 100, 30)), "\n")
