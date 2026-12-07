@@ -1,15 +1,20 @@
-// Port of the tests in mj-sessionwiki/src/sessionwiki/search_query.rs. The
-// migration_tests module needs the unported tokenizer migration and is not
-// ported.
+// Port of the tests in mj-sessionwiki/src/sessionwiki/search_query.rs: the
+// tests module and migration_tests.
 
 package sessionwiki
 
 import (
+	"context"
 	"database/sql"
 	"slices"
+	"strings"
 	"testing"
+	"time"
 
 	_ "modernc.org/sqlite"
+
+	"github.com/BrokkAi/mjolnir/go/internal/brokksessionwiki"
+	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
 
 func TestPorterPrecisionAndQuerySyntax(t *testing.T) {
@@ -104,5 +109,75 @@ func TestPorterPrecisionAndQuerySyntax(t *testing.T) {
 				t.Fatalf("%s matching %s: %d", query, text, n)
 			}
 		}
+	}
+}
+
+func TestMigrationPreservesRowsAndReadersWaitWithoutATransaction(t *testing.T) {
+	defer SkipWhileBrokkSessionwikiUnported(t)
+	TagsTestingLock(t)
+	connection := TagsTestingIsolatedIndex(t)
+	TagsTestingIndexRow(t, connection, "migration", mjolnirTool)
+	historyExec(t, connection, "INSERT INTO messages(session_id, role, text) VALUES ('migration', 'user', 'inventory P2')")
+	historyExec(t, connection, "INSERT INTO archive(session_id,path,mtime,size,tool,transcript,touched,archived_at) VALUES ('saved','saved',0,0,'mjolnir','[]','[]','2026-11-24')")
+	var messageID int64
+	if err := connection.QueryRow("SELECT id FROM messages").Scan(&messageID); err != nil {
+		t.Fatal(err)
+	}
+	historyExec(t, connection, "INSERT INTO msgs(rowid,text) VALUES (?1,'inventory P2')", messageID)
+	if _, err := brokksessionwiki.SetTokenizerSpec(connection, "trigram"); err != nil {
+		t.Fatal(err)
+	}
+	if err := historyWaitForTokenizerMigration(context.Background(), 0); err == nil || !strings.Contains(err.Error(), "retry shortly") {
+		t.Errorf("waiting with no time left: %v, want a retry shortly error", err)
+	}
+	path, err := brokksessionwiki.DBPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	written := make(chan error, 1)
+	go func() {
+		db, err := store.OpenConnection(path)
+		if err != nil {
+			written <- err
+			return
+		}
+		defer db.Close()
+		written <- migrateTokenizer(db)
+	}()
+	if err := historyWaitForTokenizerMigration(context.Background(), 5*time.Second); err != nil {
+		t.Fatalf("waiting for the migration: %v", err)
+	}
+	if err := <-written; err != nil {
+		t.Fatalf("the writer's migration: %v", err)
+	}
+	if err := migrateTokenizer(connection); err != nil {
+		t.Fatal(err)
+	}
+	spec, err := brokksessionwiki.TokenizerSpec(connection)
+	if err != nil || spec != targetTokenizer {
+		t.Errorf("tokenizer = %q (%v), want %q", spec, err, targetTokenizer)
+	}
+	for _, table := range []string{"messages", "files"} {
+		var count int64
+		if err := connection.QueryRow("SELECT count(*) FROM " + table).Scan(&count); err != nil || count != 1 {
+			t.Errorf("%s rows = %d (%v), want 1", table, count, err)
+		}
+	}
+	preview, err := ftsHitTranscript(connection, "migration", "inventories P2", 0, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(preview.Blocks) == 0 || !slices.Equal(preview.Blocks[0].Hits, [][2]int{{0, 9}, {10, 12}}) {
+		t.Errorf("preview blocks = %v, want one with hits [(0, 9) (10, 12)]", preview.Blocks)
+	}
+	if _, err := brokksessionwiki.SetTokenizerSpec(connection, "unicode61"); err != nil {
+		t.Fatal(err)
+	}
+	if err := migrateTokenizer(connection); err != nil {
+		t.Fatal(err)
+	}
+	spec, err = brokksessionwiki.TokenizerSpec(connection)
+	if err != nil || spec != "unicode61" {
+		t.Errorf("tokenizer = %q (%v), want unicode61", spec, err)
 	}
 }
