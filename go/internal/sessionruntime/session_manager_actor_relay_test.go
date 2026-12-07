@@ -1,0 +1,749 @@
+// Port of mj-session-runtime/src/session_manager/tests.rs: the tests that run
+// a session manager or a standalone connection against a stand-in relay and
+// the controller database (see session_manager_relay_test.go for the
+// helpers).
+
+package sessionruntime
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/BrokkAi/mjolnir/go/internal/client"
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
+	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/targets"
+	"github.com/BrokkAi/mjolnir/go/internal/worker"
+)
+
+func TestSessionAdoptionDeadlineAlsoBoundsAnUnansweredManagerRequest(t *testing.T) {
+	commands, requests := NewMpsc[ManagerCommand](1)
+	modelPolicies, _ := NewWatch(map[string]SessionModelPolicy{})
+	_, sessionCPU := NewWatch(SessionCpuTable{})
+	control := SessionManagerControl{
+		SessionGate:      core.NewRecoveryGate(),
+		CredentialWakes:  NewCredentialWakes(),
+		HarnessFailure:   &OnceLock[HarnessFailureHandler]{},
+		GuardianStage1:   &OnceLock[GuardianStage1]{},
+		GuardianStats:    &OnceLock[GuardianStatsRecorder]{},
+		SyncRepositories: &OnceLock[SyncRepositoryProvider]{},
+		ModelPolicies:    modelPolicies,
+		Commands:         commands,
+		Launches:         core.NewUnbounded[StartingEvent](),
+		SessionCPU:       sessionCPU,
+	}
+	type waited struct {
+		handle *ManagedSessionHandle
+		err    error
+	}
+	finished := make(chan waited, 1)
+	go func() {
+		handle, err := control.WaitForSession(context.Background(), "muse", 20*time.Millisecond)
+		finished <- waited{handle: handle, err: err}
+	}()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	request, ok := requests.Recv(ctx)
+	if !ok {
+		t.Fatal("no Session lookup command")
+	}
+	lookup, isLookup := request.(ManagerCommandSession)
+	if !isLookup {
+		t.Fatalf("expected Session lookup command, got %T", request)
+	}
+	// Retain the reply without answering, like an unresponsive manager.
+	select {
+	case result := <-finished:
+		if result.err == nil {
+			t.Fatal("an unanswered lookup produced a handle")
+		}
+		if !strings.Contains(result.err.Error(), "did not become available") {
+			t.Fatalf("error = %v", result.err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("the adoption deadline must bound an individual request")
+	}
+	select {
+	case <-lookup.Reply.Closed():
+	case <-time.After(time.Second):
+		t.Fatal("the abandoned lookup's reply was not closed")
+	}
+}
+
+// Hard-won: fc669db12: a command could win selection just before a new plan cleared TargetMissing.
+func TestPendingPlanIsAppliedBeforeCommandRejectsMissingTarget(t *testing.T) {
+	// Rust parks a queue reservation whose waker publishes the plan while the
+	// actor dequeues the job, which puts the plan between the command's
+	// selection and its handling. Go handles that command directly with the
+	// plan already published and not yet seen, which is the same state.
+	target := smTarget("sh")
+	plan := smRecoveryPlan()
+	target.WorkerRecovery = plan
+	corrected := *plan
+	corrected.LivenessProbe = smControlPlan(core.NewCommandSpec("printf", []string{"starting"}))
+	recovery, recoveryRx := NewWatch(target.WorkerRecovery)
+	_, commandsRx := NewMpsc[ActorCommand](1)
+	releases := core.NewUnbounded[ReturnedConnection]()
+	_, retirementRx := NewWatch(false)
+	viewTx, _ := NewWatch(client.ManagedSessionView{
+		Error: &client.ViewError{Kind: client.ViewErrorKindTargetMissing, Message: "old workspace missing"},
+	})
+	updates, _ := CoalescedUpdateChannel()
+	actor := newSessionActor(context.Background(), target, NewActorCommandQueue(commandsRx, "session-1"), releases, retirementRx, viewTx, updates, recoveryRx)
+	defer actor.stopStorage()
+
+	recovery.SendReplace(&corrected)
+	job, result := smRelayJobPair(true)
+	if actor.handleCommand(ActorCommandRelayJob{Job: job}) {
+		t.Fatal("the actor stopped")
+	}
+	err := smMustRecv(t, result, time.Second, "the actor answered the job")
+	if err == nil {
+		t.Fatal("the job ran without a connection")
+	}
+	if !RelayJobDeferredMarks(err) {
+		t.Fatalf("stale missing-target error: %v", err)
+	}
+	if err.Error() != RelayJobReconnecting {
+		t.Fatalf("error = %q, want %q", err, RelayJobReconnecting)
+	}
+}
+
+// smRegisterWithRecoveryTarget registers the leased relay session and gives
+// its record the target the test's recovery plans name.
+func smRegisterWithRecoveryTarget(t *testing.T) {
+	t.Helper()
+	RegisterLeasedRelaySession()
+	record, err := store.LoadSessionRecord(core.LeasedRelaySession)
+	if err != nil || record == nil {
+		t.Fatalf("leased relay session record: %v %v", record, err)
+	}
+	record.Target = smRecoverySourceTarget()
+	if err := store.SaveSession(record); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// smMissingWorkspaceTarget is the relay target of the missing workspace
+// tests: its worker is unreachable, its workspace is missing, and restarting
+// it touches restarted.
+func smMissingWorkspaceTarget(missing, restarted, description string) sessiontypes.RelaySessionTarget {
+	return sessiontypes.RelaySessionTarget{
+		SessionID: core.LeasedRelaySession,
+		Spec:      core.NewCommandSpec("sh", []string{"-c", "exit 1"}),
+		WorkerRecovery: &sessiontypes.WorkerRecoveryPlan{
+			SourceTarget: smRecoverySourceTarget(),
+			Workspace: &sessiontypes.WorkerWorkspace{
+				Target:    core.ManagedWorktreeTargetLocal{},
+				Directory: missing,
+			},
+			LivenessProbe: smControlPlan(core.NewCommandSpec("printf", []string{"dead\n"})),
+			Restart: targets.WorkerControlPlanFromCommandPlan(core.CommandPlan{
+				Description: description,
+				Commands:    []core.CommandSpec{core.NewCommandSpec("touch", []string{restarted})},
+			}),
+		},
+	}
+}
+
+// Hard-won: #1444: a missing workspace kept producing alternating relay errors.
+func TestMissingWorkspaceActorParksUntilItsTargetChanges(t *testing.T) {
+	const child = "MJ_TEST_MISSING_WORKSPACE_ACTOR_CHILD"
+	if !smIsChild(child) {
+		smRunInIsolatedChild(t, child, "TestMissingWorkspaceActorParksUntilItsTargetChanges")
+		return
+	}
+	// The parked actor's 70 seconds pass on the bubble's clock, as they did
+	// on tokio's paused one.
+	synctest.Test(t, func(t *testing.T) {
+		writer := store.InstallIsolatedTestWriter()
+		defer writer.Shutdown()
+		smRegisterWithRecoveryTarget(t)
+		directory := t.TempDir()
+		missing := filepath.Join(directory, "worktree")
+		restarted := filepath.Join(directory, "worker-restarted")
+		target := smMissingWorkspaceTarget(missing, restarted, "restart after workspace restore")
+		manager, err := SpawnSessionManager(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		manager.Targets.SendReplace([]sessiontypes.RelaySessionTarget{target})
+		handle, err := manager.Control.WaitForSession(context.Background(), core.LeasedRelaySession, 5*time.Second)
+		if err != nil {
+			t.Fatal(err)
+		}
+		view := handle.View.Clone()
+		waiting, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		for {
+			if err := view.Changed(waiting); err != nil {
+				t.Fatalf("missing workspace was not reported: %v", err)
+			}
+			if current := view.BorrowAndUpdate(); current.Error != nil && current.Error.Kind == client.ViewErrorKindTargetMissing {
+				break
+			}
+		}
+		cancel()
+		err = handle.SyncNow(context.Background())
+		if err == nil || !strings.Contains(err.Error(), "working directory") {
+			t.Fatalf("a parked actor must reject new relay work with its definitive cause: %v", err)
+		}
+		time.Sleep(35 * time.Second)
+		if changed, _ := view.HasChanged(); changed {
+			t.Fatal("definitive view was replaced")
+		}
+		if err := os.Mkdir(missing, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(35 * time.Second)
+		if _, err := os.Stat(restarted); err == nil {
+			t.Fatal("parked actor restarted the worker")
+		}
+
+		target.Spec = core.NewCommandSpec("sh", []string{"-c", "exit 1 # revised target"})
+		manager.Targets.SendReplace([]sessiontypes.RelaySessionTarget{target})
+		deadline := time.Now().Add(15 * time.Second)
+		for {
+			if _, err := os.Stat(restarted); err == nil {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatal("new target did not resume recovery")
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		if err := manager.Shutdown.Shutdown(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+	})
+}
+
+// Hard-won: 39b578023: a new recovery plan left the same actor parked on a missing workspace.
+func TestMissingWorkspaceActorRetriesWhenRecoveryPlanChanges(t *testing.T) {
+	const child = "MJ_TEST_MISSING_WORKSPACE_PLAN_CHANGE_CHILD"
+	if !smIsChild(child) {
+		smRunInIsolatedChild(t, child, "TestMissingWorkspaceActorRetriesWhenRecoveryPlanChanges")
+		return
+	}
+	writer := store.InstallIsolatedTestWriter()
+	defer writer.Shutdown()
+	smRegisterWithRecoveryTarget(t)
+	directory := t.TempDir()
+	missing := filepath.Join(directory, "missing-workspace")
+	restored := filepath.Join(directory, "restored-workspace")
+	restarted := filepath.Join(directory, "worker-restarted")
+	if err := os.Mkdir(restored, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	target := smMissingWorkspaceTarget(missing, restarted, "restart with restored workspace")
+	manager, err := SpawnSessionManager(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	manager.Targets.SendReplace([]sessiontypes.RelaySessionTarget{target})
+	handle, err := manager.Control.WaitForSession(context.Background(), core.LeasedRelaySession, 5*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	view := handle.View.Clone()
+	waiting, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	if _, err := view.WaitFor(waiting, func(current client.ManagedSessionView) bool {
+		return current.Error != nil && current.Error.Kind == client.ViewErrorKindTargetMissing
+	}); err != nil {
+		t.Fatalf("missing workspace was not reported: %v", err)
+	}
+	if _, err := os.Stat(restarted); err == nil {
+		t.Fatal("the worker restarted onto a missing workspace")
+	}
+	plan := *target.WorkerRecovery
+	workspace := *plan.Workspace
+	workspace.Directory = restored
+	plan.Workspace = &workspace
+	target.WorkerRecovery = &plan
+	manager.Targets.SendReplace([]sessiontypes.RelaySessionTarget{target})
+	same, err := manager.Control.WaitForSession(context.Background(), core.LeasedRelaySession, 5*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if handle.Commands != same.Commands {
+		t.Fatal("plan update replaced the actor")
+	}
+	smEventually(t, 15*time.Second, "actor did not retry recovery with the updated workspace", func() bool {
+		current := view.Borrow()
+		missingNow := current.Error != nil && current.Error.Kind == client.ViewErrorKindTargetMissing
+		_, restartedErr := os.Stat(restarted)
+		return !missingNow && restartedErr == nil
+	})
+	if _, err := os.Stat(missing); err == nil {
+		t.Fatal("the old workspace must remain missing")
+	}
+	if err := manager.Shutdown.Shutdown(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// An unfenced orphaned hold is the actor's to release, but a session-gate
+// holder defers it without dropping the connection. Dropping the gate lets
+// the actor release the hold and reopen the sub-agent queue. Sync and the
+// initial tick may race to establish the connection.
+//
+// Hard-won: #1722: an explicit sync lost deferred admission repair.
+func TestUnfencedHoldWaitsForABusyGateThenReleasesAndReopensAdmission(t *testing.T) {
+	const child = "MJ_TEST_ORPHANED_HOLD_GATE_CHILD"
+	if !smIsChild(child) {
+		smRunInIsolatedChild(t, child, "TestUnfencedHoldWaitsForABusyGateThenReleasesAndReopensAdmission")
+		return
+	}
+	writer := store.InstallIsolatedTestWriter()
+	defer writer.Shutdown()
+	RegisterLeasedRelaySession()
+	relayRoot := filepath.Join(t.TempDir(), "relay")
+	if err := os.MkdirAll(relayRoot, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	admissionPath := filepath.Join(relayRoot, "subagent-admission.json")
+	admissionOpen := func() bool {
+		data, err := os.ReadFile(admissionPath)
+		if err != nil {
+			return false
+		}
+		var state struct {
+			Open bool `json:"open"`
+		}
+		return json.Unmarshal(data, &state) == nil && state.Open
+	}
+	hold := func() *core.InPlaceMoveHold {
+		snapshot, err := worker.ReadRelaySnapshot(relayRoot)
+		if err != nil {
+			t.Fatal(err)
+		}
+		operational := snapshot.OperationalState()
+		return operational.InPlaceMoveHold
+	}
+	func() {
+		relay, err := worker.DurableRelayOpen(relayRoot, core.LeasedRelaySession, "1.0.0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		// The relay is dropped at the end of this block, which releases the
+		// journal for the stand-in relay's own process.
+		defer relay.Shutdown()
+		operational := relay.OperationalState()
+		response := relay.Handle(core.RelayRequestEnvelope{
+			RequestID:       "seed-orphaned-hold",
+			ProtocolVersion: core.RelayProtocolVersion,
+			Request:         core.RelayRequestHoldInPlaceMoveDispatch{OperationID: "orphaned-move", ExpectedStoreID: *operational.StoreID},
+		})
+		if _, ok := response.Body.(core.RelayResponseBodyOk); !ok {
+			t.Fatalf("%+v", response)
+		}
+	}()
+	manager, err := SpawnSessionManager(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Hold the gate before the actor can attempt its first repair.
+	heldGate, refusal := manager.Control.SessionGate.TryStart(core.LeasedRelaySession, core.BackgroundWorkWorkerObservation)
+	if refusal != nil {
+		t.Fatalf("hold the session gate: %v", refusal.Holders)
+	}
+	manager.Targets.SendReplace([]sessiontypes.RelaySessionTarget{LeasedRelayTarget(relayRoot)})
+	session, err := manager.Control.WaitForSession(context.Background(), core.LeasedRelaySession, 5*time.Second)
+	if err != nil {
+		t.Fatalf("manager registered the relay actor: %v", err)
+	}
+	if err := session.SyncNow(context.Background()); err != nil {
+		t.Fatalf("relay actor established a live connection: %v", err)
+	}
+	if !session.CurrentView().Connected {
+		t.Fatal("the actor is not connected")
+	}
+	// The busy gate deferred the repair: the connection stayed and the hold
+	// and the closed admission are untouched.
+	time.Sleep(150 * time.Millisecond)
+	if hold() == nil {
+		t.Fatal("a busy session gate must defer the orphaned-hold release")
+	}
+	if admissionOpen() {
+		t.Fatal("the deferred repair reopened admission")
+	}
+
+	heldGate.Release()
+	smEventually(t, 5*time.Second, "the released gate did not resume the orphaned-hold repair", func() bool {
+		return hold() == nil && admissionOpen()
+	})
+	if !session.CurrentView().Connected {
+		t.Fatal("the actor kept its connection")
+	}
+	shutdown, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if err := manager.Shutdown.Shutdown(shutdown); err != nil {
+		t.Fatalf("manager shutdown task completed cleanly: %v", err)
+	}
+}
+
+func TestSessionManagerShutdownJoinsALiveRelayActor(t *testing.T) {
+	const child = "MJ_TEST_MANAGER_SHUTDOWN_CHILD"
+	if !smIsChild(child) {
+		smRunInIsolatedChild(t, child, "TestSessionManagerShutdownJoinsALiveRelayActor")
+		return
+	}
+	writer := store.InstallIsolatedTestWriter()
+	defer writer.Shutdown()
+	RegisterLeasedRelaySession()
+	relayRoot := t.TempDir()
+	manager, err := SpawnSessionManager(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	manager.Targets.SendReplace([]sessiontypes.RelaySessionTarget{LeasedRelayTarget(relayRoot)})
+	session, err := manager.Control.WaitForSession(context.Background(), core.LeasedRelaySession, 2*time.Second)
+	if err != nil {
+		t.Fatalf("manager registered the relay actor: %v", err)
+	}
+	if err := session.SyncNow(context.Background()); err != nil {
+		t.Fatalf("relay actor established a live connection: %v", err)
+	}
+	if !session.CurrentView().Connected {
+		t.Fatal("the actor is not connected")
+	}
+	shutdown, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if err := manager.Shutdown.Shutdown(shutdown); err != nil {
+		t.Fatalf("manager shutdown stayed within its deadline: %v", err)
+	}
+}
+
+// Hard-won: 2b74434f9: stale delivery batches and reconnects could restore pre-clear mailbox messages.
+func TestMailboxDeliverySerializesClearCompletionAndRechecksStaleBatches(t *testing.T) {
+	const child = "MJ_TEST_CLEAR_MAILBOX_ACTOR"
+	if !smIsChild(child) {
+		smRunInIsolatedChild(t, child, "TestMailboxDeliverySerializesClearCompletionAndRechecksStaleBatches")
+		return
+	}
+	writer := store.InstallIsolatedTestWriter()
+	defer writer.Shutdown()
+	RegisterLeasedRelaySession()
+	root := t.TempDir()
+	target := LeasedRelayTarget(root)
+	target.Spec.Env[core.RelaySessionConfigured] = "1"
+	target.Spec.Env[core.ClearMailboxControl] = "1"
+	commandsTx, commandsRx := NewMpsc[ActorCommand](8)
+	releases := core.NewUnbounded[ReturnedConnection]()
+	_, retirementRx := NewWatch(false)
+	viewTx, view := NewWatch(client.ManagedSessionView{})
+	updates, _ := CoalescedUpdateChannel()
+	_, recoveryRx := NewWatch(target.WorkerRecovery)
+	actorDone := make(chan struct{})
+	ctx, stopActor := context.WithCancel(context.Background())
+	defer stopActor()
+	go func() {
+		defer close(actorDone)
+		RunSessionActor(ctx, target, commandsRx, releases, retirementRx, viewTx, updates, recoveryRx)
+	}()
+	handle := &ManagedSessionHandle{SessionID: core.LeasedRelaySession, Commands: commandsTx, Releases: releases, View: view}
+	if err := handle.SyncNow(ctx); err != nil {
+		t.Fatal(err)
+	}
+	enqueue := func(key string) core.MailboxEvent {
+		event := core.MailboxEvent{Key: key, Source: "test", Wake: false, CreatedAtMs: 1, Body: core.MailboxEventBodyPlainText{Text: key}}
+		encoded, err := core.SerdeJSON(event)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := store.EnqueueMailboxEvent(key, core.LeasedRelaySession, string(encoded), false, false); err != nil {
+			t.Fatal(err)
+		}
+		return event
+	}
+	before := enqueue("actor-before-clear")
+	if _, err := handle.Submit(ctx, "clear-request", core.RelayCommandClearContext{}); err != nil {
+		t.Fatal(err)
+	}
+	during := enqueue("actor-during-clear")
+	delivery, err := handle.DeliverMailboxEvent(ctx, during)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, pending := delivery.(store.MailboxEventDeliveryPending); !pending {
+		t.Fatalf("delivery during clear = %#v, want Pending", delivery)
+	}
+	if err := os.WriteFile(filepath.Join(root, "complete-clear"), []byte("complete"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := handle.SyncNow(ctx); err != nil {
+		t.Fatal(err)
+	}
+	for _, event := range []core.MailboxEvent{before, during} {
+		delivery, err := handle.DeliverMailboxEvent(ctx, event)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, discarded := delivery.(store.MailboxEventDeliveryDiscarded); !discarded {
+			t.Fatalf("delivery of %s after clear = %#v, want Discarded", event.Key, delivery)
+		}
+	}
+	after := enqueue("actor-after-clear")
+	delivery, err = handle.DeliverMailboxEvent(ctx, after)
+	if err != nil {
+		t.Fatal(err)
+	}
+	accepted, ok := delivery.(store.MailboxEventDeliveryAccepted)
+	if !ok {
+		t.Fatalf("fresh event was not delivered: %#v", delivery)
+	}
+	ordinal := accepted.Value
+	command := store.MailboxCommandID(after.Key)
+	if started, err := store.BeginMailboxAttempt(after.Key, command, "test-attempt"); err != nil || !started {
+		t.Fatalf("begin mailbox attempt: %v %v", started, err)
+	}
+	if err := store.MarkMailboxEventAcceptedForAttempt(after.Key, command, ordinal, "test-attempt"); err != nil {
+		t.Fatal(err)
+	}
+	// Dropping the handle ends the actor.
+	stopActor()
+	select {
+	case <-actorDone:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the actor did not stop")
+	}
+	// A fresh controller connection replays the same worker journal and must
+	// still skip the old batch and return the original accepted receipt.
+	var connection *StandaloneSession
+	var repairWaiting *core.RefusalCause
+	gate := store.WorkerTestGate()
+	if _, err := SubmitActorCommand(context.Background(), gate, &target, &connection, store.MailboxCommandID(before.Key),
+		core.RelayCommandDeliverMailboxEvent{Event: before}, &repairWaiting); err == nil {
+		t.Fatal("a discarded event was delivered again")
+	}
+	got, err := SubmitActorCommand(context.Background(), gate, &target, &connection, store.MailboxCommandID(after.Key),
+		core.RelayCommandDeliverMailboxEvent{Event: after}, &repairWaiting)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != ordinal {
+		t.Fatalf("ordinal = %d, want %d", got, ordinal)
+	}
+	if err := connection.Detach(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	relay, err := worker.DurableRelayOpen(root, core.LeasedRelaySession, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer relay.Shutdown()
+	drained, err := relay.DrainMailbox("PostToolBatch", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mailbox, ok := drained.(core.RelayResponsePayloadMailboxDrained)
+	if !ok {
+		t.Fatalf("unexpected drain: %#v", drained)
+	}
+	if mailbox.Count != 1 {
+		t.Fatalf("count = %d, want 1", mailbox.Count)
+	}
+	if mailbox.Text == nil || !strings.Contains(*mailbox.Text, "actor-after-clear") {
+		t.Fatalf("drained text = %v", mailbox.Text)
+	}
+}
+
+// Hard-won: 82e4c8a44: an oversized delegation reply also prevented idle worker replacement.
+func TestBrokenDelegationTransportPreservesWorkerControlAndIdleReservation(t *testing.T) {
+	const child = "MJ_TEST_DELEGATION_CONTROL_ISOLATION"
+	if !smIsChild(child) {
+		smRunInIsolatedChild(t, child, "TestBrokenDelegationTransportPreservesWorkerControlAndIdleReservation")
+		return
+	}
+	writer := store.InstallIsolatedTestWriter()
+	defer writer.Shutdown()
+	RegisterLeasedRelaySession()
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "disconnect-subagent-queue"), []byte("disconnect every queue poll"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	target := LeasedRelayTarget(root)
+	target.Spec.Env[core.RelaySessionConfigured] = "1"
+	ctx := context.Background()
+	connection, err := ConnectStandaloneSession(ctx, &target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	connection.StartObserving(ctx, &target)
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		snapshot, err := connection.Sync(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if snapshot.SubagentQueueError != nil && strings.Contains(*snapshot.SubagentQueueError, "synchronization failed") {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("queue failure was not reported")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	reserved, err := connection.ReserveIdle(ctx, "idle-despite-delegation-failure")
+	if err != nil || !reserved {
+		t.Fatalf("delegation failures must not block the worker's atomic idle reservation: %v %v", reserved, err)
+	}
+	if _, err := connection.Sync(ctx); err != nil {
+		t.Fatalf("control sync must remain usable: %v", err)
+	}
+	if err := connection.Detach(ctx); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// smSetSubagentPolicy sets the leased relay session's sub-agent policy.
+func smSetSubagentPolicy(t *testing.T, policy core.SubagentPolicy) {
+	t.Helper()
+	record, err := store.LoadSessionRecord(core.LeasedRelaySession)
+	if err != nil || record == nil {
+		t.Fatalf("leased relay session record: %v %v", record, err)
+	}
+	record.Subagents = &policy
+	if err := store.SaveSession(record); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func smAdmissionState(t *testing.T, relayRoot string) (open bool, calls int) {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(relayRoot, "subagent-admission.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var state struct {
+		Open  bool `json:"open"`
+		Calls int  `json:"calls"`
+	}
+	if err := json.Unmarshal(data, &state); err != nil {
+		t.Fatalf("%s: %v", data, err)
+	}
+	return state.Open, state.Calls
+}
+
+// Hard-won: AFK review #1/#2: equal availability hid missed transitions on reconnect.
+func TestReconnectRetriesSubagentAdmissionAfterLostOpenReply(t *testing.T) {
+	const child = "MJ_TEST_SUBAGENT_ADMISSION_RECONNECT_CHILD"
+	if !smIsChild(child) {
+		targets.NewIsolatedTest(targets.TestName("session_manager::tests", "TestReconnectRetriesSubagentAdmissionAfterLostOpenReply")).
+			Env(child, "1").
+			Env(core.DropAdmissionOpenReply, "1").
+			IsolatedStore(t.TempDir()).
+			Run()
+		return
+	}
+	writer := store.InstallIsolatedTestWriter()
+	defer writer.Shutdown()
+	RegisterLeasedRelaySession()
+	smSetSubagentPolicy(t, core.SubagentPolicy{Mode: core.SubagentPolicyMjolnir})
+
+	relayRoot := t.TempDir()
+	target := LeasedRelayTarget(relayRoot)
+	if _, err := store.SetOperatorAway(true, 0); err != nil {
+		t.Fatal(err)
+	}
+	var connection *StandaloneSession
+	gate := store.WorkerTestGate()
+	ctx := context.Background()
+	if _, err := SyncActorConnection(ctx, gate, &target, &connection); err == nil {
+		t.Fatal("the first worker lost the open reply")
+	}
+	if connection != nil {
+		t.Fatal("the failed connection must be abandoned")
+	}
+	if _, err := os.Stat(filepath.Join(relayRoot, "drop-admission-open-reply-once")); err != nil {
+		t.Fatal(err)
+	}
+
+	// The worker misses off/on. Reconnect must deliver revision3 although the
+	// last availability value it received was already true.
+	for _, away := range []bool{false, true} {
+		if _, err := store.SetOperatorAway(away, 0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := SyncActorConnection(ctx, gate, &target, &connection); err != nil {
+		t.Fatalf("the next relay connection repairs the gate: %v", err)
+	}
+	// A still-connected actor must also send a new revision with the same bool.
+	for _, away := range []bool{false, true} {
+		if _, err := store.SetOperatorAway(away, 0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := SyncActorConnection(ctx, gate, &target, &connection); err != nil {
+		t.Fatal(err)
+	}
+	log, err := os.ReadFile(filepath.Join(relayRoot, "operator-presence.log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(log) != "1 true\n3 true\n5 true\n" {
+		t.Fatalf("operator presence log = %q", log)
+	}
+	if connection == nil {
+		t.Fatal("the connection was not kept")
+	}
+	if open, calls := smAdmissionState(t, relayRoot); !open || calls != 2 {
+		t.Fatalf("admission open=%v calls=%d, want open after 2 calls", open, calls)
+	}
+}
+
+func TestReconnectRetriesMessageOnlyAdmissionAfterLostOpenReply(t *testing.T) {
+	const child = "MJ_TEST_MESSAGE_ONLY_ADMISSION_RECONNECT_CHILD"
+	if !smIsChild(child) {
+		targets.NewIsolatedTest(targets.TestName("session_manager::tests", "TestReconnectRetriesMessageOnlyAdmissionAfterLostOpenReply")).
+			Env(child, "1").
+			Env(core.DropAdmissionOpenReply, "1").
+			IsolatedStore(t.TempDir()).
+			Run()
+		return
+	}
+	writer := store.InstallIsolatedTestWriter()
+	defer writer.Shutdown()
+	if _, _, err := core.ConfigUpdate(func(config *core.Config) (struct{}, error) {
+		config.Github.Watch.Enabled = true
+		config.Jev.Enabled = true
+		return struct{}{}, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	RegisterLeasedRelaySession()
+	smSetSubagentPolicy(t, core.SubagentPolicy{Mode: core.SubagentPolicyNative})
+
+	relayRoot := t.TempDir()
+	target := LeasedRelayTarget(relayRoot)
+	var connection *StandaloneSession
+	gate := store.WorkerTestGate()
+	ctx := context.Background()
+	if _, err := SyncActorConnection(ctx, gate, &target, &connection); err == nil {
+		t.Fatal("the first worker lost the open reply")
+	}
+	if connection != nil {
+		t.Fatal("the failed connection must be abandoned")
+	}
+	if _, err := os.Stat(filepath.Join(relayRoot, "drop-admission-open-reply-once")); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := SyncActorConnection(ctx, gate, &target, &connection); err != nil {
+		t.Fatalf("the next relay connection repairs the message-only gate: %v", err)
+	}
+	if connection == nil {
+		t.Fatal("the connection was not kept")
+	}
+	if open, calls := smAdmissionState(t, relayRoot); !open || calls != 2 {
+		t.Fatalf("admission open=%v calls=%d, want open after 2 calls", open, calls)
+	}
+}
