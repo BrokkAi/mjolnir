@@ -1,6 +1,6 @@
 === prefix+? alias (120x40) ===
-╭ Workspaces ──                                                                                          ─────── ▁   ▄ ╮
-│ default                                                                                                              │
+╭ Workspaces ──                                                                                          ───────────────
+│ default                                                                                                ───── ◇   ⋯───╮
 ╰──────────────  ╭ × ✦ Commands ───────────────────────────────────────────────────────── 67 commands ╮                │
 ╭ Sessions ────  │Search commands…                                                                    │                │
 │ Create   Open  │  ACP pretty name  ───────────────────────────────────────────────────────────────  │                │
@@ -8,8 +8,8 @@
 │› · ACP pretty  │  Suspend session…                                                  ctrl+b shift+x ▐│                │
 │  Idle  podman  │  Restart agent                                                                    ▐│                │
 │  │ No message  │  Rename session                                                    ctrl+b shift+t ▐│                │
-│  │             │  Changed files — The session's target is not running.                    ctrl+b d ▐│  ──────────────╯
-│                │  Dismiss notification — No dismissible notification is active.                    ▐│  ───── ◇   ⋯───╮
+│  │             │  Changed files — The session's target is not running.                    ctrl+b d ▐│                │
+│                │  Dismiss notification — No dismissible notification is active.                    ▐│                │
 │                │  Ignore notifications                                                             ▐│                │
 │                │  Interrupt turn — No turn is running.                                    ctrl+b i ▐│                │
 │                │  Interrupt all — No turn is running here or in its sub-agents.                    ▐│                │
@@ -40,8 +40,8 @@
 ╰──────────────                                                                                          ──────────────╯
 Enter open · /                                                                                            ? palette
 === prefix+: alias (120x40) ===
-╭ Workspaces ──                                                                                          ─────── ▁   ▄ ╮
-│ default                                                                                                              │
+╭ Workspaces ──                                                                                          ───────────────
+│ default                                                                                                ───── ◇   ⋯───╮
 ╰──────────────  ╭ × ✦ Commands ───────────────────────────────────────────────────────── 67 commands ╮                │
 ╭ Sessions ────  │Search commands…                                                                    │                │
 │ Create   Open  │  ACP pretty name  ───────────────────────────────────────────────────────────────  │                │
@@ -49,8 +49,8 @@ Enter open · /                                                                 
 │› · ACP pretty  │  Suspend session…                                                  ctrl+b shift+x ▐│                │
 │  Idle  podman  │  Restart agent                                                                    ▐│                │
 │  │ No message  │  Rename session                                                    ctrl+b shift+t ▐│                │
-│  │             │  Changed files — The session's target is not running.                    ctrl+b d ▐│  ──────────────╯
-│                │  Dismiss notification — No dismissible notification is active.                    ▐│  ───── ◇   ⋯───╮
+│  │             │  Changed files — The session's target is not running.                    ctrl+b d ▐│                │
+│                │  Dismiss notification — No dismissible notification is active.                    ▐│                │
 │                │  Ignore notifications                                                             ▐│                │
 │                │  Interrupt turn — No turn is running.                                    ctrl+b i ▐│                │
 │                │  Interrupt all — No turn is running here or in its sub-agents.                    ▐│                │
@@ -81,8 +81,8 @@ Enter open · /                                                                 
 ╰──────────────                                                                                          ──────────────╯
 Enter open · /                                                                                            ? palette
 === command palette (120x100) ===
-╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Notifications (0) ──────────────────────────────────────────────────── ▁   ▄ ╮
-│ default                            ≡ ││Nothing needs you                                                             │
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ────────────────────────────────────────────────────────────
+│ default                            ≡ │╭ Browse | Conversation ────────────────────────────────────────────── ◇   ⋯───╮
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Create   Open   Filter: _____________││                                                                              │
@@ -91,8 +91,8 @@ Enter open · /                                                                 
 │  Idle  podman  codex-1               ││                                                                              │
 │  │ No messages yet                   ││                                                                              │
 │  │                                                                                                                   │
-│                                                                                                        ──────────────╯
-│                ╭ × ✦ Commands ───────────────────────────────────────────────────────── 67 commands ╮  ───── ◇   ⋯───╮
+│                                                                                                                      │
+│                ╭ × ✦ Commands ───────────────────────────────────────────────────────── 67 commands ╮                │
 │                │Search commands…                                                                    │                │
 │                │  ACP pretty name  ───────────────────────────────────────────────────────────────  │                │
 │                │› Pin session…                                                                      │                │
@@ -182,8 +182,8 @@ Enter open · /                                                                 
 ╰──────────────────────────────────────╯╰──────────────────────────────────────────────────────────────────────────────╯
 Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b then c create · g sessions · : / ? palette
 === palette opened from the composer (120x90) ===
-╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Notifications (0) ──────────────────────────────────────────────────── ▁   ▄ ╮
-│ default                            ≡ ││Nothing needs you                                                             │
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ────────────────────────────────────────────────────────────
+│ default                            ≡ │╭ Browse | Conversation ────────────────────────────────────────────── ◇   ⋯───╮
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Create   Open                                                                                                        │
@@ -192,8 +192,8 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 │  Idle  podman  │Search commands…                                                                    │                │
 │  │ No message  │  ACP pretty name  ───────────────────────────────────────────────────────────────  │                │
 │  │             │› Pin session…                                                                      │                │
-│                │  Suspend session…                                                  ctrl+b shift+x  │  ──────────────╯
-│                │  Restart agent                                                                     │  ───── ◇   ⋯───╮
+│                │  Suspend session…                                                  ctrl+b shift+x  │                │
+│                │  Restart agent                                                                     │                │
 │                │  Rename session                                                    ctrl+b shift+t  │                │
 │                │  Changed files — The session's target is not running.                    ctrl+b d  │                │
 │                │  Dismiss notification — No dismissible notification is active.                     │                │
@@ -273,8 +273,8 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╰──────────────────────────────────────╯╰──────────────────────────────────────────────────────────────────────────────╯
 Tab pane │ ctrl+b then g sessions · b panes · q detach · u web · shift+r refresh · s settings · : / ? palette
 === label prefix match (120x44) ===
-╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Notifications (0) ──────────────────────────────────────────────────── ▁   ▄ ╮
-│ default                            ≡ ││Nothing needs you                                                             │
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ────────────────────────────────────────────────────────────
+│ default                            ≡ │╭ Browse | Conversation ────────────────────────────────────────────── ◇   ⋯───╮
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Create   Open   Filter: _____________││                                                                              │
@@ -283,10 +283,10 @@ Tab pane │ ctrl+b then g sessions · b panes · q detach · u web · shift+r r
 │  Idle  podman  codex-1               ││                                                                              │
 │  │ No messages yet                   ││                                                                              │
 │  │                                   ││                                                                              │
-│                                      │╰──────────────────────────────────────────────────────────────────────────────╯
-│                                      │╭ Browse | Conversation ────────────────────────────────────────────── ◇   ⋯───╮
 │                                      ││                                                                              │
 │                                      ││                                                                              │
+│                                      ││                                                                              │
+│                                      ││                               ✦  M J O L N I R                               │
 │                                      ││                                                                              │
 │                                                                                                                      │
 │                                                                                                                      │
@@ -318,8 +318,8 @@ Tab pane │ ctrl+b then g sessions · b panes · q detach · u web · shift+r r
 ╰──────────────────────────────────────╯╰──────────────────────────────────────────────────────────────────────────────╯
 Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b then c create · g sessions · : / ? palette
 === description match (120x44) ===
-╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Notifications (0) ──────────────────────────────────────────────────── ▁   ▄ ╮
-│ default                            ≡ ││Nothing needs you                                                             │
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ────────────────────────────────────────────────────────────
+│ default                            ≡ │╭ Browse | Conversation ────────────────────────────────────────────── ◇   ⋯───╮
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Create   Open   Filter: _____________││                                                                              │
@@ -328,12 +328,12 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 │  Idle  podman  codex-1               ││                                                                              │
 │  │ No messages yet                   ││                                                                              │
 │  │                                   ││                                                                              │
-│                                      │╰──────────────────────────────────────────────────────────────────────────────╯
-│                                      │╭ Browse | Conversation ────────────────────────────────────────────── ◇   ⋯───╮
 │                                      ││                                                                              │
 │                                      ││                                                                              │
 │                                      ││                                                                              │
+│                                      ││                               ✦  M J O L N I R                               │
 │                                      ││                                                                              │
+│                                      ││                  Select a session to open its conversation.                  │
 │                                                                                                                      │
 │                                                                                                                      │
 │                ╭ × ✦ Commands ─────────────────────────────────────────────────────────── 1 command ╮                │
@@ -363,16 +363,16 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╰──────────────────────────────────────╯╰──────────────────────────────────────────────────────────────────────────────╯
 Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b then c create · g sessions · : / ? palette
 === search for Open settings (120x30) ===
-╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Notifications (0) ──────────────────────────────────────────────────── ▁   ▄ ╮
-│ default                            ≡ ││Nothing needs you                                                             │
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ────────────────────────────────────────────────────────────
+│ default                            ≡ │╭ Browse | Conversation ────────────────────────────────────────────── ◇   ⋯───╮
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Create   Open   Filter: _____________││                                                                              │
 │hel ──────────────────────────────────││                                                                              │
-│› · ACP pretty name               ◇ ⋯ ││                                                                              │
+│› · ACP pretty name               ◇ ⋯ ││                               ✦  M J O L N I R                               │
 │  Idle  podman  codex-1               ││                                                                              │
-│  │ No messages yet                   │╰──────────────────────────────────────────────────────────────────────────────╯
-│  │                                                                                                     ───── ◇   ⋯───╮
+│  │ No messages yet                   ││                  Select a session to open its conversation.                  │
+│  │                                                                                                                   │
 │                                                                                                                      │
 │                ╭ × ✦ Commands ─────────────────────────────────────────────────────────── 1 command ╮                │
 │                │open settings                                                                       │                │
@@ -396,16 +396,16 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 action after selecting Open settings: None
 mode after selecting Open settings: "Setup"
 === Setup opened from the palette (120x30) ===
-╭ Workspac                                                                                                    ── ▁   ▄ ╮
-│ default                                                                                                              │
+╭ Workspac                                                                                                    ──────────
+│ default                                                                                                      ◇   ⋯───╮
 ╰─────────  ╭ × Settings ──────────────────────────────────────────────────────────────────────────────────╮           │
 ╭ Sessions  │ Changes stay in this draft until you save.                                                   │           │
 │ Create    │                                                                                              │           │
 │hel ─────  │                                                                                              │           │
 │› · ACP p  │   Setup                                                                                      │           │
 │  Idle  p  │   Agent Profiles                  claude-1, codex-1, codex-2                                 │           │
-│  │ No me  │   Projects                        hel                                                        │  ─────────╯
-│  │        │   Runtimes                        podman                                                     │   ◇   ⋯───╮
+│  │ No me  │   Projects                        hel                                                        │           │
+│  │        │   Runtimes                        podman                                                     │           │
 │           │   Machines                        local                                                      │           │
 │           │   Daemon                          Host                                                       │           │
 │           │                                                                                              │           │
@@ -427,8 +427,8 @@ mode after selecting Open settings: "Setup"
 ╰─────────                                                                                                    ─────────╯
 Enter open                                                                                                    lette
 === non-container session commands (120x44) ===
-╭ Workspaces ──                                                                                          ─────── ▁   ▄ ╮
-│ default                                                                                                              │
+╭ Workspaces ──                                                                                          ───────────────
+│ default                                                                                                ───── ◇   ⋯───╮
 ╰──────────────  ╭ × ✦ Commands ───────────────────────────────────────────────────────── 64 commands ╮                │
 ╭ Sessions ────  │Search commands…                                                                    │                │
 │ Create   Open  │  ACP pretty name  ───────────────────────────────────────────────────────────────  │                │
@@ -437,8 +437,8 @@ Enter open                                                                      
 │  Stopped  loc  │  Rename session                                                    ctrl+b shift+t ▐│                │
 │  │ No message  │  Changed files — The session's target is not running.                    ctrl+b d ▐│                │
 │  │             │  Dismiss notification — No dismissible notification is active.                    ▐│                │
-│                │  Ignore notifications                                                             ▐│  ──────────────╯
-│                │  Interrupt turn — No turn is running.                                    ctrl+b i ▐│  ───── ◇   ⋯───╮
+│                │  Ignore notifications                                                             ▐│                │
+│                │  Interrupt turn — No turn is running.                                    ctrl+b i ▐│                │
 │                │  Interrupt all — No turn is running here or in its sub-agents.                    ▐│                │
 │                │  Session actions…                                                    . / ctrl+b . ▐│                │
 │                │  Sub-agents — This session has no sub-agents.                      ctrl+b shift+a ▐│                │
@@ -472,8 +472,8 @@ Enter open                                                                      
 ╰──────────────                                                                                          ──────────────╯
 Enter open · /                                                                                            ? palette
 === search for Suspend (120x44) ===
-╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Notifications (0) ──────────────────────────────────────────────────── ▁   ▄ ╮
-│ default                            ≡ ││Nothing needs you                                                             │
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ────────────────────────────────────────────────────────────
+│ default                            ≡ │╭ Browse | Conversation ────────────────────────────────────────────── ◇   ⋯───╮
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Create   Open   Filter: _____________││                                                                              │
@@ -482,10 +482,10 @@ Enter open · /                                                                 
 │  Idle  podman  codex-1               ││                                                                              │
 │  │ No messages yet                   ││                                                                              │
 │  │                                   ││                                                                              │
-│                                      │╰──────────────────────────────────────────────────────────────────────────────╯
-│                                      │╭ Browse | Conversation ────────────────────────────────────────────── ◇   ⋯───╮
 │                                      ││                                                                              │
 │                                      ││                                                                              │
+│                                      ││                                                                              │
+│                                      ││                               ✦  M J O L N I R                               │
 │                                      ││                                                                              │
 │                                                                                                                      │
 │                                                                                                                      │
@@ -518,8 +518,8 @@ Enter open · /                                                                 
 Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b then c create · g sessions · : / ? palette
 suspend action: SuspendPreflight { session_id: "session-1", request_id: 1 }
 === after Suspend (120x44) ===
-╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Notifications (0) ──────────────────────────────────────────────────── ▁   ▄ ╮
-│ default                            ≡ ││Nothing needs you                                                             │
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ────────────────────────────────────────────────────────────
+│ default                            ≡ │╭ Browse | Conversation ────────────────────────────────────────────── ◇   ⋯───╮
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Create   Open   Filter: _____________││                                                                              │
@@ -528,8 +528,8 @@ suspend action: SuspendPreflight { session_id: "session-1", request_id: 1 }
 │  Idle  podman  codex-1               ││                                                                              │
 │  │ No messages yet                   ││                                                                              │
 │  │                                   ││                                                                              │
-│                                                                                                        ──────────────╯
-│                                                                                                        ───── ◇   ⋯───╮
+│                                                                                                                      │
+│                                                                                                                      │
 │                ╭ × Suspend session? ────────────────────────────────────────────────────────────────╮                │
 │                │Session: ACP pretty name                                                            │                │
 │                │Checking workspace…                                                                 │                │
@@ -566,8 +566,8 @@ Escape action: None
 notice after Escape: None
 command session id after Escape: Some("session-1")
 === dashboard after Escape (120x44) ===
-╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Notifications (0) ──────────────────────────────────────────────────── ▁   ▄ ╮
-│ default                            ≡ ││Nothing needs you                                                             │
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ────────────────────────────────────────────────────────────
+│ default                            ≡ │╭ Browse | Conversation ────────────────────────────────────────────── ◇   ⋯───╮
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
 │ Create   Open   Filter: _____________││                                                                              │
@@ -576,17 +576,17 @@ command session id after Escape: Some("session-1")
 │  Idle  podman  codex-1               ││                                                                              │
 │  │ No messages yet                   ││                                                                              │
 │  │                                   ││                                                                              │
-│                                      │╰──────────────────────────────────────────────────────────────────────────────╯
-│                                      │╭ Browse | Conversation ────────────────────────────────────────────── ◇   ⋯───╮
-│                                      ││                                                                              │
-│                                      ││                                                                              │
-│                                      ││                                                                              │
 │                                      ││                                                                              │
 │                                      ││                                                                              │
 │                                      ││                                                                              │
 │                                      ││                               ✦  M J O L N I R                               │
 │                                      ││                                                                              │
 │                                      ││                  Select a session to open its conversation.                  │
+│                                      ││                                                                              │
+│                                      ││                                                                              │
+│                                      ││                                                                              │
+│                                      ││                                                                              │
+│                                      ││                                                                              │
 │                                      ││                                                                              │
 │                                      ││                                                                              │
 │                                      ││                                                                              │
