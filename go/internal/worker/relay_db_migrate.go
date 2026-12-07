@@ -587,6 +587,11 @@ func relayDBStateFormatVersion(statePath string) (uint64, error) {
 	}
 	header, err := jsonvalue.Parse(content)
 	if err != nil {
+		// Rust reads the state with serde_json, whose error names what it
+		// found and where; Parse says only that the text is not a value.
+		if serde := core.SerdeJSONValueError(content); serde != nil {
+			return 0, serde
+		}
 		return 0, err
 	}
 	if object, ok := header.(jsonvalue.Object); ok {
