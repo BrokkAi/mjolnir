@@ -1477,8 +1477,9 @@ impl ApiBackend {
         self: &Arc<Self>,
         parent: String,
         request: mj_core::subagent::SubagentToolRequest,
-        peer_accepted: bool,
+        peer_accepted: impl Into<mj_core::mailbox::delivery_machine::PeerEvidence>,
     ) -> Result<crate::daemon::delegation::DelegationResult> {
+        let peer_accepted = peer_accepted.into();
         let stored = blocking("load delegation effect", {
             let parent = parent.clone();
             let id = request.request_id.clone();
@@ -1717,8 +1718,9 @@ impl ApiBackend {
         request: mj_core::subagent::SubagentToolRequest,
         prepared: Option<&mj_controller::database::PreparedDelegation>,
         handback_review: Option<crate::daemon::ChildReview>,
-        peer_accepted: bool,
+        peer_accepted: impl Into<mj_core::mailbox::delivery_machine::PeerEvidence>,
     ) -> mj_core::subagent::SubagentToolResult {
+        let peer_accepted = peer_accepted.into();
         let outcome = self
             .execute_subagent_tool_inner(
                 &parent_session_id,
@@ -1796,7 +1798,7 @@ impl ApiBackend {
         request: &mj_core::subagent::SubagentToolRequest,
         prepared: Option<&mj_controller::database::PreparedDelegation>,
         handback_review: Option<crate::daemon::ChildReview>,
-        peer_accepted: bool,
+        peer_accepted: mj_core::mailbox::delivery_machine::PeerEvidence,
     ) -> Result<serde_json::Value> {
         use mj_core::subagent::SubagentToolAction;
         let request_created_at_ms = request.created_at_ms;

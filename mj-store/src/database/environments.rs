@@ -824,6 +824,12 @@ pub fn begin_session_destroy(session_id: &str) -> Result<Vec<String>> {
             "UPDATE sessions SET state='destroying', close_kind='close' WHERE session_id=?1",
             [&id],
         )?;
+        super::mailbox::settle_recipient_mailbox_with(
+            &transaction,
+            &id,
+            "recipient destroyed before delivery was confirmed",
+            mj_core::mailbox::delivery_machine::UnattemptedDisposition::Keep,
+        )?;
         transaction.execute(
             "UPDATE environments SET phase='retiring' WHERE owner_session_id=?1 AND phase='active'",
             [&id],

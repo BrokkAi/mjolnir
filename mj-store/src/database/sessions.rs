@@ -1884,6 +1884,12 @@ pub fn promote_durable_close_kind_if_closing(session_id: &str) -> Result<bool> {
             [&session_id],
         )?;
         if changed == 1 {
+            super::mailbox::settle_recipient_mailbox_with(
+                &tx,
+                &session_id,
+                "recipient closed before delivery was confirmed",
+                mj_core::mailbox::delivery_machine::UnattemptedDisposition::Keep,
+            )?;
             tx.execute(
                 "UPDATE subagent_sessions
                      SET record_json = json_remove(record_json, '$.resume_with_parent')
@@ -2008,6 +2014,12 @@ fn save_closed_session_with(session: &SessionRecord, suspended: bool) -> Result<
         update_lifecycle_fields(&tx, &session)?;
         if session.state == SessionState::Stopped {
             settle_close_kind(&tx, &session.id)?;
+            super::mailbox::settle_recipient_mailbox_with(
+                &tx,
+                &session.id,
+                "recipient closed before delivery was confirmed",
+                mj_core::mailbox::delivery_machine::UnattemptedDisposition::Keep,
+            )?;
         }
         if let Some(operation) = ready_move {
             super::session_move::resolve_cancelled_move_for_close_with(
@@ -2046,6 +2058,12 @@ pub fn save_suspended_session(session: &SessionRecord) -> Result<()> {
         let tx = connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         update_lifecycle_fields(&tx, &session)?;
         settle_close_kind(&tx, &session.id)?;
+        super::mailbox::settle_recipient_mailbox_with(
+            &tx,
+            &session.id,
+            "recipient closed before delivery was confirmed",
+            mj_core::mailbox::delivery_machine::UnattemptedDisposition::Keep,
+        )?;
         tx.execute(
             "DELETE FROM session_suspend_generations WHERE session_id=?1",
             [&session.id],
@@ -3029,6 +3047,17 @@ pub(super) fn save_lifecycle_session_to(path: &Path, session: &SessionRecord) ->
     let mut connection = open(path)?;
     let tx = connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     update_lifecycle_fields(&tx, session)?;
+    if matches!(
+        session.state,
+        SessionState::Lost | SessionState::DestroyedWithDataLoss
+    ) {
+        super::mailbox::settle_recipient_mailbox_with(
+            &tx,
+            &session.id,
+            "recipient lost before delivery was confirmed",
+            mj_core::mailbox::delivery_machine::UnattemptedDisposition::Keep,
+        )?;
+    }
     tx.commit()?;
     Ok(())
 }
@@ -3051,6 +3080,12 @@ fn save_lost_if_no_checkpoint_with(
         return Ok(false);
     }
     update_lifecycle_fields(&tx, session)?;
+    super::mailbox::settle_recipient_mailbox_with(
+        &tx,
+        &session.id,
+        "recipient lost before delivery was confirmed",
+        mj_core::mailbox::delivery_machine::UnattemptedDisposition::Keep,
+    )?;
     tx.commit()?;
     Ok(true)
 }
@@ -3073,7 +3108,12 @@ pub fn save_startup_cleanup_outcome(session: &SessionRecord, archive: bool) -> R
                 [&session.id],
             )?;
             // Only the non-retry cleanup outcome owns final startup failure.
-            super::mailbox::settle_failed_parent_messages_with(&tx, &session)?;
+            super::mailbox::settle_recipient_mailbox_with(
+                &tx,
+                &session.id,
+                "child startup failed and was archived; queued message was not delivered",
+                mj_core::mailbox::delivery_machine::UnattemptedDisposition::Fail,
+            )?;
         }
         tx.commit()?;
         Ok(())

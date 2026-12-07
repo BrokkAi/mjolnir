@@ -109,6 +109,70 @@ pub struct RequestSlot {
     pub peer_mailbox_routed: bool,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PeerEvidence {
+    pub mailbox: bool,
+    pub may_have_delivered: bool,
+}
+
+impl From<bool> for PeerEvidence {
+    fn from(mailbox: bool) -> Self {
+        Self {
+            mailbox,
+            may_have_delivered: mailbox,
+        }
+    }
+}
+
+/// A claim supersedes the page; older workers cannot distinguish a refusal.
+pub fn peer_evidence(page_route: bool, claim: Option<(bool, Option<bool>)>) -> PeerEvidence {
+    match claim {
+        None => page_route.into(),
+        Some((mailbox, evidence)) => PeerEvidence {
+            mailbox,
+            may_have_delivered: evidence.unwrap_or(mailbox),
+        },
+    }
+}
+
+pub fn peer_bypasses_admission(evidence: PeerEvidence) -> bool {
+    evidence.mailbox && evidence.may_have_delivered
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UnattemptedDisposition {
+    Fail,
+    Prune,
+    Keep,
+}
+
+/// Settle against the recipient state read in the same transaction as the row.
+pub fn settle_for_recipient(
+    row: &OutboxRow,
+    disposition: crate::state::move_machine::RecipientDisposition,
+    unattempted: UnattemptedDisposition,
+    reason: String,
+) -> RowDecision {
+    use crate::state::move_machine::RecipientDisposition;
+    if row.accepted
+        || row.failure.is_some()
+        || row.accepted_command_id.is_some()
+        || row.accepted_ordinal.is_some()
+        || disposition != RecipientDisposition::ClosedForGood
+    {
+        return RowDecision::Unchanged;
+    }
+    if row.attempt_id.is_some() {
+        RowDecision::Uncertain { reason }
+    } else {
+        match unattempted {
+            UnattemptedDisposition::Fail => RowDecision::Failed { reason },
+            UnattemptedDisposition::Prune => RowDecision::Pruned,
+            UnattemptedDisposition::Keep => RowDecision::Unchanged,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PeerClaim {
     Acquire,
@@ -1083,9 +1147,9 @@ mod sender_failure_probe {
         );
     }
 
-    // Known defect, #1752: a peer-accepted message can be reported failed.
+    // Mutant: catch-up omitted its peer attempt before cleanup.
     #[test]
-    fn known_defect_peer_acceptance_can_be_reported_failed() {
+    fn peer_catchup_without_attempt_mutant_is_caught() {
         let checker = Probe {
             drop_attempt: false,
             peer_accepted_initial: true,
@@ -2689,5 +2753,240 @@ mod prune_model {
     fn prune_attempt_mutant_is_caught() {
         let c = Probe { prune_bug: true }.checker().spawn_bfs().join();
         println!("{:?}", c.assert_any_discovery("prune_keeps_attempt"));
+    }
+}
+
+#[cfg(test)]
+mod recipient_settlement_model {
+    use super::*;
+    use crate::state::move_machine::RecipientDisposition;
+    use stateright::{Checker, Model, Property};
+
+    #[derive(Clone, Debug, Hash, PartialEq, Eq)]
+    struct State {
+        closed: bool,
+        inserted: bool,
+        attempt: bool,
+        uncertain: bool,
+        failed: bool,
+        pruned: bool,
+        resumable: bool,
+    }
+    #[derive(Clone, Debug, PartialEq)]
+    enum Action {
+        Insert,
+        Transition,
+    }
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Mutant {
+        None,
+        DropAttempt,
+        SuspendIsClosed,
+        SkipInsert,
+        SkipTransition,
+        PruneAttempt,
+    }
+    struct Reconcile(Mutant);
+    impl Reconcile {
+        fn settle(&self, s: &mut State) {
+            let row = OutboxRow {
+                accepted: s.uncertain || s.failed,
+                failure: s.failed.then(|| "closed".into()),
+                accepted_command_id: None,
+                accepted_ordinal: None,
+                attempt_id: s.attempt.then(|| "peer".into()),
+                attempt_command_id: s.attempt.then(|| "command".into()),
+                uncertain_reason: s.uncertain.then(|| "closed".into()),
+            };
+            let disposition = if s.closed && (!s.resumable || self.0 == Mutant::SuspendIsClosed) {
+                RecipientDisposition::ClosedForGood
+            } else {
+                RecipientDisposition::Resumable
+            };
+            let decision =
+                if self.0 == Mutant::PruneAttempt && s.attempt && s.closed && !s.resumable {
+                    RowDecision::Pruned
+                } else {
+                    settle_for_recipient(
+                        &row,
+                        disposition,
+                        UnattemptedDisposition::Prune,
+                        "closed".into(),
+                    )
+                };
+            s.uncertain |= matches!(decision, RowDecision::Uncertain { .. });
+            s.failed |= matches!(decision, RowDecision::Failed { .. });
+            s.pruned |= matches!(decision, RowDecision::Pruned);
+        }
+    }
+    impl Model for Reconcile {
+        type State = State;
+        type Action = Action;
+        fn init_states(&self) -> Vec<State> {
+            [false, true]
+                .into_iter()
+                .map(|resumable| State {
+                    closed: false,
+                    inserted: false,
+                    attempt: false,
+                    uncertain: false,
+                    failed: false,
+                    pruned: false,
+                    resumable,
+                })
+                .collect()
+        }
+        fn actions(&self, s: &State, actions: &mut Vec<Action>) {
+            if !s.inserted {
+                actions.push(Action::Insert);
+            }
+            if !s.closed {
+                actions.push(Action::Transition);
+            }
+        }
+        fn next_state(&self, state: &State, action: Action) -> Option<State> {
+            let mut s = state.clone();
+            match action {
+                Action::Insert => {
+                    s.inserted = true;
+                    s.attempt = self.0 != Mutant::DropAttempt;
+                    if self.0 != Mutant::SkipInsert {
+                        self.settle(&mut s);
+                    }
+                }
+                Action::Transition => {
+                    s.closed = true;
+                    if s.inserted && self.0 != Mutant::SkipTransition {
+                        self.settle(&mut s);
+                    }
+                }
+            }
+            Some(s)
+        }
+        fn properties(&self) -> Vec<Property<Self>> {
+            vec![Property::always("same_durable_outcome", |_, s: &State| {
+                !s.closed
+                    || !s.inserted
+                    || (s.attempt && !s.failed && !s.pruned && s.uncertain != s.resumable)
+            })]
+        }
+    }
+    #[test]
+    fn recipient_settlement_orders() {
+        let m = Reconcile(Mutant::None);
+        crate::model_check::assert_acyclic(&m);
+        let checker = m.checker().spawn_bfs().join();
+        println!(
+            "settlement: {} states, {} unique",
+            checker.state_count(),
+            checker.unique_state_count()
+        );
+        checker.assert_properties();
+    }
+    #[test]
+    fn recipient_settlement_mutants() {
+        for mutant in [
+            Mutant::DropAttempt,
+            Mutant::SuspendIsClosed,
+            Mutant::SkipInsert,
+            Mutant::SkipTransition,
+            Mutant::PruneAttempt,
+        ] {
+            let model = Reconcile(mutant);
+            crate::model_check::assert_acyclic(&model);
+            let checker = model.checker().spawn_bfs().join();
+            println!(
+                "{mutant:?}: {:?}",
+                checker.assert_any_discovery("same_durable_outcome")
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod peer_refusal_model {
+    use super::*;
+    use stateright::{Checker, Model, Property};
+    #[derive(Clone, Debug, Hash, PartialEq, Eq)]
+    struct State {
+        checked: bool,
+        bypassed: bool,
+        attempted: bool,
+    }
+    #[derive(Clone, Debug, PartialEq)]
+    struct Check;
+    struct Refusal {
+        bypass_bug: bool,
+        attempt_bug: bool,
+    }
+    impl Model for Refusal {
+        type State = State;
+        type Action = Check;
+        fn init_states(&self) -> Vec<State> {
+            vec![State {
+                checked: false,
+                bypassed: false,
+                attempted: false,
+            }]
+        }
+        fn actions(&self, state: &State, actions: &mut Vec<Check>) {
+            if !state.checked {
+                actions.push(Check);
+            }
+        }
+        fn next_state(&self, _: &State, _: Check) -> Option<State> {
+            let evidence = peer_evidence(true, Some((true, Some(false))));
+            Some(State {
+                checked: true,
+                bypassed: if self.bypass_bug {
+                    evidence.mailbox
+                } else {
+                    peer_bypasses_admission(evidence)
+                },
+                attempted: if self.attempt_bug {
+                    evidence.mailbox
+                } else {
+                    peer_bypasses_admission(evidence)
+                },
+            })
+        }
+        fn properties(&self) -> Vec<Property<Self>> {
+            vec![
+                Property::always("refusal_runs_admission", |_, state: &State| !state.bypassed),
+                Property::always("refusal_creates_no_attempt", |_, state: &State| {
+                    !state.attempted
+                }),
+            ]
+        }
+    }
+    #[test]
+    fn refusal_and_mutants() {
+        let model = Refusal {
+            bypass_bug: false,
+            attempt_bug: false,
+        };
+        crate::model_check::assert_acyclic(&model);
+        let checker = model.checker().spawn_bfs().join();
+        println!(
+            "refusal: {} states, {} unique",
+            checker.state_count(),
+            checker.unique_state_count()
+        );
+        checker.assert_properties();
+        for (bypass_bug, attempt_bug, property) in [
+            (true, false, "refusal_runs_admission"),
+            (false, true, "refusal_creates_no_attempt"),
+        ] {
+            let model = Refusal {
+                bypass_bug,
+                attempt_bug,
+            };
+            crate::model_check::assert_acyclic(&model);
+            model
+                .checker()
+                .spawn_bfs()
+                .join()
+                .assert_any_discovery(property);
+        }
     }
 }

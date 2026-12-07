@@ -4794,6 +4794,174 @@ async fn send_message_catch_up_accepts_an_accelerated_delivery_without_duplicati
     );
 }
 
+#[tokio::test]
+async fn subagent_input_peer_refusal_never_bypasses_stopped_recipients() {
+    if !isolated_parked_test("subagent_input_peer_refusal_never_bypasses_stopped_recipients") {
+        return;
+    }
+    use mj_core::mailbox::delivery_machine::PeerEvidence;
+    let _writer = mj_controller::database::install_isolated_test_writer();
+    store_parent_and_child("child-1");
+    let mut child = mj_controller::database::load_session_record("child-1")
+        .unwrap()
+        .unwrap();
+    child.state = SessionState::Stopped;
+    mj_controller::database::save_suspended_session(&child).unwrap();
+    let mut peer = parent_record("peer-1", "peer");
+    peer.state = SessionState::Stopped;
+    mj_controller::database::save_session(&peer).unwrap();
+    mj_controller::database::save_suspended_session(&peer).unwrap();
+    let exports = ParkingExports::with_modern_worker(SessionState::Stopped, None, true);
+    let (backend, _) = parking_backend(exports, &[], Arc::new(|| {}));
+    let refused = PeerEvidence {
+        mailbox: true,
+        may_have_delivered: false,
+    };
+    assert!(
+        backend
+            .deliver_to_own_child(
+                "child-1".into(),
+                "x".into(),
+                "refused-child".into(),
+                1,
+                refused
+            )
+            .await
+            .is_err()
+    );
+    assert!(
+        backend
+            .deliver_session_message(
+                "parent-1".into(),
+                "peer-1".into(),
+                "x".into(),
+                "refused-peer".into(),
+                1,
+                refused
+            )
+            .await
+            .is_err()
+    );
+    let accepted = PeerEvidence {
+        mailbox: true,
+        may_have_delivered: true,
+    };
+    let child = backend
+        .deliver_to_own_child(
+            "child-1".into(),
+            "x".into(),
+            "accepted-child".into(),
+            1,
+            accepted,
+        )
+        .await
+        .unwrap();
+    assert_eq!(child.via, "mailbox");
+    let peer = backend
+        .deliver_session_message(
+            "parent-1".into(),
+            "peer-1".into(),
+            "x".into(),
+            "accepted-peer".into(),
+            1,
+            accepted,
+        )
+        .await
+        .unwrap();
+    assert_eq!(peer.via, "mailbox");
+    let child_row = mj_controller::database::mailbox_delivery_state_and_uncertainty(
+        "child-1",
+        "subagent-message-accepted-child",
+    )
+    .unwrap();
+    assert!(child_row.1.is_some(), "{child_row:?}");
+    let peer_row = mj_controller::database::mailbox_delivery_state_and_uncertainty(
+        "peer-1",
+        "session-message-accepted-peer",
+    )
+    .unwrap();
+    assert!(peer_row.1.is_none(), "{peer_row:?}");
+    mj_controller::database::promote_durable_close_kind("peer-1").unwrap();
+    let closed = backend
+        .deliver_session_message(
+            "parent-1".into(),
+            "peer-1".into(),
+            "x".into(),
+            "closed-peer".into(),
+            1,
+            accepted,
+        )
+        .await
+        .unwrap();
+    assert_eq!(closed.via, "mailbox");
+    assert!(
+        mj_controller::database::mailbox_delivery_state_and_uncertainty(
+            "peer-1",
+            "session-message-closed-peer"
+        )
+        .unwrap()
+        .1
+        .is_some()
+    );
+    let mut destroyed = mj_controller::database::load_session_record("peer-1")
+        .unwrap()
+        .unwrap();
+    destroyed.state = SessionState::DestroyedWithDataLoss;
+    mj_controller::database::save_lifecycle_session(&destroyed).unwrap();
+    let uncertain = backend
+        .deliver_session_message(
+            "parent-1".into(),
+            "peer-1".into(),
+            "x".into(),
+            "destroyed-peer".into(),
+            1,
+            accepted,
+        )
+        .await
+        .unwrap();
+    assert_eq!(uncertain.via, "mailbox");
+    assert!(uncertain.note.unwrap().contains("uncertain"));
+    assert!(
+        !mj_controller::database::mailbox_event_exists("session-message-destroyed-peer").unwrap()
+    );
+    assert!(
+        backend
+            .deliver_session_message(
+                "parent-1".into(),
+                "peer-1".into(),
+                "x".into(),
+                "refused-destroyed".into(),
+                1,
+                refused
+            )
+            .await
+            .is_err()
+    );
+    let mut destroyed_child = mj_controller::database::load_session_record("child-1")
+        .unwrap()
+        .unwrap();
+    destroyed_child.state = SessionState::DestroyedWithDataLoss;
+    mj_controller::database::save_lifecycle_session(&destroyed_child).unwrap();
+    let uncertain = backend
+        .deliver_to_own_child(
+            "child-1".into(),
+            "x".into(),
+            "destroyed-child".into(),
+            1,
+            accepted,
+        )
+        .await
+        .unwrap();
+    assert_eq!(uncertain.via, "mailbox");
+    assert!(uncertain.note.unwrap().contains("uncertain"));
+    assert!(
+        !mj_controller::database::mailbox_event_exists("subagent-message-refused-child").unwrap()
+    );
+    assert!(
+        !mj_controller::database::mailbox_event_exists("session-message-refused-peer").unwrap()
+    );
+}
+
 /// A peer-accepted send must keep the mailbox route even when the target's
 /// relay protocol is not published yet. Falling back to a turn here would
 /// deliver the same message twice under a different command ID.

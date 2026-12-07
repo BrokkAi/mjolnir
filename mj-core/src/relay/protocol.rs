@@ -1351,6 +1351,8 @@ pub enum RelayResponsePayload {
         /// snapshot to choose the route.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         peer_accepted_request_ids: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        peer_may_have_delivered_request_ids: Option<Vec<String>>,
     },
     AntigravityStopObserved,
     CommandRetentionUpdated,

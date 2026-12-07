@@ -255,6 +255,7 @@ pub enum SubagentRequestClaim {
         /// The daemon must keep their mailbox route even before the target's
         /// protocol is published.
         peer_accepted_request_ids: Vec<String>,
+        peer_may_have_delivered_request_ids: Option<Vec<String>>,
     },
 }
 
