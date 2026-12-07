@@ -4938,7 +4938,6 @@ func TestGoalControlsBypassWorkAndCheckpointsWithoutConsumingPrompts(t *testing.
 		if autonomous {
 			relay = relayTestsClaudeRelay(t, temp)
 		} else {
-			relay.Shutdown()
 			relay = rtMust(DurableRelayOpen(temp, session, "1.0.0"))
 		}
 		if autonomous {
