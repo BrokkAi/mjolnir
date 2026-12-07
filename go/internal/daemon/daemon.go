@@ -206,7 +206,7 @@ type RuntimeState struct {
 	launchID         *string
 	attachmentsField controller.Mutex[map[string]attachment]
 	phoneStatusField controller.Mutex[client.WebViewerStatus]
-	WebViewer        ViewerControl
+	WebViewer        *ViewerControl
 	apiCredential    sessionruntime.OnceLock[string]
 	everAttached     atomic.Bool
 	revisions        runtimeRevisions
@@ -259,7 +259,7 @@ type RuntimeState struct {
 	// against checkout-mutating blocker remediation. Weak references reclaim
 	// entries automatically once no caller holds the gate.
 	borrowerRegistrationGates controller.Mutex[map[string]*controller.RwLock[struct{}]]
-	workerUpgradeObserver     WorkerUpgradeObserver
+	workerUpgradeObserver     *WorkerUpgradeObserver
 	// Recent background notices, newest last, with the id of the next one.
 	// Bounded: a surface that never attaches must not make this grow.
 	notices      controller.Mutex[[]surfaceNotice]

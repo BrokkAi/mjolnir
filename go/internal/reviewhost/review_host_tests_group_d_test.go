@@ -1277,14 +1277,35 @@ func TestReviewOpenIsPublishedToAProtocol101WorkerOnOpenAndClose(t *testing.T) {
 	host.Observe(session, &published)
 
 	groupDStartInBackground(t, host, session)
-	drainUntil(t, manager, testWait, func(manager *fakeManager) bool {
-		return slices.Contains(manager.reviewOpenSubmits, true)
-	})
+	// Rust reads the publication with drain_until, which answers the capture
+	// if it arrives first, and then waits for the capture. Its runtime runs
+	// the host's publication before the preparation's capture, so the capture
+	// is never first; goroutines have no such order, and a capture answered
+	// early ends the review before there is anything to cancel. Holding the
+	// reviewer actions until the publication is read keeps the preparation in
+	// flight in either order, and the publication is answered and recorded as
+	// drain_until does.
+	opened, openedReply := manager.nextReviewOpenWhilePreparing()
+	manager.reviewOpenSubmits = append(manager.reviewOpenSubmits, opened)
+	groupDSubmitAnswer(t, openedReply, submitOK())
+	if !opened {
+		t.Fatalf("the first publication opens the review: %v", manager.reviewOpenSubmits)
+	}
 	// The review is being prepared now; cancel it once its capture is in
 	// flight so the preparation actually ends and the host closes the work.
-	// Rust drops the capture's reply at the end of the statement.
-	_, _, capture := manager.nextReviewer(groupDIsCapture)
-	capture.Drop()
+	// Rust drops the capture's reply at the end of the statement. The capture
+	// is either held already or still to come.
+	isHeldCapture := func(held heldReviewerReply) bool {
+		_, isCapture := held.action.(client.ReviewerActionCaptureDelta)
+		return isCapture
+	}
+	if !slices.ContainsFunc(manager.heldReviewerReplies, isHeldCapture) {
+		_, _, capture := manager.nextReviewer(groupDIsCapture)
+		capture.Drop()
+	}
+	for _, held := range manager.heldReviewerReplies {
+		held.reply.Drop()
+	}
 	// The preparation may have failed on its own before the cancel lands; the
 	// host reaching "no open work" is what matters.
 	_ = host.Resolve(testContext(t), session, core.ResolutionCancelled)
@@ -1390,7 +1411,13 @@ func TestReviewOpenPublicationsNeverOverlap(t *testing.T) {
 	idle := groupDIdleView(t, session)
 	host.Observe(session, &idle)
 	groupDStartInBackground(t, host, session)
-	firstOpen, firstReply := manager.nextReviewOpenHeld()
+	// Rust reads this publication with next_review_open_held, which answers a
+	// capture that arrives first and so would end the review before the
+	// cancel below; its runtime runs the publication before the capture.
+	// Goroutines have no such order, so the reviewer actions are held
+	// unanswered, which keeps the preparation in flight in either order (the
+	// state the test is built on).
+	firstOpen, firstReply := manager.nextReviewOpenWhilePreparing()
 	if !firstOpen {
 		t.Fatal("opening the review publishes open first")
 	}
