@@ -2,6 +2,135 @@
 
 use super::SessionState;
 
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CloseKind {
+    Suspend,
+    Close,
+    Restart,
+}
+
+impl CloseKind {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Suspend => "suspend",
+            Self::Close => "close",
+            Self::Restart => "restart",
+        }
+    }
+
+    pub fn from_stored(value: &str) -> Option<Self> {
+        match value {
+            "suspend" => Some(Self::Suspend),
+            "close" => Some(Self::Close),
+            "restart" => Some(Self::Restart),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum RecipientDisposition {
+    Live,
+    Resumable,
+    ClosedForGood,
+}
+
+pub fn request_close_kind(existing: Option<CloseKind>, requested: CloseKind) -> CloseKind {
+    if existing == Some(CloseKind::Close) {
+        CloseKind::Close
+    } else {
+        requested
+    }
+}
+
+pub fn active_close_kind(kinds: impl IntoIterator<Item = CloseKind>) -> Option<CloseKind> {
+    kinds
+        .into_iter()
+        .fold(None, |active, kind| match (active, kind) {
+            (Some(CloseKind::Close), _) | (_, CloseKind::Close) => Some(CloseKind::Close),
+            (Some(CloseKind::Suspend), _) | (_, CloseKind::Suspend) => Some(CloseKind::Suspend),
+            _ => Some(CloseKind::Restart),
+        })
+}
+
+pub fn recipient_disposition(
+    state: Option<SessionState>,
+    durable_close_kind: Option<CloseKind>,
+    in_flight_close_kind: Option<CloseKind>,
+    archived: bool,
+    is_subagent: bool,
+    resume_with_parent: bool,
+) -> RecipientDisposition {
+    use RecipientDisposition::{ClosedForGood, Live, Resumable};
+    use SessionState::*;
+    let Some(state) = state else {
+        return ClosedForGood;
+    };
+    if in_flight_close_kind == Some(CloseKind::Close)
+        || durable_close_kind == Some(CloseKind::Close)
+        || matches!(state, DestroyedWithDataLoss | Lost)
+        || (archived && matches!(state, Error | StartupCleanup))
+    {
+        return ClosedForGood;
+    }
+    match state {
+        Stopped if durable_close_kind.is_none() && is_subagent && !resume_with_parent => {
+            ClosedForGood
+        }
+        Stopped | Closing => Resumable,
+        Destroying => {
+            if durable_close_kind == Some(CloseKind::Suspend)
+                || in_flight_close_kind == Some(CloseKind::Suspend)
+            {
+                Resumable
+            } else {
+                ClosedForGood
+            }
+        }
+        _ if in_flight_close_kind.is_some() => Resumable,
+        Error | StartupCleanup => Resumable,
+        Provisioning | Running | Disconnected | Checkpointing | Parked => Live,
+        DestroyedWithDataLoss | Lost => ClosedForGood,
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SubmissionFenceReason {
+    ClosingForGood,
+    Suspending,
+    Restarting,
+    NotLive,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SubmissionFenceDecision {
+    Allow,
+    Refuse(SubmissionFenceReason),
+}
+
+pub fn submission_fence(
+    disposition: RecipientDisposition,
+    in_flight_close: Option<CloseKind>,
+    _command: &crate::relay::RelayCommand,
+) -> SubmissionFenceDecision {
+    use SubmissionFenceReason::*;
+    match in_flight_close {
+        Some(CloseKind::Close) => SubmissionFenceDecision::Refuse(ClosingForGood),
+        Some(CloseKind::Suspend) => SubmissionFenceDecision::Refuse(Suspending),
+        Some(CloseKind::Restart) => SubmissionFenceDecision::Refuse(Restarting),
+        None if disposition == RecipientDisposition::ClosedForGood => {
+            SubmissionFenceDecision::Refuse(ClosingForGood)
+        }
+        None if disposition != RecipientDisposition::Live => {
+            SubmissionFenceDecision::Refuse(NotLive)
+        }
+        None => SubmissionFenceDecision::Allow,
+    }
+}
+
 /// The durable owner of an interrupted Move, shared by startup and intent GC.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum MoveRecoveryOwner {
@@ -148,11 +277,14 @@ pub fn admit_join(
     same_request: bool,
     same_operation: bool,
     same_workspace: bool,
+    permanent_close_compatible: bool,
 ) -> JoinDecision {
     if !child_close && !same_request {
         JoinDecision::DifferentRequest
     } else if !same_operation {
         JoinDecision::DifferentOperation
+    } else if !permanent_close_compatible {
+        JoinDecision::DifferentRequest
     } else if !same_workspace {
         JoinDecision::DifferentWorkspace
     } else {

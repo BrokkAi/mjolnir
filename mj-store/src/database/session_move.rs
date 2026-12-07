@@ -241,7 +241,7 @@ fn save_move_outcome_with(
     anyhow::ensure!(updated == 1, "Move outcome session is missing");
     let failed_closing_source = if fail_closing_source {
         tx.execute(
-            "UPDATE sessions SET state='error', closing_consent=NULL WHERE session_id=?1 AND state='closing' AND (?2=0 OR EXISTS (SELECT 1 FROM session_moves WHERE session_id=?1 AND operation_id=?3 AND close_requested_operation_id IS NOT operation_id))",
+            "UPDATE sessions SET state='error', close_kind=NULL, closing_consent=NULL WHERE session_id=?1 AND state='closing' AND (?2=0 OR EXISTS (SELECT 1 FROM session_moves WHERE session_id=?1 AND operation_id=?3 AND close_requested_operation_id IS NOT operation_id))",
             params![operation.selection.session_id, operation.in_place, operation.operation_id],
         )? != 0
     } else {
@@ -1091,6 +1091,7 @@ pub(in crate::database) mod tests {
             .collect(),
             false,
             None,
+            mj_core::state::move_machine::CloseKind::Suspend,
         )
         .unwrap();
         assert!(move_has_close_request(&session.id, "move-second").unwrap());
@@ -1664,6 +1665,12 @@ pub(in crate::database) mod tests {
         session.draft_input = "a concurrent draft".into();
         save_session_to(&path, &session).unwrap();
         let mut connection = open(&path).unwrap();
+        connection
+            .execute(
+                "UPDATE sessions SET close_kind='close' WHERE session_id=?1",
+                [&session.id],
+            )
+            .unwrap();
         let mut intent = operation(&session);
         save_move_operation_with(&connection, &intent).unwrap();
         connection
@@ -1694,6 +1701,14 @@ pub(in crate::database) mod tests {
             .execute_batch("DROP TRIGGER refuse_move_message")
             .unwrap();
         save_move_outcome_with(&mut connection, &intent, Some("public message"), true).unwrap();
+        let close_kind: Option<String> = connection
+            .query_row(
+                "SELECT close_kind FROM sessions WHERE session_id=?1",
+                [&session.id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(close_kind, None);
         drop(connection);
         let restored = load_state_from(&path).unwrap();
         assert_eq!(restored.sessions[&session.id].state, SessionState::Error);
@@ -1711,6 +1726,58 @@ pub(in crate::database) mod tests {
                 .unwrap(),
             intent
         );
+    }
+
+    #[test]
+    fn stopped_move_source_preserves_suspend_kind_until_resume() {
+        use mj_core::state::move_machine::{
+            CloseKind, RecipientDisposition, recipient_disposition,
+        };
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("move-close.sqlite");
+        let mut child = super::super::tests::session("child", "project");
+        child.state = SessionState::Stopped;
+        save_session_to(&path, &child).unwrap();
+        let parent = super::super::tests::session("parent", "project");
+        save_session_to(&path, &parent).unwrap();
+        let connection = open(&path).unwrap();
+        connection.execute("INSERT INTO subagent_sessions(child_session_id,parent_session_id,request_key,record_json) VALUES ('child','parent','child','{}')", []).unwrap();
+        connection
+            .execute(
+                "UPDATE sessions SET close_kind='suspend' WHERE session_id='child'",
+                [],
+            )
+            .unwrap();
+        super::super::sessions::save_resumed_session_to(&path, &child, None).unwrap();
+        let kind: Option<String> = connection
+            .query_row(
+                "SELECT close_kind FROM sessions WHERE session_id='child'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(kind.as_deref(), Some("suspend"));
+        assert_eq!(
+            recipient_disposition(
+                Some(SessionState::Stopped),
+                Some(CloseKind::Suspend),
+                None,
+                false,
+                true,
+                false
+            ),
+            RecipientDisposition::Resumable
+        );
+        child.state = SessionState::Running;
+        super::super::sessions::save_resumed_session_to(&path, &child, None).unwrap();
+        let kind: Option<String> = connection
+            .query_row(
+                "SELECT close_kind FROM sessions WHERE session_id='child'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(kind, None);
     }
 
     #[test]

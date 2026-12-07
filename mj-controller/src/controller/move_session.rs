@@ -1403,11 +1403,12 @@ impl Controller {
                     &source,
                     reason,
                     |record| {
-                        crate::database::settle_superseded_move_source(
+                        crate::database::settle_superseded_move_source_with_close_kind(
                             record,
                             None,
                             &operation.operation_id,
-                            settlement == super::lifecycle::SuspendSettlement::Suspend,
+                            settlement.is_suspend_like(),
+                            settlement.close_kind(),
                         )
                     },
                 )?;
@@ -1518,11 +1519,12 @@ impl Controller {
                 retained.last_error =
                     Some(super::lifecycle::LifecycleFailureReason::RetainedMoveSource.to_string());
                 retained.updated_at = now();
-                crate::database::settle_superseded_move_source(
+                crate::database::settle_superseded_move_source_with_close_kind(
                     &retained,
                     Some(&source_environment.id),
                     &operation.operation_id,
-                    settlement == super::lifecycle::SuspendSettlement::Suspend,
+                    settlement.is_suspend_like(),
+                    settlement.close_kind(),
                 )?;
                 self.state.sessions.insert(session_id.to_owned(), retained);
             }
@@ -1572,13 +1574,14 @@ impl Controller {
             stopped.checkpoint = operation.checkpoint.clone().map(Box::new);
             stopped.last_error = None;
             stopped.updated_at = now();
-            crate::database::settle_superseded_move_source(
+            crate::database::settle_superseded_move_source_with_close_kind(
                 &stopped,
                 source_environment
                     .as_ref()
                     .map(|environment| environment.id.as_str()),
                 &operation.operation_id,
-                settlement == super::lifecycle::SuspendSettlement::Suspend,
+                settlement.is_suspend_like(),
+                settlement.close_kind(),
             )?;
             self.state.sessions.insert(session_id.to_owned(), stopped);
         }
