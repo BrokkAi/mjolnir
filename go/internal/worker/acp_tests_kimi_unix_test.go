@@ -204,7 +204,7 @@ func TestKimiFakeAcpHoldsQueuedWorkThroughANativeFollowUpTurn(t *testing.T) {
 	commands := newCommandChannel(4)
 	eventsQueue := newRuntimeEventQueue(64)
 	wakes := newDispatchWakeChannel()
-	shells := NewUserShellRegistry(temp, map[string]string{}, newRuntimeEventQueue(1))
+	shells := NewUserShellRegistry(temp, map[string]string{}, RuntimeEventSenderFrom(newRuntimeEventQueue(1)))
 	spec := reloadFallbackSpec(core.HarnessKindKimi)
 	spec.ResumeSession = nil
 	ctx, cancel := context.WithCancel(context.Background())
@@ -220,7 +220,7 @@ func TestKimiFakeAcpHoldsQueuedWorkThroughANativeFollowUpTurn(t *testing.T) {
 	}()
 	go func() {
 		defer running.Done()
-		_ = runRelayCoordinatorWithVerdict(ctx, relay, eventsQueue.receiver(), wakes, commands, shells, newKimiTaskMonitor(kimiHome{path: home}), nil, nil)
+		_ = runRelayCoordinatorWithVerdict(ctx, relay, runtimeEventReceiverFrom(eventsQueue), wakes, commands, shells, newKimiTaskMonitor(kimiHome{path: home}), nil, nil)
 	}()
 
 	// The spawn turn finishes normally; no harness turn may be opened for it.

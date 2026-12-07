@@ -65,7 +65,7 @@ type userShellCancellation struct {
 type UserShellRegistry struct {
 	cwd           string
 	environment   map[string]string
-	events        *runtimeEventQueue
+	events        *RuntimeEventSender
 	cancellations map[string]*userShellCancellation
 	// tasks are the supervisors still to be joined, by request id.
 	tasks map[string]*core.JoinHandle[struct{}]
@@ -89,7 +89,7 @@ const (
 	UserShellCancelOutcomeNotRunning       UserShellCancelOutcome = "NotRunning"
 )
 
-func NewUserShellRegistry(cwd string, environment map[string]string, events *runtimeEventQueue) *UserShellRegistry {
+func NewUserShellRegistry(cwd string, environment map[string]string, events *RuntimeEventSender) *UserShellRegistry {
 	stopped, stop := context.WithCancel(context.Background())
 	return &UserShellRegistry{
 		cwd:           cwd,
@@ -202,7 +202,7 @@ func spawnUserShell(
 	spec UserShellSpec,
 	cancelled <-chan struct{},
 	finished chan<- struct{},
-	events *runtimeEventQueue,
+	events *RuntimeEventSender,
 	stopped context.Context,
 	lifetimes *sync.WaitGroup,
 ) (*core.JoinHandle[struct{}], error) {
@@ -241,7 +241,7 @@ func superviseUserShell(
 	stdoutPipe *os.File,
 	stderrPipe *os.File,
 	cancelled <-chan struct{},
-	events *runtimeEventQueue,
+	events *RuntimeEventSender,
 	stopped context.Context,
 ) {
 	started := time.Now()
@@ -368,7 +368,7 @@ drain:
 		joined := strings.Join(readErrors, "; ")
 		result.Error = &joined
 	}
-	if events.send(stopped, core.RuntimeEventUserShellFinished{RequestID: requestID, Result: result}) != nil {
+	if events.Send(stopped, core.RuntimeEventUserShellFinished{RequestID: requestID, Result: result}) != nil {
 		slog.Warn("user shell result was lost because the relay coordinator stopped",
 			"request_id", requestID, "operation", "user_shell_finished")
 	}
@@ -384,7 +384,7 @@ func userShellDrainPipe(
 	stdout *userShellOutput,
 	stderr *userShellOutput,
 	isStdout bool,
-	events *runtimeEventQueue,
+	events *RuntimeEventSender,
 ) error {
 	chunk := make([]byte, userShellReadChunkBytes)
 	for {
@@ -397,7 +397,7 @@ func userShellDrainPipe(
 			target.append(chunk[:read])
 			stdoutText, stdoutTruncated := stdout.liveText()
 			stderrText, stderrTruncated := stderr.liveText()
-			_ = events.trySend(core.RuntimeEventUserShellOutput{
+			_ = events.TrySend(core.RuntimeEventUserShellOutput{
 				RequestID:       requestID,
 				Command:         command,
 				Stdout:          stdoutText,

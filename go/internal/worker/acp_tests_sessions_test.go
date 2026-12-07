@@ -513,7 +513,7 @@ func TestSessionInstructionsSystemPromptContractReplaysPinnedAdapters(t *testing
 				}
 			}
 			expectedEventsQueue := newRuntimeEventQueue(256)
-			expected, err := compose(context.Background(), &spec, true, expectedEventsQueue)
+			expected, err := compose(context.Background(), &spec, true, RuntimeEventSenderFrom(expectedEventsQueue))
 			if err != nil {
 				t.Fatal(err)
 			}

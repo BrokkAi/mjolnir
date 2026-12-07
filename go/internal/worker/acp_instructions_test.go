@@ -71,7 +71,7 @@ func TestGoldenSessionInstructionsByDurableRole(t *testing.T) {
 			ProfileRegistration:  false,
 		}
 		eventsQueue := newRuntimeEventQueue(256)
-		text, err := compose(context.Background(), &spec, true, eventsQueue)
+		text, err := compose(context.Background(), &spec, true, RuntimeEventSenderFrom(eventsQueue))
 		if err != nil {
 			t.Fatal(err)
 		}

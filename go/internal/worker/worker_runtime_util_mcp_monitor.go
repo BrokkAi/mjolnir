@@ -96,6 +96,11 @@ func utilMCPExitDebug(state *exec.ExitError, err error) string {
 }
 
 func utilMCPMonitorStart(s *utilMCPService, arguments any) (any, error) {
+	guard := s.relay.mutationGate.tryEnter()
+	if guard == nil {
+		return nil, errors.New("relay session is quiescing")
+	}
+	defer guard.release()
 	description, err := utilMCPRequired(arguments, "description")
 	if err != nil {
 		return nil, err
@@ -116,6 +121,28 @@ func utilMCPMonitorStart(s *utilMCPService, arguments any) (any, error) {
 	if s.ctx.Err() != nil {
 		s.monitorsMu.Unlock()
 		return nil, errors.New("service is shutting down")
+	}
+	registered, err := RelayWriteResult(s.relay, func(relay *DurableRelay) (bool, error) {
+		return relay.registerMonitor(taskID, description)
+	})
+	if err != nil {
+		s.monitorsMu.Unlock()
+		return nil, err
+	}
+	if !registered {
+		s.monitorsMu.Unlock()
+		return nil, errors.New("checkpoint barrier is active")
+	}
+	s.monitorBeforeSpawnMu.Lock()
+	gate := s.monitorBeforeSpawn
+	s.monitorBeforeSpawn = nil
+	s.monitorBeforeSpawnMu.Unlock()
+	if gate != nil {
+		close(gate.reached)
+		if _, open := <-gate.release; !open {
+			s.monitorsMu.Unlock()
+			return nil, errors.New("monitor test gate closed")
+		}
 	}
 	child := exec.Command("sh", "-c", command)
 	child.Dir = s.cwd
@@ -145,9 +172,15 @@ func utilMCPMonitorStart(s *utilMCPService, arguments any) (any, error) {
 	if err != nil {
 		stdout.Close()
 		stderr.Close()
+		s.relay.Write(func(relay *DurableRelay) { relay.unregisterMonitor(taskID) })
 		s.monitorsMu.Unlock()
 		return nil, err
 	}
+	s.relay.Write(func(relay *DurableRelay) {
+		if err := relay.spoilCheckpointCut(); err != nil {
+			slog.Warn("could not invalidate checkpoint cut after starting monitor", "error", err)
+		}
+	})
 	group := core.NewProcessGroupGuard(child.Process.Pid)
 	ctx, cancel := context.WithCancel(s.ctx)
 	events := &atomic.Uint64{}
@@ -236,7 +269,27 @@ func utilMCPMonitorStart(s *utilMCPService, arguments any) (any, error) {
 				if end || len(batch) >= 16384 || flush {
 					if chunk, ok := utilMCPTakeUTF8Chunk(&batch, end); ok {
 						text := fmt.Sprintf("[mj-util monitor %s: %s]\n%s", taskID, description, chunk)
-						for !s.deliverWake(taskID, text) {
+						for {
+							if ctx.Err() != nil {
+								return
+							}
+							wakeKey := fmt.Sprintf("%s-%s", taskID, utilMCPID())
+							outcome, err := RelayWriteResult(s.relay, func(relay *DurableRelay) (MonitorFinishOutcome, error) {
+								if ctx.Err() != nil {
+									return MonitorFinishOutcomeCancelled, nil
+								}
+								return relay.deliverMonitorOutputWake(taskID, wakeKey, text)
+							})
+							if err == nil && outcome == MonitorFinishOutcomeDelivered {
+								_ = s.dispatch.trySend()
+								break
+							}
+							if err == nil && outcome == MonitorFinishOutcomeCancelled {
+								return
+							}
+							if err != nil {
+								slog.Error("utility wake delivery failed", "error", err)
+							}
 							backoff := time.NewTimer(time.Second)
 							select {
 							case <-ctx.Done():
@@ -331,10 +384,6 @@ func utilMCPMonitorStart(s *utilMCPService, arguments any) (any, error) {
 			closeReads()
 			tail = nil
 		}
-		s.monitorsMu.Lock()
-		delete(s.monitors, taskID)
-		s.monitorsMu.Unlock()
-		close(done)
 		if !stopped && ctx.Err() == nil {
 			var exitErr *exec.ExitError
 			if !errors.As(waitErr, &exitErr) {
@@ -351,19 +400,45 @@ func utilMCPMonitorStart(s *utilMCPService, arguments any) (any, error) {
 			// Delivered under mailbox backpressure without holding up
 			// monitor_stop, which done has already released.
 			message := fmt.Sprintf("[mj-util monitor %s] %s%s", taskID, status, detail)
-			for !s.deliverWake(taskID, message) {
+		delivery:
+			for {
+				if s.ctx.Err() != nil || ctx.Err() != nil {
+					break
+				}
+				outcome, err := RelayWriteResult(s.relay, func(relay *DurableRelay) (MonitorFinishOutcome, error) {
+					if s.ctx.Err() != nil || ctx.Err() != nil {
+						relay.unregisterMonitor(taskID)
+						return MonitorFinishOutcomeCancelled, nil
+					}
+					return relay.finishMonitorWithWake(taskID, message)
+				})
+				if err == nil && outcome == MonitorFinishOutcomeDelivered {
+					_ = s.dispatch.trySend()
+					break
+				}
+				if err == nil && outcome == MonitorFinishOutcomeCancelled {
+					break
+				}
+				if err != nil {
+					slog.Error("monitor completion failed", "error", err)
+				}
 				backoff := time.NewTimer(time.Second)
 				select {
 				case <-s.ctx.Done():
 					backoff.Stop()
-					return
+					break delivery
 				case <-ctx.Done():
 					backoff.Stop()
-					return
+					break delivery
 				case <-backoff.C:
 				}
 			}
 		}
+		s.relay.Write(func(relay *DurableRelay) { relay.unregisterMonitor(taskID) })
+		s.monitorsMu.Lock()
+		delete(s.monitors, taskID)
+		s.monitorsMu.Unlock()
+		close(done)
 	}()
 	return view, nil
 }
@@ -371,17 +446,21 @@ func utilMCPMonitorStart(s *utilMCPService, arguments any) (any, error) {
 func utilMCPMonitorStop(ctx context.Context, s *utilMCPService, id string) (any, error) {
 	s.monitorsMu.Lock()
 	monitor, ok := s.monitors[id]
+	s.monitorsMu.Unlock()
 	if !ok {
-		s.monitorsMu.Unlock()
 		return nil, errors.New("unknown monitor")
 	}
-	delete(s.monitors, id)
+	cancelled := RelayWriteValue(s.relay, func(relay *DurableRelay) bool {
+		return relay.cancelMonitor(id)
+	})
 	monitor.cancel()
-	s.monitorsMu.Unlock()
 	select {
 	case <-monitor.done:
 	case <-ctx.Done():
 		return nil, ctx.Err()
+	}
+	if !cancelled {
+		return nil, errors.New("monitor already finished")
 	}
 	return jsonvalue.Object{{Key: "task_id", Value: id}, {Key: "stopped", Value: true}}, nil
 }

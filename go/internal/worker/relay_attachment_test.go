@@ -74,6 +74,7 @@ func TestPhotoQueueSurvivesRestartAndArchiveTransfer(t *testing.T) {
 	if info.Size() >= 64*1024 {
 		t.Fatalf("relay state holds %d bytes; attachments must stay out of it", info.Size())
 	}
+	relay.Shutdown()
 	relay, err = DurableRelayOpen(source, session, "1.0.0")
 	if err != nil {
 		t.Fatal(err)

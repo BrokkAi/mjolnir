@@ -761,14 +761,14 @@ func (r *HarnessReload) take() (*HarnessReloadTransition, chan<- reloadOutcome, 
 // shutdown; reporting is the runtime's uncancelled reporting context. A
 // coordinator that stops without answering drops the reload, as Rust drops
 // the oneshot sender.
-func awaitHarnessReloadApplied(reporting context.Context, events *runtimeEventQueue, restarting core.RuntimeEventHarnessRestarting, applied <-chan reloadOutcome) (reloadOutcome, error) {
+func awaitHarnessReloadApplied(reporting context.Context, events *RuntimeEventSender, restarting core.RuntimeEventHarnessRestarting, applied <-chan reloadOutcome) (reloadOutcome, error) {
 	if err := emitRuntimeEvent(reporting, events, restarting); err != nil {
 		return reloadOutcome{}, err
 	}
 	select {
 	case outcome := <-applied:
 		return outcome, nil
-	case <-events.closed:
+	case <-events.closed():
 		// A coordinator that applied the reload before it stopped still
 		// answered.
 		select {

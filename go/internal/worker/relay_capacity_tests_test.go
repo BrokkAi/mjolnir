@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -54,9 +55,9 @@ func capacityAssess(t *testing.T, relay *DurableRelay, retryable bool) {
 	}
 }
 
-func capacitySubmitDue(t *testing.T, relay *DurableRelay, nowMs int64) bool {
+func capacitySubmitDue(t *testing.T, relay *DurableRelay, dueDeadlineMs, nowMs int64) bool {
 	t.Helper()
-	submitted, err := relay.SubmitDueCapacityRetry(nowMs)
+	submitted, err := relay.SubmitDueCapacityRetry(dueDeadlineMs, nowMs)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -77,6 +78,73 @@ func capacityApplyGlide(t *testing.T, relay *DurableRelay, generation uint64, an
 		t.Fatal(err)
 	}
 	return reason
+}
+
+func TestCapacityRetryWaitsForUncertainSteeringResolution(t *testing.T) {
+	root := t.TempDir()
+	relay := capacityOpen(t, root)
+	capacityStart(t, relay, "original-prompt")
+	submitRelay(relay, "queued-prompt", prompt("next"))
+	submitRelay(relay, "steering-command", core.RelayCommandSteer{
+		ActivePromptID: "original-prompt",
+		QueuedPromptID: "queued-prompt",
+	})
+	claimed := journalTestClaim(t, relay)
+	if claimed[0].CommandID != "steering-command" {
+		t.Fatalf("claimed %s, want steering-command", claimed[0].CommandID)
+	}
+	if _, err := relay.RecordCommandInterrupted("steering-command", core.OutcomeReasonRuntimeFailure, "connection lost"); err != nil {
+		t.Fatal(err)
+	}
+	capacityFinish(t, relay, "original-prompt", "Provider temporarily unavailable", "error")
+	capacityAssess(t, relay, true)
+	retry := relay.snapshot.CapacityRetry
+	if retry == nil {
+		t.Fatal("capacity retry armed")
+	}
+	deadline := retry.RetryAtMs
+	if capacitySubmitDue(t, relay, deadline, deadline) {
+		t.Fatal("the retry was submitted over an uncertain steer")
+	}
+	if relay.snapshot.CapacityRetry.Submitted {
+		t.Fatal("the retry is marked submitted")
+	}
+	if held, _ := relay.snapshot.Steering.UncertainHeldPrompt(); held != "queued-prompt" {
+		t.Fatalf("uncertain held prompt %q", held)
+	}
+	if !slices.ContainsFunc(relay.snapshot.QueuedPrompts, func(queued core.QueuedRelayPrompt) bool {
+		return queued.CommandID == "queued-prompt"
+	}) {
+		t.Fatal("the held prompt left the queue")
+	}
+	if claimed := journalTestClaim(t, relay); len(claimed) != 0 {
+		t.Fatalf("claimed %+v", claimed)
+	}
+}
+
+func TestCapacityRetryUsesWallTimeAfterClockMovesBackwards(t *testing.T) {
+	root := t.TempDir()
+	relay := capacityOpen(t, root)
+	retry := core.NewCapacityRetry(1, 7, 1_000_000)
+	deadline := retry.RetryAtMs
+	relay.snapshot.CapacityRetry = &retry
+	// The monotonic timer fired after the wall clock moved back; a background
+	// task has just settled on the new clock and may open a notification turn.
+	settled := int64(900_000)
+	relay.taskSettledAtMs = &settled
+	if capacitySubmitDue(t, relay, deadline, settled+1) {
+		t.Fatal("the retry was submitted while a notification turn was imminent")
+	}
+	if relay.snapshot.CapacityRetry.Submitted {
+		t.Fatal("the retry is marked submitted")
+	}
+	afterWindow := settled + core.ImminentTurnWindowMs + 1
+	if capacitySubmitDue(t, relay, deadline-1, afterWindow) {
+		t.Fatal("a timer for another deadline submitted the retry")
+	}
+	if !capacitySubmitDue(t, relay, deadline, afterWindow) {
+		t.Fatal("the due retry was not submitted")
+	}
 }
 
 func TestServerRetryRequiresAJevVerdictAndRetriesWithBackoff(t *testing.T) {
@@ -103,13 +171,13 @@ func TestServerRetryRequiresAJevVerdictAndRetriesWithBackoff(t *testing.T) {
 		if delay := retry.RetryAtMs - relay.hotEvents[len(relay.hotEvents)-1].RecordedAtMs; delay != minutes*60_000 {
 			t.Fatalf("retry delay %d ms, want %d minutes", delay, minutes)
 		}
-		if capacitySubmitDue(t, relay, retry.RetryAtMs-1) {
+		if capacitySubmitDue(t, relay, retry.RetryAtMs-1, retry.RetryAtMs-1) {
 			t.Fatal("the retry was submitted early")
 		}
-		if !capacitySubmitDue(t, relay, retry.RetryAtMs) {
+		if !capacitySubmitDue(t, relay, retry.RetryAtMs, retry.RetryAtMs) {
 			t.Fatal("the due retry was not submitted")
 		}
-		if capacitySubmitDue(t, relay, retry.RetryAtMs) {
+		if capacitySubmitDue(t, relay, retry.RetryAtMs, retry.RetryAtMs) {
 			t.Fatal("the retry was submitted twice")
 		}
 		if user := relay.snapshot.Continuation.UserCommandID; user == nil || *user != "original-prompt" {
@@ -173,7 +241,7 @@ func TestRetryDispatchesForEachHarnessAfterJevApproval(t *testing.T) {
 		if !armed {
 			t.Fatalf("%v: no retry armed", configuration.harness)
 		}
-		if !capacitySubmitDue(t, relay, due) {
+		if !capacitySubmitDue(t, relay, due, due) {
 			t.Fatalf("%v: the due retry was not submitted", configuration.harness)
 		}
 		if claimed := journalTestClaim(t, relay); journalTestJSON(t, claimed[0].Command) != journalTestJSON(t, prompt("Continue")) {
@@ -239,6 +307,7 @@ func TestPendingAssessmentAndArmedRetrySurviveWorkerReopen(t *testing.T) {
 	relay := capacityOpen(t, root)
 	capacityStart(t, relay, "original-prompt")
 	capacityFinish(t, relay, "original-prompt", "temporary service failure", "error")
+	relay.Shutdown()
 	relay = capacityOpen(t, root)
 	if !relay.OperationalState().RetryAssessmentPending {
 		t.Fatal("the pending assessment did not survive reopening")
@@ -249,14 +318,15 @@ func TestPendingAssessmentAndArmedRetrySurviveWorkerReopen(t *testing.T) {
 	}
 	capacityAssess(t, relay, true)
 	retry := *relay.OperationalState().CapacityRetry
+	relay.Shutdown()
 	relay = capacityOpen(t, root)
 	if armed := relay.OperationalState().CapacityRetry; armed == nil || !reflect.DeepEqual(*armed, retry) {
 		t.Fatalf("retry after reopening = %+v, want %+v", armed, retry)
 	}
-	if !capacitySubmitDue(t, relay, retry.RetryAtMs) {
+	if !capacitySubmitDue(t, relay, retry.RetryAtMs, retry.RetryAtMs) {
 		t.Fatal("the due retry was not submitted")
 	}
-	if capacitySubmitDue(t, relay, retry.RetryAtMs) {
+	if capacitySubmitDue(t, relay, retry.RetryAtMs, retry.RetryAtMs) {
 		t.Fatal("the retry was submitted twice")
 	}
 }
@@ -303,14 +373,15 @@ func TestAutonomousProviderFailureArmsOneRetryAndSurvivesRestart(t *testing.T) {
 	if action := relay.snapshot.Assessment.Action; action == nil || *action != core.AssessmentActionRetryProvider {
 		t.Fatalf("action = %v", action)
 	}
+	relay.Shutdown()
 	relay = capacityOpen(t, root)
 	if deadline, armed := relay.CapacityRetryDeadline(); !armed || deadline != retry.RetryAtMs {
 		t.Fatalf("deadline after reopening = %d, %v", deadline, armed)
 	}
-	if !capacitySubmitDue(t, relay, retry.RetryAtMs) {
+	if !capacitySubmitDue(t, relay, retry.RetryAtMs, retry.RetryAtMs) {
 		t.Fatal("the due retry was not submitted")
 	}
-	if capacitySubmitDue(t, relay, retry.RetryAtMs) {
+	if capacitySubmitDue(t, relay, retry.RetryAtMs, retry.RetryAtMs) {
 		t.Fatal("the retry was submitted twice")
 	}
 	if claimed := journalTestClaim(t, relay); len(claimed) != 1 {
@@ -351,6 +422,7 @@ func TestUncertainAssessmentIsCachedAndPendingCompletionRecovers(t *testing.T) {
 	relay := capacityOpen(t, root)
 	capacityStart(t, relay, "original-prompt")
 	capacityFinish(t, relay, "original-prompt", "Insufficient information.", "EndTurn")
+	relay.Shutdown()
 	relay = capacityOpen(t, root)
 	capacityPrepare(t, relay)
 	pending, ok := relay.PendingRepliedVerdict()
@@ -361,6 +433,7 @@ func TestUncertainAssessmentIsCachedAndPendingCompletionRecovers(t *testing.T) {
 	if _, again := relay.PendingRepliedVerdict(); again {
 		t.Fatal("an uncertain answer was asked again")
 	}
+	relay.Shutdown()
 	relay = capacityOpen(t, root)
 	capacityPrepare(t, relay)
 	if _, again := relay.PendingRepliedVerdict(); again {
@@ -453,6 +526,7 @@ func TestClassificationTransportBackoffAndDiagnosticsSurviveRestart(t *testing.T
 	if !a.NeedsClassification(*a.RetryAtMs) {
 		t.Fatal("classification is not due when its backoff ends")
 	}
+	relay.Shutdown()
 	relay = capacityOpen(t, root)
 	if journalTestJSON(t, relay.snapshot.Assessment) != journalTestJSON(t, a) {
 		t.Fatalf("assessment after reopening = %+v", relay.snapshot.Assessment)
@@ -493,6 +567,7 @@ func TestClassificationTransportBackoffAndDiagnosticsSurviveRestart(t *testing.T
 	if _, again := relay.PendingRepliedVerdict(); again {
 		t.Fatal("the requeued verdict was asked twice")
 	}
+	relay.Shutdown()
 	relay = capacityOpen(t, root)
 	if journalTestJSON(t, relay.snapshot.Assessment) != journalTestJSON(t, requeued) {
 		t.Fatal("the requeued assessment did not survive reopening")

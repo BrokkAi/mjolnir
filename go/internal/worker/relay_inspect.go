@@ -230,7 +230,7 @@ func inspectLegacyRoot(root, mode string) (core.RelaySnapshot, []core.RelayEvent
 			if !isActive && !isSealed {
 				continue
 			}
-			if _, err := visitRelayJournalFile(path, JournalReadModeStrict, func(event core.RelayEvent, _ int) (bool, error) {
+			if err := visitRelayJournalFile(path, func(event core.RelayEvent, _ int) (bool, error) {
 				if !tailOnly || event.Ordinal >= snapshot.LatestOrdinal {
 					events = append(events, event)
 				}

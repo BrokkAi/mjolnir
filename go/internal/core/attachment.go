@@ -153,7 +153,7 @@ func AttachmentRefFromURI(uri string) (*AttachmentRef, error) {
 
 func (r *AttachmentRef) ContentBlock() acp.ContentBlock {
 	uri := r.URI()
-	return acp.ContentBlock{Image: &acp.ImageContent{Data: "", MimeType: r.MimeType, URI: &uri}}
+	return acp.ContentBlock{Kind: acp.ContentBlockKindImage, Image: &acp.ImageContent{Data: "", MimeType: r.MimeType, URI: &uri}}
 }
 
 type FileAttachmentRef struct {
@@ -321,7 +321,7 @@ func FileAttachmentRefFromURI(uri string) (*FileAttachmentRef, error) {
 func (r *FileAttachmentRef) ContentBlock() acp.ContentBlock {
 	mimeType := r.MimeType
 	size := int64(r.Size)
-	return acp.ContentBlock{ResourceLink: &acp.ResourceLink{
+	return acp.ContentBlock{Kind: acp.ContentBlockKindResourceLink, ResourceLink: &acp.ResourceLink{
 		Name:     r.Filename,
 		URI:      r.URI(),
 		MimeType: &mimeType,
@@ -880,7 +880,7 @@ func (s *AttachmentStore) Resolve(prompt []acp.ContentBlock) error {
 			if err != nil {
 				return err
 			}
-			prompt[i] = acp.ContentBlock{Text: &acp.TextContent{Text: fmt.Sprintf(
+			prompt[i] = acp.ContentBlock{Kind: acp.ContentBlockKindText, Text: &acp.TextContent{Text: fmt.Sprintf(
 				"Attached file: %s (%s, %s) at %s",
 				reference.Filename, reference.MimeType, formatByteSize(reference.Size), path,
 			)}}

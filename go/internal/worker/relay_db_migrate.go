@@ -225,7 +225,7 @@ func relayDBScanJournalFiles(root string, neededFloor uint64) ([]relayDBJournalF
 			continue
 		}
 		var first, last *uint64
-		if _, err := visitRelayJournalFile(path, JournalReadModeStrict, func(event core.RelayEvent, _ int) (bool, error) {
+		if err := visitRelayJournalFile(path, func(event core.RelayEvent, _ int) (bool, error) {
 			if first == nil {
 				ordinal := event.Ordinal
 				first = &ordinal
@@ -272,7 +272,7 @@ func relayDBWalkJournalRange(files []relayDBJournalFile, startOrdinal uint64, st
 		}
 		boundary := ordinal
 		boundaryVerified := chosen.first == wanted
-		if _, err := visitRelayJournalFile(chosen.path, JournalReadModeStrict, func(event core.RelayEvent, _ int) (bool, error) {
+		if err := visitRelayJournalFile(chosen.path, func(event core.RelayEvent, _ int) (bool, error) {
 			if event.Ordinal < boundary {
 				return false, nil
 			}
@@ -420,7 +420,7 @@ func relayDBReadLegacy(root, sessionID string, source relayDBSource, tx relayDBE
 				expected = &copied
 			}
 			var collected []core.RelayEvent
-			if _, err := visitRelayJournalFile(chosen.path, JournalReadModeStrict, func(event core.RelayEvent, _ int) (bool, error) {
+			if err := visitRelayJournalFile(chosen.path, func(event core.RelayEvent, _ int) (bool, error) {
 				if event.Ordinal < boundary {
 					return false, nil
 				}
@@ -498,7 +498,8 @@ func relayDBReadLegacy(root, sessionID string, source relayDBSource, tx relayDBE
 					recoveredQuestions[requested.Request.ID] = requested.Request
 				}
 			}
-			if _, isUpdate := event.Observation.(core.RelayObservationSessionUpdate); core.ObservationChangesState(event.Observation) || isUpdate {
+			_, stateful := core.RelayObservationStateful(event.Observation)
+			if _, isUpdate := event.Observation.(core.RelayObservationSessionUpdate); stateful || isUpdate {
 				snapshot.IdleSinceMs = nil
 				snapshot.ActivityWasIdle = nil
 			}
@@ -586,6 +587,11 @@ func relayDBStateFormatVersion(statePath string) (uint64, error) {
 	}
 	header, err := jsonvalue.Parse(content)
 	if err != nil {
+		// Rust reads the state with serde_json, whose error names what it
+		// found and where; Parse says only that the text is not a value.
+		if serde := core.SerdeJSONValueError(content); serde != nil {
+			return 0, serde
+		}
 		return 0, err
 	}
 	if object, ok := header.(jsonvalue.Object); ok {
@@ -877,7 +883,7 @@ func relayDBStageReplacement(root, sessionID, stagingPath string, source relayDB
 		snapshot.AcknowledgedThrough, snapshot.AcknowledgedDigest, snapshot.RecoveryFloorOrdinal, snapshot.RecoveryFloorDigest); err != nil {
 		return core.RelaySnapshot{}, err
 	}
-	if err := relayDBPersistSnapshotDiff(tx, nil, &snapshot); err != nil {
+	if _, err := relayDBPersistSnapshotDiff(tx, nil, &snapshot); err != nil {
 		return core.RelaySnapshot{}, err
 	}
 	if _, err := tx.Exec("UPDATE meta SET migration_state='complete' WHERE id=1"); err != nil {
