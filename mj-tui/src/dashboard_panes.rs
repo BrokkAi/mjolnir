@@ -123,8 +123,10 @@ impl DashboardState {
     /// The pane preset's stable global arrangement: restore any custom layout to all
     /// Standard; from all Standard, minimize every support pane for the conversation.
     pub fn toggle_pane_preset(&mut self) {
-        self.notifications.auto_hidden_from = None;
-        if self.pane_sizes.all_standard() && self.notifications.size == PaneSize::Standard {
+        // An empty pane that hid itself from Standard is still part of the
+        // all-Standard arrangement.
+        if self.pane_sizes.all_standard() && self.notifications_standard_or_auto_hidden() {
+            self.notifications.auto_hidden_from = None;
             self.notifications.size = PaneSize::Minimized;
             self.pane_sizes = PaneSizes {
                 sessions: PaneSize::Minimized,
@@ -132,7 +134,7 @@ impl DashboardState {
                 quota: PaneSize::Minimized,
             };
         } else {
-            self.notifications.size = PaneSize::Standard;
+            self.restore_notifications_standard();
             self.pane_sizes = PaneSizes::default();
         }
         self.clamp_selections();
