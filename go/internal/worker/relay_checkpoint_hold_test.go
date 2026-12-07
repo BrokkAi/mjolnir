@@ -308,3 +308,32 @@ func TestAProjectMemoryNoticeCannotMoveAReadyCheckpointCut(t *testing.T) {
 		t.Fatalf("undelivered = %v", state.UndeliveredMailboxEventKeys)
 	}
 }
+
+func TestCheckpointHoldReplayedTextPrecedesEventThatEndsHold(t *testing.T) {
+	relay := holdConfigured(t, t.TempDir())
+	cut := readyCheckpoint(relay, "buffered-hold")
+	if _, err := relay.RecordSessionUpdate(holdAgentOutput("held text")); err != nil {
+		t.Fatal(err)
+	}
+	if relay.LatestOrdinal() != cut.Ordinal {
+		t.Fatalf("latest ordinal %d, cut %d", relay.LatestOrdinal(), cut.Ordinal)
+	}
+	if _, err := relay.appendRelayEvent(nil, core.RelayObservationSessionRestarted{}); err != nil {
+		t.Fatal(err)
+	}
+	events := holdJournal(t, relay)
+	text := slices.IndexFunc(events, func(event core.RelayEvent) bool {
+		_, ok := event.Observation.(core.RelayObservationSessionUpdate)
+		return ok
+	})
+	restart := slices.IndexFunc(events, func(event core.RelayEvent) bool {
+		_, ok := event.Observation.(core.RelayObservationSessionRestarted)
+		return ok
+	})
+	if text < 0 || restart < 0 {
+		t.Fatalf("text at %d, restart at %d", text, restart)
+	}
+	if !(text < restart) {
+		t.Fatalf("the held text is journaled at %d, after the restart at %d", text, restart)
+	}
+}

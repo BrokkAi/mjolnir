@@ -499,21 +499,8 @@ func (r *DurableRelay) acknowledge(throughOrdinal uint64, throughDigest string) 
 		return nil, &refusal, nil
 	}
 	if throughOrdinal > r.snapshot.AcknowledgedThrough {
-		next := relayStagedSnapshot(&r.snapshot)
-		next.AcknowledgedThrough = throughOrdinal
-		next.AcknowledgedDigest = throughDigest
-		// The acknowledgement becomes durable before any journal GC.
-		if err := r.commitSnapshot(next); err != nil {
-			return nil, nil, err
-		}
-	}
-	// An earlier attempt may have durably advanced the ACK and then failed
-	// while rewriting or pruning history. Retrying the exact ACK must retry
-	// that cleanup instead of treating it as wholly complete.
-	if throughOrdinal == r.snapshot.AcknowledgedThrough {
-		if err := r.garbageCollectRelayHistory(); err != nil {
-			return nil, nil, err
-		}
+		r.snapshot.AcknowledgedThrough = throughOrdinal
+		r.snapshot.AcknowledgedDigest = throughDigest
 	}
 	return core.RelayResponsePayloadAcknowledged{
 		ThroughOrdinal: r.snapshot.AcknowledgedThrough,

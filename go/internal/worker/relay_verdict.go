@@ -225,6 +225,9 @@ func (r *DurableRelay) publishAssessmentDiagnostic() {
 // The Unix worker is the only production caller; these assessment operations
 // stay compiled on Windows so their tests still build there.
 func (r *DurableRelay) preparePendingAssessment() error {
+	if err := r.flushPendingTextChunk(); err != nil {
+		return err
+	}
 	if err := r.settleLocalQuota(); err != nil {
 		return err
 	}
@@ -482,6 +485,9 @@ func (r *DurableRelay) automaticActionSuppressed() bool {
 }
 
 func (r *DurableRelay) applyGlideAssessment(ordinal uint64, glide core.Probabilities) (string, error) {
+	if err := r.flushPendingTextChunk(); err != nil {
+		return "", err
+	}
 	current := r.snapshot.Assessment
 	if current == nil || current.Revision != ordinal || !current.Current() {
 		return "stale_turn", nil
@@ -614,6 +620,9 @@ func (r *DurableRelay) repliedVerdictIsCurrent(generation uint64) bool {
 // state reads. Jev's verdict on the turn is its assessment record, or the
 // stop reason a classifier handoff ended it with.
 func (r *DurableRelay) applyRepliedDecision(generation uint64, decision core.Decision, sinceMs int64) (string, error) {
+	if err := r.flushPendingTextChunk(); err != nil {
+		return "", err
+	}
 	facts := r.ActivityFacts()
 	if generation != r.turnContext.Generation() {
 		return "stale_generation", nil
@@ -653,6 +662,9 @@ type PreparedHandbackCheck struct {
 // Reminders and provider retries do not replace it, so all their handbacks
 // consume the original assignment.
 func (r *DurableRelay) prepareHandbackCheck(report string) (*PreparedHandbackCheck, error) {
+	if err := r.flushPendingTextChunk(); err != nil {
+		return nil, err
+	}
 	if core.DisabledByEnvironment() {
 		return nil, nil
 	}

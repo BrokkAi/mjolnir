@@ -389,6 +389,7 @@ func TestAcknowledgedFrontierSurvivesGeneratedMultisegmentFaults(t *testing.T) {
 			}
 		}
 
+		rtNoErr(relay.flushForCleanShutdown())
 		for _, size := range tailSizes {
 			appendWarning(t, relay, &truth, size)
 		}

@@ -428,6 +428,13 @@ type KimiNativeAgentEntry struct {
 // observations newer than the durable controller acknowledgement.
 // Operation-owned command receipts survive separately until their consumers
 // finish.
+type bufferedSessionChunk struct {
+	commandID       *string
+	update          acpschema.SessionUpdate
+	bufferedBytes   int
+	firstBufferedAt time.Time
+}
+
 type DurableRelay struct {
 	// activeHookLease is the process-local lease a tool hook holds; it is
 	// never journaled, and the acknowledgement is the delivery commit.
@@ -487,6 +494,16 @@ type DurableRelay struct {
 	// classified here; nil never permits a PostToolUse delivery.
 	mailboxDeliveryMode *core.MailboxDeliveryMode
 	snapshot            core.RelaySnapshot
+	// durableAcknowledgedThrough is the acknowledgement relay-state.json
+	// holds. An Acknowledge request only advances the in-memory cursor; the
+	// journal is collected up to what is durable.
+	durableAcknowledgedThrough uint64
+	// acknowledgementGCPending is whether the durable acknowledgement
+	// advanced since the journal was last collected.
+	acknowledgementGCPending bool
+	// pendingTextChunk is the streamed text chunk waiting to be joined by the
+	// next adjacent chunk or journaled at its deadline.
+	pendingTextChunk *bufferedSessionChunk
 	// localTurn is the running turn's report span and last assistant
 	// message segment. Process-local: a restart reconstructs what it can
 	// from hotEvents, and defers a turn whose start is no longer retained.
@@ -1379,6 +1396,8 @@ func durableRelayOpenWithHarness(root, sessionID, relayVersion string, checkpoin
 		reviewerAdmissions:            map[uint64]string{},
 		initialCommands:               startupCommands,
 		steeringDeliveryMode:          steeringDeliveryMode,
+		durableAcknowledgedThrough:    snapshot.AcknowledgedThrough,
+		acknowledgementGCPending:      snapshot.AcknowledgedThrough > 0,
 		snapshot:                      snapshot,
 		journalSpans:                  journalSpans,
 		hotEvents:                     hotEvents,
@@ -2309,6 +2328,15 @@ func (r *DurableRelay) RecordObservation(observation core.RelayObservation) (uin
 			r.consumeClaudeStopAcknowledgement(&sessionID, &update.Update)
 		}
 	}
+	if update, ok := observation.(core.RelayObservationSessionUpdate); ok {
+		buffered, err := r.bufferSessionText(nil, &update.Update)
+		if err != nil {
+			return 0, err
+		}
+		if buffered {
+			return r.snapshot.LatestOrdinal, nil
+		}
+	}
 	var acpReady, sessionSetup *bool
 	ready, notReady := true, false
 	switch observation.(type) {
@@ -2332,6 +2360,119 @@ func (r *DurableRelay) RecordObservation(observation core.RelayObservation) (uin
 		r.sessionSetup = *sessionSetup
 	}
 	return ordinal, nil
+}
+
+// coalesceFlushBytes is the size at which buffered streamed text is
+// journaled: a chunk this large, or a buffer grown to it, goes out at once.
+const coalesceFlushBytes = 16 * 1024
+
+// coalesceFlushDelay is how long a buffered chunk waits for an adjacent one
+// before it is journaled: by the coordinator's timer, or by the next chunk
+// that arrives after the deadline, so a stream that never pauses cannot
+// hold its first chunk back.
+const coalesceFlushDelay = 50 * time.Millisecond
+
+// bufferSessionText holds a streamed text chunk to join the next adjacent
+// one, and reports whether it did. A chunk that cannot be joined flushes the
+// buffered one first, and a chunk of coalesceFlushBytes or more is never
+// buffered.
+func (r *DurableRelay) bufferSessionText(commandID *string, update *acpschema.SessionUpdate) (bool, error) {
+	var chunk *acpschema.ContentChunk
+	switch update.Kind {
+	case acpschema.SessionUpdateKindAgentMessageChunk:
+		chunk = update.AgentMessageChunk
+	case acpschema.SessionUpdateKindAgentThoughtChunk:
+		chunk = update.AgentThoughtChunk
+	}
+	if chunk == nil || chunk.Content.Kind != acpschema.ContentBlockKindText || chunk.Content.Text == nil {
+		return false, nil
+	}
+	newText := chunk.Content.Text
+	bytes := len(newText.Text)
+	merged := false
+	if pending := r.pendingTextChunk; pending != nil {
+		var old *acpschema.ContentChunk
+		if pending.update.Kind == update.Kind && relayOptionalStringEqual(pending.commandID, commandID) {
+			switch update.Kind {
+			case acpschema.SessionUpdateKindAgentMessageChunk:
+				old = pending.update.AgentMessageChunk
+			case acpschema.SessionUpdateKindAgentThoughtChunk:
+				old = pending.update.AgentThoughtChunk
+			}
+		}
+		if old != nil &&
+			core.SaturatingAddUint64(uint64(pending.bufferedBytes), uint64(bytes)) <= coalesceFlushBytes &&
+			(old.MessageID == nil) == (chunk.MessageID == nil) &&
+			(old.MessageID == nil || *old.MessageID == *chunk.MessageID) &&
+			core.TranscriptValuesEqual(old.Meta, chunk.Meta) &&
+			old.Content.Kind == acpschema.ContentBlockKindText && old.Content.Text != nil &&
+			core.TranscriptValuesEqual(old.Content.Text.Annotations, newText.Annotations) &&
+			core.TranscriptValuesEqual(old.Content.Text.Meta, newText.Meta) {
+			old.Content.Text.Text += newText.Text
+			pending.bufferedBytes += bytes
+			merged = true
+		}
+	}
+	if !merged {
+		if err := r.flushPendingTextChunk(); err != nil {
+			return false, err
+		}
+		if bytes >= coalesceFlushBytes {
+			return false, nil
+		}
+		r.pendingTextChunk = &bufferedSessionChunk{
+			commandID:       core.DeepClone(commandID),
+			update:          core.DeepClone(*update),
+			bufferedBytes:   bytes,
+			firstBufferedAt: time.Now(),
+		}
+	}
+	if pending := r.pendingTextChunk; pending != nil &&
+		(pending.bufferedBytes >= coalesceFlushBytes || time.Since(pending.firstBufferedAt) >= coalesceFlushDelay) {
+		if err := r.flushPendingTextChunk(); err != nil {
+			return false, err
+		}
+	}
+	return true, nil
+}
+
+// pendingTextChunkDeadline is when the buffered chunk has waited long
+// enough to be journaled by itself.
+func (r *DurableRelay) pendingTextChunkDeadline() (time.Time, bool) {
+	if r.pendingTextChunk == nil {
+		return time.Time{}, false
+	}
+	return r.pendingTextChunk.firstBufferedAt.Add(coalesceFlushDelay), true
+}
+
+// flushPendingTextChunk journals the buffered chunk. A failure that left the
+// frontier where it was keeps the chunk buffered for the next attempt.
+func (r *DurableRelay) flushPendingTextChunk() error {
+	pending := r.pendingTextChunk
+	if pending == nil {
+		return nil
+	}
+	r.pendingTextChunk = nil
+	before := r.snapshot.LatestOrdinal
+	_, err := r.appendRelayEvent(pending.commandID, core.RelayObservationSessionUpdate{Update: core.DeepClone(pending.update)})
+	if err != nil && r.snapshot.LatestOrdinal == before {
+		r.pendingTextChunk = pending
+	}
+	return err
+}
+
+// flushForCleanShutdown journals what the relay holds in memory only: the
+// buffered text, the acknowledgement, and the collection that follows it.
+func (r *DurableRelay) flushForCleanShutdown() error {
+	if err := r.flushPendingTextChunk(); err != nil {
+		return err
+	}
+	if r.snapshot.AcknowledgedThrough > r.durableAcknowledgedThrough {
+		if err := r.persistSnapshot(); err != nil {
+			return err
+		}
+	}
+	return r.finishAcknowledgementGC()
 }
 
 func (r *DurableRelay) RecordSessionUpdate(update acpschema.SessionUpdate) (uint64, error) {
