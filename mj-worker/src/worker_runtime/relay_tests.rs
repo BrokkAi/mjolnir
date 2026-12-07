@@ -10469,6 +10469,26 @@ while True: time.sleep(1)
 }
 
 #[tokio::test]
+async fn acp_supervisor_reports_bridge_that_closes_stdout_without_exiting() {
+    let root = tempfile::tempdir().unwrap();
+    let spec = AcpSupervisorSpec {
+        command: "python3".into(),
+        args: vec!["-c".into(), "import os, signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); os.close(1); time.sleep(60)".into()],
+        environment: BTreeMap::new(), excluded_environment: Vec::new(),
+        cwd: root.path().to_owned(), harness_lease: None, node_lease: None,
+    };
+    let (input, _held_input) = tokio::io::duplex(64);
+    let error = tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        unix::run_acp_supervisor_with_streams(spec, input, tokio::io::sink()),
+    )
+    .await
+    .unwrap()
+    .unwrap_err();
+    assert!(format!("{error:#}").contains("did not exit after closing stdout"));
+}
+
+#[tokio::test]
 async fn acp_supervisor_retires_cleanly_when_late_output_hits_closed_stdout() {
     let root = tempfile::tempdir().unwrap();
     let spec = AcpSupervisorSpec {

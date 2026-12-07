@@ -1,5 +1,23 @@
 use super::*;
 
+const BRIDGE_STDIN_SHUTDOWN_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
+const BRIDGE_GRACE_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
+const BRIDGE_CLEANUP_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
+const SUPERVISOR_EXIT_MARGIN: std::time::Duration = std::time::Duration::from_secs(1);
+// The caller must outwait stdin shutdown, bridge grace, and tree cleanup.
+pub(crate) const SUPERVISOR_SHUTDOWN_WAIT: std::time::Duration = std::time::Duration::from_secs(
+    BRIDGE_STDIN_SHUTDOWN_WAIT.as_secs()
+        + BRIDGE_GRACE_WAIT.as_secs()
+        + BRIDGE_CLEANUP_WAIT.as_secs()
+        + SUPERVISOR_EXIT_MARGIN.as_secs(),
+);
+const _: () = assert!(
+    BRIDGE_STDIN_SHUTDOWN_WAIT.as_secs()
+        + BRIDGE_GRACE_WAIT.as_secs()
+        + BRIDGE_CLEANUP_WAIT.as_secs()
+        < SUPERVISOR_SHUTDOWN_WAIT.as_secs()
+);
+
 pub(crate) const PROXY_INITIAL_INPUT_TIMEOUT: std::time::Duration =
     std::time::Duration::from_secs(30);
 
@@ -399,8 +417,7 @@ impl SupervisedBridgeTree {
         #[cfg(windows)]
         {
             mj_core::runtime::spawn_blocking(move || {
-                self.job
-                    .terminate_and_wait(1, std::time::Duration::from_secs(3))
+                self.job.terminate_and_wait(1, BRIDGE_CLEANUP_WAIT)
             })
             .await
             .context("join ACP job cleanup")?
@@ -481,7 +498,7 @@ where
             },
         };
         if !matches!(completion, Completion::ChildExited(_)) {
-            match tokio::time::timeout(std::time::Duration::from_secs(1), input.shutdown()).await {
+            match tokio::time::timeout(BRIDGE_STDIN_SHUTDOWN_WAIT, input.shutdown()).await {
                 Ok(Ok(())) => {}
                 Ok(Err(e)) => tracing::debug!(%e, "could not close ACP bridge stdin"),
                 Err(_) => tracing::warn!("timed out closing ACP bridge stdin before termination"),
@@ -491,14 +508,14 @@ where
         if let Some(tree) = &tree {
             tree.request_graceful_stop();
         }
-        let mut deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
+        let mut deadline = tokio::time::Instant::now() + BRIDGE_GRACE_WAIT;
         let mut drain_timeout_error = None;
         let (bridge_ended, status) = match completion {
             Completion::ChildExited(status) => {
                 if let Some(tree) = tree.take() {
                     tree.finish_cleanup().await?;
                 }
-                deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
+                deadline = tokio::time::Instant::now() + BRIDGE_GRACE_WAIT;
                 match tokio::time::timeout_at(deadline, &mut output_copy).await {
                     Ok(Ok(_)) => {}
                     Ok(Err(e)) => {
@@ -570,6 +587,10 @@ where
         Err(anyhow::anyhow!(
             "supervised ACP bridge exited with {status}"
         ))
+    } else if bridge_ended && status.is_none() {
+        Err(anyhow::anyhow!(
+            "supervised ACP bridge did not exit after closing stdout"
+        ))
     } else if let Some(error) = drain_timeout_error {
         Err(error)
     } else {
@@ -582,9 +603,8 @@ where
 // the retired bridge can no longer write into its staged home.
 #[cfg(unix)]
 async fn wait_for_bridge_group_exit(pid: i32) -> Result<()> {
-    // Leave room inside ACP's existing five-second supervisor wait. The leader
-    // already had its two-second TERM grace; this wait covers remaining KILLs.
-    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
+    // The leader already had its grace period; this wait covers remaining KILLs.
+    let deadline = tokio::time::Instant::now() + BRIDGE_CLEANUP_WAIT;
     loop {
         loop {
             // SAFETY: the negative pid selects only the bridge group we own.

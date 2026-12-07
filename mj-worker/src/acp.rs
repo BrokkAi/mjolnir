@@ -1075,7 +1075,12 @@ async fn run_bridge(
     // are gone and must never authorize destructive promotion.
     if !child_reaped {
         if restarting {
-            let exited = match tokio::time::timeout(Duration::from_secs(5), child.wait()).await {
+            let exited = match tokio::time::timeout(
+                crate::worker_runtime::SUPERVISOR_SHUTDOWN_WAIT,
+                child.wait(),
+            )
+            .await
+            {
                 Ok(Ok(status)) => {
                     retirement = format!("exited:{status}");
                     if planned_reload && !status.success() {
@@ -1096,7 +1101,10 @@ async fn run_bridge(
                     false
                 }
                 Err(_) => {
-                    retirement = "killed_after_5s_timeout".to_owned();
+                    retirement = format!(
+                        "killed_after_{}s_timeout",
+                        crate::worker_runtime::SUPERVISOR_SHUTDOWN_WAIT.as_secs()
+                    );
                     if planned_reload {
                         retirement_error = Some(anyhow!(
                             "ACP supervisor timed out before confirming bridge retirement"
@@ -1122,29 +1130,33 @@ async fn run_bridge(
                 }
             }
         } else {
-            let cleanup =
-                match tokio::time::timeout(std::time::Duration::from_secs(5), child.wait()).await {
-                    Ok(Ok(status)) if status.success() => Ok(()),
-                    Ok(Ok(status)) => Err(anyhow!(
-                        "ACP bridge exited with {status} after the protocol runtime completed"
-                    )),
-                    Ok(Err(error)) => Err(error).context("wait for ACP bridge shutdown"),
-                    Err(_) => {
-                        let killed = child.kill().await.context("kill unresponsive ACP bridge");
-                        let waited = child
-                            .wait()
-                            .await
-                            .context("reap killed ACP bridge")
-                            .map(|_| ());
-                        match (killed, waited) {
-                            (Ok(()), Ok(())) => Ok(()),
-                            (Err(error), Ok(())) | (Ok(()), Err(error)) => Err(error),
-                            (Err(error), Err(wait_error)) => Err(error.context(format!(
-                                "also failed to reap killed ACP bridge: {wait_error:#}"
-                            ))),
-                        }
+            let cleanup = match tokio::time::timeout(
+                crate::worker_runtime::SUPERVISOR_SHUTDOWN_WAIT,
+                child.wait(),
+            )
+            .await
+            {
+                Ok(Ok(status)) if status.success() => Ok(()),
+                Ok(Ok(status)) => Err(anyhow!(
+                    "ACP bridge exited with {status} after the protocol runtime completed"
+                )),
+                Ok(Err(error)) => Err(error).context("wait for ACP bridge shutdown"),
+                Err(_) => {
+                    let killed = child.kill().await.context("kill unresponsive ACP bridge");
+                    let waited = child
+                        .wait()
+                        .await
+                        .context("reap killed ACP bridge")
+                        .map(|_| ());
+                    match (killed, waited) {
+                        (Ok(()), Ok(())) => Ok(()),
+                        (Err(error), Ok(())) | (Ok(()), Err(error)) => Err(error),
+                        (Err(error), Err(wait_error)) => Err(error.context(format!(
+                            "also failed to reap killed ACP bridge: {wait_error:#}"
+                        ))),
                     }
-                };
+                }
+            };
             if let Err(error) = cleanup {
                 merge_drive_error(&mut result, error);
             }

@@ -353,3 +353,46 @@ fn job_setup_failure_clears_stale_records_and_writes_exit_record() {
     assert!(!record.contains("stale exit"));
     assert!(record.contains("create worker job"), "{record}");
 }
+
+#[test]
+fn acp_supervisor_rejects_bridge_that_closes_stdout_without_exiting() {
+    let root = tempfile::tempdir().unwrap();
+    let marker = root.path().join("bridge.pid");
+    let release = root.path().join("release");
+    let spec = root.path().join("spec.json");
+    let script = concat!(
+        "import os, time\n",
+        "open(os.environ['MJ_BRIDGE_PID'], 'w').write(str(os.getpid()))\n",
+        "while not os.path.exists(os.environ['MJ_BRIDGE_RELEASE']): time.sleep(0.01)\n",
+        "os.close(1)\n",
+        "time.sleep(60)\n",
+    );
+    std::fs::write(&spec, serde_json::to_vec(&serde_json::json!({
+        "command": "python.exe", "args": ["-c", script],
+        "environment": {"MJ_BRIDGE_PID": marker, "MJ_BRIDGE_RELEASE": release}, "cwd": root.path()
+    })).unwrap()).unwrap();
+    let mut command = Command::new(env!("CARGO_BIN_EXE_mj-worker"));
+    command
+        .args(["worker", "acp-supervisor", "--spec"])
+        .arg(spec)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::inherit());
+    let mut supervisor = ReapChild(mj_core::subprocess::spawn_child(&mut command).unwrap());
+    let _stdin = supervisor.0.stdin.take().unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let pid = loop {
+        if let Ok(value) = std::fs::read_to_string(&marker)
+            && let Ok(pid) = value.trim().parse::<u32>()
+        {
+            break pid;
+        }
+        assert!(std::time::Instant::now() < deadline, "bridge did not start");
+        std::thread::sleep(Duration::from_millis(25));
+    };
+    let birth = mj_core::subprocess::process_birth_identity(pid).unwrap();
+    std::fs::write(release, b"release").unwrap();
+    let status = wait_with_deadline(&mut supervisor, Duration::from_secs(20), "supervisor");
+    assert!(!status.success(), "bridge with closed stdout must fail");
+    mj_core::subprocess::wait_for_process_exit_by_birth(pid, &birth, Duration::ZERO).unwrap();
+}

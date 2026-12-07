@@ -609,7 +609,7 @@ pub use unix::{
     run_daemon_owned, seed_container_github_token,
 };
 
-pub(crate) use unix::PreparationGate;
+pub(crate) use unix::{PreparationGate, SUPERVISOR_SHUTDOWN_WAIT};
 
 #[cfg(all(test, unix))]
 pub(crate) use unix::{KimiTaskMonitor, record_runtime_event, run_relay_coordinator_with_verdict};
