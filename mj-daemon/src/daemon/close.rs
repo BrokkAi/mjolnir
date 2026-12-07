@@ -810,11 +810,11 @@ impl RuntimeState {
         self: &Arc<Self>,
         parent_session_id: &str,
     ) -> Result<()> {
-        // One snapshot decides the set of children for the whole step: the
-        // liveness probes and the parent's notice read the same sessions. A
-        // child registered after the snapshot is still stopped, because the
-        // durable walk below reads the relations again, but the notice does
-        // not name it.
+        // One controller snapshot names the children to probe and supplies
+        // their titles. What is stopped, and what the parent's notice says was
+        // stopped, is one set: the children the durable walk below finds. A
+        // child that registered after the snapshot is in that set too, with
+        // its liveness unknown because it was not probed.
         let controller = blocking(Controller::load).await?;
         let children = controller.state.active_borrowers(parent_session_id);
         // Whether a child is still waiting on processes it started is the
@@ -828,7 +828,13 @@ impl RuntimeState {
             move || {
                 let peers =
                     mj_controller::database::bound_environment_member_ids(&parent_session_id)?;
-                let stopped = controller
+                let liveness_of = |child_id: &str| {
+                    liveness
+                        .get(child_id)
+                        .cloned()
+                        .unwrap_or(mj_core::subagent::Liveness::Unknown)
+                };
+                let mut stopped = controller
                     .state
                     .active_borrowers(&parent_session_id)
                     .iter()
@@ -837,44 +843,13 @@ impl RuntimeState {
                     // and StopSubagent recurses to the borrower.
                     .filter(|id| peers.contains(id) && controller.state.subagents.contains_key(*id))
                     .map(|child_id| {
-                        let child_liveness = liveness
-                            .get(child_id)
-                            .cloned()
-                            .unwrap_or(mj_core::subagent::Liveness::Unknown);
                         mj_controller::controller::stopped_subagent(
                             &controller.state,
                             child_id,
-                            &child_liveness,
+                            &liveness_of(child_id),
                         )
                     })
                     .collect::<Result<Vec<_>>>()?;
-                // The primary hears that its oracle was stopped, but never its
-                // session ID or prompt: the oracle is listed by a fixed entry.
-                let mut announced = Vec::new();
-                let mut oracle_stopped = false;
-                for child in &stopped {
-                    let oracle = controller
-                        .state
-                        .subagents
-                        .get(&child.child_session_id)
-                        .is_some_and(|relation| {
-                            relation.kind == mj_core::subagent::SubagentKind::Oracle
-                        });
-                    if oracle {
-                        oracle_stopped = true;
-                    } else {
-                        announced.push(child.clone());
-                    }
-                }
-                if oracle_stopped {
-                    announced.push(mj_core::subagent::StoppedSubagent::oracle());
-                }
-                if !announced.is_empty() {
-                    mj_controller::database::record_stopped_subagents(
-                        &parent_session_id,
-                        &announced,
-                    )?;
-                }
                 let mut parents: BTreeMap<_, _> = stopped
                     .iter()
                     .map(|child| {
@@ -885,22 +860,66 @@ impl RuntimeState {
                         )
                     })
                     .collect();
+                let mut oracles: BTreeSet<String> = stopped
+                    .iter()
+                    .filter(|child| {
+                        controller
+                            .state
+                            .subagents
+                            .get(&child.child_session_id)
+                            .is_some_and(|relation| {
+                                relation.kind == mj_core::subagent::SubagentKind::Oracle
+                            })
+                    })
+                    .map(|child| child.child_session_id.clone())
+                    .collect();
                 // Retired workers still have durable bindings and relations,
                 // even though they have no typed record for the parent notice.
+                // A child registered since the snapshot has a live record and
+                // is named in the notice like the others.
                 let mut frontier = vec![parent_session_id.clone()];
                 let mut seen = BTreeSet::from([parent_session_id.clone()]);
                 while let Some(current) = frontier.pop() {
                     for relation in mj_controller::database::list_subagents_among(&current, &peers)?
                     {
-                        let child_id = relation.child_session_id;
+                        let child_id = relation.child_session_id.clone();
                         if !seen.insert(child_id.clone()) {
                             continue;
                         }
                         if !controller.state.sessions.contains_key(&child_id) {
                             parents.insert(child_id.clone(), current.clone());
+                            if let Some(record) =
+                                mj_controller::database::read_durable_session_record(&child_id)?
+                                && record.state.is_active()
+                            {
+                                if relation.kind == mj_core::subagent::SubagentKind::Oracle {
+                                    oracles.insert(child_id.clone());
+                                }
+                                stopped.push(mj_controller::controller::stopped_subagent_titled(
+                                    &child_id,
+                                    record.message_name(),
+                                    &liveness_of(&child_id),
+                                )?);
+                            }
                         }
                         frontier.push(child_id);
                     }
+                }
+                // The primary hears that its oracle was stopped, but never its
+                // session ID or prompt: the oracle is listed by a fixed entry.
+                let mut announced: Vec<_> = stopped
+                    .iter()
+                    .filter(|child| !oracles.contains(&child.child_session_id))
+                    .cloned()
+                    .collect();
+                if !oracles.is_empty() {
+                    announced.push(mj_core::subagent::StoppedSubagent::oracle());
+                }
+                if !announced.is_empty() {
+                    mj_controller::database::record_stopped_subagents(
+                        &parent_session_id,
+                        &announced,
+                    )?;
                 }
                 let children: Vec<_> = parents
                     .iter()
