@@ -3907,12 +3907,17 @@ func TestASubagentQuestionMarksItsParentForAttention(t *testing.T) {
 		t.Fatalf("the muted child publishes through its unmuted parent: %q", queue)
 	}
 	lines := drawn(dashboard, 120, 40)
-	row := slices.IndexFunc(lines, func(line string) bool { return strings.Contains(line, "ACP pretty name") })
-	if row < 0 {
-		t.Fatal("the parent's row is drawn")
+	// The Notifications pane (top right) repeats the parent's waiting line, so
+	// take the last match: the parent's row in Sessions, drawn further down.
+	row := -1
+	for index := len(lines) - 1; index >= 0; index-- {
+		if strings.Contains(lines[index], chat.ThemeGlyphs().Waiting+" ACP pretty name") {
+			row = index
+			break
+		}
 	}
-	if !strings.Contains(lines[row], chat.ThemeGlyphs().Waiting+" ACP pretty name") {
-		t.Fatal(lines[row])
+	if row < 0 {
+		t.Fatalf("the parent's waiting row is drawn:\n%s", strings.Join(lines, "\n"))
 	}
 	if !strings.Contains(lines[row+1], "Sub-agent question") {
 		t.Fatal(lines[row+1])
