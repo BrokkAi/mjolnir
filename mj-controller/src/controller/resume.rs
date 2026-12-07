@@ -1947,6 +1947,7 @@ pub(super) struct RestoreIntoTarget<'a> {
     /// prompt context. Required whenever `native_continuity` is false.
     pub utility_handoff: Option<String>,
     pub projection_build: Option<mj_core::runtime::JoinHandle<Result<MaterializedSession>>>,
+    pub mirror_mailbox: Option<&'a (mj_core::archive::CanonicalMailbox, u64)>,
     /// Conversation lines to record once the destination answers.
     pub resume_notices: Vec<String>,
     /// Refresh the retained-child roster immediately before prompt context and
@@ -2028,16 +2029,18 @@ async fn restore_archive_projection(
     projection_build: Option<mj_core::runtime::JoinHandle<Result<MaterializedSession>>>,
     discard_queued_prompts: bool,
     preserve_move_queue: bool,
+    mirror_mailbox: Option<&(mj_core::archive::CanonicalMailbox, u64)>,
 ) -> Result<()> {
     let build = match projection_build {
         Some(build) => Some(build),
         None => {
             let queue = (discard_queued_prompts && !preserve_move_queue).then_some(&[][..]);
-            if crate::database::advance_projection_generation_if_frontier(
+            if crate::database::advance_projection_generation_if_frontier_with_mirror(
                 session_id,
                 canonical_session.event_frontier,
                 &canonical_session.event_frontier_digest,
                 queue,
+                mirror_mailbox.map(|(mailbox, ordinal)| (mailbox, *ordinal)),
             )? {
                 None
             } else {
@@ -2057,11 +2060,11 @@ async fn restore_archive_projection(
         if discard_queued_prompts && !preserve_move_queue {
             restored_projection.queued_prompts.clear();
         }
-        if preserve_move_queue {
-            crate::database::save_move_materialized_session(&restored_projection)?;
-        } else {
-            crate::database::save_materialized_session(&restored_projection)?;
-        }
+        crate::database::save_restored_materialized_session(
+            &restored_projection,
+            preserve_move_queue,
+            mirror_mailbox.map(|(mailbox, ordinal)| (mailbox, *ordinal)),
+        )?;
     }
     Ok(())
 }
@@ -2092,6 +2095,7 @@ impl Controller {
                 mut move_transfer,
                 utility_handoff,
                 projection_build,
+                mirror_mailbox,
                 mut resume_notices,
                 include_in_place_subagents,
                 install_attached_resources: should_install_attached_resources,
@@ -2576,6 +2580,7 @@ impl Controller {
                 projection_build,
                 discard_queued_prompts,
                 suppress_move_queue.is_some(),
+                mirror_mailbox,
             )
             .await?;
             // Restore imports only the archived delta; its origin configuration
@@ -4013,11 +4018,6 @@ impl Controller {
             None
         };
         // The sync slot remains held and no destination worker exists yet.
-        // Pending re-offers are safe if resume fails: workers dedupe keys.
-        if let Some((mailbox, fields_ordinal)) = &mirror_mailbox {
-            crate::database::reoffer_mirror_mailbox_events(session_id, mailbox, *fields_ordinal)?;
-        }
-
         let record = self.state.sessions.get_mut(session_id).unwrap();
         if record.container_workspace.is_none() && moving_into_first_container {
             record.container_workspace = Some(targets::new_container_workspace(session_id)?);
@@ -4477,6 +4477,7 @@ impl Controller {
                     move_transfer,
                     utility_handoff,
                     projection_build,
+                    mirror_mailbox: mirror_mailbox.as_ref(),
                     resume_notices,
                     include_in_place_subagents: false,
                     install_attached_resources: true,
