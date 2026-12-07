@@ -1,5 +1,5 @@
 === prefix+? alias (120x40) ===
-╭ Workspaces ──                                                                                          ─────── ▁   ▄ ─
+╭ Workspaces ──                                                                                          ───────────────
 │ default                                                                                                ───── ◇   ⋯───╮
 ╰──────────────  ╭ × ✦ Commands ───────────────────────────────────────────────────────── 67 commands ╮                │
 ╭ Sessions ────  │Search commands…                                                                    │                │
@@ -40,7 +40,7 @@
 ╰──────────────                                                                                          ──────────────╯
 Enter open · /                                                                                            ? palette
 === prefix+: alias (120x40) ===
-╭ Workspaces ──                                                                                          ─────── ▁   ▄ ─
+╭ Workspaces ──                                                                                          ───────────────
 │ default                                                                                                ───── ◇   ⋯───╮
 ╰──────────────  ╭ × ✦ Commands ───────────────────────────────────────────────────────── 67 commands ╮                │
 ╭ Sessions ────  │Search commands…                                                                    │                │
@@ -81,7 +81,7 @@ Enter open · /                                                                 
 ╰──────────────                                                                                          ──────────────╯
 Enter open · /                                                                                            ? palette
 === command palette (120x100) ===
-╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ──────────────────────────────────────────────────── ▁   ▄ ─
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ────────────────────────────────────────────────────────────
 │ default                            ≡ │╭ Browse | Conversation ────────────────────────────────────────────── ◇   ⋯───╮
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
@@ -182,7 +182,7 @@ Enter open · /                                                                 
 ╰──────────────────────────────────────╯╰──────────────────────────────────────────────────────────────────────────────╯
 Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b then c create · g sessions · : / ? palette
 === palette opened from the composer (120x90) ===
-╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ──────────────────────────────────────────────────── ▁   ▄ ─
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ────────────────────────────────────────────────────────────
 │ default                            ≡ │╭ Browse | Conversation ────────────────────────────────────────────── ◇   ⋯───╮
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
@@ -273,7 +273,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╰──────────────────────────────────────╯╰──────────────────────────────────────────────────────────────────────────────╯
 Tab pane │ ctrl+b then g sessions · b panes · q detach · u web · shift+r refresh · s settings · : / ? palette
 === label prefix match (120x44) ===
-╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ──────────────────────────────────────────────────── ▁   ▄ ─
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ────────────────────────────────────────────────────────────
 │ default                            ≡ │╭ Browse | Conversation ────────────────────────────────────────────── ◇   ⋯───╮
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
@@ -318,7 +318,7 @@ Tab pane │ ctrl+b then g sessions · b panes · q detach · u web · shift+r r
 ╰──────────────────────────────────────╯╰──────────────────────────────────────────────────────────────────────────────╯
 Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b then c create · g sessions · : / ? palette
 === description match (120x44) ===
-╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ──────────────────────────────────────────────────── ▁   ▄ ─
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ────────────────────────────────────────────────────────────
 │ default                            ≡ │╭ Browse | Conversation ────────────────────────────────────────────── ◇   ⋯───╮
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
@@ -363,7 +363,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╰──────────────────────────────────────╯╰──────────────────────────────────────────────────────────────────────────────╯
 Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b then c create · g sessions · : / ? palette
 === search for Open settings (120x30) ===
-╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ──────────────────────────────────────────────────── ▁   ▄ ─
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ────────────────────────────────────────────────────────────
 │ default                            ≡ │╭ Browse | Conversation ────────────────────────────────────────────── ◇   ⋯───╮
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
@@ -396,7 +396,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 action after selecting Open settings: None
 mode after selecting Open settings: "Setup"
 === Setup opened from the palette (120x30) ===
-╭ Workspac                                                                                                    ── ▁   ▄ ─
+╭ Workspac                                                                                                    ──────────
 │ default                                                                                                      ◇   ⋯───╮
 ╰─────────  ╭ × Settings ──────────────────────────────────────────────────────────────────────────────────╮           │
 ╭ Sessions  │ Changes stay in this draft until you save.                                                   │           │
@@ -427,7 +427,7 @@ mode after selecting Open settings: "Setup"
 ╰─────────                                                                                                    ─────────╯
 Enter open                                                                                                    lette
 === non-container session commands (120x44) ===
-╭ Workspaces ──                                                                                          ─────── ▁   ▄ ─
+╭ Workspaces ──                                                                                          ───────────────
 │ default                                                                                                ───── ◇   ⋯───╮
 ╰──────────────  ╭ × ✦ Commands ───────────────────────────────────────────────────────── 64 commands ╮                │
 ╭ Sessions ────  │Search commands…                                                                    │                │
@@ -472,7 +472,7 @@ Enter open                                                                      
 ╰──────────────                                                                                          ──────────────╯
 Enter open · /                                                                                            ? palette
 === search for Suspend (120x44) ===
-╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ──────────────────────────────────────────────────── ▁   ▄ ─
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ────────────────────────────────────────────────────────────
 │ default                            ≡ │╭ Browse | Conversation ────────────────────────────────────────────── ◇   ⋯───╮
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
@@ -518,7 +518,7 @@ Enter open · /                                                                 
 Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b then c create · g sessions · : / ? palette
 suspend action: SuspendPreflight { session_id: "session-1", request_id: 1 }
 === after Suspend (120x44) ===
-╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ──────────────────────────────────────────────────── ▁   ▄ ─
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ────────────────────────────────────────────────────────────
 │ default                            ≡ │╭ Browse | Conversation ────────────────────────────────────────────── ◇   ⋯───╮
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
@@ -566,7 +566,7 @@ Escape action: None
 notice after Escape: None
 command session id after Escape: Some("session-1")
 === dashboard after Escape (120x44) ===
-╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ──────────────────────────────────────────────────── ▁   ▄ ─
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ────────────────────────────────────────────────────────────
 │ default                            ≡ │╭ Browse | Conversation ────────────────────────────────────────────── ◇   ⋯───╮
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │

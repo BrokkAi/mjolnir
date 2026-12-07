@@ -65,7 +65,7 @@
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 / search (filter a/b/w/i/d) · Tab pane │ ctrl+b then c create · g sessions · a read · : / ? palette
 === AFK waiting requests cleared (100x32) ===
-─ Notifications (0) ──────────────────────────────────────────────────────────────────────── ▁   ▄ ─
+─ Notifications (0) ────────────────────────────────────────────────────────────────────────────────
 ╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Browse | Conversation ────────────────────────── ◇   ⋯───╮
 │ default                            ≡ ││                                                          │
 ╰───────                                                                                           │

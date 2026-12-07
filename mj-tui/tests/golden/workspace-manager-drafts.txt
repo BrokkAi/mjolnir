@@ -2,7 +2,7 @@ action: None
 action: SelectWorkspace { workspace_id: "alpha" }
 
 === dashboard after selecting the next workspace (110x32) ===
-─ Notifications (0) ────────────────────────────────────────────────────────────────────────────────── ▁   ▄ ─
+─ Notifications (0) ──────────────────────────────────────────────────────────────────────────────────────────
 ╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Browse | Conversation ──────────────────────────────────── ◇   ⋯───╮
 │ Default  Echo  Foxtrot             ≡ ││                                                                    │
 ╰──────────────────────────────────────╯│                                                                    │
@@ -37,7 +37,7 @@ Tab pane │ ctrl+b then g sessions · b panes · q detach · u web · shift+r r
 action: SelectWorkspace { workspace_id: "beta" }
 
 === dashboard after selecting a numbered workspace (110x32) ===
-─ Notifications (0) ────────────────────────────────────────────────────────────────────────────────── ▁   ▄ ─
+─ Notifications (0) ──────────────────────────────────────────────────────────────────────────────────────────
 ╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Browse | Conversation ──────────────────────────────────── ◇   ⋯───╮
 │ Default  Echo  Foxtrot             ≡ ││                                                                    │
 ╰──────────────────────────────────────╯│                                                                    │
@@ -72,7 +72,7 @@ Tab pane │ ctrl+b then g sessions · b panes · q detach · u web · shift+r r
 action: LoadWorkspaceManagement { generation: 1 }
 
 === workspace manager list (110x32) ===
-─ Notifications (0) ────────────────────────────────────────────────────────────────────────────────── ▁   ▄ ─
+─ Notifications (0) ──────────────────────────────────────────────────────────────────────────────────────────
 ╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Browse | Conversation ──────────────────────────────────── ◇   ⋯───╮
 │ Default  Ec                                                                                                │
 ╰────────────                                                                                                │
@@ -107,7 +107,7 @@ Tab pane │ ctrl+b then g sessions · b panes · q detach · u web · shift+r r
 action: None
 
 === drafts for the selected workspace (110x32) ===
-─ Notifications (0) ────────────────────────────────────────────────────────────────────────────────── ▁   ▄ ─
+─ Notifications (0) ──────────────────────────────────────────────────────────────────────────────────────────
 ╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Browse | Conversation ──────────────────────────────────── ◇   ⋯───╮
 │ Default  Ec                                                                                                │
 ╰────────────                                                                                                │
@@ -142,7 +142,7 @@ Tab pane │ ctrl+b then g sessions · b panes · q detach · u web · shift+r r
 action: None
 
 === second draft selected (110x32) ===
-─ Notifications (0) ────────────────────────────────────────────────────────────────────────────────── ▁   ▄ ─
+─ Notifications (0) ──────────────────────────────────────────────────────────────────────────────────────────
 ╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Browse | Conversation ──────────────────────────────────── ◇   ⋯───╮
 │ Default  Ec                                                                                                │
 ╰────────────                                                                                                │
@@ -178,7 +178,7 @@ action: DiscardWorkspaceDrafts { generation: 1, workspace_id: "beta", draft_id: 
 action: DiscardWorkspaceDrafts { generation: 1, workspace_id: "beta", draft_id: Some("draft-terminal") }
 
 === draft discard completed (110x32) ===
-─ Notifications (0) ────────────────────────────────────────────────────────────────────────────────── ▁   ▄ ─
+─ Notifications (0) ──────────────────────────────────────────────────────────────────────────────────────────
 ╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Browse | Conversation ──────────────────────────────────── ◇   ⋯───╮
 │ Default  Ec                                                                                                │
 ╰────────────                                                                                                │
@@ -212,7 +212,7 @@ action: DiscardWorkspaceDrafts { generation: 1, workspace_id: "beta", draft_id: 
 Tab pane │ ctrl+b then g sessions · b panes · q detach · u web · shift+r refresh · s settings · : / ? palette
 
 === seven workspace rows in Standard sidebar (110x32) ===
-─ Notifications (0) ────────────────────────────────────────────────────────────────────────────────── ▁   ▄ ─
+─ Notifications (0) ──────────────────────────────────────────────────────────────────────────────────────────
 ╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Browse | Conversation ──────────────────────────────────── ◇   ⋯───╮
 │ Project 00 界   Project 01 界      ▐ ≡ ││                                                                    │
 │ Project 02 界   Project 03 界      ▐   ││                                                                    │
@@ -246,7 +246,7 @@ Tab pane │ ctrl+b then g sessions · b panes · q detach · u web · shift+r r
 Tab pane │ ctrl+b then g sessions · b panes · q detach · u web · shift+r refresh · s settings · : / ? palette
 
 === seven workspace rows in Maximized sidebar (110x32) ===
-─ Notifications (0) ────────────────────────────────────────────────────────────────────────────────── ▁   ▄ ─
+─ Notifications (0) ──────────────────────────────────────────────────────────────────────────────────────────
 ╭ Workspaces ─────────────────────── ✦ MJOLNIR vX.Y.Z ╮╭ Browse | Conversation ───────────────────── ◇   ⋯───╮
 │ Project 00 界   Project 01 界   Project 02 界      ▐ ≡ ││                                                     │
 │ Project 03 界   Project 04 界   Project 05 界      ▐   ││                                                     │
@@ -280,7 +280,7 @@ Tab pane │ ctrl+b then g sessions · b panes · q detach · u web · shift+r r
 Tab pane │ ctrl+b then g sessions · b panes · q detach · u web · shift+r refresh · s settings · : / ? palette
 
 === wheel scrolls without switching workspaces (110x32) ===
-─ Notifications (0) ────────────────────────────────────────────────────────────────────────────────── ▁   ▄ ─
+─ Notifications (0) ──────────────────────────────────────────────────────────────────────────────────────────
 ╭ Workspaces ─────────────────────── ✦ MJOLNIR vX.Y.Z ╮╭ Browse | Conversation ───────────────────── ◇   ⋯───╮
 │ Project 03 界   Project 04 界   Project 05 界      │ ≡ ││                                                     │
 │ Project 06 界   Project 07 界   Project 08 界      ▐   ││                                                     │
@@ -314,7 +314,7 @@ Tab pane │ ctrl+b then g sessions · b panes · q detach · u web · shift+r r
 Tab pane │ ctrl+b then g sessions · b panes · q detach · u web · shift+r refresh · s settings · : / ? palette
 
 === scrollbar seeks to the final workspace rows (110x32) ===
-─ Notifications (0) ────────────────────────────────────────────────────────────────────────────────── ▁   ▄ ─
+─ Notifications (0) ──────────────────────────────────────────────────────────────────────────────────────────
 ╭ Workspaces ─────────────────────── ✦ MJOLNIR vX.Y.Z ╮╭ Browse | Conversation ───────────────────── ◇   ⋯───╮
 │ Project 03 界   Project 04 界   Project 05 界      │ ≡ ││                                                     │
 │ Project 06 界   Project 07 界   Project 08 界      ▐   ││                                                     │
@@ -348,7 +348,7 @@ Tab pane │ ctrl+b then g sessions · b panes · q detach · u web · shift+r r
 Tab pane │ ctrl+b then g sessions · b panes · q detach · u web · shift+r refresh · s settings · : / ? palette
 
 === selecting the final workspace reveals it (110x32) ===
-─ Notifications (0) ────────────────────────────────────────────────────────────────────────────────── ▁   ▄ ─
+─ Notifications (0) ──────────────────────────────────────────────────────────────────────────────────────────
 ╭ Workspaces ─────────────────────── ✦ MJOLNIR vX.Y.Z ╮╭ Browse | Conversation ───────────────────── ◇   ⋯───╮
 │ Project 03 界   Project 04 界   Project 05 界      │ ≡ ││                                                     │
 │ Project 06 界   Project 07 界   Project 08 界      ▐   ││                                                     │
@@ -382,7 +382,7 @@ Tab pane │ ctrl+b then g sessions · b panes · q detach · u web · shift+r r
 Tab pane │ ctrl+b then g sessions · b panes · q detach · u web · shift+r refresh · s settings · : / ? palette
 
 === tiny workspace selector (110x32) ===
-╭ Workspaces ──────╮─ Notifications (0) ────────────────────────────────────────────────────────────── ▁   ▄ ─
+╭ Workspaces ──────╮─ Notifications (0) ──────────────────────────────────────────────────────────────────────
 │ Project 23… ▾  ≡ │╭ Browse | Conversation ──────────────────────────────────────────────────────── ◇   ⋯───╮
 ╰──────────────────╯│                                                                                        │
 ╭Sessi…─ ▁   ▄   □ ╮│                                                                                        │
@@ -416,7 +416,7 @@ Tab pane │ ctrl+b then g sessions · b panes · q detach · u web · shift+r r
 Tab pane │ ctrl+b then g sessions · b panes · q detach · u web · shift+r refresh · s settings · : / ? palette
 
 === tiny selector opens the workspace dropdown (110x32) ===
-╭ Workspaces ──────╮─ Notifications (0) ────────────────────────────────────────────────────────────── ▁   ▄ ─
+╭ Workspaces ──────╮─ Notifications (0) ──────────────────────────────────────────────────────────────────────
 │ Project 23… ▾  ≡ │╭ Browse | Conversation ──────────────────────────────────────────────────────── ◇   ⋯───╮
 ╰╭Workspaces───────────────╮                                                                                 │
 ╭│Project 00 界             │                                                                                 │
@@ -451,7 +451,7 @@ Tab pane │ ctrl+b then g sessions · b panes · q detach · u web · shift+r r
 dropdown action: SelectWorkspace { workspace_id: "workspace-0" }
 
 === tiny selector after choosing a workspace (110x32) ===
-╭ Workspaces ──────╮─ Notifications (0) ────────────────────────────────────────────────────────────── ▁   ▄ ─
+╭ Workspaces ──────╮─ Notifications (0) ──────────────────────────────────────────────────────────────────────
 │ Project 00… ▾  ≡ │╭ Browse | Conversation ──────────────────────────────────────────────────────── ◇   ⋯───╮
 ╰──────────────────╯│                                                                                        │
 ╭Sessi…─ ▁   ▄   □ ╮│                                                                                        │

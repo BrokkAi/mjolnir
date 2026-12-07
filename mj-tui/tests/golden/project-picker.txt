@@ -1,6 +1,6 @@
 action: None
 === recent_mount_list_filters_attached_sources_and_scrolls (120x30) ===
-╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ──────────────────────────────────────────────────── ▁   ▄ ─
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ────────────────────────────────────────────────────────────
 │ default                                                                                               ────── ◇   ⋯───╮
 ╰───────────────                                                                                                       │
 ╭ Sessions ─────  ╭ × Add attached directory ────────────────────────────────────────────────────────╮                 │
@@ -61,7 +61,7 @@ action: None
 project request: Github { query: "" }
 action: None
 === saved_projects_show_every_source_of_the_selection_and_stack_add_and_remove (120x30) ===
-╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ──────────────────────────────────────────────────── ▁   ▄ ─
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ────────────────────────────────────────────────────────────
 │ default                                                                                               ────── ◇   ⋯───╮
 ╰───────────────                                                                                                       │
 ╭ Sessions ─────  ╭ × New session · 3/4 choose a project ────────────────────────────────────────────╮                 │
@@ -92,7 +92,7 @@ action: None
 ╰───────────────                                                                                        ───────────────╯
 / search (filter a/b/w/i/d) · Tab pane │ ctrl+b then c create · g sessions · a read · b panes · q detach · : / ? palette
 === saved_projects_show_every_source_of_the_selection_and_stack_add_and_remove (120x30) ===
-╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ──────────────────────────────────────────────────── ▁   ▄ ─
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ────────────────────────────────────────────────────────────
 │ default                                                                                               ────── ◇   ⋯───╮
 ╰───────────────                                                                                                       │
 ╭ Sessions ─────  ╭ × New session · 3/4 choose a project ────────────────────────────────────────────╮                 │
@@ -123,7 +123,7 @@ action: None
 ╰───────────────                                                                                        ───────────────╯
 / search (filter a/b/w/i/d) · Tab pane │ ctrl+b then c create · g sessions · a read · b panes · q detach · : / ? palette
 === saved_projects_show_every_source_of_the_selection_and_stack_add_and_remove (120x30) ===
-╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ──────────────────────────────────────────────────── ▁   ▄ ─
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ────────────────────────────────────────────────────────────
 │ default                                                                                               ────── ◇   ⋯───╮
 ╰───────────────                                                                                                       │
 ╭ Sessions ─────  ╭ × New session · 3/4 choose a project ────────────────────────────────────────────╮                 │
@@ -154,7 +154,7 @@ action: None
 ╰───────────────                                                                                        ───────────────╯
 / search (filter a/b/w/i/d) · Tab pane │ ctrl+b then c create · g sessions · a read · b panes · q detach · : / ? palette
 === saved_projects_show_every_source_of_the_selection_and_stack_add_and_remove (120x30) ===
-╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ──────────────────────────────────────────────────── ▁   ▄ ─
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ────────────────────────────────────────────────────────────
 │ default                                                                                               ────── ◇   ⋯───╮
 ╰───────────────                                                                                                       │
 ╭ Sessions ─────  ╭ × Choose a project ──────────────────────────────────────────────────────────────╮                 │
@@ -185,7 +185,7 @@ action: None
 ╰───────────────                                                                                        ───────────────╯
 / search (filter a/b/w/i/d) · Tab pane │ ctrl+b then c create · g sessions · a read · b panes · q detach · : / ? palette
 === saved_projects_show_every_source_of_the_selection_and_stack_add_and_remove (120x30) ===
-╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ──────────────────────────────────────────────────── ▁   ▄ ─
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ────────────────────────────────────────────────────────────
 │ default                                                                                               ────── ◇   ⋯───╮
 ╰───────────────                                                                                                       │
 ╭ Sessions ─────  ╭ × New session · 3/4 choose a project ────────────────────────────────────────────╮                 │
@@ -219,7 +219,7 @@ action: None
 action: CreateBundle { sources: ["owner/only"] }
 action: None
 === project_picker_url_enter_creates_one_repository_and_advances_to_review (100x30) ===
-─ Notifications (0) ──────────────────────────────────────────────────────────────────────── ▁   ▄ ─
+─ Notifications (0) ────────────────────────────────────────────────────────────────────────────────
 ╭ Work                                                                                         ⋯───╮
 │ defa                                                                                             │
 ╰─────  ╭ × New session · 4/4 review ──────────────────────────────────────────────────────╮       │
@@ -251,7 +251,7 @@ action: None
 Selected project hel.
 action: None
 === project_picker_multiple_sources_wait_for_submit_and_remove_selected (100x30) ===
-─ Notifications (0) ──────────────────────────────────────────────────────────────────────── ▁   ▄ ─
+─ Notifications (0) ────────────────────────────────────────────────────────────────────────────────
 ╭ Work                                                                                         ⋯───╮
 │ defa                                                                                             │
 ╰─────  ╭ × Choose a project ──────────────────────────────────────────────────────────────╮       │
@@ -282,7 +282,7 @@ action: None
 ╰─────                                                                                        ─────╯
 / search (filter a/b/w/i/d) · Tab pane │ ctrl+b then c create · g sessions · a read · : / ? palette
 === project_picker_multiple_sources_wait_for_submit_and_remove_selected (100x30) ===
-─ Notifications (0) ──────────────────────────────────────────────────────────────────────── ▁   ▄ ─
+─ Notifications (0) ────────────────────────────────────────────────────────────────────────────────
 ╭ Work                                                                                         ⋯───╮
 │ defa                                                                                             │
 ╰─────  ╭ × Choose a project ──────────────────────────────────────────────────────────────╮       │
@@ -347,7 +347,7 @@ action: CreateBundle { sources: ["owner/app"] }
 action: None
 project request: Github { query: "" }
 === project_picker_multiple_discovery_selection_toggles_members_and_can_change_primary (100x30) ===
-─ Notifications (0) ──────────────────────────────────────────────────────────────────────── ▁   ▄ ─
+─ Notifications (0) ────────────────────────────────────────────────────────────────────────────────
 ╭ Work                                                                                         ⋯───╮
 │ defa                                                                                             │
 ╰─────  ╭ × Choose a project ──────────────────────────────────────────────────────────────╮       │
@@ -378,7 +378,7 @@ project request: Github { query: "" }
 ╰─────                                                                                        ─────╯
 / search (filter a/b/w/i/d) · Tab pane │ ctrl+b then c create · g sessions · a read · : / ? palette
 === project_picker_multiple_discovery_selection_toggles_members_and_can_change_primary (100x30) ===
-─ Notifications (0) ──────────────────────────────────────────────────────────────────────── ▁   ▄ ─
+─ Notifications (0) ────────────────────────────────────────────────────────────────────────────────
 ╭ Work                                                                                         ⋯───╮
 │ defa                                                                                             │
 ╰─────  ╭ × Choose a project ──────────────────────────────────────────────────────────────╮       │
@@ -1438,7 +1438,7 @@ action: None
 
 action: None
 === directory_completion_lists_every_candidate_and_selects_with_keys (100x30) ===
-─ Notifications (0) ──────────────────────────────────────────────────────────────────────── ▁   ▄ ─
+─ Notifications (0) ────────────────────────────────────────────────────────────────────────────────
 ╭ Work                                                                                         ⋯───╮
 │ defa                                                                                             │
 ╰─────  ╭ × Add attached directory ────────────────────────────────────────────────────────╮       │
@@ -1469,7 +1469,7 @@ action: None
 ╰─────                                                                                        ─────╯
 / search (filter a/b/w/i/d) · Tab pane │ ctrl+b then c create · g sessions · a read · : / ? palette
 === directory_completion_lists_every_candidate_and_selects_with_keys (100x30) ===
-─ Notifications (0) ──────────────────────────────────────────────────────────────────────── ▁   ▄ ─
+─ Notifications (0) ────────────────────────────────────────────────────────────────────────────────
 ╭ Work                                                                                         ⋯───╮
 │ defa                                                                                             │
 ╰─────  ╭ × Add attached directory ────────────────────────────────────────────────────────╮       │
@@ -1501,7 +1501,7 @@ action: None
 / search (filter a/b/w/i/d) · Tab pane │ ctrl+b then c create · g sessions · a read · : / ? palette
 action: None
 === clicking_a_recent_project_fills_the_field_and_enter_validates_it (140x40) ===
-╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ────────────────────────────────────────────────────────────────── ▁   ▄ ─
+╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ──────────────────────────────────────────────────────────────────────────
 │ default                                  ≡ │╭ Browse | Conversation ──────────────────────────────────────────────────────────── ◇   ⋯───╮
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │
@@ -1542,7 +1542,7 @@ action: None
 ╰────────────────────────────────────────────╯╰────────────────────────────────────────────────────────────────────────────────────────────╯
 / search (filter a/b/w/i/d) · Tab pane │ ctrl+b then c create · g sessions · a read · b panes · q detach · u web · : / ? palette
 === clicking_a_recent_project_fills_the_field_and_enter_validates_it (140x40) ===
-╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ────────────────────────────────────────────────────────────────── ▁   ▄ ─
+╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ──────────────────────────────────────────────────────────────────────────
 │ default                                  ≡ │╭ Browse | Conversation ──────────────────────────────────────────────────────────── ◇   ⋯───╮
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │
@@ -1583,7 +1583,7 @@ action: None
 ╰────────────────────────────────────────────╯╰────────────────────────────────────────────────────────────────────────────────────────────╯
 / search (filter a/b/w/i/d) · Tab pane │ ctrl+b then c create · g sessions · a read · b panes · q detach · u web · : / ? palette
 === clicking_a_recent_project_fills_the_field_and_enter_validates_it (140x40) ===
-╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ────────────────────────────────────────────────────────────────── ▁   ▄ ─
+╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ──────────────────────────────────────────────────────────────────────────
 │ default                                  ≡ │╭ Browse | Conversation ──────────────────────────────────────────────────────────── ◇   ⋯───╮
 ╰────────────────────────────────────────────╯│                                                                                            │
 ╭ Sessions ─────────────────────── ▁   ▄   □ ╮│                                                                                            │

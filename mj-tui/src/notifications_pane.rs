@@ -1339,10 +1339,16 @@ pub(crate) fn render(
     let (title, controls) = if minimized {
         (
             format!("{}{title}", theme::glyphs().rule),
-            crate::render::sessions::minimized_pane_size_controls(
-                focused,
-                dashboard.notifications.maximize_enabled,
-            ),
+            // An empty pane is minimized whatever size is chosen, so it
+            // offers no size controls; only the closing rule remains.
+            if entries.is_empty() {
+                Line::from(theme::glyphs().rule).right_aligned()
+            } else {
+                crate::render::sessions::minimized_pane_size_controls(
+                    focused,
+                    dashboard.notifications.maximize_enabled,
+                )
+            },
         )
     } else {
         (
@@ -1374,13 +1380,15 @@ pub(crate) fn render(
     }
     let inner = block.inner(area);
     frame.render_widget(block, area);
-    dashboard
-        .pane_size_control_areas
-        .extend(crate::render::sessions::pane_size_control_areas(
-            area,
-            SupportPane::Notifications,
-            dashboard.notifications.maximize_enabled,
-        ));
+    if !entries.is_empty() {
+        dashboard
+            .pane_size_control_areas
+            .extend(crate::render::sessions::pane_size_control_areas(
+                area,
+                SupportPane::Notifications,
+                dashboard.notifications.maximize_enabled,
+            ));
+    }
     dashboard.notifications.controls.clear();
     if minimized || inner.height == 0 {
         return;

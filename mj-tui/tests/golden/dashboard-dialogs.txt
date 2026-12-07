@@ -1,5 +1,5 @@
 === close failure (100x28) ===
-─ Notifications (0) ──────────────────────────────────────────────────────────────────────── ▁   ▄ ─
+─ Notifications (0) ────────────────────────────────────────────────────────────────────────────────
 ╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Browse | Conversation ────────────────────────── ◇   ⋯───╮
 │ default                            ≡ ││                                                          │
 ╰──────────────────────────────────────╯│                                                          │
@@ -30,7 +30,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 action: Suspend { session_id: "session-1", consent: SuspendConsent { interrupt: false, discard_untracked: None, abort_operations: None, without_checkpoint: false, confirm_no_checkpoint: false, history_only: false } }
 
 === suspend dialog with untracked files (100x28) ===
-─ Notifications (0) ──────────────────────────────────────────────────────────────────────── ▁   ▄ ─
+─ Notifications (0) ────────────────────────────────────────────────────────────────────────────────
 ╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Browse | Conversation ────────────────────────── ◇   ⋯───╮
 │ default                                                                                          │
 ╰───────────                                                                                       │
@@ -60,7 +60,7 @@ action: Suspend { session_id: "session-1", consent: SuspendConsent { interrupt: 
 Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b then : / ? palette
 
 === suspend dialog with in-progress operation (100x28) ===
-─ Notifications (0) ──────────────────────────────────────────────────────────────────────── ▁   ▄ ─
+─ Notifications (0) ────────────────────────────────────────────────────────────────────────────────
 ╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Browse | Conversation ────────────────────────── ◇   ⋯───╮
 │ default                                                                                          │
 ╰───────────                                                                                       │
@@ -90,7 +90,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b then : / ? palette
 
 === suspend dialog with raw checkout (100x28) ===
-─ Notifications (0) ──────────────────────────────────────────────────────────────────────── ▁   ▄ ─
+─ Notifications (0) ────────────────────────────────────────────────────────────────────────────────
 ╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Browse | Conversation ────────────────────────── ◇   ⋯───╮
 │ default                                                                                          │
 ╰───────────                                                                                       │
@@ -120,7 +120,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b then : / ? palette
 
 === raw checkout files expanded (100x28) ===
-─ Notifications (0) ──────────────────────────────────────────────────────────────────────── ▁   ▄ ─
+─ Notifications (0) ────────────────────────────────────────────────────────────────────────────────
 ╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Browse | Conversation ────────────────────────── ◇   ⋯───╮
 │ default                                                                                          │
 ╰───────────                                                                                       │
@@ -150,7 +150,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b then : / ? palette
 
 === suspend dialog with blockers (100x28) ===
-─ Notifications (0) ──────────────────────────────────────────────────────────────────────── ▁   ▄ ─
+─ Notifications (0) ────────────────────────────────────────────────────────────────────────────────
 ╭ Workspaces                                                                            ── ◇   ⋯───╮
 │ default                                                                                          │
 ╰───────────  ╭ × Suspend session? ──────────────────────────────────────────────────╮             │
@@ -180,7 +180,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b then : / ? palette
 
 === suspend blockers expanded (100x28) ===
-─ Notifications (0) ──────────────────────────────────────────────────────────────────────── ▁   ▄ ─
+─ Notifications (0) ────────────────────────────────────────────────────────────────────────────────
 ╭ Workspaces                                                                            ── ◇   ⋯───╮
 │ default                                                                                          │
 ╰───────────  ╭ × Suspend session? ──────────────────────────────────────────────────╮             │
@@ -210,7 +210,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b then : / ? palette
 
 === history-only external worktree warning (100x28) ===
-─ Notifications (0) ──────────────────────────────────────────────────────────────────────── ▁   ▄ ─
+─ Notifications (0) ────────────────────────────────────────────────────────────────────────────────
 ╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Browse | Conversation ────────────────────────── ◇   ⋯───╮
 │ default                                                                                          │
 ╰───────────                                                                                       │
@@ -240,7 +240,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b then : / ? palette
 
 === suspend dialog with backend-only warnings (100x28) ===
-─ Notifications (0) ──────────────────────────────────────────────────────────────────────── ▁   ▄ ─
+─ Notifications (0) ────────────────────────────────────────────────────────────────────────────────
 ╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Browse | Conversation ────────────────────────── ◇   ⋯───╮
 │ default                                                                                          │
 ╰───────────                                                                                       │
@@ -271,7 +271,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 action: None
 
 === target actions (120x34) ===
-╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ──────────────────────────────────────────────────── ▁   ▄ ─
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ────────────────────────────────────────────────────────────
 │ default                            ≡ │╭ Browse | Conversation ────────────────────────────────────────────── ◇   ⋯───╮
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
@@ -308,7 +308,7 @@ Enter actions · . menu · Tab pane │ ctrl+b then g sessions · b panes · q d
 action: TestTarget { target_id: "podman" }
 
 === target test result (120x34) ===
-╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ──────────────────────────────────────────────────── ▁   ▄ ─
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ────────────────────────────────────────────────────────────
 │ default                            ≡ │╭ Browse | Conversation ────────────────────────────────────────────── ◇   ⋯───╮
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
@@ -344,7 +344,7 @@ action: TestTarget { target_id: "podman" }
 Enter actions · . menu · Tab pane │ ctrl+b then g sessions · b panes · q detach · u web · : / ? palette
 
 === target ID editor (120x34) ===
-╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ──────────────────────────────────────────────────── ▁   ▄ ─
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ────────────────────────────────────────────────────────────
 │ default                            ≡ │╭ Browse | Conversation ────────────────────────────────────────────── ◇   ⋯───╮
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
@@ -380,7 +380,7 @@ Enter actions · . menu · Tab pane │ ctrl+b then g sessions · b panes · q d
 Enter actions · . menu · Tab pane │ ctrl+b then g sessions · b panes · q detach · u web · : / ? palette
 
 === edited target ID (120x34) ===
-╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ──────────────────────────────────────────────────── ▁   ▄ ─
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ────────────────────────────────────────────────────────────
 │ default                            ≡ │╭ Browse | Conversation ────────────────────────────────────────────── ◇   ⋯───╮
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
@@ -419,7 +419,7 @@ action: None
 action: None
 
 === cancelled target ID editor returns to actions (120x34) ===
-╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ──────────────────────────────────────────────────── ▁   ▄ ─
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ────────────────────────────────────────────────────────────
 │ default                            ≡ │╭ Browse | Conversation ────────────────────────────────────────────── ◇   ⋯───╮
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
@@ -456,7 +456,7 @@ Enter actions · . menu · Tab pane │ ctrl+b then g sessions · b panes · q d
 action: ProbeGitStatus { session_id: "session-1" }
 
 === changed files while the checkout probe is pending (100x24) ===
-─ Notifications (0) ──────────────────────────────────────────────────────────────────────── ▁   ▄ ─
+─ Notifications (0) ────────────────────────────────────────────────────────────────────────────────
 ╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Browse | Conversation ────────────────────────── ◇   ⋯───╮
 │ default                            ≡ ││                                                          │
 ╰──────────────────────────────────────╯│                     ✦  M J O L N I R                     │
@@ -482,7 +482,7 @@ action: ProbeGitStatus { session_id: "session-1" }
 Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b then : / ? palette
 
 === changed files first page (100x24) ===
-─ Notifi                                                                                     ▁   ▄ ─
+─ Notifi                                                                                    ────────
 ╭ Worksp                                                                                       ⋯───╮
 │ defaul  ╭ × Changed files · ACP pretty name ───────────────────────────────────────────╮         │
 ╰───────  │⎇ feature/dialogs ↑3 ↓1 ±36   36 files · +666 −630                            │         │
@@ -508,7 +508,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 Enter op
 
 === changed files after paging down (100x24) ===
-─ Notifi                                                                                     ▁   ▄ ─
+─ Notifi                                                                                    ────────
 ╭ Worksp                                                                                       ⋯───╮
 │ defaul  ╭ × Changed files · ACP pretty name ───────────────────────────────────────────╮         │
 ╰───────  │⎇ feature/dialogs ↑3 ↓1 ±36   36 files · +666 −630                            │         │
@@ -536,7 +536,7 @@ action: ProbeGitStatus { session_id: "session-1" }
 action: None
 
 === dashboard after closing changed files (100x24) ===
-─ Notifications (0) ──────────────────────────────────────────────────────────────────────── ▁   ▄ ─
+─ Notifications (0) ────────────────────────────────────────────────────────────────────────────────
 ╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Browse | Conversation ────────────────────────── ◇   ⋯───╮
 │ default                            ≡ ││                                                          │
 ╰──────────────────────────────────────╯│                     ✦  M J O L N I R                     │
@@ -562,7 +562,7 @@ action: None
 Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b then : / ? palette
 
 === command palette search for recent messages (100x28) ===
-─ Notifications (0) ──────────────────────────────────────────────────────────────────────── ▁   ▄ ─
+─ Notifications (0) ────────────────────────────────────────────────────────────────────────────────
 ╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Browse | Conversation ────────────────────────── ◇   ⋯───╮
 │ default                            ≡ ││                                                          │
 ╰──────────────────────────────────────╯│                                                          │
@@ -593,7 +593,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 action: None
 
 === recent messages (100x28) ===
-─ Notifications (0) ──────────────────────────────────────────────────────────────────────── ▁   ▄ ─
+─ Notifications (0) ────────────────────────────────────────────────────────────────────────────────
 ╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Browse | Conversation ────────────────────────── ◇   ⋯───╮
 │ default                            ≡ ││                                                          │
 ╰───────                                                                                           │
@@ -623,7 +623,7 @@ action: None
 12 failures · latest: Build step 11 failed: the remote worker could not start its checkout or load t
 
 === recent messages after paging down (100x28) ===
-─ Notifications (0) ──────────────────────────────────────────────────────────────────────── ▁   ▄ ─
+─ Notifications (0) ────────────────────────────────────────────────────────────────────────────────
 ╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Browse | Conversation ────────────────────────── ◇   ⋯───╮
 │ default                            ≡ ││                                                          │
 ╰───────                                                                                           │
@@ -654,7 +654,7 @@ action: None
 action: None
 
 === command palette search for CPU by session (120x36) ===
-╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ──────────────────────────────────────────────────── ▁   ▄ ─
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ────────────────────────────────────────────────────────────
 │ default                            ≡ │╭ Browse | Conversation ────────────────────────────────────────────── ◇   ⋯───╮
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
@@ -693,7 +693,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 action: None
 
 === CPU by session (120x36) ===
-╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ──────────────────────────────────────────────────── ▁   ▄ ─
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ────────────────────────────────────────────────────────────
 │ default                                                                                                      ◇   ⋯───╮
 ╰─────────                                                                                                             │
 ╭ Sessions  ╭ × CPU by session ────────────────────────────────────────────────────────────────────────────╮           │
@@ -731,7 +731,7 @@ action: None
 Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b then c create · g sessions · : / ? palette
 
 === CPU by session after paging down (120x36) ===
-╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ──────────────────────────────────────────────────── ▁   ▄ ─
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ────────────────────────────────────────────────────────────
 │ default                                                                                                      ◇   ⋯───╮
 ╰─────────                                                                                                             │
 ╭ Sessions  ╭ × CPU by session ────────────────────────────────────────────────────────────────────────────╮           │
@@ -770,7 +770,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 action: None
 
 === Profiles menu with usage report (120x36) ===
-╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ──────────────────────────────────────────────────── ▁   ▄ ─
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ────────────────────────────────────────────────────────────
 │ default                            ≡ │╭ Browse | Conversation ────────────────────────────────────────────── ◇   ⋯───╮
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
@@ -1542,7 +1542,7 @@ new session while the check runs: None
 notice while the check runs: Some("Still checking the Git identity on this host…")
 
 === Git identity with the email typed (100x24) ===
-─ Notifications (0) ──────────────────────────────────────────────────────────────────────── ▁   ▄ ─
+─ Notifications (0) ────────────────────────────────────────────────────────────────────────────────
 ╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Browse | Conversation ────────────────────────── ◇   ⋯───╮
 │ default                            ≡ ││                                                          │
 ╰──────────────────────────────────────╯│                     ✦  M J O L N I R                     │
@@ -1570,7 +1570,7 @@ action: SaveGitIdentity { name: "Ada Lovelace", email: "ada.example.com" }
 escape while saving: None
 
 === Git identity saving (100x24) ===
-─ Notifications (0) ──────────────────────────────────────────────────────────────────────── ▁   ▄ ─
+─ Notifications (0) ────────────────────────────────────────────────────────────────────────────────
 ╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Browse | Conversation ────────────────────────── ◇   ⋯───╮
 │ default                            ≡ ││                                                          │
 ╰──────────────────────────────────────╯│                     ✦  M J O L N I R                     │
@@ -1596,7 +1596,7 @@ escape while saving: None
 Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b then : / ? palette
 
 === Git identity save failure keeps the fields (100x24) ===
-─ Notifications (0) ──────────────────────────────────────────────────────────────────────── ▁   ▄ ─
+─ Notifications (0) ────────────────────────────────────────────────────────────────────────────────
 ╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Browse | Conversation ────────────────────────── ◇   ⋯───╮
 │ default                            ≡ ││                                                          │
 ╰──────────────────────────────────────╯│                     ✦  M J O L N I R                     │

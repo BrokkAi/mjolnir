@@ -1,5 +1,5 @@
 === search memory from Settings root (140x30) ===
-╭ Workspaces ───────                                                                                                    ──────────── ▁   ▄ ─
+╭ Workspaces ───────                                                                                                    ────────────────────
 │ default                                                                                                               ────────── ◇   ⋯───╮
 ╰───────────────────  ╭ × Settings ─────────────────────────────────────────────────────────────────────── 1 setting ╮                     │
 ╭ Sessions ─────────  │ Search every setting by name, by what it does, or by its value. Esc returns to the list.     │                     │
@@ -32,7 +32,7 @@ Enter open · / searc                                                           
 matching paths: [["targets", "podman", "memory"]]
 
 === memory result focuses its inline field (140x30) ===
-╭ Workspaces ───────                                                                                                    ──────────── ▁   ▄ ─
+╭ Workspaces ───────                                                                                                    ────────────────────
 │ default                                                                                                               ────────── ◇   ⋯───╮
 ╰───────────────────  ╭ × Settings ──────────────────────────────────────────────────────────────────────────────────╮                     │
 ╭ Sessions ─────────  │ Settings › Runtimes › podman                                                                 │                     │
@@ -65,7 +65,7 @@ Enter open · / searc                                                           
 landed page and focused setting: ["targets", "podman"] / Some(["targets", "podman", "memory"])
 
 === help text finds context budget by compaction (140x30) ===
-╭ Workspaces ───────                                                                                                    ──────────── ▁   ▄ ─
+╭ Workspaces ───────                                                                                                    ────────────────────
 │ default                                                                                                               ────────── ◇   ⋯───╮
 ╰───────────────────  ╭ × Settings ────────────────────────────────────────────────────────────────────── 3 settings ╮                     │
 ╭ Sessions ─────────  │ Search every setting by name, by what it does, or by its value. Esc returns to the list.     │                     │
@@ -98,7 +98,7 @@ Enter open · / searc                                                           
 matching paths: [["profiles", "claude-1", "context_window_bytes"], ["profiles", "codex-1", "context_window_bytes"], ["profiles", "codex-2", "context_window_bytes"]]
 
 === search result includes its section, label, and current value (140x30) ===
-╭ Workspaces ───────                                                                                                    ──────────── ▁   ▄ ─
+╭ Workspaces ───────                                                                                                    ────────────────────
 │ default                                                                                                               ────────── ◇   ⋯───╮
 ╰───────────────────  ╭ × Settings ────────────────────────────────────────────────────────────────────── 3 settings ╮                     │
 ╭ Sessions ─────────  │ Search every setting by name, by what it does, or by its value. Esc returns to the list.     │                     │

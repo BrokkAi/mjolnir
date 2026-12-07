@@ -1,5 +1,5 @@
 === machines without a runtime say why (140x34) ===
-╭ Workspaces ───────                                                                                                    ──────────── ▁   ▄ ─
+╭ Workspaces ───────                                                                                                    ────────────────────
 │ default                                                                                                               ────────── ◇   ⋯───╮
 ╰───────────────────  ╭ × Settings ──────────────────────────────────────────────────────────────────────────────────╮                     │
 ╭ Sessions ─────────  │ Settings › Machines                                                                          │                     │
@@ -35,7 +35,7 @@
 Enter open · / searc                                                                                                     : / ? palette
 
 === detection adds each machine's runtimes under it (140x34) ===
-╭ Workspaces ───────                                                                                                    ──────────── ▁   ▄ ─
+╭ Workspaces ───────                                                                                                    ────────────────────
 │ default                                                                                                               ────────── ◇   ⋯───╮
 ╰───────────────────  ╭ × Settings ──────────────────────────────────────────────────────────────────────────────────╮                     │
 ╭ Sessions ─────────  │ Settings › Runtimes                                                                          │                     │
@@ -71,7 +71,7 @@ Enter open · / searc                                                           
 Enter open · / searc                                                                                                     : / ? palette
 
 === detection results lists each refusal and its fix (140x34) ===
-╭ Workspaces ───────                                                                                                    ──────────── ▁   ▄ ─
+╭ Workspaces ───────                                                                                                    ────────────────────
 │ default                                                                                                               ────────── ◇   ⋯───╮
 ╰───────────────────  ╭ × Settings ─────────────────────────────────────────────────────────────── Detection results ╮                     │
 ╭ Sessions ─────────  │ Why the last Detect runtimes left each one out. Esc returns to Runtimes.                     │                     │
@@ -107,7 +107,7 @@ Enter open · / searc                                                           
 Enter open · / searc                                                                                                     : / ? palette
 
 === esc from detection results returns to runtimes (140x34) ===
-╭ Workspaces ───────                                                                                                    ──────────── ▁   ▄ ─
+╭ Workspaces ───────                                                                                                    ────────────────────
 │ default                                                                                                               ────────── ◇   ⋯───╮
 ╰───────────────────  ╭ × Settings ──────────────────────────────────────────────────────────────────────────────────╮                     │
 ╭ Sessions ─────────  │ Settings › Runtimes                                                                          │                     │
@@ -143,7 +143,7 @@ Enter open · / searc                                                           
 Enter open · / searc                                                                                                     : / ? palette
 
 === only the unreachable machine still lacks a runtime (140x34) ===
-╭ Workspaces ───────                                                                                                    ──────────── ▁   ▄ ─
+╭ Workspaces ───────                                                                                                    ────────────────────
 │ default                                                                                                               ────────── ◇   ⋯───╮
 ╰───────────────────  ╭ × Settings ──────────────────────────────────────────────────────────────────────────────────╮                     │
 ╭ Sessions ─────────  │ Settings › Machines                                                                          │                     │

@@ -1,5 +1,5 @@
 === single_profile_and_raw_target_create_from_project_without_confirm (100x30) ===
-─ Notifications (0) ──────────────────────────────────────────────────────────────────────── ▁   ▄ ─
+─ Notifications (0) ────────────────────────────────────────────────────────────────────────────────
 ╭ Work                                                                                         ⋯───╮
 │ defa                                                                                             │
 ╰─────  ╭ × New session · 1/1 local project ───────────────────────────────────────────────╮       │
@@ -31,7 +31,7 @@
 / search (filter a/b/w/i/d) · Tab pane │ ctrl+b then c create · g sessions · a read · : / ? palette
 action: ValidateProjectDirectory { target_template_id: "local", directory: "/work/project" }
 === single_profile_and_raw_target_create_from_project_without_confirm (100x30) ===
-─ Notifications (0) ──────────────────────────────────────────────────────────────────────── ▁   ▄ ─
+─ Notifications (0) ────────────────────────────────────────────────────────────────────────────────
 ╭ Work                                                                                         ⋯───╮
 │ defa                                                                                             │
 ╰─────  ╭ × Creating session ──────────────────────────────────────────────────────────────╮       │
@@ -63,7 +63,7 @@ action: ValidateProjectDirectory { target_template_id: "local", directory: "/wor
 / search (filter a/b/w/i/d) · Tab pane │ ctrl+b then c create · g sessions · a read · : / ? palette
 action: CreateSession with managed worktree enabled
 === single_profile_keeps_container_sizing_and_confirm (120x30) ===
-╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ──────────────────────────────────────────────────── ▁   ▄ ─
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ────────────────────────────────────────────────────────────
 │ default                                                                                               ────── ◇   ⋯───╮
 ╰───────────────                                                                                                       │
 ╭ Sessions ─────  ╭ × New session · 1/3 target ──────────────────────────────────────────────────────╮                 │
@@ -95,7 +95,7 @@ action: CreateSession with managed worktree enabled
 / search (filter a/b/w/i/d) · Tab pane │ ctrl+b then c create · g sessions · a read · b panes · q detach · : / ? palette
 action: None
 === single_profile_keeps_container_sizing_and_confirm (120x30) ===
-╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ──────────────────────────────────────────────────── ▁   ▄ ─
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ────────────────────────────────────────────────────────────
 │ default                                                                                               ────── ◇   ⋯───╮
 ╰───────────────                                                                                                       │
 ╭ Sessions ─────  ╭ × New session · 2/3 choose a project ────────────────────────────────────────────╮                 │
@@ -126,7 +126,7 @@ action: None
 ╰───────────────                                                                                        ───────────────╯
 / search (filter a/b/w/i/d) · Tab pane │ ctrl+b then c create · g sessions · a read · b panes · q detach · : / ? palette
 === single_profile_keeps_container_sizing_and_confirm (120x30) ===
-╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ──────────────────────────────────────────────────── ▁   ▄ ─
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ────────────────────────────────────────────────────────────
 │ default                                                                                               ────── ◇   ⋯───╮
 ╰───────────────                                                                                                       │
 ╭ Sessions ─────  ╭ × New session · 3/3 review ──────────────────────────────────────────────────────╮                 │
@@ -158,7 +158,7 @@ action: None
 / search (filter a/b/w/i/d) · Tab pane │ ctrl+b then c create · g sessions · a read · b panes · q detach · : / ? palette
 action: PreflightResumeRepositories
 === single_profile_raw_resume_starts_checks_without_confirm (100x30) ===
-─ Notifications (0) ──────────────────────────────────────────────────────────────────────── ▁   ▄ ─
+─ Notifications (0) ────────────────────────────────────────────────────────────────────────────────
 ╭ Work                                                                                         ⋯───╮
 │ defa                                                                                             │
 ╰─────  ╭ × Opening session ───────────────────────────────────────────────────────────────╮       │

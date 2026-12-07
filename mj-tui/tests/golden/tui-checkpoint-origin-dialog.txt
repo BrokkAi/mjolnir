@@ -1,5 +1,5 @@
 === focused replacement source (100x24) ===
-─ Notifications (0) ──────────────────────────────────────────────────────────────────────── ▁   ▄ ─
+─ Notifications (0) ────────────────────────────────────────────────────────────────────────────────
 ╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Browse | Conversation ────────────────────────── ◇   ⋯───╮
 │ default                            ≡ ││                                                          │
 ╰─────────                                                                                         │
@@ -29,7 +29,7 @@ both actions selected: true
 Cancel action focused: false
 
 === focus moves to origin actions (100x24) ===
-─ Notifications (0) ──────────────────────────────────────────────────────────────────────── ▁   ▄ ─
+─ Notifications (0) ────────────────────────────────────────────────────────────────────────────────
 ╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Browse | Conversation ────────────────────────── ◇   ⋯───╮
 │ default                            ≡ ││                                                          │
 ╰─────────                                                                                         │

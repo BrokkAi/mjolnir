@@ -1,5 +1,5 @@
 === grouped Settings root (140x42) ===
-╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ────────────────────────────────────────────────────────────────── ▁   ▄ ─
+╭ Workspaces ────────────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ──────────────────────────────────────────────────────────────────────────
 │ default                                  ≡ │╭ Browse | Conversation ──────────────────────────────────────────────────────────── ◇   ⋯───╮
 ╰───────────────────                                                                                                                       │
 ╭ Sessions ─────────                                                                                                                       │
@@ -531,7 +531,7 @@ modal body: Rect { x: 3, y: 3, width: 94, height: 24 }
 
 
 === Podman runtime RAM admission (120x30) ===
-╭ Workspac                                                                                                    ── ▁   ▄ ─
+╭ Workspac                                                                                                    ──────────
 │ default                                                                                                      ◇   ⋯───╮
 ╰─────────  ╭ × Settings ──────────────────────────────────────────────────────────────────────────────────╮           │
 ╭ Sessions  │ Settings › Runtimes › podman                                                                 │           │
@@ -782,7 +782,7 @@ saved theme: Light
 rendered colors: text fg=Rgb(239, 237, 232) bg=Rgb(32, 39, 43); accent fg=Rgb(157, 229, 202)
 
 === Light theme after save acknowledgement (100x30) ===
-─ Notifications (0) ──────────────────────────────────────────────────────────────────────── ▁   ▄ ─
+─ Notifications (0) ────────────────────────────────────────────────────────────────────────────────
 ╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Browse | Conversation ────────────────────────── ◇   ⋯───╮
 │ default                            ≡ ││                                                          │
 ╰──────────────────────────────────────╯│                                                          │

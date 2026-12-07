@@ -335,11 +335,17 @@ fn pane_size_controls_are_styled_registered_and_clickable_without_moving_focus()
         .draw(|frame| render(frame, &mut dashboard))
         .expect("draw controls");
 
+    // With no cards Notifications is minimized and offers no size controls.
+    assert!(
+        dashboard
+            .pane_size_control_areas
+            .iter()
+            .all(|(pane, _, _)| *pane != SupportPane::Notifications)
+    );
     let expected_control_count = [
         SupportPane::Sessions,
         SupportPane::Targets,
         SupportPane::Quota,
-        SupportPane::Notifications,
     ]
     .into_iter()
     .map(|pane| {
@@ -359,7 +365,6 @@ fn pane_size_controls_are_styled_registered_and_clickable_without_moving_focus()
         SupportPane::Sessions,
         SupportPane::Targets,
         SupportPane::Quota,
-        SupportPane::Notifications,
     ] {
         let maximize_enabled = dashboard.pane_maximize_enabled(pane);
         let expected_sizes = [PaneSize::Minimized, PaneSize::Standard, PaneSize::Maximized]
@@ -382,13 +387,7 @@ fn pane_size_controls_are_styled_registered_and_clickable_without_moving_focus()
                 PaneSize::Maximized => "□",
             };
             assert_eq!(cell.symbol(), glyph);
-            // With no cards, Notifications is drawn minimized.
-            let active = if pane == SupportPane::Notifications {
-                PaneSize::Minimized
-            } else {
-                PaneSize::Standard
-            };
-            if size == active {
+            if size == PaneSize::Standard {
                 assert_eq!(Some(cell.bg), theme::active_control().bg);
                 assert_eq!(cell.fg, theme::palette().accent);
                 assert!(cell.modifier.contains(Modifier::BOLD));

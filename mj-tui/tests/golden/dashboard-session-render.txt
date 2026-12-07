@@ -1,5 +1,5 @@
 === grouped session summary (120x30) ===
-╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ──────────────────────────────────────────────────── ▁   ▄ ─
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ────────────────────────────────────────────────────────────
 │ default ✓1                         ≡ │╭ Browse | Conversation ────────────────────────────────────────────── ◇   ⋯───╮
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
@@ -30,7 +30,7 @@
 ╰──────────────────────────────────────╯╰──────────────────────────────────────────────────────────────────────────────╯
 Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b then c create · g sessions · : / ? palette
 === Unicode unfiltered Sessions title (120x40) ===
-╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ──────────────────────────────────────────────────── ▁   ▄ ─
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ────────────────────────────────────────────────────────────
 │ default                            ≡ │╭ Browse | Conversation ────────────────────────────────────────────── ◇   ⋯───╮
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
@@ -71,7 +71,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╰──────────────────────────────────────╯╰──────────────────────────────────────────────────────────────────────────────╯
 Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b then c create · g sessions · : / ? palette
 === Unicode working filter (120x40) ===
-╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ──────────────────────────────────────────────────── ▁   ▄ ─
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ────────────────────────────────────────────────────────────
 │ default                            ≡ │╭ Browse | Conversation ────────────────────────────────────────────── ◇   ⋯───╮
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions · working × ───── ▁   ▄   □ ╮│                                                                              │
@@ -112,7 +112,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╰──────────────────────────────────────╯╰──────────────────────────────────────────────────────────────────────────────╯
 Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b then c create · g sessions · : / ? palette
 === Unicode blocked filter at wide size (240x40) ===
-╭ Workspaces ──────────────────────────────────────────────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────── ▁   ▄ ─
+╭ Workspaces ──────────────────────────────────────────────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 │ default                                                                    ≡ │╭ Browse | Conversation ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────── ◇   ⋯───╮
 ╰──────────────────────────────────────────────────────────────────────────────╯│                                                                                                                                                              │
 ╭ Sessions · blocked × ───────────────────────────────────────────── ▁   ▄   □ ╮│                                                                                                                                                              │
@@ -153,7 +153,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╰──────────────────────────────────────────────────────────────────────────────╯╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
 Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b then c create · g sessions · a read · b panes · q detach · u web · shift+r refresh · s settings · t rendering · : / ? palette
 === Unicode cleared filter (120x40) ===
-╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ──────────────────────────────────────────────────── ▁   ▄ ─
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ────────────────────────────────────────────────────────────
 │ default                            ≡ │╭ Browse | Conversation ────────────────────────────────────────────── ◇   ⋯───╮
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
@@ -195,7 +195,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b then c create · g sessions · : / ? palette
 Unicode title markers: ('×', '·')
 === ASCII unfiltered Sessions title (120x40) ===
-+ Workspaces -------- * MJOLNIR vX.Y.Z +- Notifications (0) ---------------------------------------------------- -   = -
++ Workspaces -------- * MJOLNIR vX.Y.Z +- Notifications (0) ------------------------------------------------------------
 | default                            = |+ Browse | Conversation ---------------------------------------------- +   .---+
 +--------------------------------------+|                                                                              |
 + Sessions ----------------- -   =   + +|                                                                              |
@@ -236,7 +236,7 @@ Unicode title markers: ('×', '·')
 +--------------------------------------++------------------------------------------------------------------------------+
 Enter open - / search (filter a/b/w/i/d) - Tab pane - . actions | ctrl+b then c create - g sessions - : / ? palette
 === ASCII working filter (120x40) ===
-+ Workspaces -------- * MJOLNIR vX.Y.Z +- Notifications (0) ---------------------------------------------------- -   = -
++ Workspaces -------- * MJOLNIR vX.Y.Z +- Notifications (0) ------------------------------------------------------------
 | default                            = |+ Browse | Conversation ---------------------------------------------- +   .---+
 +--------------------------------------+|                                                                              |
 + Sessions - working x ----- -   =   + +|                                                                              |
@@ -277,7 +277,7 @@ Enter open - / search (filter a/b/w/i/d) - Tab pane - . actions | ctrl+b then c 
 +--------------------------------------++------------------------------------------------------------------------------+
 Enter open - / search (filter a/b/w/i/d) - Tab pane - . actions | ctrl+b then c create - g sessions - : / ? palette
 === ASCII blocked filter at wide size (240x40) ===
-+ Workspaces ------------------------------------------------ * MJOLNIR vX.Y.Z +- Notifications (0) ------------------------------------------------------------------------------------------------------------------------------------ -   = -
++ Workspaces ------------------------------------------------ * MJOLNIR vX.Y.Z +- Notifications (0) --------------------------------------------------------------------------------------------------------------------------------------------
 | default                                                                    = |+ Browse | Conversation ------------------------------------------------------------------------------------------------------------------------------ +   .---+
 +------------------------------------------------------------------------------+|                                                                                                                                                              |
 + Sessions - blocked x --------------------------------------------- -   =   + +|                                                                                                                                                              |
@@ -318,7 +318,7 @@ Enter open - / search (filter a/b/w/i/d) - Tab pane - . actions | ctrl+b then c 
 +------------------------------------------------------------------------------++--------------------------------------------------------------------------------------------------------------------------------------------------------------+
 Enter open - / search (filter a/b/w/i/d) - Tab pane - . actions | ctrl+b then c create - g sessions - a read - b panes - q detach - u web - shift+r refresh - s settings - t rendering - : / ? palette
 === ASCII cleared filter (120x40) ===
-+ Workspaces -------- * MJOLNIR vX.Y.Z +- Notifications (0) ---------------------------------------------------- -   = -
++ Workspaces -------- * MJOLNIR vX.Y.Z +- Notifications (0) ------------------------------------------------------------
 | default                            = |+ Browse | Conversation ---------------------------------------------- +   .---+
 +--------------------------------------+|                                                                              |
 + Sessions ----------------- -   =   + +|                                                                              |
@@ -360,7 +360,7 @@ Enter open - / search (filter a/b/w/i/d) - Tab pane - . actions | ctrl+b then c 
 Enter open - / search (filter a/b/w/i/d) - Tab pane - . actions | ctrl+b then c create - g sessions - : / ? palette
 ASCII title markers: ('x', '-')
 === expanded rows, 80 left (80x40) ===
-─ Notifications (0) ──────────────────────────────────────────────────── ▁   ▄ ─
+─ Notifications (0) ────────────────────────────────────────────────────────────
 ╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮╭ Browse | Conversation ────── ◇   ⋯───╮
 │ default                            ≡ ││                                      │
 ╰──────────────────────────────────────╯│                                      │
@@ -401,7 +401,7 @@ ASCII title markers: ('x', '-')
 ╰──────────────────────────────────────────────────────────────────────────────╯
 Enter open · / search (filter a/b/w/i/d) · Tab pane │ ctrl+b then : / ? palette
 === expanded rows, 80 right (80x40) ===
-─ Notifications (0) ──────────────────────────────────────────────────── ▁   ▄ ─
+─ Notifications (0) ────────────────────────────────────────────────────────────
 ╭ Browse | Conversation ────── ◇   ⋯───╮╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮
 │                                      ││ default                            ≡ │
 │                                      │╰──────────────────────────────────────╯
@@ -442,7 +442,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane │ ctrl+b then : / ? pale
 ╰──────────────────────────────────────────────────────────────────────────────╯
 Enter open · / search (filter a/b/w/i/d) · Tab pane │ ctrl+b then : / ? palette
 === expanded rows, 120 left (120x40) ===
-╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ──────────────────────────────────────────────────── ▁   ▄ ─
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ────────────────────────────────────────────────────────────
 │ default                            ≡ │╭ Browse | Conversation ────────────────────────────────────────────── ◇   ⋯───╮
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
@@ -483,7 +483,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane │ ctrl+b then : / ? pale
 ╰──────────────────────────────────────╯╰──────────────────────────────────────────────────────────────────────────────╯
 Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b then c create · g sessions · : / ? palette
 === expanded rows, 120 right (120x40) ===
-─ Notifications (0) ──────────────────────────────────────────────────── ▁   ▄ ─╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮
+─ Notifications (0) ────────────────────────────────────────────────────────────╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮
 ╭ Browse | Conversation ────────────────────────────────────────────── ◇   ⋯───╮│ default                            ≡ │
 │                                                                              │╰──────────────────────────────────────╯
 │                                                                              │╭ Sessions ───────────────── ▁   ▄   □ ╮
@@ -524,7 +524,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╰──────────────────────────────────────────────────────────────────────────────╯╰──────────────────────────────────────╯
 Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b then c create · g sessions · : / ? palette
 === expanded rows, 180 left (180x40) ===
-╭ Workspaces ──────────────────────────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ──────────────────────────────────────────────────────────────────────────────────────────── ▁   ▄ ─
+╭ Workspaces ──────────────────────────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ────────────────────────────────────────────────────────────────────────────────────────────────────
 │ default                                                ≡ │╭ Browse | Conversation ────────────────────────────────────────────────────────────────────────────────────── ◇   ⋯───╮
 ╰──────────────────────────────────────────────────────────╯│                                                                                                                      │
 ╭ Sessions ───────────────────────────────────── ▁   ▄   □ ╮│                                                                                                                      │
@@ -565,7 +565,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╰──────────────────────────────────────────────────────────╯╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
 Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b then c create · g sessions · a read · b panes · q detach · u web · shift+r refresh · : / ? palette
 === expanded rows, 180 right (180x40) ===
-─ Notifications (0) ──────────────────────────────────────────────────────────────────────────────────────────── ▁   ▄ ─╭ Workspaces ──────────────────────────── ✦ MJOLNIR vX.Y.Z ╮
+─ Notifications (0) ────────────────────────────────────────────────────────────────────────────────────────────────────╭ Workspaces ──────────────────────────── ✦ MJOLNIR vX.Y.Z ╮
 ╭ Browse | Conversation ────────────────────────────────────────────────────────────────────────────────────── ◇   ⋯───╮│ default                                                ≡ │
 │                                                                                                                      │╰──────────────────────────────────────────────────────────╯
 │                                                                                                                      │╭ Sessions ───────────────────────────────────── ▁   ▄   □ ╮
@@ -606,7 +606,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯╰──────────────────────────────────────────────────────────╯
 Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b then c create · g sessions · a read · b panes · q detach · u web · shift+r refresh · : / ? palette
 === minimized rows at 80 columns (80x40) ===
-─ Notifications (0) ──────────────────────────────────────────────────── ▁   ▄ ─
+─ Notifications (0) ────────────────────────────────────────────────────────────
 ╭ Workspaces ──────╮╭ Browse | Conversation ────────────────────────── ◇   ⋯───╮
 │ default ▾      ≡ ││                                                          │
 ╰──────────────────╯│                                                          │
@@ -647,7 +647,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╰──────────────────────────────────────────────────────────────────────────────╯
 Enter open · / search (filter a/b/w/i/d) · Tab pane │ ctrl+b then : / ? palette
 === expanded session row (120x44) ===
-╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ──────────────────────────────────────────────────── ▁   ▄ ─
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ────────────────────────────────────────────────────────────
 │ default                            ≡ │╭ Browse | Conversation ────────────────────────────────────────────── ◇   ⋯───╮
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│                                                                              │
@@ -692,7 +692,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane │ ctrl+b then : / ? pale
 ╰──────────────────────────────────────╯╰──────────────────────────────────────────────────────────────────────────────╯
 Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b then c create · g sessions · : / ? palette
 === Sessions filter sync progress (120x44) ===
-╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ──────────────────────────────────────────────────── ▁   ▄ ─
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ────────────────────────────────────────────────────────────
 │ default                            ≡ │╭ Browse | Conversation ────────────────────────────────────────────── ◇   ⋯───╮
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ S · /quokka · searchi… × ─ ▁   ▄   □ ╮│                                                                              │
@@ -737,7 +737,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╰──────────────────────────────────────╯╰──────────────────────────────────────────────────────────────────────────────╯
 Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b then c create · g sessions · : / ? palette
 === Queued Sessions filter sync (120x44) ===
-╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ──────────────────────────────────────────────────── ▁   ▄ ─
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ────────────────────────────────────────────────────────────
 │ default                            ≡ │╭ Browse | Conversation ────────────────────────────────────────────── ◇   ⋯───╮
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ S · /quokka · searchi… × ─ ▁   ▄   □ ╮│                                                                              │
@@ -782,7 +782,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╰──────────────────────────────────────╯╰──────────────────────────────────────────────────────────────────────────────╯
 Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b then c create · g sessions · : / ? palette
 === Minimized queued Sessions filter sync (120x44) ===
-╭ Workspaces ──────╮─ Notifications (0) ──────────────────────────────────────────────────────────────────────── ▁   ▄ ─
+╭ Workspaces ──────╮─ Notifications (0) ────────────────────────────────────────────────────────────────────────────────
 │ default ▾      ≡ │╭ Browse | Conversation ────────────────────────────────────────────────────────────────── ◇   ⋯───╮
 ╰──────────────────╯│                                                                                                  │
 ╭ S ·  × ▁   ▄   □ ╮│                                                                                                  │
@@ -827,7 +827,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╰──────────────────╯╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b then c create · g sessions · : / ? palette
 === Minimized Sessions filter sync progress (120x44) ===
-╭ Workspaces ──────╮─ Notifications (0) ──────────────────────────────────────────────────────────────────────── ▁   ▄ ─
+╭ Workspaces ──────╮─ Notifications (0) ────────────────────────────────────────────────────────────────────────────────
 │ default ▾      ≡ │╭ Browse | Conversation ────────────────────────────────────────────────────────────────── ◇   ⋯───╮
 ╰──────────────────╯│                                                                                                  │
 ╭ S ·  × ▁   ▄   □ ╮│                                                                                                  │
@@ -872,7 +872,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╰──────────────────╯╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b then c create · g sessions · : / ? palette
 === Minimized Sessions filter sync failure (120x44) ===
-╭ Workspaces ──────╮─ Notifications (0) ──────────────────────────────────────────────────────────────────────── ▁   ▄ ─
+╭ Workspaces ──────╮─ Notifications (0) ────────────────────────────────────────────────────────────────────────────────
 │ default ▾      ≡ │╭ Browse | Conversation ────────────────────────────────────────────────────────────────── ◇   ⋯───╮
 ╰──────────────────╯│                                                                                                  │
 ╭ S ·  × ▁   ▄   □ ╮│                                                                                                  │
@@ -917,7 +917,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╰──────────────────╯╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b then c create · g sessions · : / ? palette
 === Minimized Sessions filter final read (120x44) ===
-╭ Workspaces ──────╮─ Notifications (0) ──────────────────────────────────────────────────────────────────────── ▁   ▄ ─
+╭ Workspaces ──────╮─ Notifications (0) ────────────────────────────────────────────────────────────────────────────────
 │ default ▾      ≡ │╭ Browse | Conversation ────────────────────────────────────────────────────────────────── ◇   ⋯───╮
 ╰──────────────────╯│                                                                                                  │
 ╭ S ·  × ▁   ▄   □ ╮│                                                                                                  │
@@ -962,7 +962,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╰──────────────────╯╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b then c create · g sessions · : / ? palette
 === Minimized Sessions filter final read failure (120x44) ===
-╭ Workspaces ──────╮─ Notifications (0) ──────────────────────────────────────────────────────────────────────── ▁   ▄ ─
+╭ Workspaces ──────╮─ Notifications (0) ────────────────────────────────────────────────────────────────────────────────
 │ default ▾      ≡ │╭ Browse | Conversation ────────────────────────────────────────────────────────────────── ◇   ⋯───╮
 ╰──────────────────╯│                                                                                                  │
 ╭ S ·  × ▁   ▄   □ ╮│                                                                                                  │
@@ -1007,7 +1007,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╰──────────────────╯╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 Conversation search failed: final index read failed
 === minimized session summaries (120x44) ===
-╭ Workspaces ──────╮─ Notifications (0) ──────────────────────────────────────────────────────────────────────── ▁   ▄ ─
+╭ Workspaces ──────╮─ Notifications (0) ────────────────────────────────────────────────────────────────────────────────
 │ default ▾      ≡ │╭ Browse | Conversation ────────────────────────────────────────────────────────────────── ◇   ⋯───╮
 ╰──────────────────╯│                                                                                                  │
 ╭Sessi…─ ▁   ▄   □ ╮│                                                                                                  │
@@ -1052,7 +1052,7 @@ Conversation search failed: final index read failed
 ╰──────────────────╯─ Profiles ▾ ── claude-1 refreshing…, codex-1 refreshing…, codex-2 refreshing… ───────────── ▁   ▄ ─
 / search (filter a/b/w/i/d) · Tab pane │ ctrl+b then c create · g sessions · a read · b panes · q detach · : / ? palette
 === minimized CPU and weekly quota (120x44) ===
-╭ Workspaces ──────╮─ Notifications (0) ──────────────────────────────────────────────────────────────────────── ▁   ▄ ─
+╭ Workspaces ──────╮─ Notifications (0) ────────────────────────────────────────────────────────────────────────────────
 │ default ▾      ≡ │╭ Browse | Conversation ────────────────────────────────────────────────────────────────── ◇   ⋯───╮
 ╰──────────────────╯│                                                                                                  │
 ╭Sessi…─ ▁   ▄   □ ╮│                                                                                                  │
@@ -1097,7 +1097,7 @@ Conversation search failed: final index read failed
 ╰──────────────────╯─ Profiles ▾ ── Anthropic ~63%, codex-1 refreshing…, codex-2 refreshing… ─────────────────── ▁   ▄ ─
 Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b then c create · g sessions · : / ? palette
 === paired weekly and five-hour quota (160x44) ===
-╭ Workspaces ──────╮─ Notifications (0) ──────────────────────────────────────────────────────────────────────────────────────────────────────────────── ▁   ▄ ─
+╭ Workspaces ──────╮─ Notifications (0) ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 │ default ▾      ≡ │╭ Browse | Conversation ────────────────────────────────────────────────────────────────────────────────────────────────────────── ◇   ⋯───╮
 ╰──────────────────╯│                                                                                                                                          │
 ╭Sessi…─ ▁   ▄   □ ╮│                                                                                                                                          │
@@ -1142,7 +1142,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╰──────────────────╯─ Profiles ▾ ── Anthropic ~96%, OpenAI ~82% ──────────────────────────────────────────────────────────────────────────────────────── ▁   ▄ ─
 Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b then c create · g sessions · a read · b panes · q detach · u web · : / ? palette
 === mirror recovery age (120x30) ===
-╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ──────────────────────────────────────────────────── ▁   ▄ ─
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ────────────────────────────────────────────────────────────
 │ default                            ≡ │╭ Browse | Conversation ────────────────────────────────────────────── ◇   ⋯───╮
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│ The session's target failed, so there is no conversation to open.            │
@@ -1173,7 +1173,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 ╰──────────────────────────────────────╯╰──────────────────────────────────────────────────────────────────────────────╯
 Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b then c create · g sessions · : / ? palette
 === mirror recovery dialog (120x30) ===
-╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ──────────────────────────────────────────────────── ▁   ▄ ─
+╭ Workspaces ──────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ────────────────────────────────────────────────────────────
 │ default                            ≡ │╭ Browse | Conversation ────────────────────────────────────────────── ◇   ⋯───╮
 ╰──────────────────────────────────────╯│                                                                              │
 ╭ Sessions ───────────────── ▁   ▄   □ ╮│ The session's target failed, so there is no conversation to open.            │

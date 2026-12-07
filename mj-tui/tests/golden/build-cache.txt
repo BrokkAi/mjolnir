@@ -1,5 +1,5 @@
 === cache budget entered in whole GB (140x30) ===
-╭ Workspaces ───────                                                                                                    ──────────── ▁   ▄ ─
+╭ Workspaces ───────                                                                                                    ────────────────────
 │ default                                                                                                               ────────── ◇   ⋯───╮
 ╰───────────────────  ╭ × Settings ──────────────────────────────────────────────────────────────────────────────────╮                     │
 ╭ Sessions ─────────  │ Settings › Machines › local › Build caches                                                   │                     │
@@ -31,7 +31,7 @@
 Enter open · / searc                                                                                                     : / ? palette
 
 === existing GiB value opens as whole GB (140x30) ===
-╭ Workspaces ───────                                                                                                    ──────────── ▁   ▄ ─
+╭ Workspaces ───────                                                                                                    ────────────────────
 │ default                                                                                                               ────────── ◇   ⋯───╮
 ╰───────────────────  ╭ × Settings ──────────────────────────────────────────────────────────────────────────────────╮                     │
 ╭ Sessions ─────────  │ Settings › Machines › local › Build caches                                                   │                     │
@@ -64,7 +64,7 @@ Enter open · / searc                                                           
 editor value: 107
 
 === unit suffix refused (140x30) ===
-╭ Workspaces ───────                                                                                                    ──────────── ▁   ▄ ─
+╭ Workspaces ───────                                                                                                    ────────────────────
 │ default                                                                                                               ────────── ◇   ⋯───╮
 ╰───────────────────  ╭ × Settings ──────────────────────────────────────────────────────────────────────────────────╮                     │
 ╭ Sessions ─────────  │ Settings › Machines › local › Build caches                                                   │                     │
@@ -97,7 +97,7 @@ Enter open · / searc                                                           
 stored size after rejection: "100GiB"
 
 === zero refused with a default hint (140x30) ===
-╭ Workspaces ───────                                                                                                    ──────────── ▁   ▄ ─
+╭ Workspaces ───────                                                                                                    ────────────────────
 │ default                                                                                                               ────────── ◇   ⋯───╮
 ╰───────────────────  ╭ × Settings ──────────────────────────────────────────────────────────────────────────────────╮                     │
 ╭ Sessions ─────────  │ Settings › Machines › local › Build caches                                                   │                     │
@@ -131,7 +131,7 @@ stored size after rejection: "100GiB"
 saved machine.local: {"kind":"local","build_cache":{"max_total_size":"12GB"}}
 
 === all cache fields remain on the reopened page (140x30) ===
-╭ Workspaces ───────                                                                                                    ──────────── ▁   ▄ ─
+╭ Workspaces ───────                                                                                                    ────────────────────
 │ default                                                                                                               ────────── ◇   ⋯───╮
 ╰───────────────────  ╭ × Settings ──────────────────────────────────────────────────────────────────────────────────╮                     │
 ╭ Sessions ─────────  │ Settings › Machines › local › Build caches                                                   │                     │
@@ -163,7 +163,7 @@ saved machine.local: {"kind":"local","build_cache":{"max_total_size":"12GB"}}
 Settings saved. New
 
 === Use default clears only the optional budget (140x30) ===
-╭ Workspaces ───────                                                                                                    ──────────── ▁   ▄ ─
+╭ Workspaces ───────                                                                                                    ────────────────────
 │ default                                                                                                               ────────── ◇   ⋯───╮
 ╰───────────────────  ╭ × Settings ──────────────────────────────────────────────────────────────────────────────────╮                     │
 ╭ Sessions ─────────  │ Settings › Machines › local › Build caches                                                   │                     │
@@ -196,7 +196,7 @@ Settings saved. New
 budget after Use default: null
 
 === machine scheduler fields (140x30) ===
-╭ Workspaces ───────                                                                                                    ──────────── ▁   ▄ ─
+╭ Workspaces ───────                                                                                                    ────────────────────
 │ default                                                                                                               ────────── ◇   ⋯───╮
 ╰───────────────────  ╭ × Settings ──────────────────────────────────────────────────────────────────────────────────╮                     │
 ╭ Sessions ─────────  │ Settings › Machines › local › Build caches › Compile scheduling                              │                     │
@@ -228,7 +228,7 @@ budget after Use default: null
 Enter open · / searc                                                                                                     : / ? palette
 
 === scheduler values entered (140x30) ===
-╭ Workspaces ───────                                                                                                    ──────────── ▁   ▄ ─
+╭ Workspaces ───────                                                                                                    ────────────────────
 │ default                                                                                                               ────────── ◇   ⋯───╮
 ╰───────────────────  ╭ × Settings ──────────────────────────────────────────────────────────────────────────────────╮                     │
 ╭ Sessions ─────────  │ Settings › Machines › local › Build caches › Compile scheduling                              │                     │
@@ -261,7 +261,7 @@ Enter open · / searc                                                           
 saved scheduler: {"cpus":12,"memory":"6GiB"}
 
 === Build cache Tab reaches Back after its controls (140x30) ===
-╭ Workspaces ───────                                                                                                    ──────────── ▁   ▄ ─
+╭ Workspaces ───────                                                                                                    ────────────────────
 │ default                                                                                                               ────────── ◇   ⋯───╮
 ╰───────────────────  ╭ × Settings ──────────────────────────────────────────────────────────────────────────────────╮                     │
 ╭ Sessions ─────────  │ Settings › Machines › local › Build caches                                                   │                     │
@@ -293,7 +293,7 @@ saved scheduler: {"cpus":12,"memory":"6GiB"}
 Enter open · / searc                                                                                                     : / ? palette
 
 === Build cache Tab reaches Save (140x30) ===
-╭ Workspaces ───────                                                                                                    ──────────── ▁   ▄ ─
+╭ Workspaces ───────                                                                                                    ────────────────────
 │ default                                                                                                               ────────── ◇   ⋯───╮
 ╰───────────────────  ╭ × Settings ──────────────────────────────────────────────────────────────────────────────────╮                     │
 ╭ Sessions ─────────  │ Settings › Machines › local › Build caches                                                   │                     │
@@ -326,7 +326,7 @@ Enter open · / searc                                                           
 Tab-reached Save action: true
 
 === Build cache arrows reach footer (140x30) ===
-╭ Workspaces ───────                                                                                                    ──────────── ▁   ▄ ─
+╭ Workspaces ───────                                                                                                    ────────────────────
 │ default                                                                                                               ────────── ◇   ⋯───╮
 ╰───────────────────  ╭ × Settings ──────────────────────────────────────────────────────────────────────────────────╮                     │
 ╭ Sessions ─────────  │ Settings › Machines › local › Build caches                                                   │                     │
@@ -358,7 +358,7 @@ Tab-reached Save action: true
 Enter open · / searc                                                                                                     : / ? palette
 
 === Up and Enter return from Save to the machine page (140x30) ===
-╭ Workspaces ───────                                                                                                    ──────────── ▁   ▄ ─
+╭ Workspaces ───────                                                                                                    ────────────────────
 │ default                                                                                                               ────────── ◇   ⋯───╮
 ╰───────────────────  ╭ × Settings ──────────────────────────────────────────────────────────────────────────────────╮                     │
 ╭ Sessions ─────────  │ Settings › Machines › local                                                                  │                     │
@@ -390,7 +390,7 @@ Enter open · / searc                                                           
 Enter open · / searc                                                                                                     : / ? palette
 
 === shared storage budget uses GB (140x30) ===
-╭ Workspaces ───────                                                                                                    ──────────── ▁   ▄ ─
+╭ Workspaces ───────                                                                                                    ────────────────────
 │ default                                                                                                               ────────── ◇   ⋯───╮
 ╰───────────────────  ╭ × Settings ──────────────────────────────────────────────────────────────────────────────────╮                     │
 ╭ Sessions ─────────  │ Settings › Machines › local › Build caches                                                   │                     │
@@ -422,7 +422,7 @@ Enter open · / searc                                                           
 Enter open · / searc                                                                                                     : / ? palette
 
 === Build cache summary before keyboard open (160x40) ===
-╭ Workspaces ───────────────────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ─────────────────────────────────────────────────────────────────────────────── ▁   ▄ ─
+╭ Workspaces ───────────────────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ───────────────────────────────────────────────────────────────────────────────────────
 │ default                                                                                                                         ──────────────────── ◇   ⋯───╮
 ╰─────────────────────────────                                                                                                                                 │
 ╭ Sessions ───────────────────  ╭ × Settings ──────────────────────────────────────────────────────────────────────────────────╮                               │
@@ -464,7 +464,7 @@ Enter open · / searc                                                           
 Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b then c create · g sessions · a read · b panes · q detach · u web · : / ? palette
 
 === Build cache opened by keyboard (160x40) ===
-╭ Workspaces ───────────────────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ─────────────────────────────────────────────────────────────────────────────── ▁   ▄ ─
+╭ Workspaces ───────────────────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ───────────────────────────────────────────────────────────────────────────────────────
 │ default                                                                                                                         ──────────────────── ◇   ⋯───╮
 ╰─────────────────────────────                                                                                                                                 │
 ╭ Sessions ───────────────────  ╭ × Settings ──────────────────────────────────────────────────────────────────────────────────╮                               │
@@ -506,7 +506,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b then c create · g sessions · a read · b panes · q detach · u web · : / ? palette
 
 === disabled cache summary after keyboard journey (160x40) ===
-╭ Workspaces ───────────────────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ─────────────────────────────────────────────────────────────────────────────── ▁   ▄ ─
+╭ Workspaces ───────────────────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ───────────────────────────────────────────────────────────────────────────────────────
 │ default                                                                                                                         ──────────────────── ◇   ⋯───╮
 ╰─────────────────────────────                                                                                                                                 │
 ╭ Sessions ───────────────────  ╭ × Settings ──────────────────────────────────────────────────────────────────────────────────╮                               │
@@ -549,7 +549,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 summary contains changed state: true
 
 === Build cache summary before mouse open (160x40) ===
-╭ Workspaces ───────────────────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ─────────────────────────────────────────────────────────────────────────────── ▁   ▄ ─
+╭ Workspaces ───────────────────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ───────────────────────────────────────────────────────────────────────────────────────
 │ default                                                                                                                         ──────────────────── ◇   ⋯───╮
 ╰─────────────────────────────                                                                                                                                 │
 ╭ Sessions ───────────────────  ╭ × Settings ──────────────────────────────────────────────────────────────────────────────────╮                               │
@@ -591,7 +591,7 @@ summary contains changed state: true
 Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b then c create · g sessions · a read · b panes · q detach · u web · : / ? palette
 
 === Build cache opened by mouse (160x40) ===
-╭ Workspaces ───────────────────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ─────────────────────────────────────────────────────────────────────────────── ▁   ▄ ─
+╭ Workspaces ───────────────────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ───────────────────────────────────────────────────────────────────────────────────────
 │ default                                                                                                                         ──────────────────── ◇   ⋯───╮
 ╰─────────────────────────────                                                                                                                                 │
 ╭ Sessions ───────────────────  ╭ × Settings ──────────────────────────────────────────────────────────────────────────────────╮                               │
@@ -633,7 +633,7 @@ Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b th
 Enter open · / search (filter a/b/w/i/d) · Tab pane · . actions │ ctrl+b then c create · g sessions · a read · b panes · q detach · u web · : / ? palette
 
 === disabled cache summary after mouse journey (160x40) ===
-╭ Workspaces ───────────────────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ─────────────────────────────────────────────────────────────────────────────── ▁   ▄ ─
+╭ Workspaces ───────────────────── ✦ MJOLNIR vX.Y.Z ╮─ Notifications (0) ───────────────────────────────────────────────────────────────────────────────────────
 │ default                                                                                                                         ──────────────────── ◇   ⋯───╮
 ╰─────────────────────────────                                                                                                                                 │
 ╭ Sessions ───────────────────  ╭ × Settings ──────────────────────────────────────────────────────────────────────────────────╮                               │
