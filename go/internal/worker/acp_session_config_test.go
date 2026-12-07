@@ -84,7 +84,7 @@ func newACPFeaturesRuntime() *acpFeaturesRuntime {
 }
 
 func (r *acpFeaturesRuntime) startWith(spec LaunchSpec) {
-	go func() { r.done <- Run(spec, r.commands, r.eventQueue) }()
+	go func() { r.done <- Run(spec, r.commands, RuntimeEventSenderFrom(r.eventQueue)) }()
 }
 
 // stop closes the command channel and waits for the runtime to end
@@ -982,7 +982,7 @@ func TestClaudeStartupErrorsAreNotReportedAsModelReplacement(t *testing.T) {
 		events := eventsQueue.receiver()
 		sessionConfigPrompt(commands, "must-not-run")
 		done := make(chan error, 1)
-		go func() { done <- Run(spec, commands, eventsQueue) }()
+		go func() { done <- Run(spec, commands, RuntimeEventSenderFrom(eventsQueue)) }()
 		var runErr error
 		select {
 		case runErr = <-done:

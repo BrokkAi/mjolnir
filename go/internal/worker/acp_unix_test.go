@@ -988,7 +988,7 @@ func TestBridgeLaunchFailureIsReportedBeforeTheRuntimeStops(t *testing.T) {
 		spec := acpTestsSpec(core.HarnessKindKimi, launch.bridge, launch.cwd)
 		spec.ExecutionPolicy = core.ExecutionPolicyUnconstrained
 
-		err := Run(spec, requests, eventsQueue)
+		err := Run(spec, requests, RuntimeEventSenderFrom(eventsQueue))
 		if err == nil {
 			t.Fatalf("launching %s in %s must fail", launch.bridge, launch.cwd)
 		}
@@ -1263,11 +1263,10 @@ for line in sys.stdin:
 	requests := make(chan CommandRequest, 1)
 	close(requests)
 	eventsQueue := newRuntimeEventQueue(64)
-	events := eventsQueue.receiver()
 	wakes := newDispatchWakeChannel()
 	unusedCommands := newCommandChannel(1)
 	shellEventsQueue := newRuntimeEventQueue(1)
-	shells := NewUserShellRegistry(temp, map[string]string{}, shellEventsQueue)
+	shells := NewUserShellRegistry(temp, map[string]string{}, RuntimeEventSenderFrom(shellEventsQueue))
 	coordinatorContext, stopCoordinator := context.WithCancel(context.Background())
 	defer stopCoordinator()
 	coordinator := make(chan error, 1)
@@ -1277,7 +1276,7 @@ for line in sys.stdin:
 				coordinator <- fmt.Errorf("the coordinator panicked: %v", panicked)
 			}
 		}()
-		coordinator <- runRelayCoordinatorWithVerdict(coordinatorContext, relay, events, wakes, unusedCommands, shells, nil, nil, nil)
+		coordinator <- runRelayCoordinatorWithVerdict(coordinatorContext, relay, runtimeEventReceiverFrom(eventsQueue), wakes, unusedCommands, shells, nil, nil, nil)
 	}()
 	runner := acpTestsStartRun(spec, requests, eventsQueue)
 	defer runner.abort()

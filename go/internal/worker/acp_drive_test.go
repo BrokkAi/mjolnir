@@ -42,7 +42,7 @@ func driveBridge(ctx context.Context, transport ByteStreams, spec LaunchSpec, re
 	if err != nil {
 		return nil, err
 	}
-	restart, err := driveWithTerminals(ctx, transport, spec, requests, events, opened, sessionOpen,
+	restart, err := driveWithTerminals(ctx, transport, spec, requests, RuntimeEventSenderFrom(events), opened, sessionOpen,
 		BridgeOwned{terminals: terminals, guardian: guardian})
 	if guardian != nil {
 		guardian.shutdown(context.WithoutCancel(ctx))

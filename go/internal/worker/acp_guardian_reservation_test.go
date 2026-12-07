@@ -40,7 +40,7 @@ func guardianReservationDriver(t *testing.T, endpoint *GuardianEndpoint, events 
 	}
 	return &bridgeDriver{
 		spec:               &spec,
-		events:             events,
+		events:             RuntimeEventSenderFrom(events),
 		bridgeCtx:          context.Background(),
 		taskCtx:            context.Background(),
 		guardian:           guardian,

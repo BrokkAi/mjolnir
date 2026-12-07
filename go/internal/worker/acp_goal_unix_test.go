@@ -326,7 +326,7 @@ func TestStoredGoalsPauseOnReopenAndOnlyResumeOnExplicitIntent(t *testing.T) {
 			requests <- CommandRequestPrompt{RequestID: "queued-work", Prompt: []schema.ContentBlock{acpTestsText("queued work")}}
 		}
 		runtime := make(chan error, 1)
-		go func() { runtime <- Run(spec, requests, eventsQueue) }()
+		go func() { runtime <- Run(spec, requests, RuntimeEventSenderFrom(eventsQueue)) }()
 		if refuseOpen {
 			// Rust reads events until the runtime drops its sender; Run never
 			// closes events, so read until it returns and then drain what it
@@ -647,7 +647,7 @@ func TestGoalControlsWorkDuringPromptsAndPendingResumeWithLargeOutput(t *testing
 			eventsQueue := newRuntimeEventQueue(2)
 			events := eventsQueue.receiver()
 			runtime := make(chan error, 1)
-			go func() { runtime <- Run(spec, requests, eventsQueue) }()
+			go func() { runtime <- Run(spec, requests, RuntimeEventSenderFrom(eventsQueue)) }()
 			next := func() core.RuntimeEvent {
 				event, ok := goalNext(t, events, 10*time.Second)
 				if !ok {
