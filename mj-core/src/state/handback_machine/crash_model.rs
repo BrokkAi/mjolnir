@@ -12,8 +12,10 @@ struct State {
     marker: bool,
     row: bool,
     outbox_pending: bool,
-    parent_accepted: bool,
-    receipt: bool,
+    peer_accepted: Option<u8>,
+    outbox_accepted: Option<u8>,
+    receipt: Option<u8>,
+    receipt_without_peer_reply: bool,
     row_accepted_ordinal: Option<u8>,
     parent_finished_through: u8,
     correction: bool,
@@ -25,6 +27,7 @@ struct State {
     worker_up: bool,
     pending_local_finish: bool,
     peer_inflight: bool,
+    peer_reply: Option<u8>,
     parked: bool,
     // Each crash may happen at most once, and witnesses name its window.
     daemon_crashed: bool,
@@ -40,6 +43,7 @@ enum Action {
     RestartDaemon,
     PeerSend,
     ParentAccept,
+    PeerReply,
     RecordReceipt,
     WorkerCrash,
     RestartWorker,
@@ -50,6 +54,7 @@ enum Action {
 }
 struct CrashModel {
     ignore_row_gate: bool,
+    receipt_from_outbox: bool,
 }
 fn identity() -> SubagentFinishIdentity {
     SubagentFinishIdentity::Turn {
@@ -70,8 +75,10 @@ impl Model for CrashModel {
                 marker: false,
                 row: false,
                 outbox_pending: false,
-                parent_accepted: false,
-                receipt: false,
+                peer_accepted: None,
+                outbox_accepted: None,
+                receipt: None,
+                receipt_without_peer_reply: false,
                 row_accepted_ordinal: None,
                 parent_finished_through: 0,
                 correction: false,
@@ -82,6 +89,7 @@ impl Model for CrashModel {
                 worker_up: true,
                 pending_local_finish: true,
                 peer_inflight: false,
+                peer_reply: None,
                 parked: false,
                 daemon_crashed: false,
                 worker_crashed: false,
@@ -104,10 +112,16 @@ impl Model for CrashModel {
         if s.worker_up && !s.parked && s.pending_local_finish {
             out.push(Action::PeerSend);
         }
-        if s.peer_inflight && !s.parent_accepted {
+        if s.peer_inflight && s.peer_accepted.is_none() {
             out.push(Action::ParentAccept);
         }
-        if s.peer_inflight && s.parent_accepted && !s.receipt {
+        if s.peer_inflight && s.peer_accepted.is_some() && s.peer_reply.is_none() {
+            out.push(Action::PeerReply);
+        }
+        if s.worker_up
+            && s.receipt.is_none()
+            && (s.peer_reply.is_some() || (self.receipt_from_outbox && s.outbox_accepted.is_some()))
+        {
             out.push(Action::RecordReceipt);
         }
         if s.worker_up && !s.worker_crashed && !s.parked {
@@ -125,7 +139,7 @@ impl Model for CrashModel {
         let newest = s
             .row_accepted_ordinal
             .unwrap_or(0)
-            .max(u8::from(s.parent_accepted));
+            .max(s.peer_accepted.unwrap_or(0));
         if newest > s.parent_finished_through {
             out.push(Action::ParentEnd);
         }
@@ -168,23 +182,38 @@ impl Model for CrashModel {
                 n.peer_inflight = true;
             }
             Action::ParentAccept => {
-                n.parent_accepted = true;
+                n.peer_accepted = Some(if !s.correction {
+                    s.outbox_accepted.unwrap_or(1)
+                } else {
+                    1
+                });
             }
+            Action::PeerReply => n.peer_reply = s.peer_accepted,
             Action::RecordReceipt => {
-                let (_, effects) =
-                    peer_finish_step(&PeerFinishState::Submitted, PeerOutcome::Accepted(1));
-                if !effects.contains(&PeerEffect::RecordReceipt(1)) {
+                let ordinal = s.peer_reply.or_else(|| {
+                    self.receipt_from_outbox
+                        .then_some(s.outbox_accepted)
+                        .flatten()
+                })?;
+                let (_, effects) = peer_finish_step(
+                    &PeerFinishState::Submitted,
+                    PeerOutcome::Accepted(u64::from(ordinal)),
+                );
+                if !effects.contains(&PeerEffect::RecordReceipt(u64::from(ordinal))) {
                     return None;
                 }
-                n.receipt = true;
+                n.receipt_without_peer_reply = s.peer_reply != Some(ordinal);
+                n.receipt = Some(ordinal);
                 n.peer_inflight = false;
             }
             Action::WorkerCrash => {
                 n.worker_up = false;
                 n.pending_local_finish = false;
                 n.peer_inflight = false;
+                n.peer_reply = None;
                 n.worker_crashed = true;
-                n.worker_receipt_window = s.peer_inflight && s.parent_accepted && !s.receipt;
+                n.worker_receipt_window =
+                    s.peer_inflight && s.peer_accepted.is_some() && s.receipt.is_none();
                 n.worker_pending_window = s.pending_local_finish;
             }
             Action::RestartWorker => {
@@ -201,7 +230,7 @@ impl Model for CrashModel {
             }
             Action::Settle => {
                 let image = ChildFinishImage {
-                    confirmed_ordinal: s.receipt.then_some(1),
+                    confirmed_ordinal: s.receipt.map(u64::from),
                     unanswered: s.unanswered,
                     peer_possible: true,
                     plain_key: "plain".into(),
@@ -246,18 +275,19 @@ impl Model for CrashModel {
             }
             Action::Deliver => {
                 n.outbox_pending = false;
-                n.row_accepted_ordinal = Some(if s.correction || !s.parent_accepted {
+                let ordinal = if s.correction {
                     2
                 } else {
-                    1
-                });
-                n.parent_accepted = true;
+                    s.peer_accepted.unwrap_or(2)
+                };
+                n.row_accepted_ordinal = Some(ordinal);
+                n.outbox_accepted = Some(ordinal);
             }
             Action::ParentEnd => {
                 n.parent_finished_through = s
                     .row_accepted_ordinal
                     .unwrap_or(0)
-                    .max(u8::from(s.parent_accepted));
+                    .max(s.peer_accepted.unwrap_or(0));
             }
             Action::Park => {
                 let parent_wait = s
@@ -290,8 +320,12 @@ impl Model for CrashModel {
             Property::always("marker_and_row_commit_together", |_, s: &State| {
                 s.marker == s.row
             }),
+            Property::always("receipt_requires_peer_reply", |_, s: &State| {
+                !s.receipt_without_peer_reply
+            }),
             Property::always("receipt_requires_parent_acceptance", |_, s: &State| {
-                !s.receipt || s.parent_accepted
+                s.receipt
+                    .is_none_or(|ordinal| s.peer_accepted == Some(ordinal))
             }),
             Property::always("crash_recovery_settles", |m, s: &State| {
                 !crate::model_check::is_terminal(m, s)
@@ -300,7 +334,7 @@ impl Model for CrashModel {
                         && s.parked
                         && s.marker
                         && s.row
-                        && s.parent_accepted
+                        && (s.peer_accepted.is_some() || s.outbox_accepted.is_some())
                         && !s.outbox_pending)
             }),
             Property::always("crashed_processes_drop_volatile_state", |_, s: &State| {
@@ -331,6 +365,7 @@ fn daemon_and_worker_crashes_recover_from_durable_state() {
     let started = std::time::Instant::now();
     let model = CrashModel {
         ignore_row_gate: false,
+        receipt_from_outbox: false,
     };
     crate::model_check::assert_acyclic(&model);
     let checker = model.checker().spawn_bfs().join();
@@ -347,6 +382,7 @@ fn daemon_and_worker_crashes_recover_from_durable_state() {
 fn park_ignores_authorizing_row_turn_mutant() {
     let checker = CrashModel {
         ignore_row_gate: true,
+        receipt_from_outbox: false,
     }
     .checker()
     .spawn_bfs()
@@ -354,5 +390,20 @@ fn park_ignores_authorizing_row_turn_mutant() {
     println!(
         "{:?}",
         checker.assert_any_discovery("park_waits_for_authorizing_row")
+    );
+}
+
+#[test]
+fn outbox_acceptance_is_used_as_peer_receipt_mutant() {
+    let checker = CrashModel {
+        ignore_row_gate: false,
+        receipt_from_outbox: true,
+    }
+    .checker()
+    .spawn_bfs()
+    .join();
+    println!(
+        "{:?}",
+        checker.assert_any_discovery("receipt_requires_peer_reply")
     );
 }
