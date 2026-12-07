@@ -217,7 +217,9 @@ func parseMinimaxWindows(body []byte) ([]client.QuotaWindow, error) {
 		start   *int64
 		end     *int64
 	}{
-		{"5H", minimaxScope("m3"), row.currentIntervalStatus, row.currentIntervalRemainingPct, row.startTime, row.endTime},
+		// MiniMax's usage rules: M4 (and image and video models) count only
+		// toward the weekly limit; every other model counts toward both.
+		{"5H", minimaxScope("minimax,!m4"), row.currentIntervalStatus, row.currentIntervalRemainingPct, row.startTime, row.endTime},
 		{"Week", nil, row.currentWeeklyStatus, row.currentWeeklyRemainingPct, row.weeklyStartTime, row.weeklyEndTime},
 	} {
 		if window.status == nil || *window.status == 3 {

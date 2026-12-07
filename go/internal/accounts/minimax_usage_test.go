@@ -58,8 +58,14 @@ func TestMinimaxQuotaRealResponseWindowsAndErrors(t *testing.T) {
 	if !windows[0].AppliesToModel("MiniMax-M3.1-Flash") {
 		t.Fatal("the five-hour window applies to M3.1")
 	}
+	if !windows[0].AppliesToModel("MiniMax-M3") {
+		t.Fatal("the five-hour window applies to M3")
+	}
 	if windows[0].AppliesToModel("MiniMax-M4") {
 		t.Fatal("the five-hour window does not apply to M4")
+	}
+	if windows[0].AppliesToModel("m:minimax:MiniMax-M4:v:thinking") {
+		t.Fatal("the five-hour window does not apply to M4 thinking")
 	}
 	if windows[1].DurationSeconds == nil || *windows[1].DurationSeconds != 604800 {
 		t.Fatalf("week duration %v", windows[1].DurationSeconds)
