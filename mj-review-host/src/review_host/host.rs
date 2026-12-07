@@ -140,7 +140,7 @@ impl TurnReviewHost {
         session_id: &str,
         scope: ReviewScope,
     ) -> Result<serde_json::Value, StartRefusal> {
-        self.begin_push_with_base(session_id, scope, false).await
+        self.begin_push_with_base(session_id, scope, true).await
     }
 
     pub async fn begin_push_with_base(

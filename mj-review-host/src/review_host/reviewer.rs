@@ -249,9 +249,12 @@ pub async fn prepare(
                     .iter()
                     .all(|delta| delta.base_commit == delta.head_commit)) =>
         {
-            return Err(StartRefusal(
-                "nothing to review because base == HEAD".into(),
-            ));
+            let message = if repositories.iter().any(|delta| delta.stacked.is_some()) {
+                "nothing to review because base == HEAD; pass base: \"default\" to review against the default branch"
+            } else {
+                "nothing to review because base == HEAD"
+            };
+            return Err(StartRefusal(message.into()));
         }
         Ok(ReviewerOutcome::Delta { repositories }) => repositories,
         other => return Err(StartRefusal(unexpected(other))),

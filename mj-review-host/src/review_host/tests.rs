@@ -4410,7 +4410,7 @@ async fn stacked_empty_push_delta_records_scoped_receipt() {
         let host = host.clone();
         let session = session.clone();
         mj_core::runtime::spawn(async move {
-            host.begin_push(&session, ReviewScope::WorkingDirectory)
+            host.begin_push_with_base(&session, ReviewScope::WorkingDirectory, false)
                 .await
         })
     };
@@ -7799,6 +7799,73 @@ async fn default_base_is_only_sent_to_workers_that_understand_it() {
             .send(Err(anyhow::anyhow!("test capture stopped")))
             .unwrap();
         assert!(request.await.unwrap().is_err());
+        host.shutdown().await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn human_start_uses_default_base_when_worker_supports_it() {
+    for (version, expected) in [(107, false), (108, true)] {
+        let session = session_id(&format!("human-base-{version}"));
+        let mut manager = FakeManager::new(&session).await;
+        publish_relay_protocol(&manager, &session, version).await;
+        let host = TurnReviewHost::spawn_in(
+            manager.control.clone(),
+            push_config(),
+            FakeEnvironment::new(),
+        );
+        let request = {
+            let host = host.clone();
+            let session = session.clone();
+            mj_core::runtime::spawn(async move { host.start(&session).await })
+        };
+        let (_, action, reply) = manager
+            .next_reviewer(|_, action| matches!(action, ReviewerAction::CaptureDelta { .. }))
+            .await;
+        assert!(
+            matches!(action, ReviewerAction::CaptureDelta { default_base, .. } if default_base == expected)
+        );
+        reply
+            .send(Err(anyhow::anyhow!("test capture stopped")))
+            .unwrap();
+        assert!(request.await.unwrap().is_err());
+        host.shutdown().await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn stacked_equal_base_and_head_suggests_default_base() {
+    for stacked in [false, true] {
+        let session = session_id(&format!("equal-base-{stacked}"));
+        let mut manager = FakeManager::new(&session).await;
+        publish_relay_protocol(&manager, &session, 108).await;
+        let host = TurnReviewHost::spawn_in(
+            manager.control.clone(),
+            push_config(),
+            FakeEnvironment::new(),
+        );
+        let request = {
+            let host = host.clone();
+            let session = session.clone();
+            mj_core::runtime::spawn(async move {
+                host.begin_push_with_base(&session, ReviewScope::WorkingDirectory, false)
+                    .await
+            })
+        };
+        let (_, _, reply) = manager
+            .next_reviewer(|_, action| matches!(action, ReviewerAction::CaptureDelta { .. }))
+            .await;
+        let mut delta = push_delta("/workspace/app", "tree");
+        delta.base_commit = delta.head_commit.clone();
+        delta.stacked = stacked.then(|| "a".repeat(40));
+        reply
+            .send(Ok(ReviewerOutcome::Delta {
+                repositories: vec![delta],
+            }))
+            .unwrap();
+        let error = request.await.unwrap().unwrap_err().0;
+        assert_eq!(error.contains("base: \"default\""), stacked);
+        assert!(error.starts_with("nothing to review because base == HEAD"));
         host.shutdown().await.unwrap();
     }
 }

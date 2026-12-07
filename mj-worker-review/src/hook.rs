@@ -162,6 +162,16 @@ is_published_upstream() {
     [ -z "$pu_remaining" ]
   fi
 }
+published_feature_push() {
+  [ "$5" = false ] || return 1
+  pf_local=$(git rev-parse --verify --quiet "$1^{commit}" 2>/dev/null) || return 1
+  case "$2" in
+    *[!0]*)
+      pf_remote=$(git rev-parse --verify --quiet "$2^{commit}" 2>/dev/null) || return 1
+      git merge-base --is-ancestor "$pf_remote" "$pf_local" 2>/dev/null || return 1 ;;
+  esac
+  is_published_upstream "$pf_local" "" "$3" "$4" false
+}
 # Walk first parents, proving each merge is clean and its second parent published.
 clean_upstream_merge_push() {
   cm_local_sha=$1
@@ -227,6 +237,10 @@ if [ "${MJ_REVIEW_GATE:-}" = "1" ]; then
       case "$push_url_id" in ''|*[!0-9a-f]*) exit 1 ;; esac
     fi
     if ! has_review_receipt "$tree" "$push_url_id"; then
+      if published_feature_push "$local_sha" "$remote_sha" "$1" "$2" "$is_default"; then
+        echo "mj: $local_ref is already published on $1; review is not required." >&2
+        continue
+      fi
       if clean_upstream_merge_push "$local_sha" "$tree" "$remote_sha" "$1" "$2" "$is_default" "$push_url_id"; then
         echo "mj: $local_ref cleanly merges reviewed or overridden work with upstream history; review is not required." >&2
         continue
@@ -246,6 +260,9 @@ if [ "${MJ_REVIEW_GATE:-}" = "1" ]; then
       if [ -n "$stacked_refs" ]; then
         echo "mj: $local_ref was reviewed only as a stacked branch against a non-default remote branch or different remote URL; call request_review with base: \"default\" before pushing to $remote_ref on $1." >&2
         exit 1
+      fi
+      if [ "$is_default" = true ] && is_published_upstream "$local_sha" "" "$1" "$2" false; then
+        echo "mj: call request_review with base: \"default\" before pushing to $remote_ref on $1." >&2
       fi
       echo "mj: $local_ref (tree $tree) has not been reviewed." >&2
       echo "mj: call the mj-review request_review tool for the worktree \"$(git rev-parse --show-toplevel)\", wait for the verdict message, then push again." >&2
@@ -441,6 +458,91 @@ mod tests {
         fs::write(root.join(path), contents).unwrap();
         git(root, &["add", "--", path]);
         git(root, &["commit", "-qm", "change a file"]);
+    }
+
+    #[test]
+    fn published_feature_push_requires_matching_remote_and_preserved_destination() {
+        let temp = repository();
+        let root = temp.path().join("checkout");
+        install_pre_push_hook(&SystemGit, &root).unwrap();
+        let base = git(&root, &["rev-parse", "HEAD"]);
+        assert_eq!(push(&root, false, &["HEAD:refs/heads/feature"]).status, 0);
+        commit_file(&root, "code.txt", b"published work\n");
+        let published = git(&root, &["rev-parse", "HEAD"]);
+        assert_eq!(push(&root, false, &["HEAD:refs/heads/staging"]).status, 0);
+        let result = push(&root, true, &["HEAD:refs/heads/feature"]);
+        assert_eq!(
+            result.status,
+            0,
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        assert!(String::from_utf8_lossy(&result.stderr).contains("already published on origin"));
+        let rejected = push(&root, true, &["HEAD:refs/heads/main"]);
+        assert_ne!(rejected.status, 0);
+        assert!(String::from_utf8_lossy(&rejected.stderr).contains("base: \"default\""));
+        git(
+            &root,
+            &["symbolic-ref", "--delete", "refs/remotes/origin/HEAD"],
+        );
+        assert_ne!(push(&root, true, &["HEAD:refs/heads/another"]).status, 0);
+        git(
+            &root,
+            &[
+                "symbolic-ref",
+                "refs/remotes/origin/HEAD",
+                "refs/remotes/origin/main",
+            ],
+        );
+        let other = temp.path().join("other.git");
+        git(
+            temp.path(),
+            &["init", "--bare", "-q", other.to_str().unwrap()],
+        );
+        git(
+            &root,
+            &[
+                "remote",
+                "set-url",
+                "--push",
+                "origin",
+                other.to_str().unwrap(),
+            ],
+        );
+        assert_ne!(push(&root, true, &["HEAD:refs/heads/another"]).status, 0);
+        git(&root, &["config", "--unset", "remote.origin.pushurl"]);
+        git(
+            &root,
+            &["remote", "add", "elsewhere", other.to_str().unwrap()],
+        );
+        git(&root, &["update-ref", "refs/remotes/elsewhere/main", &base]);
+        git(
+            &root,
+            &[
+                "symbolic-ref",
+                "refs/remotes/elsewhere/HEAD",
+                "refs/remotes/elsewhere/main",
+            ],
+        );
+        let output = SystemGit
+            .run(
+                &root,
+                &GitCommand {
+                    arguments: ["push", "elsewhere", "HEAD:refs/heads/another"]
+                        .map(Into::into)
+                        .to_vec(),
+                    stdin: Vec::new(),
+                    env: vec![("MJ_REVIEW_GATE".into(), "1".into())],
+                },
+            )
+            .unwrap();
+        assert_ne!(output.status, 0);
+        git(&root, &["reset", "-q", "--hard", &base]);
+        commit_file(&root, "side.txt", b"different history\n");
+        assert_eq!(push(&root, false, &["HEAD:refs/heads/side"]).status, 0);
+        let rejected = push(&root, true, &["+HEAD:refs/heads/feature"]);
+        assert_ne!(rejected.status, 0);
+        assert_ne!(git(&root, &["rev-parse", "HEAD"]), published);
     }
 
     #[test]
@@ -830,7 +932,9 @@ mod tests {
         merge_upstream(&root);
         accepted_as_a_clean_merge(&push(&root, true, &["HEAD:refs/heads/feature"]));
         rejected_as_unreviewed(&push(&root, true, &["HEAD:refs/heads/main"]));
-        accepted_as_a_clean_merge(&push(&root, true, &["HEAD:refs/heads/second-feature"]));
+        let published = push(&root, true, &["HEAD:refs/heads/second-feature"]);
+        assert_eq!(published.status, 0);
+        assert!(String::from_utf8_lossy(&published.stderr).contains("already published on origin"));
     }
 
     #[test]
