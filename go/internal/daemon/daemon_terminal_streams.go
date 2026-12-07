@@ -315,6 +315,7 @@ func (r *RuntimeState) streamAdoption(ctx context.Context, request client.Recove
 		installEvents <- installEvent{publication: publication, err: err}
 	}()
 	waitingContext, stopWaiting := context.WithCancel(bridges)
+	defer stopWaiting()
 	waitingEvents := make(chan error)
 	bridging.Add(1)
 	go func() {
