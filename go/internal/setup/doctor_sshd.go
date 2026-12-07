@@ -105,7 +105,7 @@ type effectiveSSHDLimits struct {
 // parseEffectiveSSHDLimits reads `maxsessions` and `maxstartups` from
 // `sshd -T` output; nil when either is missing or malformed.
 func parseEffectiveSSHDLimits(text string) *effectiveSSHDLimits {
-	lines := docLines(text)
+	lines := docRustLines(text)
 	// The first line carrying a key decides, even when its value is bad.
 	firstWithPrefix := func(key string) (string, bool) {
 		for _, line := range lines {

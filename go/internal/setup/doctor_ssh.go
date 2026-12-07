@@ -47,7 +47,7 @@ func SSHConnectivity(ssh *core.SshTarget, executor core.CommandExecutor) SshConn
 	output, err := executor.Execute(&command)
 	if err != nil {
 		return SshConnectivityFailed{
-			Detail:          fmt.Sprintf("Could not run `ssh %s true`: %s", destination, errAlternate(err)),
+			Detail:          fmt.Sprintf("Could not run `ssh %s true`: %s", destination, alternate(err)),
 			Remediation:     sshLaunchFailureRemediation(err, ssh),
 			AnsweredNothing: isCommandTimedOut(err),
 		}
@@ -121,7 +121,7 @@ func sshLaunchFailureRemediation(errorArg error, ssh *core.SshTarget) string {
 	if targets.IsMissingCommand(errorArg) {
 		return sshMissingRemediation
 	}
-	return fmt.Sprintf("Run `ssh %s true` by hand and resolve the error it reports: %s", ssh.Destination, errAlternate(errorArg))
+	return fmt.Sprintf("Run `ssh %s true` by hand and resolve the error it reports: %s", ssh.Destination, alternate(errorArg))
 }
 
 // The host answered nothing: it is asleep, behind a down VPN, or the cloud
@@ -356,7 +356,7 @@ func sshPodmanRuntimeCheck(checkID string, title string, ssh *core.SshTarget, im
 		return DoctorCheckFixable(
 			checkID,
 			title,
-			fmt.Sprintf("Disposable run/exec/remove smoke test failed for image %s on %s: %s", image, destination, errAlternate(err)),
+			fmt.Sprintf("Disposable run/exec/remove smoke test failed for image %s on %s: %s", image, destination, alternate(err)),
 			fmt.Sprintf("Fix the configured image or Podman runtime on %s, then run `mj doctor --json --smoke` again.", destination),
 		)
 	}
@@ -433,7 +433,7 @@ type hostLimits struct {
 
 func parseHostLimits(stdout []byte) hostLimits {
 	var limits hostLimits
-	for _, line := range docLines(core.LossyUTF8(stdout)) {
+	for _, line := range docRustLines(core.LossyUTF8(stdout)) {
 		name, value, ok := strings.Cut(line, "=")
 		if !ok {
 			continue
@@ -593,7 +593,7 @@ func storageChecks(config configStatus, executor core.CommandExecutor) []DoctorC
 		if target.Local {
 			measuredHome, measured, err := targets.MeasureLocalStorage(target.LocalStoragePaths, executor)
 			if err != nil {
-				return unmeasured(errAlternate(err), "Check that `df` runs here.")
+				return unmeasured(alternate(err), "Check that `df` runs here.")
 			}
 			home, filesystems = measuredHome, measured
 		} else {
@@ -604,7 +604,7 @@ func storageChecks(config configStatus, executor core.CommandExecutor) []DoctorC
 			output, err := executor.Execute(&probe)
 			switch {
 			case err != nil:
-				return unmeasured(errAlternate(err), "Check that the host is reachable and `df` runs on it.")
+				return unmeasured(alternate(err), "Check that the host is reachable and `df` runs on it.")
 			case output.Status == 0:
 				home, filesystems = core.ParseStorageLines(output.Stdout)
 			// An unreachable host is reported by its access check.
@@ -768,7 +768,7 @@ func sshDockerCheck(id string, ssh *core.SshTarget, image string, executor core.
 
 	preflight, err := targets.VerifySSHDocker(ssh, executor)
 	if err != nil {
-		return DoctorCheckFixable(checkID, title, errAlternate(err), SSHDockerFailureRemediation(destination))
+		return DoctorCheckFixable(checkID, title, alternate(err), SSHDockerFailureRemediation(destination))
 	}
 
 	if smoke {
@@ -787,7 +787,7 @@ func sshDockerCheck(id string, ssh *core.SshTarget, image string, executor core.
 			check = DoctorCheckFixable(
 				checkID,
 				title,
-				fmt.Sprintf("Disposable run/exec/remove smoke test failed for image %s on %s: %s", image, destination, errAlternate(err)),
+				fmt.Sprintf("Disposable run/exec/remove smoke test failed for image %s on %s: %s", image, destination, alternate(err)),
 				fmt.Sprintf("Fix the configured image or Docker runtime on %s, then run `mj doctor --json --smoke` again.", destination),
 			)
 		}
@@ -867,7 +867,7 @@ func sshAppleContainerCheck(id string, ssh *core.SshTarget, image string, execut
 			return DoctorCheckFixable(
 				checkID,
 				title,
-				fmt.Sprintf("Disposable run/exec/remove smoke test failed for image %s on %s: %s", image, destination, errAlternate(err)),
+				fmt.Sprintf("Disposable run/exec/remove smoke test failed for image %s on %s: %s", image, destination, alternate(err)),
 				fmt.Sprintf("Fix the configured image or Apple container runtime on %s, then run `mj doctor --json --smoke` again.", destination),
 			)
 		}
@@ -949,7 +949,7 @@ func sshNitroCheck(config *core.Config, id string, ssh *core.SshTarget, executor
 		} else {
 			remediation = "Fix the host as the message says, or recreate it with `mj ec2 create --runtime nitro`."
 		}
-		return DoctorCheckFixable(checkID, title, errAlternate(err), remediation)
+		return DoctorCheckFixable(checkID, title, alternate(err), remediation)
 	}
 	var crane string
 	switch info := preflight.Info; {
@@ -974,7 +974,7 @@ func sshNitroCheck(config *core.Config, id string, ssh *core.SshTarget, executor
 			return DoctorCheckFixable(
 				checkID,
 				title,
-				fmt.Sprintf("Disposable run/exec/remove smoke test failed for image %s on %s: %s", image, destination, errAlternate(err)),
+				fmt.Sprintf("Disposable run/exec/remove smoke test failed for image %s on %s: %s", image, destination, alternate(err)),
 				fmt.Sprintf("Fix the configured image or the sandbox engine on %s, then run `mj doctor --json --smoke` again.", destination),
 			)
 		}
@@ -1043,7 +1043,7 @@ func podmanFailureDetail(errorArg error) string {
 	if observation, ok := targets.PodmanProbeObservation(errorArg); ok {
 		return observation
 	}
-	return errAlternate(errorArg)
+	return alternate(errorArg)
 }
 
 // Map a Podman preflight failure to its specific remediation, if one applies.
@@ -1060,12 +1060,6 @@ func podmanRemediationMatch(errorArg error) (string, bool) {
 	return postcondition.Remediation(), true
 }
 
-// errAlternate is anyhow's `{error:#}`: the error and its causes, joined by
-// ": ".
-func errAlternate(err error) string {
-	return strings.Join(core.ErrorChain(err), ": ")
-}
-
 // errOuter is anyhow's `{error}`: the outermost message alone.
 func errOuter(err error) string {
 	return core.ErrorChain(err)[0]
@@ -1075,19 +1069,6 @@ func errOuter(err error) string {
 func isCommandTimedOut(err error) bool {
 	var timedOut *core.CommandTimedOut
 	return errors.As(err, &timedOut)
-}
-
-// docLines is Rust's `str::lines`: lines split on `\n`, each without a
-// trailing `\r`, and no empty last line after a final newline.
-func docLines(text string) []string {
-	if text == "" {
-		return nil
-	}
-	lines := strings.Split(strings.TrimSuffix(text, "\n"), "\n")
-	for i, line := range lines {
-		lines[i] = strings.TrimSuffix(line, "\r")
-	}
-	return lines
 }
 
 // parseU64 is `value.parse::<u64>().ok()`: decimal digits with an optional
