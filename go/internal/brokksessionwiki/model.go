@@ -129,3 +129,25 @@ type Session struct {
 	Subagent bool
 	Messages []Message
 }
+
+// NewToolCallMessage is Message::tool_call: a tool message carrying a call
+// before pairing.
+func NewToolCallMessage(ts *time.Time, call ToolCall) Message {
+	return Message{Role: RoleTool, Ts: ts, Tool: &ToolEventPart{Part: ToolPartCall{Call: call}}}
+}
+
+// NewToolResultMessage is Message::tool_result: a tool message carrying a
+// result before pairing.
+func NewToolResultMessage(ts *time.Time, result ToolResult) Message {
+	return Message{Role: RoleTool, Ts: ts, Tool: &ToolEventPart{Part: ToolPartResult{Result: result}}}
+}
+
+// StoreReport is one discovered session store on disk (for `scan`).
+type StoreReport struct {
+	Tool   string
+	Root   string
+	Files  int
+	Bytes  uint64
+	Oldest *time.Time
+	Newest *time.Time
+}

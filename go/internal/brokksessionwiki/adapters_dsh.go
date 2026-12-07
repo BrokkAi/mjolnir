@@ -11,3 +11,14 @@ type Dsh struct {
 func DshInHome(home string) *Dsh {
 	panic("unported: brokk-sessionwiki src/adapters/dsh.rs Dsh::in_home")
 }
+
+// DshDefault is `Dsh::default()`: the histories at their stock location.
+func DshDefault() *Dsh {
+	panic("unported: brokk-sessionwiki src/adapters/dsh.rs Dsh::default")
+}
+
+// DshACPDefault is `Dsh::acp_default()`: the ACP histories at their stock
+// location.
+func DshACPDefault() *Dsh {
+	panic("unported: brokk-sessionwiki src/adapters/dsh.rs Dsh::acp_default")
+}
