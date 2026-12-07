@@ -752,6 +752,20 @@ func (u *SessionManagerUpdates) TryRecv() (SessionManagerUpdate, bool) {
 	return u.PopPending()
 }
 
+// TryRecvDetailed is TryRecv that also tells an empty feed from one whose
+// manager has stopped (Rust's TryRecvError::Empty and Disconnected): closed
+// is true only when no update is pending and the feed will never have another.
+func (u *SessionManagerUpdates) TryRecvDetailed() (update SessionManagerUpdate, ok bool, closed bool) {
+	if update, ok := u.PopPending(); ok {
+		return update, true, false
+	}
+	if _, woken, closed := u.Wake.TryRecv(); !woken {
+		return SessionManagerUpdate{}, false, closed
+	}
+	update, ok = u.PopPending()
+	return update, ok, false
+}
+
 // CoalescedUpdateChannel makes a sender and the feed it publishes to.
 func CoalescedUpdateChannel() (CoalescedUpdateSender, *SessionManagerUpdates) {
 	mailbox := NewUpdateMailbox()
