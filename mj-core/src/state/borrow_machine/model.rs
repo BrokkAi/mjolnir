@@ -45,6 +45,9 @@ enum Mutant {
     RecordReadBeforeAdmission,
     /// ca6fa2a7f: repair fences only the parent.
     RepairIgnoresBorrowers,
+    /// Before 5a6a9028e: a repair started on a borrower fences that session's
+    /// own borrowers (none) instead of the workspace owner's.
+    FenceFromRequester,
     /// b398b2d6a: repair checks the published verdict and holds no barrier.
     VerdictInsteadOfLease,
     /// 95d83357d: the request owns the repair's guards, and a disconnect
@@ -120,6 +123,9 @@ struct Op {
     kind: Edit,
     phase: Phase,
     holds_gate: bool,
+    /// The session the repair was asked for. For a borrower this is not the
+    /// workspace owner.
+    requester: u8,
     targets: [u8; N],
     count: u8,
     cursor: u8,
@@ -523,8 +529,10 @@ impl Borrow {
         }
     }
 
-    fn fence_role(target: usize) -> FenceRole {
-        if target == 0 {
+    /// The session being repaired and the workspace owner keep the original
+    /// refusal texts; the others are sub-agents.
+    fn fence_role(op: &Op, target: usize) -> FenceRole {
+        if target == 0 || target == usize::from(op.requester) {
             FenceRole::Parent
         } else {
             FenceRole::Borrower
@@ -532,7 +540,7 @@ impl Borrow {
     }
 
     fn fence(&self, op: &Op, target: usize) -> Result<FenceKind, FenceRefusal> {
-        let fence = fence_kind(op.recs[target], Self::fence_role(target));
+        let fence = fence_kind(op.recs[target], Self::fence_role(op, target));
         if self.mutant == Mutant::ErroredBorrowerQuiescent
             && matches!(fence, Err(FenceRefusal::NotFenceable(SessionState::Error)))
         {
@@ -682,12 +690,20 @@ impl Model for Borrow {
         // Repair and upload.
         match &w.op {
             None if b.ops > 0 => {
-                if w.adm[0] == Adm::Free
-                    && !w.writer
-                    && (w.readers == 0 || self.mutant == Mutant::NoRegistrationGate)
-                    && w.replacing != Some(0)
-                {
-                    out.push(Action::EditBegin(Edit::Repair, 0));
+                // A repair can be asked for the owner or for a borrower.
+                for requester in 0..N {
+                    let askable = requester == 0
+                        || store.rec[requester].is_some_and(|rec| {
+                            matches!(rec.state, SessionState::Running | SessionState::Parked)
+                        });
+                    if askable
+                        && w.adm[requester] == Adm::Free
+                        && !w.writer
+                        && (w.readers == 0 || self.mutant == Mutant::NoRegistrationGate)
+                        && w.replacing != Some(u8::try_from(requester).unwrap_or(u8::MAX))
+                    {
+                        out.push(Action::EditBegin(Edit::Repair, requester));
+                    }
                 }
                 if self.uploads {
                     for target in 0..N {
@@ -932,16 +948,19 @@ impl Model for Borrow {
             Action::EditBegin(kind, target) => {
                 b.ops -= 1;
                 if kind == Edit::Repair {
-                    w.adm[0] = Adm::Edit;
+                    w.adm[target] = Adm::Edit;
                     w.writer = true;
-                    let parent = store.rec[0]?;
+                    let requested = store.rec[target]?;
                     let mut recs = [None; N];
-                    recs[0] = Some((parent.state, parent.has_target));
+                    recs[target] = Some((requested.state, requested.has_target));
+                    let mut targets = [0; N];
+                    targets[0] = u8::try_from(target).ok()?;
                     w.op = Some(Op {
                         kind,
                         phase: Phase::Locked,
                         holds_gate: true,
-                        targets: [0; N],
+                        requester: u8::try_from(target).ok()?,
+                        targets,
                         count: 1,
                         cursor: 1,
                         recs,
@@ -960,6 +979,7 @@ impl Model for Borrow {
                         kind,
                         phase: Phase::Leasing,
                         holds_gate: false,
+                        requester: u8::try_from(target).ok()?,
                         targets,
                         count: 1,
                         cursor: 0,
@@ -972,13 +992,21 @@ impl Model for Borrow {
             Action::EditEnumerate => {
                 let op = w.op.as_mut()?;
                 let durable = self.durable(store);
-                let mut ids = if self.mutant == Mutant::RepairIgnoresBorrowers {
-                    Vec::new()
-                } else {
-                    borrowers_to_fence(&durable)
+                let requester = usize::from(op.requester);
+                // The workspace owner decides the fence set: its active
+                // borrowers, and the owner itself when it is not the session
+                // being repaired. `FenceFromRequester` asks the requester.
+                let mut ids = match self.mutant {
+                    Mutant::RepairIgnoresBorrowers => Vec::new(),
+                    Mutant::FenceFromRequester if requester != 0 => Vec::new(),
+                    _ => borrowers_to_fence(&durable),
                 };
-                ids.retain(|candidate| candidate != "p");
+                if requester != 0 && self.mutant != Mutant::FenceFromRequester {
+                    ids.push(id(0));
+                }
+                ids.retain(|candidate| *candidate != id(requester));
                 op.targets = [0; N];
+                op.targets[0] = op.requester;
                 op.count = 1;
                 for name in ids {
                     let index = Self::index(&name);
@@ -1203,6 +1231,23 @@ impl Model for Borrow {
                 (1..N).all(|index| {
                     !s.store.rec[index].is_some_and(|rec| rec.state.is_active())
                         || op.enumerated[index]
+                        || index == usize::from(op.requester)
+                })
+            }),
+            // The fence set is the workspace owner and every active sibling,
+            // whichever session the repair was asked for.
+            Property::always("repair_fence_set_is_owner_and_siblings", |_, s: &State| {
+                let Some(op) = &s.world.op else { return true };
+                if op.kind != Edit::Repair
+                    || !matches!(op.phase, Phase::Admitting | Phase::Leasing | Phase::Editing)
+                {
+                    return true;
+                }
+                (0..N).all(|index| {
+                    index == usize::from(op.requester)
+                        || !s.store.rec[index].is_some_and(|rec| rec.state.is_active())
+                        || op.targets[..usize::from(op.count)]
+                            .contains(&u8::try_from(index).unwrap_or(u8::MAX))
                 })
             }),
             Property::always("no_edit_while_registering", |_, s: &State| {
@@ -1301,6 +1346,11 @@ impl Model for Borrow {
                     .as_ref()
                     .is_some_and(|op| op.kind == Edit::Repair && op.phase == Phase::Editing)
             }),
+            Property::sometimes("repair_on_a_borrower_edits", |_, s: &State| {
+                s.world.op.as_ref().is_some_and(|op| {
+                    op.kind == Edit::Repair && op.phase == Phase::Editing && op.requester != 0
+                })
+            }),
             Property::sometimes("repair_leases_a_borrower", |_, s: &State| {
                 s.world.op.as_ref().is_some_and(|op| {
                     op.kind == Edit::Repair
@@ -1346,6 +1396,7 @@ impl Model for Borrow {
             | Mutant::RepairIgnoresBorrowers
             | Mutant::VerdictInsteadOfLease
             | Mutant::GuardsDroppedOnDisconnect => Some(&["repair_fences_checkout"]),
+            Mutant::FenceFromRequester => Some(&["repair_fence_set_is_owner_and_siblings"]),
             Mutant::LeaseMarkerSurvivesCrash => Some(&["no_durable_lease"]),
             Mutant::SplitRegistration => Some(&["provisioning_has_first_prompt"]),
             Mutant::CapCheckedBeforeWrite => Some(&["registration_within_cap"]),
@@ -1460,7 +1511,11 @@ fn borrow_machine_model() {
                 "oracle_registration_refused",
                 "upgrade_registration_refused",
             ],
-            "fence" => &["registration_commits", "repair_edits"],
+            "fence" => &[
+                "registration_commits",
+                "repair_edits",
+                "repair_on_a_borrower_edits",
+            ],
             _ => &[],
         };
         for witness in required {
@@ -1516,6 +1571,11 @@ fn borrow_machine_mutants() {
             Mutant::RepairIgnoresBorrowers,
             Borrow::repair_scenario,
             "repair_fences_checkout",
+        ),
+        (
+            Mutant::FenceFromRequester,
+            Borrow::repair_scenario,
+            "repair_fence_set_is_owner_and_siblings",
         ),
         (
             Mutant::VerdictInsteadOfLease,
