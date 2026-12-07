@@ -40,6 +40,7 @@ struct State {
     parent_told_unanswered: bool,
     processes_alive: bool,
     parked: bool,
+    park_unsafe: bool,
     stale_loaded: bool,
     stale_written: bool,
 }
@@ -76,6 +77,8 @@ enum Mutant {
     CountDiscardedAdvice,
     CancelDropsAccepted,
     DropReceipt,
+    ParkPending,
+    IgnoreParentWait,
 }
 struct HandbackModel {
     eviction: bool,
@@ -140,6 +143,7 @@ impl Model for HandbackModel {
                 parent_told_unanswered: false,
                 processes_alive,
                 parked: false,
+                park_unsafe: false,
                 stale_loaded: false,
                 stale_written: false,
             })
@@ -214,11 +218,7 @@ impl Model for HandbackModel {
                 out.push(Action::CancelParentTurn);
             }
         }
-        if s.marked
-            && (!s.processes_alive || (!s.pending && s.parent_turn_ended))
-            && !s.parked
-            && (!s.peer_inflight || self.mutant == Mutant::NoPeerAdmission)
-        {
+        if !s.parked && (!s.peer_inflight || self.mutant == Mutant::NoPeerAdmission) {
             out.push(Action::Park);
         }
         if self.mutant == Mutant::StaleNotice && s.noticed && !s.marked && !s.stale_loaded {
@@ -458,14 +458,32 @@ impl Model for HandbackModel {
                 }
             }
             Action::Park => {
+                let report = if !s.ended {
+                    ReportFact::NotFinished {
+                        newer_or_active: false,
+                    }
+                } else if !s.marked {
+                    ReportFact::Awaiting
+                } else {
+                    ReportFact::Told
+                };
+                let parent_wait = s.processes_alive && (s.pending || !s.parent_turn_ended);
                 let image = ChildFinishImage {
-                    report_fact: Some(ReportFact::Told),
-                    parent_wait: Some(false),
+                    report_fact: Some(
+                        if self.mutant == Mutant::ParkPending && report == ReportFact::Awaiting {
+                            ReportFact::Told
+                        } else {
+                            report
+                        },
+                    ),
+                    parent_wait: Some(parent_wait && self.mutant != Mutant::IgnoreParentWait),
                     ..Default::default()
                 };
-                if settle_child_step(&image).contains(&ChildEffect::Park) {
-                    n.parked = true;
+                if !settle_child_step(&image).contains(&ChildEffect::Park) {
+                    return None;
                 }
+                n.park_unsafe = !s.marked || parent_wait;
+                n.parked = true;
             }
             Action::LoadStaleNotice => n.stale_loaded = true,
             Action::StaleNoticeWrite => {
@@ -480,9 +498,7 @@ impl Model for HandbackModel {
             Property::always("marker_and_row", |_, s: &State| {
                 s.marked == (s.plain || s.correction)
             }),
-            Property::always("park_after_report", |_, s: &State| {
-                !s.parked || (s.marked && (!s.processes_alive || s.parent_turn_ended))
-            }),
+            Property::always("park_after_report", |_, s: &State| !s.park_unsafe),
             Property::always("park_respects_peer_admission", |_, s: &State| {
                 !s.parked || !s.peer_inflight
             }),
@@ -748,4 +764,29 @@ fn successful_peer_acceptance_drops_receipt_mutant() {
         "{:?}",
         checker.assert_any_discovery("successful_peer_receipt_is_journaled")
     );
+}
+
+#[test]
+fn pending_report_is_treated_as_told_mutant() {
+    let checker = HandbackModel {
+        eviction: false,
+        inspect_defects: false,
+        mutant: Mutant::ParkPending,
+    }
+    .checker()
+    .spawn_bfs()
+    .join();
+    println!("{:?}", checker.assert_any_discovery("park_after_report"));
+}
+#[test]
+fn park_ignores_parent_wait_mutant() {
+    let checker = HandbackModel {
+        eviction: false,
+        inspect_defects: false,
+        mutant: Mutant::IgnoreParentWait,
+    }
+    .checker()
+    .spawn_bfs()
+    .join();
+    println!("{:?}", checker.assert_any_discovery("park_after_report"));
 }
