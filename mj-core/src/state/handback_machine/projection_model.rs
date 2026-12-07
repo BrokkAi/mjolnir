@@ -242,6 +242,26 @@ impl Model for ProjectionModel {
         ]
     }
 }
+// Reuse the same production projection when a process model supplies a lagging view.
+pub(super) fn view_has_finished(newest: u64, answered: u64) -> bool {
+    ProjectionModel {
+        mutant: Mutant::None,
+    }
+    .project(
+        &Image {
+            newest,
+            answered,
+            closing: false,
+            queued: false,
+            failed_delivery: false,
+            reminder: false,
+            retry: false,
+            daemon_predicts_retry: false,
+        },
+        false,
+    )
+    .2
+}
 #[test]
 fn child_projection_properties() {
     let started = std::time::Instant::now();
