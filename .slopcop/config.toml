@@ -2,6 +2,7 @@
 paths = [
   "scripts/release-preflight.mjs",
   "scripts/release-workflow.test.mjs",
+  "scripts/verify-trusted-publishing.mjs",
 ]
 rules = ["codeql.js.angular.unused-dependency"]
 reason = "CodeQL's Angular dependency-injection rule misclassifies plain Node helper and callback parameters that are used in these release scripts."
