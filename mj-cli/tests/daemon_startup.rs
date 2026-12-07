@@ -402,6 +402,7 @@ fn old_store(storage: &common::DaemonStorage) -> std::path::PathBuf {
          PRAGMA writable_schema=RESET;
          ALTER TABLE sessions ADD COLUMN container_cpus TEXT;
          ALTER TABLE sessions ADD COLUMN container_memory TEXT;
+         ALTER TABLE materialized_sessions DROP COLUMN last_command_result_json;
          DELETE FROM schema_migrations WHERE version > 43;
          UPDATE schema_compatibility SET minimum_compatible_version = 43;
          PRAGMA user_version = 43;",

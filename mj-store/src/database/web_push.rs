@@ -1040,6 +1040,7 @@ mod tests {
         push_subscribe_with(&db, subscription.clone()).unwrap();
         super::super::schema::restore_github_v166_schema(&db);
         super::super::schema::restore_pre153_transcript_layout(&db);
+        super::super::schema::restore_pre185_materialized_sessions(&db);
         db.execute_batch(
             "DROP TABLE push_entry_deliveries;
              DROP TABLE push_entries;

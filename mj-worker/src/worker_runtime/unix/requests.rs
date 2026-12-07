@@ -181,7 +181,9 @@ pub(crate) async fn handle_request_with_gate(
     let started = std::time::Instant::now();
     let method = envelope.request.method_name();
     if empty_drain {
-        if relay.read(|relay| relay.is_quiesced()).await {
+        // Read the published gate: a relay write can be stalled for the whole
+        // sync, and an empty hook drain must still answer without the writer.
+        if relay.drain_gate().quiesced {
             return Ok(RelayResponseEnvelope {
                 request_id: envelope.request_id,
                 protocol_version: envelope.protocol_version,
