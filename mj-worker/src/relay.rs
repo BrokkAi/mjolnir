@@ -268,13 +268,13 @@ impl LocalTurnReport {
         self.segment_message_id = None;
     }
 
-    fn last_message(&self) -> Option<String> {
+    fn last_message(&self) -> Option<&str> {
         let text = if self.segment.trim().is_empty() {
             &self.last_segment
         } else {
             &self.segment
         };
-        (!text.trim().is_empty()).then(|| text.clone())
+        (!text.trim().is_empty()).then_some(text.as_str())
     }
 }
 

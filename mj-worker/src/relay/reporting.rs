@@ -360,7 +360,7 @@ impl DurableRelay {
                         mj_core::subagent::report_answers(&handback.command_id, steered)
                     })
             })
-            .map(|handback| handback.message.clone());
+            .map(|handback| handback.message.as_str());
         let last_assistant_message = self.local_turn.last_message();
         let facts = mj_core::state::handback_machine::LocalTurnFacts {
             busy,
@@ -382,8 +382,8 @@ impl DurableRelay {
             start_position,
             completed_ordinal,
             command_id: command_id.to_owned(),
-            handback_message,
-            last_assistant_message,
+            handback_message: handback_message.map(str::to_owned),
+            last_assistant_message: last_assistant_message.map(str::to_owned),
             work_facts: work_facts.unwrap_or_else(|| {
                 mj_core::work_facts::WorkFacts::unavailable(
                     "the worker did not observe this turn's work",
