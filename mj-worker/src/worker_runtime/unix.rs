@@ -481,8 +481,9 @@ impl Drop for SharedSubagentsShutdownGuard {
 }
 
 struct RunningHarness {
-    acp_task: tokio::task::JoinHandle<Result<()>>,
-    event_task: tokio::task::JoinHandle<Result<Option<mj_core::worker_suspend::SuspendRequest>>>,
+    acp_task: mj_core::runtime::JoinHandle<Result<()>>,
+    event_task:
+        mj_core::runtime::JoinHandle<Result<Option<mj_core::worker_suspend::SuspendRequest>>>,
     acp_shutdown: CancellationToken,
     acp_exited: CancellationToken,
     commands: mpsc::Sender<CommandRequest>,
@@ -490,7 +491,7 @@ struct RunningHarness {
     subagent_socket_guard: Option<SharedSubagentsShutdownGuard>,
     util_mcp_guard: Option<super::util_mcp::UtilMcpControllerGuard>,
     _subagents: Option<super::subagents::SubagentEndpoint>,
-    harness_gc: Option<tokio::task::JoinHandle<()>>,
+    harness_gc: Option<mj_core::runtime::JoinHandle<()>>,
     shell_cleanup: tokio_util::task::TaskTracker,
     /// Runtime leases stay in long-lived ACP state so they cover supervisor
     /// replacement gaps as well as the lifetime of any individual supervisor.
@@ -608,10 +609,11 @@ struct PreparedAcpSetup {
 struct StartedBridgeTasks {
     acp_shutdown: Option<CancellationToken>,
     acp_exited: Option<CancellationToken>,
-    acp_task: Option<tokio::task::JoinHandle<Result<()>>>,
-    event_task:
-        Option<tokio::task::JoinHandle<Result<Option<mj_core::worker_suspend::SuspendRequest>>>>,
-    harness_gc: Option<tokio::task::JoinHandle<()>>,
+    acp_task: Option<mj_core::runtime::JoinHandle<Result<()>>>,
+    event_task: Option<
+        mj_core::runtime::JoinHandle<Result<Option<mj_core::worker_suspend::SuspendRequest>>>,
+    >,
+    harness_gc: Option<mj_core::runtime::JoinHandle<()>>,
     commands: Option<mpsc::Sender<CommandRequest>>,
     reviewer: Option<Arc<ReviewCapture>>,
     subagent_socket_guard: Option<SharedSubagentsShutdownGuard>,
@@ -981,27 +983,33 @@ async fn start_bridge(
         subagents,
         shell_cleanup: Some(shell_cleanup),
     };
-    started.acp_task = Some(runtime.spawn(acp::run_with_guardian(
-        acp_spec,
-        commands_rx,
-        events_tx,
-        acp_shutdown,
-        Some(relay.guardian.clone()),
-    )));
-    started.event_task = Some(runtime.spawn(run_relay_coordinator_with_shells(
-        relay,
-        events_rx,
-        dispatch_wakes,
-        commands_tx,
-        user_shells,
-        task_monitors,
-        capture,
-        HarnessStartup::new(),
-        Some(antigravity_refresh),
-        started.subagents.clone(),
-        Some(quiesce_rx),
-        acp_exited,
-    )));
+    started.acp_task = Some(mj_core::runtime::spawn_on(
+        &runtime,
+        acp::run_with_guardian(
+            acp_spec,
+            commands_rx,
+            events_tx,
+            acp_shutdown,
+            Some(relay.guardian.clone()),
+        ),
+    ));
+    started.event_task = Some(mj_core::runtime::spawn_on(
+        &runtime,
+        run_relay_coordinator_with_shells(
+            relay,
+            events_rx,
+            dispatch_wakes,
+            commands_tx,
+            user_shells,
+            task_monitors,
+            capture,
+            HarnessStartup::new(),
+            Some(antigravity_refresh),
+            started.subagents.clone(),
+            Some(quiesce_rx),
+            acp_exited,
+        ),
+    ));
     Ok(started)
 }
 
@@ -2242,7 +2250,7 @@ mod history_tests {
         name: &str,
     ) -> (
         Arc<RelayCell>,
-        tokio::task::JoinHandle<Result<()>>,
+        mj_core::runtime::JoinHandle<Result<()>>,
         tokio::net::unix::OwnedReadHalf,
         tokio::net::unix::OwnedWriteHalf,
         RelayRequestEnvelope,
@@ -2461,7 +2469,7 @@ async fn wait_for_suspend_signal(
 
 async fn finish_accepted_suspend(
     relay: &RelayCell,
-    client_task: tokio::task::JoinHandle<Result<()>>,
+    client_task: mj_core::runtime::JoinHandle<Result<()>>,
     root: PathBuf,
     session_id: String,
     request: mj_core::worker_suspend::SuspendRequest,
@@ -2491,12 +2499,12 @@ async fn finish_accepted_suspend(
 
 async fn finish_signal_shutdown(
     relay: &RelayCell,
-    client_task: tokio::task::JoinHandle<Result<()>>,
+    client_task: mj_core::runtime::JoinHandle<Result<()>>,
     root: PathBuf,
     session_id: String,
     preparation: Option<(
         &CancellationToken,
-        &mut tokio::task::JoinHandle<PreparationOutcome>,
+        &mut mj_core::runtime::JoinHandle<PreparationOutcome>,
     )>,
 ) -> Result<()> {
     let accepted = relay.quiesce_shutdown.close_and_wait().await;
@@ -4564,7 +4572,7 @@ async fn prepare_and_start_harness(
 /// started just before the stop.
 async fn stop_preparation(
     cancel: &CancellationToken,
-    task: &mut tokio::task::JoinHandle<PreparationOutcome>,
+    task: &mut mj_core::runtime::JoinHandle<PreparationOutcome>,
 ) {
     cancel.cancel();
     if let Ok(PreparationOutcome::Started(running)) = task.await {
@@ -8297,7 +8305,7 @@ mod preparation_tests {
         preparation: watch::Receiver<PreparationSnapshot>,
         preparation_cancel: CancellationToken,
     ) -> (
-        tokio::task::JoinHandle<Result<()>>,
+        mj_core::runtime::JoinHandle<Result<()>>,
         TestReader,
         OwnedWriteHalf,
     ) {

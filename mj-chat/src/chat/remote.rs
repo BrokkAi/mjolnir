@@ -375,7 +375,7 @@ pub(super) struct ChatRemoteSupervisor {
     results: Option<RemoteResults>,
     results_tx: tokio::sync::mpsc::UnboundedSender<ChatRemoteResult>,
     attached: std::sync::Arc<std::sync::atomic::AtomicBool>,
-    worker: Option<tokio::task::JoinHandle<()>>,
+    worker: Option<mj_core::runtime::JoinHandle<()>>,
 }
 
 impl ChatRemoteSupervisor {
@@ -461,7 +461,7 @@ impl ChatRemoteSupervisor {
         if !self
             .worker
             .as_ref()
-            .is_some_and(tokio::task::JoinHandle::is_finished)
+            .is_some_and(mj_core::runtime::JoinHandle::is_finished)
         {
             return None;
         }

@@ -4,7 +4,7 @@ pub(crate) const PROXY_INITIAL_INPUT_TIMEOUT: std::time::Duration =
     std::time::Duration::from_secs(30);
 
 pub(crate) async fn stop_peer_and_return(
-    peer: &mut tokio::task::JoinHandle<Result<()>>,
+    peer: &mut mj_core::runtime::JoinHandle<Result<()>>,
     shutdown: &tokio_util::sync::CancellationToken,
     error: anyhow::Error,
     context: &'static str,
@@ -20,7 +20,9 @@ pub(crate) async fn stop_peer_and_return(
     Err(error.context(context))
 }
 
-pub(crate) async fn stop_failed_coordinator<T>(peer: &mut tokio::task::JoinHandle<Result<T>>) {
+pub(crate) async fn stop_failed_coordinator<T: 'static>(
+    peer: &mut mj_core::runtime::JoinHandle<Result<T>>,
+) {
     peer.abort();
     match peer.await {
         Ok(Ok(_)) => {}
@@ -31,7 +33,9 @@ pub(crate) async fn stop_failed_coordinator<T>(peer: &mut tokio::task::JoinHandl
 }
 
 pub(crate) async fn await_coordinator_after_acp(
-    peer: &mut tokio::task::JoinHandle<Result<Option<mj_core::worker_suspend::SuspendRequest>>>,
+    peer: &mut mj_core::runtime::JoinHandle<
+        Result<Option<mj_core::worker_suspend::SuspendRequest>>,
+    >,
     acp_exited: &CancellationToken,
 ) -> Result<Option<mj_core::worker_suspend::SuspendRequest>> {
     acp_exited.cancel();

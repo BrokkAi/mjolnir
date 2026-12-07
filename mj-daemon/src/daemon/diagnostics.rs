@@ -101,7 +101,7 @@ pub(super) struct DaemonProgressMonitor {
     stop: mpsc::Sender<()>,
     stopped: mpsc::Receiver<()>,
     thread: Option<std::thread::JoinHandle<()>>,
-    heartbeat: tokio::task::JoinHandle<()>,
+    heartbeat: mj_core::runtime::JoinHandle<()>,
 }
 
 impl DaemonProgressMonitor {

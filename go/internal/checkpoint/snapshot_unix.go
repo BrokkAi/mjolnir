@@ -9,6 +9,7 @@ import (
 	"errors"
 	"io"
 	"io/fs"
+	"os"
 	"syscall"
 )
 
@@ -20,5 +21,23 @@ func hashFileIdentity(identity io.Writer, metadata fs.FileInfo) error {
 	}
 	identity.Write(snapshotBigEndian64(uint64(stat.Dev)))
 	identity.Write(snapshotBigEndian64(uint64(stat.Ino)))
+	return nil
+}
+
+// openUntrackedFile opens path for reading without following a symlink or
+// waiting on a special file.
+func openUntrackedFile(path string) (*os.File, error) {
+	return os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+}
+
+// hashOpenedFileMode hashes the open file's mode, as Rust's
+// MetadataExt::mode gives it.
+func hashOpenedFileMode(identity io.Writer, opened fs.FileInfo) error {
+	stat, ok := opened.Sys().(*syscall.Stat_t)
+	if !ok {
+		return errors.New("file metadata has no mode")
+	}
+	mode := uint32(stat.Mode)
+	identity.Write([]byte{byte(mode >> 24), byte(mode >> 16), byte(mode >> 8), byte(mode)})
 	return nil
 }

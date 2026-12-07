@@ -173,7 +173,7 @@ fn stop_connection(
     relay: &Arc<RelayCell>,
     credentials: SharedCredentials,
 ) -> (
-    tokio::task::JoinHandle<Result<()>>,
+    mj_core::runtime::JoinHandle<Result<()>>,
     BufReader<UnixStream>,
     mpsc::Receiver<()>,
 ) {
@@ -891,7 +891,7 @@ struct ReloadFixture {
     credentials: SharedCredentials,
     events: mpsc::Sender<RuntimeEvent>,
     wake: mpsc::Sender<()>,
-    coordinator: tokio::task::JoinHandle<Result<()>>,
+    coordinator: mj_core::runtime::JoinHandle<Result<()>>,
 }
 
 impl ReloadFixture {
