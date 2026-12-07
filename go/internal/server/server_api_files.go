@@ -416,7 +416,7 @@ func elicitations(ctx context.Context, state *serverState, r *http.Request) (*Re
 	if err != nil {
 		return nil, err
 	}
-	return JSONResponse(http.StatusOK, v1Elicitations(session.PendingElicitations)), nil
+	return JSONResponse(http.StatusOK, emptyCollection(v1Elicitations(session.PendingElicitations))), nil
 }
 
 // respondElicitation is `POST
