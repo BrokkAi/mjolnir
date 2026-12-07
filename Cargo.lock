@@ -817,7 +817,6 @@ dependencies = [
  "tokio-util",
  "toml",
  "tracing",
- "url",
  "zip",
  "zstd",
 ]
