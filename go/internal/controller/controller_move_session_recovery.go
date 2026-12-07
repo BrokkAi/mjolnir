@@ -104,7 +104,6 @@ func SpawnEC2GrantReconcileBackground(activeOperationIDs map[string]struct{}) {
 	panic("unported: mj-controller/src/controller/move_session/recovery.rs spawn_ec2_grant_reconcile_background")
 }
 
-// unported value: std::sync::atomic::AtomicBool::new(false)
 var moveKeyCleanupRunning atomic.Bool
 
 type moveKeyCleanupGuard struct{}

@@ -131,13 +131,11 @@ type installedWorkerRestart struct {
 }
 
 // A wedged ACP turn is being killed so a checkpoint barrier can be admitted.
-// unported value: WorkerRestartMessages { stop: "stop wedged Mjolnir worker before retrying checkpoint", replace: "replace Mjolnir worker binary before retryi...
-var restartForCheckpoint workerRestartMessages
+var restartForCheckpoint = workerRestartMessages{Stop: "stop wedged Mjolnir worker before retrying checkpoint", Replace: "replace Mjolnir worker binary before retrying checkpoint", Start: "start Mjolnir worker after interrupting a wedged ACP turn", Connect: "connect to Mjolnir worker after restarting it for checkpoint", ProjectMemory: "project memory will not be synchronized after checkpoint worker restart", NativeSession: "wait for ACP session after restarting the worker for checkpoint"}
 
 // A quiet session is being moved onto the worker binary this controller
 // would install.
-// unported value: WorkerRestartMessages { stop: "stop the Mjolnir worker before installing the current binary", replace: "install the current Mjolnir worker b...
-var restartForUpgrade workerRestartMessages
+var restartForUpgrade = workerRestartMessages{Stop: "stop the Mjolnir worker before installing the current binary", Replace: "install the current Mjolnir worker binary", Start: "start Mjolnir worker on the current binary", Connect: "connect to Mjolnir worker after upgrading its binary", ProjectMemory: "project memory will not be synchronized after the worker upgrade", NativeSession: "wait for ACP session after upgrading the worker"}
 
 // What an upgrade attempt found. Nothing here is a failure: a worker that is
 // already current and a session that started working again are both ordinary.
