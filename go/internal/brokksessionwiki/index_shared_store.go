@@ -291,9 +291,3 @@ func indexSharedPending(
 	reportIndexed(tool, total, failed)
 	return nil
 }
-
-// pathExists is Path::exists: it follows symlinks, and any error is false.
-func pathExists(path string) bool {
-	_, err := os.Stat(path)
-	return err == nil
-}
