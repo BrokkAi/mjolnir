@@ -1238,6 +1238,63 @@ async fn repair_judges_the_recorded_failure_not_the_exit_reason_header() {
         .unwrap();
     assert_eq!(last_error, NO_NATIVE_HISTORY);
     assert_eq!(format!("{error:#}"), NO_NATIVE_HISTORY);
+
+    // Bridge stderr in `exit.reason` mentioning an earlier missing-history
+    // error must not reclassify a different recorded startup failure (either
+    // disk exhaustion or another refusal) as missing native history.
+    let reason_with_missing_stderr = format!("ACP bridge stderr:\n{NO_NATIVE_HISTORY}");
+    let (mut controller, error) =
+        observe_worker_that_exits_during_harness_startup(&reason_with_missing_stderr, full_disk)
+            .await;
+    assert!(
+        !super::super::resume::is_missing_native_history_error(&error),
+        "stderr must not reclassify a disk-full startup failure: {error:#}"
+    );
+    controller
+        .settle_repair_failure(LATCH_RELAY_SESSION, error)
+        .unwrap();
+    let last_error = crate::database::load_session_record(LATCH_RELAY_SESSION)
+        .unwrap()
+        .unwrap()
+        .last_error
+        .unwrap();
+    assert!(last_error.contains(full_disk), "{last_error}");
+    assert!(
+        last_error.ends_with("Retry Resume when the target is reachable."),
+        "{last_error}"
+    );
+
+    let other_refusal = "select required ACP execution mode auto: auto mode unavailable";
+    let (mut controller, error) = observe_worker_that_exits_during_harness_startup(
+        &reason_with_missing_stderr,
+        other_refusal,
+    )
+    .await;
+    assert!(
+        !super::super::resume::is_missing_native_history_error(&error),
+        "stderr must not reclassify an unrelated startup refusal: {error:#}"
+    );
+    let error = controller
+        .settle_repair_failure(LATCH_RELAY_SESSION, error)
+        .unwrap();
+    assert!(
+        !super::super::resume::is_missing_native_history_error(&error),
+        "{error:#}"
+    );
+    assert!(
+        error.is::<mj_core::relay::WorkerHarnessStartupFailure>(),
+        "{error:#}"
+    );
+    let last_error = crate::database::load_session_record(LATCH_RELAY_SESSION)
+        .unwrap()
+        .unwrap()
+        .last_error
+        .unwrap();
+    assert!(last_error.contains(other_refusal), "{last_error}");
+    assert!(
+        !last_error.contains("has no native history"),
+        "{last_error}"
+    );
 }
 
 #[cfg(unix)]

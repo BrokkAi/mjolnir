@@ -638,14 +638,24 @@ impl std::fmt::Display for MissingNativeHistoryError {
 impl std::error::Error for MissingNativeHistoryError {}
 
 /// Whether `error` says the harness lost this session's native conversation.
-/// A worker reports it on startup, so it can arrive wrapped in the command or
-/// lifecycle context that carried it here.
+/// When a structured [`mj_core::relay::WorkerHarnessStartupFailure`] is on the
+/// chain, classify from its recorded message alone so lower diagnostic layers
+/// (such as bridge stderr mentioning an earlier failure) cannot reclassify a
+/// different startup error, including disk exhaustion.
 pub(in crate::controller) fn is_missing_native_history_error(error: &anyhow::Error) -> bool {
+    if error.downcast_ref::<MissingNativeHistoryError>().is_some() {
+        return true;
+    }
+    if let Some(failure) = error.downcast_ref::<mj_core::relay::WorkerHarnessStartupFailure>() {
+        return !mj_core::targets::storage::reports_no_space(&failure.message)
+            && failure
+                .message
+                .contains("has no native history for session ");
+    }
     error.chain().any(|cause| {
-        cause.downcast_ref::<MissingNativeHistoryError>().is_some()
-            || cause
-                .to_string()
-                .contains("has no native history for session ")
+        cause
+            .to_string()
+            .contains("has no native history for session ")
     })
 }
 

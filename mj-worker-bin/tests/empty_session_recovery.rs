@@ -662,16 +662,46 @@ for line in sys.stdin:
     });
     std::fs::write(&config, serde_json::to_vec(&launch).unwrap()).unwrap();
 
-    let mut worker = std::process::Command::new(env!("CARGO_BIN_EXE_mj-worker"))
-        .args(["worker", "run", "--root"])
-        .arg(&root)
-        .arg("--config")
-        .arg(&config)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .unwrap();
+    // Stage the worker and control worker so Drop can tear down the whole
+    // process tree (worker + bridge) before `temp` is removed on any exit path.
+    std::fs::create_dir_all(&root).unwrap();
+    std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_mj-worker"), root.join("hel")).unwrap();
+    std::os::unix::fs::symlink(
+        env!("CARGO_BIN_EXE_mj-worker"),
+        mj_targets::targets::control_worker_path(root.to_str().unwrap()),
+    )
+    .unwrap();
+    struct WorkerTreeGuard {
+        child: std::process::Child,
+        root: std::path::PathBuf,
+    }
+    impl Drop for WorkerTreeGuard {
+        fn drop(&mut self) {
+            let stop = mj_targets::targets::stop_worker_daemon_script(
+                self.root.to_str().expect("utf-8 worker root"),
+            );
+            let _ = BoundedProcessExecutor::new(IO_TIMEOUT)
+                .execute(&CommandSpec::new("sh", ["-c", stop.unstaged_script()]));
+            mj_core::subprocess::terminate_process_group(self.child.id() as i32, libc::SIGKILL);
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
+    }
+    use std::os::unix::process::CommandExt;
+    let worker = WorkerTreeGuard {
+        child: std::process::Command::new(env!("CARGO_BIN_EXE_mj-worker"))
+            .args(["worker", "run", "--root"])
+            .arg(&root)
+            .arg("--config")
+            .arg(&config)
+            .process_group(0)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap(),
+        root: root.clone(),
+    };
     let deadline = Instant::now() + IO_TIMEOUT;
     let mut client = loop {
         match std::os::unix::net::UnixStream::connect(root.join("control.sock")) {
@@ -690,8 +720,7 @@ for line in sys.stdin:
     let mut byte = [0_u8; 1];
     let closed = std::io::Read::read(&mut client, &mut byte);
     let record = std::fs::read(root.join(mj_core::relay::WORKER_EXIT_FILE));
-    let _ = worker.kill();
-    let _ = worker.wait();
+    drop(worker);
     assert!(
         matches!(closed, Ok(0))
             || closed
