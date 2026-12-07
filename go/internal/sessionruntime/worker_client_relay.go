@@ -637,7 +637,12 @@ func (c *RelayClient) callLegacyProjectMemory(ctx context.Context, request core.
 	transfer := &projectMemoryTransfer{client: c, id: 0}
 	defer transfer.close()
 	payload, err := transfer.client.Call(ctx, request)
-	transfer.complete()
+	// A call ended by its context is Rust's dropped future: the reply may
+	// still come, so the transfer is closed with the connection (never
+	// completed). Any other end completed the call.
+	if err == nil || ctx.Err() == nil {
+		transfer.complete()
+	}
 	return payload, err
 }
 

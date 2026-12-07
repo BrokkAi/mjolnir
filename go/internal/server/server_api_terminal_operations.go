@@ -47,13 +47,49 @@ import (
 //	/audio/transcription-available => GET transcription_available
 //	/audio/transcribe => POST transcribe_audio [named_body_limit(25 * 1024 * 1024)]
 func terminalOperationRoutes(state *serverState) *Router {
-	panic("unported: mj-server/src/server/api/terminal_operations.rs terminal_operation_routes")
+	return NewRouter().
+		Merge(machinesRoutes()).
+		Merge(setupRoutes()).
+		Merge(repositoriesRoutes()).
+		Merge(streamsRoutes()).
+		Route(http.MethodPost, "/sessions/{id}/interrupt-all", interruptAll).
+		Route(http.MethodPost, "/sessions/{id}/commands", submitSessionCommand).
+		Route(http.MethodPost, "/sessions/{id}/startup-prompts", queueStartupPrompt).
+		Route(http.MethodDelete, "/sessions/{id}/startup-prompts/{command_id}", withdrawStartupPrompt).
+		Route(http.MethodPost, "/sessions/{id}/startup-prompts/outcomes", startupPromptOutcomes).
+		Route(http.MethodPost, "/sessions/{id}/sync", syncSession).
+		Route(http.MethodPost, "/sessions/{id}/elicitations/{elicitation_id}/respond", terminalRespondElicitation).
+		Route(http.MethodPost, "/sessions/{id}/abandoned-prompts", recordAbandonedPrompt).
+		Route(http.MethodPost, "/sessions/lifecycle/start", startSessionLifecycle).
+		Route(http.MethodPost, "/sessions/lifecycle/wait", waitSessionLifecycle).
+		Route(http.MethodPost, "/sessions/{id}/lifecycle/suspend-preflight", terminalSuspendPreflight).
+		Route(http.MethodPost, "/sessions/{id}/lifecycle/suspend", suspendSessionWithConsent).
+		Route(http.MethodPost, "/sessions/{id}/lifecycle/restart", restartSessionWithAck).
+		Route(http.MethodPost, "/sessions/create", startCreateSession).
+		Route(http.MethodPost, "/sessions/{id}/create/wait", waitCreateSession).
+		Route(http.MethodPost, "/sessions/{id}/lifecycle/resume", resumeSession).
+		Route(http.MethodPost, "/sessions/{id}/lifecycle/move", moveSession).
+		Route(http.MethodPost, "/sessions/{id}/move-sources", moveSources).
+		Route(http.MethodPost, "/sessions/{id}/lifecycle/destroy-stopped", destroyStoppedSession).
+		Route(http.MethodPost, "/sessions/{id}/lifecycle/force-destroy", forceDestroySession).
+		Route(http.MethodPost, "/sessions/{id}/lifecycle/cancel", cancelLifecycle).
+		Route(http.MethodPost, "/sessions/{id}/move/cancel", cancelMove).
+		Layer(namedBodyLimit(client.MaxFrameBytes)).
+		Route(http.MethodPost, "/sessions/import", importSession, disableBodyLimit).
+		Route(http.MethodGet, "/audio/transcription-available", transcriptionAvailable).
+		// OpenAI documents a 25 MB transcription upload limit.
+		// https://developers.openai.com/api/docs/guides/speech-to-text
+		Route(http.MethodPost, "/audio/transcribe", transcribeAudio, namedBodyLimit(25*1024*1024)).
+		RouteLayer(terminalAuth)
 }
 
 // terminalAuth requires the loopback credential (requireTerminal) on every
 // terminal operation route.
 func terminalAuth(state *serverState, r *http.Request, next Next) (*Response, error) {
-	panic("unported: mj-server/src/server/api/terminal_operations.rs terminal_auth")
+	if err := requireTerminal(state, r.Header); err != nil {
+		return nil, err
+	}
+	return next(r), nil
 }
 
 // TerminalOperations is what the daemon implements for the terminal. It

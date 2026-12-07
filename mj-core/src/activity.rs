@@ -704,13 +704,225 @@ pub enum WorkerReplacement {
     Other,
 }
 
+/// What an idle verdict is asked for: which harness, which replacement, and
+/// what the caller already knows or tolerates. Every question of the form
+/// "may this worker be replaced, or held for a barrier?" is one
+/// [`idle_for`] call with one of these.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct IdleContext {
+    pub harness: HarnessKind,
+    pub replacement: WorkerReplacement,
+    /// Commands queued behind the caller's barrier cannot start until it
+    /// releases, so a caller that already holds the barrier may tolerate them.
+    pub queued_prompts_tolerated: bool,
+    /// The checkpoint barrier in the facts is the caller's own.
+    pub barrier_is_ours: bool,
+    /// Terminal startup failure: this process never runs a harness, so only
+    /// independently running processes count. Set by the relay state, which
+    /// owns the fact.
+    pub preparation_failed: bool,
+    /// Live monitors the worker owns. A monitor will wake the session.
+    pub active_monitors: usize,
+    /// Private reviewer work the worker has admitted.
+    pub reviewer_admissions: usize,
+}
+
+impl IdleContext {
+    /// The strictest question: queued commands and any barrier count.
+    #[must_use]
+    pub fn new(harness: HarnessKind, replacement: WorkerReplacement) -> Self {
+        Self {
+            harness,
+            replacement,
+            queued_prompts_tolerated: false,
+            barrier_is_ours: false,
+            preparation_failed: false,
+            active_monitors: 0,
+            reviewer_admissions: 0,
+        }
+    }
+
+    /// The caller holds the barrier the facts report.
+    #[must_use]
+    pub fn holding_barrier(mut self) -> Self {
+        self.barrier_is_ours = true;
+        self
+    }
+
+    /// Commands queued behind the caller's barrier do not make the worker busy.
+    #[must_use]
+    pub fn tolerating_queued_prompts(mut self) -> Self {
+        self.queued_prompts_tolerated = true;
+        self
+    }
+
+    /// What the worker itself knows beyond the facts: live monitors and
+    /// admitted reviewer work.
+    #[must_use]
+    pub fn with_worker_admissions(mut self, monitors: usize, reviewers: usize) -> Self {
+        self.active_monitors = monitors;
+        self.reviewer_admissions = reviewers;
+        self
+    }
+
+    /// Whether monitors or reviewer work alone rule the worker out, for a
+    /// caller that confirms a barrier it already holds without asking again
+    /// whether the session is idle.
+    #[must_use]
+    pub fn worker_admissions_block(&self) -> bool {
+        self.active_monitors > 0 || self.reviewer_admissions > 0
+    }
+}
+
+/// One cause that keeps a worker from being idle, named for a log line or a
+/// refusal.
+pub type BusyReason = &'static str;
+
+/// Whether a worker may be replaced or held for a barrier, and if not, every
+/// reason. There is no second list: `Idle` is exactly "no reason".
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum IdleVerdict {
+    Idle,
+    Busy(Vec<BusyReason>),
+}
+
+impl IdleVerdict {
+    #[must_use]
+    pub fn is_idle(&self) -> bool {
+        matches!(self, Self::Idle)
+    }
+
+    /// The reasons, empty when idle.
+    #[must_use]
+    pub fn reasons(&self) -> &[BusyReason] {
+        match self {
+            Self::Idle => &[],
+            Self::Busy(reasons) => reasons,
+        }
+    }
+}
+
+/// The one idle verdict. `now_ms` is the caller's instant; nothing here reads
+/// a clock, so every decision made at one instant agrees.
+#[must_use]
+pub fn idle_for(facts: &ActivityFacts, context: &IdleContext, now_ms: i64) -> IdleVerdict {
+    let mut facts = std::borrow::Cow::Borrowed(facts);
+    if context.queued_prompts_tolerated && facts.queued_commands != 0 {
+        facts.to_mut().queued_commands = 0;
+    }
+    if context.barrier_is_ours && facts.checkpoint_barrier {
+        facts.to_mut().checkpoint_barrier = false;
+    }
+    let facts = &*facts;
+    let mut reasons: Vec<BusyReason> = Vec::new();
+    if context.active_monitors > 0 {
+        reasons.push("a monitor is live");
+    }
+    if context.reviewer_admissions > 0 {
+        reasons.push("reviewer work is admitted");
+    }
+    if context.preparation_failed {
+        // This process can never start its harness. Accepted commands stay in
+        // the journal; independently running processes must still settle.
+        let checks = [
+            (facts.checkpoint_barrier, "a checkpoint barrier is held"),
+            (facts.active_user_shells > 0, "a user shell is open"),
+            (
+                facts.active_agent_terminals > 0,
+                "an agent terminal is open",
+            ),
+            (
+                facts.background_commands > 0,
+                "background commands are running",
+            ),
+            (
+                !facts.tools_in_flight.is_empty(),
+                "a tool call is in flight",
+            ),
+        ];
+        reasons.extend(
+            checks
+                .into_iter()
+                .filter_map(|(blocked, name)| blocked.then_some(name)),
+        );
+        return verdict(reasons);
+    }
+    match quiet_at(facts, now_ms) {
+        Quiet::Yes => {}
+        Quiet::Barrier => reasons.push("a checkpoint barrier is held"),
+        Quiet::No(_) => {
+            if facts.checkpoint_barrier {
+                reasons.push("a checkpoint barrier is held");
+            }
+            let before = reasons.len();
+            reasons.extend(submit_blockers(facts));
+            if facts.background_commands > 0 {
+                reasons.push("background commands are running");
+            }
+            if facts.active_agent_terminals > 0 {
+                reasons.push("an agent terminal is open");
+            }
+            if facts.background_work_known == Some(false) {
+                reasons.push("background work is not known to be settled");
+            }
+            if reasons.len() == before {
+                reasons.push("work is in flight");
+            }
+        }
+    }
+    reasons.extend(replacement_provider_blocker(
+        facts,
+        context.harness,
+        context.replacement,
+    ));
+    verdict(reasons)
+}
+
+/// The barrier an idle reservation submits under its command ID.
+///
+/// A controller that bootstrapped with `BeginCheckpoint` (its legacy-goal
+/// path) repeats that exact command ID to confirm the reservation. The
+/// confirmation must keep the shape the worker already accepted: the same ID
+/// with a different body is a different command. A fresh reservation takes
+/// the shape this protocol allows: only a controller that can carry an
+/// uncertain steer may checkpoint over one.
+#[must_use]
+pub fn reservation_barrier(
+    accepted: Option<&crate::relay::RelayCommand>,
+    protocol_version: u32,
+) -> crate::relay::RelayCommand {
+    match accepted {
+        Some(command @ crate::relay::RelayCommand::BeginCheckpoint { .. }) => command.clone(),
+        _ => crate::relay::RelayCommand::BeginCheckpoint {
+            reason: Some("idle worker replacement".into()),
+            preserves_uncertain_steering: protocol_version
+                >= crate::relay::RELAY_CHECKPOINT_UNCERTAIN_STEERING_PROTOCOL,
+        },
+    }
+}
+
+fn verdict(reasons: Vec<BusyReason>) -> IdleVerdict {
+    if reasons.is_empty() {
+        IdleVerdict::Idle
+    } else {
+        IdleVerdict::Busy(reasons)
+    }
+}
+
+/// [`idle_for`] at the current time, for a caller that has no instant of its
+/// own. Prefer passing the instant of the surrounding decision.
 #[must_use]
 pub fn safe_to_replace_for(
     facts: &ActivityFacts,
     harness: HarnessKind,
     replacement: WorkerReplacement,
 ) -> bool {
-    is_quiet(facts) && replacement_provider_blocker(facts, harness, replacement).is_none()
+    idle_for(
+        facts,
+        &IdleContext::new(harness, replacement),
+        crate::clock::epoch_millis(),
+    )
+    .is_idle()
 }
 
 /// A worker that predates Antigravity task tracking cannot synchronize its inventory.
@@ -764,35 +976,20 @@ pub fn safe_to_move(facts: &ActivityFacts, harness: HarnessKind, _purpose: MoveP
 
 /// What keeps [`safe_to_replace`] false, one name per cause, so a caller that
 /// declines to replace a worker can say why. Empty exactly when
-/// [`safe_to_replace`] is true.
+/// [`safe_to_replace_for`] is true, because both are [`idle_for`].
 #[must_use]
 pub fn replacement_blockers(
     facts: &ActivityFacts,
     harness: HarnessKind,
     replacement: WorkerReplacement,
 ) -> Vec<&'static str> {
-    let mut blockers = Vec::new();
-    if facts.checkpoint_barrier {
-        blockers.push("a checkpoint barrier is held");
-    }
-    if has_work_in_flight(facts) {
-        let before = blockers.len();
-        blockers.extend(submit_blockers(facts));
-        if facts.background_commands > 0 {
-            blockers.push("background commands are running");
-        }
-        if facts.active_agent_terminals > 0 {
-            blockers.push("an agent terminal is open");
-        }
-        if facts.background_work_known == Some(false) {
-            blockers.push("background work is not known to be settled");
-        }
-        if blockers.len() == before {
-            blockers.push("work is in flight");
-        }
-    }
-    blockers.extend(replacement_provider_blocker(facts, harness, replacement));
-    blockers
+    idle_for(
+        facts,
+        &IdleContext::new(harness, replacement),
+        crate::clock::epoch_millis(),
+    )
+    .reasons()
+    .to_vec()
 }
 
 /// Why provider-owned work rules out a routine checkpoint cut, or `None`.

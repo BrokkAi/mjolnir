@@ -143,6 +143,7 @@ pub(super) fn configure_opencode_guardian(
 /// win: it may read, and nothing else. Denied tools are not even offered.
 /// The reviewer's hook denies the rest whatever an earlier per-agent rule
 /// says, since those follow these.
+#[cfg(unix)]
 const REVIEWER_RULES: [Rule; 8] = [
     ("*", "*", "deny"),
     ("read", "*", "allow"),
@@ -161,6 +162,7 @@ const REVIEWER_RULES: [Rule; 8] = [
 /// own plugins stay, since a provider may need one to sign in; the reviewer's
 /// hook is registered after them. A session launched without the guardian's
 /// plugin cannot have a contained reviewer, so that is an error.
+#[cfg(unix)]
 pub(crate) fn opencode_reviewer_environment(
     environment: &BTreeMap<String, String>,
 ) -> Result<BTreeMap<String, String>> {
@@ -308,7 +310,7 @@ pub(super) fn configure_opencode_rules(
     Ok(())
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 

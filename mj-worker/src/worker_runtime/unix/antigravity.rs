@@ -122,7 +122,7 @@ impl AntigravityTaskMonitor {
         }
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(crate) fn set_busy_timeout(&mut self, timeout: std::time::Duration) {
         self.follower.as_mut().unwrap().set_busy_timeout(timeout);
     }
@@ -168,7 +168,7 @@ impl AntigravityTaskMonitor {
         Ok(())
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(crate) async fn refresh_for_idle_reservation(
         &mut self,
         relay: &Arc<RelayCell>,
@@ -280,7 +280,7 @@ impl AntigravityTaskMonitor {
         Ok(())
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(crate) fn in_flight_scan_finished(&self) -> bool {
         self.in_flight
             .as_ref()

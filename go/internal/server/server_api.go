@@ -47,6 +47,8 @@ package server
 
 import (
 	"context"
+	"fmt"
+	"log/slog"
 	"net/http"
 	"time"
 )
@@ -80,9 +82,47 @@ const apiTokenBytes = 32
 // ApiFailureHandoff), then runs work on a goroutine that holds the admission
 // and is not cancelled by the request's context.
 func runAdmittedMutation[T any](ctx context.Context, state *serverState, label string, work func(ctx context.Context) (T, error)) (T, error) {
-	panic("unported: mj-server/src/server/api.rs run_admitted_mutation")
+	var zero T
+	admission, err := state.upgradeGate.EnterUnlessDraining(label)
+	if err != nil {
+		return zero, ApiFailureHandoff()
+	}
+	type outcome struct {
+		value T
+		err   error
+	}
+	done := make(chan outcome, 1)
+	// The work outlives the request: it keeps the request's values, not its
+	// cancellation.
+	workCtx := context.WithoutCancel(ctx)
+	go func() {
+		defer admission.Release()
+		var result outcome
+		defer func() {
+			// A panicking task is the join error Rust's `.context(label)`
+			// reports, not a crashed daemon.
+			if recovered := recover(); recovered != nil {
+				slog.Error("daemon HTTP mutation panicked", "label", label, "panic", recovered)
+				result = outcome{err: fmt.Errorf("%s: task panicked: %v", label, recovered)}
+			}
+			done <- result
+		}()
+		result.value, result.err = work(workCtx)
+		if result.err != nil {
+			slog.Debug("daemon HTTP mutation failed", "label", label, "error", result.err)
+		}
+	}()
+	select {
+	case result := <-done:
+		return result.value, result.err
+	case <-ctx.Done():
+		return zero, ctx.Err()
+	}
 }
 
 func requireTerminal(state *serverState, headers http.Header) error {
-	panic("unported: mj-server/src/server/api.rs require_terminal")
+	if loopbackAuthenticated(state, headers) {
+		return nil
+	}
+	return NewApiFailure(http.StatusForbidden, "terminal authentication is required")
 }

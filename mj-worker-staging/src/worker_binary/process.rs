@@ -636,11 +636,11 @@ pub fn worker_probe_diagnosis(
             let diagnostic = probe.to_string();
             if let Some(failure) = probe.exit.and_then(|exit| exit.harness_startup_failure) {
                 // The worker may have died after accepting the initial relay
-                // connection. Preserve its startup scope with the probe text.
-                error.context(mj_core::relay::WorkerHarnessStartupFailure {
-                    message: diagnostic,
-                    kind: failure.kind,
-                })
+                // connection. Keep the probe text for diagnosis, and put the
+                // failure it recorded, untouched, outermost: its message and
+                // kind are what callers classify, and the exit reason around
+                // it can say something else.
+                error.context(diagnostic).context(failure)
             } else {
                 error.context(diagnostic)
             }

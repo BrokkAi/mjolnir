@@ -4,6 +4,12 @@ package server
 
 import (
 	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"slices"
+	"strconv"
+	"strings"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
@@ -14,7 +20,12 @@ import (
 // IsTurnControlCommand reports whether a relay command is one the turn-control
 // action may carry.
 func IsTurnControlCommand(command core.RelayCommand) bool {
-	panic("unported: mj-server/src/server/actions.rs is_turn_control_command")
+	switch command.(type) {
+	case core.RelayCommandSteer, core.RelayCommandApplyQueuedFor, core.RelayCommandCancelTurnFor,
+		core.RelayCommandCancelTurnTarget, core.RelayCommandResolveSteering:
+		return true
+	}
+	return false
 }
 
 // ControllerAction is the complete set of operations a phone may ask the
@@ -38,13 +49,301 @@ type ControllerAction interface {
 // object whose `action` member names the variant, refusing an unknown member
 // and an unknown or skipped variant as serde does.
 func DecodeControllerAction(data []byte) (ControllerAction, error) {
-	panic("unported: mj-server/src/server/actions.rs ControllerAction::deserialize")
+	members, tag, err := decodeTaggedObject(data, "action", "ControllerAction")
+	if err != nil {
+		return nil, err
+	}
+	decode, ok := controllerActionDecoders[tag]
+	if !ok {
+		return nil, serdeUnknownVariantError(tag, controllerActionTags())
+	}
+	return decode(members)
+}
+
+// controllerActionTags are the variant names serde lists for an unknown one,
+// in declaration order. The skipped `destroy` variant is not among them.
+func controllerActionTags() []string {
+	return []string{
+		"push-subscribe", "push-renew", "push-unsubscribe", "push-test",
+		"dismiss-notification", "set-session-notifications-ignored",
+		"record-operator-activity", "set-operator-away", "turn-control", "new",
+		"rename", "interrupt-turn", "set-config", "set-plan-mode",
+		"change-workspace", "set-container-settings", "restart",
+		"upgrade-container", "interrupt-all", "refresh-quota",
+		"check-availability", "refresh-capacity", "resume", "move", "open",
+		"prompt", "run-shell", "cancel-shell", "suspend", "cancel",
+		"cancel-container-upgrade", "start-review", "remove-queued-prompt",
+		"respond-elicitation",
+	}
+}
+
+// serdeUnknownVariantError is serde's error for an enum tag it does not know.
+func serdeUnknownVariantError(variant string, expected []string) error {
+	quoted := make([]string, len(expected))
+	for i, name := range expected {
+		quoted[i] = "`" + name + "`"
+	}
+	switch len(quoted) {
+	case 1:
+		return fmt.Errorf("unknown variant `%s`, expected %s", variant, quoted[0])
+	case 2:
+		return fmt.Errorf("unknown variant `%s`, expected %s or %s", variant, quoted[0], quoted[1])
+	}
+	return fmt.Errorf("unknown variant `%s`, expected one of %s", variant, strings.Join(quoted, ", "))
+}
+
+// taggedMembers are the members of an internally tagged object other than its
+// tag, as raw JSON.
+type taggedMembers map[string]json.RawMessage
+
+// decodeTaggedObject reads an internally tagged enum value: an object whose
+// tag member names the variant. It returns the other members.
+func decodeTaggedObject(data []byte, tagName, enumName string) (taggedMembers, string, error) {
+	var members map[string]json.RawMessage
+	if err := json.Unmarshal(data, &members); err != nil || members == nil {
+		return nil, "", fmt.Errorf("invalid type: %s, expected internally tagged enum %s", jsonKindDescription(data), enumName)
+	}
+	rawTag, ok := members[tagName]
+	if !ok {
+		return nil, "", fmt.Errorf("missing field `%s`", tagName)
+	}
+	var tag string
+	if err := json.Unmarshal(rawTag, &tag); err != nil {
+		return nil, "", fmt.Errorf("invalid type: %s, expected variant identifier", jsonKindDescription(rawTag))
+	}
+	delete(members, tagName)
+	return members, tag, nil
+}
+
+// jsonKindDescription is serde's `Unexpected` text for a JSON value.
+func jsonKindDescription(data []byte) string {
+	text := strings.TrimSpace(string(data))
+	switch {
+	case text == "null":
+		return "unit value"
+	case text == "true" || text == "false":
+		return "boolean `" + text + "`"
+	case strings.HasPrefix(text, "["):
+		return "sequence"
+	case strings.HasPrefix(text, "{"):
+		return "map"
+	case strings.HasPrefix(text, `"`):
+		var value string
+		if err := json.Unmarshal(data, &value); err == nil {
+			return "string " + strconv.Quote(value)
+		}
+		return "string"
+	case strings.ContainsAny(text, ".eE"):
+		return "floating point `" + text + "`"
+	}
+	return "integer `" + text + "`"
+}
+
+// rest is the members as an object for the variant's own struct decode.
+func (m taggedMembers) rest(taken ...string) ([]byte, error) {
+	remaining := make(map[string]json.RawMessage, len(m))
+	for name, value := range m {
+		if !slices.Contains(taken, name) {
+			remaining[name] = value
+		}
+	}
+	return json.Marshal(remaining)
+}
+
+// decodeActionStruct decodes a variant whose members are all plain.
+func decodeActionStruct[T ControllerAction](members taggedMembers) (ControllerAction, error) {
+	data, err := members.rest()
+	if err != nil {
+		return nil, err
+	}
+	var value T
+	if err := core.SerdeDecodeStruct(data, &value, true); err != nil {
+		return nil, err
+	}
+	return value, nil
+}
+
+// decodeActionWith decodes a variant that has members of an interface type: the
+// named members are read by decode, the others by the struct's own decode, and
+// the variant is rebuilt from both.
+func decodeActionWith[T ControllerAction](members taggedMembers, taken []string, assign func(value *T, taken map[string]json.RawMessage) error) (ControllerAction, error) {
+	data, err := members.rest(taken...)
+	if err != nil {
+		return nil, err
+	}
+	var value T
+	if err := core.SerdeDecodeStruct(data, &value, true); err != nil {
+		return nil, err
+	}
+	extracted := map[string]json.RawMessage{}
+	for _, name := range taken {
+		if raw, ok := members[name]; ok {
+			extracted[name] = raw
+		}
+	}
+	if err := assign(&value, extracted); err != nil {
+		return nil, err
+	}
+	return value, nil
+}
+
+func isJSONNull(raw json.RawMessage) bool { return strings.TrimSpace(string(raw)) == "null" }
+
+var controllerActionDecoders = map[string]func(members taggedMembers) (ControllerAction, error){
+	"push-subscribe":                    decodeActionStruct[ControllerActionPushSubscribe],
+	"push-renew":                        decodeActionStruct[ControllerActionPushRenew],
+	"push-unsubscribe":                  decodeActionStruct[ControllerActionPushUnsubscribe],
+	"push-test":                         decodeActionStruct[ControllerActionPushTest],
+	"set-session-notifications-ignored": decodeActionStruct[ControllerActionSetSessionNotificationsIgnored],
+	"record-operator-activity":          decodeActionStruct[ControllerActionRecordOperatorActivity],
+	"set-operator-away":                 decodeActionStruct[ControllerActionSetOperatorAway],
+	"rename":                            decodeActionStruct[ControllerActionRename],
+	"interrupt-turn":                    decodeActionStruct[ControllerActionInterruptTurn],
+	"set-config":                        decodeActionStruct[ControllerActionSetConfig],
+	"set-plan-mode":                     decodeActionStruct[ControllerActionSetPlanMode],
+	"change-workspace":                  decodeActionStruct[ControllerActionChangeWorkspace],
+	"restart":                           decodeActionStruct[ControllerActionRestart],
+	"upgrade-container":                 decodeActionStruct[ControllerActionUpgradeContainer],
+	"interrupt-all":                     decodeActionStruct[ControllerActionInterruptAll],
+	"refresh-quota":                     decodeActionStruct[ControllerActionRefreshQuota],
+	"check-availability":                decodeActionStruct[ControllerActionCheckAvailability],
+	"refresh-capacity":                  decodeActionStruct[ControllerActionRefreshCapacity],
+	"open":                              decodeActionStruct[ControllerActionOpen],
+	"prompt":                            decodeActionStruct[ControllerActionPrompt],
+	"run-shell":                         decodeActionStruct[ControllerActionRunShell],
+	"cancel-shell":                      decodeActionStruct[ControllerActionCancelShell],
+	"suspend":                           decodeActionStruct[ControllerActionSuspend],
+	"cancel":                            decodeActionStruct[ControllerActionCancel],
+	"cancel-container-upgrade":          decodeActionStruct[ControllerActionCancelContainerUpgrade],
+	"start-review":                      decodeActionStruct[ControllerActionStartReview],
+	"remove-queued-prompt":              decodeActionStruct[ControllerActionRemoveQueuedPrompt],
+	"respond-elicitation":               decodeActionStruct[ControllerActionRespondElicitation],
+	"dismiss-notification": func(members taggedMembers) (ControllerAction, error) {
+		var wire struct {
+			SessionID string          `json:"session_id"`
+			Target    json.RawMessage `json:"target"`
+		}
+		data, err := members.rest()
+		if err != nil {
+			return nil, err
+		}
+		if err := core.SerdeDecodeStruct(data, &wire, true); err != nil {
+			return nil, err
+		}
+		target, err := core.UnmarshalNotificationDismissal(wire.Target)
+		if err != nil {
+			return nil, err
+		}
+		return ControllerActionDismissNotification{SessionID: wire.SessionID, Target: target}, nil
+	},
+	"turn-control": func(members taggedMembers) (ControllerAction, error) {
+		var wire struct {
+			SessionID string          `json:"session_id"`
+			Command   json.RawMessage `json:"command"`
+		}
+		data, err := members.rest()
+		if err != nil {
+			return nil, err
+		}
+		if err := core.SerdeDecodeStruct(data, &wire, true); err != nil {
+			return nil, err
+		}
+		command, err := core.UnmarshalRelayCommandJSON(wire.Command)
+		if err != nil {
+			return nil, err
+		}
+		return ControllerActionTurnControl{SessionID: wire.SessionID, Command: command}, nil
+	},
+	"new": func(members taggedMembers) (ControllerAction, error) {
+		return decodeActionWith(members, []string{"profile_id", "review", "resource_allocation"}, func(value *ControllerActionNew, taken map[string]json.RawMessage) error {
+			if raw, ok := taken["profile_id"]; ok {
+				profileID, err := deserializeNullAsEmpty(raw)
+				if err != nil {
+					return err
+				}
+				value.ProfileID = profileID
+			}
+			if raw, ok := taken["review"]; ok {
+				review, err := deserializeSessionReview(raw)
+				if err != nil {
+					return err
+				}
+				value.Review = review
+			}
+			if raw, ok := taken["resource_allocation"]; ok && !isJSONNull(raw) {
+				allocation, err := core.UnmarshalSessionResourceAllocationJSON(raw)
+				if err != nil {
+					return err
+				}
+				value.ResourceAllocation = &allocation
+			}
+			return nil
+		})
+	},
+	"set-container-settings": func(members taggedMembers) (ControllerAction, error) {
+		return decodeActionWith(members, []string{"resource_allocation"}, func(value *ControllerActionSetContainerSettings, taken map[string]json.RawMessage) error {
+			if raw, ok := taken["resource_allocation"]; ok && !isJSONNull(raw) {
+				allocation, err := core.UnmarshalSessionResourceAllocationJSON(raw)
+				if err != nil {
+					return err
+				}
+				value.ResourceAllocation = &allocation
+			}
+			return nil
+		})
+	},
+	"resume": func(members taggedMembers) (ControllerAction, error) {
+		return decodeActionWith(members, []string{"resource_allocation"}, func(value *ControllerActionResume, taken map[string]json.RawMessage) error {
+			if raw, ok := taken["resource_allocation"]; ok && !isJSONNull(raw) {
+				allocation, err := core.UnmarshalSessionResourceAllocationJSON(raw)
+				if err != nil {
+					return err
+				}
+				value.ResourceAllocation = &allocation
+			}
+			return nil
+		})
+	},
+	"move": func(members taggedMembers) (ControllerAction, error) {
+		return decodeActionWith(members, []string{"request"}, func(value *ControllerActionMove, taken map[string]json.RawMessage) error {
+			raw, ok := taken["request"]
+			if !ok {
+				return errors.New("missing field `request`")
+			}
+			var request core.MoveSessionRequest
+			if err := json.Unmarshal(raw, &request); err != nil {
+				return err
+			}
+			value.Request = &request
+			return nil
+		})
+	},
 }
 
 // controllerActionJSON writes `{"action": tag, ...fields}` for a variant's
 // plain struct.
 func controllerActionJSON(tag string, fields any) ([]byte, error) {
-	panic("unported: mj-server/src/server/actions.rs ControllerAction::serialize")
+	return taggedJSON("action", tag, fields)
+}
+
+// taggedJSON writes serde's internally tagged form: the tag member first,
+// then the variant's own members.
+func taggedJSON(tagName, tag string, fields any) ([]byte, error) {
+	body, err := core.SerdeJSON(fields)
+	if err != nil {
+		return nil, err
+	}
+	head, err := core.SerdeJSON(map[string]string{tagName: tag})
+	if err != nil {
+		return nil, err
+	}
+	if string(body) == "{}" {
+		return head, nil
+	}
+	out := make([]byte, 0, len(head)+len(body))
+	out = append(out, head[:len(head)-1]...)
+	out = append(out, ',')
+	return append(out, body[1:]...), nil
 }
 
 type ControllerActionPushSubscribe struct {
@@ -471,7 +770,7 @@ func (v ControllerActionSuspend) MarshalJSON() ([]byte, error) {
 
 // MarshalJSON fails: the variant is `#[serde(skip)]`.
 func (v ControllerActionDestroy) MarshalJSON() ([]byte, error) {
-	panic("unported: mj-server/src/server/actions.rs ControllerAction::Destroy serialize (skipped variant)")
+	return nil, errors.New("the enum variant ControllerAction::Destroy cannot be serialized")
 }
 func (v ControllerActionCancel) MarshalJSON() ([]byte, error) {
 	type plain ControllerActionCancel
@@ -577,16 +876,31 @@ func (ActionOutcomeFailed) SessionID() *string         { return nil }
 
 func (ActionOutcomeAccepted) rejection() *apiError { return nil }
 func (ActionOutcomeSessionBusy) rejection() *apiError {
-	panic("unported: mj-server/src/server/actions.rs ActionOutcome::rejection")
+	return newApiError(http.StatusConflict, "another operation is already running for this session")
 }
 func (ActionOutcomeNotCancellable) rejection() *apiError {
-	panic("unported: mj-server/src/server/actions.rs ActionOutcome::rejection")
+	return newApiError(http.StatusConflict, "the session has no cancellable operation")
 }
-func (ActionOutcomeRefused) rejection() *apiError {
-	panic("unported: mj-server/src/server/actions.rs ActionOutcome::rejection")
+
+// rejection: a refusal is a precondition the caller can fix, so it answers 4xx
+// with the sentence written for it: 409 for a state that has to change first,
+// 422 for a request naming something unusable.
+func (o ActionOutcomeRefused) rejection() *apiError {
+	status := http.StatusUnprocessableEntity
+	if o.Refusal.Kind() == core.RefusalKindPrecondition {
+		status = http.StatusConflict
+	}
+	var code *string
+	if value, ok := o.Refusal.Code(); ok {
+		code = &value
+	}
+	return newApiError(status, o.Refusal.Message()).withCode(code)
 }
-func (ActionOutcomeFailed) rejection() *apiError {
-	panic("unported: mj-server/src/server/actions.rs ActionOutcome::rejection")
+func (o ActionOutcomeFailed) rejection() *apiError {
+	return newApiError(
+		http.StatusInternalServerError,
+		LifecycleFailureMessage("the controller could not start this action", nil, nil, o.Reference),
+	)
 }
 
 // ControllerRequest is one action with the channel its outcome returns on.
@@ -656,12 +970,39 @@ func (v PreflightResumeUnavailable) MarshalJSON() ([]byte, error) {
 }
 
 func preflightResumeJSON(tag string, fields any) ([]byte, error) {
-	panic("unported: mj-server/src/server/actions.rs PreflightResume::serialize")
+	return taggedJSON("kind", tag, fields)
 }
 
 // DecodePreflightResume decodes the wire form of a PreflightResume.
 func DecodePreflightResume(data []byte) (PreflightResume, error) {
-	panic("unported: mj-server/src/server/actions.rs PreflightResume::deserialize")
+	members, tag, err := decodeTaggedObject(data, "kind", "PreflightResume")
+	if err != nil {
+		return nil, err
+	}
+	rest, err := members.rest()
+	if err != nil {
+		return nil, err
+	}
+	switch tag {
+	case "ready":
+		return PreflightResumeReady{}, nil
+	case "converting-raw-checkout":
+		if _, ok := members["preview"]; !ok {
+			return nil, errors.New("missing field `preview`")
+		}
+		var value PreflightResumeConvertingRawCheckout
+		if err := core.SerdeDecodeStruct(rest, &value, false); err != nil {
+			return nil, err
+		}
+		return value, nil
+	case "unavailable":
+		var value PreflightResumeUnavailable
+		if err := core.SerdeDecodeStruct(rest, &value, false); err != nil {
+			return nil, err
+		}
+		return value, nil
+	}
+	return nil, serdeUnknownVariantError(tag, []string{"ready", "converting-raw-checkout", "unavailable"})
 }
 
 // PreflightFailure is why a preflight failed: the requested bare directory is
@@ -726,25 +1067,91 @@ const turnReviewRemoved = "Per-turn review was removed. Use review.mode \"push\"
 
 // deserializeNullAsEmpty reads a JSON string, or `null` as the empty string.
 func deserializeNullAsEmpty(data []byte) (string, error) {
-	panic("unported: mj-server/src/server/actions.rs deserialize_null_as_empty")
+	if isJSONNull(data) {
+		return "", nil
+	}
+	if err := core.SerdeStringLiteralError(data); err != nil {
+		return "", err
+	}
+	var text string
+	if err := json.Unmarshal(data, &text); err != nil {
+		return "", fmt.Errorf("invalid type: %s, expected a string", jsonKindDescription(data))
+	}
+	return text, nil
 }
 
 // deserializeSessionReview reads the review member of a stored action: a
 // legacy `turn` still loads (as `push`), so an accepted request survives an
 // upgrade.
 func deserializeSessionReview(data []byte) (core.SessionReview, error) {
-	panic("unported: mj-server/src/server/actions.rs deserialize_session_review")
+	if isJSONNull(data) {
+		return nil, nil
+	}
+	switch reviewMode(data) {
+	case "inherit", "off", "turn", "push":
+	default:
+		return nil, errors.New("review.mode must be inherit, off, turn, or push")
+	}
+	return core.UnmarshalSessionReviewJSON(data)
+}
+
+// reviewMode is the `mode` member of a JSON object when it is a string, and ""
+// for anything else (`value.get("mode").and_then(Value::as_str)`).
+func reviewMode(data []byte) string {
+	var object struct {
+		Mode json.RawMessage `json:"mode"`
+	}
+	if err := json.Unmarshal(data, &object); err != nil {
+		return ""
+	}
+	var mode string
+	if err := json.Unmarshal(object.Mode, &mode); err != nil {
+		return ""
+	}
+	return mode
 }
 
 // deserializeAPISessionReview reads the review member of a public request.
 // Public requests accept only current reviewer fields; the durable action
 // reader above still loads an accepted legacy request after an upgrade.
 func deserializeAPISessionReview(data []byte) (core.SessionReview, error) {
-	panic("unported: mj-server/src/server/actions.rs deserialize_api_session_review")
+	if isJSONNull(data) {
+		return nil, nil
+	}
+	mode := reviewMode(data)
+	if mode == "turn" {
+		return nil, errors.New(turnReviewRemoved)
+	}
+	switch mode {
+	case "inherit", "off", "push":
+	default:
+		return nil, errors.New("review.mode must be inherit, off, or push")
+	}
+	var members map[string]json.RawMessage
+	if err := json.Unmarshal(data, &members); err != nil || members == nil {
+		return nil, errors.New("review must be an object")
+	}
+	for key := range members {
+		if key != "mode" && (mode == "off" || key != "reviewers") {
+			return nil, errors.New("review accepts only mode and reviewers")
+		}
+	}
+	return core.UnmarshalSessionReviewJSON(data)
 }
 
 // LifecycleFailureMessage renders only trusted boundary guidance; raw
 // diagnostic chains stay in logs.
 func LifecycleFailureMessage(prefix string, refusal *core.Refusal, reason *sessiontypes.LifecycleFailureReason, reference string) string {
-	panic("unported: mj-server/src/server/actions.rs lifecycle_failure_message")
+	var text string
+	switch {
+	case refusal != nil && reason != nil && *reason == sessiontypes.LifecycleFailureReasonRestartCheckpoint:
+		text = fmt.Sprintf("Environment kept; the worker refused the checkpoint: %s.", refusal.Message())
+	case refusal != nil:
+		text = fmt.Sprintf("%s. Follow this guidance, then retry the action.", refusal.Message())
+	case reason != nil:
+		text = reason.String()
+	default:
+		text = "The lifecycle operation could not finish. Retry the action; if the runtime is unavailable, Resume the session to repair it first."
+	}
+	return fmt.Sprintf("%s: %s Reference %s.", prefix, text, reference)
 }

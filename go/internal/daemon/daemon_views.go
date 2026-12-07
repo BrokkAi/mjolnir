@@ -1,0 +1,931 @@
+// Port of mj-daemon/src/daemon/views.rs.
+
+package daemon
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"maps"
+	"reflect"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/BrokkAi/mjolnir/go/internal/accounts"
+	"github.com/BrokkAi/mjolnir/go/internal/client"
+	"github.com/BrokkAi/mjolnir/go/internal/controller"
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
+	"github.com/BrokkAi/mjolnir/go/internal/store"
+)
+
+// projectionStamps is the stamps of the published reports in the shape the
+// quota telemetry store matches its projections against.
+func projectionStamps(stamps map[string]struct {
+	V0 string
+	V1 uint64
+}) map[string]accounts.ProjectionStamp {
+	converted := make(map[string]accounts.ProjectionStamp, len(stamps))
+	for profile, stamp := range stamps {
+		converted[profile] = accounts.ProjectionStamp{CacheIdentity: stamp.V0, RefreshedAtEpochSeconds: stamp.V1}
+	}
+	return converted
+}
+
+// quotaSnapshotsEqual is Rust's derived equality of the published quota
+// snapshot: an absent set or list and an empty one are the same.
+func quotaSnapshotsEqual(a, b *client.QuotaSnapshot) bool {
+	normalize := func(snapshot client.QuotaSnapshot) client.QuotaSnapshot {
+		if len(snapshot.PreferredProfiles) == 0 {
+			snapshot.PreferredProfiles = nil
+		}
+		if len(snapshot.Probing) == 0 {
+			snapshot.Probing = nil
+		}
+		if len(snapshot.QuotaProjections) == 0 {
+			snapshot.QuotaProjections = nil
+		}
+		if len(snapshot.Reports) == 0 {
+			snapshot.Reports = nil
+		}
+		return snapshot
+	}
+	return reflect.DeepEqual(normalize(*a), normalize(*b))
+}
+
+// Whether an automatic lifecycle has stopped making progress.
+type lifecycleStallProgress interface{ isLifecycleStallProgress() }
+
+type lifecycleStallProgressNotRunning struct{}
+
+// The next possible stall, if the operation currently has a clock.
+type lifecycleStallProgressRunning struct {
+	value *time.Time
+}
+
+type lifecycleStallProgressStalled struct {
+	idle time.Duration
+	// The stages it is in; empty between stages.
+	stages []string
+	// The stalled stream, when a transfer owns the idle clock.
+	stream *string
+	phase  stalledLifecycle
+}
+
+func (lifecycleStallProgressNotRunning) isLifecycleStallProgress() {}
+func (lifecycleStallProgressRunning) isLifecycleStallProgress()    {}
+func (lifecycleStallProgressStalled) isLifecycleStallProgress()    {}
+
+// The lifecycle phase when the stall check asked it to cancel.
+type stalledLifecycle int
+
+const (
+	stalledLifecycleCancelled stalledLifecycle = iota
+	stalledLifecycleAlreadyCancelling
+	stalledLifecycleCommitted
+)
+
+func (r *RuntimeState) sessionGate() *core.RecoveryGate {
+	return r.sessionGateField
+}
+
+func (r *RuntimeState) requestLifecycleCancel(sessionID string, expectedKind *lifecycleKind, expectedMoveOperationID *string) (bool, *string, lifecycleWatch, bool, error) {
+	type accepted struct {
+		restart bool
+		intent  *string
+		pending lifecycleWatch
+	}
+	result, err := func() (*accepted, error) {
+		owner := r.owner()
+		defer r.ownerField.Unlock()
+		durable, hasDurable := durableSessionState(owner.controller(), sessionID)
+		var durablePtr *core.SessionState
+		if hasDurable {
+			durablePtr = &durable
+		}
+		active, ok := owner.lifecycle[sessionID]
+		if !ok {
+			return nil, nil
+		}
+		if expectedKind != nil && *expectedKind != active.kind {
+			if *expectedKind == lifecycleKindMove {
+				return nil, fmt.Errorf("this session has no running Move; its %s was left running", active.kind.label())
+			}
+			return nil, errors.New("this session has no pending container upgrade; its other operation was left running")
+		}
+		if active.kind == lifecycleKindMove && expectedMoveOperationID != nil &&
+			(active.moveOperationID == nil || *active.moveOperationID != *expectedMoveOperationID) {
+			return nil, fmt.Errorf("Move %s is no longer the running Move for session %s; its newer operation was left running", *expectedMoveOperationID, sessionID)
+		}
+		if !active.personMayCancelKind(durablePtr) {
+			label := active.kind.label()
+			if durablePtr != nil && *durablePtr == core.SessionStateStartupCleanup {
+				label = lifecycleKindStartupCleanup.label()
+			}
+			return nil, fmt.Errorf("the %s of %s cannot be cancelled on its own", label, sessionID)
+		}
+		// The control decides: a close that committed first refuses this.
+		if !active.requestCancel(sessionID, "person cancel from dashboard") {
+			if active.control.isCommitted() && (active.kind == lifecycleKindSuspend || active.kind == lifecycleKindRestart) {
+				return nil, fmt.Errorf("stop of %s has begun closing and cannot be cancelled; wait for it to finish", sessionID)
+			}
+			return nil, errors.New("lifecycle operation is no longer cancellable")
+		}
+		restart := active.kind == lifecycleKindRestart || active.kind == lifecycleKindUpgradeContainer
+		if restart {
+			active.phase = lifecyclePhaseCancellingRestart{}
+		}
+		return &accepted{restart: restart, intent: active.restartIntent, pending: active.result}, nil
+	}()
+	if err != nil || result == nil {
+		return false, nil, nil, false, err
+	}
+	r.publishRevision()
+	return result.restart, result.intent, result.pending, true, nil
+}
+
+func (r *RuntimeState) persistRestartCancellation(ctx context.Context, sessionID string, intentID *string, pending lifecycleWatch) error {
+	if intentID == nil {
+		// Cancellation may precede durable admission. Wait for that owner
+		// to reject admission or release its intent before acknowledging.
+		if _, err := runtimeStateWaitLifecycleResult(ctx, pending.Clone()); err != nil {
+			slog.Debug("Restart stopped before cancellation acknowledgment", "session_id", sessionID, "error", err)
+		}
+		r.removeCompletedLifecycle(pending)
+		return nil
+	}
+	intent := *intentID
+	if _, err := blocking(ctx, func() (struct{}, error) {
+		return struct{}{}, store.RequestSessionRestartCancel(sessionID, intent)
+	}); err != nil {
+		return err
+	}
+	if pending.Borrow() == nil {
+		return nil
+	}
+	if _, err := blocking(ctx, func() (struct{}, error) {
+		return struct{}{}, store.RecoverCancelledSessionRestart(sessionID, intent)
+	}); err != nil {
+		return err
+	}
+	withOwner(r, func(owner *runtimeStateOwner) struct{} {
+		if active, ok := owner.lifecycle[sessionID]; ok && active.result.SameChannel(pending) && active.control.cancelAccepted() {
+			delete(owner.lifecycle, sessionID)
+		}
+		return struct{}{}
+	})
+	if err := r.ReloadController(ctx); err != nil {
+		return err
+	}
+	r.publishRevision()
+	return nil
+}
+
+func (r *RuntimeState) CancelLifecycleWithIntent(ctx context.Context, sessionID string) error {
+	return r.cancelSelectedLifecycle(ctx, sessionID, nil, nil)
+}
+
+func (r *RuntimeState) CancelContainerUpgrade(ctx context.Context, sessionID string) error {
+	kind := lifecycleKindUpgradeContainer
+	return r.cancelSelectedLifecycle(ctx, sessionID, &kind, nil)
+}
+
+func (r *RuntimeState) cancelSelectedLifecycle(ctx context.Context, sessionID string, expectedKind *lifecycleKind, expectedMoveOperationID *string) error {
+	restart, intentID, pending, found, err := r.requestLifecycleCancel(sessionID, expectedKind, expectedMoveOperationID)
+	if err != nil {
+		return err
+	}
+	if !found {
+		return fmt.Errorf("no lifecycle operation is running for session %s", sessionID)
+	}
+	if restart {
+		return r.persistRestartCancellation(ctx, sessionID, intentID, pending)
+	}
+	return nil
+}
+
+func (r *RuntimeState) CancelLifecycleIfActive(ctx context.Context, sessionID string) (bool, error) {
+	restart, intentID, pending, found, err := r.requestLifecycleCancel(sessionID, nil, nil)
+	if err != nil {
+		return false, err
+	}
+	if !found {
+		return false, nil
+	}
+	if restart {
+		if err := r.persistRestartCancellation(ctx, sessionID, intentID, pending); err != nil {
+			return false, err
+		}
+	}
+	return true, nil
+}
+
+// Interrupt and join lifecycle owners before closing the session manager
+// and database writer.
+func (r *RuntimeState) cancelAndWaitLifecycles(ctx context.Context) error {
+	type interrupted struct {
+		sessionID   string
+		operationID string
+		kind        lifecycleKind
+		stage       string
+		result      lifecycleWatch
+	}
+	pending := withOwner(r, func(owner *runtimeStateOwner) []interrupted {
+		var pending []interrupted
+		for _, sessionID := range slices.Sorted(maps.Keys(owner.lifecycle)) {
+			active := owner.lifecycle[sessionID]
+			if !active.isRunning() {
+				continue
+			}
+			active.interruptForShutdown()
+			stage := active.kind.label()
+			if labels := active.stageLabels(); len(labels) > 0 {
+				stage = labels[len(labels)-1]
+			}
+			pending = append(pending, interrupted{
+				sessionID:   sessionID,
+				operationID: active.operationID,
+				kind:        active.kind,
+				stage:       stage,
+				result:      active.result.Clone(),
+			})
+		}
+		return pending
+	})
+	joinStarted := time.Now()
+	joinDeadline := joinStarted.Add(time.Second)
+	// Launch cancellation is followed by independent, bounded teardown.
+	// Join that owner before closing the store it must settle.
+	startupCleanupDeadline := joinStarted.Add(controller.FailedStartupCleanupTimeout + time.Second)
+	for _, operation := range pending {
+		deadline := joinDeadline
+		switch operation.kind {
+		case lifecycleKindCreate, lifecycleKindResume, lifecycleKindRestart, lifecycleKindStartupCleanup:
+			deadline = startupCleanupDeadline
+		case lifecycleKindUpgradeContainer:
+			deadline = joinStarted.Add(2 * time.Second)
+		}
+		r.interruptOperation(operation.sessionID, operation.operationID)
+		joinCtx, cancelJoin := context.WithDeadline(ctx, deadline)
+		var joinErr error
+		for operation.result.BorrowAndUpdate() == nil {
+			if err := operation.result.Changed(joinCtx); err != nil {
+				joinErr = err
+				break
+			}
+		}
+		cancelJoin()
+		switch {
+		case joinErr == nil:
+		case errors.Is(joinErr, context.DeadlineExceeded):
+			return fmt.Errorf("timed out cancelling lifecycle owner for session %s while %s", operation.sessionID, operation.stage)
+		case errors.Is(joinErr, context.Canceled) && ctx.Err() != nil:
+			return ctx.Err()
+		default:
+			return fmt.Errorf("lifecycle owner stopped without a result for session %s: %w", operation.sessionID, joinErr)
+		}
+	}
+	return nil
+}
+
+// Every lifecycle operation running now.
+//
+// The dashboard receives these through a watch channel built by its own
+// poller, which the phone server does not have; rather than plumb that
+// channel through the session-manager handle, the phone loop reads the
+// same state directly. The read is a mutex acquisition over a small map,
+// and it happens once per published snapshot, so it never blocks the
+// loop the way an await on the async snapshot path would.
+func (r *RuntimeState) ActiveLifecycles() []client.RuntimeLifecycleView {
+	return withOwner(r, runtimeStateActiveLifecyclesWith)
+}
+
+// Project records and ownership from the same transition boundary.
+// Rust: `RuntimeState::active_lifecycles_with`.
+func runtimeStateActiveLifecyclesWith(owner *runtimeStateOwner) []client.RuntimeLifecycleView {
+	ctrl := owner.controller()
+	var views []client.RuntimeLifecycleView
+	for _, sessionID := range slices.Sorted(maps.Keys(owner.lifecycle)) {
+		active := owner.lifecycle[sessionID]
+		if !active.isVisible() {
+			continue
+		}
+		var durablePtr *core.SessionState
+		if durable, ok := durableSessionState(ctrl, sessionID); ok {
+			durablePtr = &durable
+		}
+		stages := make([]core.ProvisionStage, 0, len(active.activeStages))
+		for stage := range active.activeStages {
+			stages = append(stages, stage)
+		}
+		slices.SortFunc(stages, func(left, right core.ProvisionStage) int { return left.Compare(right) })
+		activeStages := make([]client.DaemonPair[core.ProvisionStage, uint64], 0, len(stages))
+		for _, stage := range stages {
+			activeStages = append(activeStages, client.DaemonPair[core.ProvisionStage, uint64]{First: stage, Second: active.activeStages[stage].V1})
+		}
+		views = append(views, client.RuntimeLifecycleView{
+			OperationID:           active.operationID,
+			MoveOperationID:       active.moveOperationID,
+			Cancellable:           active.cancellableByPerson(durablePtr),
+			SessionID:             sessionID,
+			Kind:                  fromRuntimeLifecycleKindFrom(active.kind),
+			StartedAtEpochSeconds: active.startedAtEpochSeconds,
+			ActiveStages:          activeStages,
+			ResumeDestination:     active.resumeDestination,
+			Notice:                active.notice,
+		})
+	}
+	return views
+}
+
+// The lifecycle state of one in-memory record, or `None` when the daemon
+// holds no record for it. Reading one field costs one lock rather than a
+// clone of every record, which is what a poll wants.
+func (r *RuntimeState) SessionState(sessionID string) (core.SessionState, bool) {
+	return withOwner2(r, func(owner *runtimeStateOwner) (core.SessionState, bool) {
+		if _, closing := owner.closeRequested[sessionID]; closing {
+			return core.SessionStateClosing, true
+		}
+		record := owner.controller().State.Sessions.GetShared(sessionID)
+		if record == nil {
+			return "", false
+		}
+		return record.State, true
+	})
+}
+
+// One in-memory session record, or `None` when the daemon holds none.
+func (r *RuntimeState) SessionRecord(sessionID string) (core.SessionRecord, bool) {
+	return withOwner2(r, func(owner *runtimeStateOwner) (core.SessionRecord, bool) {
+		return owner.controller().State.Sessions.Get(sessionID)
+	})
+}
+
+func (r *RuntimeState) WorkspaceSessionHandle(ctx context.Context, sessionID string) (sessionruntime.ManagedSessionHandle, error) {
+	record, ok := r.SessionRecord(sessionID)
+	if !ok {
+		return sessionruntime.ManagedSessionHandle{}, errors.New("unknown session")
+	}
+	if record.Target == nil || record.State != core.SessionStateRunning || r.CloseIsRequested(sessionID) {
+		return sessionruntime.ManagedSessionHandle{}, errors.New("session must have a live running target for file injection")
+	}
+	handle, err := r.sessionManager.Session(ctx, sessionID)
+	if err != nil {
+		return sessionruntime.ManagedSessionHandle{}, err
+	}
+	return *handle, nil
+}
+
+// The lifecycle operation this specific session is running, if any, named
+// along with its age. A checkpoint conflicts only with its own session's
+// operations, never with another session's (#1010).
+func (r *RuntimeState) sessionLifecycleBusy(sessionID string) (sessionLifecycleBusy, bool) {
+	return withOwner2(r, func(owner *runtimeStateOwner) (sessionLifecycleBusy, bool) {
+		active, ok := owner.lifecycle[sessionID]
+		if !ok || !active.isRunning() {
+			return sessionLifecycleBusy{}, false
+		}
+		return describeLifecycleBusy(sessionID, active), true
+	})
+}
+
+// Any session's running lifecycle operation, named the same way. The
+// config-rename guard reports this, so its refusal says which operation
+// stands in the way rather than only that one does (#1010).
+func (r *RuntimeState) anyLifecycleBusy() (sessionLifecycleBusy, bool) {
+	return withOwner2(r, func(owner *runtimeStateOwner) (sessionLifecycleBusy, bool) {
+		for _, sessionID := range slices.Sorted(maps.Keys(owner.lifecycle)) {
+			if active := owner.lifecycle[sessionID]; active.isRunning() {
+				return describeLifecycleBusy(sessionID, active), true
+			}
+		}
+		return sessionLifecycleBusy{}, false
+	})
+}
+
+// In-memory records and ownership sampled with the same lock order as
+// completion. A web publish must not pair old records with a new absence
+// of ownership, even while its background database reload is in flight.
+func (r *RuntimeState) SessionProjection() (core.SnapshotMap[string, core.SessionRecord], []client.RuntimeLifecycleView) {
+	type projection struct {
+		records    core.SnapshotMap[string, core.SessionRecord]
+		operations []client.RuntimeLifecycleView
+	}
+	projected := withOwner(r, func(owner *runtimeStateOwner) projection {
+		operations := runtimeStateActiveLifecyclesWith(owner)
+		return projection{records: owner.projectedRecords(), operations: operations}
+	})
+	return projected.records, projected.operations
+}
+
+// What the resume dialog lists: every inactive session that is not a
+// sub-agent, with the import de-duplication data from the store and from
+// every record. Only shared map handles cross the owner lock; the copies
+// are made after.
+func (r *RuntimeState) resumeCandidates(ctx context.Context) (client.ResumeCandidates, error) {
+	type snapshot struct {
+		records            core.SnapshotMap[string, core.SessionRecord]
+		subagents          core.SnapshotMap[string, core.SubagentMetadata]
+		moves              core.SnapshotMap[string, core.MoveOperation]
+		config             core.Config
+		localCheckoutRoots []string
+	}
+	taken := withOwner(r, func(owner *runtimeStateOwner) snapshot {
+		ctrl := owner.controller()
+		records := owner.projectedRecords()
+		var roots []string
+		for id := range records.Keys() {
+			checkout, err := ctrl.State.Checkout(id)
+			if err != nil {
+				continue
+			}
+			if worktree, ok := checkout.(core.CheckoutManagedWorktree); ok && worktree.Worktree != nil {
+				if _, local := worktree.Worktree.Target.(core.ManagedWorktreeTargetLocal); local {
+					roots = append(roots, worktree.Worktree.WorktreeRoot)
+				}
+			}
+		}
+		var moves core.SnapshotMap[string, core.MoveOperation]
+		if committed := owner.committed(); committed != nil {
+			moves = committed.Moves
+		}
+		return snapshot{records: records, subagents: ctrl.State.Subagents, moves: moves, config: ctrl.Config, localCheckoutRoots: roots}
+	})
+	// Read after the owner lock, from the store's own connection: nothing
+	// under the lock may wait on it. One statement, so the rows and the
+	// log come from one snapshot, and taken after the records, so every
+	// identity a park or Move replaced between the two reads is in it: the
+	// overwrite that committed has already logged what it replaced.
+	adoptedRows, err := blocking(ctx, store.AdoptedNativeSessions)
+	if err != nil {
+		return client.ResumeCandidates{}, err
+	}
+	adopted := maps.Clone(adoptedRows)
+	if adopted == nil {
+		adopted = map[store.NativeConversationKey]struct{}{}
+	}
+	candidates := client.ResumeCandidates{LocalCheckoutRoots: taken.localCheckoutRoots}
+	for id, record := range taken.records.All() {
+		// A record can name an identity its row does not carry: a resume or
+		// a parent recovery sets it in memory, and the lifecycle save that
+		// follows deliberately does not own the column. That cannot race
+		// the log, which only grows from committed overwrites.
+		if record.NativeSessionID != nil {
+			adopted[store.NativeConversationKey{Harness: record.HarnessKind, NativeSessionID: *record.NativeSessionID}] = struct{}{}
+		}
+		if record.State.IsActive() || taken.subagents.ContainsKey(id) || core.IsViewID(id) {
+			continue
+		}
+		if operation := taken.moves.GetShared(id); operation != nil {
+			candidates.Moves = append(candidates.Moves, *operation)
+		}
+		candidates.Candidates = append(candidates.Candidates, client.ResumeCandidateOf(record, &taken.config))
+	}
+	keys := slices.SortedFunc(maps.Keys(adopted), func(left, right store.NativeConversationKey) int {
+		if byHarness := cmp.Compare(core.HarnessKindOrdinal(left.Harness), core.HarnessKindOrdinal(right.Harness)); byHarness != 0 {
+			return byHarness
+		}
+		return cmp.Compare(left.NativeSessionID, right.NativeSessionID)
+	})
+	for _, key := range keys {
+		candidates.AdoptedNativeSessions = append(candidates.AdoptedNativeSessions, client.DaemonPair[core.HarnessKind, string]{First: key.Harness, Second: key.NativeSessionID})
+	}
+	return candidates, nil
+}
+
+// The session `mj go` opens in `workspace_id`: `last_session_id` while it
+// is still eligible, otherwise the most recently updated eligible one.
+func (r *RuntimeState) goStartupSession(workspaceID string, lastSessionID *string) (core.SessionRecord, bool) {
+	type taken struct {
+		records   core.SnapshotMap[string, core.SessionRecord]
+		subagents core.SnapshotMap[string, core.SubagentMetadata]
+	}
+	held := withOwner(r, func(owner *runtimeStateOwner) taken {
+		return taken{records: owner.projectedRecords(), subagents: owner.controller().State.Subagents}
+	})
+	eligible := func(session *core.SessionRecord) bool {
+		return session.WorkspaceID == workspaceID && !session.Archived &&
+			!held.subagents.ContainsKey(session.ID) && !core.IsViewID(session.ID) &&
+			session.State != core.SessionStateDestroyedWithDataLoss
+	}
+	if lastSessionID != nil {
+		if session := held.records.GetShared(*lastSessionID); session != nil && eligible(session) {
+			return *session, true
+		}
+	}
+	// `max_by_key` keeps the last of equal keys, and the records are walked in id order.
+	var newest *core.SessionRecord
+	for _, session := range held.records.All() {
+		if eligible(session) && (newest == nil || session.UpdatedAt >= newest.UpdatedAt) {
+			newest = session
+		}
+	}
+	if newest == nil {
+		return core.SessionRecord{}, false
+	}
+	return *newest, true
+}
+
+func (r *RuntimeState) workerControllerProjection() controller.Controller {
+	return withOwner(r, func(owner *runtimeStateOwner) controller.Controller {
+		return owner.pollableWorkerInputs().controller()
+	})
+}
+
+func (r *RuntimeState) controllerProjection() controller.Controller {
+	return withOwner(r, func(owner *runtimeStateOwner) controller.Controller {
+		state := owner.controller().State
+		state.Sessions = owner.projectedRecords()
+		return controller.Controller{Config: owner.controller().Config, State: state}
+	})
+}
+
+func (r *RuntimeState) activeControllerProjection() controller.Controller {
+	return withOwner(r, func(owner *runtimeStateOwner) controller.Controller {
+		state := core.NewStateState()
+		for id := range owner.indexes.active.Keys() {
+			if record, ok := owner.controller().State.Sessions.Get(id); ok {
+				state.Sessions.Insert(id, record)
+			}
+		}
+		return controller.Controller{Config: owner.controller().Config, State: state}
+	})
+}
+
+func (r *RuntimeState) setLifecycleResumeDestination(sessionID string, profileID string, targetID string) {
+	withOwner(r, func(owner *runtimeStateOwner) struct{} {
+		if active, ok := owner.lifecycle[sessionID]; ok {
+			active.resumeDestination = &[2]string{profileID, targetID}
+			r.publishRevision()
+		}
+		return struct{}{}
+	})
+}
+
+// The stages the running lifecycle `operation_id` of `session_id` is in
+// now. A waiting upgrade handoff reads this when it names its blockers.
+// Empty once that operation has ended or has reported no stage.
+func (r *RuntimeState) lifecycleStageLabels(sessionID string, operationID string) []string {
+	return withOwner(r, func(owner *runtimeStateOwner) []string {
+		active, ok := owner.lifecycle[sessionID]
+		if !ok || active.operationID != operationID || !active.isRunning() {
+			return nil
+		}
+		return active.stageLabels()
+	})
+}
+
+func (r *RuntimeState) changeLifecycleStage(sessionID string, operationID string, stage core.ProvisionStage, active bool) {
+	changed := withOwner(r, func(owner *runtimeStateOwner) bool {
+		operation, ok := owner.lifecycle[sessionID]
+		if !ok || operation.operationID != operationID || !operation.isRunning() {
+			return false
+		}
+		operation.progress.lastStageChange = time.Now()
+		if changed := operation.progress.stallProgressChanged; changed != nil {
+			changed.NotifyOne()
+		}
+		entry, present := operation.activeStages[stage]
+		if active {
+			if !present {
+				startedAt, known := stage.StartedAtEpochSeconds()
+				if !known {
+					startedAt = epochSeconds()
+				}
+				entry.V1 = startedAt
+			}
+			entry.V0++
+			operation.activeStages[stage] = entry
+			return entry.V0 == 1
+		}
+		if !present {
+			return false
+		}
+		entry.V0--
+		if entry.V0 == 0 {
+			delete(operation.activeStages, stage)
+			return true
+		}
+		operation.activeStages[stage] = entry
+		return false
+	})
+	if changed {
+		r.publishRevision()
+	}
+}
+
+func (r *RuntimeState) allocateLifecycleStreamID(sessionID string, operationID string) (uint64, bool) {
+	return withOwner2(r, func(owner *runtimeStateOwner) (uint64, bool) {
+		operation, ok := owner.lifecycle[sessionID]
+		if !ok || operation.operationID != operationID ||
+			(operation.kind != lifecycleKindCreate && operation.kind != lifecycleKindUnpark) || !operation.isRunning() {
+			return 0, false
+		}
+		streamID := operation.progress.nextStream
+		operation.progress.nextStream++
+		return streamID, true
+	})
+}
+
+func (r *RuntimeState) recordLifecycleCommandActivity(sessionID string, operationID string, streamID uint64, purpose string, activity core.CommandActivity) {
+	switch activity.Kind {
+	case core.CommandActivityStageStarted:
+		r.changeLifecycleStage(sessionID, operationID, activity.Stage, true)
+		return
+	case core.CommandActivityStageFinished:
+		r.changeLifecycleStage(sessionID, operationID, activity.Stage, false)
+		return
+	}
+	withOwner(r, func(owner *runtimeStateOwner) struct{} {
+		operation, ok := owner.lifecycle[sessionID]
+		if !ok || operation.operationID != operationID || !operation.isRunning() {
+			return struct{}{}
+		}
+		progress := &operation.progress
+		now := time.Now()
+		switch activity.Kind {
+		case core.CommandActivityStdinStarted:
+			progress.streams[streamID] = activeStream{purpose: purpose, lastByte: now}
+			if started := progress.stallProgressChanged; started != nil {
+				started.NotifyOne()
+			}
+		case core.CommandActivityStdinBytes:
+			if stream, ok := progress.streams[streamID]; ok && activity.Bytes != 0 {
+				stream.lastByte = now
+				progress.streams[streamID] = stream
+			}
+		case core.CommandActivityStdinFinished:
+			if _, ok := progress.streams[streamID]; ok {
+				delete(progress.streams, streamID)
+				progress.lastStageChange = now
+			}
+		}
+		return struct{}{}
+	})
+}
+
+// A stage change or stream start wakes a paused clock. Byte progress
+// can only postpone a stream's deadline, so it needs no notification.
+func (r *RuntimeState) watchLifecycleStall(ctx context.Context, sessionID string, kind lifecycleKind, progressChanged *controller.Notify) (string, bool) {
+	for {
+		switch progress := r.cancelStalledLifecycle(sessionID, kind, lifecycleStallBound).(type) {
+		case lifecycleStallProgressRunning:
+			if progress.value != nil {
+				if !sleepUnlessDone(ctx, time.Until(*progress.value)) {
+					return "", false
+				}
+			} else if err := progressChanged.Notified(ctx); err != nil {
+				return "", false
+			}
+		case lifecycleStallProgressStalled:
+			if progress.phase != stalledLifecycleCancelled {
+				return "", false
+			}
+			var detail string
+			switch {
+			case progress.stream != nil && kind == lifecycleKindUnpark:
+				detail = fmt.Sprintf("%s made no progress for %d minutes", *progress.stream, uint64(lifecycleStallBound/time.Second)/60)
+			case progress.stream != nil:
+				detail = fmt.Sprintf("%s moved no bytes for %d s", *progress.stream, uint64(progress.idle/time.Second))
+			default:
+				stage := "between stages"
+				if len(progress.stages) > 0 {
+					stage = strings.Join(progress.stages, " + ")
+				}
+				detail = fmt.Sprintf("no stage started or finished for %d s (stalled in: %s)", uint64(progress.idle/time.Second), stage)
+			}
+			return fmt.Sprintf("%s stalled for %s: %s", kind.label(), sessionID, detail), true
+		default:
+			return "", false
+		}
+	}
+}
+
+// Decide and cancel a stall under the same owner lock that records
+// provisioning stages and bytes written. An active stream owns the
+// clock, even if another stage is waiting for a slot.
+func (r *RuntimeState) cancelStalledLifecycle(sessionID string, kind lifecycleKind, bound time.Duration) lifecycleStallProgress {
+	var cancelCause string
+	switch kind {
+	case lifecycleKindCreate:
+		cancelCause = "create stalled"
+	case lifecycleKindUnpark:
+		cancelCause = "unpark stream stalled"
+	default:
+		return lifecycleStallProgressNotRunning{}
+	}
+	return withOwner(r, func(owner *runtimeStateOwner) lifecycleStallProgress {
+		operation, ok := owner.lifecycle[sessionID]
+		if !ok || operation.kind != kind || !operation.isRunning() {
+			return lifecycleStallProgressNotRunning{}
+		}
+		progress := &operation.progress
+		var since time.Time
+		var stream *string
+		// The earliest stream wins; equal bytes times keep the lowest stream id.
+		var oldest *activeStream
+		for _, id := range slices.Sorted(maps.Keys(progress.streams)) {
+			candidate := progress.streams[id]
+			if oldest == nil || candidate.lastByte.Before(oldest.lastByte) {
+				held := candidate
+				oldest = &held
+			}
+		}
+		if oldest != nil {
+			since = oldest.lastByte
+			purpose := oldest.purpose
+			stream = &purpose
+		} else {
+			// Unpark already bounds its other work. Before stdin starts,
+			// including while queued for SSH, there is no stream to cancel.
+			if kind == lifecycleKindUnpark {
+				return lifecycleStallProgressRunning{}
+			}
+			for stage := range operation.activeStages {
+				if stage.PausesStallClock() {
+					return lifecycleStallProgressRunning{}
+				}
+			}
+			since = progress.lastStageChange
+		}
+		idle := time.Since(since)
+		if idle < bound {
+			next := since.Add(bound)
+			return lifecycleStallProgressRunning{value: &next}
+		}
+		stages := operation.stageLabels()
+		var phase stalledLifecycle
+		if operation.requestCancel(sessionID, cancelCause) {
+			phase = stalledLifecycleCancelled
+		} else if _, cancelling := operation.phase.(lifecyclePhaseCancelling); cancelling {
+			phase = stalledLifecycleAlreadyCancelling
+		} else {
+			phase = stalledLifecycleCommitted
+		}
+		return lifecycleStallProgressStalled{idle: idle, stages: stages, stream: stream, phase: phase}
+	})
+}
+
+// Record something the daemon did on its own, for every attached surface
+// to report once.
+func (r *RuntimeState) pushNotice(sessionID string, text string) {
+	r.pushSurfaceNotice(sessionID, text, nil)
+}
+
+// Only safe, deliberately public text may cross the browser boundary.
+func (r *RuntimeState) pushPublicNotice(sessionID string, text string) {
+	r.pushSurfaceNotice(sessionID, text, &text)
+}
+
+func (r *RuntimeState) pushNoticeWithPublicText(text string, publicText string) {
+	r.pushSurfaceNotice("", text, &publicText)
+}
+
+func (r *RuntimeState) pushSurfaceNotice(sessionID string, text string, publicText *string) {
+	notice := client.RuntimeNotice{ID: r.nextNoticeID.Add(1) - 1, SessionID: sessionID, Text: text}
+	notices := r.notices.Lock()
+	*notices = append(*notices, surfaceNotice{notice: notice, publicText: publicText})
+	if excess := len(*notices) - pushSurfaceNoticeRetainedNotices; excess > 0 {
+		*notices = slices.Delete(*notices, 0, excess)
+	}
+	r.notices.Unlock()
+	r.publishRevision()
+}
+
+// Nested in `push_surface_notice` in Rust.
+const pushSurfaceNoticeRetainedNotices int = 32
+
+// Connect the quota poller's wake-up channel. The poller is the daemon's
+// only prober; a surface that wants a fresh reading asks the daemon, and
+// this is how the ask reaches the poller.
+func (r *RuntimeState) attachQuotaRefresh(refresh *core.Unbounded[quotaRefreshIntent]) {
+	board := r.quota.Lock()
+	defer r.quota.Unlock()
+	board.refresh = refresh
+}
+
+// Ask the quota poller to probe now. The owner coalesces queued intents.
+func (r *RuntimeState) requestQuotaRefresh() error {
+	board := r.quota.Lock()
+	defer r.quota.Unlock()
+	if board.refresh == nil {
+		return errors.New("the daemon's quota service is not running")
+	}
+	if err := board.refresh.Send(quotaRefreshIntentForce{}); err != nil {
+		return fmt.Errorf("the daemon's quota service is not running: %w", err)
+	}
+	return nil
+}
+
+// Ask the quota poller to probe these profiles once, even disabled ones.
+// A forced probe answers now, off the profile's schedule, even with a
+// fresh report.
+func (r *RuntimeState) probeQuotaProfiles(requests []accounts.QuotaRefreshRequest, forced bool) error {
+	board := r.quota.Lock()
+	defer r.quota.Unlock()
+	if board.refresh == nil {
+		return errors.New("the daemon's quota service is not running")
+	}
+	if err := board.refresh.Send(quotaRefreshIntentProbeProfiles{requests: requests, forced: forced}); err != nil {
+		return fmt.Errorf("the daemon's quota service is not running: %w", err)
+	}
+	return nil
+}
+
+// Replace what the daemon says about quota alongside the active
+// `(cache_identity, refreshed_at_epoch_seconds)` stamp of each surfaced
+// report, and attach only projections computed from those exact readings.
+func (r *RuntimeState) publishQuotasWithStamps(snapshot client.QuotaSnapshot, reportStamps map[string]struct {
+	V0 string
+	V1 uint64
+}) {
+	changed := func() bool {
+		board := r.quota.Lock()
+		defer r.quota.Unlock()
+		board.reportStamps = reportStamps
+		snapshot.QuotaProjections = r.quotaTelemetry.ProjectionsMatching(projectionStamps(board.reportStamps))
+		snapshot.ReserveSolverError = r.quotaTelemetry.ReserveSolverError()
+		snapshot.PreferredProfiles = r.quotaTelemetry.PreferredProfiles()
+		if quotaSnapshotsEqual(board.snapshot.Get(), &snapshot) {
+			return false
+		}
+		board.snapshot = core.NewSharedSnapshot(snapshot)
+		return true
+	}()
+	if changed {
+		r.publishRevision()
+	}
+}
+
+func (r *RuntimeState) publishQuotaProjections() {
+	changed := func() bool {
+		board := r.quota.Lock()
+		defer r.quota.Unlock()
+		projections := r.quotaTelemetry.ProjectionsMatching(projectionStamps(board.reportStamps))
+		reserveSolverError := r.quotaTelemetry.ReserveSolverError()
+		preferredProfiles := r.quotaTelemetry.PreferredProfiles()
+		current := board.snapshot.Get()
+		if slices.EqualFunc(current.QuotaProjections, projections, func(a, b core.ProfileQuotaProjection) bool { return reflect.DeepEqual(a, b) }) &&
+			(current.ReserveSolverError == nil) == (reserveSolverError == nil) &&
+			(reserveSolverError == nil || *current.ReserveSolverError == *reserveSolverError) &&
+			maps.Equal(current.PreferredProfiles, preferredProfiles) {
+			return false
+		}
+		snapshot := *current
+		snapshot.QuotaProjections = projections
+		snapshot.ReserveSolverError = reserveSolverError
+		snapshot.PreferredProfiles = preferredProfiles
+		board.snapshot = core.NewSharedSnapshot(snapshot)
+		return true
+	}()
+	if changed {
+		r.publishRevision()
+	}
+}
+
+func (r *RuntimeState) publishedQuotaProjections() []core.ProfileQuotaProjection {
+	board := r.quota.Lock()
+	defer r.quota.Unlock()
+	return slices.Clone(board.snapshot.Get().QuotaProjections)
+}
+
+func (r *RuntimeState) reserveMoveDestination(sessionID string, operationID string) {
+	withOwner(r, func(owner *runtimeStateOwner) struct{} {
+		active, ok := owner.lifecycle[sessionID]
+		if !ok || active.operationID != operationID || active.kind != lifecycleKindMove {
+			return struct{}{}
+		}
+		switch active.phase.(type) {
+		case lifecyclePhaseExecuting:
+			active.phase = lifecyclePhaseMovingDestination{}
+		case lifecyclePhaseCancelling:
+			active.phase = lifecyclePhaseCancellingMoveDestination{}
+		default:
+			return struct{}{}
+		}
+		r.publishRevision()
+		return struct{}{}
+	})
+}
+
+func (r *RuntimeState) setLifecycleNotice(sessionID string, operationID string, notice string) {
+	withOwner(r, func(owner *runtimeStateOwner) struct{} {
+		if active, ok := owner.lifecycle[sessionID]; ok && active.operationID == operationID && active.isRunning() {
+			active.notice = &notice
+			r.publishRevision()
+		}
+		return struct{}{}
+	})
+}
+
+func (r *RuntimeState) interruptOperation(sessionID string, operationID string) {
+	withOwner(r, func(owner *runtimeStateOwner) struct{} {
+		if active, ok := owner.lifecycle[sessionID]; ok && active.operationID == operationID && active.interruptForShutdown() {
+			r.publishRevision()
+		}
+		return struct{}{}
+	})
+}

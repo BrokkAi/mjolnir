@@ -1028,6 +1028,28 @@ impl HarnessKind {
         }
     }
 
+    /// The profile-home-relative files whose contents decide what profile
+    /// discovery reports for this harness. Changing one invalidates a
+    /// discovered or failed catalog entry.
+    pub const fn catalog_input_paths(self) -> &'static [&'static str] {
+        match self {
+            Self::Codex => &["config.toml", "models.json"],
+            Self::Claude => &["settings.json", ".claude.json"],
+            Self::Kimi | Self::Grok => &["config.toml"],
+            Self::Muse | Self::MuseNative => &["settings.json"],
+            Self::OpenCode => &["opencode.json", "opencode.jsonc"],
+            Self::Antigravity => &[
+                "antigravity-cli/settings.json",
+                "config/projects/default-cli-project.json",
+            ],
+            Self::Dsh => &[
+                crate::harness_runtime::DSH_SDK_PROFILE_PATCH_PATH,
+                "AGENTS.md",
+            ],
+            Self::Mcode => &[],
+        }
+    }
+
     /// The harness-home-relative directories Hel keeps in sync for a profile.
     ///
     /// Every harness resolves user skills from a `skills/` directory under its
@@ -2408,7 +2430,8 @@ impl HarnessProfile {
         let Some(env_key) = self.kind.api_key_variable() else {
             return;
         };
-        let home = self.home.clone();
+        let home =
+            crate::path_input::expand_local(&self.home).unwrap_or_else(|_| self.home.clone());
         // A DSH file Mjolnir cannot use keeps a lower source usable: the
         // session sends only the key, so DSH's own refusal of the file does
         // not stop it. It is the reason when no source has a key.
@@ -2527,9 +2550,53 @@ impl HarnessProfile {
                     self.describe_codex_config()
                 );
             }
-            self.ensure_instructions_deliverable(None)
+            self.ensure_instructions_deliverable(None)?;
+            self.ensure_dsh_profile_patch_valid()
         };
         ready().map_err(|error| profile_refusal(id, &error))
+    }
+
+    /// dsh-acp aborts startup on a malformed SDK profile patch, with an error
+    /// only its stderr carries. Parse it here so the person is told which
+    /// file and line to fix.
+    fn ensure_dsh_profile_patch_valid(&self) -> Result<()> {
+        if self.kind != HarnessKind::Dsh {
+            return Ok(());
+        }
+        let home =
+            crate::path_input::expand_local(&self.home).unwrap_or_else(|_| self.home.clone());
+        let path = home.join(crate::harness_runtime::DSH_SDK_PROFILE_PATCH_PATH);
+        let unreadable = |error: std::io::Error| {
+            anyhow::anyhow!(
+                "read DSH profile patch {}: {error}; fix the file's permissions or contents",
+                path.display()
+            )
+        };
+        // Look before reading: opening a FIFO would wait for a writer.
+        match std::fs::metadata(&path) {
+            Ok(metadata) if metadata.is_file() => {}
+            Ok(_) => bail!(
+                "DSH profile patch {} is not a regular file; replace it with a regular YAML file",
+                path.display()
+            ),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(error) => return Err(unreadable(error)),
+        }
+        let text = match std::fs::read_to_string(&path) {
+            Ok(text) => text,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(error) => return Err(unreadable(error)),
+        };
+        if let Err(error) = yaml_rust2::YamlLoader::load_from_str(&text) {
+            bail!(
+                "DSH profile patch {} is not valid YAML at line {}, column {}: {}; fix the profile configuration",
+                path.display(),
+                error.marker().line(),
+                error.marker().col() + 1,
+                error.info()
+            );
+        }
+        Ok(())
     }
 
     /// Refuse a session whose harness cannot receive the instruction file

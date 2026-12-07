@@ -3,13 +3,22 @@
 package server
 
 import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/json"
 	"iter"
+	"maps"
+	"reflect"
+	"slices"
+	"strconv"
+	"strings"
 	"sync/atomic"
 
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
+	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
 
 // LaunchingState is the state a session shows while it launches.
@@ -209,51 +218,80 @@ type ViewerSessions struct {
 
 // Get is the session with this id.
 func (s ViewerSessions) Get(id string) (*ViewerSession, bool) {
-	panic("unported: mj-server/src/server/viewer_types.rs ViewerSessions::get")
+	row := s.Rows.GetShared(id)
+	return row, row != nil
 }
 
 // getShared is the shared row for this id.
 func (s ViewerSessions) getShared(id string) *ViewerSession {
-	panic("unported: mj-server/src/server/viewer_types.rs ViewerSessions::get_shared")
+	return s.Rows.GetShared(id)
 }
 
 // Iter walks the rows in id order.
 func (s ViewerSessions) Iter() iter.Seq[*ViewerSession] {
-	panic("unported: mj-server/src/server/viewer_types.rs ViewerSessions::iter")
+	return func(yield func(*ViewerSession) bool) {
+		for row := range s.Rows.Values() {
+			if core.TestFixturesEnabled() {
+				viewerSessionScanVisits.Add(1)
+			}
+			if !yield(row) {
+				return
+			}
+		}
+	}
 }
 
 func (s ViewerSessions) Len() int {
-	panic("unported: mj-server/src/server/viewer_types.rs ViewerSessions::len")
+	return s.Rows.Len()
 }
 
 func (s ViewerSessions) IsEmpty() bool {
-	panic("unported: mj-server/src/server/viewer_types.rs ViewerSessions::is_empty")
+	return s.Rows.IsEmpty()
 }
 
 // Push adds or replaces the row with this session's id.
 func (s *ViewerSessions) Push(session ViewerSession) {
-	panic("unported: mj-server/src/server/viewer_types.rs ViewerSessions::push")
+	s.Rows.Insert(session.ID, session)
 }
 
 // ViewerSessionsFromRows is `From<Vec<ViewerSession>>` and FromIterator.
 func ViewerSessionsFromRows(rows []ViewerSession) ViewerSessions {
-	panic("unported: mj-server/src/server/viewer_types.rs ViewerSessions::from")
+	var sessions ViewerSessions
+	for _, row := range rows {
+		sessions.Rows.Insert(row.ID, row)
+	}
+	return sessions
 }
 
 // IntoRows is `From<ViewerSessions> for Vec<ViewerSession>`: the rows in id
 // order.
 func (s ViewerSessions) IntoRows() []ViewerSession {
-	panic("unported: mj-server/src/server/viewer_types.rs ViewerSessions::into_vec")
+	rows := make([]ViewerSession, 0, s.Rows.Len())
+	for row := range s.Rows.IntoValues() {
+		rows = append(rows, row)
+	}
+	return rows
 }
 
 // MarshalJSON writes the array form.
 func (s ViewerSessions) MarshalJSON() ([]byte, error) {
-	panic("unported: mj-server/src/server/viewer_types.rs ViewerSessions::serialize")
+	return core.SerdeJSON(s.IntoRows())
 }
 
 // UnmarshalJSON reads the array form.
 func (s *ViewerSessions) UnmarshalJSON(data []byte) error {
-	panic("unported: mj-server/src/server/viewer_types.rs ViewerSessions::deserialize")
+	var members []json.RawMessage
+	if err := json.Unmarshal(data, &members); err != nil {
+		return err
+	}
+	rows := make([]ViewerSession, len(members))
+	for i, member := range members {
+		if err := core.SerdeDecodeStruct(member, &rows[i], true); err != nil {
+			return err
+		}
+	}
+	*s = ViewerSessionsFromRows(rows)
+	return nil
 }
 
 // ViewerChildren is each parent's direct children with their durable kind, so
@@ -284,8 +322,23 @@ type ViewerLaunchFailure struct {
 // environment, AWS details, concrete resource locators, native session IDs,
 // or raw error strings.
 func ViewerSnapshotFromConfigState(config *core.Config, state *core.StateState, revision uint64) ViewerSnapshot {
-	panic("unported: mj-server/src/server/viewer_types.rs ViewerSnapshot::from_config_state")
+	var children ViewerChildren
+	for _, relation := range state.Subagents.All() {
+		byChild := children.Entry(relation.ParentSessionID).OrInsertWith(core.NewSnapshotMap[string, core.SubagentKind])
+		byChild.Insert(relation.ChildSessionID, relation.Kind)
+	}
+	snapshot := ViewerSnapshotFromConfigRecords(config, state, revision, state.Sessions.Values(), children, nil)
+	if viewerSnapshotFixtureAdjust != nil {
+		viewerSnapshotFixtureAdjust(&snapshot, state)
+	}
+	return snapshot
 }
+
+// viewerSnapshotFixtureAdjust is Rust's `#[cfg(test)]` block of
+// `ViewerSnapshot::from_config_state`, which makes each fixture row live,
+// transitioning or suspendable as its record says. Only this package's tests
+// set it (server_viewer_types_test.go).
+var viewerSnapshotFixtureAdjust func(snapshot *ViewerSnapshot, state *core.StateState)
 
 // ViewerSnapshotFromConfigRecords is ViewerSnapshotFromConfigState over an
 // explicit record iterator; failedLaunchRetries is nil when unknown.
@@ -297,7 +350,297 @@ func ViewerSnapshotFromConfigRecords(
 	children ViewerChildren,
 	failedLaunchRetries map[string]struct{},
 ) ViewerSnapshot {
-	panic("unported: mj-server/src/server/viewer_types.rs ViewerSnapshot::from_config_records")
+	// Snapshot-local interning shares storage without caching compatibility
+	// decisions.
+	targetIDs := slices.Sorted(maps.Keys(config.Targets))
+	targetLists := map[string][]string{}
+	internList := func(ids []string) []string {
+		key := strings.Join(ids, "\x00")
+		if existing, ok := targetLists[key]; ok {
+			return existing
+		}
+		targetLists[key] = ids
+		return ids
+	}
+	var sessions ViewerSessions
+	for session := range records {
+		if core.TestFixturesEnabled() {
+			viewerRowVisits.Add(1)
+		}
+		checkout, err := state.Checkout(session.ID)
+		if err != nil {
+			panic("viewer session has a valid checkout owner: " + err.Error())
+		}
+		configurationIssue, hasConfigurationIssue := session.ConfigurationIssueIn(checkout, config)
+		resumeRefusals := map[string]string{}
+		var incompatibleIDs, compatibleIDs []string
+		for _, targetID := range targetIDs {
+			if _, err := client.ResumeCompatibilityWithCheckout(session, checkout, config, targetID); err != nil {
+				resumeRefusals[targetID] = err.Error()
+				incompatibleIDs = append(incompatibleIDs, targetID)
+			} else {
+				compatibleIDs = append(compatibleIDs, targetID)
+			}
+		}
+		// A sub-agent child works in its parent's checkout and owns no
+		// worktree, so its project identity has to come from the parent; its
+		// own record would name the parent's session id.
+		project := state.ProjectIdentitySession(session)
+		source := project.ProjectSource(config)
+		var subagentParentID, subagentTaskName *string
+		subagentOrchestrator := false
+		if subagent := state.Subagents.GetShared(session.ID); subagent != nil {
+			parent, task := subagent.ParentSessionID, subagent.TaskName
+			subagentParentID, subagentTaskName = &parent, &task
+			subagentOrchestrator = subagent.Orchestrator
+		}
+		var subagentSessionIDs, reviewerSessionIDs []string
+		if own := children.GetShared(session.ID); own != nil {
+			for id, kind := range own.All() {
+				subagentSessionIDs = append(subagentSessionIDs, id)
+				if *kind == core.SubagentKindReviewer {
+					reviewerSessionIDs = append(reviewerSessionIDs, id)
+				}
+			}
+		}
+		start := session.StartSelection()
+		review := state.EffectiveReviewConfig(&config.Review, session.ID)
+		var failedLaunchRetry bool
+		if failedLaunchRetries == nil {
+			failedLaunchRetry = store.FailedFirstLaunch(session, state.IsSubagentSession(session.ID), nil)
+		} else {
+			_, failedLaunchRetry = failedLaunchRetries[session.ID]
+		}
+		lifecycle := sessionruntime.ViewerLifecycleCategoryOf(session.State)
+		if failedLaunchRetry {
+			lifecycle = sessionruntime.ViewerLifecycleCategoryFailed
+		}
+		var subagents core.SubagentPolicy
+		if session.Subagents != nil {
+			subagents = *session.Subagents
+		}
+		var publicationState *core.PublicationState
+		if value, ok := session.PublicationStateIn(checkout); ok {
+			publicationState = &value
+		}
+		var managedCheckoutKind *core.ManagedCheckoutKind
+		if worktree := checkout.ManagedWorktree(); worktree != nil {
+			kind := worktree.Kind
+			managedCheckoutKind = &kind
+		}
+		var givenTitle *string
+		if name, ok := session.GivenName(); ok {
+			givenTitle = &name
+		}
+		stateName := session.State.AsStr()
+		switch session.State {
+		case core.SessionStateClosing:
+			stateName = "suspending"
+		case core.SessionStateStopped:
+			stateName = "suspended"
+		}
+		var launchError *string
+		if failedLaunchRetry || session.State == core.SessionStateError || session.State == core.SessionStateStopped {
+			launchError = cloneStringPointer(session.LastError)
+		}
+		if launchError == nil {
+			if publicError, ok := session.PublicError(); ok {
+				launchError = &publicError
+			}
+		}
+		var reviewUnavailable *string
+		if reason, ok := session.ReviewUnavailable(); ok {
+			reviewUnavailable = &reason
+		}
+		var executionEnforcement *core.ExecutionEnforcement
+		if enforcement, ok := session.ExecutionEnforcement(config); ok {
+			executionEnforcement = &enforcement
+		}
+		var resourceAllocation *core.SessionResourceAllocation
+		if session.ResourceAllocation != nil {
+			allocation := session.ResourceAllocation
+			resourceAllocation = &allocation
+		}
+		row := ViewerSession{
+			Attention:                 core.SessionAttentionUnknown,
+			NotificationsIgnored:      session.NotificationsIgnored,
+			Oracle:                    session.Oracle,
+			OracleChoice:              cloneSubagentChoice(session.OracleChoice),
+			Subagents:                 subagents,
+			At:                        start.At,
+			Branch:                    start.Branch,
+			Base:                      start.Base,
+			NoLaterHistory:            start.NoLaterHistory,
+			ContainerUpgradeSupported: core.ContainerSettingsUpgradeSupported(session),
+			isSubagentSession:         state.IsSubagentSession(session.ID),
+			owningChildrenToSuspend:   len(state.SuspendableOwnedChildIDs(session.ID)),
+			ID:                        session.ID,
+			PublicationState:          publicationState,
+			ManagedCheckoutKind:       managedCheckoutKind,
+			WorkspaceID:               session.WorkspaceID,
+			Title:                     session.ListedTitle(),
+			GivenTitle:                givenTitle,
+			SubagentParentID:          subagentParentID,
+			SubagentTaskName:          subagentTaskName,
+			SubagentOrchestrator:      subagentOrchestrator,
+			SubagentSessionIDs:        subagentSessionIDs,
+			ReviewerSessionIDs:        reviewerSessionIDs,
+			HarnessKind:               session.HarnessKind.ID(),
+			ProfileID:                 session.LastProfile,
+			BundleID:                  session.BundleID,
+			TargetID:                  session.TargetTemplateID,
+			State:                     stateName,
+			Active:                    session.State.IsActive(),
+			CreatedAt:                 session.CreatedAt,
+			UpdatedAt:                 session.UpdatedAt,
+			HasError:                  session.LastError != nil || hasConfigurationIssue,
+			HasCheckpoint:             session.HasRecoveryCopy(),
+			FailedLaunchRetry:         failedLaunchRetry,
+			RetainedTarget:            session.Target != nil,
+			// A session that failed to launch (or a close that left it dead)
+			// carries its reason here so a client need not open the local
+			// diagnostic to learn why. A failed resume rolls the record back to
+			// stopped and leaves its reason in the same field, so that state
+			// reports it too; every successful transition clears `last_error`.
+			// A new turn also retires a live session's public lifecycle
+			// failure.
+			//
+			// A live session's `last_error` is not published here: it can hold
+			// a raw provisioning chain naming profile homes and SSH hosts. A
+			// failed lifecycle operation can leave the session alive and still
+			// owes the person a reason, so the controller's safe sentence is
+			// published whatever state the session is in (#1081).
+			LaunchError:               launchError,
+			ReviewTrigger:             review.Trigger(),
+			ReviewCount:               len(review.Reviewers),
+			ReviewUnavailable:         reviewUnavailable,
+			IncompatibleResumeTargets: internList(incompatibleIDs),
+			ResumeRefusals:            resumeRefusals,
+			CompatibleResumeTargets:   internList(compatibleIDs),
+			ProjectLabel:              source.Short,
+			ProjectKey:                projectKey(source.Key),
+			DisplayLocation:           project.ProjectTarget(config, session.TargetTemplateID),
+			AdditionalMounts:          slices.Clone(session.AdditionalMounts),
+			ResourceAllocation:        resourceAllocation,
+			Lifecycle:                 lifecycle,
+			// Both are replaced for every session by the phone projection,
+			// from the one shared activity state.
+			ChatPhase:            ViewerChatPhaseIdle,
+			ExecutionEnforcement: executionEnforcement,
+			// What the durable record alone can justify. The phone server
+			// widens these once it knows whether the session manager holds the
+			// session and what the agent has advertised.
+			Capabilities: ViewerSessionCapabilities{Destroy: true, Rename: true},
+		}
+		if hasConfigurationIssue {
+			row.ConfigurationIssue = &configurationIssue
+		}
+		sessions.Push(row)
+	}
+	var profiles []ViewerProfile
+	for id, profile := range config.EnabledProfiles() {
+		var quotaPools []string
+		if profile.Kind == core.HarnessKindAntigravity {
+			for _, pool := range profile.AntigravityPools() {
+				quotaPools = append(quotaPools, pool.Label())
+			}
+		}
+		profiles = append(profiles, ViewerProfile{
+			ID:              id,
+			HarnessKind:     profile.Kind.ID(),
+			QuotaPools:      quotaPools,
+			CapabilitiesKey: profile.CapabilitiesKey(id),
+		})
+	}
+	disabledProfileIDs := map[string]struct{}{}
+	for id, profile := range config.Profiles {
+		if !profile.Enabled {
+			disabledProfileIDs[id] = struct{}{}
+		}
+	}
+	var viewerTargets []ViewerTarget
+	for id, target := range config.EnabledTargets() {
+		viewerTarget := ViewerTarget{
+			ID:                     id,
+			Kind:                   target.KindName(),
+			Yolo:                   target.ExecutionPolicyWith(config.Guardian.ContainerPermissions) == core.ExecutionPolicyUnconstrained,
+			SubagentsConfigured:    config.Subagents.IsConfigured(),
+			OracleConfigured:       config.Subagents.OracleConfigured(),
+			ResourceAllocationKind: core.ResourceAllocationKindFrom(target),
+			DefaultCandidate:       config.IsDefaultTarget(id),
+		}
+		if mode, ok := target.PermissionModeWith(config.Guardian.ContainerPermissions); ok {
+			viewerTarget.PermissionMode = &mode
+		}
+		switch target.(type) {
+		case core.TargetTemplateLocalBare, core.TargetTemplateSshBare:
+			viewerTarget.RequiresProjectDirectory = true
+		}
+		var remembered *core.HostContainerSize
+		if host, ok := core.ContainerSizeHost(target); ok {
+			if size := state.ContainerSizes.GetShared(host); size != nil {
+				value := *size
+				remembered = &value
+			}
+		}
+		viewerTarget.RememberedContainerSize = remembered
+		if reason, ok := core.ContainerMemoryHardLimitReason(target); ok {
+			explanation := reason.Explanation()
+			viewerTarget.ContainerMemoryHardLimitReason = &explanation
+		}
+		if core.IsContainerTarget(target) {
+			var templateDefault *core.HostContainerSize
+			if container := target.Container(); container != nil {
+				templateDefault = container.DefaultHostContainerSize()
+			}
+			size := core.ResolveDefaultContainerSize(templateDefault, remembered, nil)
+			var allocation core.SessionResourceAllocation = core.SessionResourceAllocationContainer{
+				Cpus:        size.Cpus,
+				MemoryBytes: size.MemoryBytes,
+			}
+			viewerTarget.DefaultResourceAllocation = &allocation
+		}
+		if host, ok := core.ProjectHistoryHost(target); ok {
+			viewerTarget.RecentProjectDirectories = slices.Clone(state.ProjectDirectories(host))
+		}
+		viewerTargets = append(viewerTargets, viewerTarget)
+	}
+	var bundles []ViewerBundle
+	for _, id := range slices.Sorted(maps.Keys(config.Bundles)) {
+		bundle := config.Bundles[id]
+		viewerBundle := ViewerBundle{ID: id, PrimaryRepository: bundle.PrimaryRepo}
+		for _, repository := range bundle.Repositories {
+			viewerBundle.Repositories = append(viewerBundle.Repositories, ViewerRepository{
+				ID:          repository.ID,
+				Github:      cloneStringPointer(repository.Github),
+				Destination: repository.Destination,
+			})
+		}
+		bundles = append(bundles, viewerBundle)
+	}
+	return ViewerSnapshot{
+		LastSubagentPolicies:    maps.Clone(state.LastSubagentPolicies),
+		LastOracleChoices:       maps.Clone(state.LastOracleChoices),
+		OracleConfigured:        config.Subagents.OracleConfigured(),
+		OrchestratorsConfigured: config.OrchestratorsConfigured(),
+		PrimaryConfigured:       config.Subagents.PrimaryConfigured(),
+		OperatorAway:            state.OperatorPresence.Away,
+		AutoAfkMinutes:          config.Advanced.AutoAfkMinutes,
+		SubagentsConfigured:     config.Subagents.IsConfigured(),
+		Revision:                revision,
+		GeneratedAt:             strconv.FormatUint(nowUnix(), 10),
+		ServerTimeMs:            core.EpochMillis(),
+		ServerVersion:           core.PackageVersion,
+		Sessions:                sessions,
+		Profiles:                profiles,
+		DisabledProfileIDs:      disabledProfileIDs,
+		Targets:                 viewerTargets,
+		Bundles:                 bundles,
+		ReviewConfig: ViewerReviewConfig{
+			Trigger:   config.Review.Trigger(),
+			Reviewers: slices.Clone(config.Review.Reviewers),
+		},
+	}
 }
 
 // projectKey is a stable, opaque grouping key for a project.
@@ -307,23 +650,30 @@ func ViewerSnapshotFromConfigRecords(
 // well and says nothing: two sessions in the same project share a key, and a
 // key on its own reveals no source.
 func projectKey(identity string) string {
-	panic("unported: mj-server/src/server/viewer_types.rs project_key")
+	digest := sha256.Sum256([]byte(identity))
+	return core.LowerHex(digest[:8])
 }
 
 func resumeSourceAvailable(state string, hasCheckpoint, retainedTarget, failedLaunchRetry bool) bool {
-	panic("unported: mj-server/src/server/viewer_types.rs resume_source_available")
+	return failedLaunchRetry || hasCheckpoint || (state == "error" && retainedTarget)
 }
 
 // HasResumeSource: recorded repair/restore candidates; the environment owner
 // proves existence.
 func (s *ViewerSession) HasResumeSource() bool {
-	panic("unported: mj-server/src/server/viewer_types.rs ViewerSession::has_resume_source")
+	return resumeSourceAvailable(s.State, s.HasCheckpoint, s.RetainedTarget, s.FailedLaunchRetry)
 }
 
 // ApiActivity is one interpretation for both current-state persistence and
 // live API delivery.
 func (s *ViewerSession) ApiActivity() core.ApiActivityState {
-	panic("unported: mj-server/src/server/viewer_types.rs ViewerSession::api_activity")
+	return core.ApiActivityState{
+		State:           s.State,
+		Details:         cloneActivityDetails(s.ActivityDetails),
+		IsIdle:          s.IsIdle,
+		WaitingForInput: len(s.PendingElicitations) > 0,
+		CapacityRetry:   s.CapacityRetry != nil,
+	}
 }
 
 // ViewerSession is one session in the public projection. Rust:
@@ -552,10 +902,56 @@ type ViewerSession struct {
 
 func oracleDefaultEnabled() bool { return true }
 
+// UnmarshalJSON reads a row as serde's derived Deserialize does
+// (deny_unknown_fields): an absent `oracle` is true, an absent `attention` is
+// unknown and an absent `chat_phase` is idle.
+func (s *ViewerSession) UnmarshalJSON(data []byte) error {
+	type plain ViewerSession
+	decoded := plain{
+		Oracle:    oracleDefaultEnabled(),
+		Attention: core.SessionAttentionUnknown,
+		ChatPhase: ViewerChatPhaseIdle,
+	}
+	if err := core.SerdeDecodeStruct(data, &decoded, true); err != nil {
+		return err
+	}
+	*s = ViewerSession(decoded)
+	return nil
+}
+
+// Equal is the derived `PartialEq` of the row: every member, the ones the
+// wire skips included. The members the wire writes are compared through their
+// serde form, which also reads an absent collection as an empty one.
+func (s *ViewerSession) Equal(other *ViewerSession) bool {
+	if s == other {
+		return true
+	}
+	if s == nil || other == nil {
+		return false
+	}
+	mine, err := core.SerdeJSON(s)
+	if err != nil {
+		return false
+	}
+	theirs, err := core.SerdeJSON(other)
+	if err != nil {
+		return false
+	}
+	return bytes.Equal(mine, theirs) &&
+		s.isSubagentSession == other.isSubagentSession &&
+		s.owningChildrenToSuspend == other.owningChildrenToSuspend &&
+		s.SupportsOpenRequest == other.SupportsOpenRequest &&
+		s.RetainedTarget == other.RetainedTarget &&
+		reflect.DeepEqual(s.RelayState, other.RelayState) &&
+		maps.Equal(s.ResumeRefusals, other.ResumeRefusals) &&
+		reflect.DeepEqual(s.ExecutionEnforcement, other.ExecutionEnforcement)
+}
+
 // SetProjectSource applies a resolved controller source while keeping paths
 // and remotes out of the public projection.
 func (s *ViewerSession) SetProjectSource(source *core.ProjectSourceIdentity) {
-	panic("unported: mj-server/src/server/viewer_types.rs ViewerSession::set_project_source")
+	s.ProjectLabel = source.Short
+	s.ProjectKey = projectKey(source.Key)
 }
 
 // One wire representation for the UI and native API activity facts.
@@ -594,7 +990,32 @@ type ViewerReviewConfig struct {
 // ViewerTurnReviewFromRuntime is the phone's view of one review the daemon is
 // running.
 func ViewerTurnReviewFromRuntime(review *client.RuntimeReviewView) ViewerTurnReview {
-	panic("unported: mj-server/src/server/viewer_types.rs ViewerTurnReview::from_runtime")
+	result := ViewerTurnReview{
+		ChildSessionID: cloneStringPointer(review.ChildSessionID),
+		Status:         review.Status,
+	}
+	for _, role := range review.Roles {
+		result.Roles = append(result.Roles, ViewerReviewRole{
+			Label:          role.Label,
+			State:          role.State.Label(),
+			ChildSessionID: cloneStringPointer(role.ChildSessionID),
+		})
+	}
+	if verdict := review.Verdict; verdict != nil {
+		var kind string
+		switch verdict.Kind {
+		case client.VerdictKindClean:
+			kind = "clean"
+		case client.VerdictKindFindings:
+			kind = "findings"
+		case client.VerdictKindFailed:
+			kind = "failed"
+		default:
+			panic("unknown verdict kind " + string(verdict.Kind))
+		}
+		result.Verdict = &ViewerReviewVerdict{Kind: kind, Text: verdict.Text}
+	}
+	return result
 }
 
 // ViewerWorkspace is one workspace in the projection. Rust:
@@ -740,7 +1161,28 @@ type ViewerTargetStorage struct {
 
 // ViewerTargetStorageList is `ViewerTargetStorage::list`.
 func ViewerTargetStorageList(views []*core.TargetStorageView, fleet bool) []ViewerTargetStorage {
-	panic("unported: mj-server/src/server/viewer_types.rs ViewerTargetStorage::list")
+	var list []ViewerTargetStorage
+	for _, view := range views {
+		for i := range view.Filesystems {
+			filesystem := &view.Filesystems[i]
+			entry := ViewerTargetStorage{
+				Mount:          filesystem.Mount,
+				AvailableBytes: filesystem.AvailableBytes,
+				ReservedBytes:  filesystem.ReservedBytes,
+				Condition:      filesystem.Condition,
+			}
+			if fleet {
+				host := view.Host
+				entry.Machine = &host
+			}
+			if filesystem.Condition != core.StorageConditionOk {
+				detail := view.Explanation(filesystem)
+				entry.Detail = &detail
+			}
+			list = append(list, entry)
+		}
+	}
+	return list
 }
 
 // ViewerTarget is one target. Rust: deny_unknown_fields.
@@ -859,5 +1301,67 @@ type ViewerSessionCapabilities struct {
 // TransitionKind is the session transition this operation kind is, when it is
 // one.
 func (k ViewerOperationKind) TransitionKind() *core.SessionTransitionKind {
-	panic("unported: mj-server/src/server/viewer_types.rs ViewerOperationKind::transition_kind")
+	var kind core.SessionTransitionKind
+	switch k {
+	case ViewerOperationKindCreate:
+		kind = core.SessionTransitionKindStarting
+	case ViewerOperationKindResume:
+		kind = core.SessionTransitionKindResuming
+	case ViewerOperationKindMove:
+		kind = core.SessionTransitionKindMoving
+	case ViewerOperationKindSuspend:
+		kind = core.SessionTransitionKindSuspending
+	case ViewerOperationKindDestroy, ViewerOperationKindCleanup:
+		kind = core.SessionTransitionKindDestroying
+	case ViewerOperationKindStop:
+		kind = core.SessionTransitionKindStopping
+	case ViewerOperationKindCheckpoint:
+		// Checkpointing is an ordinary live-session operation. It must not
+		// replace a readable conversation with a placeholder.
+		return nil
+	default:
+		panic("unknown viewer operation kind " + string(k))
+	}
+	return &kind
+}
+
+// cloneStringPointer is Option<String>::clone.
+func cloneStringPointer(value *string) *string {
+	if value == nil {
+		return nil
+	}
+	copied := *value
+	return &copied
+}
+
+// cloneSubagentChoice is Option<SubagentChoice>::clone.
+func cloneSubagentChoice(choice *core.SubagentChoice) *core.SubagentChoice {
+	if choice == nil {
+		return nil
+	}
+	copied := *choice
+	return &copied
+}
+
+// cloneActivityDetails is Option<ApiActivityDetails>::clone.
+func cloneActivityDetails(details *core.ApiActivityDetails) *core.ApiActivityDetails {
+	if details == nil {
+		return nil
+	}
+	copied := *details
+	copied.TurnStartedAtMs = clonePointer(details.TurnStartedAtMs)
+	copied.StepStartedAtMs = clonePointer(details.StepStartedAtMs)
+	copied.BackgroundStartedAtMs = clonePointer(details.BackgroundStartedAtMs)
+	copied.IdleSinceMs = clonePointer(details.IdleSinceMs)
+	copied.LastActivityAtMs = clonePointer(details.LastActivityAtMs)
+	copied.Label = cloneStringPointer(details.Label)
+	return &copied
+}
+
+func clonePointer[T any](value *T) *T {
+	if value == nil {
+		return nil
+	}
+	copied := *value
+	return &copied
 }

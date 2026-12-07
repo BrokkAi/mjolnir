@@ -4,9 +4,20 @@ package sessionruntime
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"reflect"
+	"strings"
+	"sync/atomic"
+	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
+	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/targets"
+	"github.com/BrokkAi/mjolnir/go/internal/workerlaunch"
+	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
 )
 
 // WorkerConnectNeedsRestart reports whether a relay failure means the
@@ -18,11 +29,11 @@ import (
 // text is never read: a reworded diagnostic must not be able to disable
 // auto-restart.
 func WorkerConnectNeedsRestart(err error) bool {
-	panic("unported: mj-session-runtime/src/session_manager/recovery.rs worker_connect_needs_restart")
+	return RelayTransportDeadMarks(err)
 }
 
 func WorkerConnectAllowsLiveRestart(err error) bool {
-	panic("unported: mj-session-runtime/src/session_manager/recovery.rs worker_connect_allows_live_restart")
+	return RelayTransportDeadMarksFailedHandshake(err)
 }
 
 // WorkerRecoveryOutcomeKind names how a worker recovery attempt ended.
@@ -46,8 +57,10 @@ const (
 // StorageFull carry data (the matching fields).
 type WorkerRecoveryOutcome struct {
 	Kind WorkerRecoveryOutcomeKind
-	// AdmissionRefused is the refusal of the AdmissionRefused kind.
-	AdmissionRefused core.Refusal
+	// AdmissionRefused is the gate's refusal of the AdmissionRefused kind
+	// (Rust's recovery_gate::Refusal, which the actor reads the cause and the
+	// holders of).
+	AdmissionRefused *core.RecoveryRefusal
 	// WorkspaceMissing is the missing directory of the WorkspaceMissing kind.
 	WorkspaceMissing string
 	// Host is the host of the StorageFull kind. The target's disk is full.
@@ -62,51 +75,462 @@ type WorkerRecoveryOutcome struct {
 // replace it. A full-disk exit updates the storage owner; an ACP startup
 // failure ends recovery.
 func deadWorkerStartupFailure(plan *sessiontypes.WorkerRecoveryPlan, sessionID *string, executor core.CommandExecutor) (*core.WorkerHarnessStartupFailure, error) {
-	panic("unported: mj-session-runtime/src/session_manager/recovery.rs dead_worker_startup_failure")
+	command := plan.ExitRecord
+	if command == nil {
+		return nil, nil
+	}
+	id := ""
+	if sessionID != nil {
+		id = *sessionID
+	}
+	var workspace *string
+	if directory, ok := planWorkspace(plan); ok {
+		workspace = &directory
+	}
+	paths := core.SessionStoragePathsOf(plan.SourceTarget, id, workspace)
+	host := paths.Host
+	output, err := executor.Execute(command)
+	if err == nil {
+		output, err = core.CheckedCommandOutput(command, output)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read the dead worker's exit record on %s: %w", host, err)
+	}
+	record, err := workerstaging.ReadWorkerExitRecord(output.Stdout)
+	if err != nil {
+		// The read succeeded and the owner proved the worker dead. An
+		// interrupted in-place write cannot be repaired by retrying it.
+		slog.Warn("dead worker left an unreadable exit record; continuing without its exit diagnostic",
+			"host", host, "root", paths.WorkerRoot, "error", err.Error())
+		return nil, nil
+	}
+	if record == nil {
+		return nil, nil
+	}
+	if core.ReportsNoSpace(record.Reason) {
+		// The record does not say which filesystem refused the write: the
+		// journal is in the worker root, but the harness also writes the
+		// workspace, its profile home and `/tmp`, which can be other mounts.
+		// Hold each of them until a later measurement says which has room.
+		at, hasTimestamp := record.Timestamp()
+		if !hasTimestamp {
+			at = uint64(max(time.Now().Unix(), 0))
+		}
+		targets.ObserveNoSpaceOn(host, paths.All(), "the worker stopped: "+record.Reason, at)
+	}
+	// A harness that failed to open for lack of space must not end recovery:
+	// the storage owner restarts it once space returns.
+	return record.HarnessFailedToOpen(), nil
 }
 
 func planWorkspace(plan *sessiontypes.WorkerRecoveryPlan) (string, bool) {
-	panic("unported: mj-session-runtime/src/session_manager/recovery.rs plan_workspace")
+	if plan.Workspace == nil {
+		return "", false
+	}
+	return plan.Workspace.Directory, true
 }
 
 // restartStorageProblem is the host and sentence while a filesystem a restart
 // of plan's worker writes to is full. Recovery and the actor's storage wait
 // both ask this.
 func restartStorageProblem(plan *sessiontypes.WorkerRecoveryPlan, sessionID string) (host string, problem string, ok bool) {
-	panic("unported: mj-session-runtime/src/session_manager/recovery.rs restart_storage_problem")
+	var workspace *string
+	if directory, found := planWorkspace(plan); found {
+		workspace = &directory
+	}
+	return targets.WorkerRestartProblem(plan.SourceTarget, sessionID, workspace)
 }
 
 func storageForbidsRestart(plan *sessiontypes.WorkerRecoveryPlan, sessionID *string) (WorkerRecoveryOutcome, bool) {
-	panic("unported: mj-session-runtime/src/session_manager/recovery.rs storage_forbids_restart")
+	id := ""
+	if sessionID != nil {
+		id = *sessionID
+	}
+	host, problem, ok := restartStorageProblem(plan, id)
+	if !ok {
+		return WorkerRecoveryOutcome{}, false
+	}
+	return WorkerRecoveryOutcome{Kind: WorkerRecoveryOutcomeKindStorageFull, Host: host, Problem: problem}, true
 }
 
 func RefreshWorkerBinaryIfStale(executor core.CommandExecutor, refresh sessiontypes.WorkerBinaryRefresh) error {
-	panic("unported: mj-session-runtime/src/session_manager/recovery.rs refresh_worker_binary_if_stale")
+	switch refresh := refresh.(type) {
+	case nil:
+		return nil
+	case sessiontypes.WorkerBinaryRefreshPrepared:
+		plan := refresh.Plan
+		if err := core.VerifyWorkerBuild(plan.Source); err != nil {
+			return err
+		}
+		expected, err := core.WorkerExecutableDigest(plan.Source)
+		if err != nil {
+			return err
+		}
+		if targets.InstalledDigestMatches(executor, &plan.InstalledDigest, expected) {
+			return nil
+		}
+		if _, err := plan.Replace.Execute(executor); err != nil {
+			return fmt.Errorf("replace stale relay worker binary: %w", err)
+		}
+		return nil
+	case sessiontypes.WorkerBinaryRefreshDeferred:
+		// Pick the binary for the target's architecture and copy only
+		// if it differs. Runs here in the recovery task, never on the UI path.
+		deferred := refresh.Refresh
+		return workerstaging.RefreshTargetWorkerBinaryIfStale(executor, &deferred)
+	}
+	return fmt.Errorf("unknown worker binary refresh %T", refresh)
 }
 
 func RefreshWorkerLaunchIfStale(executor core.CommandExecutor, plan *sessiontypes.WorkerLaunchRefreshPlan) error {
-	panic("unported: mj-session-runtime/src/session_manager/recovery.rs refresh_worker_launch_if_stale")
+	if plan == nil {
+		return nil
+	}
+	if targets.InstalledDigestMatches(executor, &plan.InstalledDigest, plan.ExpectedSHA256) {
+		return nil
+	}
+	if _, err := plan.Replace.Execute(executor); err != nil {
+		return fmt.Errorf("replace stale relay worker launch config: %w", err)
+	}
+	return nil
 }
+
+// allowRecoveryWithoutSession is Rust's `cfg!(test)` in
+// recover_worker_admitted: only this package's own tests recover a worker
+// that has no session.
+var allowRecoveryWithoutSession bool
 
 func RecoverWorkerForSession(ctx context.Context, gate *core.RecoveryGate, plan sessiontypes.WorkerRecoveryPlan, restartUnresponsive bool, sessionID *string) (WorkerRecoveryOutcome, error) {
-	panic("unported: mj-session-runtime/src/session_manager/recovery.rs recover_worker_for_session")
+	var attempt *core.RecoveryAttempt
+	if sessionID != nil {
+		started, refusal := gate.TryStart(*sessionID, core.BackgroundWorkRelayRecovery)
+		if refusal != nil {
+			slog.Debug("relay recovery deferred", "session_id", *sessionID, "holders", refusal.Holders)
+			return WorkerRecoveryOutcome{Kind: WorkerRecoveryOutcomeKindAdmissionRefused, AdmissionRefused: refusal}, nil
+		}
+		attempt = started
+	}
+	// The recovery runs to its end even when the caller stops waiting: it owns
+	// the attempt, and releases it when it is done.
+	work := context.WithoutCancel(ctx)
+	return relayBlocking(ctx, "worker recovery task failed", func() (WorkerRecoveryOutcome, error) {
+		cancelled := new(atomic.Bool)
+		var admission *core.SessionAdmission
+		if attempt != nil {
+			defer attempt.Release()
+			cancelled = attempt.Cancellation()
+			held := attempt.Admission()
+			defer held.Release()
+			admission = &held
+		}
+		executor := core.NewCancellableProcessExecutor(cancelled).WithDeadline(workerRestartTimeout)
+		return RecoverWorkerAdmitted(work, plan, restartUnresponsive, sessionID, admission, executor)
+	})
 }
 
-func RecoverWorkerAdmitted(plan sessiontypes.WorkerRecoveryPlan, restartUnresponsive bool, sessionID *string, admission *core.SessionAdmission, executor core.CommandExecutor) (WorkerRecoveryOutcome, error) {
-	panic("unported: mj-session-runtime/src/session_manager/recovery.rs recover_worker_admitted")
+func RecoverWorkerAdmitted(ctx context.Context, plan sessiontypes.WorkerRecoveryPlan, restartUnresponsive bool, sessionID *string, admission *core.SessionAdmission, executor core.CommandExecutor) (WorkerRecoveryOutcome, error) {
+	if !allowRecoveryWithoutSession && sessionID == nil {
+		return WorkerRecoveryOutcome{}, errors.New("worker recovery requires a session identity")
+	}
+	return recoverWorkerWithAdmission(ctx, plan, restartUnresponsive, sessionID, admission, executor)
 }
 
-func recoverWorkerWithAdmission(plan sessiontypes.WorkerRecoveryPlan, restartUnresponsive bool, sessionID *string, admission *core.SessionAdmission, executor core.CommandExecutor) (WorkerRecoveryOutcome, error) {
-	panic("unported: mj-session-runtime/src/session_manager/recovery.rs recover_worker_with_admission")
+func recoverWorkerWithAdmission(ctx context.Context, plan sessiontypes.WorkerRecoveryPlan, restartUnresponsive bool, sessionID *string, admission *core.SessionAdmission, executor core.CommandExecutor) (WorkerRecoveryOutcome, error) {
+	if sessionID != nil {
+		if admission == nil {
+			return WorkerRecoveryOutcome{}, errors.New("relay recovery has no session admission")
+		}
+		owner, err := store.WorkerPermitAcquire(ctx, *sessionID, *admission)
+		if err != nil {
+			return WorkerRecoveryOutcome{}, err
+		}
+		defer owner.Release()
+		ctx = owner.ScopeBlocking(ctx)
+	}
+	var observedState *core.SessionState
+	var observedRevision string
+	if sessionID != nil {
+		id := *sessionID
+		session, err := store.ReadDurableSessionRecord(id)
+		if err != nil {
+			return WorkerRecoveryOutcome{}, fmt.Errorf("read durable session before worker recovery: %w", err)
+		}
+		eligible := session != nil && SessionTargetIsPollable(session) && reflect.DeepEqual(session.Target, plan.SourceTarget)
+		if !eligible || MoveOwnsSession(id) {
+			return WorkerRecoveryOutcome{Kind: WorkerRecoveryOutcomeKindSuppressed}, nil
+		}
+		upgradeOwns, err := store.ContainerUpgradeOwnsTarget(id)
+		if err != nil {
+			return WorkerRecoveryOutcome{}, err
+		}
+		if upgradeOwns {
+			return WorkerRecoveryOutcome{Kind: WorkerRecoveryOutcomeKindSuppressed}, nil
+		}
+		state := session.State
+		observedState, observedRevision = &state, session.UpdatedAt
+	}
+	// A failed Move can leave this actor with a plan from before recovery.
+	// Never overwrite the durable checkpoint-only launch with that old plan.
+	if sessionID != nil {
+		operation, err := store.LoadMoveOperation(*sessionID)
+		if err != nil {
+			return WorkerRecoveryOutcome{}, err
+		}
+		if operation != nil && operation.SourceCheckpointOnly && operation.DestinationTarget == nil {
+			config, state, err := store.LoadConfigAndState()
+			if err != nil {
+				return WorkerRecoveryOutcome{}, err
+			}
+			plan, err = workerlaunch.WorkerRecoveryPlan(ctx, &config, &state, *sessionID, operation)
+			if err != nil {
+				return WorkerRecoveryOutcome{}, err
+			}
+		}
+	}
+	recovered, err := targets.EnsureRecoveryTargetRunning(executor, plan.Target)
+	if err != nil {
+		return WorkerRecoveryOutcome{}, fmt.Errorf("restore relay worker target: %w", err)
+	}
+	if recovered == core.TargetRecoveryOutcomeMissing {
+		return WorkerRecoveryOutcome{Kind: WorkerRecoveryOutcomeKindTargetMissing}, nil
+	}
+	// The probe plan stages the current worker, then runs it.
+	outputs, err := plan.LivenessProbe.Execute(executor, workerstaging.ControlWorker{})
+	if err != nil {
+		return WorkerRecoveryOutcome{}, fmt.Errorf("probe relay worker liveness: %w", err)
+	}
+	if len(outputs) == 0 {
+		return WorkerRecoveryOutcome{}, errors.New("the liveness probe produced no output")
+	}
+	output := outputs[len(outputs)-1]
+	// A replacement may still be replaying its journal after the daemon
+	// that launched it has exited. A lost handshake is not permission to kill
+	// that live process; only a liveness probe proving death permits restart.
+	restartPending := false
+	if sessionID != nil {
+		intent, err := store.LoadWorkerRestart(*sessionID)
+		if err != nil {
+			return WorkerRecoveryOutcome{}, err
+		}
+		restartPending = intent != nil && reflect.DeepEqual(intent.Target, plan.SourceTarget)
+	}
+	liveness := strings.TrimSpace(core.LossyUTF8(output.Stdout))
+	switch core.WorkerRestartMachineRecoveryOf(liveness, restartPending, restartUnresponsive) {
+	case core.WorkerRestartMachineRecoveryStarting:
+		return WorkerRecoveryOutcome{Kind: WorkerRecoveryOutcomeKindStarting}, nil
+	case core.WorkerRestartMachineRecoveryAlive:
+		return WorkerRecoveryOutcome{Kind: WorkerRecoveryOutcomeKindAlive}, nil
+	case core.WorkerRestartMachineRecoveryRestartUnresponsive:
+		if full, forbidden := storageForbidsRestart(&plan, sessionID); forbidden {
+			return full, nil
+		}
+		if missing, err := workspaceMissing(executor, &plan); err != nil {
+			return WorkerRecoveryOutcome{}, err
+		} else if missing != nil {
+			return *missing, nil
+		}
+		if err := restartOwnedWorker(ctx, &plan, sessionID, executor, false); err != nil {
+			return WorkerRecoveryOutcome{}, err
+		}
+		return WorkerRecoveryOutcome{Kind: WorkerRecoveryOutcomeKindRestartedUnresponsive}, nil
+	case core.WorkerRestartMachineRecoveryDead:
+		// Reading the exit record tells the storage owner about a full disk.
+		// Check that first: a harness that failed to open for lack of space
+		// waits and restarts once space returns, as any other no-space exit
+		// does. A marked failure on a target with space ends recovery.
+		startupFailure, err := deadWorkerStartupFailure(&plan, sessionID, executor)
+		if err != nil {
+			return WorkerRecoveryOutcome{}, err
+		}
+		if full, forbidden := storageForbidsRestart(&plan, sessionID); forbidden {
+			return full, nil
+		}
+		if startupFailure != nil {
+			if sessionID != nil && observedState != nil {
+				outcome, err := settleStartupFailure(ctx, &plan, *sessionID, startupFailure, *observedState, observedRevision)
+				if err != nil {
+					return WorkerRecoveryOutcome{}, err
+				}
+				if outcome != nil {
+					return *outcome, nil
+				}
+			}
+			return WorkerRecoveryOutcome{Kind: WorkerRecoveryOutcomeKindHarnessStartupFailed}, nil
+		}
+		if missing, err := workspaceMissing(executor, &plan); err != nil {
+			return WorkerRecoveryOutcome{}, err
+		} else if missing != nil {
+			return *missing, nil
+		}
+		if err := restartOwnedWorker(ctx, &plan, sessionID, executor, true); err != nil {
+			return WorkerRecoveryOutcome{}, err
+		}
+		return WorkerRecoveryOutcome{Kind: WorkerRecoveryOutcomeKindRestartedDead}, nil
+	}
+	return WorkerRecoveryOutcome{}, fmt.Errorf("worker liveness probe returned unexpected output %s", core.RustDebugString(liveness))
+}
+
+// workspaceMissing is the WorkspaceMissing outcome when the plan's workspace
+// directory is gone from its target; nil when it is there or the plan has no
+// workspace.
+func workspaceMissing(executor core.CommandExecutor, plan *sessiontypes.WorkerRecoveryPlan) (*WorkerRecoveryOutcome, error) {
+	if plan.Workspace == nil {
+		return nil, nil
+	}
+	exists, err := targets.PathExistsOnManagedTarget(executor, plan.Workspace.Target, plan.Workspace.Directory)
+	if err != nil {
+		return nil, err
+	}
+	if exists {
+		return nil, nil
+	}
+	return &WorkerRecoveryOutcome{Kind: WorkerRecoveryOutcomeKindWorkspaceMissing, WorkspaceMissing: plan.Workspace.Directory}, nil
+}
+
+// settleStartupFailure fails the session whose worker died before configuring
+// its harness. It returns the outcome that ends recovery when the record no
+// longer fails (Suppressed), and nil once the failure is recorded.
+func settleStartupFailure(ctx context.Context, plan *sessiontypes.WorkerRecoveryPlan, sessionID string, failure *core.WorkerHarnessStartupFailure, state core.SessionState, revision string) (*WorkerRecoveryOutcome, error) {
+	settling, err := core.UpgradeActivityUnlessDraining("worker startup failure settlement")
+	if err != nil {
+		return nil, err
+	}
+	defer settling.Release()
+	owner, err := store.Require(ctx, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	if err := owner.SettleDeadRestart(ctx, plan.SourceTarget); err != nil {
+		return nil, err
+	}
+	// Only a live record fails here. A `Closing` record belongs to its close,
+	// which finishes from a worker started without its harness
+	// (`recover_interrupted_close_managed`, #1619).
+	failed, err := store.FailUnreadySession(sessionID, failure.Message, state, revision)
+	if err != nil {
+		return nil, err
+	}
+	if failed == nil {
+		return &WorkerRecoveryOutcome{Kind: WorkerRecoveryOutcomeKindSuppressed}, nil
+	}
+	slog.Warn("worker failed before configuring its harness", "session_id", sessionID, "failure", failure.Error())
+	return nil, nil
 }
 
 // restartOwnedWorker: preparation runs without daemon admission. Only the
 // bounded process swap holds admission; its durable intent protects journal
 // replay after handoff.
-func restartOwnedWorker(plan *sessiontypes.WorkerRecoveryPlan, sessionID *string, executor core.CommandExecutor, provedDead bool) error {
-	panic("unported: mj-session-runtime/src/session_manager/recovery.rs restart_owned_worker")
+func restartOwnedWorker(ctx context.Context, plan *sessiontypes.WorkerRecoveryPlan, sessionID *string, executor core.CommandExecutor, provedDead bool) error {
+	var owner *store.WorkerPermit
+	if sessionID != nil {
+		required, err := store.Require(ctx, *sessionID)
+		if err != nil {
+			return err
+		}
+		owner = required
+		if err := owner.VerifyTarget(plan.SourceTarget); err != nil {
+			return err
+		}
+		if provedDead {
+			if err := owner.SettleDeadRestart(ctx, plan.SourceTarget); err != nil {
+				return err
+			}
+		}
+	}
+	var deferred *sessiontypes.DeferredWorkerBinaryRefresh
+	if refresh, ok := plan.BinaryRefresh.(sessiontypes.WorkerBinaryRefreshDeferred); ok {
+		copied := refresh.Refresh
+		deferred = &copied
+	}
+	var staged *workerstaging.PreparedWorkerBinary
+	if deferred != nil {
+		prepared, err := workerstaging.PrepareRecoveryWorkerBinary(executor, deferred)
+		if err != nil {
+			return err
+		}
+		staged = prepared
+	}
+	swap, err := core.UpgradeActivityUnlessDraining("worker recovery swap")
+	if err != nil {
+		return err
+	}
+	defer swap.Release()
+	if owner != nil {
+		if err := owner.BeginRestart(ctx, plan.SourceTarget, ""); err != nil {
+			return err
+		}
+		if err := store.AdvanceWorkerRestart(ctx, owner.SessionID(), owner.OperationID(), store.WorkerRestartPhaseSwapping); err != nil {
+			return err
+		}
+	}
+	if staged != nil {
+		if owner == nil {
+			return errors.New("prepared recovery has no worker owner")
+		}
+		if err := staged.Install(owner); err != nil {
+			return err
+		}
+	} else if deferred == nil {
+		if err := RefreshWorkerBinaryIfStale(executor, plan.BinaryRefresh); err != nil {
+			return err
+		}
+	}
+	if err := RefreshWorkerLaunchIfStale(executor, plan.LaunchRefresh); err != nil {
+		return err
+	}
+	if sessionID != nil {
+		id := *sessionID
+		config, err := core.ConfigLoad()
+		if err != nil {
+			return err
+		}
+		if config.Github.SessionTokenPath != nil {
+			session, err := store.ReadDurableSessionRecord(id)
+			if err != nil {
+				return err
+			}
+			if session == nil {
+				return errors.New("session disappeared before installing its GitHub token")
+			}
+			if !session.NoGithubCredentials {
+				backend, err := targets.BackendLocator(plan.SourceTarget, session, &config)
+				if err != nil {
+					return err
+				}
+				root, err := core.WorkerRoot(&backend, id)
+				if err != nil {
+					return err
+				}
+				if err := workerstaging.InstallConfiguredSessionGithubToken(&config.Github, executor, &backend, root); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	if owner != nil {
+		effect := core.WorkerRestartMachineBeforeStartWorker()
+		if effect.Kind != core.WorkerRestartMachineEffectKindAdvancePhase {
+			panic("worker launch returned an unrelated effect")
+		}
+		if err := store.AdvanceWorkerRestart(ctx, owner.SessionID(), owner.OperationID(), effect.Phase); err != nil {
+			return err
+		}
+	}
+	_, err = plan.Restart.Execute(executor, workerstaging.ControlWorker{})
+	return err
 }
 
-func RecoverWorkerControlled(plan sessiontypes.WorkerRecoveryPlan, restartUnresponsive bool, sessionID *string, executor core.CommandExecutor) (WorkerRecoveryOutcome, error) {
-	panic("unported: mj-session-runtime/src/session_manager/recovery.rs recover_worker_controlled")
+func RecoverWorkerControlled(ctx context.Context, plan sessiontypes.WorkerRecoveryPlan, restartUnresponsive bool, sessionID *string, executor core.CommandExecutor) (WorkerRecoveryOutcome, error) {
+	var admission *core.SessionAdmission
+	if sessionID != nil {
+		attempt, refusal := store.WorkerTestGate().TryStart(*sessionID, core.BackgroundWorkRelayRecovery)
+		if refusal != nil {
+			return WorkerRecoveryOutcome{Kind: WorkerRecoveryOutcomeKindSuppressed}, nil
+		}
+		held := attempt.Admission()
+		attempt.Release()
+		defer held.Release()
+		admission = &held
+	}
+	return recoverWorkerWithAdmission(ctx, plan, restartUnresponsive, sessionID, admission, executor)
 }

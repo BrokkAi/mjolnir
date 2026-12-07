@@ -45,7 +45,19 @@ type MachinesOperations interface {
 //	/mounts/source/validate => POST validate_mount_source
 //	/mounts/session/validate => POST validate_session_mounts
 func machinesRoutes() *Router {
-	panic("unported: mj-server/src/server/api/terminal_operations/machines.rs routes")
+	return NewRouter().
+		Route(http.MethodPost, "/machines/build-cache/preview", previewBuildCache).
+		Route(http.MethodPost, "/machines/build-cache/install", installMbx).
+		Route(http.MethodPost, "/projects/directory/validate", validateProjectDirectory).
+		Route(http.MethodPost, "/archives/sizes", checkpointArchiveSizes).
+		Route(http.MethodPost, "/machines/targets/test", testTarget).
+		Route(http.MethodPost, "/profiles/login-statuses", profileLoginStatuses).
+		Route(http.MethodPost, "/setup/discover", discoverSetup).
+		Route(http.MethodPost, "/projects/directories/check", checkProjectDirectories).
+		Route(http.MethodPost, "/machines/container-path/resolve", resolveContainerPath).
+		Route(http.MethodPost, "/setup/path/resolve", resolveSetupPath).
+		Route(http.MethodPost, "/mounts/source/validate", validateMountSource).
+		Route(http.MethodPost, "/mounts/session/validate", validateSessionMounts)
 }
 
 // Each handler is `Json<Request>` in, `Json<Reply>` out; the Rust names are the

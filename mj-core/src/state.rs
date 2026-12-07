@@ -23,6 +23,7 @@ use crate::targets::{AdditionalMount, validate_additional_mounts};
 
 pub const STATE_VERSION: u32 = 1;
 
+pub mod borrow_machine;
 pub mod child_park_machine;
 pub mod source_cut_machine;
 pub mod worker_restart_machine;
@@ -42,7 +43,7 @@ pub use session_move::*;
 mod container_upgrade;
 pub use container_upgrade::*;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum SessionState {
     Provisioning,

@@ -1,6 +1,7 @@
 //! Session shell hooks and safely published executable wrappers.
 
 use std::collections::BTreeMap;
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
@@ -55,6 +56,7 @@ fi
         path,
         (SCRIPT.to_owned() + &super::launcher_path_shell()).as_bytes(),
     )?;
+    #[cfg(unix)]
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
     let text = path.to_string_lossy().into_owned();
     // Git preparation and cache preparation can both install this hook. Never
@@ -106,6 +108,7 @@ pub(super) fn write_executable(path: &Path, contents: &str) -> Result<()> {
         path.display(),
         String::from_utf8_lossy(&output.stderr)
     );
+    #[cfg(unix)]
     std::fs::set_permissions(&temporary, std::fs::Permissions::from_mode(0o700))?;
     std::fs::rename(&temporary, path)
         .with_context(|| format!("publish launcher {}", path.display()))?;

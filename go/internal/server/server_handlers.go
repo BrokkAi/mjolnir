@@ -9,10 +9,23 @@ package server
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
 	"net/http"
+	"slices"
+	"strconv"
+	"strings"
+	"unicode/utf8"
+
+	"github.com/BrokkAi/acp-go/jsonvalue"
 
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/mjimport"
+	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
+	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
 
 // loginRequest is the body of `POST /auth/session` (the six-digit code). Rust:
@@ -30,17 +43,56 @@ type loginQuery struct {
 // createSessionFromQuery signs a viewer in with a login token. Extractors:
 // Query<LoginQuery>.
 func createSessionFromQuery(ctx context.Context, state *serverState, r *http.Request) (*Response, error) {
-	panic("unported: mj-server/src/server/handlers.rs create_session_from_query")
+	query, err := ExtractQuery[loginQuery](r, true)
+	if err != nil {
+		return nil, err
+	}
+	if !constantTimeEq([]byte(state.loginToken), []byte(strings.TrimSpace(query.Token))) {
+		return nil, apiErrorUnauthorized()
+	}
+	response, err := issueSessionCookie(state, http.StatusSeeOther)
+	if err != nil {
+		return nil, err
+	}
+	response.Header.Set("Location", "/")
+	response.Header.Set("Cache-Control", "no-store")
+	return response, nil
 }
 
 // createSession signs a viewer in with the six-digit code. Extractors:
 // Json<LoginRequest>.
 func createSession(ctx context.Context, state *serverState, r *http.Request) (*Response, error) {
-	panic("unported: mj-server/src/server/handlers.rs create_session")
+	request, err := ExtractJSON[loginRequest](r, true)
+	if err != nil {
+		return nil, err
+	}
+	if codeLocked(state) {
+		return nil, newApiError(http.StatusTooManyRequests, "too many incorrect codes; wait and try again")
+	}
+	if !constantTimeEq([]byte(state.viewerCode), []byte(strings.TrimSpace(request.Code))) {
+		recordCodeFailure(state)
+		return nil, apiErrorUnauthorized()
+	}
+	resetCodeFailures(state)
+	return issueSessionCookie(state, http.StatusNoContent)
 }
 
 func issueSessionCookie(state *serverState, status int) (*Response, error) {
-	panic("unported: mj-server/src/server/handlers.rs issue_session_cookie")
+	viewer, err := generateViewerID()
+	if err != nil {
+		return nil, newApiError(http.StatusInternalServerError, "cookie creation failed")
+	}
+	policy := "phone"
+	if state.sessionTTL == 0 {
+		policy = "session"
+	}
+	cookie, err := viewerSessionCookie(state, policy+":"+viewer, nowUnix())
+	if err != nil {
+		return nil, err
+	}
+	response := StatusResponse(status)
+	response.Header.Set("Set-Cookie", cookie)
+	return response, nil
 }
 
 // sessionStatus answers whether this browser holds a valid viewer cookie. The
@@ -48,23 +100,89 @@ func issueSessionCookie(state *serverState, status int) (*Response, error) {
 // the login form without a failed request in the console. It answers 200
 // either way and neither issues nor renews a cookie. Extractors: HeaderMap.
 func sessionStatus(ctx context.Context, state *serverState, r *http.Request) (*Response, error) {
-	panic("unported: mj-server/src/server/handlers.rs session_status")
+	_, err := authenticatedViewer(state, r.Header)
+	response := JSONResponse(http.StatusOK, map[string]bool{"signed_in": err == nil})
+	response.Header.Set("Cache-Control", "no-store")
+	return response, nil
 }
 
 // clearSession signs the viewer out. Extractors: HeaderMap.
 func clearSession(ctx context.Context, state *serverState, r *http.Request) (*Response, error) {
-	panic("unported: mj-server/src/server/handlers.rs clear_session")
+	if err := revokeViewer(ctx, state, r.Header); err != nil {
+		// Keep the cookie so retrying logout can persist the same revocation.
+		return nil, err
+	}
+	response := StatusResponse(http.StatusNoContent)
+	response.Header.Set("Set-Cookie", clearCookieHeader(state.secureCookie))
+	return response, nil
 }
 
 // snapshot is `GET /api/v1/snapshot`.
 func snapshot(ctx context.Context, state *serverState, r *http.Request) (*Response, error) {
-	panic("unported: mj-server/src/server/handlers.rs snapshot")
+	projection, err := func() (jsonvalue.Object, error) {
+		views, err := state.browser.Views(nil)
+		if err != nil {
+			return nil, err
+		}
+		return wireSnapshot(views.Current, &views.Cursor, core.EpochMillis())
+	}()
+	if err != nil {
+		slog.Error("could not project browser snapshot", "error", err.Error())
+		return nil, newApiError(http.StatusInternalServerError, "could not create viewer snapshot")
+	}
+	response, err := valueResponse(http.StatusOK, projection)
+	if err != nil {
+		slog.Error("could not project browser snapshot", "error", err.Error())
+		return nil, newApiError(http.StatusInternalServerError, "could not create viewer snapshot")
+	}
+	response.Header.Set("Cache-Control", "no-store")
+	return response, nil
+}
+
+// valueResponse is `Json<serde_json::Value>`: the value as serde_json writes
+// it.
+func valueResponse(status int, value jsonvalue.Object) (*Response, error) {
+	body, err := jsonvalue.Marshal(value)
+	if err != nil {
+		return nil, err
+	}
+	return BytesResponse(status, "application/json", body), nil
 }
 
 // sessionRow is `GET /api/v1/sessions/{session_id}/row`: one session's detail row.
 // Extractors: Path<String>.
 func sessionRow(ctx context.Context, state *serverState, r *http.Request) (*Response, error) {
-	panic("unported: mj-server/src/server/handlers.rs session_row")
+	sessionID := r.PathValue("session_id")
+	if err := validatePublicID(sessionID); err != nil {
+		return nil, err
+	}
+	// The SSE stream may already have sent a newer view than the API
+	// waiter's watch has observed. Serve detail from the same history as SSE.
+	views, err := state.browser.Views(nil)
+	if err != nil {
+		slog.Error("could not read browser view", "error", err.Error())
+		return nil, newApiError(http.StatusInternalServerError, "could not read viewer session")
+	}
+	snapshot := views.Current
+	session, ok := snapshot.Sessions.Get(sessionID)
+	if !ok {
+		return nil, apiErrorNotFound("session not found")
+	}
+	row, err := wireDetailRow(session)
+	if err != nil {
+		slog.Error("could not project browser detail row", "error", err.Error(), "session_id", sessionID)
+		return nil, newApiError(http.StatusInternalServerError, "could not read viewer session")
+	}
+	response, err := valueResponse(http.StatusOK, jsonvalue.Object{
+		{Key: "revision", Value: snapshot.Revision},
+		{Key: "row", Value: row},
+	})
+	if err != nil {
+		slog.Error("could not project browser detail row", "error", err.Error(), "session_id", sessionID)
+		return nil, newApiError(http.StatusInternalServerError, "could not read viewer session")
+	}
+	response.Header.Set("Cache-Control", "no-store")
+	return response, nil
 }
 
 // notificationMessageQuery is the identity a card captured: the session it
@@ -82,20 +200,126 @@ type notificationMessageQuery struct {
 // notificationMessage reads only the item explicitly selected from the current
 // published card. Extractors: Path<String>, Query<NotificationMessageQuery>.
 func notificationMessage(ctx context.Context, state *serverState, r *http.Request) (*Response, error) {
-	panic("unported: mj-server/src/server/handlers.rs notification_message")
+	sessionID := r.PathValue("session_id")
+	expected, err := ExtractQuery[notificationMessageQuery](r, true)
+	if err != nil {
+		return nil, err
+	}
+	if err := validatePublicID(sessionID); err != nil {
+		return nil, err
+	}
+	const (
+		byMessage = iota
+		byCompletion
+		byForm
+	)
+	var selector int
+	switch {
+	case expected.MessageID != nil && expected.Through == nil && expected.Holder == nil && expected.RequestID == nil && expected.RaisedAtMs == nil:
+		selector = byMessage
+	case expected.MessageID == nil && expected.Through != nil && expected.Holder == nil && expected.RequestID == nil && expected.RaisedAtMs == nil:
+		selector = byCompletion
+	case expected.MessageID == nil && expected.Through == nil && expected.Holder != nil && expected.RequestID != nil && expected.RaisedAtMs != nil:
+		selector = byForm
+	default:
+		return nil, apiErrorBadRequest("select a notification entry with message_id or through, or a live form with holder, request_id and raised_at_ms")
+	}
+	if selector == byForm {
+		snapshot := state.snapshotRx.Borrow()
+		session, err := requireSessionRecord(&snapshot, sessionID)
+		if err != nil {
+			return nil, err
+		}
+		card := session.NotificationCard
+		if card == nil {
+			return nil, apiErrorNotFound("notification card not found")
+		}
+		form := card.Form
+		if form == nil ||
+			card.ItemDestination(sessionID, len(card.Entries)) != *expected.Holder ||
+			form.RequestID != *expected.RequestID ||
+			form.RaisedAtMs != *expected.RaisedAtMs {
+			return nil, apiErrorNotFound("notification form not found")
+		}
+		return JSONResponse(http.StatusOK, map[string]string{"session_id": *expected.Holder, "text": form.Message}), nil
+	}
+	var entry *core.NotificationStackEntry
+	{
+		snapshot := state.snapshotRx.Borrow()
+		session, err := requireSessionRecord(&snapshot, sessionID)
+		if err != nil {
+			return nil, err
+		}
+		if card := session.NotificationCard; card != nil {
+			for i := range card.Entries {
+				candidate := card.Entries[i]
+				switch message := candidate.Message.(type) {
+				case core.EntryMessageFound:
+					if selector == byMessage && *expected.MessageID == message.Value {
+						entry = &candidate
+					}
+				case core.EntryMessageLocating, core.EntryMessageNone:
+					if selector == byCompletion && *expected.Through == candidate.CompletedOrdinal {
+						entry = &candidate
+					}
+				}
+				if entry != nil {
+					break
+				}
+			}
+		}
+		if entry == nil {
+			return nil, apiErrorNotFound("notification entry not found")
+		}
+	}
+	return readNotificationMessage(ctx, sessionID, func(id string) (*string, error) {
+		switch message := entry.Message.(type) {
+		case core.EntryMessageFound:
+			return readNotificationItem(id, message.Value)
+		case core.EntryMessageNone:
+			return readNotificationCompletion(id, entry.CompletedOrdinal)
+		}
+		return nil, nil
+	})
 }
 
 func readNotificationCompletion(sessionID string, through uint64) (*string, error) {
-	panic("unported: mj-server/src/server/handlers.rs read_notification_completion")
+	item, err := store.LoadMaterializedAgentItemThrough(sessionID, through)
+	if err != nil || item == nil {
+		return nil, err
+	}
+	text, ok := core.MaterializedAgentMessageText([]core.TranscriptItem{*item}, item.StableID)
+	if !ok {
+		return nil, nil
+	}
+	return &text, nil
 }
 
 func readNotificationItem(sessionID, target string) (*string, error) {
-	panic("unported: mj-server/src/server/handlers.rs read_notification_item")
+	item, err := store.LoadMaterializedTranscriptItem(sessionID, target)
+	if err != nil || item == nil {
+		return nil, err
+	}
+	text, ok := core.MaterializedAgentMessageText([]core.TranscriptItem{*item}, target)
+	if !ok {
+		return nil, nil
+	}
+	return &text, nil
 }
 
 // readNotificationMessage runs the blocking read off the request goroutine.
 func readNotificationMessage(ctx context.Context, sessionID string, read func(sessionID string) (*string, error)) (*Response, error) {
-	panic("unported: mj-server/src/server/handlers.rs read_notification_message")
+	text, err := read(sessionID)
+	if err != nil {
+		slog.Error("could not read the notification message", "error", err.Error(), "session_id", sessionID)
+		return nil, newApiError(http.StatusInternalServerError, "could not read the notification message")
+	}
+	response := JSONResponse(http.StatusOK, struct {
+		SessionID string  `json:"session_id"`
+		Text      *string `json:"text"`
+	}{sessionID, text})
+	response.Header.Set("Cache-Control", "no-store")
+	return response, nil
 }
 
 // uploadAttachmentQuery is the query of the attachment upload. It does not
@@ -123,22 +347,182 @@ func (uploadedAttachmentFile) isUploadedAttachment()  {}
 
 // MarshalJSON writes the image untagged.
 func (a uploadedAttachmentImage) MarshalJSON() ([]byte, error) {
-	panic("unported: mj-server/src/server/handlers.rs UploadedAttachment::serialize")
+	return core.SerdeJSON(a.Image)
 }
 
 // uploadAttachment stages a raw attachment and returns the reference the
 // prompt needs. Extractors: Path<String>, Query<UploadAttachmentQuery>, the
 // raw Request body (limit maxAttachmentUploadBytes).
 func uploadAttachment(ctx context.Context, state *serverState, r *http.Request) (*Response, error) {
-	panic("unported: mj-server/src/server/handlers.rs upload_attachment")
+	sessionID := r.PathValue("session_id")
+	query, err := ExtractQuery[uploadAttachmentQuery](r, false)
+	if err != nil {
+		return nil, err
+	}
+	var imageMode bool
+	switch {
+	case query.Mode == nil || *query.Mode == "image":
+		imageMode = true
+	case *query.Mode == "file":
+		imageMode = false
+	default:
+		return nil, apiErrorBadRequest("unsupported attachment upload mode")
+	}
+	if err := validatePublicID(sessionID); err != nil {
+		return nil, err
+	}
+	// The terminal stages attachments even while a worker is starting, before
+	// the viewer projection can advertise the harness's image capability.
+	if !loopbackAuthenticated(state, r.Header) {
+		snapshot := state.snapshotRx.Borrow()
+		session, err := requireSessionRecord(&snapshot, sessionID)
+		if err != nil {
+			return nil, err
+		}
+		if imageMode && !session.PromptImagesSupported {
+			return nil, apiErrorBadRequest("this session does not support image prompts")
+		}
+	}
+	if !imageMode {
+		r = withBodyLimit(r, bodyLimitValue{limit: core.MaxFileBytes})
+	}
+	body, err := ExtractBytes(r)
+	if err != nil {
+		var rejection *Rejection
+		if !imageMode && errors.As(err, &rejection) && rejection.Status == http.StatusRequestEntityTooLarge {
+			return nil, newApiError(http.StatusRequestEntityTooLarge, "file is too large; files must be 5 MiB or smaller")
+		}
+		return nil, err
+	}
+	var result uploadedAttachment
+	if imageMode {
+		image, err := uploadImageAttachment(ctx, sessionID, body)
+		if err != nil {
+			return nil, err
+		}
+		result = uploadedAttachmentImage{Image: image}
+	} else {
+		file, err := uploadFileAttachment(ctx, sessionID, r.Header, body)
+		if err != nil {
+			return nil, err
+		}
+		result = uploadedAttachmentFile{File: file}
+	}
+	return JSONResponse(http.StatusOK, result), nil
 }
 
 func uploadFileAttachment(ctx context.Context, sessionID string, headers http.Header, body []byte) (core.FileAttachmentRef, error) {
-	panic("unported: mj-server/src/server/handlers.rs upload_file_attachment")
+	filename := "attachment"
+	if value := headers.Values("X-Mjolnir-Filename"); len(value) > 0 {
+		decoded, ok := percentDecodeUTF8(value[0])
+		if !ok {
+			return core.FileAttachmentRef{}, apiErrorBadRequest("the attachment filename must be valid UTF-8")
+		}
+		if strings.TrimSpace(decoded) != "" {
+			filename = decoded
+		}
+	}
+	mimeType := "application/octet-stream"
+	if value := headers.Values("Content-Type"); len(value) > 0 && visibleASCII(value[0]) {
+		first, _, _ := strings.Cut(value[0], ";")
+		if parsed, ok := parseMimeEssence(strings.TrimSpace(first)); ok {
+			mimeType = parsed
+		}
+	}
+	storeError := func() error {
+		return newApiError(http.StatusInternalServerError, "could not store the file attachment")
+	}
+	reference, err := core.NewFileAttachmentRef(body, filename, mimeType)
+	if err != nil {
+		return core.FileAttachmentRef{}, apiErrorBadRequest(err.Error())
+	}
+	attachments, err := core.AttachmentStoreController(sessionID)
+	if err != nil {
+		return core.FileAttachmentRef{}, storeError()
+	}
+	if err := attachments.InstallFile(&reference, body); err != nil {
+		return core.FileAttachmentRef{}, storeError()
+	}
+	return reference, nil
+}
+
+// percentDecodeUTF8 is `percent_encoding::percent_decode(..).decode_utf8()`:
+// each `%XX` becomes its byte, a `%` that is not followed by two hex digits
+// stays as it is, and the result must be UTF-8.
+func percentDecodeUTF8(text string) (string, bool) {
+	decoded := make([]byte, 0, len(text))
+	for i := 0; i < len(text); i++ {
+		if text[i] == '%' && i+2 < len(text) && isHex(text[i+1]) && isHex(text[i+2]) {
+			decoded = append(decoded, unhex(text[i+1])<<4|unhex(text[i+2]))
+			i += 2
+			continue
+		}
+		decoded = append(decoded, text[i])
+	}
+	if !utf8.Valid(decoded) {
+		return "", false
+	}
+	return string(decoded), true
+}
+
+// parseMimeEssence is `value.parse::<mime::Mime>()` for a value without
+// parameters, refusing a wildcard type or subtype, and the lowercase text the
+// parsed type prints as. Over 128 bytes is refused first, as the handler does.
+func parseMimeEssence(value string) (string, bool) {
+	if len(value) > 128 {
+		return "", false
+	}
+	mimeType, subtype, ok := strings.Cut(value, "/")
+	if !ok || mimeType == "" || subtype == "" || strings.Contains(subtype, "/") {
+		return "", false
+	}
+	token := func(part string) bool {
+		for i := 0; i < len(part); i++ {
+			c := part[i]
+			switch {
+			case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c >= '0' && c <= '9':
+			case strings.IndexByte("!#$%&'*+-.^_`|~", c) >= 0:
+			default:
+				return false
+			}
+		}
+		return true
+	}
+	if !token(mimeType) || !token(subtype) || mimeType == "*" || subtype == "*" {
+		return "", false
+	}
+	return strings.ToLower(value), true
 }
 
 func uploadImageAttachment(ctx context.Context, sessionID string, body []byte) (ViewerPromptImage, error) {
-	panic("unported: mj-server/src/server/handlers.rs upload_image_attachment")
+	if len(body) == 0 {
+		return ViewerPromptImage{}, apiErrorBadRequest("image upload must not be empty")
+	}
+	optimized, err := client.OptimizeImage(body)
+	if err != nil {
+		return ViewerPromptImage{}, apiErrorBadRequest("unsupported image format or image could not be decoded")
+	}
+	if len(optimized.Bytes) == 0 || len(optimized.Bytes) > core.MaxImageBytes {
+		return ViewerPromptImage{}, newApiError(http.StatusInternalServerError, "the image optimizer returned an invalid image size")
+	}
+	reference, err := core.NewAttachmentRef(optimized.Bytes, optimized.MimeType, optimized.Width, optimized.Height)
+	if err != nil {
+		return ViewerPromptImage{}, newApiError(http.StatusInternalServerError, "could not create image attachment")
+	}
+	attachments, err := core.AttachmentStoreController(sessionID)
+	if err != nil {
+		return ViewerPromptImage{}, newApiError(http.StatusInternalServerError, "could not open the image attachment store")
+	}
+	if err := attachments.Install(&reference, optimized.Bytes); err != nil {
+		return ViewerPromptImage{}, newApiError(http.StatusInternalServerError, "could not store the image attachment")
+	}
+	return ViewerPromptImage{
+		DataBase64: "",
+		MimeType:   reference.MimeType,
+		Width:      reference.Width,
+		Height:     reference.Height,
+		Attachment: &reference,
+	}, nil
 }
 
 // action hands one validated action to the controller and answers as soon as
@@ -149,14 +533,128 @@ func uploadImageAttachment(ctx context.Context, sessionID string, body []byte) (
 // maxPromptBodyBytes), decoded with DecodeControllerAction after the
 // validation the Rust handler does on the raw value.
 func action(ctx context.Context, state *serverState, r *http.Request) (*Response, error) {
-	panic("unported: mj-server/src/server/handlers.rs action")
+	data, err := ExtractJSONBody(r)
+	if err != nil {
+		return nil, err
+	}
+	if err := core.SerdeJSONValueError(data); err != nil {
+		return nil, JSONSyntaxRejection(err)
+	}
+	var members map[string]json.RawMessage
+	if json.Unmarshal(data, &members) == nil {
+		var name string
+		if raw, ok := members["action"]; ok && json.Unmarshal(raw, &name) == nil && name == "set-container-settings" {
+			_, hasCPUs := members["cpus"]
+			_, hasMemory := members["memory"]
+			if hasCPUs || hasMemory {
+				return nil, apiErrorBadRequest("Container settings now take resource_allocation (whole CPUs and memory bytes); reload the page or update the script.")
+			}
+		}
+	}
+	decoded, err := DecodeControllerAction(data)
+	if err != nil {
+		return nil, apiErrorBadRequest(err.Error())
+	}
+	var autoPrimarySelection *SubagentSelection
+	if created, ok := decoded.(ControllerActionNew); ok {
+		created.RememberLaunchChoices = true
+		if created.ProfileID == "" {
+			backend := state.subagent
+			if backend == nil {
+				return nil, apiErrorControllerUnavailable()
+			}
+			subagents, err := backend.SubagentConfig(ctx)
+			if err != nil {
+				return nil, newApiError(http.StatusServiceUnavailable, err.Error())
+			}
+			if !subagents.PrimaryConfigured() {
+				return nil, apiErrorBadRequest("primary auto-selection is not configured; set [subagents] primary in config.toml or choose an explicit profile")
+			}
+			selection, err := ResolvePrimarySessionSelection(ctx, backend, nil, subagents.PrimaryChoices())
+			if err != nil {
+				failure := ApiFailureFromError(err)
+				return nil, newApiError(failure.Status, failure.Message)
+			}
+			created.ProfileID = selection.ProfileID
+			autoPrimarySelection = &selection
+		}
+		decoded = created
+	}
+	// A reservation not committed to a session is released.
+	committed := false
+	if autoPrimarySelection != nil {
+		defer func() {
+			if !committed {
+				autoPrimarySelection.Reservation.CommitSession(nil)
+			}
+		}()
+	}
+	if err := validateActionLive(ctx, state, decoded); err != nil {
+		return nil, err
+	}
+	if settings, ok := decoded.(ControllerActionSetContainerSettings); ok {
+		backend, err := viewerBackend(state)
+		if err != nil {
+			return nil, err
+		}
+		result, err := backend.SetContainerSettings(ctx, settings.SessionID, settings.ResourceAllocation, settings.Mounts)
+		if err != nil {
+			return nil, err
+		}
+		if result.Failed {
+			if rejection := result.Err.rejection(); rejection != nil {
+				return nil, rejection
+			}
+			return nil, apiErrorControllerUnavailable()
+		}
+		if result.Value != nil {
+			return JSONResponse(http.StatusOK, result.Value), nil
+		}
+		return StatusResponse(http.StatusAccepted), nil
+	}
+	identifyRawProject(&decoded)
+	decoded, err = decodePromptAttachmentsOffTask(ctx, decoded)
+	if err != nil {
+		return nil, err
+	}
+	reply, outcomeRx := sessionruntime.NewOneshot[ActionOutcome]()
+	if err := state.actionTx.Send(ctx, ControllerRequest{Action: decoded, Reply: reply}); err != nil {
+		return nil, apiErrorControllerUnavailable()
+	}
+	outcome, err := outcomeRx.Recv(ctx)
+	if err != nil {
+		return nil, apiErrorControllerUnavailable()
+	}
+	if rejection := outcome.rejection(); rejection != nil {
+		return nil, rejection
+	}
+	if accepted, ok := outcome.(ActionOutcomeAccepted); ok && autoPrimarySelection != nil && accepted.ID != nil && state.subagent != nil {
+		sessionID := *accepted.ID
+		committed = true
+		autoPrimarySelection.Reservation.CommitSession(&sessionID)
+		model := autoPrimarySelection.Model
+		err := state.subagent.StartFollowup(ctx, sessionID, store.StartFollowup{Model: &model, Effort: autoPrimarySelection.Effort})
+		if err != nil {
+			slog.Warn("failed to queue selected primary model/effort after creating session",
+				"session_id", sessionID, "model", model, "effort", autoPrimarySelection.Effort, "error", err.Error())
+			state.subagent.PushNotice(sessionID, fmt.Sprintf(
+				"Session created on profile %s, but applying primary model %s failed (%s). Select the model manually in the session.",
+				autoPrimarySelection.ProfileID, model, err.Error()))
+		}
+	}
+	return StatusResponse(http.StatusAccepted), nil
 }
 
 // identifyRawProject is called after request validation. Bare projects need a
 // durable context id, not a saved bundle; the daemon resolves their paths on
 // the selected host.
 func identifyRawProject(action *ControllerAction) {
-	panic("unported: mj-server/src/server/handlers.rs identify_raw_project")
+	created, ok := (*action).(ControllerActionNew)
+	if !ok || created.ProjectDirectory == nil || created.BundleID != "" {
+		return
+	}
+	created.BundleID = core.RawProjectContextID(*created.ProjectDirectory)
+	*action = created
 }
 
 const (
@@ -178,23 +676,94 @@ type createBundleRequest struct {
 // returned bundle id in the next new-session request. Extractors: HeaderMap,
 // Json<CreateBundleRequest>.
 func createBundle(ctx context.Context, state *serverState, r *http.Request) (*Response, error) {
-	panic("unported: mj-server/src/server/handlers.rs create_bundle")
+	request, err := ExtractJSON[createBundleRequest](r, true)
+	if err != nil {
+		return nil, err
+	}
+	direct := loopbackAuthenticated(state, r.Header)
+	var source string
+	var exactSources *[]string
+	switch {
+	case request.Source != nil && request.Sources == nil:
+		if err := validateBundleSource(*request.Source); err != nil {
+			return nil, err
+		}
+		source = *request.Source
+	case request.Source == nil && request.Sources != nil:
+		if !direct {
+			if len(*request.Sources) == 0 || len(*request.Sources) > maxBundleSources {
+				return nil, apiErrorBadRequest("provide between 1 and 32 repository sources")
+			}
+			for _, candidate := range *request.Sources {
+				if err := validateBundleSource(candidate); err != nil {
+					return nil, err
+				}
+			}
+		}
+		exactSources = request.Sources
+	default:
+		return nil, apiErrorBadRequest("provide either source or sources, but not both")
+	}
+	created, err := createBundleResponse(ctx, state, source, exactSources, false, request.IncludeProject)
+	if err != nil {
+		return nil, err
+	}
+	return JSONResponse(http.StatusOK, created), nil
 }
 
 func validateBundleSource(source string) error {
-	panic("unported: mj-server/src/server/handlers.rs validate_bundle_source")
+	if strings.TrimSpace(source) == "" {
+		return apiErrorBadRequest("repository source cannot be empty")
+	}
+	if utf8.RuneCountInString(source) > maxBundleSourceChars {
+		return apiErrorBadRequest("repository source must contain 1024 characters or fewer")
+	}
+	return nil
 }
 
 func requestBundle(ctx context.Context, state *serverState, source string, exactSources *[]string, discovered bool) (string, error) {
-	panic("unported: mj-server/src/server/handlers.rs request_bundle")
+	created, err := createBundleResponse(ctx, state, source, exactSources, discovered, false)
+	if err != nil {
+		return "", err
+	}
+	return created.BundleID, nil
 }
 
 func mutationAdmission(state *serverState, label string) (*core.UpgradeWork, error) {
-	panic("unported: mj-server/src/server/handlers.rs mutation_admission")
+	admission, err := state.upgradeGate.EnterUnlessDraining(label)
+	if err != nil {
+		code := DaemonHandoffCode
+		return nil, newApiError(http.StatusServiceUnavailable, "the Mjolnir daemon is being replaced by an upgrade; ask again").withCode(&code)
+	}
+	return admission, nil
 }
 
+// createBundleResponse hands the admission to the backend, which releases it
+// when the bundle is created or refused.
 func createBundleResponse(ctx context.Context, state *serverState, source string, exactSources *[]string, discovered, includeProject bool) (CreateBundleResponse, error) {
-	panic("unported: mj-server/src/server/handlers.rs create_bundle_response")
+	admission, err := mutationAdmission(state, "bundle creation")
+	if err != nil {
+		return CreateBundleResponse{}, err
+	}
+	backend, err := viewerBackend(state)
+	if err != nil {
+		admission.Release()
+		return CreateBundleResponse{}, err
+	}
+	result, err := backend.CreateBundle(ctx, source, exactSources, discovered, includeProject, admission)
+	if err != nil {
+		return CreateBundleResponse{}, err
+	}
+	if !result.Failed {
+		return result.Value, nil
+	}
+	switch failure := result.Err.(type) {
+	case BundleFailureInvalidSource:
+		return CreateBundleResponse{}, apiErrorBadRequest("use a Git URL, GitHub owner/repository, or an existing Git checkout on the controller host")
+	case BundleFailureRefused:
+		return CreateBundleResponse{}, apiErrorBadRequest(failure.Refusal.Message())
+	}
+	return CreateBundleResponse{}, newApiError(http.StatusInternalServerError, "the controller could not create the bundle")
 }
 
 // conversationQuery is the query of `GET /api/v1/conversations/{session_id}`.
@@ -206,7 +775,49 @@ type conversationQuery struct {
 // conversation is `GET /api/v1/conversations/{session_id}`. Extractors: Path<String>,
 // Query<ConversationQuery>.
 func conversation(ctx context.Context, state *serverState, r *http.Request) (*Response, error) {
-	panic("unported: mj-server/src/server/handlers.rs conversation")
+	sessionID := r.PathValue("session_id")
+	query, err := ExtractQuery[conversationQuery](r, false)
+	if err != nil {
+		return nil, err
+	}
+	if err := validatePublicID(sessionID); err != nil {
+		return nil, err
+	}
+	snapshot := state.snapshotRx.Borrow()
+	session, err := requireSessionRecord(&snapshot, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	if session.Transitioning {
+		return nil, newApiError(http.StatusConflict, "conversation unavailable while the session is transitioning")
+	}
+	conversations := state.conversationRx.Borrow()
+	transcript := conversations.GetShared(sessionID)
+	if transcript == nil {
+		return nil, apiErrorNotFound("conversation unavailable")
+	}
+	// Presentation grouping can remove or reorder rows without moving the
+	// relay cursor. A client carrying a key from the previous Rich topology
+	// must replace its append-only DOM when that topology changed.
+	presentationMismatch := query.PresentationKey != nil && *query.PresentationKey != transcript.PresentationKey
+	var reset bool
+	if query.AfterSeq != nil {
+		reset = presentationMismatch || *query.AfterSeq < transcript.WindowStartSeq
+	} else {
+		reset = presentationMismatch || transcript.Reset
+	}
+	response := client.WebBrowserTranscript{
+		LatestSeq:       transcript.LatestSeq,
+		PresentationKey: transcript.PresentationKey,
+		WindowStartSeq:  transcript.WindowStartSeq,
+		Reset:           reset,
+	}
+	for _, entry := range transcript.Entries {
+		if reset || query.AfterSeq == nil || entry.UpdatedSeq > *query.AfterSeq {
+			response.Entries = append(response.Entries, entry)
+		}
+	}
+	return JSONResponse(http.StatusOK, response), nil
 }
 
 // readRequest is the body of the mark-read route. Rust: deny_unknown_fields.
@@ -217,7 +828,38 @@ type readRequest struct {
 // markConversationRead is `POST /api/v1/conversations/{session_id}/read`. Extractors:
 // Path<String>, HeaderMap, Json<ReadRequest>.
 func markConversationRead(ctx context.Context, state *serverState, r *http.Request) (*Response, error) {
-	panic("unported: mj-server/src/server/handlers.rs mark_conversation_read")
+	sessionID := r.PathValue("session_id")
+	request, err := ExtractJSON[readRequest](r, true)
+	if err != nil {
+		return nil, err
+	}
+	if err := validatePublicID(sessionID); err != nil {
+		return nil, err
+	}
+	snapshot := state.snapshotRx.Borrow()
+	session, err := requireSessionRecord(&snapshot, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	if session.Transitioning {
+		return nil, newApiError(http.StatusConflict, "conversation unavailable while the session is transitioning")
+	}
+	clientID := viewerClientID(state, r.Header)
+	if clientID == nil {
+		return nil, apiErrorUnauthorized()
+	}
+	backend, err := viewerBackend(state)
+	if err != nil {
+		return nil, err
+	}
+	result, err := backend.MarkConversationRead(ctx, *clientID, sessionID, request.Through)
+	if err != nil {
+		return nil, err
+	}
+	if result.Failed {
+		return nil, newApiError(http.StatusConflict, "read receipt failed")
+	}
+	return StatusResponse(http.StatusNoContent), nil
 }
 
 // preflightNewRequest is the body of the new-session preflight.
@@ -230,7 +872,51 @@ type preflightNewRequest = client.NewSessionPreflightRequest
 // about an impossible combination while it can still change it rather than
 // after it has committed. Extractors: HeaderMap, Json<PreflightNewRequest>.
 func preflightNew(ctx context.Context, state *serverState, r *http.Request) (*Response, error) {
-	panic("unported: mj-server/src/server/handlers.rs preflight_new")
+	request, err := ExtractJSON[preflightNewRequest](r, false)
+	if err != nil {
+		return nil, err
+	}
+	projectValidation := request.ProjectDirectory != nil
+	direct := loopbackAuthenticated(state, r.Header)
+	if !direct {
+		snapshot := state.snapshotRx.Borrow()
+		if err := ValidateNewPreflight(&request, &snapshot); err != nil {
+			return nil, apiErrorBadRequest(err.Error())
+		}
+	}
+	var admission *core.UpgradeWork
+	if len(request.RemoteRepairs) != 0 {
+		admission, err = mutationAdmission(state, "new-session preflight remote repairs")
+		if err != nil {
+			return nil, err
+		}
+	}
+	backend, err := viewerBackend(state)
+	if err != nil {
+		admission.Release()
+		return nil, err
+	}
+	result, err := backend.PreflightNew(ctx, request, direct, admission, state.shutdown)
+	if err != nil {
+		return nil, err
+	}
+	if !result.Failed {
+		return JSONResponse(http.StatusOK, result.Value), nil
+	}
+	switch failure := result.Err.(type) {
+	case PreflightFailureTerminal:
+		return nil, apiErrorBadRequest(failure.Message)
+	case PreflightFailureInvalidMount:
+		return nil, apiErrorBadRequest("attached directory validation failed; check that each host directory exists and is accessible on the selected target's host")
+	case PreflightFailureValidation:
+		if projectValidation {
+			return nil, apiErrorBadRequest("project validation failed; check that the directory exists and is accessible, and that Git can inspect it if it is a Git project")
+		}
+		return nil, apiErrorBadRequest("isolated session repositories need a network Git remote; use a raw local target for a local-only checkout")
+	case PreflightFailureInvalidRepository:
+		return nil, apiErrorBadRequest("could not resolve the network repository; check its remote URL, authentication, connectivity, and default branch. Repositories without network remotes require a raw local session")
+	}
+	return nil, newApiError(http.StatusServiceUnavailable, "the controller could not check this project")
 }
 
 // maxCompletionPrefixBytes is the longest path prefix worth completing. A
@@ -243,10 +929,41 @@ const maxCompletionPrefixBytes = 4096
 type completePathRequest struct {
 	// TargetID is the target whose machine owns the path, or absent for the
 	// controller's own filesystem.
-	TargetID *string             `json:"target_id" serde:"default"`
-	Machine  *core.Machine       `json:"machine" serde:"default"`
-	Prefix   string              `json:"prefix"`
-	Kind     core.CompletionKind `json:"kind" serde:"default"`
+	TargetID *string `json:"target_id" serde:"default"`
+	// Machine is read by core.UnmarshalMachineJSON (an interface value); nil
+	// when absent or null.
+	Machine core.Machine        `json:"-"`
+	Prefix  string              `json:"prefix"`
+	Kind    core.CompletionKind `json:"kind" serde:"default"`
+}
+
+// UnmarshalJSON reads the request as serde does, the machine through its own
+// decoder.
+func (c *completePathRequest) UnmarshalJSON(data []byte) error {
+	var members map[string]json.RawMessage
+	if err := json.Unmarshal(data, &members); err != nil || members == nil {
+		return fmt.Errorf("invalid type: %s, expected struct CompletePathRequest", jsonKindDescription(data))
+	}
+	machine, hasMachine := members["machine"]
+	delete(members, "machine")
+	rest, err := json.Marshal(members)
+	if err != nil {
+		return err
+	}
+	type plain completePathRequest
+	var decoded plain
+	if err := core.SerdeDecodeStruct(rest, &decoded, true); err != nil {
+		return err
+	}
+	if hasMachine && !isJSONNull(machine) {
+		parsed, err := core.UnmarshalMachineJSON(machine)
+		if err != nil {
+			return err
+		}
+		decoded.Machine = parsed
+	}
+	*c = completePathRequest(decoded)
+	return nil
 }
 
 // completePath lists what a half-typed path could be, on the machine that
@@ -257,19 +974,103 @@ type completePathRequest struct {
 // reason it failed stays in the log. Extractors: HeaderMap,
 // Json<CompletePathRequest>.
 func completePath(ctx context.Context, state *serverState, r *http.Request) (*Response, error) {
-	panic("unported: mj-server/src/server/handlers.rs complete_path")
+	request, err := ExtractJSON[completePathRequest](r, true)
+	if err != nil {
+		return nil, err
+	}
+	if len(request.Prefix) > maxCompletionPrefixBytes {
+		return nil, apiErrorBadRequest("path prefix is too long")
+	}
+	direct := loopbackAuthenticated(state, r.Header)
+	var host core.CompletionHost
+	switch {
+	case request.Machine != nil && !direct:
+		return nil, newApiError(http.StatusForbidden, "terminal authentication is required")
+	case request.TargetID != nil && request.Machine != nil:
+		return nil, apiErrorBadRequest("provide a target or a machine")
+	case request.Machine != nil:
+		host = core.CompletionHostMachine{Machine: request.Machine}
+	case request.TargetID != nil:
+		if !direct {
+			snapshot := state.snapshotRx.Borrow()
+			if _, err := requireTarget(&snapshot, *request.TargetID); err != nil {
+				return nil, err
+			}
+		}
+		host = core.CompletionHostTarget{ID: *request.TargetID}
+	default:
+		host = core.CompletionHostLocal{}
+	}
+	backend, err := viewerBackend(state)
+	if err != nil {
+		return nil, err
+	}
+	result, err := preflightUntilShutdown(ctx, state, func(ctx context.Context) (InnerResult[core.PathCompletion, string], error) {
+		return backend.CompletePath(ctx, host, request.Prefix, request.Kind)
+	})
+	if err != nil {
+		return nil, err
+	}
+	if result.Failed {
+		slog.Debug("path completion failed", "error", result.Err)
+		return nil, newApiError(http.StatusServiceUnavailable, "the controller could not list that directory")
+	}
+	return JSONResponse(http.StatusOK, result.Value), nil
 }
 
 // discoverProjects is `POST /api/v1/projects/discover`. Extractors:
 // Json<ProjectDiscoveryRequest>.
 func discoverProjects(ctx context.Context, state *serverState, r *http.Request) (*Response, error) {
-	panic("unported: mj-server/src/server/handlers.rs discover_projects")
+	data, err := ExtractJSONBody(r)
+	if err != nil {
+		return nil, err
+	}
+	if err := core.SerdeJSONValueError(data); err != nil {
+		return nil, JSONSyntaxRejection(err)
+	}
+	request, err := core.UnmarshalProjectDiscoveryRequestJSON(data)
+	if err != nil {
+		return nil, JSONDataRejection(err)
+	}
+	if err := mjimport.ValidateRequest(request); err != nil {
+		return nil, apiErrorBadRequest(mjimport.ErrorMessage(err))
+	}
+	backend, err := viewerBackend(state)
+	if err != nil {
+		return nil, err
+	}
+	result, err := preflightUntilShutdown(ctx, state, func(ctx context.Context) (InnerResult[core.ProjectDiscovery, string], error) {
+		return backend.DiscoverProjects(ctx, request)
+	})
+	if err != nil {
+		return nil, err
+	}
+	if result.Failed {
+		return nil, newApiError(http.StatusServiceUnavailable, result.Err)
+	}
+	return JSONResponse(http.StatusOK, result.Value), nil
 }
 
 // preflightUntilShutdown runs a preflight, ending it when the daemon shuts
-// down.
+// down. The operation runs on the handler's goroutine under a context the
+// shutdown cancels, and a shutdown that comes first wins, as the Rust
+// `biased` select does.
 func preflightUntilShutdown[T, E any](ctx context.Context, state *serverState, operation func(ctx context.Context) (InnerResult[T, E], error)) (InnerResult[T, E], error) {
-	panic("unported: mj-server/src/server/handlers.rs preflight_until_shutdown")
+	var none InnerResult[T, E]
+	if state.shutdown != nil && state.shutdown.Err() != nil {
+		return none, apiErrorControllerUnavailable()
+	}
+	operationCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	if state.shutdown != nil {
+		stop := context.AfterFunc(state.shutdown, cancel)
+		defer stop()
+	}
+	result, err := operation(operationCtx)
+	if state.shutdown != nil && state.shutdown.Err() != nil {
+		return none, apiErrorControllerUnavailable()
+	}
+	return result, err
 }
 
 // preflightResumeRequest is the body of the resume preflight. Rust:
@@ -286,7 +1087,38 @@ type preflightResumeRequest struct {
 // the browser can ask about every destination it offers. Extractors:
 // Json<PreflightResumeRequest>.
 func preflightResume(ctx context.Context, state *serverState, r *http.Request) (*Response, error) {
-	panic("unported: mj-server/src/server/handlers.rs preflight_resume")
+	request, err := ExtractJSON[preflightResumeRequest](r, true)
+	if err != nil {
+		return nil, err
+	}
+	snapshot := state.snapshotRx.Borrow()
+	known := false
+	for session := range snapshot.Sessions.Iter() {
+		if session.ID == request.SessionID {
+			known = true
+			break
+		}
+	}
+	if !known {
+		return nil, apiErrorNotFound("unknown session")
+	}
+	backend, err := viewerBackend(state)
+	if err != nil {
+		return nil, err
+	}
+	result, err := preflightUntilShutdown(ctx, state, func(ctx context.Context) (InnerResult[PreflightResume, PreflightFailure], error) {
+		return backend.PreflightResume(ctx, request.SessionID, request.TargetID)
+	})
+	if err != nil {
+		return nil, err
+	}
+	if !result.Failed {
+		return JSONResponse(http.StatusOK, result.Value), nil
+	}
+	if _, controller := result.Err.(PreflightFailureController); controller {
+		return nil, newApiError(http.StatusServiceUnavailable, "the controller could not check this checkout")
+	}
+	return nil, apiErrorBadRequest("this session cannot resume on that target")
 }
 
 // prepareMove prepares a move without changing the source session. The
@@ -295,21 +1127,98 @@ func preflightResume(ctx context.Context, state *serverState, r *http.Request) (
 // immediately before interrupting work. Extractors: Query<HashMap<String,
 // String>>, HeaderMap, Json<MoveSelection>.
 func prepareMove(ctx context.Context, state *serverState, r *http.Request) (*Response, error) {
-	panic("unported: mj-server/src/server/handlers.rs prepare_move")
+	query, err := ExtractQuery[map[string]string](r, false)
+	if err != nil {
+		return nil, err
+	}
+	selection, err := ExtractJSON[core.MoveSelection](r, false)
+	if err != nil {
+		return nil, err
+	}
+	direct := loopbackAuthenticated(state, r.Header)
+	if !direct {
+		snapshot := state.snapshotRx.Borrow()
+		if err := validateMoveSelection(&selection, &snapshot); err != nil {
+			return nil, err
+		}
+	}
+	backend, err := viewerBackend(state)
+	if err != nil {
+		return nil, err
+	}
+	result, err := backend.PrepareMove(ctx, selection, direct)
+	if err != nil {
+		return nil, err
+	}
+	if result.Failed {
+		if refusal := result.Err; refusal != nil {
+			var code *string
+			if value, ok := refusal.Code(); ok {
+				code = &value
+			}
+			return nil, newApiError(http.StatusConflict, refusal.Message()).withCode(code)
+		}
+		return nil, newApiError(http.StatusConflict, "move preparation was rejected; refresh and try again")
+	}
+	preparation := result.Value
+	hint, hasHint := preparation.RecoveryHint()
+	response, err := serdeObject(&preparation, "move preparation")
+	if err != nil {
+		return nil, newApiError(http.StatusInternalServerError, err.Error())
+	}
+	if query["include_recovery_hint"] == "true" && hasHint {
+		response.Set("recovery_hint", hint)
+	}
+	body, err := valueResponse(http.StatusOK, response)
+	if err != nil {
+		return nil, newApiError(http.StatusInternalServerError, err.Error())
+	}
+	return body, nil
 }
 
 func viewerBackend(state *serverState) (SubagentBackend, error) {
-	panic("unported: mj-server/src/server/handlers.rs viewer_backend")
+	if state.subagent == nil {
+		return nil, apiErrorControllerUnavailable()
+	}
+	return state.subagent, nil
 }
 
 func storedViewerState[T any](answer InnerResult[T, string]) (T, error) {
-	panic("unported: mj-server/src/server/handlers.rs stored_viewer_state")
+	if answer.Failed {
+		var none T
+		return none, newApiError(http.StatusServiceUnavailable, "the controller could not reach stored viewer state")
+	}
+	return answer.Value, nil
 }
 
 // clientState is this viewer's draft and read frontier for one session.
 // Extractors: Path<String>, HeaderMap.
 func clientState(ctx context.Context, state *serverState, r *http.Request) (*Response, error) {
-	panic("unported: mj-server/src/server/handlers.rs client_state")
+	sessionID := r.PathValue("session_id")
+	if err := validatePublicID(sessionID); err != nil {
+		return nil, err
+	}
+	snapshot := state.snapshotRx.Borrow()
+	if _, err := requireSessionRecord(&snapshot, sessionID); err != nil {
+		return nil, err
+	}
+	clientID := viewerClientID(state, r.Header)
+	if clientID == nil {
+		return JSONResponse(http.StatusOK, ViewerClientState{}), nil
+	}
+	backend, err := viewerBackend(state)
+	if err != nil {
+		return nil, err
+	}
+	answer, err := backend.ClientState(ctx, *clientID, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	stored, err := storedViewerState(answer)
+	if err != nil {
+		return nil, err
+	}
+	return JSONResponse(http.StatusOK, stored), nil
 }
 
 // draftRequest is the body of the draft save. Rust: deny_unknown_fields.
@@ -320,7 +1229,39 @@ type draftRequest struct {
 // saveDraft is `PUT /api/v1/sessions/{session_id}/draft`. Extractors: Path<String>,
 // HeaderMap, Json<DraftRequest>.
 func saveDraft(ctx context.Context, state *serverState, r *http.Request) (*Response, error) {
-	panic("unported: mj-server/src/server/handlers.rs save_draft")
+	sessionID := r.PathValue("session_id")
+	request, err := ExtractJSON[draftRequest](r, true)
+	if err != nil {
+		return nil, err
+	}
+	if err := validatePublicID(sessionID); err != nil {
+		return nil, err
+	}
+	snapshot := state.snapshotRx.Borrow()
+	if _, err := requireSessionRecord(&snapshot, sessionID); err != nil {
+		return nil, err
+	}
+	if len(request.Draft) > maxDraftBytes {
+		return nil, newApiError(http.StatusRequestEntityTooLarge, fmt.Sprintf("draft must be %d bytes or fewer", maxDraftBytes))
+	}
+	clientID := viewerClientID(state, r.Header)
+	if clientID == nil {
+		// Nothing to key it to. The phone keeps its draft in the composer, and
+		// silently accepting would promise a persistence that is not there.
+		return nil, newApiError(http.StatusConflict, "this viewer has no stored identity; unlock again to keep drafts")
+	}
+	backend, err := viewerBackend(state)
+	if err != nil {
+		return nil, err
+	}
+	answer, err := backend.SaveDraft(ctx, *clientID, sessionID, request.Draft)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := storedViewerState(answer); err != nil {
+		return nil, err
+	}
+	return StatusResponse(http.StatusNoContent), nil
 }
 
 // markWorkspaceRead marks every session in a workspace read, in one request.
@@ -328,7 +1269,26 @@ func saveDraft(ctx context.Context, state *serverState, r *http.Request) (*Respo
 // Opening a workspace should not cost one request per session. Extractors:
 // Path<String>, HeaderMap.
 func markWorkspaceRead(ctx context.Context, state *serverState, r *http.Request) (*Response, error) {
-	panic("unported: mj-server/src/server/handlers.rs mark_workspace_read")
+	workspaceID := r.PathValue("workspace_id")
+	if err := validatePublicID(workspaceID); err != nil {
+		return nil, err
+	}
+	clientID := viewerClientID(state, r.Header)
+	if clientID == nil {
+		return StatusResponse(http.StatusNoContent), nil
+	}
+	backend, err := viewerBackend(state)
+	if err != nil {
+		return nil, err
+	}
+	answer, err := backend.MarkWorkspaceRead(ctx, *clientID, workspaceID)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := storedViewerState(answer); err != nil {
+		return nil, err
+	}
+	return StatusResponse(http.StatusNoContent), nil
 }
 
 // historyQuery is the query of the prompt history search.
@@ -340,7 +1300,41 @@ type historyQuery struct {
 // promptHistory searches this session's or this project's earlier prompts.
 // Extractors: Path<String>, Query<HistoryQuery>.
 func promptHistory(ctx context.Context, state *serverState, r *http.Request) (*Response, error) {
-	panic("unported: mj-server/src/server/handlers.rs prompt_history")
+	sessionID := r.PathValue("session_id")
+	query, err := ExtractQuery[historyQuery](r, false)
+	if err != nil {
+		return nil, err
+	}
+	if err := validatePublicID(sessionID); err != nil {
+		return nil, err
+	}
+	snapshot := state.snapshotRx.Borrow()
+	if _, err := requireSessionRecord(&snapshot, sessionID); err != nil {
+		return nil, err
+	}
+	if utf8.RuneCountInString(query.Q) > maxTitleChars {
+		return nil, apiErrorBadRequest("search text is too long")
+	}
+	scope := "project"
+	if query.Scope != nil {
+		scope = *query.Scope
+	}
+	if !slices.Contains([]string{"session", "project", "all"}, scope) {
+		return nil, apiErrorBadRequest("scope must be session, project or all")
+	}
+	backend, err := viewerBackend(state)
+	if err != nil {
+		return nil, err
+	}
+	answer, err := backend.PromptHistory(ctx, sessionID, query.Q, scope)
+	if err != nil {
+		return nil, err
+	}
+	history, err := storedViewerState(answer)
+	if err != nil {
+		return nil, err
+	}
+	return JSONResponse(http.StatusOK, history), nil
 }
 
 // handlersEventsQuery is the query of the viewer's event stream (`format`,
@@ -353,7 +1347,127 @@ type handlersEventsQuery struct {
 // handlersEvents is the viewer's event stream (`GET /api/v1/viewer/events`). Extractors:
 // Query<EventsQuery>, HeaderMap.
 func handlersEvents(ctx context.Context, state *serverState, r *http.Request) (*Response, error) {
-	panic("unported: mj-server/src/server/handlers.rs events")
+	query, err := ExtractQuery[handlersEventsQuery](r, false)
+	if err != nil {
+		return nil, err
+	}
+	// The channel holds one event, as `mpsc::channel(1)` does; the publisher
+	// ends with the request, the server's shutdown or a failure, and ending
+	// the stream is closing the channel.
+	streamCtx, cancel := context.WithCancel(ctx)
+	stopOnShutdown := context.AfterFunc(state.shutdown, cancel)
+	events := make(chan SSEEvent, 1)
+	send := func(event SSEEvent) bool {
+		select {
+		case events <- event:
+			return true
+		case <-streamCtx.Done():
+			return false
+		}
+	}
+	finish := func() {
+		stopOnShutdown()
+		cancel()
+		close(events)
+	}
+	if query.Format != nil && *query.Format == "changes" {
+		var requestedCursor *client.RuntimeCursor
+		switch {
+		case query.Since != nil:
+			requestedCursor = parseCursor(*query.Since)
+		default:
+			if last := r.Header.Values("Last-Event-ID"); len(last) > 0 && visibleASCII(last[0]) {
+				requestedCursor = parseCursor(last[0])
+			}
+		}
+		source := state.browser
+		go func() {
+			defer finish()
+			publishBrowserChanges(streamCtx, state, source, requestedCursor, send)
+		}()
+		return SSEResponse(streamCtx, events, 15), nil
+	}
+	snapshots := state.snapshotRx.Clone()
+	go func() {
+		defer finish()
+		defer snapshots.Close()
+		initial := snapshots.Borrow().Revision
+		if !send(SSEEvent{Event: "revision", Data: strconv.FormatUint(initial, 10)}) {
+			return
+		}
+		for snapshots.Changed(streamCtx) == nil {
+			revision := snapshots.BorrowAndUpdate().Revision
+			if !send(SSEEvent{Event: "revision", Data: strconv.FormatUint(revision, 10)}) {
+				return
+			}
+		}
+	}()
+	return SSEResponse(streamCtx, events, 15), nil
+}
+
+// publishBrowserChanges is the `changes` stream's publisher: it encodes each
+// publication of the runtime or of a transcript for this one client, and
+// ends when send says the client or the server is gone, or on an encoding
+// failure.
+func publishBrowserChanges(ctx context.Context, state *serverState, source BrowserSource, requestedCursor *client.RuntimeCursor, send func(SSEEvent) bool) {
+	revisions := source.Revisions.Clone()
+	defer revisions.Close()
+	// Transcripts publish on their own channel and can advance without a
+	// runtime revision.
+	conversations := state.conversationRx.Clone()
+	defer conversations.Close()
+	conversationsOpen := true
+	var feed viewerFeed
+	reconnect := requestedCursor
+	for {
+		// Observe the wake before reading, so a runtime change that races the
+		// capture remains pending.
+		revisions.BorrowAndUpdate()
+		versions := map[string]conversationVersion{}
+		for id, transcript := range conversations.BorrowAndUpdate().All() {
+			versions[id] = conversationVersion{LatestSeq: transcript.LatestSeq, PresentationKey: transcript.PresentationKey}
+		}
+		views, err := source.Views(reconnect)
+		var frames []encodedFrame
+		if err == nil {
+			taken := reconnect
+			reconnect = nil
+			frames, err = feed.encode(views, taken, versions)
+		}
+		if err != nil {
+			slog.Error("could not encode browser publication", "error", err.Error())
+			return
+		}
+		reconnect = nil
+		for _, frame := range frames {
+			if !send(SSEEvent{Event: "runtime", ID: frame.id, Data: frame.data}) {
+				return
+			}
+		}
+		waitCtx, cancel := context.WithCancel(ctx)
+		revisionChanged := make(chan error, 1)
+		conversationChanged := make(chan error, 1)
+		go func() { revisionChanged <- revisions.Changed(waitCtx) }()
+		if conversationsOpen {
+			go func() { conversationChanged <- conversations.Changed(waitCtx) }()
+		}
+		select {
+		case err := <-revisionChanged:
+			cancel()
+			if err != nil {
+				return
+			}
+		case err := <-conversationChanged:
+			cancel()
+			conversationsOpen = err == nil
+		case <-ctx.Done():
+			cancel()
+			return
+		case <-state.shutdown.Done():
+			cancel()
+			return
+		}
+	}
 }
 
 // projectCatalogQuery is the query of the project catalog refresh.
@@ -363,23 +1477,43 @@ type projectCatalogQuery struct {
 
 // readProjects is `GET /api/v1/projects`.
 func readProjects(ctx context.Context, state *serverState, r *http.Request) (*Response, error) {
-	panic("unported: mj-server/src/server/handlers.rs read_projects")
+	return catalogResponse(ctx, state, false, false)
 }
 
 // refreshProjects is `POST /api/v1/projects`. Extractors: Query<ProjectCatalogQuery>.
 func refreshProjects(ctx context.Context, state *serverState, r *http.Request) (*Response, error) {
-	panic("unported: mj-server/src/server/handlers.rs refresh_projects")
+	query, err := ExtractQuery[projectCatalogQuery](r, false)
+	if err != nil {
+		return nil, err
+	}
+	return catalogResponse(ctx, state, true, query.Retry)
 }
 
 func catalogResponse(ctx context.Context, state *serverState, refresh, retry bool) (*Response, error) {
-	panic("unported: mj-server/src/server/handlers.rs catalog_response")
+	backend, err := viewerBackend(state)
+	if err != nil {
+		return nil, err
+	}
+	result, err := backend.ProjectCatalog(ctx, refresh, retry)
+	if err != nil {
+		return nil, err
+	}
+	if result.Failed {
+		slog.Warn("project catalog read failed", "error", result.Err)
+		return nil, apiErrorControllerUnavailable()
+	}
+	return JSONResponse(http.StatusOK, result.Value), nil
 }
 
 // readGitIdentity is the commit author in this host's global Git
 // configuration. Sessions inherit it, so the new-session form asks for one
 // when a part is missing.
 func readGitIdentity(ctx context.Context, state *serverState, r *http.Request) (*Response, error) {
-	panic("unported: mj-server/src/server/handlers.rs read_git_identity")
+	identity, err := sessionruntime.ControllerGitIdentity()
+	if err != nil {
+		return nil, gitIdentityFailure("read", err)
+	}
+	return JSONResponse(http.StatusOK, identity), nil
 }
 
 // gitIdentityRequest is the body of the identity save. Rust:
@@ -393,23 +1527,84 @@ type gitIdentityRequest struct {
 // host and answers with the identity Git now reports, so the form can confirm
 // what it wrote. Extractors: Json<GitIdentityRequest>.
 func saveGitIdentity(ctx context.Context, state *serverState, r *http.Request) (*Response, error) {
-	panic("unported: mj-server/src/server/handlers.rs save_git_identity")
+	request, err := ExtractJSON[gitIdentityRequest](r, true)
+	if err != nil {
+		return nil, err
+	}
+	// A short write the person can repeat, so a waiting handoff refuses it
+	// and the browser sends it again to the next daemon.
+	admission, err := state.upgradeGate.EnterUnlessDraining("viewer Git identity")
+	if err != nil {
+		return upgradePendingResponse(), nil
+	}
+	defer admission.Release()
+	identity, err := sessionruntime.SetControllerGitIdentity(request.Name, request.Email)
+	if err != nil {
+		// Validation and Git's own refusal both read as a sentence the form
+		// shows beside the fields.
+		return nil, newApiError(http.StatusUnprocessableEntity, err.Error())
+	}
+	return JSONResponse(http.StatusOK, identity), nil
 }
 
 func gitIdentityFailure(verb string, err error) *apiError {
-	panic("unported: mj-server/src/server/handlers.rs git_identity_failure")
+	slog.Warn(verb+" controller Git identity failed", "error", err.Error())
+	return newApiError(http.StatusInternalServerError, fmt.Sprintf("could not %s the Git identity: %v", verb, err))
 }
 
 func askResolveSuspendBlockers(ctx context.Context, state *serverState, sessionID string) (core.ResolveSuspendBlockersResponse, error) {
-	panic("unported: mj-server/src/server/handlers.rs ask_resolve_suspend_blockers")
+	backend, err := viewerBackend(state)
+	if err != nil {
+		return core.ResolveSuspendBlockersResponse{}, err
+	}
+	result, err := backend.ResolveSuspendBlockers(ctx, sessionID)
+	if err != nil {
+		return core.ResolveSuspendBlockersResponse{}, err
+	}
+	if result.Failed {
+		return core.ResolveSuspendBlockersResponse{}, newApiError(http.StatusConflict, result.Err)
+	}
+	return result.Value, nil
 }
 
 func askSuspendPreflight(ctx context.Context, state *serverState, sessionID string, dryRun, withoutCheckpoint, historyOnly bool) (core.SuspendPreflight, error) {
-	panic("unported: mj-server/src/server/handlers.rs ask_suspend_preflight")
+	backend, err := viewerBackend(state)
+	if err != nil {
+		return core.SuspendPreflight{}, err
+	}
+	result, err := backend.SuspendPreflight(ctx, sessionID, dryRun, withoutCheckpoint, historyOnly)
+	if err != nil {
+		return core.SuspendPreflight{}, err
+	}
+	if result.Failed {
+		return core.SuspendPreflight{}, newApiError(http.StatusConflict, result.Err)
+	}
+	return result.Value, nil
 }
 
 // ValidateNewPreflight validates a new-session preflight request against a
 // snapshot, as the action itself would.
 func ValidateNewPreflight(request *client.NewSessionPreflightRequest, snapshot *ViewerSnapshot) error {
-	panic("unported: mj-server/src/server/handlers.rs validate_new_preflight")
+	// Auto (Primary) and provider load-balancing submit an empty profile_id;
+	// preflight only validates target, bundle, and mounts, while actual
+	// profile resolution runs when session creation starts.
+	profileID := request.ProfileID
+	if profileID == "" {
+		if len(snapshot.Profiles) == 0 {
+			return errors.New("no enabled profile is configured")
+		}
+		profileID = snapshot.Profiles[0].ID
+	}
+	action := ControllerActionNew{
+		WorkspaceID:      request.WorkspaceID,
+		ProfileID:        profileID,
+		BundleID:         request.BundleID,
+		TargetID:         request.TargetID,
+		ProjectDirectory: request.ProjectDirectory,
+		AdditionalMounts: request.AdditionalMounts,
+	}
+	if err := validateAction(action, snapshot); err != nil {
+		return errors.New(err.Error())
+	}
+	return nil
 }
