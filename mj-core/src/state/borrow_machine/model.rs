@@ -71,6 +71,13 @@ enum Mutant {
     UpgradeFenceDropped,
     /// Resuming a stopped borrower does not take the registration gate.
     ResumeSkipsGate,
+    /// An abort forgets to drop the connections of the leases it holds.
+    AbortSkipsRelease,
+    /// After a lost reply the daemon keeps the connection, so the barrier it
+    /// never learned of stays.
+    LostReplyKeepsConnection,
+    /// An upload takes no barrier.
+    UploadSkipsLease,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -115,6 +122,8 @@ enum Phase {
     Leasing,
     Editing,
     Done,
+    /// The worker has released the barriers; the daemon has not heard yet.
+    Releasing,
 }
 
 /// The running repair or upload.
@@ -133,6 +142,11 @@ struct Op {
     recs: [Option<(SessionState, bool)>; N],
     enumerated: [bool; N],
     guards_dropped: bool,
+    /// The worker granted this session's barrier and the reply is in flight.
+    pending: Option<u8>,
+    /// The reply for this session's barrier was lost: the worker holds it,
+    /// the daemon does not know.
+    failed: Option<u8>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -145,10 +159,35 @@ enum Reg {
         guarded: bool,
         cap_ok: bool,
     },
+    /// The store committed the child. The caller has not heard yet.
     Committed {
         guarded: bool,
         slot: u8,
     },
+    /// The caller heard the commit succeed and publishes the child.
+    Replied {
+        guarded: bool,
+        slot: u8,
+    },
+}
+
+/// Where a worker replacement's lease stands (the other lease flavour).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum RepPhase {
+    /// The worker granted the barrier; the reply is in flight.
+    Granted,
+    Held,
+    /// The reply was lost: the worker holds the barrier, the daemon does not
+    /// know.
+    Failed,
+    /// The worker released the barrier; the reply is in flight.
+    Released,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+struct Rep {
+    session: u8,
+    phase: RepPhase,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -165,7 +204,13 @@ struct World {
     writer: bool,
     regs: [Reg; 2],
     adm: [Adm; N],
+    /// The worker's barrier for the session: the fence.
     lease: [bool; N],
+    /// The daemon knows it holds the session's lease: it heard the reply.
+    held: [bool; N],
+    /// The daemon dropped the connection; the worker has not yet cancelled
+    /// the barrier.
+    dropped: [bool; N],
     turn: [bool; N],
     queued: [bool; N],
     alive: [bool; N],
@@ -173,7 +218,10 @@ struct World {
     goal: [bool; N],
     wake: [Wake; N],
     op: Option<Op>,
-    replacing: Option<u8>,
+    replacing: Option<Rep>,
+    fired_daemon_crash: bool,
+    fired_worker_crash: bool,
+    fired_reply_lost: bool,
     registration_over_cap: bool,
     wake_over_cap: bool,
     woken: bool,
@@ -196,6 +244,8 @@ struct Budget {
     resume: u8,
     disconnect: u8,
     upgrades: u8,
+    /// Replies the environment may lose.
+    lost: u8,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -209,17 +259,31 @@ struct State {
 enum Action {
     RegisterBegin(SubagentKind),
     RegisterCommit(usize),
+    RegisterReply(usize),
+    RegisterReplyLost(usize),
     RegisterAbort(usize),
     RegisterFinish(usize),
     StartupDone(usize),
     EditBegin(Edit, usize),
     EditEnumerate,
     EditAdmit,
+    /// A fence that needs no barrier, or an observed verdict.
     EditLease,
+    /// The worker grants the barrier.
+    EditGrant,
+    /// The grant's reply reaches the daemon.
+    EditGrantReply,
+    EditGrantLost,
     EditStart,
     EditDone,
-    EditRelease,
+    /// The upload's poll finds its barrier gone.
+    EditNotice,
+    /// The worker releases the barriers.
+    EditReleaseApply,
+    EditReleaseAck,
+    EditReleaseAckLost,
     EditAbort,
+    CancelBarrier(usize),
     WakeCheck(usize),
     WakeAdmit(usize),
     WakeCommit(usize),
@@ -230,7 +294,12 @@ enum Action {
     TurnEnds(usize, bool),
     TaskEnds(usize),
     ReplaceBegin(usize),
+    ReplaceReply,
+    ReplaceGrantLost,
+    ReplaceAbort,
     ReplaceEnd,
+    ReplaceAck,
+    ReplaceAckLost,
     WorkerCrash(usize),
     WorkerRecover(usize),
     DaemonCrash,
@@ -287,6 +356,7 @@ impl Budget {
             resume: 0,
             disconnect: 0,
             upgrades: 0,
+            lost: 0,
         }
     }
 }
@@ -297,7 +367,12 @@ type Slots = [Option<Rec>; 2];
 type Scenario = fn(Mutant) -> Borrow;
 
 impl Borrow {
-    fn scenario(mutant: Mutant, init: Vec<Slots>, budget: Budget) -> Self {
+    fn scenario(mutant: Mutant, init: Vec<Slots>, mut budget: Budget) -> Self {
+        // Every scenario allows each environment fault at least once, and
+        // `borrow_machine_model` requires every scenario to reach each one.
+        budget.crash = budget.crash.max(1);
+        budget.worker_crash = budget.worker_crash.max(1);
+        budget.lost = budget.lost.max(1);
         Self {
             mutant,
             harness: HarnessKind::Claude,
@@ -498,24 +573,33 @@ impl Borrow {
         crate::state::borrow_machine::live_slots(&self.durable(store), None).len()
     }
 
-    /// Release a repair's or upload's guards, admissions and leases. Commands
-    /// queued behind a barrier start when it is released.
-    fn release_op(world: &mut World) {
+    /// End a repair or upload on the daemon's side: its admissions and gate
+    /// go, and it drops the connection of every barrier it holds or never
+    /// learned it was granted. The worker cancels a barrier when it sees the
+    /// connection close (`CancelBarrier`), not before.
+    fn end_op(&self, world: &mut World) {
         let Some(op) = world.op.take() else { return };
         for slot in 0..usize::from(op.count) {
             let target = usize::from(op.targets[slot]);
-            Self::release_session(world, target, Adm::Edit);
+            if world.adm[target] == Adm::Edit {
+                world.adm[target] = Adm::Free;
+            }
+            let unknown_to_daemon = op.failed == Some(op.targets[slot]);
+            let forgets = match self.mutant {
+                Mutant::AbortSkipsRelease => world.held[target],
+                Mutant::LostReplyKeepsConnection => unknown_to_daemon,
+                _ => false,
+            };
+            if (world.held[target] || unknown_to_daemon) && !forgets && world.lease[target] {
+                world.dropped[target] = true;
+            }
+            if !forgets || unknown_to_daemon {
+                world.held[target] = false;
+            }
         }
         if op.holds_gate {
             world.writer = false;
         }
-    }
-
-    fn release_session(world: &mut World, session: usize, holder: Adm) {
-        if world.adm[session] == holder {
-            world.adm[session] = Adm::Free;
-        }
-        Self::drop_lease(world, session);
     }
 
     /// The barrier goes away; a prompt queued behind it starts.
@@ -606,6 +690,8 @@ impl Model for Borrow {
                         regs: [Reg::Free; 2],
                         adm: [Adm::Free; N],
                         lease: [false; N],
+                        held: [false; N],
+                        dropped: [false; N],
                         turn: [false; N],
                         queued: [false; N],
                         alive,
@@ -614,6 +700,9 @@ impl Model for Borrow {
                         wake: [Wake::Off; N],
                         op: None,
                         replacing: None,
+                        fired_daemon_crash: false,
+                        fired_worker_crash: false,
+                        fired_reply_lost: false,
                         registration_over_cap: false,
                         wake_over_cap: false,
                         woken: false,
@@ -675,7 +764,13 @@ impl Model for Borrow {
                         Action::RegisterAbort(r)
                     });
                 }
-                Reg::Committed { .. } => out.push(Action::RegisterFinish(r)),
+                Reg::Committed { .. } => {
+                    out.push(Action::RegisterReply(r));
+                    if b.lost > 0 {
+                        out.push(Action::RegisterReplyLost(r));
+                    }
+                }
+                Reg::Replied { .. } => out.push(Action::RegisterFinish(r)),
                 Reg::Free => {}
             }
         }
@@ -700,7 +795,7 @@ impl Model for Borrow {
                         && w.adm[requester] == Adm::Free
                         && !w.writer
                         && (w.readers == 0 || self.mutant == Mutant::NoRegistrationGate)
-                        && w.replacing != Some(u8::try_from(requester).unwrap_or(u8::MAX))
+                        && w.replacing.map(|rep| usize::from(rep.session)) != Some(requester)
                     {
                         out.push(Action::EditBegin(Edit::Repair, requester));
                     }
@@ -726,22 +821,42 @@ impl Model for Borrow {
                         Action::EditAbort
                     });
                 }
+                Phase::Leasing if op.failed.is_some() => out.push(Action::EditAbort),
+                Phase::Leasing if op.pending.is_some() => {
+                    out.push(Action::EditGrantReply);
+                    if b.lost > 0 {
+                        out.push(Action::EditGrantLost);
+                    }
+                }
                 Phase::Leasing if op.cursor < op.count => {
                     let target = usize::from(op.targets[usize::from(op.cursor)]);
-                    let ok = match self.fence(op, target) {
-                        Err(_) => false,
-                        Ok(FenceKind::AdmissionOnly) => true,
-                        Ok(FenceKind::Lease) => w.alive[target] && self.idle(w, target),
-                    };
-                    out.push(if ok {
-                        Action::EditLease
-                    } else {
-                        Action::EditAbort
+                    let barrier_free = self.mutant == Mutant::VerdictInsteadOfLease
+                        || (self.mutant == Mutant::UploadSkipsLease && op.kind == Edit::Upload);
+                    out.push(match self.fence(op, target) {
+                        Err(_) => Action::EditAbort,
+                        Ok(FenceKind::AdmissionOnly) => Action::EditLease,
+                        Ok(FenceKind::Lease) if !(w.alive[target] && self.idle(w, target)) => {
+                            Action::EditAbort
+                        }
+                        Ok(FenceKind::Lease) if barrier_free => Action::EditLease,
+                        Ok(FenceKind::Lease) => Action::EditGrant,
                     });
                 }
                 Phase::Leasing => out.push(Action::EditStart),
-                Phase::Editing => out.push(Action::EditDone),
-                Phase::Done => out.push(Action::EditRelease),
+                Phase::Editing => {
+                    out.push(Action::EditDone);
+                    let target = usize::from(op.targets[0]);
+                    if op.kind == Edit::Upload && w.held[target] && !w.lease[target] {
+                        out.push(Action::EditNotice);
+                    }
+                }
+                Phase::Done => out.push(Action::EditReleaseApply),
+                Phase::Releasing => {
+                    out.push(Action::EditReleaseAck);
+                    if b.lost > 0 {
+                        out.push(Action::EditReleaseAckLost);
+                    }
+                }
             },
             None => {}
         }
@@ -830,20 +945,51 @@ impl Model for Borrow {
                 out.push(Action::WorkerRecover(session));
             }
         }
-        // A worker replacement (park, upgrade, restart) holds a lease of the
-        // other flavour.
-        if b.replace > 0 && w.replacing.is_none() {
-            for index in 1..N {
-                let running = store.rec[index]
-                    .is_some_and(|rec| rec.state == SessionState::Running)
-                    && w.alive[index];
-                if running && w.adm[index] == Adm::Free && self.idle(w, index) {
-                    out.push(Action::ReplaceBegin(index));
-                }
+        for session in 0..N {
+            if w.dropped[session] {
+                out.push(Action::CancelBarrier(session));
             }
         }
-        if w.replacing.is_some() {
-            out.push(Action::ReplaceEnd);
+        // A worker replacement (park, upgrade, restart) holds a lease of the
+        // other flavour.
+        match w.replacing {
+            None if b.replace > 0 => {
+                for index in 1..N {
+                    let running = store.rec[index]
+                        .is_some_and(|rec| rec.state == SessionState::Running)
+                        && w.alive[index];
+                    if running && w.adm[index] == Adm::Free && self.idle(w, index) {
+                        out.push(Action::ReplaceBegin(index));
+                    }
+                }
+            }
+            Some(Rep {
+                phase: RepPhase::Granted,
+                ..
+            }) => {
+                out.push(Action::ReplaceReply);
+                if b.lost > 0 {
+                    out.push(Action::ReplaceGrantLost);
+                }
+            }
+            Some(Rep {
+                phase: RepPhase::Failed,
+                ..
+            }) => out.push(Action::ReplaceAbort),
+            Some(Rep {
+                phase: RepPhase::Held,
+                ..
+            }) => out.push(Action::ReplaceEnd),
+            Some(Rep {
+                phase: RepPhase::Released,
+                ..
+            }) => {
+                out.push(Action::ReplaceAck);
+                if b.lost > 0 {
+                    out.push(Action::ReplaceAckLost);
+                }
+            }
+            None => {}
         }
         if b.upgrades > 0 && !store.upgrading {
             out.push(Action::UpgradeBegin);
@@ -920,8 +1066,27 @@ impl Model for Borrow {
                 }
                 w.regs[r] = Reg::Free;
             }
-            Action::RegisterFinish(r) => {
+            Action::RegisterReply(r) => {
                 let Reg::Committed { guarded, slot } = w.regs[r] else {
+                    return None;
+                };
+                w.regs[r] = Reg::Replied { guarded, slot };
+            }
+            Action::RegisterReplyLost(r) => {
+                // The commit is durable; the caller sees an error, releases
+                // the gate and leaves the child to startup recovery.
+                let Reg::Committed { guarded, .. } = w.regs[r] else {
+                    return None;
+                };
+                b.lost -= 1;
+                w.fired_reply_lost = true;
+                if guarded {
+                    w.readers -= 1;
+                }
+                w.regs[r] = Reg::Free;
+            }
+            Action::RegisterFinish(r) => {
+                let Reg::Replied { guarded, slot } = w.regs[r] else {
                     return None;
                 };
                 if self.mutant == Mutant::SplitRegistration {
@@ -966,6 +1131,8 @@ impl Model for Borrow {
                         recs,
                         enumerated: [false; N],
                         guards_dropped: false,
+                        pending: None,
+                        failed: None,
                     });
                 } else {
                     // An upload fences only the session it writes to.
@@ -986,6 +1153,8 @@ impl Model for Borrow {
                         recs,
                         enumerated: [false; N],
                         guards_dropped: false,
+                        pending: None,
+                        failed: None,
                     });
                 }
             }
@@ -1037,38 +1206,83 @@ impl Model for Borrow {
                 }
             }
             Action::EditLease => {
+                // A fence with no barrier: parked, quiescent, or (under a
+                // mutant) an observed verdict.
+                w.op.as_mut()?.cursor += 1;
+            }
+            Action::EditGrant => {
                 let op = w.op.as_mut()?;
                 let target = usize::from(op.targets[usize::from(op.cursor)]);
-                let fence = self.fence(op, target);
-                if fence == Ok(FenceKind::Lease) && self.mutant != Mutant::VerdictInsteadOfLease {
-                    w.lease[target] = true;
-                    if self.mutant == Mutant::LeaseMarkerSurvivesCrash {
-                        store.lease_marker[target] = true;
-                    }
+                // The worker accepts the barrier; its reply is on the way.
+                w.lease[target] = true;
+                op.pending = Some(op.targets[usize::from(op.cursor)]);
+            }
+            Action::EditGrantReply => {
+                let op = w.op.as_mut()?;
+                let target = usize::from(op.pending.take()?);
+                w.held[target] = true;
+                if self.mutant == Mutant::LeaseMarkerSurvivesCrash {
+                    store.lease_marker[target] = true;
                 }
                 op.cursor += 1;
+            }
+            Action::EditGrantLost => {
+                b.lost -= 1;
+                w.fired_reply_lost = true;
+                let op = w.op.as_mut()?;
+                op.failed = op.pending.take();
             }
             Action::EditStart => {
                 w.op.as_mut()?.phase = Phase::Editing;
             }
-            Action::EditDone => {
+            Action::EditDone | Action::EditNotice => {
+                // A notice is the upload's poll finding its barrier gone: it
+                // cancels the transfer and releases.
                 w.op.as_mut()?.phase = Phase::Done;
             }
-            Action::EditRelease | Action::EditAbort => {
-                Self::release_op(w);
+            Action::EditReleaseApply => {
+                let op = w.op.as_mut()?;
+                op.phase = Phase::Releasing;
+                let targets: Vec<usize> = (0..usize::from(op.count))
+                    .map(|slot| usize::from(op.targets[slot]))
+                    .collect();
+                for target in targets {
+                    if w.held[target] {
+                        Self::drop_lease(w, target);
+                    }
+                }
+            }
+            Action::EditReleaseAckLost => {
+                b.lost -= 1;
+                w.fired_reply_lost = true;
+                self.end_op(w);
                 store.lease_marker = [false; N];
+            }
+            Action::EditReleaseAck | Action::EditAbort => {
+                self.end_op(w);
+                store.lease_marker = [false; N];
+            }
+            Action::CancelBarrier(session) => {
+                w.dropped[session] = false;
+                Self::drop_lease(w, session);
             }
             Action::ClientDisconnect => {
                 b.disconnect -= 1;
                 let op = w.op.as_mut()?;
                 op.guards_dropped = true;
+                let holds_gate = op.holds_gate;
+                op.holds_gate = false;
                 let targets: Vec<usize> = (0..usize::from(op.count))
                     .map(|slot| usize::from(op.targets[slot]))
                     .collect();
-                let holds_gate = op.holds_gate;
-                op.holds_gate = false;
                 for target in targets {
-                    Self::release_session(w, target, Adm::Edit);
+                    if w.adm[target] == Adm::Edit {
+                        w.adm[target] = Adm::Free;
+                    }
+                    if w.held[target] && w.lease[target] {
+                        w.dropped[target] = true;
+                    }
+                    w.held[target] = false;
                 }
                 if holds_gate {
                     w.writer = false;
@@ -1163,9 +1377,13 @@ impl Model for Borrow {
             }
             Action::ReplaceBegin(index) => {
                 b.replace -= 1;
+                // The worker grants the barrier; the reply is on the way.
                 w.adm[index] = Adm::Replace;
                 w.lease[index] = true;
-                w.replacing = Some(u8::try_from(index).ok()?);
+                w.replacing = Some(Rep {
+                    session: u8::try_from(index).ok()?,
+                    phase: RepPhase::Granted,
+                });
                 if w.goal[index] {
                     // The legacy-goal path: BeginCheckpoint first, then a
                     // confirmation under the same command ID.
@@ -1182,17 +1400,57 @@ impl Model for Borrow {
                     }
                 }
             }
+            Action::ReplaceReply => {
+                let rep = w.replacing.as_mut()?;
+                rep.phase = RepPhase::Held;
+                w.held[usize::from(rep.session)] = true;
+            }
+            Action::ReplaceGrantLost => {
+                b.lost -= 1;
+                w.fired_reply_lost = true;
+                w.replacing.as_mut()?.phase = RepPhase::Failed;
+            }
+            Action::ReplaceAbort => {
+                // The daemon gives up and drops the connection; the barrier
+                // it never learned of is cancelled when the worker sees that.
+                let rep = w.replacing.take()?;
+                let index = usize::from(rep.session);
+                w.adm[index] = Adm::Free;
+                if self.mutant != Mutant::LostReplyKeepsConnection && w.lease[index] {
+                    w.dropped[index] = true;
+                }
+            }
             Action::ReplaceEnd => {
-                let index = usize::from(w.replacing.take()?);
-                Self::release_session(w, index, Adm::Replace);
+                // The worker releases the barrier; the reply is on the way.
+                let rep = w.replacing.as_mut()?;
+                rep.phase = RepPhase::Released;
+                let index = usize::from(rep.session);
+                Self::drop_lease(w, index);
+            }
+            Action::ReplaceAckLost => {
+                b.lost -= 1;
+                w.fired_reply_lost = true;
+                let rep = w.replacing.take()?;
+                let index = usize::from(rep.session);
+                w.adm[index] = Adm::Free;
+                w.held[index] = false;
+            }
+            Action::ReplaceAck => {
+                let rep = w.replacing.take()?;
+                let index = usize::from(rep.session);
+                w.adm[index] = Adm::Free;
+                w.held[index] = false;
             }
             Action::WorkerCrash(session) => {
                 b.worker_crash -= 1;
+                w.fired_worker_crash = true;
                 w.alive[session] = false;
                 w.turn[session] = false;
                 w.task[session] = false;
-                // The barrier is bound to the connection to the worker.
+                // A barrier is in the worker's memory: the crash takes it.
                 w.lease[session] = false;
+                // A barrier that was waiting to be cancelled is gone too.
+                w.dropped[session] = false;
             }
             Action::WorkerRecover(session) => {
                 w.alive[session] = true;
@@ -1203,6 +1461,7 @@ impl Model for Borrow {
             }
             Action::DaemonCrash => {
                 b.crash -= 1;
+                w.fired_daemon_crash = true;
                 w.readers = 0;
                 w.writer = false;
                 w.regs = [Reg::Free; 2];
@@ -1211,8 +1470,12 @@ impl Model for Borrow {
                 w.wake = [Wake::Off; N];
                 for session in 0..N {
                     w.adm[session] = Adm::Free;
-                    // Dropping the connection cancels the worker's barrier.
-                    Self::drop_lease(w, session);
+                    w.held[session] = false;
+                    // Every connection closes; the worker cancels each
+                    // barrier when it sees that.
+                    if w.lease[session] {
+                        w.dropped[session] = true;
+                    }
                 }
             }
         }
@@ -1265,11 +1528,35 @@ impl Model for Borrow {
                     return true;
                 }
                 let target = usize::from(op.targets[0]);
-                w.adm[target] == Adm::Edit && w.lease[target] && !w.turn[target]
+                // Fenced by its barrier, or by having no worker; the admission
+                // keeps a restarted worker from starting until the write ends.
+                w.adm[target] == Adm::Edit
+                    && (w.lease[target] || !w.alive[target])
+                    && !w.turn[target]
             }),
+            // A lease the daemon knows it holds keeps the session's admission.
             Property::always("lease_implies_admission", |_, s: &State| {
                 (0..N).all(|index| {
-                    !s.world.lease[index] || matches!(s.world.adm[index], Adm::Edit | Adm::Replace)
+                    !s.world.held[index] || matches!(s.world.adm[index], Adm::Edit | Adm::Replace)
+                })
+            }),
+            // A barrier the daemon does not hold (its reply was lost) stays
+            // only until the daemon drops the connection and the worker
+            // cancels it: it is never forgotten.
+            Property::always("orphaned_barrier_is_cancelled", |_, s: &State| {
+                let w = &s.world;
+                (0..N).all(|index| {
+                    let index_u8 = u8::try_from(index).unwrap_or(u8::MAX);
+                    !w.lease[index]
+                        || w.held[index]
+                        || w.dropped[index]
+                        || w.op.as_ref().is_some_and(|op| {
+                            op.pending == Some(index_u8) || op.failed == Some(index_u8)
+                        })
+                        || w.replacing.is_some_and(|rep| {
+                            usize::from(rep.session) == index
+                                && matches!(rep.phase, RepPhase::Granted | RepPhase::Failed)
+                        })
                 })
             }),
             Property::always("lease_only_when_quiet", |_, s: &State| {
@@ -1304,7 +1591,7 @@ impl Model for Borrow {
                 s.world
                     .regs
                     .iter()
-                    .any(|reg| matches!(reg, Reg::Committed { .. }))
+                    .any(|reg| matches!(reg, Reg::Committed { .. } | Reg::Replied { .. }))
                     || (1..N).all(|index| {
                         s.store.rec[index]
                             .is_none_or(|rec| rec.state != SessionState::Provisioning || rec.prompt)
@@ -1330,6 +1617,21 @@ impl Model for Borrow {
             }),
             Property::always("borrow_settles", |m: &Borrow, s: &State| {
                 !crate::model_check::is_terminal(m, s) || settled(s)
+            }),
+            Property::sometimes("daemon_crash_fired", |_, s: &State| {
+                s.world.fired_daemon_crash
+            }),
+            Property::sometimes("worker_crash_fired", |_, s: &State| {
+                s.world.fired_worker_crash
+            }),
+            Property::sometimes("reply_lost_fired", |_, s: &State| s.world.fired_reply_lost),
+            Property::sometimes("lost_reply_leaves_a_barrier", |_, s: &State| {
+                let w = &s.world;
+                (0..N).any(|index| {
+                    w.lease[index]
+                        && !w.held[index]
+                        && w.op.as_ref().is_some_and(|op| op.failed.is_some())
+                })
             }),
             Property::sometimes("oracle_registration_refused", |_, s: &State| {
                 s.world.refused_oracle
@@ -1371,7 +1673,7 @@ impl Model for Borrow {
                 s.world
                     .regs
                     .iter()
-                    .any(|reg| matches!(reg, Reg::Committed { .. }))
+                    .any(|reg| matches!(reg, Reg::Committed { .. } | Reg::Replied { .. }))
             }),
             Property::sometimes("prompt_queues_behind_barrier", |_, s: &State| {
                 s.world.queued.iter().any(|queued| *queued)
@@ -1405,6 +1707,11 @@ impl Model for Borrow {
             Mutant::ConfirmWithFreshBarrier => Some(&["confirm_keeps_barrier"]),
             Mutant::OracleRuleDropped => Some(&["one_live_oracle"]),
             Mutant::ResumeSkipsGate => Some(&["registration_excluded_from_repair"]),
+            Mutant::AbortSkipsRelease => Some(&["lease_implies_admission", "borrow_settles"]),
+            Mutant::LostReplyKeepsConnection => {
+                Some(&["orphaned_barrier_is_cancelled", "borrow_settles"])
+            }
+            Mutant::UploadSkipsLease => Some(&["upload_fences_its_target"]),
             Mutant::UpgradeFenceDropped => Some(&["no_registration_during_upgrade"]),
         };
         match wanted {
@@ -1448,6 +1755,8 @@ fn settled(s: &State) -> bool {
         && w.regs.iter().all(|reg| *reg == Reg::Free)
         && w.adm.iter().all(|adm| *adm == Adm::Free)
         && w.lease.iter().all(|held| !held)
+        && w.held.iter().all(|held| !held)
+        && w.dropped.iter().all(|dropped| !dropped)
         && w.op.is_none()
         && w.replacing.is_none()
         && w.wake.iter().all(|wake| *wake == Wake::Off)
@@ -1518,6 +1827,17 @@ fn borrow_machine_model() {
             ],
             _ => &[],
         };
+        // Every scenario must actually fire every fault.
+        for witness in [
+            "daemon_crash_fired",
+            "worker_crash_fired",
+            "reply_lost_fired",
+        ] {
+            assert!(
+                checker.discovery(witness).is_some(),
+                "scenario {name} never fires {witness}"
+            );
+        }
         for witness in required {
             assert!(
                 checker.discovery(witness).is_some(),
@@ -1576,6 +1896,21 @@ fn borrow_machine_mutants() {
             Mutant::FenceFromRequester,
             Borrow::repair_scenario,
             "repair_fence_set_is_owner_and_siblings",
+        ),
+        (
+            Mutant::AbortSkipsRelease,
+            Borrow::repair_scenario,
+            "lease_implies_admission",
+        ),
+        (
+            Mutant::LostReplyKeepsConnection,
+            Borrow::repair_scenario,
+            "orphaned_barrier_is_cancelled",
+        ),
+        (
+            Mutant::UploadSkipsLease,
+            Borrow::upload,
+            "upload_fences_its_target",
         ),
         (
             Mutant::VerdictInsteadOfLease,
