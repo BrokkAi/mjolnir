@@ -198,6 +198,8 @@ enum Wake {
     /// The cap was checked against the state at that moment.
     Checked,
     Admitted,
+    /// The store committed the wake. The caller has not heard yet.
+    Committed,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -295,6 +297,8 @@ enum Action {
     WakeCheck(usize),
     WakeAdmit(usize),
     WakeCommit(usize),
+    WakeReply(usize),
+    WakeReplyLost(usize),
     Park(usize),
     Teardown(usize),
     Resume(usize),
@@ -903,6 +907,12 @@ impl Model for Borrow {
                 }
                 Wake::Checked if w.adm[index] == Adm::Free => out.push(Action::WakeAdmit(index)),
                 Wake::Admitted => out.push(Action::WakeCommit(index)),
+                Wake::Committed => {
+                    out.push(Action::WakeReply(index));
+                    if b.lost > 0 {
+                        out.push(Action::WakeReplyLost(index));
+                    }
+                }
                 _ => {}
             }
         }
@@ -927,7 +937,8 @@ impl Model for Borrow {
             if self.resume_reachable
                 && b.resume > 0
                 && rec.state == SessionState::Stopped
-                && (!w.writer || self.mutant == Mutant::ResumeSkipsGate)
+                && (self.gate_admits(w, SubagentKind::Worker)
+                    || self.mutant == Mutant::ResumeSkipsGate)
             {
                 out.push(Action::Resume(index));
             }
@@ -1353,12 +1364,23 @@ impl Model for Borrow {
                     });
                     w.alive[index] = true;
                     w.woken = true;
-                    w.adm[index] = Adm::Free;
-                    w.wake[index] = Wake::Off;
+                    w.wake[index] = Wake::Committed;
                     if self.live_workers(store) > self.cap {
                         w.wake_over_cap = true;
                     }
                 }
+            }
+            Action::WakeReply(index) => {
+                w.adm[index] = Adm::Free;
+                w.wake[index] = Wake::Off;
+            }
+            Action::WakeReplyLost(index) => {
+                // The child is Running; the caller sees an error and the
+                // accepted wake stays recoverable.
+                b.lost -= 1;
+                w.fired_reply_lost = true;
+                w.adm[index] = Adm::Free;
+                w.wake[index] = Wake::Off;
             }
             Action::UpgradeBegin => {
                 b.upgrades -= 1;
@@ -1969,6 +1991,11 @@ fn borrow_machine_mutants() {
             Mutant::LostReplyKeepsConnection,
             Borrow::repair_scenario,
             "orphaned_barrier_is_cancelled",
+        ),
+        (
+            Mutant::AbortSkipsRelease,
+            Borrow::repair_scenario,
+            "borrow_settles",
         ),
         (
             Mutant::UploadSkipsLease,
