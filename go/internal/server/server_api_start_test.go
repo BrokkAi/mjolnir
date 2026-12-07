@@ -190,7 +190,6 @@ func TestSessionStartAcceptsANamedDisabledProfileButNotADisabledSavedDefault(t *
 }
 
 func TestModelFirstSessionStartReportsIncompatibleProfilesInTheApiError(t *testing.T) {
-	defer skipIfUnported(t)
 	preferencesPath := filepath.Join(t.TempDir(), "go.json")
 	saveGlobalDefault(t, preferencesPath, "codex-1", "podman")
 	backend := &FakeBackend{
@@ -369,7 +368,6 @@ func TestStartWithoutAProfileSelectsFromAllConfiguredProfilesByQuota(t *testing.
 
 // Hard-won: 4b84c75cf: weighted draws made the valid Codex winner nondeterministic.
 func TestSubagentModelSelectionUsesAnyEnabledProfile(t *testing.T) {
-	defer skipIfUnported(t)
 	backend := &FakeBackend{
 		subagentConfiguration: &core.SubagentConfig{
 			Straightforward: []core.SubagentChoice{{Model: "luna"}},
@@ -587,7 +585,6 @@ func TestStartWithoutASavedTargetRequiresAnExplicitTarget(t *testing.T) {
 
 // Hard-won: e47f4581: unavailable-model errors described session candidates as sub-agent eligible.
 func TestStartWithoutAProfileReportsConfiguredProfilesForAnUnavailableModel(t *testing.T) {
-	defer skipIfUnported(t)
 	preferences := filepath.Join(t.TempDir(), "go.json")
 	saveGlobalDefault(t, preferences, "codex-1", "podman")
 	backend := &FakeBackend{
@@ -622,7 +619,6 @@ func TestStartWithoutAProfileReportsConfiguredProfilesForAnUnavailableModel(t *t
 
 // Hard-won: e47f4581: model-first effort refusals called configured profiles “eligible”.
 func TestStartWithoutAProfileRefusesAnEffortTheSelectedModelDoesNotOffer(t *testing.T) {
-	defer skipIfUnported(t)
 	preferences := filepath.Join(t.TempDir(), "go.json")
 	saveGlobalDefault(t, preferences, "codex-1", "podman")
 	backend := &FakeBackend{
