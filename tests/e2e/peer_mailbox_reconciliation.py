@@ -304,7 +304,7 @@ def main():
                 def state():
                     with sqlite3.connect(f"file:{lab.data / 'mj.sqlite3'}?mode=ro", uri=True) as db:
                         return db.execute("SELECT state,close_kind FROM sessions WHERE session_id=?", (child,)).fetchone()
-                wait_for(lambda: state() == ("closing", "suspend"), "suspend intent")
+                wait_for(lambda: state() == ("closing", None), "suspend intent")
                 before_close, after_close = gates
                 gates[before_close].set()
                 pending = wait_for(lambda: row_for(before_close), "catch-up during suspend")

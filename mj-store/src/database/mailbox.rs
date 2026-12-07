@@ -1181,7 +1181,14 @@ mod tests {
             mailbox_delivery_state(&session.id, &event.key).unwrap(),
             MailboxDeliveryState::Accepted(42)
         );
-        for mode in ["intent", "permanent", "lifecycle", "promote"] {
+        for mode in [
+            "intent",
+            "permanent",
+            "lifecycle",
+            "promote",
+            "closed",
+            "suspended",
+        ] {
             let (mut session, event, _) = create(mode);
             session.state = SessionState::Closing;
             match mode {
@@ -1199,20 +1206,75 @@ mod tests {
                     save_lifecycle_session(&session).unwrap();
                     record_permanent_child_close_intent(&session.id).unwrap();
                 }
-                "lifecycle" => {
-                    save_lifecycle_session_with_close_kind(&session, CloseKind::Close).unwrap()
-                }
+                _ => save_lifecycle_session(&session).unwrap(),
+            }
+            let snapshot = actor_submission_check(&session.id, Some(&event.key)).unwrap();
+            assert_eq!(snapshot.state, Some(SessionState::Closing), "{mode}");
+            assert_eq!(snapshot.close_kind, None, "{mode}");
+            let (state, uncertainty) =
+                mailbox_delivery_state_and_uncertainty(&session.id, &event.key).unwrap();
+            assert_eq!(state, MailboxDeliveryState::Pending, "{mode}");
+            assert!(uncertainty.is_none(), "{mode}");
+
+            session.state = if mode == "suspended" {
+                SessionState::Stopped
+            } else {
+                SessionState::Destroying
+            };
+            match mode {
                 "promote" => {
-                    save_lifecycle_session(&session).unwrap();
+                    save_lifecycle_session_with_close_kind(&session, CloseKind::Suspend).unwrap();
+                    assert!(
+                        mailbox_delivery_state_and_uncertainty(&session.id, &event.key)
+                            .unwrap()
+                            .1
+                            .is_none()
+                    );
                     promote_durable_close_kind(&session.id).unwrap();
                 }
-                _ => unreachable!(),
+                "closed" => {
+                    save_closed_session_with_close_kind(&session, CloseKind::Close).unwrap()
+                }
+                "suspended" => {
+                    save_suspended_session_with_close_kind(&session, CloseKind::Close).unwrap()
+                }
+                _ => save_lifecycle_session_with_close_kind(&session, CloseKind::Close).unwrap(),
             }
             let (state, uncertainty) =
                 mailbox_delivery_state_and_uncertainty(&session.id, &event.key).unwrap();
             assert_eq!(state, MailboxDeliveryState::Pending, "{mode}");
             assert!(uncertainty.is_some(), "{mode}");
         }
+        let (mut parked, event, _) = create("parked-borrower");
+        parked.state = SessionState::Parked;
+        save_lifecycle_session(&parked).unwrap();
+        let committed = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let observed = committed.clone();
+        save_suspension_intent_with_origins_with_commit(
+            &parked,
+            None,
+            None,
+            Default::default(),
+            false,
+            Some(false),
+            CloseKind::Close,
+            move || {
+                observed.store(true, std::sync::atomic::Ordering::SeqCst);
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert!(committed.load(std::sync::atomic::Ordering::SeqCst));
+        let snapshot = actor_submission_check(&parked.id, Some(&event.key)).unwrap();
+        assert_eq!(snapshot.state, Some(SessionState::Destroying));
+        assert_eq!(snapshot.close_kind, Some(CloseKind::Close));
+        assert!(
+            mailbox_delivery_state_and_uncertainty(&parked.id, &event.key)
+                .unwrap()
+                .1
+                .is_some()
+        );
+
         let (mut failed, event, _) = create("archive-error");
         failed.state = SessionState::Error;
         save_lifecycle_session(&failed).unwrap();
@@ -1224,16 +1286,8 @@ mod tests {
 
         let (mut suspended, event, _) = create("archive-suspended");
         suspended.state = SessionState::Stopped;
-        save_suspension_intent_with_origins(
-            &suspended,
-            None,
-            None,
-            Default::default(),
-            false,
-            Some(true),
-            CloseKind::Suspend,
-        )
-        .unwrap();
+        set_subagent_resume_with_parent(&suspended.id, true).unwrap();
+        save_suspended_session_with_close_kind(&suspended, CloseKind::Suspend).unwrap();
         set_session_archived(&suspended.id, true).unwrap();
         let (state, uncertainty) =
             mailbox_delivery_state_and_uncertainty(&suspended.id, &event.key).unwrap();
