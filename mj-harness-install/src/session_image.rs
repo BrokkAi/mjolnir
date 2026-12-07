@@ -388,6 +388,7 @@ exec '{}' -e 'require("vm").runInNewContext(process.argv[1], {{process: {{versio
                 (HarnessKind::Claude, "npm ci"),
                 (HarnessKind::Dsh, "npm ci"),
                 (HarnessKind::Muse, "npm install"),
+                (HarnessKind::MuseNative, "ADD --checksum"),
                 (HarnessKind::Antigravity, "tar -xzOf"),
                 (HarnessKind::OpenCode, "tar -xzOf"),
                 (HarnessKind::Grok, "zstd -d"),
@@ -404,7 +405,14 @@ exec '{}' -e 'require("vm").runInNewContext(process.argv[1], {{process: {{versio
                         line.starts_with("RUN ") && line.contains(&format!("chmod -R a+rX {dir}"))
                     })
                     .unwrap();
-                assert!(layer.contains(install), "{layer}");
+                if kind == HarnessKind::MuseNative {
+                    // The native Muse layer adds the pinned binary in its own
+                    // Dockerfile instruction and only chmods it in the receipt
+                    // step.
+                    assert!(text.contains(install), "{text}");
+                } else {
+                    assert!(layer.contains(install), "{layer}");
+                }
                 assert!(layer.contains(MANIFEST_FILE), "{layer}");
                 if matches!(
                     kind,
@@ -758,6 +766,14 @@ fn harness_stage(
                     "chmod 0755 {dir}/bin/muse && export HOME=/tmp/mj-harness-home && mkdir -p \"$HOME\" && npm install --no-save --omit=dev --no-audit --no-fund --cache /tmp/mj-npm-cache --prefix {dir} {}@{} && test -x {dir}/{} && test -x {dir}/node_modules/.bin/muse-acp && rm -rf /tmp/mj-npm-cache \"$HOME\"",
                     bridge.package, bridge.version, selected.entrypoint
                 )
+            }
+            HarnessKind::MuseNative => {
+                let artifact = crate::runtime_manifests::artifact("muse", &key)?;
+                stage.push_str(&format!(
+                    "ADD --checksum=sha256:{} {} {dir}/bin/muse\n",
+                    artifact.sha256, artifact.url
+                ));
+                format!("chmod 0755 {dir}/bin/muse")
             }
             _ => {
                 let artifact = crate::runtime_manifests::artifact(kind.id(), &key)?;

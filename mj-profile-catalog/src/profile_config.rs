@@ -383,7 +383,9 @@ pub async fn observe(
         // hides options people expect.
         if matches!(
             profile.kind,
-            mj_core::config::HarnessKind::Claude | mj_core::config::HarnessKind::Muse
+            mj_core::config::HarnessKind::Claude
+                | mj_core::config::HarnessKind::Muse
+                | mj_core::config::HarnessKind::MuseNative
         ) {
             return Ok(choices);
         }
@@ -470,7 +472,7 @@ fn discover_with_provenance(
     // so a cached catalogue hides options people expect. There is no point
     // caching it: always probe the installation that actually runs, and never
     // write the result back.
-    if profile.kind == mj_core::config::HarnessKind::Muse {
+    if profile.kind.is_muse() {
         return Ok(Discovery {
             choices: probe_profile(profile_id, profile, environment, model, cancelled)?,
             probed: true,

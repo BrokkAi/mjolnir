@@ -20,7 +20,7 @@ pub fn target_profile_home_for_kind(
     if kind.nested_home() {
         mj_core::target_path::text(&mj_core::target_path::join(
             Path::new(&root),
-            Path::new(kind.id()),
+            Path::new(kind.product_leaf()),
         ))
     } else {
         root

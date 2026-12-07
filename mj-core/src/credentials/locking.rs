@@ -79,7 +79,7 @@ impl CredentialWriteGuard {
             HarnessKind::Kimi => guard
                 ._directories
                 .push(acquire_kimi_lock(&home, KIMI_LOCK_WAIT).await?),
-            HarnessKind::Muse => {
+            HarnessKind::Muse | HarnessKind::MuseNative => {
                 // Muse serializes auth.json writes with an exclusive OS lock
                 // on .auth.json.lock (native acquisition waits up to 5s).
                 // Preserve Mjolnir's existing 10s acquisition budget.

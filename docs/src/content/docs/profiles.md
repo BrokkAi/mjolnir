@@ -172,13 +172,18 @@ the model mix and quota charging stay comparable.
 | Kimi Code | `kimi` | `KIMI_CODE_HOME` | `~/.kimi-code` | `credentials/kimi-code.json` | yes (Mjolnir guardian) |
 | Grok Build | `grok` | `GROK_HOME` | `~/.grok` | `auth.json` | yes |
 | Muse Code | `muse` | `XDG_CONFIG_HOME` (parent of home) | `~/.config/muse` | `auth.json` | yes |
+| Muse Code (native ACP) | `muse-native` | `XDG_CONFIG_HOME` (parent of home) | `~/.config/muse` | `auth.json` | yes (Muse's approval judge) |
 | OpenCode | `open-code` | `XDG_CONFIG_HOME` (parent of home) | `~/.config/opencode` | a login in `opencode.db`, or a provider key in the environment | yes (Mjolnir guardian) |
 | DSH | `dsh` | `DSH_ACP_DATA_DIR` | `~/.dsh` | `DEEPSEEK_API_KEY` saved in DSH, or in the environment | yes (Mjolnir guardian) |
 | Antigravity | `antigravity` | `MJ_ANTIGRAVITY_HOME` | `~/.gemini` | `antigravity-cli/antigravity-oauth-token` | yes (Antigravity guardian) |
 
-There are eight harness kinds. A profile whose `kind` is `mimo`, for the
-removed MiMo Code harness, is ignored with a warning when the configuration
-loads and is removed from the file on the next save. Codex can use its built-in Amazon Bedrock
+`muse` and `muse-native` both drive the same
+Muse Code installation, through the external `@brokkai/muse-acp` bridge and
+through Muse's own `muse acp` subcommand respectively; they keep separate
+profiles and separate sessions, and automatic detection adds only `muse`. A
+profile whose `kind` is `mimo`, for the removed MiMo Code harness, is ignored
+with a warning when the configuration loads and is removed from the file on
+the next save. Codex can use its built-in Amazon Bedrock
 providers; see [Codex on Amazon Bedrock](#codex-on-amazon-bedrock). It can also
 authenticate with an API key against a custom provider; see
 [Codex with a custom provider](#codex-with-a-custom-provider).
@@ -209,7 +214,8 @@ on the session's harness and model when none is configured. These reviewers
 receive bounded project instructions from `AGENTS.md`. Any profile can
 [turn it off](#turn-off-the-mjolnir-guardian).
 Muse's native guardian is
-muse-acp's auto-review; see [Harness limitations](#harness-limitations).
+muse-acp's auto-review, or Muse's own approval judge on a `muse-native`
+profile; see [Harness limitations](#harness-limitations).
 Container runtimes and EC2
 machines instead run every harness unconstrained inside the isolation
 boundary. See
@@ -732,7 +738,9 @@ without touching an existing agent installation. The same flow is available
 from first-run onboarding when no installed agent was found.
 
 For Muse, configure `kind = "muse"` and a home ending in `muse`, for example
-`home = "/home/me/.config/muse"` or `/home/me/accounts/work/muse`. Discovery
+`home = "/home/me/.config/muse"` or `/home/me/accounts/work/muse`. Use
+`kind = "muse-native"` with the same home to run Muse's own `muse acp` ACP
+server instead of the external `muse-acp` bridge. Discovery
 uses `$XDG_CONFIG_HOME/muse` when set. Mjolnir gives each session a private
 configuration copy and stores native history under that copy's `.data/muse/`
 tree, including on a bare runtime on this machine. Do not override `XDG_CONFIG_HOME` or
@@ -1327,6 +1335,35 @@ Mjolnir may use a currently available non-Claude profile for internal utility
 work such as transcript compaction when appropriate. It does not silently move
 the primary coding session to another profile.
 
+## Muse adapters
+
+Muse Code can run through either ACP adapter, so the two can be compared on
+the same account and machine:
+
+```toml
+[profiles.muse-bridge]
+kind = "muse"
+home = "/home/me/.config/muse"
+
+[profiles.muse-native]
+kind = "muse-native"
+home = "/home/me/.config/muse"
+```
+
+Both kinds read the same `auth.json`, `settings.json`, `trust.json`,
+`AGENTS.md`, skills, and `.data/muse` session history, so the same native
+session files are available to either profile. Automatic detection adds only
+the `muse` profile because both kinds run the same `muse` executable. Add a
+`muse-native` profile explicitly.
+
+A `muse-native` session starts `muse acp --trust-workspace`, so project
+`AGENTS.md` and rules load. Mjolnir writes its own session instructions into
+the staged home's `AGENTS.md`, which Muse reads as user rules. On a target that
+keeps configured approvals the session uses Muse's own mode and approval
+judge. On an isolated target Mjolnir selects the `allowAll` mode and starts
+the host with `--disable-sandbox`, so no approval or sandbox remains; this
+adapter takes additional workspace roots over ACP.
+
 ## Harness limitations
 
 Muse supports streamed chat and tools, images, model and effort selectors,
@@ -1347,8 +1384,9 @@ Unconstrained sessions stage `:ask-me` as well, but select `allowAll`
 approvals with auto-review off and disable only the sandbox
 (`--disable-sandbox`), so they run without permission checks like OpenCode.
 
-Muse accepts one workspace root, without attached directories. Native import
-and checkpoint restore can relocate that workspace while retaining the session
+The `muse` adapter accepts one workspace root, without attached directories.
+`muse-native` takes additional workspace roots over ACP. Native import and
+checkpoint restore can relocate the Muse workspace while retaining the session
 identity. Archives include the selected session and its child streams, not
 other sessions or credentials. External Muse sessions normally come from
 `~/.local/share/muse/sessions` (`XDG_DATA_HOME/muse/sessions` when set); mj

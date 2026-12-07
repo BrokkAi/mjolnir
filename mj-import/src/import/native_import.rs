@@ -66,7 +66,7 @@ pub fn import_native_session(
         }
         let path = native_snapshot.path().join(index.to_string());
         let selected = match harness {
-            HarnessKind::Muse | HarnessKind::Dsh => {
+            HarnessKind::Muse | HarnessKind::MuseNative | HarnessKind::Dsh => {
                 matches!(&artifact.data, NativeArtifactData::File(original) if original == source_path)
             }
             HarnessKind::OpenCode => {
@@ -92,7 +92,7 @@ pub fn import_native_session(
     }
     let captured_transcript = if matches!(
         harness,
-        HarnessKind::Muse | HarnessKind::OpenCode | HarnessKind::Dsh
+        HarnessKind::Muse | HarnessKind::MuseNative | HarnessKind::OpenCode | HarnessKind::Dsh
     ) {
         if let Some(control) = control {
             control.check_cancelled()?;
@@ -104,7 +104,7 @@ pub fn import_native_session(
             )
         })?;
         let current = match harness {
-            HarnessKind::Muse => {
+            HarnessKind::Muse | HarnessKind::MuseNative => {
                 super::adapter_transcript::read_muse_transcript(&captured_path, source_path)
                     .context("validate captured Muse session")?
             }
@@ -125,7 +125,7 @@ pub fn import_native_session(
             _ => unreachable!("harness has no captured transcript validation"),
         };
         verify_captured_transcript(&current, transcript)?;
-        if harness == HarnessKind::Muse {
+        if harness.is_muse() {
             ensure!(
                 native_import_artifacts_match(
                     &native_artifacts,

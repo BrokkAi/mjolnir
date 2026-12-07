@@ -827,7 +827,7 @@ fn utility_family(profile: &HarnessProfile) -> Option<UtilityFamily> {
     }
     match profile.kind {
         HarnessKind::Codex => Some(UtilityFamily::Codex),
-        HarnessKind::Muse => Some(UtilityFamily::Muse),
+        HarnessKind::Muse | HarnessKind::MuseNative => Some(UtilityFamily::Muse),
         HarnessKind::Grok => Some(UtilityFamily::Grok),
         HarnessKind::Kimi => Some(UtilityFamily::Kimi),
         HarnessKind::Claude => None,
@@ -949,7 +949,7 @@ fn backend_for_profile(profile: &HarnessProfile) -> Result<Option<Arc<dyn LlmBac
             }
             config.build_with_token_provider(auth).map(Some)
         }
-        HarnessKind::Muse => {
+        HarnessKind::Muse | HarnessKind::MuseNative => {
             let mut config = MetaClientConfig::from_home(&profile.home);
             if let Some(base_url) = profile.environment.get("TBH_MINT_BASE_URL") {
                 config.mint_base_url.clone_from(base_url);

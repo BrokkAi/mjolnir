@@ -619,7 +619,7 @@ pub(crate) fn provider_pools(
                     // Claude omits the short window until first use, and Muse
                     // while none is open; other adapters do not define an
                     // absent window as idle.
-                    five_hour_idle: matches!(profile.kind, HarnessKind::Claude | HarnessKind::Muse),
+                    five_hour_idle: profile.kind == HarnessKind::Claude || profile.kind.is_muse(),
                     fable_awaiting_reading: fable
                         .as_ref()
                         .and_then(|fable| fable.resets_at_epoch_seconds)

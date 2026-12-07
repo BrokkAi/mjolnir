@@ -1091,6 +1091,7 @@ fn managed_harness_description(kind: mj_core::config::HarnessKind) -> &'static s
         HarnessKind::Kimi => "Kimi Code subscription",
         HarnessKind::Grok => "Grok Build subscription",
         HarnessKind::Muse => "Muse account; container use is supported",
+        HarnessKind::MuseNative => "Muse account through its own `muse acp` ACP server",
         HarnessKind::OpenCode => "OpenCode provider login or an API key",
         HarnessKind::Dsh => "DeepSeek API key",
         HarnessKind::Antigravity => "Google OAuth login",

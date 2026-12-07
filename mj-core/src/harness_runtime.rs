@@ -456,6 +456,18 @@ pub fn fallback_launch(
             let flag = harness.launch_flag_for(policy).unwrap_or("");
             ("sh".into(), vec!["-c".into(), format!("if command -v agy >/dev/null 2>&1; then agy=agy; elif [ -x \"$HOME/.local/bin/agy\" ]; then agy=\"$HOME/.local/bin/agy\"; else echo 'Antigravity requires agy installed on this target (PATH or ~/.local/bin/agy)' >&2; exit 127; fi; exec \"$agy\" acp --gemini-dir \"$MJ_ANTIGRAVITY_HOME\" --disable-telemetry {flag}")])
         }
+        HarnessKind::MuseNative => {
+            let acp = harness.bridge_args(policy).join(" ");
+            (
+                "sh".into(),
+                vec![
+                    "-c".into(),
+                    format!(
+                        "if command -v muse >/dev/null 2>&1; then exec muse {acp}; elif [ -x \"$HOME/.local/bin/muse\" ]; then exec \"$HOME/.local/bin/muse\" {acp}; else echo 'Mjolnir needs Muse Code on PATH or a Mjolnir-managed installation' >&2; exit 127; fi"
+                    ),
+                ],
+            )
+        }
         HarnessKind::Codex | HarnessKind::Claude | HarnessKind::Muse => {
             let bridge = npm_bridge(harness).expect("npm harness has a bridge");
             (
@@ -712,6 +724,12 @@ pub const fn pin(kind: HarnessKind) -> HarnessPin {
             entrypoint: "bin/muse",
             cli_entrypoint: "bin/muse",
         },
+        HarnessKind::MuseNative => HarnessPin {
+            install_id: "muse-native-1.4.25-R9361.1",
+            display_version: "Muse Code 1.4.25-R9361.1 (native ACP)",
+            entrypoint: "bin/muse",
+            cli_entrypoint: "bin/muse",
+        },
         HarnessKind::Codex => HarnessPin {
             // pkg2: require a runnable CLI even when npm reports success.
             install_id: "brokkai-codex-acp-1.15.1_codex-0.170.0_pkg2",
@@ -791,6 +809,37 @@ pub struct RuntimeReceipt {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn native_muse_fallback_runs_the_muse_acp_subcommand() {
+        for (policy, flag) in [
+            (crate::config::ExecutionPolicy::ConfiguredApprovals, ""),
+            (
+                crate::config::ExecutionPolicy::Unconstrained,
+                " --disable-sandbox",
+            ),
+        ] {
+            let (command, args) = fallback_launch(HarnessKind::MuseNative, policy);
+            assert_eq!(command, "sh");
+            let script = &args[1];
+            assert!(
+                script.contains(&format!("exec muse acp --trust-workspace{flag};")),
+                "{script}"
+            );
+            assert!(is_fallback_launch(
+                HarnessKind::MuseNative,
+                policy,
+                Path::new(&command),
+                &args
+            ));
+            assert!(!is_fallback_launch(
+                HarnessKind::MuseNative,
+                policy,
+                Path::new("muse"),
+                &["acp".into()]
+            ));
+        }
+    }
 
     #[test]
     fn dsh_fallback_recognizes_previous_generated_scripts() {

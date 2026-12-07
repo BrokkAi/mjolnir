@@ -164,9 +164,10 @@ impl AcpSessionSurface {
     /// controls that mode like any other harness's. Container images built
     /// before it carry an adapter without Plan; there `/plan` stays Muse's
     /// own skill, which is "planning guidance, not a host-enforced mode", so
-    /// none of mj's plan-mode state engages.
+    /// none of mj's plan-mode state engages. The native `muse acp` adapter
+    /// advertises the same skill and no Plan mode, so it forwards too.
     pub fn forwards_plan_command(&self) -> bool {
-        self.harness_kind == Some(HarnessKind::Muse)
+        self.harness_kind.is_some_and(HarnessKind::is_muse)
             && self.advertises_command("plan")
             && !self.supports_plan_mode()
     }
@@ -318,7 +319,9 @@ impl AcpSessionSurface {
                 })
             }
             Some(HarnessKind::Grok) => Err(PlanControlError::GrokIncompatible),
-            Some(HarnessKind::Mcode) => Err(PlanControlError::Incompatible),
+            Some(HarnessKind::Mcode | HarnessKind::MuseNative) => {
+                Err(PlanControlError::Incompatible)
+            }
             None => {
                 if self.config_has_plan_pair("mode") {
                     Ok(PlanControl::SetConfig {
@@ -417,6 +420,19 @@ mod tests {
                 ]),
             )),
         )
+    }
+
+    #[test]
+    fn native_muse_forwards_its_plan_skill_without_a_plan_mode() {
+        let mut surface = AcpSessionSurface::default();
+        surface.set_harness_kind(HarnessKind::MuseNative);
+        surface.set_agent_commands(vec![AvailableCommand::new("plan", "Plan")]);
+        assert!(surface.forwards_plan_command());
+        assert!(!surface.supports_plan_mode());
+        assert!(matches!(
+            surface.plan_control(true),
+            Err(PlanControlError::Incompatible)
+        ));
     }
 
     #[test]

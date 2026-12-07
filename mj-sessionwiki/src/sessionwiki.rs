@@ -1414,12 +1414,18 @@ fn write_session_tags(
 /// so a sync of one install never archives the rows of another.
 fn native_adapters(config: &mj_core::config::Config) -> Vec<Box<dyn Adapter>> {
     // Two profiles may share one home, and two harnesses may share one home
-    // path without sharing sessions, so the kind is part of the identity.
+    // path without sharing sessions. Both Muse adapters read the same native
+    // session root, so they share one identity.
     let mut seen: BTreeSet<(HarnessKind, &Path)> = BTreeSet::new();
     let mut adapters: Vec<Box<dyn Adapter>> = Vec::new();
     for (_, profile) in config.enabled_profiles() {
         // A second adapter for the same home would only walk it twice.
-        if !seen.insert((profile.kind, profile.home.as_path())) {
+        let identity = if profile.kind.is_muse() {
+            HarnessKind::Muse
+        } else {
+            profile.kind
+        };
+        if !seen.insert((identity, profile.home.as_path())) {
             continue;
         }
         let home = profile.home.clone();
@@ -1449,7 +1455,7 @@ fn native_adapters(config: &mj_core::config::Config) -> Vec<Box<dyn Adapter>> {
                     sessionwiki::adapters::GrokBuild::in_home(home).keep_configured_paths(),
                 ));
             }
-            HarnessKind::Muse => {
+            HarnessKind::Muse | HarnessKind::MuseNative => {
                 // Share the import root, including native Windows separators.
                 adapters.push(Box::new(
                     sessionwiki::adapters::Muse::in_sessions_root(
@@ -6515,10 +6521,20 @@ mod tests {
                 "grok-build",
                 "kimi-code",
                 "muse",
+                "muse",
                 "opencode"
             ],
             "all stores of supported harnesses, none for tools Mjolnir cannot run"
         );
+        // Both adapters read one native session root, so profiles that name
+        // the same home produce one store rather than two.
+        let muse_home = config.profiles["profile-4"].home.clone();
+        config.profiles.get_mut("profile-5").unwrap().home = muse_home;
+        let muse_adapters = native_adapters(&config)
+            .iter()
+            .filter(|adapter| adapter.name() == "muse")
+            .count();
+        assert_eq!(muse_adapters, 1);
     }
 
     /// Text search against SessionWiki's real schema and query implementation.

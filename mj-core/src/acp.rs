@@ -498,6 +498,7 @@ pub fn error_reports_missing_native_session(
         HarnessKind::Kimi
         | HarnessKind::Grok
         | HarnessKind::Muse
+        | HarnessKind::MuseNative
         | HarnessKind::OpenCode
         | HarnessKind::Dsh
         | HarnessKind::Antigravity

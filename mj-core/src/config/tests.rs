@@ -833,18 +833,22 @@ fn retired_stopped_session_filters_load_and_are_dropped_on_save() {
 fn nested_home_mapping_keeps_config_credentials_and_session_data_together() {
     for (kind, credential) in [
         (HarnessKind::Muse, "auth.json"),
+        (HarnessKind::MuseNative, "auth.json"),
         (
             HarnessKind::OpenCode,
             ".data/opencode/mjolnir-credentials.json",
         ),
     ] {
-        let home = crate::target_path::join(Path::new("/private/session"), Path::new(kind.id()));
+        let home = crate::target_path::join(
+            Path::new("/private/session"),
+            Path::new(kind.product_leaf()),
+        );
         let mut environment = BTreeMap::from([("XDG_DATA_HOME".into(), "/unrelated".into())]);
         kind.configure_home_environment(&home, &mut environment);
         assert_eq!(environment["XDG_CONFIG_HOME"], "/private/session");
         assert_eq!(
             environment["XDG_DATA_HOME"],
-            format!("/private/session/{}/.data", kind.id())
+            format!("/private/session/{}/.data", kind.product_leaf())
         );
         assert_eq!(
             kind.home_from_environment(&environment["XDG_CONFIG_HOME"]),
@@ -856,6 +860,62 @@ fn nested_home_mapping_keeps_config_credentials_and_session_data_together() {
             "{kind:?}"
         );
     }
+}
+
+#[test]
+fn native_muse_shares_muse_code_home_auth_and_sessions() {
+    let home = Path::new("/private/instance/profiles/work/muse");
+    assert_eq!(HarnessKind::MuseNative.product_leaf(), "muse");
+    assert_eq!(HarnessKind::MuseNative.default_home_leaf(), ".config/muse");
+    assert_eq!(
+        HarnessKind::MuseNative.managed_profile_home_in(Path::new("/config"), "work"),
+        Path::new("/config/profiles/work/muse")
+    );
+    assert_eq!(
+        HarnessKind::MuseNative.nested_data_dir(home),
+        Some(home.join(".data/muse"))
+    );
+    assert_eq!(
+        HarnessKind::MuseNative.native_session_dirs(),
+        [".data/muse/sessions"]
+    );
+    assert_eq!(
+        HarnessKind::MuseNative.bridge_args(ExecutionPolicy::ConfiguredApprovals),
+        ["acp", "--trust-workspace"]
+    );
+    assert_eq!(
+        HarnessKind::MuseNative.bridge_args(ExecutionPolicy::Unconstrained),
+        ["acp", "--trust-workspace", "--disable-sandbox"]
+    );
+    assert!(
+        HarnessKind::MuseNative
+            .execution_enforcement(ExecutionPolicy::ConfiguredApprovals)
+            .is_none(),
+        "configured approvals preserve Muse's own mode and approval judge"
+    );
+    let isolated = HarnessKind::MuseNative
+        .execution_enforcement(ExecutionPolicy::Unconstrained)
+        .expect("isolated targets select Muse's allowAll mode");
+    assert_eq!(isolated.acp_mode(), Some("allowAll"));
+    assert_eq!(isolated.launch_flag(), Some("--disable-sandbox"));
+    assert_eq!(isolated.label(), "allowAll / sandbox-off");
+    assert!(!HarnessKind::MuseNative.discovered_by_setup());
+    assert!(HarnessKind::Muse.discovered_by_setup());
+}
+
+#[test]
+fn native_muse_profile_home_ends_in_muses_xdg_leaf() {
+    let mut config = Config::default();
+    config.profiles.insert(
+        "work".into(),
+        HarnessProfile::new(HarnessKind::MuseNative, "/profiles/work/muse"),
+    );
+    config
+        .validate()
+        .expect("the XDG leaf is muse, not the kind id");
+    config.profiles.get_mut("work").unwrap().home = PathBuf::from("/profiles/work/muse-native");
+    let error = config.validate().unwrap_err().to_string();
+    assert!(error.contains("must end in /muse"), "{error}");
 }
 
 fn sample_config() -> Config {
@@ -931,7 +991,7 @@ fn sample_config() -> Config {
 fn every_harness_is_pointed_at_its_staged_home() {
     for kind in HarnessKind::ALL {
         let mut environment = BTreeMap::new();
-        let home = Path::new("/private/session").join(kind.id());
+        let home = Path::new("/private/session").join(kind.product_leaf());
         kind.configure_staged_home_environment(&home, &mut environment);
         assert!(environment.contains_key(kind.home_env()), "{kind:?}");
         assert_eq!(
@@ -1061,7 +1121,7 @@ fn configured_approvals_preserve_other_profiles_and_select_guardians() {
             "p".into(),
             HarnessProfile {
                 mjolnir_guardian: false,
-                ..HarnessProfile::new(kind, PathBuf::from("/profiles").join(kind.id()))
+                ..HarnessProfile::new(kind, PathBuf::from("/profiles").join(kind.product_leaf()))
             },
         );
         let text = toml::to_string(&stored).expect("serialize the profile");

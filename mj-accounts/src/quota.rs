@@ -1102,51 +1102,53 @@ async fn refresh_profile_with_cache_root(
                 })
                 .map_err(|error| anyhow::anyhow!(error.to_string()))
         }
-        HarnessKind::Muse => match crate::muse_usage::query(&source_home, &environment).await {
-            Ok(report) => {
-                let windows = match report.usage {
-                    crate::muse_usage::MuseUsage::Open(windows) => windows
-                        .into_iter()
-                        .map(|window| QuotaWindow {
-                            label: window.label,
-                            remaining_percent: Some(window.remaining_percent),
-                            duration_seconds: window.duration_seconds,
-                            model_scope: None,
-                            used: None,
-                            limit: None,
-                            resets: window.resets_at.and_then(format_reset_local_seconds),
-                            resets_at_epoch_seconds: window.resets_at,
-                        })
-                        .collect(),
-                    crate::muse_usage::MuseUsage::Idle => {
-                        let history = recent_quota_history(
-                            &cache_identity,
-                            &profile_id,
-                            crate::muse_usage::idle_history_since(refreshed_at_epoch_seconds),
-                        )
-                        .await;
-                        crate::muse_usage::idle_windows(&history, refreshed_at_epoch_seconds)
-                    }
-                };
-                Ok(ProfileQuota {
-                    paid_credits: None,
-                    monthly_price_usd: None,
-                    banked_resets: None,
-                    profile_id: profile_id.clone(),
-                    extra: report
-                        .note
-                        .or_else(|| windows.is_empty().then(|| IDLE_LABEL.to_owned())),
-                    harness,
-                    windows,
-                    error: None,
-                    refreshed_at_epoch_seconds,
-                    rate_limited_until_epoch_seconds: None,
-                    next_check_at_epoch_seconds: None,
-                    account_identity_hash: None,
-                })
+        HarnessKind::Muse | HarnessKind::MuseNative => {
+            match crate::muse_usage::query(&source_home, &environment).await {
+                Ok(report) => {
+                    let windows = match report.usage {
+                        crate::muse_usage::MuseUsage::Open(windows) => windows
+                            .into_iter()
+                            .map(|window| QuotaWindow {
+                                label: window.label,
+                                remaining_percent: Some(window.remaining_percent),
+                                duration_seconds: window.duration_seconds,
+                                model_scope: None,
+                                used: None,
+                                limit: None,
+                                resets: window.resets_at.and_then(format_reset_local_seconds),
+                                resets_at_epoch_seconds: window.resets_at,
+                            })
+                            .collect(),
+                        crate::muse_usage::MuseUsage::Idle => {
+                            let history = recent_quota_history(
+                                &cache_identity,
+                                &profile_id,
+                                crate::muse_usage::idle_history_since(refreshed_at_epoch_seconds),
+                            )
+                            .await;
+                            crate::muse_usage::idle_windows(&history, refreshed_at_epoch_seconds)
+                        }
+                    };
+                    Ok(ProfileQuota {
+                        paid_credits: None,
+                        monthly_price_usd: None,
+                        banked_resets: None,
+                        profile_id: profile_id.clone(),
+                        extra: report
+                            .note
+                            .or_else(|| windows.is_empty().then(|| IDLE_LABEL.to_owned())),
+                        harness,
+                        windows,
+                        error: None,
+                        refreshed_at_epoch_seconds,
+                        rate_limited_until_epoch_seconds: None,
+                        next_check_at_epoch_seconds: None,
+                        account_identity_hash: None,
+                    })
+                }
+                Err(error) => Err(error),
             }
-            Err(error) => Err(error),
-        },
+        }
         // OpenCode reads no allowance from any provider: rate-limit headers
         // reach it only on failed requests. A profile signed in through an
         // environment-supplied provider key (OpenRouter and the like) is

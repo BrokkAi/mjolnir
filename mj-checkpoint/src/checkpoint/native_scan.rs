@@ -140,6 +140,7 @@ pub fn collect_native_sync_artifacts(
                 HarnessKind::Claude
                     | HarnessKind::Codex
                     | HarnessKind::Muse
+                    | HarnessKind::MuseNative
                     | HarnessKind::Antigravity
             ) && name.ends_with(".jsonl")
                 && !is_project_memory_artifact(path)
@@ -324,7 +325,7 @@ pub fn collect_import_native_artifacts(
             mode: 0o600,
         }]);
     }
-    if harness == HarnessKind::Muse {
+    if harness.is_muse() {
         return collect_muse_import_artifacts(home, session_id, source_path);
     }
     if harness != HarnessKind::Codex {
@@ -644,7 +645,7 @@ pub(super) fn collect_native_tree(
         HarnessKind::Claude => inside || name == format!("{session_id}.jsonl"),
         HarnessKind::Kimi => inside && kimi_session_artifact(relative, session_id),
         HarnessKind::Grok => inside && grok_session_artifact(relative, session_id),
-        HarnessKind::Muse => inside && name == "session.jsonl",
+        HarnessKind::Muse | HarnessKind::MuseNative => inside && name == "session.jsonl",
         HarnessKind::OpenCode => is_opencode_native_artifact(relative),
         HarnessKind::Antigravity => is_antigravity_native_artifact(relative, session_id),
         HarnessKind::Mcode => is_mcode_native_artifact(relative, session_id),

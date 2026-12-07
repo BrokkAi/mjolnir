@@ -343,6 +343,7 @@ const fn import_label(harness: HarnessKind) -> &'static str {
         HarnessKind::Kimi => "Kimi",
         HarnessKind::Grok => "Grok Build",
         HarnessKind::Muse => "Muse Code",
+        HarnessKind::MuseNative => "Muse Code (native)",
         HarnessKind::OpenCode => "OpenCode",
         HarnessKind::Dsh => "DSH",
         HarnessKind::Antigravity => "Antigravity",

@@ -989,7 +989,12 @@ fn a_rotated_login_reaches_the_staged_home_of_a_session_on_this_machine() {
     std::fs::create_dir_all(&project).unwrap();
     for (index, kind) in HarnessKind::ALL.into_iter().enumerate() {
         let session_id = format!("{:032x}", index + 1);
-        let home = directory.path().join(format!("{}-home", kind.id()));
+        let base = directory.path().join(format!("{}-home", kind.id()));
+        let home = if kind.nested_home() {
+            base.join(kind.product_leaf())
+        } else {
+            base
+        };
         let profile = mj_core::config::HarnessProfile {
             enabled: true,
             environment: Default::default(),

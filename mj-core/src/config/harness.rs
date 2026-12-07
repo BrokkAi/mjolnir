@@ -19,6 +19,9 @@ pub enum HarnessKind {
     Kimi,
     Grok,
     Muse,
+    /// Muse Code through its own `muse acp` subcommand, instead of the
+    /// external `muse-acp` bridge.
+    MuseNative,
     OpenCode,
     Dsh,
     Antigravity,
@@ -644,7 +647,7 @@ impl HarnessKind {
         super::ConfigLayout::at(config_root)
             .profiles_dir()
             .join(profile_id)
-            .join(self.id())
+            .join(self.product_leaf())
     }
 
     /// Canonical user home for this harness with explicit environment inputs.
@@ -670,9 +673,9 @@ impl HarnessKind {
     }
 
     /// Whether `home` is the person's own home for a harness with an XDG home
-    /// ([`HarnessKind::nested_home`]): `$XDG_CONFIG_HOME/<id>`, or
-    /// `~/.config/<id>` when that variable is unset or relative, as XDG
-    /// requires.
+    /// ([`HarnessKind::nested_home`]): `$XDG_CONFIG_HOME/<leaf>`, or
+    /// `~/.config/<leaf>` when that variable is unset or relative, as XDG
+    /// requires. The leaf is [`HarnessKind::product_leaf`].
     pub fn is_own_nested_home(self, home: &Path) -> bool {
         if !self.nested_home() {
             return false;
@@ -682,23 +685,23 @@ impl HarnessKind {
 
     /// Where a harness with an XDG home ([`HarnessKind::nested_home`]) keeps
     /// its data for the home `home`. The person's own home pairs with the
-    /// person's own data directory, `$XDG_DATA_HOME/<id>` or
-    /// `~/.local/share/<id>`; any other home is one Mjolnir runs the harness
-    /// against, with its data under `<home>/.data/<id>`
+    /// person's own data directory, `$XDG_DATA_HOME/<leaf>` or
+    /// `~/.local/share/<leaf>`; any other home is one Mjolnir runs the harness
+    /// against, with its data under `<home>/.data/<leaf>`
     /// ([`HarnessKind::configure_home_environment`]). `None` for a harness
     /// whose data lives in its home.
     pub fn nested_data_dir(self, home: &Path) -> Option<PathBuf> {
         if !self.nested_home() {
             return None;
         }
-        let staged = || home.join(".data").join(self.id());
+        let staged = || home.join(".data").join(self.product_leaf());
         if !self.is_own_nested_home(home) {
             return Some(staged());
         }
         Some(
             absolute_environment_path("XDG_DATA_HOME")
                 .or_else(|| crate::path_input::user_home().map(|user| user.join(".local/share")))
-                .map(|data| data.join(self.id()))
+                .map(|data| data.join(self.product_leaf()))
                 .unwrap_or_else(staged),
         )
     }
@@ -737,14 +740,14 @@ impl HarnessKind {
 
     /// Whether this harness's home is a named subdirectory of the directory
     /// its home variable points at. The XDG layout fixes the leaf name
-    /// (`muse`, `opencode`), which is also [`HarnessKind::id`].
+    /// (`muse`, `opencode`), which is [`HarnessKind::product_leaf`].
     pub const fn nested_home(self) -> bool {
-        matches!(self, Self::Muse | Self::OpenCode)
+        matches!(self, Self::Muse | Self::MuseNative | Self::OpenCode)
     }
 
     pub fn home_from_environment(self, value: impl AsRef<Path>) -> PathBuf {
         if self.nested_home() {
-            value.as_ref().join(self.id())
+            value.as_ref().join(self.product_leaf())
         } else {
             value.as_ref().to_path_buf()
         }
@@ -760,6 +763,7 @@ impl HarnessKind {
             | Self::Kimi
             | Self::Grok
             | Self::Muse
+            | Self::MuseNative
             | Self::OpenCode
             | Self::Dsh
             | Self::Mcode => Vec::new(),
@@ -782,17 +786,46 @@ impl HarnessKind {
         Ok(args)
     }
 
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 10] = [
         Self::Codex,
         Self::Claude,
         Self::Kimi,
         Self::Grok,
         Self::Muse,
+        Self::MuseNative,
         Self::OpenCode,
         Self::Dsh,
         Self::Antigravity,
         Self::Mcode,
     ];
+
+    /// Whether this kind drives the same Muse Code installation as
+    /// [`Self::Muse`], through the `muse-acp` bridge or the native
+    /// `muse acp` subcommand. Home layout, login, quota, native sessions and
+    /// import formats are shared; only the ACP transport differs.
+    pub const fn is_muse(self) -> bool {
+        matches!(self, Self::Muse | Self::MuseNative)
+    }
+
+    /// Whether setup's automatic detection may add a profile for this kind.
+    ///
+    /// The native Muse adapter shares Muse Code's executable and home with the
+    /// bridge adapter, so detecting it too would add a second profile for one
+    /// installation on every Muse machine. A native profile is configured
+    /// explicitly with `kind = "muse-native"`.
+    pub const fn discovered_by_setup(self) -> bool {
+        !matches!(self, Self::MuseNative)
+    }
+
+    /// The directory name this kind uses under an XDG config or data base.
+    /// Both Muse adapters drive the same `muse` installation, so they share
+    /// one leaf even though their kind ids differ.
+    pub const fn product_leaf(self) -> &'static str {
+        match self {
+            Self::MuseNative => "muse",
+            _ => self.id(),
+        }
+    }
 
     /// Environment variable used to isolate this harness's configuration.
     pub const fn home_env(self) -> &'static str {
@@ -801,7 +834,7 @@ impl HarnessKind {
             Self::Claude => "CLAUDE_CONFIG_DIR",
             Self::Kimi => "KIMI_CODE_HOME",
             Self::Grok => "GROK_HOME",
-            Self::Muse => "XDG_CONFIG_HOME",
+            Self::Muse | Self::MuseNative => "XDG_CONFIG_HOME",
             Self::OpenCode => "XDG_CONFIG_HOME",
             // Mjolnir gives dsh-acp this data directory and gives the pinned
             // DSH runtime a private `dsh-home` beneath it. Otherwise dsh-acp
@@ -822,6 +855,7 @@ impl HarnessKind {
             Self::Kimi => ".kimi-code",
             Self::Grok => ".grok",
             Self::Muse => ".config/muse",
+            Self::MuseNative => ".config/muse",
             Self::OpenCode => ".config/opencode",
             // DeepSeek's own CLI, `dsh`, keeps its home here. Detection keys
             // off the user's DeepSeek installation; the dsh-acp bridge that
@@ -847,6 +881,7 @@ impl HarnessKind {
             Self::Kimi => "credentials/kimi-code.json",
             Self::Grok => "auth.json",
             Self::Muse => "auth.json",
+            Self::MuseNative => "auth.json",
             Self::OpenCode => ".data/opencode/mjolnir-credentials.json",
             // dsh-acp keeps no login: it reads its key from its environment
             // ([`HarnessKind::api_key_variable`]), so every DSH profile
@@ -875,6 +910,8 @@ impl HarnessKind {
             Self::OpenCode => GhApproval::SessionConfigDocument("OPENCODE_CONFIG_CONTENT"),
             // Muse keeps command prefixes in its adapter, not its settings.
             Self::Muse => GhApproval::AdapterEnvironment("MUSE_ACP_ALLOW_COMMAND_PREFIXES"),
+            // The native adapter asks over ACP; the worker answers.
+            Self::MuseNative => GhApproval::AcpRequest,
             // agy's Auto mode answers commands from its project's grant file,
             // which the launch stages for the servers it registers.
             Self::Antigravity => GhApproval::LaunchFile("config/projects/default-cli-project.json"),
@@ -904,6 +941,7 @@ impl HarnessKind {
             | Self::Kimi
             | Self::Grok
             | Self::Muse
+            | Self::MuseNative
             | Self::OpenCode
             | Self::Antigravity => None,
         }
@@ -933,6 +971,7 @@ impl HarnessKind {
             | Self::Kimi
             | Self::Grok
             | Self::Muse
+            | Self::MuseNative
             | Self::OpenCode
             | Self::Antigravity
             | Self::Mcode => &[],
@@ -960,6 +999,7 @@ impl HarnessKind {
             Self::Kimi => "kimi",
             Self::Grok => "grok",
             Self::Muse => "muse",
+            Self::MuseNative => "muse",
             Self::OpenCode => "opencode",
             // DeepSeek's `dsh`, not the dsh-acp bridge Mjolnir installs to
             // serve sessions: a machine carrying the bridge but no DeepSeek
@@ -980,6 +1020,7 @@ impl HarnessKind {
             | Self::Kimi
             | Self::Grok
             | Self::Muse
+            | Self::MuseNative
             | Self::OpenCode
             | Self::Dsh
             | Self::Antigravity
@@ -1000,6 +1041,7 @@ impl HarnessKind {
             | Self::Kimi
             | Self::Grok
             | Self::Muse
+            | Self::MuseNative
             | Self::OpenCode
             | Self::Dsh
             | Self::Antigravity
@@ -1029,6 +1071,7 @@ impl HarnessKind {
             Self::Kimi
             | Self::Grok
             | Self::Muse
+            | Self::MuseNative
             | Self::OpenCode
             | Self::Dsh
             | Self::Antigravity
@@ -1044,6 +1087,7 @@ impl HarnessKind {
             Self::Kimi => "kimi",
             Self::Grok => "grok",
             Self::Muse => "muse",
+            Self::MuseNative => "muse-native",
             Self::OpenCode => "opencode",
             Self::Dsh => "dsh",
             Self::Antigravity => "antigravity",
@@ -1059,6 +1103,7 @@ impl HarnessKind {
             Self::Kimi => "Kimi Code",
             Self::Grok => "Grok Build",
             Self::Muse => "Muse Code",
+            Self::MuseNative => "Muse Code (native)",
             Self::OpenCode => "OpenCode",
             Self::Dsh => "DSH",
             Self::Antigravity => "Antigravity",
@@ -1080,17 +1125,25 @@ impl HarnessKind {
                 "Mjolnir installs the managed @brokkai/dsh-acp package and its pinned DSH runtime"
                     .to_owned()
             }
+            Self::MuseNative => {
+                "Install Muse Code; the native ACP adapter is its `muse acp` subcommand".to_owned()
+            }
             other => format!("Install the {} CLI", other.display_name()),
         }
     }
 
-    /// Every harness by product name, in [`Self::ALL`] order, as a list that
-    /// ends with "or": "Codex, Claude Code, Kimi Code, Grok Build, Muse Code,
-    /// or OpenCode". Messages that say no agent was found use it, so each one
-    /// names every agent Mjolnir looks for.
+    /// Every automatically detected harness by product name, in [`Self::ALL`]
+    /// order, as a list that ends with "or": "Codex, Claude Code, Kimi Code,
+    /// Grok Build, Muse Code, or OpenCode". Messages that say no agent was
+    /// found use it, so each one names every agent Mjolnir looks for. The
+    /// explicitly configured native Muse adapter is left out.
     pub fn every_display_name_or() -> String {
-        let names = Self::ALL.map(Self::display_name);
-        let (last, rest) = names.split_last().expect("ALL is not empty");
+        let names = Self::ALL
+            .into_iter()
+            .filter(|kind| kind.discovered_by_setup())
+            .map(Self::display_name)
+            .collect::<Vec<_>>();
+        let (last, rest) = names.split_last().expect("a detected harness exists");
         format!("{}, or {last}", rest.join(", "))
     }
 
@@ -1285,6 +1338,21 @@ impl HarnessKind {
                 }),
             }),
             (Self::Mcode, ExecutionPolicy::Unconstrained) => None,
+            // `muse acp` exposes the approval policy as its Mode selector and
+            // takes the sandbox posture at process start. An isolated target
+            // selects Allow all and starts the host with its sandbox off; the
+            // host still trusts the workspace so project rules load.
+            (Self::MuseNative, ExecutionPolicy::Unconstrained) => Some(ExecutionEnforcement {
+                label: "allowAll / sandbox-off",
+                acp_mode: Some("allowAll"),
+                acp_mode_selector: None,
+                acp_setting: None,
+                launch_flag: Some("--disable-sandbox"),
+                launch_environment: None,
+                launch_argument: None,
+                session_sandbox: None,
+                staged_setting: None,
+            }),
             // dsh-acp has no sandbox to disable; `allow` stops it asking.
             (Self::Dsh, ExecutionPolicy::Unconstrained) => Some(ExecutionEnforcement {
                 label: "permission-allow",
@@ -1406,6 +1474,7 @@ impl HarnessKind {
             Self::Codex
             | Self::Grok
             | Self::Muse
+            | Self::MuseNative
             | Self::OpenCode
             | Self::Dsh
             | Self::Antigravity
@@ -1428,6 +1497,7 @@ impl HarnessKind {
                 | Self::OpenCode
                 | Self::Antigravity
                 | Self::Mcode
+                | Self::MuseNative
         )
     }
 
@@ -1458,7 +1528,7 @@ impl HarnessKind {
             Self::Codex => &["sessions", "archived_sessions"],
             Self::Claude => &["projects", "session-env", "file-history"],
             Self::Kimi | Self::Grok => &["sessions"],
-            Self::Muse => &[".data/muse/sessions"],
+            Self::Muse | Self::MuseNative => &[".data/muse/sessions"],
             Self::OpenCode => &[".data/opencode"],
             Self::Dsh => &["sessions", "dsh-home/sessions"],
             // agy's conversation database and, beside it, the files each
@@ -1485,6 +1555,13 @@ impl HarnessKind {
             // dsh-acp is an ACP server and nothing else.
             Self::Codex | Self::Claude | Self::Muse | Self::Dsh => Vec::new(),
             Self::Kimi => vec!["acp"],
+            // `muse acp` reads project AGENTS.md and rules only in a trusted
+            // workspace; Mjolnir's own session instructions arrive through the
+            // staged home's user `AGENTS.md`.
+            Self::MuseNative => ["acp", "--trust-workspace"]
+                .into_iter()
+                .chain(flag)
+                .collect(),
             Self::Grok => ["agent"].into_iter().chain(flag).chain(["stdio"]).collect(),
             Self::OpenCode | Self::Mcode => vec!["acp"],
             Self::Antigravity => ["acp", "--disable-telemetry"]
@@ -1862,7 +1939,7 @@ impl HarnessProfile {
             HarnessKind::Grok => QuotaProvider::XAI,
             HarnessKind::Kimi => QuotaProvider::Moonshot,
             HarnessKind::Dsh => QuotaProvider::DeepSeek,
-            HarnessKind::Muse => {
+            HarnessKind::Muse | HarnessKind::MuseNative => {
                 let endpoints = MuseQuotaEndpoints::of(self.environment.resolved());
                 QuotaProvider::from_endpoint("meta", Some(&endpoints.mint))
             }
@@ -2177,7 +2254,7 @@ impl HarnessProfile {
     pub(super) fn validate(&self, id: &str) -> Result<()> {
         validate_id("profile", id)?;
         if self.kind.nested_home() {
-            let leaf = self.kind.id();
+            let leaf = self.kind.product_leaf();
             let name = self.kind.display_name();
             if self.home.file_name().is_none_or(|part| part != leaf) {
                 bail!(
