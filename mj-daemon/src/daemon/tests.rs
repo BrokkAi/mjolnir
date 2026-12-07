@@ -20335,6 +20335,7 @@ async fn close_refuses_pending_mail_before_persisting_intent() {
             true,
             None,
             mj_core::state::move_machine::CloseKind::Suspend,
+            None,
         )
         .await;
     assert!(refused.is_err());
@@ -20390,6 +20391,7 @@ async fn error_suspend_never_persists_close_intent() {
             false,
             None,
             mj_core::state::move_machine::CloseKind::Suspend,
+            None,
         )
         .await
         .unwrap();
@@ -20410,6 +20412,19 @@ async fn error_suspend_never_persists_close_intent() {
     );
     assert!(state.session_gate.close_kind(id).is_none());
     assert!(!state.close_is_requested(id));
+
+    // A failure reported after a stop must retain its settled close kind.
+    let stopped = runtime_test_session("already-stopped", "default", SessionState::Stopped);
+    mj_controller::database::save_session(&stopped).unwrap();
+    mj_controller::database::save_suspended_session(&stopped).unwrap();
+    mj_controller::database::save_failed_close(&stopped, false).unwrap();
+    assert_eq!(
+        mj_controller::database::load_state()
+            .unwrap()
+            .close_kinds
+            .get("already-stopped"),
+        Some(&mj_core::state::move_machine::CloseKind::Suspend)
+    );
 }
 
 #[tokio::test]
@@ -23266,6 +23281,14 @@ async fn atomic_suspend_stand_in_case(name: &'static str, scenario: &str) {
             .await
             .unwrap();
         assert_eq!(state.session_state(ID), Some(SessionState::Closing));
+        assert!(state.close_is_requested(ID));
+        assert!(state.session_gate.close_kind(ID).is_none());
+        assert!(
+            !mj_controller::database::load_state()
+                .unwrap()
+                .close_kinds
+                .contains_key(ID)
+        );
         for (key, body) in [
             (
                 "late-parent",

@@ -4619,6 +4619,12 @@ async fn reconnect_skips_notification_pruning_when_durably_closing() {
     record.state = mj_core::state::SessionState::Closing;
     record.viewed_through_event_ordinal = ordinal;
     crate::database::save_session(&record).unwrap();
+    assert!(
+        !crate::database::load_state()
+            .unwrap()
+            .close_kinds
+            .contains_key(LEASED_RELAY_SESSION)
+    );
     let gate = Arc::new(crate::recovery_gate::RecoveryGate::default());
     let mut connection = None;
     sync_actor_connection(&gate, &target, &mut connection)
