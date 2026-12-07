@@ -177,6 +177,10 @@ type testServer struct {
 	options    ServerOptions
 	snapshotTx *sessionruntime.WatchSender[ViewerSnapshot]
 	actions    *sessionruntime.MpscReceiver[ControllerRequest]
+	// bundles and purges are the calls a FakeBackend forwards for the test to
+	// answer (apiOptionsWithClientState).
+	bundles *sessionruntime.MpscReceiver[BundleCall]
+	purges  *sessionruntime.MpscReceiver[PurgeCall]
 }
 
 // newTestOptions is `test_options` over the given snapshot: generated
@@ -419,6 +423,12 @@ func (*viewerTestBackend) Bundle(context.Context, string) (BundleExport, error) 
 func (*viewerTestBackend) SetConfig(context.Context, string, string, string) error { return errUnused }
 func (*viewerTestBackend) SubagentHandedBack(context.Context, string) (bool, error) {
 	return false, errUnused
+}
+func (b *viewerTestBackend) ReviewerAutoconfigureCandidates(ctx context.Context) (accounts.SubagentCandidates, error) {
+	return DefaultReviewerAutoconfigureCandidates(ctx, b)
+}
+func (b *viewerTestBackend) ReadContextFile(ctx context.Context, sessionID, path string) ([]byte, error) {
+	return DefaultReadContextFile(ctx, b, sessionID, path)
 }
 func (*viewerTestBackend) UnrestrictedProfileConfig(ctx context.Context, profile string) (core.ProfileConfig, error) {
 	return core.ProfileConfig{}, errUnused

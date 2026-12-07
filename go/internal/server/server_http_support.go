@@ -434,10 +434,23 @@ func ExtractQuery[T any](r *http.Request, deny bool) (T, error) {
 	if defaults, ok := any(value).(QueryDefault[T]); ok {
 		value = defaults.DefaultQuery()
 	}
-	if err := decodeQuery(reflect.ValueOf(&value).Elem(), parseFormPairs(r.URL.RawQuery), deny); err != nil {
+	pairs := parseFormPairs(r.URL.RawQuery)
+	var err error
+	if unmarshaler, ok := any(&value).(QueryUnmarshaler); ok {
+		err = unmarshaler.UnmarshalQuery(pairs)
+	} else {
+		err = decodeQuery(reflect.ValueOf(&value).Elem(), pairs, deny)
+	}
+	if err != nil {
 		return value, &Rejection{Status: http.StatusBadRequest, Message: "Failed to deserialize query string: " + err.Error()}
 	}
 	return value, nil
+}
+
+// QueryUnmarshaler is implemented by a query type whose Rust `Deserialize` is
+// written by hand (TranscriptQuery): ExtractQuery hands it the query pairs.
+type QueryUnmarshaler interface {
+	UnmarshalQuery(pairs [][2]string) error
 }
 
 type queryField struct {
