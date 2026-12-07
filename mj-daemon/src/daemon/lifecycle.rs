@@ -1,5 +1,9 @@
 use super::*;
 use mj_controller::recovery_gate::SessionAdmission;
+use mj_core::state::child_park_machine::{
+    self, OwnerFacts, ParkAdmission, ParkAdmissionInput, UnparkAdmission, UnparkAdmissionInput,
+    WorkerOwnerFacts,
+};
 
 pub(super) use mj_controller::recovery_gate::LifecycleOrigin;
 
@@ -345,11 +349,16 @@ impl RuntimeState {
                 owner.ensure_available()?;
                 if start.origin == LifecycleOrigin::Automatic {
                     if mode == AdmissionMode::HousekeepingPark
-                        && (owner.lifecycle_intents.contains_key(&session_id)
-                            || owner
-                                .lifecycle
-                                .get(&session_id)
-                                .is_some_and(|active| active.is_running()))
+                        && child_park_machine::park_admission(&ParkAdmissionInput {
+                            owner: Some(OwnerFacts {
+                                intent_queued: owner.lifecycle_intents.contains_key(&session_id),
+                                lifecycle_running: owner
+                                    .lifecycle
+                                    .get(&session_id)
+                                    .is_some_and(|active| active.is_running()),
+                            }),
+                            worker: WorkerOwnerFacts::default(),
+                        }) != ParkAdmission::Admit
                     {
                         return Err(ParkDeferred.into());
                     }
@@ -580,6 +589,19 @@ impl RuntimeState {
         let mut superseded_restart_intent = None;
         let (result, receipt, acceptance, destroy_admission) = {
             lifecycle_owner.ensure_available()?;
+            // The wake is decided here, under the lock that orders it against a
+            // close's registration. The caller's earlier snapshot is only an
+            // early answer: a close can register between the two.
+            if kind == LifecycleKind::Unpark
+                && child_park_machine::unpark_admission(&UnparkAdmissionInput {
+                    close_requested: lifecycle_owner.close_requested.contains(&session_id),
+                }) != UnparkAdmission::Admit
+            {
+                return Err(Refusal::precondition(format!(
+                    "sub-agent {session_id} is closing; its worker was not started"
+                ))
+                .into());
+            }
             ensure!(
                 mj_core::state::move_machine::lifecycle_allowed_with_pending_move_queue(
                     move_lifecycle_request(kind)
@@ -600,6 +622,16 @@ impl RuntimeState {
             }
 
             let durable = durable_session_state(lifecycle_owner.controller(), &session_id);
+            if kind == LifecycleKind::Resume
+                && lifecycle_owner
+                    .in_progress_close_kind(&session_id)
+                    .is_some()
+            {
+                return Err(Refusal::precondition(
+                    "session is closing; retry Resume after close completes",
+                )
+                .into());
+            }
             // Every close of a child has the same effect. Startup recovery
             // has no caller key, while a replay has its durable MCP key; they
             // must join the same owner under this lock rather than compete.
@@ -691,25 +723,6 @@ impl RuntimeState {
                     destroy_admission,
                 )
             } else {
-                // The registry lock and gate decision together serialize Park
-                // against both lifecycle operations and worker replacement.
-                let park_admission = if mode == AdmissionMode::HousekeepingPark {
-                    let admission = self
-                        .session_gate
-                        .try_enter_foreground(&session_id, "park", origin)
-                        .map_err(|_| ParkDeferred)?;
-                    if mj_controller::database::load_worker_restart(&session_id)?.is_some() {
-                        return Err(ParkDeferred.into());
-                    }
-                    let memory = self
-                        .session_gate
-                        .project_memory_sync_slot(&session_id)
-                        .try_exclusive()
-                        .ok_or(ParkDeferred)?;
-                    Some((admission, memory))
-                } else {
-                    None
-                };
                 // A destroy is waited for by a stop or handoff, up to a bound;
                 // other lifecycles hold the handoff until they finish.
                 // The operation's own id is also what a failure reports as its
@@ -777,7 +790,56 @@ impl RuntimeState {
                 } else {
                     None
                 };
-                let admitted = if resumable { None } else { Some(admit()?) };
+                // The registry lock and the admission decision together
+                // serialize Park against lifecycle operations and worker
+                // replacement. A park never preempts a worker owner, it
+                // defers. `park_admission` decides after each fact, and a
+                // fact is read only once the earlier ones passed: the gate,
+                // then the durable intent, then the memory slot, then handoff
+                // admission.
+                let mut park_admission = None;
+                let admitted = if resumable {
+                    None
+                } else if mode == AdmissionMode::HousekeepingPark {
+                    let defers = |worker: WorkerOwnerFacts| {
+                        child_park_machine::park_admission(&ParkAdmissionInput {
+                            owner: None,
+                            worker,
+                        }) != ParkAdmission::Admit
+                    };
+                    let mut facts = WorkerOwnerFacts::default();
+                    let gate = self
+                        .session_gate
+                        .try_enter_foreground(&session_id, "park", origin);
+                    facts.gate_admits = Some(gate.is_ok());
+                    if defers(facts) {
+                        return Err(ParkDeferred.into());
+                    }
+                    facts.restart_intent =
+                        Some(mj_controller::database::load_worker_restart(&session_id)?.is_some());
+                    if defers(facts) {
+                        return Err(ParkDeferred.into());
+                    }
+                    let memory = self
+                        .session_gate
+                        .project_memory_sync_slot(&session_id)
+                        .try_exclusive();
+                    facts.memory_slot_free = Some(memory.is_some());
+                    if defers(facts) {
+                        return Err(ParkDeferred.into());
+                    }
+                    let work = admit();
+                    facts.draining = Some(work.is_err());
+                    match (defers(facts), gate, memory, work) {
+                        (false, Ok(gate), Some(memory), Ok(work)) => {
+                            park_admission = Some((gate, memory));
+                            Some(work)
+                        }
+                        _ => return Err(ParkDeferred.into()),
+                    }
+                } else {
+                    Some(admit()?)
+                };
                 if completed_other_request && mode == AdmissionMode::HousekeepingPark {
                     // A deferral must leave the old result and its durable
                     // Restart owner intact. All Park admission checks have
@@ -813,6 +875,15 @@ impl RuntimeState {
                 lifecycle.insert(
                     session_id.clone(),
                     ActiveLifecycle {
+                        close_hold: (kind == LifecycleKind::Suspend
+                            && permanent_close
+                            && immediate_acceptance)
+                            .then(|| {
+                                self.session_gate.acquire_close_kind(
+                                    &session_id,
+                                    mj_core::state::move_machine::CloseKind::Close,
+                                )
+                            }),
                         permanent_close,
                         origin,
                         move_operation_id: move_operation_id.clone(),
@@ -839,12 +910,6 @@ impl RuntimeState {
                         acceptance: acceptance.clone(),
                     },
                 );
-                if mode == AdmissionMode::FreshRequest
-                    && matches!(kind, LifecycleKind::Suspend)
-                    && immediate_acceptance
-                {
-                    lifecycle_owner.close_requested.insert(session_id.clone());
-                }
                 self.publish_revision();
                 let state = Arc::clone(self);
                 let operation_session_id = session_id.clone();
@@ -1288,6 +1353,7 @@ impl RuntimeState {
                         drop(foreground_hold);
                         result_tx.send_replace(Some(result));
                     }
+                    state.publish_revision();
                     drop(_startup_enqueue);
                     // Keep the notice under upgrade admission, but publish the
                     // result first: the relay actor can queue submissions

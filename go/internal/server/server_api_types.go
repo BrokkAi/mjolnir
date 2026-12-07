@@ -1130,12 +1130,12 @@ type FinishedReviewQuery struct {
 // WikiSearchQuery is the query of the wiki search. Rust: deny_unknown_fields.
 type WikiSearchQuery struct {
 	Q     *string `json:"q" serde:"default"`
-	Limit *int    `json:"limit" serde:"default"`
+	Limit *uint   `json:"limit" serde:"default"`
 }
 
 // WikiBriefQuery is the query of the wiki brief. Rust: deny_unknown_fields.
 type WikiBriefQuery struct {
-	MaxChars *int `json:"max_chars" serde:"default"`
+	MaxChars *uint `json:"max_chars" serde:"default"`
 }
 
 // WikiBriefResponse is a session briefing.
@@ -1147,6 +1147,6 @@ type WikiBriefResponse struct {
 // session. Rust: deny_unknown_fields.
 type WikiHitsQuery struct {
 	Q               string `json:"q"`
-	ContextMessages *int   `json:"context_messages" serde:"default"`
-	PerMessageChars *int   `json:"per_message_chars" serde:"default"`
+	ContextMessages *uint  `json:"context_messages" serde:"default"`
+	PerMessageChars *uint  `json:"per_message_chars" serde:"default"`
 }
