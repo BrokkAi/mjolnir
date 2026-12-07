@@ -1626,6 +1626,12 @@ if not (attempt / "recover").exists():
     def test_real_manifest_selection_and_frozen_inputs(self):
         manifest = json.loads(manifest_fixture())
         manifest["diffs"][0]["fix"] = "c" * 40
+        label = {"repo": "mjolnir", "id": "first", "labeller": "primary", "defect_check": "confirmed",
+                 "relation_bug": True, "decisive_sets": [{"facts": [{"claim": "fact", "sites": ["x:1"], "in_diff": False}]}]}
+        snapshot = json.dumps(label, sort_keys=True) + "\n"
+        (self.root / "labels-snapshot.jsonl").write_text(snapshot)
+        manifest["input_paths"] = {"labels_snapshot": "labels-snapshot.jsonl"}
+        manifest["inputs"]["labels_snapshot_sha256"] = pilot.digest(snapshot.encode())
         template, selected, output = (self.root / name for name in ("template.json", "selected.json", "out.json"))
         template.write_text(json.dumps(manifest))
         selected.write_text(json.dumps([manifest["diffs"][0]["key"]]))
@@ -1650,6 +1656,31 @@ if not (attempt / "recover").exists():
         self.assertNotIn("bifrost", control.lower())
         self.assertEqual(result["inputs"]["greal_addendum_sha256"],
                          pilot.digest((pilot.PILOT / "writer-greal.md").read_bytes()))
+
+    def test_manifest_selects_eligible_only_diff_and_rebases_frozen_inputs(self):
+        import pilot_judge
+        template = pilot.PILOT / "manifest.json"
+        source = json.loads(template.read_text())
+        key = "bifrost-dev/cpp-template-inherited-base-signature"
+        self.assertNotIn(key, {row["key"] for row in source["diffs"]})
+        selected = self.root / "selected.json"
+        selected.write_text(json.dumps([key]))
+        output = self.root / "experiment.json"
+        catalog = self.root / "catalog.json"
+        catalog.write_text(json.dumps({"result": {"tools": [{"name": name} for name in pilot.BIFROST_TOOLS]}}))
+        script = Path(pilot.__file__).parent / "rql_real/make_manifest.py"
+        subprocess.run([sys.executable, str(script), "--template", str(template), "--diff-list", str(selected),
+                        "--binary", "/bin/true", "--catalog", str(catalog), "--version", "test", "--output", str(output)], check=True)
+        manifest = pilot.load_manifest(output.read_bytes())
+        self.assertEqual([row["key"] for row in manifest["diffs"]], [key])
+        snapshot = output.with_name("labels-snapshot.jsonl")
+        self.assertEqual(pilot.digest(snapshot.read_bytes()), manifest["inputs"]["labels_snapshot_sha256"])
+        self.assertEqual(set(pilot_judge.load_snapshot(output, manifest)), {key})
+        for name, location in manifest["input_paths"].items():
+            resolved = (output.parent / location).resolve()
+            self.assertTrue(resolved.is_file(), (name, resolved))
+            if name + "_sha256" in manifest["inputs"] and manifest["inputs"][name + "_sha256"]:
+                self.assertEqual(pilot.digest(resolved.read_bytes()), manifest["inputs"][name + "_sha256"])
 
     def test_real_assignment_binds_key_to_host_owned_session_and_revokes(self):
         script = Path(pilot.__file__).parent / "rql_real/install-assignment.py"
@@ -1720,14 +1751,12 @@ if not (attempt / "recover").exists():
         diff = {"repo":"mjolnir", "id":"test", "intro":intro, "fix":fix}
         from rql_real import seal
         final = args.run_root / "sealed/mjolnir/test"
-        def interrupted(mirror, target, intro, fix, binary, cache, *, settings=None):
-            target.mkdir()
-            (target / "partial").write_text("interrupted")
-            raise RuntimeError("prewarm failed")
-        with unittest.mock.patch.object(seal, "seal", side_effect=interrupted):
+        marker = final.with_name(final.name + ".ready")
+        with unittest.mock.patch.object(seal, "prewarm", side_effect=RuntimeError("prewarm failed")):
             with self.assertRaisesRegex(RuntimeError, "prewarm failed"):
                 pilot.real_assignment(args, diff)
-        self.assertFalse(final.exists())
+        self.assertTrue(final.exists())
+        self.assertFalse(marker.exists())
         stale = final.parent / "test.sealing-stale"
         stale.mkdir()
         (stale / "partial").write_text("abandoned")
@@ -1738,9 +1767,12 @@ if not (attempt / "recover").exists():
             self.assertNotEqual(subprocess.run(["git", "-C", identity["root"], "cat-file", "-e", fix],
                                                capture_output=True).returncode, 0)
             self.assertEqual(warmed.call_count, 1)
-            self.assertEqual(pilot.real_assignment(args, diff, prewarm_existing=False), identity)
-            self.assertEqual(warmed.call_count, 1)
+            self.assertEqual(warmed.call_args.args[0], final)
+            self.assertTrue(marker.is_file())
             self.assertEqual(pilot.real_assignment(args, diff), identity)
+            self.assertEqual(warmed.call_count, 1)
+            with unittest.mock.patch.dict(os.environ, {"BIFROST_TEST_MARKER_CHANGE": "changed"}):
+                pilot.real_assignment(args, diff)
             self.assertEqual(warmed.call_count, 2)
 
     def test_catalog_handshake_keeps_stdin_open_until_large_reply(self):

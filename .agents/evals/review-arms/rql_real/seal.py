@@ -32,7 +32,7 @@ def validate(mirror, root, intro, fix):
     return actual
 
 
-def seal(mirror, root, intro, fix, binary, cache, *, settings=None):
+def seal(mirror, root, intro, fix, binary, cache, *, settings=None, prewarm_before_return=True):
     if git(mirror, 'rev-parse', '--is-shallow-repository').stdout.strip() != 'false':
         raise ValueError('mirror is shallow')
     if git(mirror, 'config', '--get-regexp', r'^remote\..*\.promisor$', check=False).returncode == 0:
@@ -44,7 +44,8 @@ def seal(mirror, root, intro, fix, binary, cache, *, settings=None):
     git(root, 'checkout', '-q', '--detach', 'FETCH_HEAD')
     (root / '.git/FETCH_HEAD').unlink()
     tree = validate(mirror, root, intro, fix)
-    prewarm(root, intro, binary, cache, settings=settings)
+    if prewarm_before_return:
+        prewarm(root, intro, binary, cache, settings=settings)
     return tree
 
 

@@ -160,9 +160,13 @@ def main():
         if identifier == PROBE_ID:
             raise ValueError('reserved request id')
         if method is not None and method not in ('initialize', 'ping', 'tools/list', 'tools/call') and not (isinstance(method, str) and method.startswith('notifications/')):
+            receipt = dict(rpc_id=identifier, method=method, status='rejected', delivered=True)
             if 'id' in message:
-                enqueue(client_out, {'jsonrpc':'2.0', 'id':identifier, 'error':{'code':-32601, 'message':'method not permitted'}})
-            log(rpc_id=identifier, method=method, status='rejected', delivered='id' in message)
+                enqueue(client_out, {'jsonrpc':'2.0', 'id':identifier,
+                                     'error':{'code':-32601, 'message':'method not permitted'}}, receipt)
+                log(**{**receipt, 'delivered':False})
+            else:
+                log(**{**receipt, 'delivered':False})
             return
         if method == 'notifications/cancelled':
             request_id = message.get('params', {}).get('requestId')
@@ -179,12 +183,14 @@ def main():
             arguments = params.get('arguments', {})
             if name not in TOOLS or not isinstance(arguments, dict) or (name in ('analyze_diff', 'blast_radius') and any(k in arguments and arguments[k] != v for k, v in (('base', args.base), ('target', args.intro)))):
                 rejected = {'jsonrpc':'2.0', 'id':identifier, 'error':{'code':-32602, 'message':'tool or endpoint not permitted'}}
-                enqueue(client_out, rejected)
-                log(rpc_id=identifier, tool=name, arguments=arguments,
-                    arguments_sha256=hashlib.sha256(encoded(arguments).encode()).hexdigest(), pinned=None,
-                    wall_ms=0, status='rejected', rows=None, truncated=None, completeness='unknown',
-                    diagnostic_codes=[], incomplete_reasons=[], response_bytes=len((encoded(rejected) + '\n').encode()),
-                    text_bytes=0, structured_bytes=0, delivered=True)
+                receipt = dict(rpc_id=identifier, tool=name, arguments=arguments,
+                               arguments_sha256=hashlib.sha256(encoded(arguments).encode()).hexdigest(), pinned=None,
+                               wall_ms=0, status='rejected', rows=None, truncated=None, completeness='unknown',
+                               diagnostic_codes=[], incomplete_reasons=[],
+                               response_bytes=len((encoded(rejected) + '\n').encode()),
+                               text_bytes=0, structured_bytes=0, delivered=True)
+                enqueue(client_out, rejected, receipt)
+                log(**{**receipt, 'delivered':False})
                 return
             if name in ('analyze_diff', 'blast_radius'):
                 arguments.update(base=args.base, target=args.intro)

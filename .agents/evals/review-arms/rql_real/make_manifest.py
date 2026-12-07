@@ -3,6 +3,8 @@
 import argparse
 import hashlib
 import json
+import os
+import tempfile
 from pathlib import Path
 import sys
 
@@ -23,7 +25,35 @@ def main():
     keys = json.loads(args.diff_list.read_text())
     if not isinstance(keys, list) or not keys or len(set(keys)) != len(keys):
         raise ValueError('diff list must be a nonempty array of distinct keys')
-    indexed = {row['key']: row for row in manifest['diffs']}
+    # Inputs in the original manifest are relative to its own directory.
+    # Rebase them for the new location, preserving absolute paths when given.
+    template_dir = args.template.resolve().parent
+    output_dir = args.output.resolve().parent
+    if args.output.resolve() == args.template.resolve():
+        raise ValueError('output must not overwrite the template')
+    paths = manifest.get('input_paths', {})
+    source_paths = {name: (template_dir / path).resolve() for name, path in paths.items()}
+    indexed = {f"{row['repo']}/{row['id']}": dict(row, key=f"{row['repo']}/{row['id']}")
+               for row in manifest.get('eligible_pool', [])}
+    indexed.update({row['key']: row for row in manifest['diffs']})
+    labels = {}
+    snapshot_source = source_paths.get('labels_snapshot', template_dir / 'labels-snapshot.jsonl')
+    eligible_source = source_paths.get('eligible_labels', template_dir / 'eligible-labels.jsonl')
+    for source, expected_key, wrapped in ((snapshot_source, 'labels_snapshot_sha256', False),
+                                          (eligible_source, 'eligible_labels_sha256', True)):
+        if not source.is_file():
+            continue
+        data = source.read_bytes()
+        expected = manifest.get('inputs', {}).get(expected_key)
+        if expected is not None and pilot_run.digest(data) != expected:
+            raise ValueError(f'{source}: frozen {expected_key} differs')
+        for line in data.splitlines():
+            row = json.loads(line)
+            label = row['label'] if wrapped else row
+            key = f"{label['repo']}/{label['id']}"
+            if key in labels and labels[key] != label:
+                raise ValueError(f'{key}: frozen label sources disagree')
+            labels[key] = label
     corpus_paths = {'mjolnir': pilot_run.driver.SCRIPTS / 'corpus/corpus.jsonl',
                     'bifrost-dev': pilot_run.driver.SCRIPTS / 'corpus-bifrost/corpus.jsonl'}
     fixes = {}
@@ -32,8 +62,10 @@ def main():
             for line in path.read_text().splitlines():
                 item = json.loads(line)
                 fixes[f'{repo}/{item["id"]}'] = item['fix_commit']
-    if set(keys) - indexed.keys():
-        raise ValueError('diff list contains a key absent from the template')
+    if missing := set(keys) - indexed.keys():
+        raise ValueError(f'diff keys absent from template and eligible pool: {sorted(missing)}')
+    if missing := set(keys) - labels.keys():
+        raise ValueError(f'diff labels absent from both frozen sources: {sorted(missing)}')
     manifest['diffs'] = []
     manifest['jobs'] = []
     for key in keys:
@@ -54,9 +86,28 @@ def main():
         bifrost_addendum_sha256=pilot_run.digest((pilot_run.PILOT / 'writer-bifrost.md').read_bytes()),
         greal_addendum_sha256=pilot_run.digest((pilot_run.PILOT / 'writer-greal.md').read_bytes()),
     )
+    snapshot = ''.join(json.dumps(labels[key], sort_keys=True) + '\n' for key in sorted(keys))
+    output_dir.mkdir(parents=True, exist_ok=True)
+    snapshot_path = output_dir / 'labels-snapshot.jsonl'
+    if snapshot_path.exists() and snapshot_path.read_text() != snapshot:
+        raise ValueError(f'{snapshot_path}: refusing to overwrite a different label snapshot')
+    manifest['inputs']['labels_snapshot_sha256'] = pilot_run.digest(snapshot.encode())
+    manifest['input_paths'] = {name: os.path.relpath(path, output_dir) for name, path in source_paths.items()
+                               if name != 'labels_snapshot'}
+    manifest['input_paths']['labels_snapshot'] = snapshot_path.name
     payload = json.dumps(manifest, indent=2) + '\n'
     pilot_run.load_manifest(payload.encode())
-    args.output.write_text(payload)
+    # Validate the same snapshot contract used by the judge before publication.
+    import pilot_judge
+    with tempfile.TemporaryDirectory(prefix='.manifest-', dir=output_dir) as temp:
+        stage = Path(temp)
+        (stage / snapshot_path.name).write_text(snapshot)
+        pilot_judge.load_snapshot(stage / args.output.name, manifest)
+        (stage / args.output.name).write_text(payload)
+        if not snapshot_path.exists():
+            os.replace(stage / snapshot_path.name, snapshot_path)
+        os.replace(stage / args.output.name, args.output)
+
 
 
 if __name__ == '__main__':

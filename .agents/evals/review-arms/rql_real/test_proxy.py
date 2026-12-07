@@ -648,3 +648,40 @@ for line in sys.stdin:
         for state in ('pending', 'queued'):
             with self.subTest(state=state):
                 self.run_inflight_teardown(state=state)
+
+    def test_rejected_reply_is_not_delivered_when_client_pipe_is_closed(self):
+        import time
+        for request in (
+            {'jsonrpc': '2.0', 'id': 31, 'method': 'resources/list'},
+            {'jsonrpc': '2.0', 'id': 32, 'method': 'tools/call', 'params': {'name': 'activate_workspace'}},
+        ):
+            with self.subTest(method=request['method']), tempfile.TemporaryDirectory() as temp:
+                root = Path(temp)
+                fake = root / 'fake'
+                fake.write_text('#!/bin/sh\nexec sleep 60\n')
+                fake.chmod(0o755)
+                log = root / 'log'
+                args = [sys.executable, '-B', str(Path(__file__).with_name('proxy.py')),
+                        '--binary', str(fake), '--root', str(root), '--cache', str(root / 'cache'),
+                        '--log', str(log), '--session', 'test', '--diff', 'test', '--base', 'base',
+                        '--intro', 'intro', '--binary-sha256', 'test', '--binary-version', 'test']
+                process = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                try:
+                    deadline = time.monotonic() + 10
+                    while not log.exists() and time.monotonic() < deadline:
+                        time.sleep(.01)
+                    self.assertTrue(log.exists())
+                    process.stdout.close()
+                    process.stdin.write((json.dumps(request) + '\n').encode())
+                    process.stdin.flush()
+                    self.assertNotEqual(process.wait(timeout=10), 0)
+                    rows = [json.loads(line) for line in log.read_text().splitlines()]
+                    relevant = [row for row in rows if row.get('rpc_id') == request['id']]
+                    self.assertTrue(any(row['status'] == 'disconnected' and not row['delivered'] for row in relevant))
+                    self.assertFalse(any(row.get('delivered') is True for row in relevant))
+                finally:
+                    process.stdin.close()
+                    if process.poll() is None:
+                        process.kill()
+                        process.wait(timeout=10)
+                    process.stderr.close()
