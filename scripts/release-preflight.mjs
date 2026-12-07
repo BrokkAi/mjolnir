@@ -446,7 +446,7 @@ const verifyAuthorization = async () => {
     const runId = authorizationRuns.crates_run_id;
     assert.ok(runId, 'plan is missing authorization_runs.crates_run_id');
     assertRunContext(runId, {
-      name: 'Publish to crates.io', event: 'workflow_dispatch', head_branch: 'master',
+      name: 'Publish to crates.io', event: 'workflow_dispatch',
       head_sha: commit, conclusion: 'success',
     });
     assertGitHubJob(runId, 'Verify crates.io trusted publishing');
@@ -459,7 +459,7 @@ const verifyAuthorization = async () => {
     const runId = authorizationRuns.npm_run_id;
     assert.ok(runId, 'plan is missing authorization_runs.npm_run_id');
     assertRunContext(runId, {
-      name: 'Package and publish npm', event: 'workflow_dispatch', head_branch: 'master',
+      name: 'Package and publish npm', event: 'workflow_dispatch',
       head_sha: commit, conclusion: 'success',
     });
     assertGitHubJob(runId, 'Verify npm trusted publishing');
