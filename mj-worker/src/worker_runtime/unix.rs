@@ -3204,21 +3204,31 @@ async fn run_daemon_body(
             return finish_accepted_suspend(&relay, client_task, root, suspend_session_id, request)
                 .await;
         }
-        // Includes a harness that did not open its session: the coordinator's
-        // typed startup failure ends the worker and reaches the exit record,
-        // which is written before the clients are disconnected.
-        if let Err(error) = &acp_result {
+        // Flush before disconnecting clients so either an ACP failure or a
+        // shutdown-flush failure is written to `worker-exit.json` before any
+        // client observes EOF. After clients are gone, flush once more to
+        // settle any deferred acknowledgement that raced the disconnect.
+        let flush = relay.write(|relay| relay.flush_for_clean_shutdown()).await;
+        let result = match (acp_result, flush) {
+            (Err(error), Err(flush_error)) => {
+                tracing::warn!(%flush_error, "clean-shutdown relay flush failed after ACP error");
+                Err(error)
+            }
+            (Err(error), Ok(())) => Err(error),
+            (Ok(()), Err(error)) => Err(error),
+            (Ok(()), Ok(())) => Ok(()),
+        };
+        if let Err(error) = &result {
             owner.record_exit_error(error);
         }
         client_task.abort();
         let _ = client_task.await;
-        let flush = relay.write(|relay| relay.flush_for_clean_shutdown()).await;
-        if acp_result.is_ok() {
-            flush?;
-        } else if let Err(error) = flush {
-            tracing::warn!(%error, "clean-shutdown relay flush failed after ACP error");
+        if result.is_ok()
+            && let Err(error) = relay.write(|relay| relay.flush_for_clean_shutdown()).await
+        {
+            tracing::warn!(%error, "post-disconnect relay flush failed");
         }
-        return acp_result;
+        return result;
     }
     if let Err(error) = &acp_result {
         tracing::warn!(%error, "ACP stopped with an error after the relay closed");
