@@ -110,8 +110,12 @@ func TestInPlaceResetPreservesTheReviewUntrackedRecord(t *testing.T) {
 	if err := os.WriteFile(record, []byte("original review record"), 0o666); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(root, core.RelayStateFile), []byte("{}"), 0o666); err != nil {
-		t.Fatal(err)
+	for _, name := range core.RelayRootDurableArtifacts {
+		if name != core.RelayJournalDir {
+			if err := os.WriteFile(filepath.Join(root, name), []byte("{}"), 0o666); err != nil {
+				t.Fatal(err)
+			}
+		}
 	}
 	plan, err := InPlaceWorkerResetPlan(
 		&core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalBare, WorkerRoot: root},
@@ -128,8 +132,10 @@ func TestInPlaceResetPreservesTheReviewUntrackedRecord(t *testing.T) {
 	if contents, err := os.ReadFile(record); err != nil || string(contents) != "original review record" {
 		t.Fatalf("review record = %q, %v", contents, err)
 	}
-	if _, err := os.Stat(filepath.Join(root, core.RelayStateFile)); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("relay state survived: %v", err)
+	for _, name := range core.RelayRootDurableArtifacts {
+		if _, err := os.Stat(filepath.Join(root, name)); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("%s was not removed: %v", name, err)
+		}
 	}
 	if _, err := os.Stat(filepath.Join(root, "profile")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("previous profile survived: %v", err)
