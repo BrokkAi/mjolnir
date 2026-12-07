@@ -23,6 +23,8 @@ use crate::targets::{AdditionalMount, validate_additional_mounts};
 
 pub const STATE_VERSION: u32 = 1;
 
+pub mod borrow_machine;
+pub mod child_park_machine;
 pub mod source_cut_machine;
 pub mod worker_restart_machine;
 
@@ -41,7 +43,7 @@ pub use session_move::*;
 mod container_upgrade;
 pub use container_upgrade::*;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum SessionState {
     Provisioning,
@@ -2822,6 +2824,8 @@ pub struct State {
     pub version: u32,
     #[serde(default, skip_serializing_if = "SnapshotMap::is_empty")]
     pub sessions: SnapshotMap<String, SessionRecord>,
+    #[serde(default, skip_serializing_if = "SnapshotMap::is_empty")]
+    pub close_kinds: SnapshotMap<String, move_machine::CloseKind>,
     /// Physical workspace owners, projected from the environment ledger.
     #[serde(default, skip_serializing_if = "SnapshotMap::is_empty")]
     pub environment_owners: SnapshotMap<String, String>,
@@ -2845,6 +2849,7 @@ impl Default for State {
             last_subagent_policies: Default::default(),
             last_oracle_choices: Default::default(),
             sessions: SnapshotMap::new(),
+            close_kinds: SnapshotMap::new(),
             environment_owners: SnapshotMap::new(),
             subagents: SnapshotMap::new(),
             mount_history: SnapshotMap::new(),

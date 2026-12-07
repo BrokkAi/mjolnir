@@ -6,8 +6,12 @@ package sessionwiki
 
 import (
 	"cmp"
+	"errors"
 	"fmt"
+	"io/fs"
+	"log/slog"
 	"maps"
+	"os"
 	"slices"
 	"strings"
 	"time"
@@ -159,7 +163,21 @@ func topLevelSnapshotFromState(state *core.StateState, logged store.NativeConver
 // Mjolnir tracks native IDs. Match the native ID so standalone sync cannot
 // expose a child transcript under another tool's partition.
 func (s *topLevelSnapshot) ownsIndexedChild(sessionID, path, tool, kind string) bool {
-	panic("unported: mj-sessionwiki/src/sessionwiki/top_level.rs Snapshot::owns_indexed_child")
+	if kind != "main" {
+		return true
+	}
+	if _, ok := s.childSessionIDs[sessionID]; tool == mjolnirTool && ok {
+		return true
+	}
+	if _, ok := s.childNativeIDs[core.ASCIILowercase(sessionID)]; ok {
+		return true
+	}
+	nativeID, ok := brokksessionwiki.NativeIDOf(path)
+	if !ok {
+		return false
+	}
+	_, ok = s.childNativeIDs[nativeID]
+	return ok
 }
 
 func (s *topLevelSnapshot) ownsSession(sessionID string) bool {
@@ -170,11 +188,34 @@ func (s *topLevelSnapshot) ownsSession(sessionID string) bool {
 // childPointer is the child idOrPrefix names: an exact Mjolnir or native
 // id first, then a prefix that only one child shares.
 func (s *topLevelSnapshot) childPointer(idOrPrefix string) (*childPointer, bool) {
-	panic("unported: mj-sessionwiki/src/sessionwiki/top_level.rs Snapshot::child_pointer")
+	if pointer, ok := s.exactChildPointer(idOrPrefix); ok {
+		return pointer, true
+	}
+	prefix := core.ASCIILowercase(idOrPrefix)
+	var first *childPointer
+	for key, pointer := range s.childPointers {
+		if !strings.HasPrefix(key, prefix) {
+			continue
+		}
+		// A child is keyed by both its Mjolnir and native ids.
+		if first == nil {
+			first = &pointer
+		} else if pointer != *first {
+			return nil, false
+		}
+	}
+	return first, first != nil
 }
 
 func (s *topLevelSnapshot) exactChildPointer(id string) (*childPointer, bool) {
-	panic("unported: mj-sessionwiki/src/sessionwiki/top_level.rs Snapshot::exact_child_pointer")
+	pointer, ok := s.childPointers[id]
+	if !ok {
+		pointer, ok = s.childPointers[core.ASCIILowercase(id)]
+	}
+	if !ok {
+		return nil, false
+	}
+	return &pointer, true
 }
 
 // resolveNativeSessionID is the Mjolnir id of the top-level session whose
@@ -182,23 +223,63 @@ func (s *topLevelSnapshot) exactChildPointer(id string) (*childPointer, bool) {
 // with it). A bare hex prefix is never read as a native id: it may be a
 // prefix of a Mjolnir id.
 func (s *topLevelSnapshot) resolveNativeSessionID(idOrPrefix string) (string, bool) {
-	panic("unported: mj-sessionwiki/src/sessionwiki/top_level.rs Snapshot::resolve_native_session_id")
+	wanted := core.ASCIILowercase(idOrPrefix)
+	if session, ok := s.nativeToSession[wanted]; ok {
+		return session, true
+	}
+	if !strings.Contains(wanted, "-") {
+		return "", false
+	}
+	first, found := "", false
+	for native, session := range s.nativeToSession {
+		if !strings.HasPrefix(native, wanted) {
+			continue
+		}
+		if !found {
+			first, found = session, true
+		} else if session != first {
+			return "", false
+		}
+	}
+	return first, found
 }
 
 func (s *topLevelSnapshot) exactNativeSessionID(id string) (string, bool) {
-	panic("unported: mj-sessionwiki/src/sessionwiki/top_level.rs Snapshot::exact_native_session_id")
+	session, ok := s.nativeToSession[core.ASCIILowercase(id)]
+	return session, ok
 }
 
 // nativeSessionIDs is the Mjolnir ids of the top-level sessions whose native
-// id is id or, for a dashed UUID prefix, starts with it.
+// id is id or, for a dashed UUID prefix, starts with it, in native id order.
 func (s *topLevelSnapshot) nativeSessionIDs(id string) []string {
-	panic("unported: mj-sessionwiki/src/sessionwiki/top_level.rs Snapshot::native_session_ids")
+	wanted := core.ASCIILowercase(id)
+	dashed := strings.Contains(wanted, "-")
+	var sessions []string
+	for _, native := range slices.Sorted(maps.Keys(s.nativeToSession)) {
+		if native == wanted || (dashed && strings.HasPrefix(native, wanted)) {
+			sessions = append(sessions, s.nativeToSession[native])
+		}
+	}
+	return sessions
 }
 
 // knownTopLevel is the top-level session Mjolnir records under idOrPrefix
 // or a prefix only it has, whether or not SessionWiki has indexed it yet.
 func (s *topLevelSnapshot) knownTopLevel(idOrPrefix string) (string, bool) {
-	panic("unported: mj-sessionwiki/src/sessionwiki/top_level.rs Snapshot::known_top_level")
+	if _, ok := s.topLevelSessionIDs[idOrPrefix]; ok {
+		return idOrPrefix, true
+	}
+	first, found := "", false
+	for id := range s.topLevelSessionIDs {
+		if !strings.HasPrefix(id, idOrPrefix) {
+			continue
+		}
+		if found {
+			return "", false
+		}
+		first, found = id, true
+	}
+	return first, found
 }
 
 // currentSnapshot loads the ownership snapshot used to classify rows a
@@ -234,7 +315,60 @@ const storeKeySeparator = '\x1f'
 // signal, while Mjolnir native-id ownership and the shared native summary
 // classifier cover rows a standalone sync may have mislabeled as `main`.
 func isChild(row *brokksessionwiki.SessionRow, snapshot *topLevelSnapshot, cache *mjimport.NativeScanCache) (bool, error) {
-	panic("unported: mj-sessionwiki/src/sessionwiki/top_level.rs is_child")
+	if snapshot.ownsIndexedChild(row.SessionID, row.Path, row.Tool, row.Kind) {
+		return true, nil
+	}
+	kind, ok := harnessForTool(row.Tool)
+	if !ok || (kind != core.HarnessKindCodex && kind != core.HarnessKindClaude) {
+		return false, nil
+	}
+	if kind == core.HarnessKindClaude && slices.Contains(core.PathComponents(row.Path), "subagents") {
+		return true, nil
+	}
+	// Store keys and retained transcripts need not name a file. Their
+	// indexed kind and ownership above remain the classification signals.
+	// A store key joins its database path and entry with U+001F, which
+	// Windows rejects as a path, so it is never probed as a file.
+	if _, named := brokksessionwiki.NativeIDOf(row.Path); !named || strings.ContainsRune(row.Path, storeKeySeparator) {
+		return false, nil
+	}
+	exists, err := pathTryExists(row.Path)
+	if err != nil {
+		return false, fmt.Errorf("check indexed source %s: %w", row.Path, err)
+	}
+	if !exists {
+		return false, nil
+	}
+	child, err := nativeIsChild(kind, row.Path, cache)
+	if err != nil {
+		return false, fmt.Errorf("classify indexed %s session %s: %w", row.Tool, row.SessionID, err)
+	}
+	return child, nil
+}
+
+// pathTryExists is Path::try_exists: false only for a path that is not
+// there, an error for any other failure to inspect it.
+func pathTryExists(path string) (bool, error) {
+	_, err := os.Stat(path)
+	if err == nil {
+		return true, nil
+	}
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	return false, err
+}
+
+// rootCause is `anyhow::Error::root_cause`: the innermost error of the
+// chain.
+func rootCause(err error) error {
+	for {
+		inner := errors.Unwrap(err)
+		if inner == nil {
+			return err
+		}
+		err = inner
+	}
 }
 
 // queryVisibility is one query's view of which indexed rows are visible. A
@@ -250,27 +384,43 @@ type queryVisibility struct {
 }
 
 func newQueryVisibility(ownership *topLevelSnapshot, cache *mjimport.NativeScanCache) *queryVisibility {
-	panic("unported: mj-sessionwiki/src/sessionwiki/top_level.rs QueryVisibility::new")
+	return &queryVisibility{ownership: ownership, cache: cache, hidden: map[string]bool{}}
 }
 
 func (v *queryVisibility) ownershipSnapshot() *topLevelSnapshot {
-	panic("unported: mj-sessionwiki/src/sessionwiki/top_level.rs QueryVisibility::ownership")
+	return v.ownership
 }
 
 // isChildLenient is whether the query must leave row out: it is a child, or
 // it could not be classified (reported once as a notice and at WARN).
 func (v *queryVisibility) isChildLenient(row *brokksessionwiki.SessionRow) bool {
-	panic("unported: mj-sessionwiki/src/sessionwiki/top_level.rs QueryVisibility::is_child_lenient")
+	if hidden, ok := v.hidden[row.SessionID]; ok {
+		return hidden
+	}
+	hidden, err := isChild(row, v.ownership, v.cache)
+	if err != nil {
+		slog.Warn("skipping an indexed session whose source could not be classified",
+			"session_id", row.SessionID, "error", err.Error())
+		v.notice(fmt.Sprintf("session %s was skipped: its source could not be classified (%s)",
+			row.SessionID, rootCause(err)))
+		hidden = true
+	}
+	v.hidden[row.SessionID] = hidden
+	return hidden
 }
 
 // notice reports something the answer could not say on its own. Repeats
 // collapse.
 func (v *queryVisibility) notice(notice string) {
-	panic("unported: mj-sessionwiki/src/sessionwiki/top_level.rs QueryVisibility::notice")
+	if !slices.Contains(v.notices, notice) {
+		v.notices = append(v.notices, notice)
+	}
 }
 
 func (v *queryVisibility) takeNotices() []string {
-	panic("unported: mj-sessionwiki/src/sessionwiki/top_level.rs QueryVisibility::take_notices")
+	notices := v.notices
+	v.notices = nil
+	return notices
 }
 
 func (p *preparedFiles) NativeID(key string) (string, bool) { return p.adapter.NativeID(key) }
@@ -298,7 +448,36 @@ func (p *preparedFiles) PathKeyDepth() (int, bool)               { return p.adap
 // classified for deletion, and prevents reconciliation of its incomplete
 // listing. The second result is the excluded paths.
 func topLevelPrepare(adapters []brokksessionwiki.Adapter, cache *mjimport.NativeScanCache) ([]brokksessionwiki.Adapter, map[string]struct{}) {
-	panic("unported: mj-sessionwiki/src/sessionwiki/top_level.rs prepare")
+	prepared := make([]brokksessionwiki.Adapter, 0, len(adapters))
+	excluded := map[string]struct{}{}
+	for _, adapter := range adapters {
+		kind, ok := harnessForTool(adapter.Name())
+		if !ok || (kind != core.HarnessKindCodex && kind != core.HarnessKindClaude) {
+			prepared = append(prepared, adapter)
+			continue
+		}
+		discovered := adapter.Discover()
+		hadError := discovered.HadError
+		selected := make([]string, 0, len(discovered.Files))
+		for _, path := range discovered.Files {
+			child, err := nativeIsChild(kind, path, cache)
+			switch {
+			case err != nil:
+				hadError = true
+				slog.Warn("could not classify a native session for SessionWiki",
+					"tool", adapter.Name(), "path", path, "error", err.Error())
+			case child:
+				excluded[path] = struct{}{}
+			default:
+				selected = append(selected, path)
+			}
+		}
+		prepared = append(prepared, &preparedFiles{
+			adapter:    adapter,
+			discovered: brokksessionwiki.Discovered{Files: selected, HadError: hadError},
+		})
+	}
+	return prepared, excluded
 }
 
 // topLevelPrune is Rust's `prune`: excluded rows must be removed before
@@ -307,5 +486,57 @@ func topLevelPrepare(adapters []brokksessionwiki.Adapter, cache *mjimport.Native
 // rebuild cannot bring a child back. It returns how many sessions it
 // removed.
 func topLevelPrune(conn *store.Connection, excluded map[string]struct{}, ownership *topLevelSnapshot) (int, error) {
-	panic("unported: mj-sessionwiki/src/sessionwiki/top_level.rs prune")
+	// Classification of existing rows and deletion share one SQLite snapshot.
+	transaction, err := conn.Begin()
+	if err != nil {
+		return 0, err
+	}
+	defer transaction.Rollback()
+	type indexedRow struct{ id, path, kind, tool string }
+	rows, err := transaction.Query(
+		`SELECT session_id, path, kind, tool FROM files
+             UNION SELECT session_id, path, kind, tool FROM archive`)
+	if err != nil {
+		return 0, err
+	}
+	var indexed []indexedRow
+	for rows.Next() {
+		var row indexedRow
+		if err := rows.Scan(&row.id, &row.path, &row.kind, &row.tool); err != nil {
+			rows.Close()
+			return 0, err
+		}
+		indexed = append(indexed, row)
+	}
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+		return 0, err
+	}
+	idSet := map[string]struct{}{}
+	for _, row := range indexed {
+		_, excludedPath := excluded[row.path]
+		if excludedPath || ownership.ownsIndexedChild(row.id, row.path, row.tool, row.kind) {
+			idSet[row.id] = struct{}{}
+		}
+	}
+	if len(idSet) == 0 {
+		return 0, nil
+	}
+	for _, id := range slices.Sorted(maps.Keys(idSet)) {
+		// FTS5 external-content tables need the old text before deleting it.
+		if _, err := transaction.Exec(
+			`INSERT INTO msgs(msgs, rowid, text)
+             SELECT 'delete', id, text FROM messages WHERE session_id = ?1`, id); err != nil {
+			return 0, fmt.Errorf("remove a child session from the full-text index: %w", err)
+		}
+		for _, table := range []string{"messages", "archive", "tags", "notes", "summaries", "files"} {
+			if _, err := transaction.Exec(fmt.Sprintf("DELETE FROM %s WHERE session_id = ?1", table), id); err != nil {
+				return 0, fmt.Errorf("remove child session %s from %s: %w", id, table, err)
+			}
+		}
+	}
+	if err := transaction.Commit(); err != nil {
+		return 0, fmt.Errorf("commit top-level-only index cleanup: %w", err)
+	}
+	slog.Info("removed sub-agent sessions from SessionWiki", "sessions", len(idSet))
+	return len(idSet), nil
 }
