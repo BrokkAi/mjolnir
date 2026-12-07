@@ -607,7 +607,6 @@ async fn deliver_mailbox_event_with_machine(
         parked: mj_core::state::child_park_machine::ChildLife::of(
             record.state,
             state.subagent_park_running(session_id),
-            false,
         )
         .wants_wake(),
         unpark: unpark_parked,

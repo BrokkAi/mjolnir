@@ -2443,7 +2443,6 @@ impl ApiBackend {
         mj_core::state::child_park_machine::ChildLife::of(
             record.state,
             self.exports.subagent_park_running(&record.id),
-            false,
         )
     }
 
@@ -2695,7 +2694,7 @@ impl ApiBackend {
         {
             if record.as_ref().is_some_and(|record| {
                 record.state == SessionState::Parked
-                    && ChildLife::of(record.state, parking, false) == ChildLife::Parking
+                    && ChildLife::of(record.state, parking) == ChildLife::Parking
             }) {
                 progress.state = ChildState::WaitingForWorker;
                 continue;

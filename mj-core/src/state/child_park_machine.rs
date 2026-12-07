@@ -19,8 +19,6 @@ pub enum ChildLife {
     Parking,
     /// The record says `Parked` and nothing is in flight.
     Parked,
-    /// A wake committed `Running` and its worker is not yet ready.
-    Waking,
     /// The child is being closed or destroyed.
     Closing,
     /// Any other record state.
@@ -28,14 +26,13 @@ pub enum ChildLife {
 }
 
 impl ChildLife {
-    /// `park_running` and `unpark_running` come from the lifecycle registry,
-    /// the only owner of "a Park (Unpark) is running for this session".
-    pub fn of(state: SessionState, park_running: bool, unpark_running: bool) -> Self {
+    /// `park_running` comes from the lifecycle registry, the only owner of "a
+    /// Park is running for this session".
+    pub fn of(state: SessionState, park_running: bool) -> Self {
         match state {
             SessionState::Parked if park_running => Self::Parking,
             SessionState::Parked => Self::Parked,
             SessionState::Running if park_running => Self::Parking,
-            SessionState::Running if unpark_running => Self::Waking,
             SessionState::Running => Self::Running,
             SessionState::Closing | SessionState::Destroying => Self::Closing,
             _ => Self::Other,

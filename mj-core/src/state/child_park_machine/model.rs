@@ -386,11 +386,7 @@ impl Child {
     // -- helpers over production decisions --------------------------------
 
     fn life(s: &State) -> ChildLife {
-        ChildLife::of(
-            s.rec.st(),
-            matches!(s.lc, Lc::Park { .. }),
-            matches!(s.lc, Lc::Unpark { .. }),
-        )
+        ChildLife::of(s.rec.st(), matches!(s.lc, Lc::Park { .. }))
     }
 
     fn leased(s: &State) -> bool {

@@ -324,7 +324,7 @@ impl RuntimeState {
         self.wait_for_subagent_park(&child_session_id).await;
         let parked = self
             .session_state(&child_session_id)
-            .is_some_and(|state| ChildLife::of(state, false, false) == ChildLife::Parked);
+            .is_some_and(|state| ChildLife::of(state, false) == ChildLife::Parked);
         if parked {
             self.run_lifecycle(
                 child_session_id.clone(),
