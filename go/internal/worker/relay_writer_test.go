@@ -7,11 +7,19 @@ import (
 	"time"
 )
 
+// newTestRelayCell is NewRelayCell whose writer is joined when the test ends,
+// before the temporary directory goes: Rust drops the cell with the test, and
+// a synctest bubble does not outlive its goroutines.
+func newTestRelayCell(t testing.TB, relay *DurableRelay) *RelayCell {
+	t.Helper()
+	cell := NewRelayCell(relay)
+	t.Cleanup(cell.Close)
+	return cell
+}
+
 func writerTestRelay(t *testing.T) *RelayCell {
 	t.Helper()
-	relay := NewRelayCell(rtMust(DurableRelayOpen(t.TempDir(), "writer-test", "test")))
-	t.Cleanup(relay.Close)
-	return relay
+	return newTestRelayCell(t, rtMust(DurableRelayOpen(t.TempDir(), "writer-test", "test")))
 }
 
 func TestWritePublishesBeforeReplyButReadDoesNotRelease(t *testing.T) {

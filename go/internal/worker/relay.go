@@ -33,7 +33,6 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
-	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -284,11 +283,12 @@ func NewRelayCell(relay *DurableRelay) *RelayCell {
 	gate := relay.drainGateSnapshot()
 	cell.drainGate.Store(&gate)
 	cell.writer = spawnRelayWriter(relay, cell.drainGate, cell.released)
-	// Dropping the cell drops its sender, as Rust's Drop does: the writer
-	// serves what is queued and stops. The writer holds only the relay, the
-	// published gate and the release count, never the cell, so the cell can be
-	// dropped. Close does the same at once and waits.
-	runtime.AddCleanup(cell, func(writer *relayWriter) { writer.queue.closeSender() }, cell.writer)
+	// Rust's Drop of the cell drops its sender, so the writer serves what is
+	// queued and stops. Go has no destructor to run it at a deterministic
+	// point (a finalizer would send on the queue's channels from a goroutine
+	// outside a test's synctest bubble), so the owner calls Close. The writer
+	// holds only the relay, the published gate and the release count, never the
+	// cell, so a dropped cell is still collected.
 	return cell
 }
 
