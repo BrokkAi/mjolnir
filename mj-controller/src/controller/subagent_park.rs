@@ -171,19 +171,11 @@ impl Controller {
         admission: &crate::recovery_gate::SessionAdmission,
         session_id: &str,
         cause: &str,
-        brief_command: Option<&str>,
         executor: &(impl CommandExecutor + Sync),
         manager: &SessionManagerControl,
     ) -> Result<ParkOutcome> {
-        self.stop_idle_subagent_worker(
-            admission,
-            session_id,
-            executor,
-            manager,
-            Some((cause, brief_command)),
-            None,
-        )
-        .await
+        self.stop_idle_subagent_worker(admission, session_id, executor, manager, Some(cause), None)
+            .await
     }
 
     /// The stop behind a park and a failed start: the record becomes
@@ -194,11 +186,9 @@ impl Controller {
         session_id: &str,
         executor: &(impl CommandExecutor + Sync),
         manager: &SessionManagerControl,
-        failure: Option<(&str, Option<&str>)>,
+        failure: Option<&str>,
         quota_ordinal: Option<u64>,
     ) -> Result<ParkOutcome> {
-        let brief_command = failure.and_then(|(_, brief)| brief);
-        let failure = failure.map(|(cause, _)| cause);
         crate::worker_lifecycle::run_admitted(admission, session_id, async {
             crate::worker_lifecycle::require(session_id)?.verify_cached_target(&self.state)?;
             ensure!(
@@ -262,44 +252,9 @@ impl Controller {
                     .map(|snapshot| (lease, snapshot)),
                 None => None,
             };
-            // Only a failed-start stop asks whether the brief was accepted. The
-            // barrier means the brief is neither active nor queued, so any
-            // record of it is an acceptance. The live snapshot answers when the
-            // brief is its last finished turn. A later turn (a mail wake, a
-            // handback reminder) displaces it, and then the projection's turn
-            // history answers. The snapshot came from a live sync that persists
-            // each projection page first, so the projection is at or past the
-            // snapshot's ordinal; the read checks that and fails loudly if not.
-            let brief_accepted = match (&leased, brief_command) {
-                (Some((_, snapshot)), Some(command)) => {
-                    let live = snapshot
-                        .materialized
-                        .last_turn_outcome
-                        .as_ref()
-                        .filter(|outcome| outcome.command_id == command)
-                        .and_then(|outcome| outcome.accepted_ordinal);
-                    match live {
-                        Some(ordinal) => Some(ordinal),
-                        None => {
-                            let (id, command) = (session_id.to_owned(), command.to_owned());
-                            let through = snapshot.materialized.applied_event_ordinal;
-                            // A blocking SQLite read, off the async workers.
-                            mj_core::runtime::spawn_blocking(move || {
-                                crate::database::load_prompt_acceptance_through(
-                                    &id, &command, through,
-                                )
-                            })
-                            .await
-                            .context("read the startup brief's receipt")??
-                        }
-                    }
-                }
-                _ => None,
-            };
             input.barrier = match &leased {
                 None => BarrierOutcome::Refused,
                 Some((_, snapshot)) => BarrierOutcome::Reached {
-                    brief_accepted,
                     quota_declined: quota_ordinal.is_some_and(|ordinal| {
                         !snapshot.operational.assessment.as_ref().is_some_and(|a| {
                             use mj_core::assessment::{Action, Status};
@@ -2483,7 +2438,6 @@ pub(in crate::controller) mod tests {
                 &crate::controller::test_support::session_admission(LATCH_RELAY_SESSION),
                 LATCH_RELAY_SESSION,
                 cause,
-                None,
                 &executor,
                 &control,
             )
@@ -2588,7 +2542,6 @@ pub(in crate::controller) mod tests {
                 &crate::controller::test_support::session_admission(id),
                 id,
                 "later startup rejection",
-                None,
                 &target,
                 &channels.control,
             )

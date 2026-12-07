@@ -166,17 +166,13 @@ pub enum ParkDecision {
     StopFailedWorker,
     Busy(BusyReason),
     NotRunning,
-    /// The startup brief was accepted and finished: leave the child running
-    /// and let the startup drain's acceptance path observe it.
-    BriefAccepted(u64),
 }
 
 impl ParkDecision {
     pub fn outcome(self) -> Option<ParkOutcome> {
         match self {
             Self::Stop | Self::StopFailedWorker => Some(ParkOutcome::Parked),
-            // The child keeps its work; callers see the same outcome as a busy worker.
-            Self::Busy(_) | Self::BriefAccepted(_) => Some(ParkOutcome::Busy),
+            Self::Busy(_) => Some(ParkOutcome::Busy),
             Self::NotRunning => Some(ParkOutcome::NotRunning),
             Self::TakeBarrier => None,
         }
@@ -207,14 +203,7 @@ pub enum BarrierOutcome {
     Refused,
     /// The worker holds its idle barrier. `quota_declined` is true when the
     /// caller required a deferred quota assessment and the worker has none.
-    /// `brief_accepted` is the acceptance ordinal of a failed start's brief when
-    /// the projection or the live snapshot has a record of it. Under the barrier
-    /// the brief is neither active nor queued, so any record means the worker
-    /// accepted it, whatever its outcome.
-    Reached {
-        quota_declined: bool,
-        brief_accepted: Option<u64>,
-    },
+    Reached { quota_declined: bool },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -235,14 +224,7 @@ pub fn park_decision(input: &ParkInput) -> ParkDecision {
             BarrierOutcome::Refused => ParkDecision::Busy(BusyReason::WorkerBusy),
             BarrierOutcome::Reached {
                 quota_declined: true,
-                ..
             } => ParkDecision::Busy(BusyReason::WorkerBusy),
-            // A rejection decided on a lagging projection must not stop a child
-            // that did its work (#1744 item 3).
-            BarrierOutcome::Reached {
-                brief_accepted: Some(ordinal),
-                ..
-            } if input.failure => ParkDecision::BriefAccepted(ordinal),
             BarrierOutcome::Reached { .. } => ParkDecision::Stop,
         },
         Some(_) => ParkDecision::NotRunning,

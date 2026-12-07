@@ -670,51 +670,7 @@ pub(super) fn load_materialized_turn_with_queue_from(
 pub fn load_prompt_acceptance(session_id: &str, command_id: &str) -> Result<Option<u64>> {
     let mut reader = open_reader(&database_path())?;
     let connection = reader.transaction()?;
-    prompt_acceptance_in(&connection, session_id, command_id)
-}
-
-/// [`load_prompt_acceptance`] for a caller that holds a barrier snapshot at
-/// event ordinal `through`. A barrier snapshot comes from a live sync that
-/// persists each projection page before it returns, so the projection has
-/// applied events through `through`. The check is an assertion of that: a
-/// projection behind the snapshot is a bug, not a state to wait out. Both reads
-/// share one reader transaction.
-pub fn load_prompt_acceptance_through(
-    session_id: &str,
-    command_id: &str,
-    through: u64,
-) -> Result<Option<u64>> {
-    load_prompt_acceptance_through_from(&database_path(), session_id, command_id, through)
-}
-
-fn load_prompt_acceptance_through_from(
-    path: &Path,
-    session_id: &str,
-    command_id: &str,
-    through: u64,
-) -> Result<Option<u64>> {
-    let mut reader = open_reader(path)?;
-    let connection = reader.transaction()?;
-    let applied: Option<u64> = connection
-        .query_row(
-            "SELECT applied_event_ordinal FROM materialized_sessions WHERE session_id=?1",
-            [session_id],
-            |row| row.get(0),
-        )
-        .optional()?;
-    ensure!(
-        applied.is_some_and(|applied| applied >= through),
-        "projection behind the barrier snapshot: applied through {applied:?}, snapshot at {through}"
-    );
-    prompt_acceptance_in(&connection, session_id, command_id)
-}
-
-fn prompt_acceptance_in(
-    connection: &Connection,
-    session_id: &str,
-    command_id: &str,
-) -> Result<Option<u64>> {
-    if let Some(fields) = read_materialized_session_fields(connection, session_id)? {
+    if let Some(fields) = read_materialized_session_fields(&connection, session_id)? {
         if let Some(turn) = fields
             .active_turn
             .filter(|turn| turn.command_id == command_id)
@@ -3623,48 +3579,6 @@ pub(super) fn load_continuation_evidence_from(
 #[cfg(test)]
 mod query_plan_tests {
     use super::*;
-
-    #[test]
-    fn a_projection_behind_the_barrier_snapshot_is_an_error_not_an_answer() {
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("mj.sqlite3");
-        let id = "receipt";
-        save_session_to(&path, &test_session(id, "project")).unwrap();
-        save_materialized_session_to(&path, &MaterializedSession::empty(id)).unwrap();
-        let connection = open(&path).unwrap();
-        // The brief finished at ordinal 7; the projection applied through 5.
-        connection
-            .execute(
-                "INSERT INTO session_turn_usage(session_id, command_id, completed_ordinal, body)
-                 VALUES (?1, 'brief', 9, '{\"accepted_ordinal\":7}')",
-                [id],
-            )
-            .unwrap();
-        let apply_through = |ordinal: u64| {
-            connection
-                .execute(
-                    "UPDATE materialized_sessions SET applied_event_ordinal = ?2 WHERE session_id = ?1",
-                    params![id, ordinal],
-                )
-                .unwrap();
-        };
-        let receipt = |command: &str, through: u64| {
-            load_prompt_acceptance_through_from(&path, id, command, through)
-        };
-
-        apply_through(5);
-        let behind = receipt("brief", 12).unwrap_err();
-        assert!(
-            format!("{behind:#}").contains("projection behind the barrier snapshot"),
-            "{behind:#}"
-        );
-        assert!(receipt("other", 12).is_err());
-
-        apply_through(12);
-        assert_eq!(receipt("brief", 12).unwrap(), Some(7));
-        assert_eq!(receipt("other", 12).unwrap(), None);
-        assert_eq!(receipt("brief", 3).unwrap(), Some(7));
-    }
 
     #[test]
     fn last_command_result_round_trips_and_rewind_clears_it() {

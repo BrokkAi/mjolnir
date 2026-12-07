@@ -67,11 +67,6 @@ enum Mutant {
     /// A busy rejection marks the startup step accepted although the worker
     /// refused the brief.
     BusyAcceptsTheBrief,
-    /// #1744 item 3, reading only the last finished turn: a later turn hides
-    /// the brief.
-    ReadsLastOutcomeOnly,
-    /// #1744 item 3 before its fix: the barrier ignores the brief's receipt.
-    IgnoresBriefReceipt,
     /// 1319afce6: the coordinator re-parks a turn it already settled.
     ReparksSettledTurn,
     /// The wake commit does not guard on the record still being `Parked`.
@@ -244,7 +239,6 @@ const PREEMPTED_OWNER: u32 = 1 << 0;
 const CANCELLED_COMMITTED: u32 = 1 << 1;
 const LOST_WORK: u32 = 1 << 2;
 const LOST_MEMORY: u32 = 1 << 3;
-const FAILED_STARTED: u32 = 1 << 4;
 const OVERWROTE_NEWER: u32 = 1 << 5;
 const STOPPED_AFTER_CANCEL: u32 = 1 << 6;
 const WOKE_CLOSING: u32 = 1 << 7;
@@ -277,8 +271,6 @@ struct State {
     /// a stop, or either side crashing.
     barrier: bool,
     brief: Brief,
-    /// A turn finished after the brief's: the brief is no longer the last outcome.
-    later_turn: bool,
     /// A background task wrote project memory after the last sync.
     dirty: bool,
     // Volatile: dropped by a daemon crash or replacement.
@@ -522,22 +514,6 @@ impl Child {
         matches!(lc, Lc::Park { .. }) && self.mutant != Mutant::ParkCancellable
     }
 
-    /// What the caller reads under the barrier about a failed start's brief:
-    /// the live snapshot's last finished turn, else the projection's history
-    /// if it has caught up.
-    fn brief_accepted(&self, s: &State, failure: bool) -> Option<u64> {
-        let started = matches!(s.brief, Brief::Accepted | Brief::Done);
-        // Under the barrier the live snapshot shows the brief while it is the
-        // last finished turn. A later turn displaces it, and then the
-        // projection answers. The barrier's own sync persisted its pages, so
-        // the projection is never behind.
-        (failure
-            && started
-            && self.mutant != Mutant::IgnoresBriefReceipt
-            && (!s.later_turn || self.mutant != Mutant::ReadsLastOutcomeOnly))
-            .then_some(1)
-    }
-
     fn release_world(n: &mut State) {
         n.lc = Lc::None;
         // The connection drops with the daemon, and the worker releases its barrier.
@@ -606,7 +582,6 @@ impl Model for Child {
             queued: false,
             barrier: false,
             brief: Brief::Done,
-            later_turn: false,
             dirty: false,
             up: true,
             lc: Lc::None,
@@ -950,8 +925,6 @@ impl Model for Child {
                 n.coord_settled = false;
                 if s.brief == Brief::Accepted {
                     n.brief = Brief::Done;
-                } else if s.brief == Brief::Done {
-                    n.later_turn = true;
                 }
             }
             Action::BriefAccept => {
@@ -1247,7 +1220,6 @@ impl Model for Child {
                             barrier: if reached {
                                 BarrierOutcome::Reached {
                                     quota_declined: false,
-                                    brief_accepted: self.brief_accepted(s, failure),
                                 }
                             } else {
                                 BarrierOutcome::Refused
@@ -1260,12 +1232,6 @@ impl Model for Child {
                                     n.ghost |= ERROR_BEFORE_STOP;
                                 }
                                 PStep::Barrier
-                            }
-                            ParkDecision::BriefAccepted(_) => {
-                                n.barrier = false;
-                                n.lc = Lc::None;
-                                n.stop_outcome = Some(ParkOutcome::Busy);
-                                return Some(n);
                             }
                             other => {
                                 n.barrier = false;
@@ -1306,9 +1272,6 @@ impl Model for Child {
                 }
                 if cancelled {
                     n.ghost |= STOPPED_AFTER_CANCEL;
-                }
-                if failure && matches!(s.brief, Brief::Done) {
-                    n.ghost |= FAILED_STARTED;
                 }
                 Self::stop_worker(&mut n, s);
                 n.barrier = false;
@@ -1770,6 +1733,7 @@ const KNOWN_DEFECTS: &[&str] = &[
     "committed_replacement_never_cancelled",
     "project_memory_synced_before_stop",
     "woken_child_is_parked_again",
+    "started_child_never_fails_start",
 ];
 
 fn properties() -> Vec<Property<Child>> {
@@ -1793,9 +1757,10 @@ fn properties() -> Vec<Property<Child>> {
         Property::always("tasks_not_stopped_while_mail_pending", |_, s: &State| {
             s.ghost & TASKS_WITH_MAIL == 0
         }),
-        // S3, #1744 item 3.
+        // S3, #1744 item 3: what is published, through any settlement path
+        // (a stop, a busy outcome, or the already-stopped record).
         Property::always("started_child_never_fails_start", |_, s: &State| {
-            s.ghost & FAILED_STARTED == 0
+            !(s.group == Group::Failed && matches!(s.brief, Brief::Accepted | Brief::Done))
         }),
         // S4.
         Property::always("parked_or_stopped_has_no_intent", |_, s: &State| {
@@ -2165,16 +2130,9 @@ mutants! {
     // `Parked` leaves a stopped worker under a running record.
     stopped_worker_under_a_running_record_is_never_recovered_mutant
         : NoActorRecovery, Finished, REPLY_LOST => "quiescent_record_matches_worker";
-    // #1744 item 3: a rejection decided on a lagging projection stops a child
-    // whose brief the worker accepted and completed.
-    barrier_ignores_the_startup_briefs_receipt_mutant
-        : IgnoresBriefReceipt, Starting, REJECT_STALE => "started_child_never_fails_start";
     // A park is short and never cancellable; its control must not accept a cancel.
     park_control_accepts_a_cancel_it_ignores_mutant
         : ParkCancellable, Finished, CLOSE => "accepted_cancel_is_honoured";
-    // #1744 item 3 with a second turn: the brief is no longer the last outcome.
-    barrier_reads_only_the_last_finished_turn_mutant
-        : ReadsLastOutcomeOnly, Starting, REJECT_STALE | MAIL => "started_child_never_fails_start";
     // A busy rejection of a refused brief must resolve: published once the
     // worker is idle, never marked accepted.
     busy_rejection_marks_a_refused_brief_accepted_mutant
@@ -2273,4 +2231,17 @@ fn every_property_has_a_mutant_a_known_defect_or_a_reason() {
             "property {name} has no mutant, known defect or listed reason"
         );
     }
+}
+
+// #1744 item 3: a startup rejection decided on a lagging projection publishes a
+// child whose brief the worker accepted and finished as a failed start. The
+// stop is not what fails the child: the stale rejection reaches a settlement
+// path, and the published group says Failed. Fix in a separate change.
+#[test]
+fn known_defect_a_started_child_is_published_as_a_failed_start() {
+    finds(
+        "1744-3",
+        Child::new(Scenario::Starting, REJECT_STALE).only(&["started_child_never_fails_start"]),
+        "started_child_never_fails_start",
+    );
 }
