@@ -283,11 +283,12 @@ def preflight(config, profile, *, server="rql"):
     return driver.image_digest(image)
 
 
-def select_jobs(manifest, diff=None, arms=None, replicate=None):
+def select_jobs(manifest, diff=None, arms=None, replicate=None, writers_only=False):
     groups = {row["key"]: [] for row in manifest["diffs"] if not diff or diff == row["key"]}
     for job in manifest["jobs"]:
         if (job["diff"] in groups and (not arms or job["arm"] in arms)
-                and (replicate is None or replicate == job["replicate"])):
+                and (replicate is None or replicate == job["replicate"])
+                and (not writers_only or job["kind"] == "writer")):
             groups[job["diff"]].append(job)
     return {key: jobs for key, jobs in groups.items() if jobs}
 
@@ -790,6 +791,8 @@ def main():
     parser.add_argument("--diff", help="select one diff key for a smoke run")
     parser.add_argument("--arm", action="append", choices=ARMS, help="select an arm, repeat for multiple arms")
     parser.add_argument("--replicate", type=int, choices=(1, 2))
+    parser.add_argument("--writers-only", action="store_true",
+                        help="run only writer jobs; a later run without it skips accepted writers and runs reviewers")
     parser.add_argument("--attest-cache", action="store_true",
                         help="accepted for compatibility; every writer and reviewer Git cache is attested")
     parser.add_argument("--mjolnir-clone", type=Path, default=Path.home() / "Projects/mjolnir")
@@ -809,7 +812,7 @@ def main():
     args.manifest, args.run_root = args.manifest.resolve(), args.run_root.resolve()
     raw = args.manifest.read_bytes()
     manifest = load_manifest(raw)
-    groups = select_jobs(manifest, args.diff, args.arm, args.replicate)
+    groups = select_jobs(manifest, args.diff, args.arm, args.replicate, writers_only=args.writers_only)
     if not groups:
         parser.error("selection has no manifest jobs")
     reference = args.rql_reference.read_bytes()

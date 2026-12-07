@@ -464,6 +464,48 @@ class PilotTest(unittest.TestCase):
         with redirect_stdout(StringIO()):
             return pilot.run_matrix(self.root, groups, "chosen", sessions.complete, sessions.execute, quota)
 
+    def real_arm_manifest(self):
+        # select_jobs and run_matrix do not depend on the arm, so relabel G as R-real.
+        manifest = json.loads(json.dumps(self.manifest))
+        for job in manifest["jobs"]:
+            if job["arm"] == "G":
+                job.update(arm="R-real", job=job["job"].replace("/G/", "/R-real/"))
+        return manifest
+
+    def test_writers_only_then_ordinary_run_skips_writers_and_runs_reviewers(self):
+        manifest = self.real_arm_manifest()
+        sessions = FakeSessions()
+        writers = pilot.select_jobs(manifest, diff="mjolnir/first", arms=["R-real"], writers_only=True)
+        self.assertEqual({job["kind"] for job in writers["mjolnir/first"]}, {"writer"})
+        self.assertEqual(self.run_fake(writers, sessions, FakeQuota("90")), 0)
+        self.assertFalse((self.root / "active-diff.json").exists())
+        written = list(sessions.calls)
+        self.assertTrue(written and all(key.endswith("/writer") for key in written))
+        everything = pilot.select_jobs(manifest, diff="mjolnir/first", arms=["R-real"])
+        self.assertEqual(self.run_fake(everything, sessions, FakeQuota("90")), 0)
+        rerun = sessions.calls[len(written):]
+        self.assertTrue(rerun and all("/reviewer-" in key for key in rerun))
+
+    def test_interrupted_writers_only_resumes_with_or_without_the_flag(self):
+        manifest = self.real_arm_manifest()
+        writers = pilot.select_jobs(manifest, diff="mjolnir/first", arms=["R-real"], writers_only=True)
+        everything = pilot.select_jobs(manifest, diff="mjolnir/first", arms=["R-real"])
+        for resume in (writers, everything):
+            with self.subTest(resume="writers-only" if resume is writers else "ordinary"):
+                (self.root / "active-diff.json").unlink(missing_ok=True)
+                sessions = FakeSessions()
+                sessions.interrupt = writers["mjolnir/first"][0]["job"]
+                self.assertEqual(self.run_fake(writers, sessions, FakeQuota("90")), 1)
+                self.assertTrue((self.root / "active-diff.json").exists())
+                sessions.interrupt = None
+                other = {"bifrost-dev/second": pilot.select_jobs(manifest, diff="bifrost-dev/second")["bifrost-dev/second"]}
+                self.assertEqual(self.run_fake({**other, **resume}, sessions, FakeQuota("90")), 0)
+                self.assertFalse((self.root / "active-diff.json").exists())
+                self.assertEqual(sessions.calls[1], writers["mjolnir/first"][0]["job"])
+
+    def test_writers_only_with_no_writer_arm_selects_nothing(self):
+        self.assertEqual(pilot.select_jobs(self.real_arm_manifest(), arms=["N"], writers_only=True), {})
+
     def test_weekly_admission_reserves_whole_diff_and_holds_at_floor(self):
         first = {"mjolnir/first": self.groups["mjolnir/first"]}
         sessions = FakeSessions()
