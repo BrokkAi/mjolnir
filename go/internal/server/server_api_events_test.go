@@ -130,7 +130,6 @@ func TestEventStreamRejectsAnUnknownSessionInsteadOfWaitingForever(t *testing.T)
 }
 
 func TestEventStreamSlowReadersDoNotBlockRequestsOrShutdown(t *testing.T) {
-	defer skipIfUnported(t)
 	backend := &FakeBackend{}
 	for seq := uint64(1); seq <= 200; seq++ {
 		event := errorEvent(seq)
