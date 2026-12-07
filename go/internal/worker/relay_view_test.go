@@ -91,3 +91,32 @@ func TestDrainGateGuardPublishesOnlyChanges(t *testing.T) {
 		t.Fatal("an Antigravity relay's drain needs the lock")
 	}
 }
+
+func TestSpoilingALiveCheckpointCutPublishesTheDrainGate(t *testing.T) {
+	temp := t.TempDir()
+	inner := rtMust(DurableRelayOpen(temp, "018f9dd2-a3b4-7c8d-9000-123456789abc", "test"))
+	inner.SetMailboxDeliveryMode(core.MailboxDeliveryModeToolBoundary)
+	payload, refusal, err := inner.submitCommand("mailbox-deliver-1", core.RelayCommandDeliverMailboxEvent{
+		Event: core.MailboxEvent{
+			Key:         "k1",
+			Source:      "peer",
+			Wake:        false,
+			CreatedAtMs: 1,
+			Body:        core.MailboxEventBodyPlainText{Text: "hello"},
+		},
+	})
+	if err != nil || refusal != nil || payload == nil {
+		t.Fatalf("submit: %#v, %v, %v", payload, refusal, err)
+	}
+	readyCheckpoint(inner, "barrier-1")
+	relay := NewRelayCell(inner)
+	if drainNeedsLock(relay.publishedDrainGate(), "PostToolUse", nil) {
+		t.Fatal("ready checkpoint cut suppresses tool-boundary drain")
+	}
+	guard := relay.Lock()
+	rtNoErr(guard.spoilCheckpointCut())
+	guard.Unlock()
+	if !drainNeedsLock(relay.publishedDrainGate(), "PostToolUse", nil) {
+		t.Fatal("spoiling the ready cut must refresh the published drain gate immediately")
+	}
+}

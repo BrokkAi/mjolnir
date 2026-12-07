@@ -2723,3 +2723,22 @@ func TestAckCleanupErrorDoesNotFailCommittedDispatchClaim(t *testing.T) {
 		t.Fatal("the flush must finish the cleanup")
 	}
 }
+
+func TestRoutinePreparePendingAssessmentDoesNotFlushBufferedText(t *testing.T) {
+	temp := t.TempDir()
+	relay := journalTestOpen(t, temp, session, "test")
+	relay.SetTurnVerdictHarness(core.HarnessKindClaude)
+	before := relay.LatestOrdinal()
+	journalTestRecord(t, relay, core.RelayObservationSessionUpdate{Update: journalTestTextChunk("hello")})
+	rtEqual(t, relay.LatestOrdinal(), before)
+	if relay.pendingTextChunk == nil {
+		t.Fatal("the chunk is buffered")
+	}
+	rtNoErr(relay.preparePendingAssessment())
+	if relay.LatestOrdinal() != before {
+		t.Fatal("routine assessment polling during streaming must not flush buffered chunks")
+	}
+	if relay.pendingTextChunk == nil {
+		t.Fatal("the chunk is still buffered")
+	}
+}

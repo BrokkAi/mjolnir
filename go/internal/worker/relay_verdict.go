@@ -225,9 +225,6 @@ func (r *DurableRelay) publishAssessmentDiagnostic() {
 // The Unix worker is the only production caller; these assessment operations
 // stay compiled on Windows so their tests still build there.
 func (r *DurableRelay) preparePendingAssessment() error {
-	if err := r.flushPendingTextChunk(); err != nil {
-		return err
-	}
 	if err := r.settleLocalQuota(); err != nil {
 		return err
 	}
@@ -244,6 +241,9 @@ func (r *DurableRelay) preparePendingAssessment() error {
 		if e := a.Evidence; e != nil &&
 			((a.Glide == nil && e.BackgroundCommands != facts.BackgroundCommands) ||
 				e.QueuedCommands != facts.QueuedCommands) {
+			if err := r.flushPendingTextChunk(); err != nil {
+				return err
+			}
 			a.ClassifyAgain(r.snapshot.LatestOrdinal + 1)
 			if err := r.storeAssessment(a); err != nil {
 				return err
@@ -272,6 +272,9 @@ func (r *DurableRelay) preparePendingAssessment() error {
 	a := *current
 	if r.verdictHarness == nil {
 		return nil
+	}
+	if err := r.flushPendingTextChunk(); err != nil {
+		return err
 	}
 	facts := r.ActivityFacts()
 	evidence := r.turnContext.Evidence(*r.verdictHarness, core.TurnPhaseReplied, &facts, core.EpochMillis())
@@ -314,6 +317,9 @@ func verdictGlideAnswers(glide *core.Probabilities) (any, error) {
 // completed actions keep their authority while the background judgment
 // refreshes.
 func (r *DurableRelay) requestBackgroundRefresh(a core.TurnAssessment) error {
+	if err := r.flushPendingTextChunk(); err != nil {
+		return err
+	}
 	if a.Action != nil && (*a.Action == core.AssessmentActionWait || *a.Action == core.AssessmentActionUncertain) {
 		a.ClassifyAgain(r.snapshot.LatestOrdinal + 1)
 	} else {
@@ -411,6 +417,9 @@ func (r *DurableRelay) reclassifyAssessmentWithGeneratedAuthorization() error {
 		return nil
 	}
 	a := *current
+	if err := r.flushPendingTextChunk(); err != nil {
+		return err
+	}
 	a.ClassifyAgain(r.snapshot.LatestOrdinal + 1)
 	a.Failures = 0
 	a.RetryAtMs = nil

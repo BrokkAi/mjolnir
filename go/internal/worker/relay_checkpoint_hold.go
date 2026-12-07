@@ -435,6 +435,7 @@ func (r *DurableRelay) spoilCheckpointCut() error {
 	}
 	barrier := *r.snapshot.CheckpointBarrier
 	r.cutSpoiledFor = &barrier
+	r.markDrainGateDirty()
 	return r.EndCheckpointHold()
 }
 
