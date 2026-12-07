@@ -5544,6 +5544,13 @@ mod tests {
         assert!(again.moved_worktrees.is_empty());
     }
 
+    fn same_path(left: &Path, right: &Path) -> bool {
+        match (left.canonicalize(), right.canonicalize()) {
+            (Ok(left), Ok(right)) => left == right,
+            _ => left == right,
+        }
+    }
+
     struct Repo {
         temp: tempfile::TempDir,
         origin: PathBuf,
@@ -5686,13 +5693,13 @@ mod tests {
         let first = inventory
             .worktrees
             .iter()
-            .find(|(_, tree)| tree.source_directory == paths[0])
+            .find(|(_, tree)| same_path(&tree.source_directory, &paths[0]))
             .unwrap();
         let relative = first.0.clone();
         let other = inventory
             .worktrees
             .iter()
-            .find(|(_, tree)| tree.source_directory == paths[1])
+            .find(|(_, tree)| same_path(&tree.source_directory, &paths[1]))
             .unwrap()
             .0
             .clone();
@@ -5867,6 +5874,10 @@ mod tests {
     // Hard-won: #1762: external source paths may contain non-UTF-8 bytes.
     #[cfg(unix)]
     #[test]
+    #[cfg_attr(
+        target_os = "macos",
+        ignore = "Git on macOS rejects non-UTF-8 worktree paths; Linux covers the capture path"
+    )]
     fn external_non_utf8_worktree_restores_and_raw_excludes_it() {
         use std::os::unix::ffi::OsStringExt;
         let root = Repo::new();
@@ -6050,7 +6061,7 @@ mod tests {
         let parent_tree = inventory
             .worktrees
             .iter()
-            .find(|(_, tree)| tree.source_directory == parent)
+            .find(|(_, tree)| same_path(&tree.source_directory, &parent))
             .unwrap();
         assert!(
             parent_tree

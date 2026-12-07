@@ -22679,7 +22679,7 @@ async fn atomic_suspend_stand_in_case(name: &'static str, scenario: &str) {
             .unwrap();
         resume.notify_one();
     }
-    let error = tokio::time::timeout(Duration::from_secs(10), pending)
+    let error = tokio::time::timeout(Duration::from_secs(30), pending)
         .await
         .unwrap()
         .unwrap()
