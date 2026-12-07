@@ -2093,7 +2093,26 @@ func MarkSessionTargetMissingIfCurrent(sessionID string, detail string, updatedA
 	return result.state, result.ok, err
 }
 
+// ReconfirmSessionTargetMissingIfCurrent reconfirms an Error placement for an
+// explicit Resume while its caller holds the configuration lock. Background
+// observations never use this entry point.
+func ReconfirmSessionTargetMissingIfCurrent(sessionID string, detail string, updatedAt string, observedUpdatedAt string) (core.SessionState, bool, error) {
+	type marked struct {
+		state core.SessionState
+		ok    bool
+	}
+	result, err := submitDatabaseWrite("reconfirm_session_target_missing_if_current", func(*Connection) (marked, error) {
+		state, ok, err := markSessionTargetMissingIfCurrentWithErrorTo(DatabasePath(), sessionID, detail, updatedAt, &observedUpdatedAt, true)
+		return marked{state, ok}, err
+	})
+	return result.state, result.ok, err
+}
+
 func markSessionTargetMissingIfCurrentTo(path string, sessionID string, detail string, updatedAt string, observedUpdatedAt *string) (core.SessionState, bool, error) {
+	return markSessionTargetMissingIfCurrentWithErrorTo(path, sessionID, detail, updatedAt, observedUpdatedAt, false)
+}
+
+func markSessionTargetMissingIfCurrentWithErrorTo(path string, sessionID string, detail string, updatedAt string, observedUpdatedAt *string, includeError bool) (core.SessionState, bool, error) {
 	connection, err := open(path)
 	if err != nil {
 		return "", false, err
@@ -2125,8 +2144,8 @@ func markSessionTargetMissingIfCurrentTo(path string, sessionID string, detail s
              updated_at = ?3
          WHERE session_id = ?1
            AND (?4 IS NULL OR updated_at = ?4)
-           AND state IN ('running', 'disconnected')`,
-		sessionID, detail, updatedAt, observedUpdatedAt, hasCheckpoint))
+           AND (state IN ('running', 'disconnected') OR (?6 AND state = 'error'))`,
+		sessionID, detail, updatedAt, observedUpdatedAt, hasCheckpoint, includeError))
 	if err != nil {
 		return "", false, err
 	}

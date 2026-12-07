@@ -6,6 +6,7 @@ package core
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -435,6 +436,9 @@ type MovePreparation struct {
 	// bytes, for `--dry-run` and dialogs.
 	SkipKeepSizes     []SkipKeepSize `json:"skip_keep_sizes,omitempty"`
 	SourceUnavailable bool           `json:"source_unavailable"`
+	// SourceRecovery is the selected recovery copy for a source confirmed
+	// gone.
+	SourceRecovery *MoveRecoveryNotice `json:"source_recovery,omitempty"`
 	// InPlace: the destination is the source target: only the harness is
 	// replaced; the container or worker root and the workspace are kept.
 	InPlace bool `json:"in_place"`
@@ -473,6 +477,31 @@ func (p *MovePreparation) UnmarshalJSON(data []byte) error {
 	type plain MovePreparation
 	p.DestinationChecks = DestinationChecksChecked
 	return stateDecodeStrict(data, (*plain)(p))
+}
+
+// MoveRecoveryNotice names the recovery copy a Move restores a lost source
+// from: when it was taken, and whether it is a live checkpoint rather than a
+// checkpoint archive.
+type MoveRecoveryNotice struct {
+	CreatedAt      string `json:"created_at"`
+	LiveCheckpoint bool   `json:"live_checkpoint"`
+}
+
+func (n *MoveRecoveryNotice) UnmarshalJSON(data []byte) error {
+	type plain MoveRecoveryNotice
+	return stateDecodeStrict(data, (*plain)(n))
+}
+
+// MarkSourceRecovery binds confirmation to the exact recovery copy selected
+// by Resume.
+func (p *MovePreparation) MarkSourceRecovery(notice MoveRecoveryNotice, identity string) {
+	identityHash := sha256.Sum256([]byte(identity))
+	p.Fingerprint = fmt.Sprintf("%s:source-recovery:%s", p.Fingerprint, LowerHex(identityHash[:]))
+	p.SourceRecovery = &notice
+	p.SourceUnavailable = true
+	p.ContainerUpgrade = nil
+	p.Active = false
+	p.InPlace = false
 }
 
 // SkipKeepSize is one skipped `.mj/keep/` path and its size in bytes,

@@ -1633,6 +1633,13 @@ func moveSession(ctx context.Context, args moveArgs) error {
 		queue = &chosen
 	}
 
+	if recovery := preparation.SourceRecovery; !args.json && recovery != nil {
+		kind := "checkpoint archive"
+		if recovery.LiveCheckpoint {
+			kind = "live checkpoint"
+		}
+		fmt.Fprintf(os.Stderr, "Source host is gone. Restore from the %s taken at %s; later work is not included.\n", kind, recovery.CreatedAt)
+	}
 	printMoveConversion(&preparation)
 	if !args.json {
 		printMoveDestinationSize(&preparation)

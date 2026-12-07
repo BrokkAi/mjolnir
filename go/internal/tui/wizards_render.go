@@ -782,6 +782,7 @@ type ReviewWizardView struct {
 	inPlaceMove              bool
 	destinationChecksPending bool
 	sourceUnavailable        bool
+	sourceRecovery           *core.MoveRecoveryNotice
 	// stoppedSubagents is the sub-agents the Move stops that had not handed
 	// back; idle ones are stopped without a word, as a suspend stops them.
 	stoppedSubagents        int
@@ -860,7 +861,16 @@ func renderReviewWizard(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboa
 			chat.RawSpan(resourceAllocationDescription(view.allocation)),
 		),
 	}
-	if moving && view.sourceUnavailable {
+	if moving && view.sourceRecovery != nil {
+		kind := "checkpoint archive"
+		if view.sourceRecovery.LiveCheckpoint {
+			kind = "live checkpoint"
+		}
+		lines = append(lines, blank, chat.StyledLine(
+			fmt.Sprintf("Source host is gone. Restore from the %s taken at %s; later work is not included.", kind, view.sourceRecovery.CreatedAt),
+			warning,
+		))
+	} else if moving && view.sourceUnavailable {
 		lines = append(lines, blank, chat.StyledLine(
 			"Source is unavailable; Move will recover its saved data without starting its old harness.",
 			warning,
@@ -1666,6 +1676,7 @@ func renderResumeWizardReview(frame *chat.Frame, area uv.Rectangle, dashboard *D
 			submitEnabled: (wizard.subagentChange(dashboard) == nil || !subagentError) &&
 				(!wizard.moving || preparation != nil || wizard.preparationError != nil),
 			sourceUnavailable:  preparation != nil && preparation.SourceUnavailable,
+			sourceRecovery:     sourceRecoveryOf(preparation),
 			subagents:          subagents,
 			stoppedSubagents:   stoppedSubagents,
 			activeInterruption: activeInterruption,
@@ -1690,4 +1701,13 @@ func reviewTargetLabel(target core.TargetTemplate) string {
 		return ""
 	}
 	return fmt.Sprintf(" (%s)", targetLabel(target))
+}
+
+// sourceRecoveryOf is the recovery copy a prepared Move restores from, nil
+// without a preparation or a lost source.
+func sourceRecoveryOf(preparation *core.MovePreparation) *core.MoveRecoveryNotice {
+	if preparation == nil {
+		return nil
+	}
+	return preparation.SourceRecovery
 }

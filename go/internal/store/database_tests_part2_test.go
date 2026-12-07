@@ -310,6 +310,10 @@ func TestALateMissingWorkspaceReportCannotInvalidateANewerSession(t *testing.T) 
 	loaded := dtMust(LoadStateFrom(database))
 	dtEqual(t, dtSessionOf(loaded, live.ID).Checkpoint, live.Checkpoint)
 	dtEqual(t, dtSessionOf(loaded, live.ID).LastError, dtPtr("current working directory is missing"))
+	dtEqual(t, dtMarked(markSessionTargetMissingIfCurrentWithErrorTo(database, live.ID, "confirmed missing", "2026-09-08T00:03:00Z", dtPtr(live.UpdatedAt), true)),
+		(*core.SessionState)(nil)) // a stale retry cannot overwrite the Error revision
+	dtEqual(t, dtMarked(markSessionTargetMissingIfCurrentWithErrorTo(database, live.ID, "confirmed missing", "2026-09-08T00:03:00Z", dtPtr("2026-09-08T00:02:00Z"), true)),
+		dtPtr(core.SessionStateError))
 }
 
 // Hard-won: b91beebe: a stale checkpoint write erased newer mounts and container settings

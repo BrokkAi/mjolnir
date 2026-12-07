@@ -5900,8 +5900,23 @@ func resumeReviewAllowsMjolnirGuardianOnRawHosts(t *testing.T) {
 	}
 }
 
+func moveRecoveryReviewShowsCheckpointTime(t *testing.T) {
+	dashboard := dashboardWithSession(runningSession())
+	requestID := openMoveReview(t, dashboard)
+	preparation := movePreparation()
+	preparation.MarkSourceRecovery(core.MoveRecoveryNotice{CreatedAt: "2026-12-04T12:00:00Z", LiveCheckpoint: true}, "mirror:1")
+	if !dashboard.ApplyMovePreparation(requestID, preparation) {
+		t.Fatal("the preparation was not applied")
+	}
+	lines := strings.Join(capturedDrawn(dashboard, 140, 40), "\n")
+	if !strings.Contains(lines, "2026-12-04T12:00:00Z") {
+		t.Fatalf("the review does not show the checkpoint time:\n%s", lines)
+	}
+}
+
 func TestGoldenWizardTargetStep(t *testing.T) {
 	wzCaptureGolden(t, "wizard-target-step", []wzScenario{
+		{"move_recovery_review_shows_checkpoint_time", moveRecoveryReviewShowsCheckpointTime},
 		{"new_review_allows_mjolnir_guardian_on_raw_hosts", newReviewAllowsMjolnirGuardianOnRawHosts},
 		{"resume_review_allows_mjolnir_guardian_on_raw_hosts", resumeReviewAllowsMjolnirGuardianOnRawHosts},
 		{"new_session_wizard_keeps_its_frame_across_steps", newSessionWizardKeepsItsFrameAcrossSteps},
