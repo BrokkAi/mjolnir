@@ -58,6 +58,8 @@ enum Mutant {
     /// 406d3add2 and 70bf11c36 residual: nothing restarts the worker of a
     /// child whose park stopped it but never recorded `Parked`.
     NoActorRecovery,
+    /// The park control accepts a cancel its work then ignores.
+    ParkCancellable,
     /// #1744 item 3 before its fix: the barrier ignores the brief's receipt.
     IgnoresBriefReceipt,
     /// 1319afce6: the coordinator re-parks a turn it already settled.
@@ -460,8 +462,9 @@ impl Child {
     }
 
     /// The registry admits a person's close against an active lifecycle.
-    fn close_against_active(destroy: bool) -> ContendedAdmission {
-        admit(AdmissionInput {
+    fn close_against_active(&self, destroy: bool, lc: Lc) -> (ContendedAdmission, bool) {
+        let committed = self.starts_committed(lc);
+        let decision = admit(AdmissionInput {
             request: if destroy {
                 LifecycleRequest::StopSubagent
             } else {
@@ -471,8 +474,14 @@ impl Child {
             person: true,
             first: true,
             active_automatic: true,
-            active_committed: false,
-        })
+            active_committed: committed,
+        });
+        (decision, committed)
+    }
+
+    /// A park starts committed: `lifecycle_starts_committed(Park)`.
+    fn starts_committed(&self, lc: Lc) -> bool {
+        matches!(lc, Lc::Park { .. }) && self.mutant != Mutant::ParkCancellable
     }
 
     fn release_world(n: &mut State) {
@@ -881,10 +890,10 @@ impl Model for Child {
                 match s.lc {
                     Lc::None => n.close_wait = Some(destroy),
                     Lc::Park { .. } | Lc::Unpark { .. } => {
-                        let decision = Self::close_against_active(destroy);
+                        let (decision, committed) = self.close_against_active(destroy, s.lc);
                         let cancels = match decision {
                             ContendedAdmission::Preempt => {
-                                preemption_cancels_owner(false, false, false)
+                                preemption_cancels_owner(false, false, committed)
                             }
                             ContendedAdmission::CancelAutomaticAndWait => true,
                             _ => false,
@@ -1499,7 +1508,6 @@ impl Model for Child {
 const KNOWN_DEFECTS: &[&str] = &[
     "committed_replacement_never_cancelled",
     "project_memory_synced_before_stop",
-    "accepted_cancel_is_honoured",
     "woken_child_is_parked_again",
 ];
 
@@ -1871,6 +1879,9 @@ mutants! {
     // whose brief the worker accepted and completed.
     barrier_ignores_the_startup_briefs_receipt_mutant
         : IgnoresBriefReceipt, Starting, REJECT_STALE => "started_child_never_fails_start";
+    // A park is short and never cancellable; its control must not accept a cancel.
+    park_control_accepts_a_cancel_it_ignores_mutant
+        : ParkCancellable, Finished, CLOSE => "accepted_cancel_is_honoured";
     // 64701b233
     teardown_leaves_the_boot_intent_mutant
         : TeardownKeepsIntent, Finished, REPLACE | CLOSE => "parked_or_stopped_has_no_intent";
@@ -1920,18 +1931,7 @@ fn known_defect_project_memory_written_after_the_last_sync() {
     );
 }
 
-// Suspected: a person's close that cancels a running Park is accepted and then
-// ignored, so the park still stops the worker.
-#[test]
-fn known_defect_park_ignores_an_accepted_cancel() {
-    finds(
-        "park-cancel",
-        Child::new(Scenario::Finished, CLOSE).only(&["accepted_cancel_is_honoured"]),
-        "accepted_cancel_is_honoured",
-    );
-}
-
-// Found by the model: a wake that fails after it was accepted can leave the
+// #1807. Found by the model: a wake that fails after it was accepted can leave the
 // child running and idle, and nothing parks it again.
 #[test]
 fn known_defect_a_woken_child_whose_input_never_arrives_is_never_parked_again() {

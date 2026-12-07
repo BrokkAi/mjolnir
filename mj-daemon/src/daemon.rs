@@ -558,16 +558,23 @@ fn lifecycle_owns_worker_target(kind: LifecycleKind, state: Option<SessionState>
 /// Whether an operation admitted on a record in this durable state starts
 /// committed, so that nothing can cancel it ([`LifecycleControl`]).
 ///
+/// A park is short and never cancellable: it ends with the worker stopped and
+/// the record written, so a close that wants the child waits for it. Marking it
+/// committed makes `admit` and `LifecyclePreemption` wait instead of cancelling
+/// a control whose executor ignores the cancel.
+///
 /// A failed startup's teardown must finish. A close or a Restart admitted on a
 /// record that already says `Destroying` was past its point of no return
 /// before this daemon started: its checkpoint is sealed, or a child's final
 /// conversation is durable, and stopping cleanup now only strands the target.
 fn lifecycle_starts_committed(kind: LifecycleKind, state: Option<SessionState>) -> bool {
-    matches!(kind, LifecycleKind::Cleanup | LifecycleKind::StartupCleanup)
-        || matches!(
-            kind,
-            LifecycleKind::Suspend | LifecycleKind::Restart | LifecycleKind::UpgradeContainer
-        ) && state == Some(SessionState::Destroying)
+    matches!(
+        kind,
+        LifecycleKind::Cleanup | LifecycleKind::StartupCleanup | LifecycleKind::Park
+    ) || matches!(
+        kind,
+        LifecycleKind::Suspend | LifecycleKind::Restart | LifecycleKind::UpgradeContainer
+    ) && state == Some(SessionState::Destroying)
 }
 
 /// How a stop request has to be carried out, given the durable record.
