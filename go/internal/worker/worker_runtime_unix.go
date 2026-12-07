@@ -1611,6 +1611,62 @@ func writeWorkerPidfile(root string, pid uint32) error {
 	return nil
 }
 
+// flushRelayForShutdown journals what the relay holds in memory before a
+// clean exit or a suspend: buffered streamed text and the acknowledgement.
+func flushRelayForShutdown(relay *RelayCell) error {
+	return RelayWriteValue(relay, func(guard *DurableRelay) error {
+		return guard.flushForCleanShutdown()
+	})
+}
+
+// finishAcceptedSuspendOf stops the worker for request (Rust:
+// finish_accepted_suspend): the client task ends, the relay is flushed, and
+// the suspend receipt is written. abortClients and clientDone are the client
+// task's cancellation and completion.
+func finishAcceptedSuspendOf(relay *RelayCell, abortClients context.CancelFunc, clientDone <-chan struct{}, root, sessionID string, request core.SuspendRequest) error {
+	// A quiescence accepted over the relay owns the request: the worker
+	// stops for it, whichever signal woke the daemon.
+	if accepted := relay.quiesceShutdown.closeAndWait(context.Background()); accepted != nil {
+		request = *accepted
+	}
+	abortClients()
+	<-clientDone
+	// A failed flush does not stop the suspend: the receipt carries it,
+	// so the controller learns the relay state may not be durable.
+	var flushError *string
+	if err := flushRelayForShutdown(relay); err != nil {
+		message := "flush relay state before suspend: " + err.Error()
+		flushError = &message
+	}
+	// The receipt tells the controller the checkout is quiet, so the
+	// preparation writers (already stopped on every path here) are
+	// joined before it is written. This order is a deliberate
+	// difference from Rust, which writes the receipt first and joins
+	// its blocking threads only when the runtime drops afterwards, so
+	// there a cancelled writer may still be writing the checkout when
+	// the receipt claims it is quiet. Joining first makes that claim
+	// true.
+	<-relay.preparationWriter.close()
+	return finishSuspend(context.Background(), root, sessionID, request, flushError)
+}
+
+// finishSignalShutdownOf ends the daemon for an interrupt or terminate (Rust:
+// finish_signal_shutdown): it stops for a quiescence that was accepted, and
+// otherwise flushes the relay and returns. stopPreparation is nil when no
+// preparation runs.
+func finishSignalShutdownOf(relay *RelayCell, abortClients context.CancelFunc, clientDone <-chan struct{}, root, sessionID string, stopPreparation func()) error {
+	accepted := relay.quiesceShutdown.closeAndWait(context.Background())
+	if stopPreparation != nil {
+		stopPreparation()
+	}
+	if accepted != nil {
+		return finishAcceptedSuspendOf(relay, abortClients, clientDone, root, sessionID, *accepted)
+	}
+	abortClients()
+	<-clientDone
+	return flushRelayForShutdown(relay)
+}
+
 // waitForSuspendBeforeHarness waits for a stop request before the harness is
 // running: a suspend signal, or a quiescence accepted over the relay. It
 // returns once every reply that was admitted before has been delivered.
@@ -2099,52 +2155,12 @@ func RunDaemonOwned(ctx context.Context, owner *WorkerRootOwner, config core.Wor
 	}
 	// flushRelay journals what the relay holds in memory before a clean
 	// exit or a suspend: buffered streamed text and the acknowledgement.
-	flushRelay := func() error {
-		return RelayWriteValue(relay, func(guard *DurableRelay) error {
-
-			return guard.flushForCleanShutdown()
-		})
-	}
+	flushRelay := func() error { return flushRelayForShutdown(relay) }
 	finishAcceptedSuspend := func(request core.SuspendRequest) error {
-		// A quiescence accepted over the relay owns the request: the worker
-		// stops for it, whichever signal woke the daemon.
-		if accepted := relay.quiesceShutdown.closeAndWait(context.Background()); accepted != nil {
-			request = *accepted
-		}
-		abortClients()
-		<-clientTask.Done()
-		// A failed flush does not stop the suspend: the receipt carries it,
-		// so the controller learns the relay state may not be durable.
-		var flushError *string
-		if err := flushRelay(); err != nil {
-			message := "flush relay state before suspend: " + err.Error()
-			flushError = &message
-		}
-		// The receipt tells the controller the checkout is quiet, so the
-		// preparation writers (already stopped on every path here) are
-		// joined before it is written. This order is a deliberate
-		// difference from Rust, which writes the receipt first and joins
-		// its blocking threads only when the runtime drops afterwards, so
-		// there a cancelled writer may still be writing the checkout when
-		// the receipt claims it is quiet. Joining first makes that claim
-		// true.
-		<-relay.preparationWriter.close()
-		return finishSuspend(context.Background(), root, suspendSessionID, request, flushError)
+		return finishAcceptedSuspendOf(relay, abortClients, clientTask.Done(), root, suspendSessionID, request)
 	}
-	// finishSignalShutdown ends the daemon for an interrupt or terminate: it
-	// stops for a quiescence that was accepted, and otherwise flushes the
-	// relay and returns. stopPreparation is nil when no preparation runs.
 	finishSignalShutdown := func(stopPreparation func()) error {
-		accepted := relay.quiesceShutdown.closeAndWait(context.Background())
-		if stopPreparation != nil {
-			stopPreparation()
-		}
-		if accepted != nil {
-			return finishAcceptedSuspend(*accepted)
-		}
-		abortClients()
-		<-clientTask.Done()
-		return flushRelay()
+		return finishSignalShutdownOf(relay, abortClients, clientTask.Done(), root, suspendSessionID, stopPreparation)
 	}
 	// startSuspendWait waits for a suspend request on its own goroutine until
 	// stop; the select it feeds ends with it, as Rust drops the future.
