@@ -3007,6 +3007,36 @@ impl Model for FenceModel {
     }
 }
 #[test]
+fn durable_close_dominates_suspend_and_live_state() {
+    for state in [SessionState::Destroying, SessionState::Running] {
+        assert_eq!(
+            recipient_disposition(
+                Some(state),
+                Some(CloseKind::Close),
+                Some(CloseKind::Suspend),
+                false,
+                true,
+                false
+            ),
+            RecipientDisposition::ClosedForGood
+        );
+    }
+}
+#[test]
+fn permanent_close_join_requires_compatible_owner() {
+    use super::{JoinDecision, admit_join};
+    assert_eq!(
+        admit_join(true, true, true, true, false),
+        JoinDecision::DifferentRequest
+    );
+    assert_eq!(
+        admit_join(true, true, false, true, false),
+        JoinDecision::DifferentOperation
+    );
+    assert_eq!(admit_join(true, true, true, true, true), JoinDecision::Join);
+}
+
+#[test]
 fn close_holds_and_submission_fence_model() {
     let model = FenceModel {
         mutant: FenceMutant::None,

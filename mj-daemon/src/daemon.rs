@@ -650,15 +650,8 @@ impl LifecycleProgress {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum PermanentClose {
-    None,
-    PendingPromotion,
-    Persisted,
-}
-
 struct ActiveLifecycle {
-    permanent_close: PermanentClose,
+    permanent_close: bool,
     origin: lifecycle::LifecycleOrigin,
     move_operation_id: Option<String>,
     /// Durable intent bound by Restart admission; cleanup names this exact owner.
@@ -710,6 +703,7 @@ impl ActiveLifecycle {
         key: Option<&str>,
         workspace: Option<&str>,
         child_close: bool,
+        permanent_close: bool,
     ) -> Result<()> {
         use mj_core::state::move_machine::{JoinDecision, admit_join};
         match admit_join(
@@ -717,6 +711,7 @@ impl ActiveLifecycle {
             self.request_key.as_deref() == key,
             self.kind == kind,
             workspace.is_none() || self.resume_workspace_id.as_deref() == workspace,
+            !permanent_close || self.permanent_close,
         ) {
             JoinDecision::DifferentRequest => anyhow::bail!(
                 "another lifecycle request with different selections is already running for session {session_id}"

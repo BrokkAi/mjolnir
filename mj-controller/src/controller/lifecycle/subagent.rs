@@ -27,6 +27,7 @@ impl Controller {
             manager,
             before_close,
             None,
+            mj_core::state::move_machine::CloseKind::Suspend,
         )
         .await
     }
@@ -40,6 +41,7 @@ impl Controller {
         manager: Option<&SessionManagerControl>,
         mut before_close: Option<BeforeClose>,
         held_reservation: Option<super::super::checkpoint::SuspendRelayReservation>,
+        close_kind: mj_core::state::move_machine::CloseKind,
     ) -> Result<bool> {
         let close = crate::worker_lifecycle::run_admitted(admission, session_id, async {
             crate::worker_lifecycle::require(session_id)?.verify_cached_target(&self.state)?;
@@ -72,11 +74,17 @@ impl Controller {
             let mut relay = if live {
                 let record = self.state.sessions.get_mut(session_id).unwrap();
                 apply_close_checkpoint_started(record, now());
-                self.persist_session_transition_or_restore(
-                    session_id,
-                    &previous,
-                    "persist child close intent before synchronizing its conversation",
-                )?;
+                if let Err(error) =
+                    crate::database::save_lifecycle_session_with_close_kind(record, close_kind)
+                {
+                    return Err(self.restore_prior_session_after_persistence_failure(
+                        session_id,
+                        &previous,
+                        error.context(
+                            "persist child close intent before synchronizing its conversation",
+                        ),
+                    ));
+                }
                 // Closing retains the target and journal, and startup resumes
                 // it. None of the worker waits below should hold up replacing
                 // the daemon, even when the relay never answers.
@@ -292,11 +300,17 @@ impl Controller {
             let record = self.state.sessions.get_mut(session_id).unwrap();
             record.state = SessionState::Destroying;
             record.updated_at = now();
-            self.persist_session_transition_or_restore(
-                session_id,
-                &before_teardown,
-                "persist child teardown after synchronizing its final conversation",
-            )?;
+            if let Err(error) =
+                crate::database::save_lifecycle_session_with_close_kind(record, close_kind)
+            {
+                return Err(self.restore_prior_session_after_persistence_failure(
+                    session_id,
+                    &before_teardown,
+                    error.context(
+                        "persist child teardown after synchronizing its final conversation",
+                    ),
+                ));
+            }
             let session = self.state.sessions[session_id].clone();
             let outcome = self.stop_target_and_settle(
                 session_id,
