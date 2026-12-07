@@ -14,6 +14,7 @@ import (
 	"sync/atomic"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
@@ -23,6 +24,65 @@ func check(t *testing.T, err error) {
 	t.Helper()
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
+	}
+}
+
+func TestRecordedDaemonLogRejectsPathsAndCrashMarkers(t *testing.T) {
+	directory := t.TempDir()
+	logs := filepath.Join(directory, "logs")
+	check(t, os.Mkdir(logs, 0o755))
+	name := "mj-daemon-20261106T163501.626Z-42.log"
+	check(t, os.WriteFile(filepath.Join(logs, name), []byte("log"), 0o644))
+	if path, ok := NamedDaemonLog(directory, name); !ok || path != filepath.Join(logs, name) {
+		t.Fatalf("%q %t", path, ok)
+	}
+	for _, rejected := range []string{
+		"../" + name,
+		"dir\\" + name,
+		"mj-daemon-20261106T163501.626Z-42.crashed.log",
+	} {
+		if path, ok := NamedDaemonLog(directory, rejected); ok {
+			t.Fatalf("%q resolved to %q", rejected, path)
+		}
+	}
+	launchKeyed := fmt.Sprintf("mj-daemon-20261106T163501.626Z-%s.log", strings.Repeat("a", 64))
+	check(t, os.WriteFile(filepath.Join(logs, launchKeyed), []byte("log"), 0o644))
+	if path, ok := NamedDaemonLog(directory, launchKeyed); ok {
+		t.Fatalf("%q resolved to %q", launchKeyed, path)
+	}
+}
+
+func TestLaunchLogSelectionExcludesPreviousNamesAndOrdersTimestampFormats(t *testing.T) {
+	dir := t.TempDir()
+	logs := filepath.Join(dir, "logs")
+	check(t, os.Mkdir(logs, 0o755))
+	started, err := time.Parse(time.RFC3339Nano, "2026-09-30T00:00:00.123456Z")
+	check(t, err)
+	old := "mj-daemon-20260930T000000.122Z-42.log"
+	same := "mj-daemon-20260930T000000.123Z-42.log"
+	future := "mj-daemon-20260930T000005.000Z-42.log"
+	for _, name := range []string{old, same, future} {
+		check(t, os.WriteFile(filepath.Join(logs, name), []byte("old"), 0o644))
+	}
+	excluded := ExistingDaemonLogNames(dir)
+	if path, found, err := DaemonLogPathSince(dir, 42, &started, excluded); err != nil || found {
+		t.Fatalf("%q %t %v", path, found, err)
+	}
+	delete(excluded, same)
+	if path, found, err := DaemonLogPathSince(dir, 42, &started, excluded); err != nil || !found || path != filepath.Join(logs, same) {
+		t.Fatalf("%q %t %v", path, found, err)
+	}
+	check(t, os.Remove(filepath.Join(logs, same)))
+	if path, found, err := DaemonLogPathSince(dir, 42, &started, excluded); err != nil || found {
+		t.Fatalf("%q %t %v", path, found, err)
+	}
+	whole := "mj-daemon-20260930T000001Z-42.log"
+	fraction := "mj-daemon-20260930T000001.500Z-42.log"
+	for _, name := range []string{whole, fraction} {
+		check(t, os.WriteFile(filepath.Join(logs, name), []byte("new"), 0o644))
+	}
+	if path, found, err := DaemonLogPathSince(dir, 42, &started, excluded); err != nil || !found || path != filepath.Join(logs, fraction) {
+		t.Fatalf("%q %t %v", path, found, err)
 	}
 }
 
@@ -220,6 +280,27 @@ func TestPruneLogsNeverRemovesTheCurrentDaemonsLog(t *testing.T) {
 // ten seconds. A command still running, or one that ran within the hour,
 // keeps its log.
 // Hard-won: 4ce833574f: A live replacement report disappeared from logs within seconds; this checks recent files and active-process logs survive pruning.
+// An archived log belongs to a process that already exited. Reusing its old
+// PID as the current daemon's PID must not protect it from pruning.
+func TestPruneLogsDoesNotProtectAnArchivedLogThroughAReusedPid(t *testing.T) {
+	directory := t.TempDir()
+	const reusedPID uint32 = 4_242_424
+	legacy := fmt.Sprintf("mj-daemon-20250101T000000.000Z-%d.crashed.log", reusedPID)
+	launchKeyed := fmt.Sprintf("mj-daemon-20250101T000000.000Z-%s.crashed.log", strings.Repeat("a", 64))
+	for _, name := range []string{legacy, launchKeyed} {
+		check(t, os.WriteFile(filepath.Join(directory, name), []byte("crashed"), 0o644))
+	}
+
+	reused := reusedPID
+	check(t, pruneLogsSince(directory, 0, &reused, "20260101T000000.000Z"))
+
+	for _, name := range []string{legacy, launchKeyed} {
+		if _, err := os.Stat(filepath.Join(directory, name)); err == nil {
+			t.Fatalf("%s survived pruning", name)
+		}
+	}
+}
+
 func TestPruneLogsKeepsRecentLogsAndLogsOfRunningProcesses(t *testing.T) {
 	directory := t.TempDir()
 	running := fmt.Sprintf("mj-cli-20260101T000000.000Z-%d.log", os.Getpid())

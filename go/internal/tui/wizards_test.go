@@ -395,7 +395,8 @@ func wzDebugAllocation(allocation core.SessionResourceAllocation) string {
 }
 
 func wzDebugConsent(consent core.SuspendConsent) string {
-	return fmt.Sprintf("SuspendConsent { discard_untracked: %s, abort_operations: %s, without_checkpoint: %t, confirm_no_checkpoint: %t, history_only: %t }",
+	return fmt.Sprintf("SuspendConsent { interrupt: %t, discard_untracked: %s, abort_operations: %s, without_checkpoint: %t, confirm_no_checkpoint: %t, history_only: %t }",
+		consent.Interrupt,
 		wzDebugConsentKind(consent.DiscardUntracked.Kind, consent.DiscardUntracked.Shown),
 		wzDebugConsentKind(consent.AbortOperations.Kind, consent.AbortOperations.Shown),
 		consent.WithoutCheckpoint, consent.ConfirmNoCheckpoint, consent.HistoryOnly)
@@ -4518,49 +4519,28 @@ func dashboardWithRawSshSession(state core.SessionState) *DashboardState {
 	return dashboard
 }
 
-// resumeSkipsTheTargetStepWhenOnlyOneTargetSuitsTheSession: a session that
-// opens a directory on an SSH host can only resume on a bare target there.
-// Every other target is ready, but it cannot use them, so the wizard
-// chooses the SSH target without showing the step.
-func resumeSkipsTheTargetStepWhenOnlyOneTargetSuitsTheSession(t *testing.T) {
+// resumeRawLegacyOffersDaemonDecision: a legacy raw session with a recovery
+// copy lets the daemon decide whether the original host is gone before
+// offering a workspace restore.
+func resumeRawLegacyOffersDaemonDecision(t *testing.T) {
 	dashboard := dashboardWithRawSshSession(core.SessionStateStopped)
 	action := dashboard.BeginResumeFor("session-1")
 	captureAction(action)
 	wzAction(t, action, DashboardActionNone{})
 	answerTargetChecks(dashboard, nil)
 	profile := strings.Join(capturedDrawn(dashboard, 140, 40), "\n")
-	wzContains(t, profile, "Resume · 1/2 profile")
+	wzContains(t, profile, "Resume · 1/3 profile")
 
 	dashboard.HandleKey(key(tea.KeyEnter))
 	wizard := resumeWizard(dashboard)
-	if wizard.step != WizardStepReview || !wizard.targetStepSkipped {
-		t.Fatalf("step %v (target step skipped %t), want the review", wizard.step, wizard.targetStepSkipped)
+	if wizard.step != WizardStepTarget {
+		t.Fatalf("step %v, want Target", wizard.step)
 	}
-	if target := nthKey(dashboard.config.Get().Targets, wizard.target); target != "machine" {
-		t.Fatalf("target %q, want machine", target)
+	if wizard.targetStepSkipped {
+		t.Fatal("the target step is shown")
 	}
-	review := strings.Join(capturedDrawn(dashboard, 140, 40), "\n")
-	wzContains(t, review, "Resume · 2/2 review")
-	wzContains(t, review, "Target: machine")
-
-	pressBack(t, dashboard)
-	if step := resumeWizard(dashboard).step; step != WizardStepProfile {
-		t.Fatalf("step %v, want Profile", step)
-	}
-
-	dashboard.HandleKey(key(tea.KeyEnter))
-	if step := resumeWizard(dashboard).step; step != WizardStepReview {
-		t.Fatalf("step %v, want Review", step)
-	}
-	action = dashboard.HandleKey(key(tea.KeyEnter))
-	captureAction(action)
-	preflight, ok := action.(DashboardActionPreflightResumeRepositories)
-	if !ok {
-		t.Fatal("Resume on the review starts the resume")
-	}
-	if launch, ok := preflight.Launch.(DashboardActionResumeSession); !ok || launch.TargetTemplateID != "machine" {
-		t.Fatalf("launch %s, want a resume on machine", wzDebug(preflight.Launch))
-	}
+	target := strings.Join(capturedDrawn(dashboard, 140, 40), "\n")
+	wzContains(t, target, "Resume · 2/3 new target")
 }
 
 // resumeShowsTheTargetStepWhenTwoTargetsSuitTheSession: a checkout on this
@@ -5925,7 +5905,7 @@ func TestGoldenWizardTargetStep(t *testing.T) {
 		{"a_machine_without_a_runtime_keeps_the_target_step_and_says_why", aMachineWithoutARuntimeKeepsTheTargetStepAndSaysWhy},
 		{"new_session_shows_the_target_step_when_a_second_target_may_be_chosen", newSessionShowsTheTargetStepWhenASecondTargetMayBeChosen},
 		{"a_lone_container_target_keeps_its_step_for_sizing", aLoneContainerTargetKeepsItsStepForSizing},
-		{"resume_skips_the_target_step_when_only_one_target_suits_the_session", resumeSkipsTheTargetStepWhenOnlyOneTargetSuitsTheSession},
+		{"resume_raw_legacy_offers_daemon_decision", resumeRawLegacyOffersDaemonDecision},
 		{"resume_shows_the_target_step_when_two_targets_suit_the_session", resumeShowsTheTargetStepWhenTwoTargetsSuitTheSession},
 		{"move_skips_the_target_step_when_only_one_target_suits_the_session", moveSkipsTheTargetStepWhenOnlyOneTargetSuitsTheSession},
 		{"move_shows_the_target_step_when_two_targets_suit_the_session", moveShowsTheTargetStepWhenTwoTargetsSuitTheSession},
@@ -6345,7 +6325,8 @@ func wzAddSubagent(dashboard *DashboardState, child core.SessionRecord, relation
 // worktree of its own in the parent's source directory (never the parent's
 // worktree path), takes delegation and review from the owning session (the
 // child's own are fixed by the launch), and replaces a profile that can no
-// longer be used instead of refusing.
+// longer be used instead of refusing. A profile that is still configured
+// names its provider instead, so the daemon picks the profile inside it.
 func TestNewSessionLikeAChildInAManagedWorktreeIsTopLevelWithItsOwnWorktree(t *testing.T) {
 	parent := legacyManagedSession(runningSession())
 	parent.TargetTemplateID = "localhost"
@@ -6411,6 +6392,39 @@ func TestNewSessionLikeAChildInAManagedWorktreeIsTopLevelWithItsOwnWorktree(t *t
 	if !strings.Contains(note, "Oracle is not available") || !strings.Contains(note, "starts without it.") {
 		t.Fatalf("note %q", note)
 	}
+
+	// The parent's own profile is still configured, so the copy asks for its
+	// provider and lets the daemon choose the profile inside it.
+	copyOfParent := func() {
+		t.Helper()
+		create, ok := dashboard.beginNewSessionLike(parent.ID).(DashboardActionCreateSession)
+		if !ok {
+			t.Fatal("the copy creates a session without a dialog")
+		}
+		if create.ProfileID != "" {
+			t.Fatalf("profile %q", create.ProfileID)
+		}
+		parentProfile := dashboard.config.Get().Profiles[parent.LastProfile]
+		if create.Provider == nil || !wzEqual(*create.Provider, parentProfile.QuotaProvider()) {
+			t.Fatalf("provider %v, want %v", create.Provider, parentProfile.QuotaProvider())
+		}
+		note := ""
+		if create.Carried.Note != nil {
+			note = *create.Carried.Note
+		}
+		if strings.Contains(note, parent.LastProfile) {
+			t.Fatalf("note %q", note)
+		}
+	}
+	copyOfParent()
+	// An exhausted or logged-out source profile no longer forces a replacement
+	// either: its provider still has profiles the daemon can choose from.
+	answerAvailability(dashboard, func(dashboard *DashboardState) client.RuntimeAvailability {
+		answer := availabilityAnswer(dashboard, nil, nil)
+		answer.Profiles[parent.LastProfile] = client.AvailabilityVerdict{Kind: client.AvailabilityVerdictMissing, Reason: "gone"}
+		return answer
+	})
+	copyOfParent()
 }
 
 // "New session with these settings" carries the owner's requested

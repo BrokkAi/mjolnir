@@ -899,7 +899,7 @@ func profileUtilityFamily(profile *core.HarnessProfile) (utilityFamily, bool) {
 	switch profile.Kind {
 	case core.HarnessKindCodex:
 		return utilityFamilyCodex, true
-	case core.HarnessKindMuse:
+	case core.HarnessKindMuse, core.HarnessKindMuseNative:
 		return utilityFamilyMuse, true
 	case core.HarnessKindGrok:
 		return utilityFamilyGrok, true
@@ -1056,7 +1056,7 @@ func backendForProfile(profile *core.HarnessProfile) (anvilclient.LlmBackend, er
 			return nil, nil
 		}
 		return config.BuildWithTokenProvider(auth)
-	case core.HarnessKindMuse:
+	case core.HarnessKindMuse, core.HarnessKindMuseNative:
 		config := anvilclient.MetaClientConfigFromHome(profile.Home)
 		if baseURL, ok := profile.Environment.Get("TBH_MINT_BASE_URL"); ok {
 			config.MintBaseURL = baseURL

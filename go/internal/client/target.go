@@ -52,6 +52,9 @@ const (
 	// reaches this plan; the conversion still requires that checkout to have
 	// a network Git remote, which only Git can answer.
 	ResumePlanRawToWorkspace
+	// ResumePlanNeedsDaemonDecision: a remote raw checkout has a recovery
+	// copy; the daemon must classify its host.
+	ResumePlanNeedsDaemonDecision
 	// ResumePlanWorkspaceToRaw moves a bundle session out of its workspace
 	// into a raw local worktree.
 	ResumePlanWorkspaceToRaw
@@ -97,6 +100,9 @@ func ResumeCompatibilityWithCheckout(
 		worktree = managed.Worktree
 	}
 	if worktree == nil {
+		if resumeNeedsDaemonDecision(session, checkout, config, target) {
+			return ResumePlanNeedsDaemonDecision, nil
+		}
 		previous, ok := config.Targets[session.TargetTemplateID]
 		if !ok {
 			return 0, errors.New("the bare target this session last used is no longer configured")
@@ -138,6 +144,38 @@ func ResumeCompatibilityWithCheckout(
 		return ResumePlanRawToWorkspace, nil
 	}
 	return 0, fmt.Errorf("this session opens %s, a subdirectory of its checkout; resume it on a bare target", directory)
+}
+
+// resumeNeedsDaemonDecision is whether a raw checkout attached on another
+// machine has a recovery copy, so only the daemon can say which host the copy
+// belongs to.
+func resumeNeedsDaemonDecision(session *core.SessionRecord, checkout core.Checkout, config *core.Config, target core.TargetTemplate) bool {
+	if _, attached := checkout.(core.CheckoutAttached); !attached ||
+		core.IsBareProjectTarget(target) ||
+		(session.Project != nil && session.Project.PrimaryIsPlainDirectory()) {
+		return false
+	}
+	state := session.State
+	if session.PublishedMirrorAtMs == nil &&
+		!(session.Checkpoint != nil &&
+			(state == core.SessionStateStopped || state == core.SessionStateError || state == core.SessionStateDisconnected)) {
+		return false
+	}
+	if state == core.SessionStateStopped && session.Target == nil &&
+		((session.MachineID != nil && !session.MachineID.IsLocal()) || !hasTarget(config, session.TargetTemplateID)) {
+		return true
+	}
+	switch session.Target.(type) {
+	case core.TargetLocatorSshBare, core.TargetLocatorSshHostBare:
+		return true
+	}
+	_, sshBare := config.Targets[session.TargetTemplateID].(core.TargetTemplateSshBare)
+	return sshBare
+}
+
+func hasTarget(config *core.Config, id string) bool {
+	_, ok := config.Targets[id]
+	return ok
 }
 
 // targetPathEqual is PathBuf equality: the same components, so repeated

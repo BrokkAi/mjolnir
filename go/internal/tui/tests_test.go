@@ -398,6 +398,7 @@ func TestEscapeNeverQuitsTheCombinedSurface(t *testing.T) {
 
 	for _, expected := range []Focus{
 		FocusSessions,
+		FocusTranscript,
 		FocusNotifications,
 		FocusPrompt,
 		FocusTargets,
@@ -409,6 +410,52 @@ func TestEscapeNeverQuitsTheCombinedSurface(t *testing.T) {
 		}
 		requireDashboardAction(t, dashboard.HandleKey(key(tea.KeyEscape)), DashboardActionNone{}, expected)
 		dashboard.HandleKey(key(tea.KeyTab))
+	}
+}
+
+// The transcript follows the Sessions list, so Tab from the list reaches it
+// without changing the composer's draft or moving the list selection.
+func TestTabAfterSessionsReachesTheTranscriptWithoutTakingTheComposerAway(t *testing.T) {
+	dashboard := dashboardWithSession(runningSession())
+	dashboard.FocusSessions()
+
+	if !dashboard.CycleFocus(false) {
+		t.Fatal("Tab moves on from Sessions")
+	}
+	if dashboard.focus != FocusTranscript {
+		t.Fatalf("focus %v", dashboard.focus)
+	}
+	if !dashboard.TranscriptHasFocus() {
+		t.Fatal("the transcript has the keyboard")
+	}
+	if dashboard.PromptHasFocus() {
+		t.Fatal("the composer does not")
+	}
+	if got := dashboard.focusLenFor(FocusTranscript); got != 0 {
+		t.Fatalf("transcript rows %d", got)
+	}
+	if dashboard.focusedRowsVisible() {
+		t.Fatal("the transcript has no rows to show")
+	}
+
+	// The rest of today's ring is unchanged.
+	if !dashboard.CycleFocus(false) {
+		t.Fatal("Tab moves on from the transcript")
+	}
+	if dashboard.focus != FocusNotifications {
+		t.Fatalf("focus %v", dashboard.focus)
+	}
+	if !dashboard.CycleFocus(false) {
+		t.Fatal("Tab moves on from Notifications")
+	}
+	if dashboard.focus != FocusPrompt {
+		t.Fatalf("focus %v", dashboard.focus)
+	}
+	if !dashboard.PromptHasFocus() {
+		t.Fatal("the composer has the keyboard")
+	}
+	if dashboard.TranscriptHasFocus() {
+		t.Fatal("the transcript does not")
 	}
 }
 
@@ -3215,7 +3262,7 @@ func TestIdleSuspensionRunsImmediatelyAndWorkingSuspensionWarns(t *testing.T) {
 	if !isDashboardMode(dashboard) {
 		t.Fatalf("mode %#v", dashboard.mode)
 	}
-	// Working suspension also explains that it interrupts the turn.
+	// A running turn is informational until interruption is explicitly accepted.
 	requireAttention(t, dashboard, "session-1", AttentionLevelWorking)
 	requestID = suspendPreflightRequest(t, dashboard.DispatchCommand(CommandIdSuspendSession), "session-1")
 	interrupting := suspendPreflight("session-1")
@@ -3225,7 +3272,7 @@ func TestIdleSuspensionRunsImmediatelyAndWorkingSuspensionWarns(t *testing.T) {
 		t.Fatalf("mode %#v", dashboard.mode)
 	}
 	lines := drawn(dashboard, 120, 40)
-	if !anyLineContains(lines, "The current turn will be interrupted.") {
+	if !anyLineContains(lines, "A turn is currently running; suspend will ask before interrupting.") {
 		t.Fatalf("%#v", lines)
 	}
 	if !slices.ContainsFunc(lines, func(line string) bool {
@@ -3277,7 +3324,7 @@ func TestIdleManagedCloneSuspensionPreflightsUntrackedInventory(t *testing.T) {
 	if !anyLineContains(lines, "notes.txt") {
 		t.Fatalf("%#v", lines)
 	}
-	if !anyLineContains(lines, "The current turn will be interrupted.") {
+	if !anyLineContains(lines, "A turn is currently running; suspend will ask before interrupting.") {
 		t.Fatalf("%#v", lines)
 	}
 	requireDashboardAction(t, dashboard.HandleKey(key('d')), DashboardActionSuspend{
@@ -4029,7 +4076,7 @@ func TestParentSuspensionWarnsOnlyAboutSubagentsStillAtTheirTask(t *testing.T) {
 	unfinished.ChildrenNotHandedBack = []string{"child-session"}
 	requireDashboardAction(t, dashboard.ApplySuspendPreflight(requestID, unfinished), DashboardActionNone{})
 	text := strings.Join(drawn(dashboard, 120, 40), "\n")
-	if strings.Contains(text, "The current turn will be interrupted.") {
+	if strings.Contains(text, "A turn is currently running; suspend will ask before interrupting.") {
 		t.Fatal(text)
 	}
 	if !strings.Contains(text, "a Continue anyway") {

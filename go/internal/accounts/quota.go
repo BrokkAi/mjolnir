@@ -926,7 +926,7 @@ func refreshProfileWithCacheRoot(ctx context.Context, logger *slog.Logger, reque
 			Resets:               quotaFormatResetLocalSecondsOf(grok.ResetsAt),
 			ResetsAtEpochSeconds: grok.ResetsAt,
 		}})
-	case core.HarnessKindMuse:
+	case core.HarnessKindMuse, core.HarnessKindMuseNative:
 		var muse MuseUsageReport
 		muse, err = MuseUsageQuery(ctx, logger, sourceHome, environment)
 		if err != nil {

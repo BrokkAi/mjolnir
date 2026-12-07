@@ -145,6 +145,21 @@ func dtCloneReviewState(state core.TurnReviewState) core.TurnReviewState {
 	return clone
 }
 
+func TestTurnReviewStateOldWriterPreservesReviewChains(t *testing.T) {
+	database := dtDatabase(t, "hel.sqlite3")
+	record := session("session-chain", "project-1")
+	dtOK(t, SaveSessionTo(database, &record))
+	var state core.TurnReviewState
+	state.RecordFindingsRound([]string{"/workspace"}, "review-1")
+	dtOK(t, saveTurnReviewStateIn(database, "session-chain", &state))
+	connection := dtOpen(t, database)
+	dtExec(t, connection, `INSERT INTO turn_review_state(session_id, baselines, reviewed_through_ordinal, open_reviews, pending_forward, child_session_id, push_findings, pending_followup, forward_attempts, declined_findings)
+         VALUES (?1, '{}', 0, '[]', NULL, NULL, NULL, 0, 0, NULL)
+         ON CONFLICT(session_id) DO UPDATE SET baselines=excluded.baselines, reviewed_through_ordinal=excluded.reviewed_through_ordinal, open_reviews=excluded.open_reviews, pending_forward=excluded.pending_forward, child_session_id=excluded.child_session_id, push_findings=excluded.push_findings, pending_followup=0, forward_attempts=excluded.forward_attempts, declined_findings=excluded.declined_findings`,
+		"session-chain")
+	dtEqual(t, dtMust(turnReviewStateIn(database, "session-chain")).ReviewChains, state.ReviewChains)
+}
+
 // Revision 145 moves a session's open review and findings record into lists.
 // A store an older build left with a restored review group, a findings record
 // and an interrupted marker must keep all three, with the marker still
@@ -186,6 +201,7 @@ func TestReviewStateMigrationMovesTheOpenReviewAndFindingsIntoLists(t *testing.T
 	restorePre145ReviewColumns(t, connection)
 	restoreGithubV166Schema(t, connection)
 	restorePre153TranscriptLayout(t, connection)
+	restorePre185MaterializedSessions(t, connection)
 	dtExec(t, connection, `DELETE FROM schema_migrations WHERE version >= 145;
              UPDATE schema_compatibility SET minimum_compatible_version = 144 WHERE singleton = 1;
              PRAGMA user_version = 144;`)
@@ -494,7 +510,7 @@ func TestAProjectionPagePersistsTheTurnOutcomeAndTheQueueAcceptanceOrdinal(t *te
 			AcceptedOrdinal: dtPtr(uint64(3)),
 		}},
 	}
-	dtMust(applyProjectionEventTo(database, "session-1", 1, core.RelayEventGenesisDigest, EventDigest(1), &started))
+	dtMust(applyProjectionEventTest(database, "session-1", 1, core.RelayEventGenesisDigest, EventDigest(1), &started))
 
 	reloaded := dtMust(LoadMaterializedSessionFrom(database, "session-1"))
 	dtTrue(t, reloaded.ActiveTurn != nil)
@@ -518,7 +534,7 @@ func TestAProjectionPagePersistsTheTurnOutcomeAndTheQueueAcceptanceOrdinal(t *te
 			Outcome:           core.TurnOutcomeKindCompleted{StopReason: "EndTurn"},
 		},
 	}
-	dtMust(applyProjectionEventTo(database, "session-1", 2, EventDigest(1), EventDigest(2), &completed))
+	dtMust(applyProjectionEventTest(database, "session-1", 2, EventDigest(1), EventDigest(2), &completed))
 
 	turnState = dtMust(loadMaterializedTurnOutcomeFrom(database, "session-1"))
 	dtTrue(t, turnState != nil)

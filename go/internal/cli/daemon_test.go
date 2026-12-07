@@ -20,6 +20,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -27,6 +28,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -1001,26 +1003,10 @@ func TestSessionIndicatorsAcceptEachMarkerAndWorkerAncestor(t *testing.T) {
 	}
 }
 
-func TestFallbackWaitsForTheInstanceStoreOwnerAfterItsWaiterExits(t *testing.T) {
-	if rerunInIsolatedChild(t, "MJ_TEST_FALLBACK_STORE_OWNER") {
-		return
-	}
-	owner, err := controller.ControllerStoreGuardAcquire()
-	check(t, err)
-	launched := &launchedDaemon{pid: 0, logOffset: 0, container: nil, serviceUnit: nil, racingOwner: true}
-	if !launched.isAlive(context.Background()) {
-		t.Fatal("the store owner keeps a racing launch alive")
-	}
-	owner.Drop()
-	if launched.isAlive(context.Background()) {
-		t.Fatal("a racing launch without the store owner is gone")
-	}
-}
-
 // hostDaemonCommand is Rust's test-only host_daemon_command: the host
 // daemon command with the scope this client would choose.
 func hostDaemonCommand(loginEnvironment map[string]string, found bool) (*exec.Cmd, error) {
-	return hostDaemonCommandWithScope(loginEnvironment, found, daemonScopeLauncher(loginEnvironment, found), systemdOomSupport{})
+	return hostDaemonCommandWithScope(loginEnvironment, found, daemonScopeLauncher(loginEnvironment, found), systemdOomSupport{}, nil)
 }
 
 func TestHostDaemonCommandRemovesSessionEnvironmentEvenFromLogin(t *testing.T) {
@@ -1445,5 +1431,850 @@ func waitForWebAccessWithTimeout(ctx context.Context, daemon *client.HttpDaemonC
 		default:
 			return nil, fmt.Errorf("unexpected web viewer access %s", access)
 		}
+	}
+}
+
+func TestFencedStoreProbeDoesNotWaitForTheFenceOwner(t *testing.T) {
+	if rerunInIsolatedChild(t, "MJ_TEST_BUSY_STORE_FENCE") {
+		return
+	}
+	fence, err := core.AcquireFileLockBlocking(core.CurrentDataLayout().DaemonStoreFenceLock())
+	check(t, err)
+	type probed struct {
+		free bool
+		err  error
+	}
+	result := make(chan probed, 1)
+	go func() {
+		free, err := fencedStoreIsFree()
+		result <- probed{free, err}
+	}()
+	select {
+	case probe := <-result:
+		dropFileLock(fence)
+		check(t, probe.err)
+		if probe.free {
+			t.Fatal("a store behind a held fence is not free")
+		}
+	case <-time.After(time.Second):
+		dropFileLock(fence)
+		t.Fatal("busy fence probe blocked")
+	}
+}
+
+func TestStoppingAnAbsentDaemonDoesNotCreateStoreIdentity(t *testing.T) {
+	if rerunInIsolatedChild(t, "MJ_TEST_STOP_ABSENT_IDENTITY") {
+		return
+	}
+	layout := core.CurrentDataLayout()
+	stopped, err := stopInstance(context.Background(), false)
+	check(t, err)
+	if stopped {
+		t.Fatal("stopping an absent daemon reported a stopped one")
+	}
+	if pathExists(layout.InstanceIdentity()) {
+		t.Fatal("the stop created the store identity")
+	}
+	if pathExists(layout.ControllerLock()) {
+		t.Fatal("the stop created the controller lock")
+	}
+}
+
+func TestFencedStoreProbeIgnoresCorruptIdentityAndObservesOwner(t *testing.T) {
+	if rerunInIsolatedChild(t, "MJ_TEST_PROBE_CORRUPT_IDENTITY") {
+		return
+	}
+	layout := core.CurrentDataLayout()
+	identity := layout.InstanceIdentity()
+	check(t, os.WriteFile(identity, []byte("invalid identity"), 0o644))
+	lock, err := os.Create(layout.ControllerLock())
+	check(t, err)
+	check(t, lock.Close())
+	free, err := fencedStoreIsFree()
+	check(t, err)
+	if !free {
+		t.Fatal("a store nobody holds is free")
+	}
+	stopped, err := stopInstance(context.Background(), false)
+	check(t, err)
+	if stopped {
+		t.Fatal("stopping an absent daemon reported a stopped one")
+	}
+	if content, err := os.ReadFile(identity); err != nil || string(content) != "invalid identity" {
+		t.Fatalf("identity %q, %v", content, err)
+	}
+
+	check(t, os.Remove(identity))
+	guard, err := controller.ControllerStoreGuardAcquire()
+	check(t, err)
+	check(t, os.WriteFile(identity, []byte("invalid identity"), 0o644))
+	free, err = fencedStoreIsFree()
+	check(t, err)
+	if free {
+		t.Fatal("a store its owner holds is not free")
+	}
+	guard.Drop()
+	free, err = fencedStoreIsFree()
+	check(t, err)
+	if !free {
+		t.Fatal("a released store is free")
+	}
+	if content, err := os.ReadFile(identity); err != nil || string(content) != "invalid identity" {
+		t.Fatalf("identity %q, %v", content, err)
+	}
+}
+
+func TestExitWaiterLockWaitObservesCallerCancellation(t *testing.T) {
+	if rerunInIsolatedChild(t, "MJ_TEST_CANCEL_EXIT_WAITER") {
+		return
+	}
+	layout := core.CurrentDataLayout()
+	check(t, os.MkdirAll(layout.DaemonLaunchesDir(), 0o755))
+	id := strings.Repeat("b", 64)
+	waiter, err := core.AcquireFileLockBlocking(layout.DaemonLaunchWaiterLock(id))
+	check(t, err)
+	defer dropFileLock(waiter)
+	cancelled := &atomic.Bool{}
+	result := make(chan error, 1)
+	go func() { result <- waitForExitWaiter(context.Background(), id, cancelled) }()
+	select {
+	case err := <-result:
+		t.Fatalf("the wait ended before the waiter did: %v", err)
+	case <-time.After(200 * time.Millisecond):
+	}
+	cancelled.Store(true)
+	select {
+	case err := <-result:
+		if err == nil {
+			t.Fatal("a cancelled wait reported the waiter finished")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("waiter did not observe cancellation")
+	}
+}
+
+func TestQueuedStartupLockWaitObservesCallerCancellation(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "daemon-start.lock")
+	held, err := acquireStartGuard(context.Background(), path)
+	check(t, err)
+	cancelled := &atomic.Bool{}
+	waiting := make(chan error, 1)
+	go func() {
+		_, err := runCancellable(context.Background(), cancelled, func(ctx context.Context) (*daemonStartGuard, error) {
+			return acquireStartGuard(ctx, path)
+		})
+		waiting <- err
+	}()
+	select {
+	case err := <-waiting:
+		t.Fatalf("the queued wait ended while the lock was held: %v", err)
+	case <-time.After(200 * time.Millisecond):
+	}
+	cancelled.Store(true)
+	select {
+	case err := <-waiting:
+		if err == nil || !strings.Contains(err.Error(), "daemon restart cancelled") {
+			t.Fatalf("error = %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("startup lock wait did not observe cancellation")
+	}
+	held.release()
+	again, err := acquireStartGuard(context.Background(), path)
+	check(t, err)
+	again.release()
+}
+
+func TestCancelledRestartDoesNotContactOrLockTheDaemon(t *testing.T) {
+	if rerunInIsolatedChild(t, "MJ_TEST_CANCELLED_DAEMON_RESTART") {
+		return
+	}
+	check(t, os.WriteFile(core.ConfigPath(), []byte("version = 1\n"), 0o644))
+	listener, metadata := fakeDaemon(t, math.MaxUint32)
+	defer listener.Close()
+	writeMetadata(t, &metadata)
+	cancelled := &atomic.Bool{}
+	cancelled.Store(true)
+	_, err := restartDaemonCancellable(context.Background(), cancelled)
+	if err == nil || !strings.Contains(err.Error(), "daemon restart cancelled") {
+		t.Fatalf("error = %v", err)
+	}
+	if pathExists(core.CurrentDataLayout().DaemonStartLock()) {
+		t.Fatal("a cancelled restart locked the daemon")
+	}
+	expectNoConnection(t, listener, 100*time.Millisecond)
+}
+
+func TestRestartCancelledDuringPreparationDoesNotStartAbsentDaemon(t *testing.T) {
+	if rerunInIsolatedChild(t, "MJ_TEST_CANCEL_RESTART_PREPARATION") {
+		return
+	}
+	check(t, os.WriteFile(core.ConfigPath(), []byte("version = 1\n"), 0o644))
+	cancelled := &atomic.Bool{}
+	entered := make(chan struct{}, 1)
+	restarted := make(chan error, 1)
+	go func() {
+		_, err := restartDaemonCancellableWith(context.Background(), cancelled, func() (map[string]string, bool, error) {
+			entered <- struct{}{}
+			deadline := time.Now().Add(5 * time.Second)
+			for !cancelled.Load() {
+				if !time.Now().Before(deadline) {
+					return nil, false, errors.New("test did not cancel preparation")
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+			return nil, false, nil
+		})
+		restarted <- err
+	}()
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("restart did not enter preparation")
+	}
+	cancelled.Store(true)
+	select {
+	case err := <-restarted:
+		if err == nil || !strings.Contains(err.Error(), "daemon restart cancelled") {
+			t.Fatalf("error = %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("restart did not stop after cancellation")
+	}
+	layout := core.CurrentDataLayout()
+	if pathExists(layout.DaemonJSON()) {
+		t.Fatal("a cancelled restart published a daemon")
+	}
+	if pathExists(layout.DaemonLaunchesDir()) {
+		t.Fatal("a cancelled restart reached the launch preflight")
+	}
+}
+
+func TestRestartPreflightTimesOutWhenUnpublishedDaemonOwnsStore(t *testing.T) {
+	if rerunInIsolatedChild(t, "MJ_TEST_RESTART_PREFLIGHT_TIMEOUT") {
+		return
+	}
+	// The store-release deadline is 30 s; the bubble's clock moves past it
+	// whenever the restart is waiting, as a paused tokio clock would.
+	synctest.Test(t, func(t *testing.T) {
+		check(t, os.WriteFile(core.ConfigPath(), []byte("version = 1\n"), 0o644))
+		store, err := controller.ControllerStoreGuardAcquire()
+		check(t, err)
+		defer store.Drop()
+		started := time.Now()
+		ctx, cancel := context.WithTimeout(context.Background(), client.StopTimeout+10*time.Second)
+		defer cancel()
+		_, err = restartDaemonCancellableWith(ctx, &atomic.Bool{}, func() (map[string]string, bool, error) {
+			return nil, false, nil
+		})
+		if ctx.Err() != nil {
+			t.Fatal("preflight did not stop at the store-release deadline")
+		}
+		if time.Since(started) < client.StopTimeout {
+			t.Fatalf("stopped after %s", time.Since(started))
+		}
+		want := fmt.Sprintf("controller store is still owned by another process after %ds; daemon startup was not attempted",
+			int64(client.StopTimeout/time.Second))
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Fatalf("error = %v", err)
+		}
+		if pathExists(core.CurrentDataLayout().DaemonJSON()) {
+			t.Fatal("a refused preflight published a daemon")
+		}
+	})
+}
+
+func TestRestartCancelledWhileUnpublishedDaemonOwnsStoreDoesNotLaunch(t *testing.T) {
+	if rerunInIsolatedChild(t, "MJ_TEST_CANCEL_RESTART_PREFLIGHT") {
+		return
+	}
+	check(t, os.WriteFile(core.ConfigPath(), []byte("version = 1\n"), 0o644))
+	store, err := controller.ControllerStoreGuardAcquire()
+	check(t, err)
+	defer store.Drop()
+	cancelled := &atomic.Bool{}
+	restarted := make(chan error, 1)
+	go func() {
+		_, err := restartDaemonCancellableWith(context.Background(), cancelled, func() (map[string]string, bool, error) {
+			return nil, false, nil
+		})
+		restarted <- err
+	}()
+	layout := core.CurrentDataLayout()
+	deadline := time.Now().Add(5 * time.Second)
+	for !pathExists(layout.DaemonLaunchesDir()) {
+		if !time.Now().Before(deadline) {
+			t.Fatal("restart did not enter store preflight")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	select {
+	case err := <-restarted:
+		t.Fatalf("restart finished while the store was owned: %v", err)
+	default:
+	}
+	cancelled.Store(true)
+	select {
+	case err := <-restarted:
+		if err == nil || !strings.Contains(err.Error(), "daemon restart cancelled") {
+			t.Fatalf("error = %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("restart did not cancel its preflight")
+	}
+	if pathExists(layout.DaemonJSON()) {
+		t.Fatal("a cancelled restart published a daemon")
+	}
+	entries, err := os.ReadDir(layout.DaemonLaunchesDir())
+	check(t, err)
+	if len(entries) != 0 {
+		t.Fatalf("the preflight left %d launch files", len(entries))
+	}
+}
+
+func TestRestartCancelsWhenDaemonBecomesUnansweredDuringPreflight(t *testing.T) {
+	if rerunInIsolatedChild(t, "MJ_TEST_CANCEL_UNANSWERED_PREFLIGHT") {
+		return
+	}
+	check(t, os.WriteFile(core.ConfigPath(), []byte("version = 1\n"), 0o644))
+	store, err := controller.ControllerStoreGuardAcquire()
+	check(t, err)
+	defer store.Drop()
+	cancelled := &atomic.Bool{}
+	restarted := make(chan error, 1)
+	go func() {
+		_, err := restartDaemonCancellableWith(context.Background(), cancelled, func() (map[string]string, bool, error) {
+			return nil, false, nil
+		})
+		restarted <- err
+	}()
+	layout := core.CurrentDataLayout()
+	deadline := time.Now().Add(5 * time.Second)
+	for !pathExists(layout.DaemonLaunchesDir()) {
+		if !time.Now().Before(deadline) {
+			t.Fatal("restart did not enter store preflight")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	listener, metadata := fakeDaemon(t, uint32(os.Getpid()))
+	defer listener.Close()
+	writeMetadata(t, &metadata)
+	// A second Ping proves the first unanswered observation completed and
+	// preflight returned to the discovery loop.
+	tcp := listener.(*net.TCPListener)
+	for range 2 {
+		check(t, tcp.SetDeadline(time.Now().Add(5*time.Second)))
+		stream, err := tcp.Accept()
+		if err != nil {
+			t.Fatalf("restart did not probe the unpublished daemon: %v", err)
+		}
+		request, ok := readRequest(t, stream)
+		if !ok {
+			stream.Close()
+			return
+		}
+		if _, ping := request.Action.(client.DaemonActionPing); !ping {
+			t.Fatalf("expected Ping, got %#v", request.Action)
+		}
+		stream.Close()
+	}
+	select {
+	case err := <-restarted:
+		t.Fatalf("restart finished while the daemon did not answer: %v", err)
+	default:
+	}
+	cancelled.Store(true)
+	select {
+	case err := <-restarted:
+		if err == nil || !strings.Contains(err.Error(), "daemon restart cancelled") {
+			t.Fatalf("error = %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("restart did not cancel its unanswered-daemon wait")
+	}
+	entries, err := os.ReadDir(layout.DaemonLaunchesDir())
+	check(t, err)
+	if len(entries) != 0 {
+		t.Fatalf("the preflight left %d launch files", len(entries))
+	}
+}
+
+func TestStopCancelsPendingLaunchIdentityWithoutSendingStop(t *testing.T) {
+	listener, metadata := fakeDaemon(t, uint32(os.Getpid()))
+	defer listener.Close()
+	cancelled := &atomic.Bool{}
+	type stopped struct {
+		stopped bool
+		err     error
+	}
+	result := make(chan stopped, 1)
+	go func() {
+		done, err := stopDaemon(context.Background(), startLockAlreadyHeld(), &metadata, stopFallbackRestart, cancelled)
+		result <- stopped{done, err}
+	}()
+	tcp := listener.(*net.TCPListener)
+	check(t, tcp.SetDeadline(time.Now().Add(time.Second)))
+	stream, err := tcp.Accept()
+	check(t, err)
+	defer stream.Close()
+	request, ok := readRequest(t, stream)
+	if !ok {
+		return
+	}
+	if _, identity := request.Action.(client.DaemonActionLaunchIdentity); !identity {
+		t.Fatalf("expected LaunchIdentity, got %#v", request.Action)
+	}
+	cancelled.Store(true)
+	select {
+	case stop := <-result:
+		if stop.err == nil || !strings.Contains(stop.err.Error(), "daemon restart cancelled") {
+			t.Fatalf("error = %v", stop.err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("stop did not cancel promptly")
+	}
+	expectNoConnection(t, listener, 500*time.Millisecond)
+}
+
+func TestStopPreservesFailureWhenDaemonStillRunning(t *testing.T) {
+	if rerunInIsolatedChild(t, "MJ_TEST_STOP_PRESERVES_FAILURE") {
+		return
+	}
+	layout := core.CurrentDataLayout()
+	check(t, os.WriteFile(filepath.Join(layout.Root(), "daemon-run"), []byte("read line\n"), 0o644))
+	check(t, os.WriteFile(layout.InstanceIdentity(), []byte("invalid identity"), 0o644))
+	child := exec.Command("sh", "daemon-run")
+	child.Dir = layout.Root()
+	stdin, err := child.StdinPipe()
+	check(t, err)
+	check(t, child.Start())
+	defer func() {
+		_ = child.Process.Kill()
+		_ = stdin.Close()
+		_ = child.Wait()
+	}()
+	pid := uint32(child.Process.Pid)
+	listener, metadata := fakeDaemon(t, pid)
+	defer listener.Close()
+	wait := runBeside(t, func() {
+		stream, err := listener.Accept()
+		if err != nil {
+			t.Errorf("accept: %v", err)
+			return
+		}
+		request, ok := readRequest(t, stream)
+		if !ok {
+			stream.Close()
+			return
+		}
+		if _, identity := request.Action.(client.DaemonActionLaunchIdentity); !identity {
+			t.Errorf("expected LaunchIdentity, got %#v", request.Action)
+		}
+		answer(t, stream, request, client.DaemonOk[client.DaemonReply](client.DaemonReplyLaunchIdentity{}))
+		stream.Close()
+		stream, err = listener.Accept()
+		if err != nil {
+			t.Errorf("accept: %v", err)
+			return
+		}
+		defer stream.Close()
+		request, ok = readRequest(t, stream)
+		if !ok {
+			return
+		}
+		if _, stop := request.Action.(client.DaemonActionStop); !stop {
+			t.Errorf("expected Stop, got %#v", request.Action)
+		}
+		answer(t, stream, request, client.DaemonErr[client.DaemonReply]("test stop refusal"))
+	})
+	_, err = stopDaemon(context.Background(), startLockAlreadyHeld(), &metadata, stopFallbackRestart, nil)
+	if err == nil {
+		t.Fatal("a daemon that refused the stop and still runs stopped")
+	}
+	message := err.Error()
+	if !strings.Contains(message, fmt.Sprintf("daemon process %d is still running", pid)) {
+		t.Fatalf("%s", message)
+	}
+	if !strings.Contains(message, "test stop refusal") {
+		t.Fatalf("%s", message)
+	}
+	wait(10 * time.Second)
+}
+
+func TestStopWaitsForIdentifiedWaiterWhenDaemonExitsBeforeStop(t *testing.T) {
+	if rerunInIsolatedChild(t, "MJ_TEST_EXITED_DAEMON_WAITER") {
+		return
+	}
+	id := strings.Repeat("a", 64)
+	layout := core.CurrentDataLayout()
+	check(t, os.MkdirAll(layout.DaemonLaunchesDir(), 0o755))
+	waiter, err := core.AcquireFileLockBlocking(layout.DaemonLaunchWaiterLock(id))
+	check(t, err)
+	listener, metadata := fakeDaemon(t, math.MaxUint32)
+	served := make(chan struct{})
+	wait := runBeside(t, func() {
+		defer close(served)
+		stream, err := listener.Accept()
+		if err != nil {
+			t.Errorf("accept: %v", err)
+			return
+		}
+		defer stream.Close()
+		request, ok := readRequest(t, stream)
+		if !ok {
+			return
+		}
+		if _, identity := request.Action.(client.DaemonActionLaunchIdentity); !identity {
+			t.Errorf("expected LaunchIdentity, got %#v", request.Action)
+		}
+		listener.Close()
+		answer(t, stream, request, client.DaemonOk[client.DaemonReply](client.DaemonReplyLaunchIdentity{ID: &id}))
+	})
+	type stopped struct {
+		stopped bool
+		err     error
+	}
+	result := make(chan stopped, 1)
+	go func() {
+		done, err := stopDaemon(context.Background(), startLockAlreadyHeld(), &metadata, stopFallbackGraceful, nil)
+		result <- stopped{done, err}
+	}()
+	select {
+	case stop := <-result:
+		t.Fatalf("stop returned before the launch reply: %+v", stop)
+	case <-served:
+	}
+	wait(10 * time.Second)
+	select {
+	case stop := <-result:
+		t.Fatalf("stop returned while the waiter was alive: %+v", stop)
+	case <-time.After(200 * time.Millisecond):
+	}
+	dropFileLock(waiter)
+	select {
+	case stop := <-result:
+		check(t, stop.err)
+		if stop.stopped {
+			t.Fatal("a daemon that had already exited was reported as stopped")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("stop did not finish once the waiter ended")
+	}
+}
+
+// Hard-won: an isolated reliability daemon discovered the user's real profiles.
+func TestIsolatedDaemonEnvironmentDoesNotDiscoverAccountHomes(t *testing.T) {
+	const child = "MJ_TEST_ISOLATED_DISCOVERY"
+	if _, ok := os.LookupEnv(child); ok {
+		_, found, err := hostDaemonLoginEnvironment()
+		check(t, err)
+		if found {
+			t.Fatal("an isolated client restored the account's login environment")
+		}
+		// Rust also checks that mj_setup::setup::discover_profiles lists
+		// only profiles under this HOME, which needs mj-setup (not yet
+		// ported).
+		return
+	}
+	if restoreDaemonLogin(false, true, func() bool { return true }) {
+		t.Fatal("an isolated client without markers restored the login")
+	}
+	if !restoreDaemonLogin(true, true, func() bool { return true }) {
+		t.Fatal("a session marker restores the login even when isolated")
+	}
+	if !restoreDaemonLogin(false, false, func() bool { return true }) {
+		t.Fatal("a session client restores the login")
+	}
+	directory := t.TempDir()
+	home := filepath.Join(directory, "home")
+	check(t, os.MkdirAll(filepath.Join(home, ".claude"), 0o755))
+	check(t, os.MkdirAll(filepath.Join(directory, "data"), 0o755))
+	executable, err := os.Executable()
+	check(t, err)
+	command := exec.Command(executable, "-test.run=^"+t.Name()+"$", "-test.count=1")
+	command.Env = []string{
+		"HOME=" + home,
+		"PATH=" + directory,
+		"MJ_CONFIG_DIR=" + filepath.Join(directory, "config"),
+		"MJ_DATA_DIR=" + filepath.Join(directory, "data"),
+		child + "=1",
+	}
+	output, err := core.RunWithInput(command, nil)
+	check(t, err)
+	if !output.Status.Success() {
+		t.Fatalf("%s\n%s", output.Stdout, output.Stderr)
+	}
+}
+
+func TestLaunchOutputExcludesReusedPidLogsButPreservesExitAndStderr(t *testing.T) {
+	directory := t.TempDir()
+	logs := filepath.Join(directory, "logs")
+	check(t, os.Mkdir(logs, 0o755))
+	stderr := filepath.Join(directory, "daemon.log")
+	check(t, os.WriteFile(stderr, []byte("detached stderr"), 0o644))
+	id := strings.Repeat("c", 64)
+	code := int32(3)
+	record := core.DaemonExitRecord{
+		Schema:    core.DaemonExitSchema,
+		Pid:       42,
+		LaunchID:  &id,
+		ExitedAt:  "",
+		ExitCode:  &code,
+		WaiterPid: nil,
+	}
+	_, err := core.WriteDaemonExitRecord(core.DaemonExitsDir(directory), &record)
+	check(t, err)
+	old := filepath.Join(logs, "mj-daemon-20260930T000000.122Z-42.log")
+	same := filepath.Join(logs, "mj-daemon-20260930T000000.123Z-42.log")
+	future := filepath.Join(logs, "mj-daemon-20260930T000005.000Z-42.log")
+	for _, path := range []string{old, same, future} {
+		check(t, os.WriteFile(path, []byte("unrelated old daemon"), 0o644))
+	}
+	prior := client.ExistingDaemonLogNames(directory)
+	delete(prior, filepath.Base(old))
+	startedAt, err := time.Parse(time.RFC3339Nano, "2026-09-30T00:00:00.123456Z")
+	check(t, err)
+	launched := &launchedDaemon{
+		pid:               0,
+		logOffset:         0,
+		container:         nil,
+		serviceUnit:       nil,
+		servicePIDUnknown: true,
+		launchID:          &id,
+		startedAt:         &startedAt,
+		priorDaemonLogs:   prior,
+	}
+	path, output := launched.outputSinceLaunch(context.Background(), stderr)
+	if path != stderr {
+		t.Fatalf("path = %q", path)
+	}
+	if !strings.Contains(output, "detached stderr") || !strings.Contains(output, "exited with status 3") {
+		t.Fatalf("output = %q", output)
+	}
+	if strings.Contains(output, "unrelated old daemon") {
+		t.Fatalf("output = %q", output)
+	}
+	current := filepath.Join(logs, "mj-daemon-20260930T000000.124Z-42.log")
+	check(t, os.WriteFile(current, []byte("current daemon diagnostics"), 0o644))
+	path, output = launched.outputSinceLaunch(context.Background(), stderr)
+	if path != current {
+		t.Fatalf("path = %q", path)
+	}
+	if !strings.Contains(output, "current daemon diagnostics") || !strings.Contains(output, "detached stderr") ||
+		!strings.Contains(output, "exited with status 3") {
+		t.Fatalf("output = %q", output)
+	}
+	if strings.Contains(output, "unrelated old daemon") {
+		t.Fatalf("output = %q", output)
+	}
+}
+
+func TestUnknownWaiterPidUsesOnlyMatchingLaunchSidecarLog(t *testing.T) {
+	directory := t.TempDir()
+	layout := core.DataLayoutAt(directory)
+	check(t, os.Mkdir(layout.LogsDir(), 0o755))
+	stderr := filepath.Join(directory, "daemon.log")
+	check(t, os.WriteFile(stderr, []byte("detached stderr"), 0o644))
+	named := filepath.Join(layout.LogsDir(), "mj-daemon-20260930T000000.000Z-42.log")
+	check(t, os.WriteFile(named, []byte("matching daemon trace"), 0o644))
+	check(t, os.WriteFile(filepath.Join(layout.LogsDir(), "mj-daemon-20260930T000001.000Z-43.log"), []byte("unrelated trace"), 0o644))
+	id := strings.Repeat("a", 64)
+	namedFile := filepath.Base(named)
+	sidecar := core.DaemonLaunch{Pid: 42, LaunchID: id, LogFile: &namedFile}
+	writeSidecar := func() {
+		t.Helper()
+		body, err := json.Marshal(sidecar)
+		check(t, err)
+		check(t, os.WriteFile(layout.DaemonLaunchSidecar(), body, 0o644))
+	}
+	writeSidecar()
+	launched := &launchedDaemon{
+		pid:               0,
+		logOffset:         0,
+		container:         nil,
+		serviceUnit:       nil,
+		servicePIDUnknown: true,
+		launchID:          &id,
+		startedAt:         nil,
+		priorDaemonLogs:   map[string]struct{}{},
+	}
+	path, output := launched.outputSinceLaunch(context.Background(), stderr)
+	if path != named {
+		t.Fatalf("path = %q", path)
+	}
+	if !strings.Contains(output, "matching daemon trace") || !strings.Contains(output, "detached stderr") {
+		t.Fatalf("output = %q", output)
+	}
+	if strings.Contains(output, "unrelated trace") {
+		t.Fatalf("output = %q", output)
+	}
+
+	diagnostics := func() (*string, *core.DaemonExitRecord) {
+		t.Helper()
+		log, exit, err := launchDiagnostics(directory, &id, 0, nil, map[string]struct{}{})
+		check(t, err)
+		return log, exit
+	}
+	other := strings.Repeat("b", 64)
+	sidecar.LaunchID = other
+	writeSidecar()
+	if log, exit := diagnostics(); log != nil || exit != nil {
+		t.Fatalf("a sidecar of another launch matched: %v, %v", log, exit)
+	}
+
+	sidecar.LaunchID = id
+	missing := "mj-daemon-20260930T000002.000Z-42.log"
+	sidecar.LogFile = &missing
+	writeSidecar()
+	if log, exit := diagnostics(); log != nil || exit != nil {
+		t.Fatalf("a sidecar naming a missing log matched: %v, %v", log, exit)
+	}
+
+	sidecar.LogFile = nil
+	writeSidecar()
+	if log, exit := diagnostics(); log == nil || *log != named || exit != nil {
+		t.Fatalf("a sidecar without a log name: %v, %v", log, exit)
+	}
+	code := int32(3)
+	exit := core.DaemonExitRecord{
+		Schema:   core.DaemonExitSchema,
+		Pid:      42,
+		LaunchID: &id,
+		ExitedAt: "",
+		ExitCode: &code,
+	}
+	_, err := core.WriteDaemonExitRecord(layout.DaemonExitsDir(), &exit)
+	check(t, err)
+	_, recorded := diagnostics()
+	if recorded == nil || !reflect.DeepEqual(*recorded, exit) {
+		t.Fatalf("recorded = %+v, want %+v", recorded, exit)
+	}
+}
+
+func TestUnknownWaiterPidUsesItsLaunchExitRecordAndDaemonLog(t *testing.T) {
+	directory := t.TempDir()
+	logs := filepath.Join(directory, "logs")
+	check(t, os.Mkdir(logs, 0o755))
+	stderr := filepath.Join(directory, "daemon.log")
+	check(t, os.WriteFile(stderr, nil, 0o644))
+	diagnostics := filepath.Join(logs, "mj-daemon-20260930T000000.000Z-42.log")
+	check(t, os.WriteFile(diagnostics, []byte("daemon startup failed"), 0o644))
+	id := strings.Repeat("a", 64)
+	waiterPID, code := uint32(77), int32(3)
+	record := core.DaemonExitRecord{
+		Schema:    core.DaemonExitSchema,
+		Pid:       42,
+		WaiterPid: &waiterPID,
+		LaunchID:  &id,
+		ExitedAt:  "",
+		ExitCode:  &code,
+	}
+	recordPath, err := core.WriteDaemonExitRecord(core.DaemonExitsDir(directory), &record)
+	check(t, err)
+	launched := &launchedDaemon{
+		pid:               0,
+		logOffset:         0,
+		container:         nil,
+		serviceUnit:       nil,
+		servicePIDUnknown: true,
+		startedAt:         nil,
+		priorDaemonLogs:   map[string]struct{}{},
+		launchID:          &id,
+	}
+	path, output := launched.outputSinceLaunch(context.Background(), stderr)
+	if path != diagnostics {
+		t.Fatalf("path = %q", path)
+	}
+	if !strings.Contains(output, "daemon startup failed") || !strings.Contains(output, "exited with status 3") {
+		t.Fatalf("output = %q", output)
+	}
+
+	// A scope launcher may have a different PID from the named daemon log.
+	named := filepath.Join(logs, "mj-daemon-20260930T000000.000Z-99.log")
+	check(t, os.WriteFile(named, []byte("named daemon log"), 0o644))
+	namedFile := filepath.Base(named)
+	record.LogFile = &namedFile
+	body, err := json.Marshal(record)
+	check(t, err)
+	check(t, os.WriteFile(recordPath, body, 0o644))
+	path, output = launched.outputSinceLaunch(context.Background(), stderr)
+	if path != named {
+		t.Fatalf("path = %q", path)
+	}
+	if !strings.Contains(output, "named daemon log") || !strings.Contains(output, "exited with status 3") {
+		t.Fatalf("output = %q", output)
+	}
+
+	other := strings.Repeat("b", 64)
+	record.LaunchID = &other
+	body, err = json.Marshal(record)
+	check(t, err)
+	check(t, os.WriteFile(recordPath, body, 0o644))
+	log, exit, err := launchDiagnostics(directory, &id, 0, nil, map[string]struct{}{})
+	check(t, err)
+	if log != nil || exit != nil {
+		t.Fatalf("an exit record of another launch matched: %v, %v", log, exit)
+	}
+}
+
+func TestLegacyExitDiagnosticsUseTheNamedLog(t *testing.T) {
+	directory := t.TempDir()
+	logs := filepath.Join(directory, "logs")
+	check(t, os.Mkdir(logs, 0o755))
+	actual := filepath.Join(logs, "mj-daemon-20260930T000000.000Z-42.log")
+	other := filepath.Join(logs, "mj-daemon-20260930T000001.000Z-42.log")
+	check(t, os.WriteFile(actual, []byte("actual"), 0o644))
+	check(t, os.WriteFile(other, []byte("other"), 0o644))
+	waiterPID, code := uint32(math.MaxUint32), int32(3)
+	actualFile := filepath.Base(actual)
+	record := core.DaemonExitRecord{
+		Schema:    core.DaemonExitSchema,
+		Pid:       42,
+		WaiterPid: &waiterPID,
+		LogFile:   &actualFile,
+		ExitedAt:  "",
+		ExitCode:  &code,
+	}
+	_, err := core.WriteDaemonExitRecord(core.DaemonExitsDir(directory), &record)
+	check(t, err)
+	log, exit, err := launchDiagnostics(directory, nil, math.MaxUint32, nil, map[string]struct{}{})
+	check(t, err)
+	if log == nil || *log != actual || exit == nil || !reflect.DeepEqual(*exit, record) {
+		t.Fatalf("diagnostics = %v, %+v", log, exit)
+	}
+}
+
+func TestLaunchDiagnosticsDoesNotMatchOldRecordsOrLogsByReusedWaiterPid(t *testing.T) {
+	directory := t.TempDir()
+	logs := filepath.Join(directory, "logs")
+	check(t, os.Mkdir(logs, 0o755))
+	pid := uint32(math.MaxUint32)
+	oldLog := filepath.Join(logs, fmt.Sprintf("mj-daemon-20260930T000000.000Z-%d.log", pid))
+	check(t, os.WriteFile(oldLog, []byte("old daemon"), 0o644))
+	exitDir := core.DaemonExitsDir(directory)
+	code := int32(3)
+	record := core.DaemonExitRecord{
+		Schema:    core.DaemonExitSchema,
+		Pid:       42,
+		WaiterPid: &pid,
+		ExitedAt:  "",
+		ExitCode:  &code,
+	}
+	_, err := core.WriteDaemonExitRecord(exitDir, &record)
+	check(t, err)
+	launch := strings.Repeat("a", 64)
+	record.LaunchID = &launch
+	_, err = core.WriteDaemonExitRecord(exitDir, &record)
+	check(t, err)
+	unrelated := strings.Repeat("b", 64)
+	log, exit, err := launchDiagnostics(directory, &unrelated, pid, nil, map[string]struct{}{})
+	check(t, err)
+	if log != nil || exit != nil {
+		t.Fatalf("a launch matched an old record or log by a reused PID: %v, %v", log, exit)
+	}
+	log, exit, err = launchDiagnostics(directory, nil, pid, nil, map[string]struct{}{})
+	check(t, err)
+	if log == nil || *log != oldLog || exit != nil {
+		t.Fatalf("a legacy launch: %v, %v", log, exit)
 	}
 }

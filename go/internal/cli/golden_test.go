@@ -152,7 +152,7 @@ func TestGoldenFailedCommandsReportTheirErrorsAsTheRustBuild(t *testing.T) {
 			parsed, err := parseCommandLine(test.args)
 			check(t, err)
 			var stderr bytes.Buffer
-			result := runCommand(context.Background(), parsed.command, parsed.workspace, parsed.noSplash)
+			result := runCommand(context.Background(), parsed.command, parsed.workspace, parsed.noSplash, nil)
 			if code := reportError(&stderr, result); code != 1 {
 				t.Fatalf("exit %d: %s", code, stderr.String())
 			}

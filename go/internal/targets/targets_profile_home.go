@@ -17,7 +17,7 @@ func TargetProfileHome(locator *core.TargetsTargetLocator, sessionID string, pro
 func TargetProfileHomeForKind(locator *core.TargetsTargetLocator, sessionID string, kind core.HarnessKind) string {
 	root := removableProfileRootForKind(locator, sessionID, kind)
 	if kind.NestedHome() {
-		return core.Text(core.Join(root, kind.ID()))
+		return core.Text(core.Join(root, kind.ProductLeaf()))
 	}
 	return root
 }

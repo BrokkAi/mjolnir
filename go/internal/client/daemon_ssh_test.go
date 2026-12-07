@@ -15,6 +15,7 @@ import (
 	"os"
 	"os/exec"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -303,7 +304,41 @@ func TestRealSshEndpointDiscovery(t *testing.T) {
 	}
 	placement, err := core.DaemonConfigLoadPlacement(path)
 	must(err)
+	overridePath := os.Getenv("MJ_SSH_ENDPOINT_OVERRIDE")
+	if overridePath == "" {
+		t.Fatal("MJ_SSH_ENDPOINT_OVERRIDE is not set")
+	}
+	must(os.WriteFile(overridePath, []byte(`{"build_version":"0.0.1"}`), 0o644))
 	instance := "ssh-discovery-e2e"
+	started, err := Open(ctx, placement, &instance, DiscoveryIntentStart, nil)
+	must(err)
+	provenClient, err := daemonClientConnectProven(ctx, started.Metadata())
+	must(err)
+	_, err = provenClient.Identity(ctx)
+	must(err)
+	must(started.Terminate(ctx))
+	for _, mismatch := range []struct {
+		protocol uint32
+		expected string
+	}{
+		{ProtocolVersion - 1, "update mj on 127.0.0.1 through its own installation"},
+		{ProtocolVersion + 1, "update this client"},
+	} {
+		must(os.WriteFile(overridePath, fmt.Appendf(nil, `{"protocol_version":%d,"build_version":"0.0.1"}`, mismatch.protocol), 0o644))
+		_, err := Open(ctx, placement, &instance, DiscoveryIntentExisting, nil)
+		if err == nil {
+			t.Fatal("mismatched protocol accepted")
+		}
+		message := err.Error()
+		if !strings.Contains(message, mismatch.expected) {
+			t.Fatal(message)
+		}
+		if !strings.Contains(message, "0.0.1") || !strings.Contains(message, strconv.FormatUint(uint64(mismatch.protocol), 10)) ||
+			!strings.Contains(message, strconv.FormatUint(uint64(ProtocolVersion), 10)) {
+			t.Fatal(message)
+		}
+	}
+	must(os.Remove(overridePath))
 	connectorPlacement := placement
 	connectorPlacement.Instance = &instance
 	connector := daemonConnectorForPlacement(connectorPlacement)
@@ -432,7 +467,7 @@ func TestRealSshEndpointDiscovery(t *testing.T) {
 		t.Fatal("a missing remote command was discovered")
 	}
 	message := err.Error()
-	if !strings.Contains(message, "[daemon] remote_command") || !strings.Contains(message, "scripts/install.sh") {
+	if !strings.Contains(message, "[daemon] remote_command") || !strings.Contains(message, "installation channel") {
 		t.Fatal(message)
 	}
 }

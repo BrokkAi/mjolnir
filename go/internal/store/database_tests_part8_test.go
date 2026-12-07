@@ -35,7 +35,7 @@ func dtApplyEach(t testing.TB, database string, mutations []core.MaterializedSes
 	t.Helper()
 	for index := range mutations {
 		ordinal := uint64(index) + 1
-		dtMust(applyProjectionEventTo(database, "session-1", ordinal, dtPreviousDigest(ordinal), EventDigest(ordinal), &mutations[index]))
+		dtMust(applyProjectionEventTest(database, "session-1", ordinal, dtPreviousDigest(ordinal), EventDigest(ordinal), &mutations[index]))
 	}
 }
 
@@ -321,7 +321,7 @@ func TestFilteredTranscriptPagesIncludeTiesAndAdvanceAcrossGaps(t *testing.T) {
 	path := dtDatabase(t, "hel.sqlite3")
 	record := session("session-1", "project-1")
 	dtOK(t, SaveSessionTo(path, &record))
-	dtMust(applyProjectionPageTo(path, "session-1", func(page *ProjectionPage) (struct{}, error) {
+	dtMust(applyProjectionPageTest(path, "session-1", func(page *ProjectionPage) (struct{}, error) {
 		for ordinal := uint64(1); ordinal <= 6; ordinal++ {
 			mutation := agentMessageMutation(ordinal)
 			if ordinal%2 == 1 {
@@ -441,7 +441,7 @@ func TestFinishedTranscriptCursorAdvancesAcrossNonAgentRows(t *testing.T) {
 	record := session("session-1", "project-1")
 	dtOK(t, SaveSessionTo(path, &record))
 
-	dtMust(applyProjectionPageTo(path, "session-1", func(page *ProjectionPage) (struct{}, error) {
+	dtMust(applyProjectionPageTest(path, "session-1", func(page *ProjectionPage) (struct{}, error) {
 		for ordinal := uint64(1); ordinal <= 3; ordinal++ {
 			mutation := agentMessageMutation(ordinal)
 			dtEditUpsert(&mutation, 0, func(item *core.TranscriptItem) {

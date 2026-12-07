@@ -732,6 +732,14 @@ func FailUnavailableStartupGroups(sessionID, err string) error {
 	return failure
 }
 
+// hasPendingStartupDeliveryWith reads only the first unfinished step using
+// the pending-session index.
+func hasPendingStartupDeliveryWith(connection Queryer, sessionID string) (bool, error) {
+	var pending bool
+	err := connection.QueryRow("SELECT EXISTS(SELECT 1 FROM startup_steps WHERE session_id=?1 AND phase IN ('pending','delivering','accepted','cancelling','rejecting'))", sessionID).Scan(&pending)
+	return pending, err
+}
+
 // NextStartupDelivery reads only the first unfinished step using the
 // pending-session index.
 func NextStartupDelivery(sessionID string) (*StartupDelivery, error) {

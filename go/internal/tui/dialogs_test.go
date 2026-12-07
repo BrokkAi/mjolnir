@@ -154,7 +154,8 @@ func dialogsDebugConsent(consent core.SuspendConsent) string {
 		}
 	}
 	return fmt.Sprintf(
-		"SuspendConsent { discard_untracked: %s, abort_operations: %s, without_checkpoint: %t, confirm_no_checkpoint: %t, history_only: %t }",
+		"SuspendConsent { interrupt: %t, discard_untracked: %s, abort_operations: %s, without_checkpoint: %t, confirm_no_checkpoint: %t, history_only: %t }",
+		consent.Interrupt,
 		kind(consent.DiscardUntracked.Kind, consent.DiscardUntracked.Shown),
 		kind(consent.AbortOperations.Kind, consent.AbortOperations.Shown),
 		consent.WithoutCheckpoint,
@@ -1079,6 +1080,7 @@ func TestGoldenDashboardDialogs(t *testing.T) {
 	}
 
 	targets := dashboardWithSession(runningSession())
+	targets.CycleFocus(false)
 	targets.CycleFocus(false)
 	targets.CycleFocus(false)
 	targets.CycleFocus(false)
@@ -2358,14 +2360,16 @@ func TestSuspendSafeFixEntersPendingStateAndRefreshRequiresConfirmation(t *testi
 		}
 		return suspend
 	}
-	if suspend := pending(); !suspend.ResolvingBlockers || suspend.Preflight != nil {
+	if suspend := pending(); !suspend.ResolvingBlockers || suspend.ConfirmingHistoryOnly ||
+		suspend.ConfirmingDiscardAllUntracked || suspend.Preflight != nil {
 		t.Fatalf("%+v", suspend)
 	}
 	action = dashboard.ApplySuspendPreflight(requestID, core.SuspendPreflight{SessionID: "session-1"})
 	if !reflect.DeepEqual(action, DashboardAction(DashboardActionNone{})) {
 		t.Fatalf("%#v", action)
 	}
-	if suspend := pending(); suspend.ResolvingBlockers || suspend.Preflight == nil {
+	if suspend := pending(); suspend.ResolvingBlockers || suspend.ConfirmingHistoryOnly ||
+		suspend.ConfirmingDiscardAllUntracked || suspend.Preflight == nil {
 		t.Fatalf("%+v", suspend)
 	}
 	confirm, ok := dashboard.mode.(ModeConfirm)
@@ -2799,5 +2803,143 @@ func TestUsageDryForecastAtASafePaceIsStyledAsAWarning(t *testing.T) {
 	position := point(bufferLines(terminal.buffer), "dry in")
 	if got, want := chat.CellStyle(terminal.buffer.CellAt(position.X, position.Y)).Fg, chat.ThemePalette().Warning; got != want {
 		t.Fatalf("dry forecast foreground %v, want %v", got, want)
+	}
+}
+
+// Hard-won: #1765: retrying an interrupt refusal must preserve the user's consent.
+func TestSuspendInterruptConfirmationPreservesConsentAndShortcuts(t *testing.T) {
+	consent := core.SuspendConsent{
+		DiscardUntracked: core.UntrackedConsent{Kind: core.ConsentShown, Shown: []core.UntrackedItem{{
+			Kind:    core.UntrackedItemStash,
+			Commit:  "stash-commit",
+			Message: "untracked",
+		}}},
+		AbortOperations: core.OperationConsent{Kind: core.ConsentShown, Shown: []core.ShownOperation{{
+			Kind: core.GitOperationKindMerge,
+		}}},
+		HistoryOnly: true,
+	}
+	dashboard := dashboardWithSession(stoppedSession())
+	dashboard.ShowSuspendInterruptConfirmation("session-1", "pass --interrupt", consent)
+	terminal := newDialogsTerminal(120, 30)
+	terminal.draw(dashboard)
+	text := strings.Join(bufferLines(terminal.buffer), "")
+	for _, expected := range []string{"pass --interrupt", "Cancel", "Retry", "Interrupt & suspend"} {
+		if !strings.Contains(text, expected) {
+			t.Fatalf("%q missing from %s", expected, text)
+		}
+	}
+	if action := dashboard.HandleKey(key('c')); !reflect.DeepEqual(action, DashboardAction(DashboardActionNone{})) {
+		t.Fatalf("%#v", action)
+	}
+	if _, ok := dashboard.mode.(ModeDashboard); !ok {
+		t.Fatalf("mode %#v", dashboard.mode)
+	}
+	dashboard.ShowSuspendInterruptConfirmation("session-1", "pass --interrupt", consent)
+	if action := dashboard.HandleKey(key('r')); !reflect.DeepEqual(action, DashboardAction(DashboardActionSuspend{
+		SessionID: "session-1",
+		Consent:   consent,
+	})) {
+		t.Fatalf("%#v", action)
+	}
+	dashboard.ShowSuspendInterruptConfirmation("session-1", "pass --interrupt", consent)
+	interrupting := consent
+	interrupting.Interrupt = true
+	if action := dashboard.HandleKey(key('i')); !reflect.DeepEqual(action, DashboardAction(DashboardActionSuspend{
+		SessionID: "session-1",
+		Consent:   interrupting,
+	})) {
+		t.Fatalf("%#v", action)
+	}
+}
+
+// Hard-won: #1765: history-only confirmation leaves interrupt unset so active work prompts explicitly.
+func TestSuspendHistoryOnlyConfirmationRequiresExplicitInterrupt(t *testing.T) {
+	dashboard := dashboardWithSession(runningSession())
+	dialog := newConfirmDialog(ConfirmationSuspendSession{
+		SessionID:             "session-1",
+		RequestID:             1,
+		ChildWarningTitles:    []string{},
+		Preflight:             &core.SuspendPreflight{Interrupting: true},
+		CanPrompt:             true,
+		ConfirmingHistoryOnly: true,
+	})
+	dashboard.mode = ModeConfirm{&dialog}
+	dashboard.HandleKey(key(tea.KeyRight))
+	if action := dashboard.HandleKey(key(tea.KeyEnter)); !reflect.DeepEqual(action, DashboardAction(DashboardActionSuspend{
+		SessionID: "session-1",
+		Consent:   core.SuspendConsent{Interrupt: false, HistoryOnly: true},
+	})) {
+		t.Fatalf("%#v", action)
+	}
+}
+
+// Hard-won: #1765: unreadable untracked files need explicit discard-all consent.
+func TestSuspendUnreadableRequiresDiscardAllConfirmation(t *testing.T) {
+	operation := core.GitOperation{Kind: core.GitOperationKindMerge}
+	preflight := core.SuspendPreflight{
+		Untracked: []core.UntrackedPath{{
+			Path:     "secret",
+			Bytes:    0,
+			Identity: core.NewFileIdentity("unreadable:secret"),
+		}},
+		Operations:   []core.GitOperation{operation},
+		Interrupting: true,
+	}
+	dashboard := dashboardWithSession(runningSession())
+	dialog := newConfirmDialog(ConfirmationSuspendSession{
+		SessionID:          "session-1",
+		RequestID:          1,
+		ChildWarningTitles: []string{},
+		Preflight:          &preflight,
+		CanPrompt:          true,
+	})
+	dashboard.mode = ModeConfirm{&dialog}
+	if text := strings.Join(drawn(dashboard, 120, 30), " "); !strings.Contains(text, "contents cannot be verified") {
+		t.Fatal(text)
+	}
+	current := func() Confirmation {
+		t.Helper()
+		confirm, ok := dashboard.mode.(ModeConfirm)
+		if !ok {
+			t.Fatalf("mode %#v", dashboard.mode)
+		}
+		return confirm.confirmation
+	}
+	if buttons := confirmationButtons(current()); !slices.Equal(buttons, []string{"Cancel", "Discard all untracked…"}) {
+		t.Fatalf("%q", buttons)
+	}
+	dashboard.HandleKey(key(tea.KeyRight))
+	if action := dashboard.HandleKey(key(tea.KeyEnter)); !reflect.DeepEqual(action, DashboardAction(DashboardActionNone{})) {
+		t.Fatalf("%#v", action)
+	}
+	if text := strings.Join(drawn(dashboard, 120, 30), " "); !strings.Contains(text, "Confirming discards all untracked files across this session") {
+		t.Fatal(text)
+	}
+	if buttons := confirmationButtons(current()); !slices.Equal(buttons, []string{"Back", "Discard all untracked and suspend"}) {
+		t.Fatalf("%q", buttons)
+	}
+	if action := dashboard.HandleKey(key(tea.KeyEnter)); !reflect.DeepEqual(action, DashboardAction(DashboardActionNone{})) {
+		t.Fatalf("%#v", action)
+	}
+	if suspend, ok := current().(ConfirmationSuspendSession); !ok || suspend.ConfirmingDiscardAllUntracked {
+		t.Fatalf("%#v", current())
+	}
+	dashboard.HandleKey(key(tea.KeyRight))
+	dashboard.HandleKey(key(tea.KeyEnter))
+	dashboard.HandleKey(key(tea.KeyRight))
+	suspend, ok := dashboard.HandleKey(key(tea.KeyEnter)).(DashboardActionSuspend)
+	if !ok {
+		t.Fatal("the second confirmation suspends")
+	}
+	consent := suspend.Consent
+	if !reflect.DeepEqual(consent.DiscardUntracked, core.UntrackedConsent{Kind: core.ConsentAny}) {
+		t.Fatalf("%#v", consent.DiscardUntracked)
+	}
+	if !reflect.DeepEqual(consent.AbortOperations, core.OperationConsent{Kind: core.ConsentShown, Shown: []core.ShownOperation{operation}}) {
+		t.Fatalf("%#v", consent.AbortOperations)
+	}
+	if consent.Interrupt || consent.WithoutCheckpoint || consent.HistoryOnly {
+		t.Fatalf("%#v", consent)
 	}
 }

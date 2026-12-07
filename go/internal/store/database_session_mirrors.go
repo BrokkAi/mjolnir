@@ -50,18 +50,30 @@ func (PublishOutcomeStale) isPublishOutcome()     {}
 
 // PublishGeneration records generation as the session's published mirror
 // unless the stored one is the same or newer.
-func PublishGeneration(sessionID string, generation int64, captureOrdinal int64, buildDir string, manifestJSON string) (PublishOutcome, error) {
+func PublishGeneration(sessionID string, generation int64, captureOrdinal int64, buildDir string, manifestJSON string, isFinal bool) (PublishOutcome, error) {
 	return submitDatabaseWrite("publish session mirror", func(connection *Connection) (PublishOutcome, error) {
-		return publishWith(connection, sessionID, generation, captureOrdinal, buildDir, manifestJSON)
+		return publishWith(connection, sessionID, generation, captureOrdinal, buildDir, manifestJSON, isFinal)
 	})
 }
 
-func publishWith(connection *Connection, sessionID string, generation int64, captureOrdinal int64, buildDir string, manifestJSON string) (PublishOutcome, error) {
+func publishWith(connection *Connection, sessionID string, generation int64, captureOrdinal int64, buildDir string, manifestJSON string, isFinal bool) (PublishOutcome, error) {
 	tx, err := connection.BeginWith(TransactionImmediate)
 	if err != nil {
 		return nil, err
 	}
 	defer tx.Rollback()
+	// A rollback may restart the source before its Running transition clears
+	// the intent. Capturing may retry a final sync; later Move phases can
+	// retry the destination because no prompt is admitted before Running.
+	if !isFinal {
+		var intent bool
+		if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM session_suspend_generations WHERE session_id=?1)", sessionID).Scan(&intent); err != nil {
+			return nil, err
+		}
+		if intent {
+			return PublishOutcomeStale{}, nil
+		}
+	}
 	var oldGeneration int64
 	var oldBuildDir string
 	err = tx.QueryRow("SELECT generation, build_dir FROM session_mirrors WHERE session_id=?1", sessionID).
@@ -101,45 +113,18 @@ func SealPublishedGeneration(tx Queryer, sessionID string, generation int64) (bo
 	return changed != 0, err
 }
 
-// pendingSuspendGeneration: live sync starts generation numbering at 1; zero
-// denotes an unpublished intent.
-const pendingSuspendGeneration int64 = 0
-
-// SuspendGeneration is the final generation a suspend recorded: still
-// pending (the intent, unpublished) or the published generation's number.
+// SuspendGeneration is the final generation a suspend recorded: Rust's enum
+// has the single variant Published, the published generation's number and
+// whether it is a history-only capture.
 type SuspendGeneration struct {
-	Pending   bool
-	Published int64
-}
-
-// BeginMirrorSuspend starts the final sync in the same transaction as the
-// durable Closing state.
-func BeginMirrorSuspend(session *core.SessionRecord) error {
-	if session.State != core.SessionStateClosing {
-		return errors.New("mirror suspend must be closing")
-	}
-	sessionCopy := *session
-	_, err := submitDatabaseWrite("begin mirror suspend", func(connection *Connection) (unitResult, error) {
-		tx, err := connection.BeginWith(TransactionImmediate)
-		if err != nil {
-			return unitResult{}, err
-		}
-		defer tx.Rollback()
-		if err := updateLifecycleFields(tx, &sessionCopy); err != nil {
-			return unitResult{}, err
-		}
-		if _, err := tx.Exec("INSERT INTO session_suspend_generations(session_id, generation) VALUES (?1, ?2) ON CONFLICT(session_id) DO UPDATE SET generation=excluded.generation", sessionCopy.ID, pendingSuspendGeneration); err != nil {
-			return unitResult{}, err
-		}
-		return unitResult{}, tx.Commit()
-	})
-	return err
+	Generation  int64
+	HistoryOnly bool
 }
 
 // RecordSuspendGeneration persists the final publication identity, only while
 // the session is closing.
-func RecordSuspendGeneration(sessionID string, generation int64) error {
-	if generation <= pendingSuspendGeneration {
+func RecordSuspendGeneration(sessionID string, generation int64, historyOnly bool) error {
+	if generation <= 0 {
 		return errors.New("invalid suspend generation")
 	}
 	_, err := submitDatabaseWrite("record suspend generation", func(connection *Connection) (unitResult, error) {
@@ -148,7 +133,7 @@ func RecordSuspendGeneration(sessionID string, generation int64) error {
 			return unitResult{}, err
 		}
 		defer tx.Rollback()
-		changed, err := changedRows(tx.Exec("INSERT INTO session_suspend_generations (session_id, generation) SELECT s.session_id, m.generation FROM sessions s JOIN session_mirrors m ON m.session_id=s.session_id WHERE s.session_id=?1 AND s.state IN ('closing','destroying') AND m.generation=?2 ON CONFLICT(session_id) DO UPDATE SET generation=excluded.generation", sessionID, generation))
+		changed, err := changedRows(tx.Exec("INSERT INTO session_suspend_generations (session_id, generation, history_only) SELECT s.session_id, m.generation, ?3 FROM sessions s JOIN session_mirrors m ON m.session_id=s.session_id WHERE s.session_id=?1 AND s.state IN ('closing','destroying') AND m.generation=?2 ON CONFLICT(session_id) DO UPDATE SET generation=excluded.generation, history_only=excluded.history_only", sessionID, generation, historyOnly))
 		if err != nil {
 			return unitResult{}, err
 		}
@@ -169,17 +154,20 @@ func LoadSuspendGeneration(sessionID string) (*SuspendGeneration, error) {
 	}
 	defer connection.Close()
 	var generation int64
-	err = connection.QueryRow("SELECT generation FROM session_suspend_generations WHERE session_id=?1", sessionID).Scan(&generation)
+	var historyOnly bool
+	err = connection.QueryRow("SELECT generation, history_only FROM session_suspend_generations WHERE session_id=?1", sessionID).Scan(&generation, &historyOnly)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, err
 	}
-	if generation == pendingSuspendGeneration {
-		return &SuspendGeneration{Pending: true}, nil
+	// Zero was the unpublished intent written by older daemons. Recovery
+	// treats it like an absent publication and repeats the capture.
+	if generation <= 0 {
+		return nil, nil
 	}
-	return &SuspendGeneration{Published: generation}, nil
+	return &SuspendGeneration{Generation: generation, HistoryOnly: historyOnly}, nil
 }
 
 // LoadPublishedGeneration is the session's published mirror, if it has one.

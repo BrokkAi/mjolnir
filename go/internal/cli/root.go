@@ -6,6 +6,7 @@ package cli
 
 import (
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"strings"
@@ -56,7 +57,7 @@ type commandDaemon struct{ args daemonArgs }
 
 // commandDaemonRun is the hidden `mj daemon-run`, the persistent controller
 // process.
-type commandDaemonRun struct{}
+type commandDaemonRun struct{ args daemonRunArgs }
 
 // commandDaemonWaitExit is the hidden `mj daemon-wait-exit`.
 type commandDaemonWaitExit struct{ args daemonWaitExitArgs }
@@ -396,10 +397,11 @@ func newCommandTree(onParsed func(cli) error) *cobra.Command {
 	add(daemonCmd)
 	daemon.bind(daemonCmd, func() error { return done(commandDaemon{daemon})() })
 
+	var daemonRunArguments daemonRunArgs
 	daemonRun := subcommand("daemon-run", "Internal persistent controller process")
 	daemonRun.Hidden = true
 	add(daemonRun)
-	leaf(daemonRun, func() error { return done(commandDaemonRun{})() })
+	daemonRunArguments.bind(daemonRun, func() error { return done(commandDaemonRun{daemonRunArguments})() })
 
 	var waitExit daemonWaitExitArgs
 	waitExitCmd := subcommand("daemon-wait-exit", "")
@@ -687,16 +689,54 @@ func addHelpSubcommandsBelow(root *cobra.Command) {
 }
 
 // bindDaemonWaitExit declares `mj daemon-wait-exit --exit-dir <EXIT_DIR>
-// <COMMAND>...`. The command is trailing and may begin with hyphens, so
-// everything from its first word on is the command (clap's
-// trailing_var_arg and allow_hyphen_values); the arguments are read here
-// rather than by pflag.
+// [--launch-id <LAUNCH_ID>] [--clean-environment] [--keep-env <KEEP_ENV>]...
+// <COMMAND>...`; the last three are hidden. The command is trailing and may
+// begin with hyphens, so everything from its first word on is the command
+// (clap's trailing_var_arg and allow_hyphen_values); the arguments are read
+// here rather than by pflag.
 func bindDaemonWaitExit(args *daemonWaitExitArgs, cmd *cobra.Command, run func() error) {
 	cmd.DisableFlagParsing = true
 	cmd.RunE = func(c *cobra.Command, raw []string) error {
 		exitDir, seen := "", false
 		for index := 0; index < len(raw); index++ {
 			argument := raw[index]
+			// value is the value of the option argument names, taken from
+			// its `=` or from the next word.
+			value := func(option, name string) (string, bool, error) {
+				if argument == option {
+					if index+1 >= len(raw) {
+						return "", false, &UsageError{Message: fmt.Sprintf("a value is required for '%s <%s>' but none was supplied", option, name), Command: c, noUsage: true}
+					}
+					index++
+					return raw[index], true, nil
+				}
+				if strings.HasPrefix(argument, option+"=") {
+					return strings.TrimPrefix(argument, option+"="), true, nil
+				}
+				return "", false, nil
+			}
+			if text, ok, err := value("--launch-id", "LAUNCH_ID"); err != nil {
+				return err
+			} else if ok {
+				if args.launchID != nil {
+					return &UsageError{Message: "the argument '--launch-id <LAUNCH_ID>' cannot be used multiple times", Command: c, noUsage: true}
+				}
+				args.launchID = &text
+				continue
+			}
+			if text, ok, err := value("--keep-env", "KEEP_ENV"); err != nil {
+				return err
+			} else if ok {
+				args.keepEnv = append(args.keepEnv, text)
+				continue
+			}
+			if argument == "--clean-environment" {
+				if args.cleanEnvironment {
+					return &UsageError{Message: "the argument '--clean-environment' cannot be used multiple times", Command: c, noUsage: true}
+				}
+				args.cleanEnvironment = true
+				continue
+			}
 			switch {
 			case argument == "--exit-dir":
 				if index+1 >= len(raw) {

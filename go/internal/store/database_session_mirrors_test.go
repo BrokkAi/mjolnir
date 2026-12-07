@@ -7,6 +7,8 @@ import (
 	"reflect"
 	"testing"
 	"time"
+
+	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
 func TestSessionMirrorPublicationAndCascade(t *testing.T) {
@@ -20,7 +22,7 @@ func TestSessionMirrorPublicationAndCascade(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer connection.Close()
-	first, err := publishWith(connection, "mirror", 1, 2, "first", "{}")
+	first, err := publishWith(connection, "mirror", 1, 2, "first", "{}", false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -45,7 +47,7 @@ func TestSessionMirrorPublicationAndCascade(t *testing.T) {
 	if storedAt.UnixMilli() != published.PublishedAtMs {
 		t.Fatalf("stored %d ms, published %d ms", storedAt.UnixMilli(), published.PublishedAtMs)
 	}
-	stale, err := publishWith(connection, "mirror", 1, 3, "stale", "{}")
+	stale, err := publishWith(connection, "mirror", 1, 3, "stale", "{}", false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -73,7 +75,7 @@ func TestSessionMirrorPublicationAndCascade(t *testing.T) {
 		t.Fatal(err)
 	}
 	sealedRows(true)
-	second, err := publishWith(connection, "mirror", 2, 4, "second", "{}")
+	second, err := publishWith(connection, "mirror", 2, 4, "second", "{}", false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -102,5 +104,73 @@ func TestSessionMirrorPublicationAndCascade(t *testing.T) {
 	has, err = hasCheckpointWith(connection, "mirror")
 	if err != nil || has {
 		t.Fatalf("has checkpoint after the session is gone %v, %v", has, err)
+	}
+}
+
+func TestLifecycleIntentFencesOrdinaryPublication(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "store.sqlite")
+	record := session("mirror", "project")
+	if err := saveNewSessionTo(path, &record, nil, false, false); err != nil {
+		t.Fatal(err)
+	}
+	connection, err := open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer connection.Close()
+	if _, err := publishWith(connection, "mirror", 1, 1, "first", "{}", false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := connection.Exec("INSERT INTO session_suspend_generations(session_id, generation) VALUES ('mirror', 1)"); err != nil {
+		t.Fatal(err)
+	}
+	ordinary, err := publishWith(connection, "mirror", 2, 2, "ordinary", "{}", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(ordinary, PublishOutcomeStale{}) {
+		t.Fatalf("ordinary publication = %#v, want stale", ordinary)
+	}
+	final, err := publishWith(connection, "mirror", 2, 2, "final", "{}", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if published, ok := final.(PublishOutcomePublished); !ok || published.Generation != 2 {
+		t.Fatalf("final publication = %#v", final)
+	}
+}
+
+func TestLifecycleGenerationSurvivesProvisioningAndRunningWrites(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "store.sqlite")
+	record := session("mirror", "project")
+	if err := saveNewSessionTo(path, &record, nil, false, false); err != nil {
+		t.Fatal(err)
+	}
+	connection, err := open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := connection.Exec("INSERT INTO session_suspend_generations(session_id, generation) VALUES ('mirror', 1)"); err != nil {
+		t.Fatal(err)
+	}
+	connection.Close()
+	for _, state := range []core.SessionState{core.SessionStateProvisioning, core.SessionStateError, core.SessionStateRunning} {
+		record.State = state
+		if err := saveLifecycleSessionTo(path, &record); err != nil {
+			t.Fatal(err)
+		}
+		connection, err := open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var generation int64
+		err = connection.QueryRow("SELECT generation FROM session_suspend_generations WHERE session_id='mirror'").Scan(&generation)
+		connection.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if generation != 1 {
+			t.Fatalf("%v: generation %d, want 1", state, generation)
+		}
 	}
 }

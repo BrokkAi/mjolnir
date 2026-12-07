@@ -331,16 +331,17 @@ func ResetSessionForCreateRetry(session *core.SessionRecord) error {
 		if !unfinished {
 			return struct{}{}, fmt.Errorf("session %s no longer has an unfinished Create", session.ID)
 		}
-		// The lifecycle owner fences relay attachment and confirms worker
-		// stop before calling this, so no page from the retired worker can
-		// arrive.
+		generation, _, err := generationIfPresentWith(tx, session.ID)
+		if err != nil {
+			return struct{}{}, err
+		}
 		if _, err := tx.Exec("DELETE FROM worker_restart_intents WHERE session_id = ?1", session.ID); err != nil {
 			return struct{}{}, err
 		}
 		if _, err := tx.Exec("DELETE FROM materialized_sessions WHERE session_id = ?1", session.ID); err != nil {
 			return struct{}{}, err
 		}
-		if _, err := tx.Exec("INSERT INTO materialized_sessions(session_id) VALUES (?1)", session.ID); err != nil {
+		if _, err := tx.Exec("INSERT INTO materialized_sessions(session_id, projection_generation) VALUES (?1, ?2)", session.ID, generation+1); err != nil {
 			return struct{}{}, err
 		}
 		if _, err := tx.Exec("UPDATE sessions SET acp_session_title = NULL, native_session_id = NULL WHERE session_id = ?1", session.ID); err != nil {

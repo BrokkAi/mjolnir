@@ -153,7 +153,7 @@ func profileConfigurationEntries(harness core.HarnessKind) []profileConfiguratio
 	// rather than repeated in every arm.
 	var entries []profileConfigurationEntry
 	switch harness {
-	case core.HarnessKindMuse:
+	case core.HarnessKindMuse, core.HarnessKindMuseNative:
 		entries = []profileConfigurationEntry{
 			{"auth.json", false},
 			{"settings.json", false},
@@ -205,9 +205,9 @@ func profileConfigurationEntries(harness core.HarnessKind) []profileConfiguratio
 			{"config/projects/default-cli-project.json", false},
 		}
 	case core.HarnessKindDsh:
-		// DSH owns its native home, but a session starts with only the
-		// generated instructions and inert skills tree below. Its API key is
-		// resolved into the launch environment, not copied from DSH's store.
+		// Stage only the SDK composition patch, never sessions or credentials.
+		// Mjolnir owns the separate home-level patch for subagent policy.
+		entries = []profileConfigurationEntry{{"dsh-home/profiles/sdk/cordis.patch.yml", false}}
 	}
 	entries = append(entries, profileConfigurationEntry{harness.AgentInstructionsFile(), false})
 	for _, directory := range harness.SyncedSkillDirs() {
@@ -241,7 +241,7 @@ func SharedProfilePaths(harness core.HarnessKind) []string {
 	switch harness {
 	case core.HarnessKindCodex:
 		paths = append(paths, StagedCatalogFile)
-	case core.HarnessKindMuse:
+	case core.HarnessKindMuse, core.HarnessKindMuseNative:
 		paths = append(paths, museModelCatalog)
 	}
 	return paths
@@ -333,7 +333,7 @@ func StageProfile(profile *core.HarnessProfile, skillSources core.SkillSources, 
 	// person's own `muse` last saved in its data directory, and without one
 	// offers only its built-in model. A staged home starts with empty data,
 	// so it gets that saved list.
-	if harness == core.HarnessKindMuse {
+	if harness.IsMuse() {
 		data, ok := harness.NestedDataDir(source)
 		if !ok {
 			panic("Muse has an XDG home")

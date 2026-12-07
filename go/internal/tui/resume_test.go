@@ -321,8 +321,8 @@ func TestIncompleteMoveResumeRowOpensSameDestinationRetryControls(t *testing.T) 
 			workspace := "searching-workspace"
 			dashboard.SetActiveWorkspace(&workspace)
 			serveAttention(dashboard, []string{"session-1"}, core.SessionAttentionNeedsInput)
-			publishFixtureVerdicts(dashboard)
 		}
+		publishFixtureVerdicts(dashboard)
 		openResumeDialog(dashboard, 1, nil)
 		if live {
 			resumeDialogMut(&dashboard.mode).form.Focus(ResumeFocusSessions)
