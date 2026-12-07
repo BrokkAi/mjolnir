@@ -79,6 +79,14 @@ func (l *RwLock[T]) Lock() *T {
 // Unlock releases the exclusive lock.
 func (l *RwLock[T]) Unlock() { l.mu.Unlock() }
 
+// TryLock is `try_write`: nil, false when any lock is held.
+func (l *RwLock[T]) TryLock() (*T, bool) {
+	if !l.mu.TryLock() {
+		return nil, false
+	}
+	return &l.value, true
+}
+
 // Notify is tokio's `Notify`: NotifyOne stores at most one permit for the next
 // waiter; NotifyWaiters wakes the waiters that exist now and stores nothing.
 type Notify struct {
