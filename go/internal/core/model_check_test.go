@@ -34,6 +34,23 @@ type Model[S, A any] interface {
 	Key(state S) string
 }
 
+// modelValueKeyed is implemented by a model whose states are comparable Go
+// values (no slice, map or function inside): the checker then identifies a
+// state by the value ValueKey returns, usually the state itself, which hashes
+// far faster than the text Key renders. Key stays required for the models
+// that cannot, and for reports.
+type modelValueKeyed[S any] interface {
+	ValueKey(state S) any
+}
+
+// modelIdentity is what the checker tells states apart by.
+func modelIdentity[S, A any](model Model[S, A], state S) any {
+	if keyed, ok := model.(modelValueKeyed[S]); ok {
+		return keyed.ValueKey(state)
+	}
+	return model.Key(state)
+}
+
 // modelWithinBoundary is Rust's within_boundary, which a model may define; a
 // model without it has no boundary.
 type modelWithinBoundary[S any] interface {
@@ -101,6 +118,9 @@ type modelNode[S, A any] struct {
 	state  S
 	parent *modelNode[S, A]
 	action *A
+	// depth is the number of states on the path from an initial state, which
+	// has depth 1, as Stateright counts it.
+	depth int
 }
 
 // ModelChecker is Stateright's Checker after join: the breadth-first search
@@ -108,24 +128,53 @@ type modelNode[S, A any] struct {
 type ModelChecker[S, A any] struct {
 	model       Model[S, A]
 	discoveries map[string]*modelNode[S, A]
+	// generated counts every state the search produced, duplicates included;
+	// unique counts the distinct ones.
+	generated, unique int
+}
+
+// UniqueStateCount is Checker::unique_state_count.
+func (c *ModelChecker[S, A]) UniqueStateCount() int { return c.unique }
+
+// StateCount is Checker::state_count: every state generated, duplicates
+// included.
+func (c *ModelChecker[S, A]) StateCount() int { return c.generated }
+
+// Discovery is Checker::discovery: the path to a discovery of the named
+// property, if the search made one.
+func (c *ModelChecker[S, A]) Discovery(name string) (ModelPath[S, A], bool) {
+	node, found := c.discoveries[name]
+	if !found {
+		return nil, false
+	}
+	return c.path(node), true
 }
 
 // ModelCheckBFS is model.checker().spawn_bfs().join().
 func ModelCheckBFS[S, A any](model Model[S, A]) *ModelChecker[S, A] {
+	return ModelCheckBFSToDepth(model, 0)
+}
+
+// ModelCheckBFSToDepth is model.checker().target_max_depth(depth).spawn_bfs()
+// .join(): a state at depth targetMaxDepth (initial states have depth 1) is
+// checked but not expanded. Zero means no limit.
+func ModelCheckBFSToDepth[S, A any](model Model[S, A], targetMaxDepth int) *ModelChecker[S, A] {
 	checker := &ModelChecker[S, A]{model: model, discoveries: map[string]*modelNode[S, A]{}}
 	properties := model.Properties()
-	visited := map[string]bool{}
+	visited := map[any]bool{}
 	var queue []*modelNode[S, A]
 	for _, state := range model.InitStates() {
 		if !withinBoundary(model, state) {
 			continue
 		}
-		key := model.Key(state)
+		checker.generated++
+		key := modelIdentity(model, state)
 		if visited[key] {
 			continue
 		}
 		visited[key] = true
-		queue = append(queue, &modelNode[S, A]{state: state})
+		checker.unique++
+		queue = append(queue, &modelNode[S, A]{state: state, depth: 1})
 	}
 	for len(queue) > 0 {
 		node := queue[0]
@@ -142,18 +191,23 @@ func ModelCheckBFS[S, A any](model Model[S, A]) *ModelChecker[S, A] {
 		if len(checker.discoveries) == len(properties) {
 			break
 		}
+		if targetMaxDepth != 0 && node.depth >= targetMaxDepth {
+			continue
+		}
 		for _, action := range model.Actions(node.state) {
 			next, ok := model.NextState(node.state, action)
 			if !ok || !withinBoundary(model, next) {
 				continue
 			}
-			key := model.Key(next)
+			checker.generated++
+			key := modelIdentity(model, next)
 			if visited[key] {
 				continue
 			}
 			visited[key] = true
+			checker.unique++
 			action := action
-			queue = append(queue, &modelNode[S, A]{state: next, parent: node, action: &action})
+			queue = append(queue, &modelNode[S, A]{state: next, parent: node, action: &action, depth: node.depth + 1})
 		}
 	}
 	return checker
@@ -230,7 +284,7 @@ func assertAcyclic[S, A any](t *testing.T, model Model[S, A]) {
 func findCycle[S, A any](model Model[S, A]) (string, bool) {
 	type frame struct {
 		state      S
-		key        string
+		key        any
 		via        *A
 		unexplored []modelTransition[S, A]
 	}
@@ -238,12 +292,12 @@ func findCycle[S, A any](model Model[S, A]) (string, bool) {
 		onPath = iota + 1
 		done
 	)
-	marks := map[string]int{}
+	marks := map[any]int{}
 	for _, init := range model.InitStates() {
 		if !withinBoundary(model, init) {
 			continue
 		}
-		key := model.Key(init)
+		key := modelIdentity(model, init)
 		if _, seen := marks[key]; seen {
 			continue
 		}
@@ -259,7 +313,7 @@ func findCycle[S, A any](model Model[S, A]) (string, bool) {
 			last := len(top.unexplored) - 1
 			transition := top.unexplored[last]
 			top.unexplored = top.unexplored[:last]
-			key := model.Key(transition.next)
+			key := modelIdentity(model, transition.next)
 			switch marks[key] {
 			case onPath:
 				start := -1
@@ -335,4 +389,35 @@ func modelKey(parts ...any) string {
 		fmt.Fprintf(&b, "%#v|", part)
 	}
 	return b.String()
+}
+
+// modelCheck, modelAssertAcyclic and modelIsTerminal are ModelCheckBFSToDepth,
+// assertAcyclic and isTerminal with the state and action types inferred from
+// the model's methods, so a model's tests need not spell them out.
+func modelCheck[M Model[S, A], S, A any](model M, targetMaxDepth int) *ModelChecker[S, A] {
+	return ModelCheckBFSToDepth[S, A](model, targetMaxDepth)
+}
+
+func modelAssertAcyclic[M Model[S, A], S, A any](t *testing.T, model M) {
+	t.Helper()
+	assertAcyclic[S, A](t, model)
+}
+
+func modelIsTerminal[M Model[S, A], S, A any](model M, state S) bool {
+	return isTerminal[S, A](model, state)
+}
+
+// modelKeepNamed is the properties whose name is one of wanted (Rust:
+// `properties.into_iter().filter(|p| wanted.contains(&p.name))`).
+func modelKeepNamed[S any](properties []ModelProperty[S], wanted ...string) []ModelProperty[S] {
+	var kept []ModelProperty[S]
+	for _, property := range properties {
+		for _, name := range wanted {
+			if property.Name == name {
+				kept = append(kept, property)
+				break
+			}
+		}
+	}
+	return kept
 }
