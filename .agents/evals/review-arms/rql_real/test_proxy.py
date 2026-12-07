@@ -571,3 +571,80 @@ for line in sys.stdin:
                       if row.get('delivered') is True and isinstance(row.get('arguments'), dict)
                       and 'fixture' in row['arguments']}
             self.assertEqual(actual, expected)
+
+    def run_inflight_teardown(self, *, state, terminate_signal=None):
+        import signal
+        import time
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            fake, marker, pidfile = root / 'fake', root / 'marker', root / 'pid'
+            fake.write_text(f'''#!/usr/bin/env python3
+import json, os, pathlib, sys
+pathlib.Path({str(pidfile)!r}).write_text(str(os.getpid()))
+for line in sys.stdin:
+    m = json.loads(line)
+    if m.get('id') == '__review_arms_readiness__':
+        if {state!r} == 'queued':
+            pathlib.Path({str(marker)!r}).write_text('probe')
+        else:
+            print(json.dumps({{'jsonrpc':'2.0', 'id':m['id'], 'result':{{'structuredContent':{{'results':[]}}}}}}), flush=True)
+    elif m.get('method') == 'tools/call':
+        pathlib.Path({str(marker)!r}).write_text('pending')
+''')
+            fake.chmod(0o755)
+            log = root / 'log'
+            args = [sys.executable, '-B', str(Path(__file__).with_name('proxy.py')),
+                    '--binary', str(fake), '--root', str(root), '--cache', str(root / 'cache'),
+                    '--log', str(log), '--session', 'test', '--diff', 'test', '--base', 'base',
+                    '--intro', 'intro', '--binary-sha256', 'test', '--binary-version', 'test']
+            process = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            try:
+                call = {'jsonrpc':'2.0', 'id':42, 'method':'tools/call',
+                        'params':{'name':'query_code', 'arguments':{'limit':1}}}
+                process.stdin.write((json.dumps(call) + '\n').encode())
+                process.stdin.flush()
+                deadline = time.monotonic() + 10
+                while not marker.exists() and time.monotonic() < deadline:
+                    time.sleep(.01)
+                self.assertTrue(marker.exists(), state)
+                pid = int(pidfile.read_text())
+                if terminate_signal is None:
+                    process.stdin.close()
+                else:
+                    os.kill(process.pid, terminate_signal)
+                code = process.wait(timeout=10)
+                if terminate_signal is None:
+                    self.assertEqual(code, 0, process.stderr.read().decode())
+                else:
+                    self.assertNotEqual(code, 0)
+                with self.assertRaises(ProcessLookupError):
+                    os.killpg(pid, 0)
+                rows = [json.loads(line) for line in log.read_text().splitlines()]
+                terminal = [row for row in rows if row.get('rpc_id') == 42 and row.get('status') == 'disconnected']
+                self.assertEqual(len(terminal), 1)
+                self.assertFalse(terminal[0]['delivered'])
+                self.assertEqual(terminal[0]['arguments'], {'limit': 1})
+                self.assertEqual(sum(row.get('rpc_id') == 42 and row.get('status') == 'forwarded' for row in rows),
+                                 1 if state == 'pending' else 0)
+                exit_row = next(row for row in rows if row.get('event') == 'exit')
+                if terminate_signal is not None:
+                    self.assertIn(str(terminate_signal), exit_row['failure'])
+            finally:
+                if not process.stdin.closed:
+                    process.stdin.close()
+                if process.poll() is None:
+                    process.kill()
+                    process.wait(timeout=10)
+                process.stdout.close()
+                process.stderr.close()
+
+    def test_signals_disconnect_pending_call_and_reap_group(self):
+        import signal
+        for signum in (signal.SIGTERM, signal.SIGHUP):
+            with self.subTest(signal=signum):
+                self.run_inflight_teardown(state='pending', terminate_signal=signum)
+
+    def test_client_eof_disconnects_pending_and_readiness_queued_calls(self):
+        for state in ('pending', 'queued'):
+            with self.subTest(state=state):
+                self.run_inflight_teardown(state=state)

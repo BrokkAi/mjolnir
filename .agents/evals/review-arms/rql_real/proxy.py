@@ -87,6 +87,14 @@ def main():
     settings = json.loads(args.bifrost_environment) if args.bifrost_environment is not None else host_settings()
     # Step 1 saw 24/52 queries reach 60 seconds; 300 seconds completed them.
     env = child_environment(args.cache, settings, '300')
+    # Wake the selector and let the ordinary teardown path own signal cleanup.
+    signal_read, signal_write = os.pipe()
+    for fd in (signal_read, signal_write):
+        os.set_blocking(fd, False)
+        os.set_inheritable(fd, False)
+    previous_wakeup = signal.set_wakeup_fd(signal_write)
+    previous_handlers = {sig: signal.signal(sig, lambda _sig, _frame: None)
+                         for sig in (signal.SIGTERM, signal.SIGHUP)}
     child = launch(args.binary, ['--root', args.root, '--mcp', 'extended|symbol|diff'],
                    args.cache, settings, '300', stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                    start_new_session=True)
@@ -207,15 +215,18 @@ def main():
             else:
                 ready = True
                 log(event='ready', wall_ms=round((time.monotonic()-probe_started)*1000))
-                for call, record in queued.values():
+                while queued:
+                    identifier = next(iter(queued))
+                    call, record = queued.pop(identifier)
                     forward(call, record)
-                queued.clear()
             return
-        request = pending.pop(identifier, None) if 'id' in message else None
+        request = pending.get(identifier) if 'id' in message else None
         if request and request['method'] == 'tools/list' and 'result' in message:
             message['result']['tools'] = [t for t in message['result']['tools'] if t.get('name') in TOOLS]
         receipt = completion(message, line, request, args) if request and request['method'] == 'tools/call' else None
         enqueue(client_out, message, receipt)
+        if request is not None:
+            pending.pop(identifier, None)
         if receipt:
             log(**{**receipt, 'delivered':False})
 
@@ -247,6 +258,7 @@ def main():
     try:
         for fd in fds:
             os.set_blocking(fd, False)
+        selector.register(signal_read, selectors.EVENT_READ)
         log(event='start')
         while True:
             if child.poll() is not None:
@@ -272,7 +284,12 @@ def main():
             timeout = max(0, probe_due - time.monotonic()) if probe_due is not None else None
             # Observe child exit even while output reads are paused.
             timeout = min(timeout, 1) if timeout is not None else 1
-            for key, mask in selector.select(timeout):
+            events = selector.select(timeout)
+            if any(key.fd == signal_read for key, _ in events):
+                signals = os.read(signal_read, 4096)
+                failure = 'terminated by signal ' + ','.join(str(value) for value in signals)
+                break
+            for key, mask in events:
                 fd = key.fd
                 if mask & selectors.EVENT_WRITE:
                     write_ready(fd)
@@ -298,6 +315,18 @@ def main():
         failure = str(error)
         print(f'proxy: {error}', file=sys.stderr, flush=True)
     finally:
+        # Freeze signal delivery while cleanup runs; signals that arrived just
+        # as the client closed still make this an interrupted connection.
+        watched_signals = {signal.SIGTERM, signal.SIGHUP}
+        previous_mask = signal.pthread_sigmask(signal.SIG_BLOCK, watched_signals)
+        try:
+            remaining_signals = list(os.read(signal_read, 4096))
+        except BlockingIOError:
+            remaining_signals = []
+        remaining_signals.extend(int(sig) for sig in signal.sigpending() if sig in watched_signals)
+        if remaining_signals:
+            failure = 'terminated by signal ' + ','.join(str(value) for value in remaining_signals)
+            client_close = False
         # A single terminal path owns the process group even if logging failed.
         terminated = False
         try:
@@ -330,11 +359,29 @@ def main():
                     log(**{**receipt, 'status':'disconnected', 'delivered':False})
                 except Exception:
                     pass
+        for identifier, record in list(pending.items()) + [(identifier, item[1]) for identifier, item in queued.items()]:
+            if record.get('method') != 'tools/call':
+                continue
+            try:
+                log(rpc_id=identifier, tool=record['tool'], arguments=record['arguments'],
+                    arguments_sha256=hashlib.sha256(encoded(record['arguments']).encode()).hexdigest(),
+                    pinned={'base': args.base, 'target': args.intro}
+                           if record['tool'] in ('analyze_diff', 'blast_radius') else None,
+                    wall_ms=round((time.monotonic()-record['start'])*1000),
+                    status='disconnected', delivered=False)
+            except Exception:
+                pass
         try:
             log(event='exit', code=code, failure=failure)
         except Exception:
             pass
         selector.close()
+        signal.set_wakeup_fd(previous_wakeup)
+        for sig, handler in previous_handlers.items():
+            signal.signal(sig, handler)
+        os.close(signal_read)
+        os.close(signal_write)
+        signal.pthread_sigmask(signal.SIG_SETMASK, previous_mask)
         own_signal = terminated and code in (-signal.SIGTERM, -signal.SIGKILL)
     return 0 if client_close and not failure and not log_failed and (code == 0 or own_signal) else 1
 
