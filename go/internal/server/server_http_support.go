@@ -92,6 +92,12 @@ type Response struct {
 	// Stream marks a body written as it is produced (server-sent events and
 	// NDJSON): Send flushes after every write.
 	Stream bool
+	// AbortOnReadError marks a body whose end must mean it was delivered whole
+	// (a fetched artifact, a terminal stream): when its Read fails, Send aborts
+	// the response, so the connection is cut instead of the body ending as a
+	// clean, shorter one. net/http recovers http.ErrAbortHandler; a test that
+	// calls the handler directly sees the panic, and serves over a connection.
+	AbortOnReadError bool
 }
 
 // NewResponse is an empty response with the status.
@@ -170,6 +176,9 @@ func (r *Response) Send(w http.ResponseWriter) {
 			}
 		}
 		if err != nil {
+			if err != io.EOF && r.AbortOnReadError {
+				panic(http.ErrAbortHandler)
+			}
 			return
 		}
 	}
@@ -1297,8 +1306,11 @@ func compressBody(source io.ReadCloser, encoding string, flushEachRead bool) io.
 				}
 			}
 		}()
-		if closeErr := encoder.Close(); err == nil {
-			err = closeErr
+		// A source that failed leaves the compressed stream unfinished: closing
+		// the encoder would write the end of stream, and a client would take a
+		// truncated download for a complete one (#1544).
+		if err == nil {
+			err = encoder.Close()
 		}
 		body.closeSource()
 		writer.CloseWithError(err)
