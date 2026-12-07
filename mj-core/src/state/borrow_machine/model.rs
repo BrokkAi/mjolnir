@@ -144,6 +144,8 @@ struct Op {
     guards_dropped: bool,
     /// The worker granted this session's barrier and the reply is in flight.
     pending: Option<u8>,
+    /// The sessions whose barrier this operation knows it holds.
+    leased: [bool; N],
     /// The reply for this session's barrier was lost: the worker holds it,
     /// the daemon does not know.
     failed: Option<u8>,
@@ -246,6 +248,9 @@ struct Budget {
     upgrades: u8,
     /// Replies the environment may lose.
     lost: u8,
+    /// Lease connections that fail while the worker lives. Not one of the
+    /// faults every scenario fires: only the known-defect scenarios use it.
+    conn_drop: u8,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -284,6 +289,9 @@ enum Action {
     EditReleaseAckLost,
     EditAbort,
     CancelBarrier(usize),
+    /// The connection a held lease uses fails; the worker lives and cancels
+    /// the barrier.
+    ConnectionDrop(usize),
     WakeCheck(usize),
     WakeAdmit(usize),
     WakeCommit(usize),
@@ -357,6 +365,7 @@ impl Budget {
             disconnect: 0,
             upgrades: 0,
             lost: 0,
+            conn_drop: 0,
         }
     }
 }
@@ -593,15 +602,16 @@ impl Borrow {
                 world.adm[target] = Adm::Free;
             }
             let unknown_to_daemon = op.failed == Some(op.targets[slot]);
+            let held_by_op = op.leased[target];
             let forgets = match self.mutant {
-                Mutant::AbortSkipsRelease => world.held[target],
+                Mutant::AbortSkipsRelease => held_by_op,
                 Mutant::LostReplyKeepsConnection => unknown_to_daemon,
                 _ => false,
             };
-            if (world.held[target] || unknown_to_daemon) && !forgets && world.lease[target] {
+            if (held_by_op || unknown_to_daemon) && !forgets && world.lease[target] {
                 world.dropped[target] = true;
             }
-            if !forgets || unknown_to_daemon {
+            if held_by_op && (!forgets || unknown_to_daemon) {
                 world.held[target] = false;
             }
         }
@@ -854,7 +864,7 @@ impl Model for Borrow {
                 Phase::Editing => {
                     out.push(Action::EditDone);
                     let target = usize::from(op.targets[0]);
-                    if op.kind == Edit::Upload && w.held[target] && !w.lease[target] {
+                    if op.kind == Edit::Upload && op.leased[target] && !w.lease[target] {
                         out.push(Action::EditNotice);
                     }
                 }
@@ -956,6 +966,9 @@ impl Model for Borrow {
         for session in 0..N {
             if w.dropped[session] {
                 out.push(Action::CancelBarrier(session));
+            }
+            if b.conn_drop > 0 && w.held[session] && w.lease[session] {
+                out.push(Action::ConnectionDrop(session));
             }
         }
         // A worker replacement (park, upgrade, restart) holds a lease of the
@@ -1140,6 +1153,7 @@ impl Model for Borrow {
                         enumerated: [false; N],
                         guards_dropped: false,
                         pending: None,
+                        leased: [false; N],
                         failed: None,
                     });
                 } else {
@@ -1162,6 +1176,7 @@ impl Model for Borrow {
                         enumerated: [false; N],
                         guards_dropped: false,
                         pending: None,
+                        leased: [false; N],
                         failed: None,
                     });
                 }
@@ -1229,6 +1244,7 @@ impl Model for Borrow {
                 let op = w.op.as_mut()?;
                 let target = usize::from(op.pending.take()?);
                 w.held[target] = true;
+                op.leased[target] = true;
                 if self.mutant == Mutant::LeaseMarkerSurvivesCrash {
                     store.lease_marker[target] = true;
                 }
@@ -1254,8 +1270,9 @@ impl Model for Borrow {
                 let targets: Vec<usize> = (0..usize::from(op.count))
                     .map(|slot| usize::from(op.targets[slot]))
                     .collect();
+                let leased = op.leased;
                 for target in targets {
-                    if w.held[target] {
+                    if leased[target] {
                         Self::drop_lease(w, target);
                     }
                 }
@@ -1270,6 +1287,13 @@ impl Model for Borrow {
                 self.end_op(w);
                 store.lease_marker = [false; N];
             }
+            Action::ConnectionDrop(session) => {
+                b.conn_drop -= 1;
+                // The worker sees the connection close and cancels the
+                // barrier; commands queued behind it start. The daemon has
+                // not found out.
+                Self::drop_lease(w, session);
+            }
             Action::CancelBarrier(session) => {
                 w.dropped[session] = false;
                 Self::drop_lease(w, session);
@@ -1283,14 +1307,17 @@ impl Model for Borrow {
                 let targets: Vec<usize> = (0..usize::from(op.count))
                     .map(|slot| usize::from(op.targets[slot]))
                     .collect();
+                let leased = std::mem::take(&mut op.leased);
                 for target in targets {
                     if w.adm[target] == Adm::Edit {
                         w.adm[target] = Adm::Free;
                     }
-                    if w.held[target] && w.lease[target] {
-                        w.dropped[target] = true;
+                    if leased[target] {
+                        if w.lease[target] {
+                            w.dropped[target] = true;
+                        }
+                        w.held[target] = false;
                     }
-                    w.held[target] = false;
                 }
                 if holds_gate {
                     w.writer = false;
@@ -1626,6 +1653,15 @@ impl Model for Borrow {
             Property::always("borrow_settles", |m: &Borrow, s: &State| {
                 !crate::model_check::is_terminal(m, s) || settled(s)
             }),
+            Property::sometimes("upload_notices_a_lost_barrier", |_, s: &State| {
+                let w = &s.world;
+                w.op.as_ref().is_some_and(|op| {
+                    op.kind == Edit::Upload
+                        && op.phase == Phase::Done
+                        && w.held[usize::from(op.targets[0])]
+                        && !w.lease[usize::from(op.targets[0])]
+                })
+            }),
             Property::sometimes("daemon_crash_fired", |_, s: &State| {
                 s.world.fired_daemon_crash
             }),
@@ -1809,7 +1845,11 @@ fn required_witnesses(name: &str) -> &'static [&'static str] {
             "lost_reply_leaves_a_barrier",
         ],
         "cap" => &["registration_commits", "wake_commits"],
-        "upload" => &["upload_writes", "lost_reply_leaves_a_barrier"],
+        "upload" => &[
+            "upload_writes",
+            "upload_notices_a_lost_barrier",
+            "lost_reply_leaves_a_barrier",
+        ],
         _ => &[],
     }
 }
@@ -2038,22 +2078,75 @@ fn known_defect_wake_cap_race() {
     run(model).assert_no_discovery("wake_within_cap");
 }
 
-/// Deeper budgets: two daemon crashes and two worker crashes, with a
-/// registration and a park, all in one scenario.
+/// Known defect: a repair never looks at its leases again after it holds
+/// them. When a lease's connection fails while the worker lives, the worker
+/// cancels the barrier and starts what was queued behind it, and the repair
+/// goes on editing. See the report.
+#[test]
+fn known_defect_connection_drop_unfences_a_repair() {
+    let mut model = Borrow::repair_scenario(Mutant::None);
+    // Only what the counterexample needs, so it reads short.
+    model.budget = Budget {
+        ops: 1,
+        prompts: 1,
+        conn_drop: 1,
+        ..Budget::none()
+    };
+    println!(
+        "connection drop during repair: {:?}",
+        actions_of(run(model).assert_any_discovery("repair_fences_checkout"))
+    );
+}
+
+/// The upload polls its barrier every 250 ms, so it notices a lost barrier
+/// and stops, but a prompt queued behind the barrier starts a turn before
+/// the poll runs. The window is the poll interval.
+#[test]
+fn known_defect_connection_drop_opens_a_window_in_an_upload() {
+    let mut model = Borrow::upload(Mutant::None);
+    model.budget = Budget {
+        ops: 1,
+        prompts: 1,
+        conn_drop: 1,
+        ..Budget::none()
+    };
+    println!(
+        "connection drop during upload: {:?}",
+        actions_of(run(model).assert_any_discovery("upload_fences_its_target"))
+    );
+}
+
+/// Deeper budgets: a repair and an upload in one run, two worker crashes, a
+/// registration and a park, in one scenario with a free slot.
 #[test]
 #[ignore = "deeper budgets; run with --ignored"]
 fn borrow_machine_model_deep() {
     let mut model = Borrow::repair_scenario(Mutant::None);
-    model.budget.crash = 2;
+    model.uploads = true;
+    // One running borrower and a free slot; no wakes or replacements, so the
+    // faults can repeat.
+    model.init = vec![[Some(rec(SessionState::Running, SubagentKind::Worker)), None]];
     model.budget.worker_crash = 2;
     model.budget.regs = 1;
     model.budget.parks = 1;
+    model.budget.wakes = 0;
+    model.budget.replace = 0;
+    model.budget.ops = 2;
     let properties = model.properties();
     let checker = run(model);
-    assert!(
-        checker.discovery("registration_commits").is_some(),
-        "the deeper run never commits a registration"
-    );
+    for witness in [
+        "registration_commits",
+        "upload_writes",
+        "repair_edits",
+        "daemon_crash_fired",
+        "worker_crash_fired",
+        "reply_lost_fired",
+    ] {
+        assert!(
+            checker.discovery(witness).is_some(),
+            "the deeper run never reaches {witness}"
+        );
+    }
     for property in properties {
         if matches!(property.expectation, stateright::Expectation::Always)
             && !KNOWN_DEFECTS.contains(&property.name)
