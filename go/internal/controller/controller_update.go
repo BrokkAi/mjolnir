@@ -1,5 +1,4 @@
-// Port of mj-controller/src/controller/update.rs (only the startup notice
-// the dashboard shows so far).
+// Port of mj-controller/src/controller/update.rs.
 
 package controller
 
@@ -186,19 +185,19 @@ func (availableUpdateDirect) isAvailableUpdate()  {}
 
 // Rust derives: Debug, Clone, Deserialize, PartialEq, Eq
 type gitHubRelease struct {
-	tagName string         `json:"tag_name"`
-	assets  []releaseAsset `json:"assets"` // serde(default)
+	TagName string         `json:"tag_name"`
+	Assets  []releaseAsset `json:"assets"` // serde(default)
 }
 
 // Rust derives: Debug, Clone, Deserialize, PartialEq, Eq
 type releaseAsset struct {
-	name               string `json:"name"`
-	browserDownloadURL string `json:"browser_download_url"`
+	Name               string `json:"name"`
+	BrowserDownloadURL string `json:"browser_download_url"`
 }
 
 // Rust derives: Debug, Deserialize
 type npmLatest struct {
-	version string `json:"version"`
+	Version string `json:"version"`
 }
 
 type platform struct {
@@ -261,8 +260,8 @@ func parseCargoIndexVersion(index string) (string, error) {
 
 // Rust derives: Debug, Deserialize
 type cargoIndexEntry struct {
-	vers   string `json:"vers"`
-	yanked bool   `json:"yanked"` // serde(default)
+	Vers   string `json:"vers"`
+	Yanked bool   `json:"yanked"` // serde(default)
 }
 
 func updateInfoFromRelease(release *gitHubRelease, current string, platform *platform) (updateInfo, bool, error) {

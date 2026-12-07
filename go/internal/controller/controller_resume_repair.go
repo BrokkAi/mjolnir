@@ -29,7 +29,7 @@ type retainedWorkerInstalled struct {
 }
 
 type retainedWorkerReserved struct {
-	v0 core.UpgradeWork
+	v0 *core.UpgradeWork
 	v1 *string
 }
 
@@ -38,8 +38,7 @@ func (retainedWorkerMissing) isRetainedWorker()   {}
 func (retainedWorkerInstalled) isRetainedWorker() {}
 func (retainedWorkerReserved) isRetainedWorker()  {}
 
-// unported value: WorkerRestartMessages { stop: "stop the failed session worker for repair", replace: "install the worker for repair", start: "start the repai...
-var repair workerRestartMessages
+var repair = workerRestartMessages{Stop: "stop the failed session worker for repair", Replace: "install the worker for repair", Start: "start the repaired session worker", Connect: "reconnect the retained session journal", ProjectMemory: "project memory sync unavailable after repair", NativeSession: "wait for the retained native session"}
 
 // The target kept this session's files but its harness no longer holds the
 // native conversation, and no recovery copy can replace it.

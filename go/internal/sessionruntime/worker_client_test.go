@@ -5,26 +5,34 @@ package sessionruntime
 import (
 	"bufio"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
+	acpschema "github.com/BrokkAi/acp-go/schema"
 	"io"
 	"log/slog"
+	"maps"
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"testing/synctest"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/accounts"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 	"github.com/BrokkAi/mjolnir/go/internal/worker"
+	"github.com/BrokkAi/mjolnir/go/internal/workerlaunch"
 )
 
 // awsPushed is whether the result installed AWS credentials on the session.
@@ -1361,10 +1369,6 @@ func TestCatchUpPageStopsAtTheFrontierCapturedBeforeStreamGrowth(t *testing.T) {
 	}
 }
 
-var _ = json.Marshal
-var _ = io.EOF
-var _ = store.CheckpointTestSession
-
 // skipWhenUnported skips the test when the code it reaches is still a stub of
 // a unit that has not landed yet (its panic starts with "unported:"). The
 // skip ends by itself once that unit fills the body in.
@@ -2481,5 +2485,3712 @@ func TestAStuckSessionDelaysOnlyItsOwnAwsInstall(t *testing.T) {
 	}
 	if !exists(filepath.Join(stuckRoot, "aws")) {
 		t.Fatal("the stuck session was not given credentials")
+	}
+}
+
+func TestAPullAndAPushInOnePassLeaveEverySessionOnTheNewestLogin(t *testing.T) {
+	home := t.TempDir()
+	scratch := t.TempDir()
+	oldest, middle, newest := "2026-09-25T20:00:00.000Z", "2026-09-25T21:00:00.000Z", "2026-09-25T22:00:00.000Z"
+	// Canonical holds the middle login. One session is behind it and one is
+	// ahead of it, the one that is behind listed first.
+	mustWrite(t, filepath.Join(home, "auth.json"), string(codexLogin(t, middle)))
+	behindFile, aheadFile := filepath.Join(scratch, "behind"), filepath.Join(scratch, "ahead")
+	mustWrite(t, behindFile, string(codexLogin(t, oldest)))
+	mustWrite(t, aheadFile, string(codexLogin(t, newest)))
+	syncTargets := []core.CredentialSyncTarget{
+		codexSyncTarget(t, home, "behind", oldest, behindFile),
+		codexSyncTarget(t, home, "ahead", newest, aheadFile),
+	}
+
+	outcomes := reconcileProfile(context.Background(), syncTargets, nil)
+
+	for _, outcome := range outcomes {
+		if len(outcome.StepFailures) != 0 {
+			t.Fatalf("%#v", outcomes)
+		}
+	}
+	canonical, err := os.ReadFile(filepath.Join(home, "auth.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	requireEqual(t, codexLogin(t, newest), canonical, "the ahead session's login became canonical")
+	for _, file := range []string{behindFile, aheadFile} {
+		held, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		requireEqual(t, codexLogin(t, newest), held, file)
+	}
+}
+
+func TestAMatchingSecretWithoutAScopeRecordIsInstalledAgain(t *testing.T) {
+	defer skipWhenUnported(t)
+	home := t.TempDir()
+	root := t.TempDir()
+	token := filepath.Join(root, "token-source")
+	mustWrite(t, token, "pat")
+	cli := GrantingAwsCli(root)
+	// What the mint will return, already on the worker: installed before the
+	// worker could record a scope.
+	minted, err := core.AwsCredentialsFromAssumeRole("bedrock", recordedAssumeRole(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	encoded, err := minted.Encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "aws"), encoded, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	target := AwsSyncSessionNamed(home, root, token, cli, "upgraded", nil)
+
+	outcomes := reconcileProfile(context.Background(), []core.CredentialSyncTarget{target}, nil)
+
+	storedBytes, err := os.ReadFile(filepath.Join(root, "aws-scope.json"))
+	if err != nil {
+		t.Fatalf("the scope was recorded on the replacement worker: %v", err)
+	}
+	var stored map[string]any
+	if err := json.Unmarshal(storedBytes, &stored); err != nil {
+		t.Fatal(err)
+	}
+	scope := stored["scope"].(map[string]any)
+	if scope["role_session_name"] != "mj-upgraded" {
+		t.Fatalf("role session name: %v", scope["role_session_name"])
+	}
+	role := RoleConfig()
+	if scope["session_policy_fingerprint"] != role.SessionPolicyFingerprint() {
+		t.Fatalf("policy fingerprint: %v", scope["session_policy_fingerprint"])
+	}
+	pushed := false
+	for _, outcome := range outcomes {
+		if outcome.Failure == nil && slices.Contains(outcome.Actions, core.CredentialSyncActionAwsCredentialsPushed) {
+			pushed = true
+		}
+	}
+	if !pushed {
+		t.Fatalf("%#v", outcomes)
+	}
+}
+
+func TestACleanLaterPassReplacesTheFailureAnEarlierOneReported(t *testing.T) {
+	home := t.TempDir()
+	scratch := t.TempDir()
+	newest := "2026-09-25T22:00:00.000Z"
+	old := "2026-09-25T20:00:00.000Z"
+	mustWrite(t, filepath.Join(home, "auth.json"), string(codexLogin(t, old)))
+	flakyFile, pullerFile := filepath.Join(scratch, "flaky"), filepath.Join(scratch, "puller")
+	mustWrite(t, flakyFile, string(codexLogin(t, newest)))
+	mustWrite(t, pullerFile, string(codexLogin(t, newest)))
+	// The first session's worker refuses its first connection, so the first
+	// pass fails it; the second session pulls, which runs a second pass, and
+	// that pass finds the first session fine and in agreement.
+	flaky := codexSyncTarget(t, home, "flaky", newest, flakyFile)
+	flaky.Spec.Args = append(flaky.Spec.Args, filepath.Join(scratch, "failed-once"))
+	puller := codexSyncTarget(t, home, "puller", newest, pullerFile)
+
+	outcomes := reconcileProfile(context.Background(), []core.CredentialSyncTarget{flaky, puller}, nil)
+
+	find := func(sessionID string) core.CredentialSyncOutcome {
+		for _, outcome := range outcomes {
+			if outcome.SessionID == sessionID {
+				return outcome
+			}
+		}
+		t.Fatalf("no outcome for %s: %#v", sessionID, outcomes)
+		return core.CredentialSyncOutcome{}
+	}
+	flakyOutcome := find("flaky")
+	if flakyOutcome.Failure != nil || len(flakyOutcome.Actions) != 0 {
+		t.Fatalf("%#v", outcomes)
+	}
+	if len(flakyOutcome.StepFailures) != 0 {
+		t.Fatalf("%#v", flakyOutcome.StepFailures)
+	}
+	pullerOutcome := find("puller")
+	if pullerOutcome.Failure != nil {
+		t.Fatalf("%s", *pullerOutcome.Failure)
+	}
+	requireEqual(t, []core.CredentialSyncAction{core.CredentialSyncActionPulled}, pullerOutcome.Actions, "puller actions")
+}
+
+// claudeLogin is a Claude login as the sync sees it. A copy without refresh is
+// what a harness holds since #1490.
+func claudeLogin(t *testing.T, expiresAt int64, access string, refresh *string) []byte {
+	t.Helper()
+	oauth := map[string]any{
+		"accessToken": access,
+		"expiresAt":   expiresAt,
+		"scopes":      []any{"user:inference"},
+	}
+	if refresh != nil {
+		oauth["refreshToken"] = *refresh
+	}
+	encoded, err := core.SerdeJSON(map[string]any{"claudeAiOauth": oauth})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return encoded
+}
+
+func str(value string) *string { return &value }
+
+// claudeSyncTarget is codexSyncTarget for a Claude profile whose session holds
+// login, which the fixture serves back and records pushes over at received.
+func claudeSyncTarget(t *testing.T, home string, sessionID string, login []byte, received string) core.CredentialSyncTarget {
+	t.Helper()
+	target := codexSyncTarget(t, home, sessionID, "2026-09-25T20:00:00.000Z", received)
+	target.ProfileID = "claude1"
+	target.Harness = core.HarnessKindClaude
+	if err := os.WriteFile(received, login, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	session := core.CredentialSnapshotOf(core.HarnessKindClaude, login)
+	target.Spec.Args[4] = session.Fingerprint
+	target.Spec.Args[5] = strconv.FormatInt(*session.FreshnessEpochMs, 10)
+	return target
+}
+
+// #1490: a session copy holds no refresh token, so the sync must converge a
+// copy that still holds the host's, never let a copy without one replace the
+// host, and adopt a copy that carries a newer login of its own, then hand it
+// back without the token.
+func TestClaudeSyncConvergesCopiesToTheHostsLoginWithoutItsRefreshToken(t *testing.T) {
+	if runtime.GOOS == "darwin" {
+		t.Skip("Rust: #[cfg(all(unix, not(target_os = \"macos\")))]")
+	}
+	kind := core.HarnessKindClaude
+	hostLogin := claudeLogin(t, 2_000, "access-host", str("refresh-host"))
+	strippedHost := core.CredentialCopyForHarness(kind, hostLogin)
+	// (session copy, expected pushes, expected pulls, host after)
+	ownLogin := claudeLogin(t, 3_000, "access-own", str("refresh-own"))
+	strippedOwn := core.CredentialCopyForHarness(kind, ownLogin)
+	type scenario struct {
+		name         string
+		sessionLogin []byte
+		actions      []core.CredentialSyncAction
+		hostAfter    []byte
+		sessionAfter []byte
+	}
+	pushed := []core.CredentialSyncAction{core.CredentialSyncActionPushed}
+	cases := []scenario{
+		// (a) staged before the rule: the host's own bytes, token included.
+		{"pre-upgrade copy", hostLogin, pushed, hostLogin, strippedHost},
+		// Already converged.
+		{"converged copy", strippedHost, []core.CredentialSyncAction{}, hostLogin, strippedHost},
+		// An older copy catches up.
+		{"older copy", claudeLogin(t, 1_000, "access-old", nil), pushed, hostLogin, strippedHost},
+		// (b) later expiry but no refresh token: neither side changes.
+		{"later copy without a refresh token", claudeLogin(t, 9_000, "access-later", nil), []core.CredentialSyncAction{}, hostLogin, claudeLogin(t, 9_000, "access-later", nil)},
+		// (c) an in-session login: adopted, then returned without the token.
+		// The pull makes a second pass; the fixture's worker keeps reporting
+		// its first state, so that pass pushes again. The host holding the
+		// session's login proves the pull.
+		{"copy with its own newer login", ownLogin, pushed, ownLogin, strippedOwn},
+	}
+	for _, test := range cases {
+		home := t.TempDir()
+		scratch := t.TempDir()
+		received := filepath.Join(scratch, "session-login")
+		canonical := filepath.Join(home, ".credentials.json")
+		if err := os.WriteFile(canonical, hostLogin, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		target := claudeSyncTarget(t, home, "claude-session", test.sessionLogin, received)
+
+		session := "claude-session"
+		outcomes := reconcileProfile(context.Background(), []core.CredentialSyncTarget{target}, &session)
+
+		var outcome *core.CredentialSyncOutcome
+		for index := range outcomes {
+			if outcomes[index].SessionID == "claude-session" {
+				outcome = &outcomes[index]
+			}
+		}
+		if outcome == nil || outcome.Failure != nil {
+			t.Fatalf("%s: %#v", test.name, outcomes)
+		}
+		requireEqual(t, test.actions, outcome.Actions, test.name+": actions")
+		host, err := os.ReadFile(canonical)
+		if err != nil {
+			t.Fatal(err)
+		}
+		requireEqual(t, test.hostAfter, host, test.name+": host")
+		held, err := os.ReadFile(received)
+		if err != nil {
+			t.Fatal(err)
+		}
+		requireEqual(t, test.sessionAfter, held, test.name+": session")
+	}
+}
+
+// passLoginKeychain is the macOS Keychain, read once for the whole pass: every
+// session of the profile reconciles against the same item, and each read
+// spawns `security`. A read that is slightly stale by the time a late session
+// is reached is harmless: a pull rereads under the locks and installs only a
+// strictly newer login, and a push of an older login is refused by the
+// session for being older. (Rust's test-only `PassLogin::Keychain`.)
+type passLoginKeychain struct {
+	snapshot core.CredentialSnapshot
+	bytes    []byte
+	access   *LoginAccess
+}
+
+func (passLoginKeychain) isPassLogin() {}
+
+func (p passLoginKeychain) readLogin(target *core.CredentialSyncTarget) (*CanonicalLogin, error) {
+	return &CanonicalLogin{
+		Access:      p.access,
+		Credential:  p.snapshot,
+		Bytes:       slices.Clone(p.bytes),
+		profileHome: target.ProfileHome,
+		harness:     target.Harness,
+	}, nil
+}
+
+// macSyncPass is one macOS sync pass for one session whose copy is
+// sessionLogin, against a host whose login keychain holds, with claudeDir
+// standing for `~/.claude`. Returns the session's copy afterwards and what the
+// pass did.
+func macSyncPass(t *testing.T, keychain *accounts.FakeKeychain, claudeDir string, sessionLogin []byte) ([]byte, *SessionSync) {
+	t.Helper()
+	kind := core.HarnessKindClaude
+	home := t.TempDir()
+	scratch := t.TempDir()
+	received := filepath.Join(scratch, "session-login")
+	target := claudeSyncTarget(t, home, "claude-session", sessionLogin, received)
+	skills := CollectCanonicalSkills(&target)
+	snapshot, bytes := core.CredentialSnapshotAbsent(), []byte{}
+	login, err := accounts.ReadClaudeKeychainLogin(keychain)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if present, ok := login.(accounts.KeychainLoginPresent); ok {
+		snapshot, bytes = core.CredentialSnapshotOf(kind, present.Login), present.Login
+	}
+	access := NewLoginAccess(core.HarnessLoginStoreMacKeychain{}, keychain)
+	marker := filepath.Join(claudeDir, ".credentials.json")
+	access.lockMarker = &marker
+	pass := passLoginKeychain{snapshot: snapshot, bytes: bytes, access: access}
+	sync, err := ReconcileSession(context.Background(), SessionRelaysDirect{}, &target, skills, GithubSyncKnown{},
+		HostLogins{Slopcop: HostSlopcopLoginUnknown{}, Harness: pass}, NewJobHold(nil, nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sync == nil {
+		t.Fatal("the session was not reached")
+	}
+	if exists(filepath.Join(home, ".credentials.json")) {
+		t.Fatal("the profile home gains no login file")
+	}
+	held, err := os.ReadFile(received)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return held, sync
+}
+
+// #1491: a login the macOS Keychain holds reaches sessions as the stripped
+// copy. A session copy that is strictly newer and holds its own refresh token
+// (a pre-upgrade container or remote session that refreshed the shared grant,
+// so the spent token is the only one the host has left) is pulled into the
+// Keychain, with the secret on `security`'s stdin and never in its arguments,
+// and the session is handed the stripped copy back.
+//
+// Hard-won: #1491 review: a macOS session's refreshed login stayed in the session while the Keychain kept the spent token
+func TestKeychainLoginSyncPullsANewerSessionLoginIntoTheKeychainAndPushesItBackStripped(t *testing.T) {
+	kind := core.HarnessKindClaude
+	hostLogin := claudeLogin(t, 2_000, "access-host", str("refresh-host"))
+	strippedHost := core.CredentialCopyForHarness(kind, hostLogin)
+	ownLogin := claudeLogin(t, 3_000, "access-own", str("refresh-own"))
+	strippedOwn := core.CredentialCopyForHarness(kind, ownLogin)
+	strippedNewer := claudeLogin(t, 3_000, "access-stripped", nil)
+	claudeDir := t.TempDir()
+	// (name, session copy, expected actions, session after, Keychain after)
+	pushed := []core.CredentialSyncAction{core.CredentialSyncActionPushed}
+	for _, test := range []struct {
+		name          string
+		sessionLogin  []byte
+		actions       []core.CredentialSyncAction
+		sessionAfter  []byte
+		keychainAfter []byte
+	}{
+		{"pre-upgrade copy that still holds the host's refresh token", hostLogin, pushed, strippedHost, hostLogin},
+		{"converged copy", strippedHost, []core.CredentialSyncAction{}, strippedHost, hostLogin},
+		{"older copy", claudeLogin(t, 1_000, "access-old", nil), pushed, strippedHost, hostLogin},
+		{"newer copy that holds its own refresh token", ownLogin,
+			[]core.CredentialSyncAction{core.CredentialSyncActionPulled, core.CredentialSyncActionPushed}, strippedOwn, ownLogin},
+		{"newer copy without a refresh token cannot become the host's login", strippedNewer, []core.CredentialSyncAction{}, strippedNewer, hostLogin},
+	} {
+		keychain := accounts.FakeKeychainHolding(hostLogin).RequiringLockIn(claudeDir)
+
+		session, sync := macSyncPass(t, keychain, claudeDir, test.sessionLogin)
+
+		if len(sync.Failures) != 0 {
+			t.Fatalf("%s: %v", test.name, sync.Failures)
+		}
+		requireEqual(t, test.actions, sync.Actions, test.name)
+		requireEqual(t, test.sessionAfter, session, test.name+": session")
+		requireEqual(t, test.keychainAfter, keychain.Login(), test.name+": Keychain")
+		for _, call := range keychain.Calls() {
+			for _, argument := range call.Args {
+				if strings.Contains(argument, "refresh-own") || strings.Contains(argument, "refresh-host") {
+					t.Fatalf("%s: %v", test.name, call.Args)
+				}
+			}
+			if slices.Equal(call.Args, []string{"-i"}) && call.Stdin == nil {
+				t.Fatalf("%s: the write comes on stdin", test.name)
+			}
+		}
+	}
+
+	// A Keychain that refuses the write fails the pull as a login step. The
+	// session keeps its login, and nothing is written to a file instead.
+	keychain := accounts.FakeKeychainHolding(hostLogin)
+	keychain.RefuseWrites()
+	session, sync := macSyncPass(t, keychain, claudeDir, ownLogin)
+	if len(sync.Failures) != 1 {
+		t.Fatalf("%v", sync.Failures)
+	}
+	if sync.Failures[0].Step != core.SyncStepHarnessLogin {
+		t.Fatalf("step: %v", sync.Failures[0].Step)
+	}
+	requireEqual(t, ownLogin, session, "the session keeps its login")
+	requireEqual(t, hostLogin, keychain.Login(), "the Keychain keeps its login")
+	if exists(filepath.Join(claudeDir, ".oauth_refresh.lock")) {
+		t.Fatal("the refresh lock was left behind")
+	}
+}
+
+// Hard-won: #1485: a credential read could overwrite a host login refreshed while the relay request was in flight.
+func TestCredentialSyncReconcilesNewerDestinationsBeforeReportingAuthRecovery(t *testing.T) {
+	for _, pushRace := range []bool{false, true} {
+		home := t.TempDir()
+		scratch := t.TempDir()
+		old := "2026-09-25T20:00:00.000Z"
+		worker := "2026-09-25T21:00:00.000Z"
+		latest := "2026-09-25T22:00:00.000Z"
+		canonical := filepath.Join(home, "auth.json")
+		readFrom := filepath.Join(scratch, "worker")
+		latestFile := filepath.Join(scratch, "latest")
+		pick := func(raceValue string, otherValue string) string {
+			if pushRace {
+				return raceValue
+			}
+			return otherValue
+		}
+		mustWrite(t, canonical, string(codexLogin(t, pick(worker, old))))
+		mustWrite(t, readFrom, string(codexLogin(t, pick(old, worker))))
+		mustWrite(t, latestFile, string(codexLogin(t, latest)))
+		target := codexSyncTarget(t, home, "login-race", pick(old, worker), readFrom)
+		target.Spec.Args = append(target.Spec.Args,
+			"",
+			pick("", canonical),
+			pick("", latestFile),
+			pick(latestFile, ""))
+
+		session := "login-race"
+		outcomes := reconcileProfile(context.Background(), []core.CredentialSyncTarget{target}, &session)
+
+		for _, file := range []string{canonical, readFrom} {
+			held, err := os.ReadFile(file)
+			if err != nil {
+				t.Fatal(err)
+			}
+			requireEqual(t, codexLogin(t, latest), held, file)
+		}
+		var outcome *core.CredentialSyncOutcome
+		for index := range outcomes {
+			if outcomes[index].SessionID == "login-race" {
+				outcome = &outcomes[index]
+			}
+		}
+		if outcome == nil || outcome.Failure != nil {
+			t.Fatalf("%#v", outcomes)
+		}
+		expected := core.CredentialSyncActionPushed
+		if pushRace {
+			expected = core.CredentialSyncActionPulled
+		}
+		requireEqual(t, []core.CredentialSyncAction{expected}, outcome.Actions, fmt.Sprintf("%#v", outcomes))
+		result := core.CredentialSyncResult{
+			ProfileID: "codex",
+			Trigger: &core.CredentialSyncCause{
+				SessionID:        "login-race",
+				Ordinal:          1,
+				Reason:           core.CredentialSyncReasonAuthenticationFailure,
+				LoginFingerprint: nil,
+			},
+			Outcomes: outcomes,
+		}
+		profile := core.NewHarnessProfile(core.HarnessKindCodex, home)
+		var rejected core.RejectedLogins
+		rejected.Observe(&result, &profile)
+		if refusal, refused := rejected.Refusal("codex"); refused {
+			t.Fatalf("the login was refused: %s", refusal)
+		}
+	}
+}
+
+// shortLivedExecutor answers every command with assumed-role credentials that
+// expire in three seconds.
+type shortLivedExecutor struct {
+	core.CommandExecutorDefaults
+}
+
+func (shortLivedExecutor) PauseDeadline() *core.DeadlinePause { return core.DeadlinePauseNone() }
+
+func (e shortLivedExecutor) CancellationRequestedWithoutDeadline() bool {
+	return e.CancellationRequested()
+}
+
+func (e shortLivedExecutor) ExecuteWithoutDeadline(command *core.CommandSpec) (core.CommandOutput, error) {
+	return e.Execute(command)
+}
+
+func (e shortLivedExecutor) ExecuteWithStdinWithoutDeadline(command *core.CommandSpec, input io.Reader) (core.CommandOutput, error) {
+	return e.ExecuteWithStdin(command, input)
+}
+
+func (e shortLivedExecutor) ExecuteCleanup(command *core.CommandSpec) (core.CommandOutput, error) {
+	return e.Execute(command)
+}
+
+func (e shortLivedExecutor) ExecuteCleanupWithTimeout(command *core.CommandSpec, _ time.Duration) (core.CommandOutput, error) {
+	return e.Execute(command)
+}
+
+func (shortLivedExecutor) Execute(*core.CommandSpec) (core.CommandOutput, error) {
+	var recorded map[string]any
+	if err := json.Unmarshal([]byte(targets.TestFixturesAssumeRole), &recorded); err != nil {
+		return core.CommandOutput{}, err
+	}
+	recorded["Credentials"].(map[string]any)["Expiration"] = time.Now().Add(3 * time.Second).UTC().Format("2006-01-02T15:04:05+00:00")
+	stdout, err := core.SerdeJSON(recorded)
+	if err != nil {
+		return core.CommandOutput{}, err
+	}
+	return core.CommandOutput{Status: 0, Stdout: stdout, Stderr: []byte{}}, nil
+}
+
+func TestTheCredentialCacheIsSweptOnTheScheduleEvenWithNoSessions(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		role := RoleConfig()
+		source := core.AwsCredentialSource{
+			Environment: map[string]string{"AWS_PROFILE": "bedrock"},
+			Role:        &role,
+			Mints:       true,
+		}
+		cache := targets.AwsCredentialCacheShared()
+		if _, err := cache.CredentialsFor("swept-last-session", &source, shortLivedExecutor{}, 5*time.Second); err != nil {
+			t.Fatal(err)
+		}
+		if !cache.Holds("swept-last-session") {
+			t.Fatal("the cache does not hold the credentials")
+		}
+		// Its credentials expire; no session is left to sync.
+		time.Sleep(3300 * time.Millisecond)
+		coordinator := SpawnCredentialSyncCoordinator(context.Background())
+		// Let the coordinator start its schedule before the clock moves.
+		time.Sleep(time.Millisecond)
+		time.Sleep(core.SyncInterval + time.Second)
+		time.Sleep(50 * time.Millisecond)
+		coordinator.Close()
+		synctest.Wait()
+		if cache.Holds("swept-last-session") {
+			t.Fatal("the expired credentials were not swept")
+		}
+	})
+}
+
+func TestAwsErrorsAreLabelledByTheBranchThatFailed(t *testing.T) {
+	defer skipWhenUnported(t)
+	home := t.TempDir()
+	root := t.TempDir()
+	token := filepath.Join(root, "token-source")
+	mustWrite(t, token, "pat")
+	// The worker drops the connection when asked to install.
+	mustWrite(t, filepath.Join(root, "install-fails"), "")
+	granting := GrantingAwsCli(root)
+	installing := AwsSyncSession(home, root, token, granting)
+	outcomes := reconcileProfile(context.Background(), []core.CredentialSyncTarget{installing}, nil)
+	failure, _ := outcomes[0].FailureText()
+	if !strings.Contains(failure, "AWS credentials install") {
+		t.Fatalf("%s", failure)
+	}
+	if strings.Contains(failure, "withdrawal") {
+		t.Fatalf("%s", failure)
+	}
+
+	// A refused role with a worker that cannot withdraw is the other label.
+	refusing := refusingAwsCli(t, root)
+	mustWrite(t, filepath.Join(root, "remove-fails"), "")
+	if err := os.WriteFile(filepath.Join(root, "aws"), []byte(`{"Version":1,"AccessKeyId":"AKIA"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	withdrawing := AwsSyncSession(home, root, token, refusing)
+	outcomes = reconcileProfile(context.Background(), []core.CredentialSyncTarget{withdrawing}, nil)
+	// The refused mint and the withdrawal that failed are both said, in one
+	// failure for the step, the withdrawal first.
+	failure, _ = outcomes[0].FailureText()
+	if len(outcomes[0].StepFailures) != 1 {
+		t.Fatalf("%s", failure)
+	}
+	withdrawal := strings.Index(failure, "AWS credentials withdrawal")
+	mint := strings.Index(failure, "AccessDenied")
+	if withdrawal < 0 || mint < 0 {
+		t.Fatalf("%s", failure)
+	}
+	if withdrawal >= mint {
+		t.Fatalf("%s", failure)
+	}
+}
+
+// slowCountingAwsCli is GrantingAwsCli that takes millis to answer and counts
+// its calls in `mints`, next to the stub.
+func slowCountingAwsCli(t *testing.T, dir string, millis uint32) string {
+	t.Helper()
+	bin := GrantingAwsCli(dir)
+	executableScript(t, filepath.Join(bin, "aws"), fmt.Sprintf("#!/bin/sh\necho x >> %s\n/bin/sleep %v\nexec /bin/cat %s\n",
+		filepath.Join(dir, "mints"), float64(millis)/1000.0, filepath.Join(dir, "granted.json")))
+	return bin
+}
+
+func TestASessionThatIsNoLongerCurrentIsNotMintedFor(t *testing.T) {
+	home := t.TempDir()
+	scratch := t.TempDir()
+	// The session records on disk decide: an empty instance of its own, so the
+	// developer's is never read.
+	t.Setenv("MJ_CONFIG_DIR", filepath.Join(scratch, "config"))
+	t.Setenv("MJ_DATA_DIR", filepath.Join(scratch, "data"))
+	token := filepath.Join(scratch, "token-source")
+	mustWrite(t, token, "pat")
+	cli := slowCountingAwsCli(t, scratch, 0)
+	root := filepath.Join(scratch, "session")
+	if err := os.Mkdir(root, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	target := AwsSyncSessionNamed(home, root, token, cli, "gone-session", nil)
+	// No daemon says it is current, and nothing on disk lists it.
+	sessionsAreNotCurrent.Store(true)
+	defer sessionsAreNotCurrent.Store(false)
+
+	_, result := AwsCycle(context.Background(), directAccess(), &target, DefaultAwsCycleOptions())
+
+	if exists(filepath.Join(scratch, "mints")) {
+		t.Fatalf("AssumeRole was called: %v, %v", result.Value != nil, result.Err)
+	}
+	if exists(filepath.Join(root, "aws")) {
+		t.Fatal("credentials were installed")
+	}
+}
+
+// requireGithubApp skips the test while github_app.rs is not ported: the tests
+// that run a whole profile pass fetch each session's GitHub token through it
+// on tasks of their own, where a panic could not be seen as one.
+func requireGithubApp(t *testing.T) {
+	t.Helper()
+	defer skipWhenUnported(t)
+	_, _ = GithubTokenForSession(context.Background(), SessionID, core.DefaultGithubConfig())
+}
+
+// spawnCredentialSyncCoordinatorWithRenewalRetry is a coordinator that retries
+// a session's AWS renewal after retry instead of after the sync interval
+// (Rust's `spawn_with_renewal_retry`).
+func spawnCredentialSyncCoordinatorWithRenewalRetry(ctx context.Context, retry time.Duration) *CredentialSyncCoordinator {
+	return spawnCredentialSyncCoordinatorInner(ctx, SessionRelaysDirect{}, nil, unknownSlopcopLogin, retry)
+}
+
+// tracked is how many sessions the lock map has an entry for.
+func (s *SessionSteps) tracked() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.locks)
+}
+
+// renewalTasksWithTask is a RenewalTasks holding a task standing in for the
+// session's renewal, as one that had been started for target.
+func renewalTasksWithTask(target *core.CredentialSyncTarget, handle *core.JoinHandle[struct{}], cancel context.CancelFunc, wakes *core.Unbounded[RenewalWake]) *RenewalTasks {
+	return &RenewalTasks{tasks: map[string]*renewalTask{
+		target.SessionID: {target: *target, handle: handle, cancel: cancel, wakes: wakes},
+	}}
+}
+
+// isRunning is whether the session has a renewal task that has not ended.
+func (t *RenewalTasks) isRunning(sessionID string) bool {
+	task, ok := t.tasks[sessionID]
+	if !ok {
+		return false
+	}
+	select {
+	case <-task.handle.Done():
+		return false
+	default:
+		return true
+	}
+}
+
+// waitFor polls condition until it holds, within 20 seconds.
+func waitFor(t *testing.T, what string, condition func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(20 * time.Second)
+	for !condition() {
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for %s", what)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// releaseOnCleanup ends a stalled `aws` stub when the test ends, even if it
+// failed first: the mint has no deadline of its own, and a stub still waiting
+// would keep the test from shutting down. (The stub also ends when its
+// directory is removed, in case it polls only after that.)
+func releaseOnCleanup(t *testing.T, path string) {
+	t.Helper()
+	t.Cleanup(func() { _ = os.WriteFile(path, nil, 0o644) })
+}
+
+// stallingAwsCli makes the granting `aws` of cli wait for release to exist
+// (or its directory to go), after touching started.
+func stallingAwsCli(t *testing.T, cli string, scratch string, started string, release string) {
+	t.Helper()
+	executableScript(t, filepath.Join(cli, "aws"), fmt.Sprintf(
+		"#!/bin/sh\n/usr/bin/touch %s\nwhile [ ! -e %s ] && [ -d %s ]; do /bin/sleep 0.05; done\nexec /bin/cat %s\n",
+		started, release, scratch, filepath.Join(scratch, "granted.json")))
+}
+
+func authFailureCause(sessionID string) *core.CredentialSyncCause {
+	return &core.CredentialSyncCause{
+		SessionID:        sessionID,
+		Ordinal:          1,
+		Reason:           core.CredentialSyncReasonAuthenticationFailure,
+		LoginFingerprint: nil,
+	}
+}
+
+func TestAStalledSessionDoesNotKeepAnotherSessionFromBeingRenewedOnALaterCycle(t *testing.T) {
+	requireGithubApp(t)
+	home := t.TempDir()
+	scratch := t.TempDir()
+	token := filepath.Join(scratch, "token-source")
+	mustWrite(t, token, "pat")
+	cli := GrantingAwsCli(scratch)
+	stuckRoot, okRoot := filepath.Join(scratch, "stuck"), filepath.Join(scratch, "ok")
+	for _, directory := range []string{stuckRoot, okRoot} {
+		if err := os.Mkdir(directory, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The stuck session never answers about its AWS credentials (until the end
+	// of the test). The other one's worker refuses its first install, so its
+	// first renewal cycle fails and a second is needed.
+	release := filepath.Join(scratch, "release-the-stuck-session")
+	releaseOnCleanup(t, release)
+	mustWrite(t, filepath.Join(okRoot, "install-fails"), "")
+	coordinator := spawnCredentialSyncCoordinatorWithRenewalRetry(context.Background(), 200*time.Millisecond)
+	defer coordinator.Close()
+	coordinator.Handle.SetTargets([]core.CredentialSyncTarget{
+		AwsSyncSessionNamed(home, stuckRoot, token, cli, "stuck-session", &release),
+		AwsSyncSessionNamed(home, okRoot, token, cli, "ok-session", nil),
+	})
+
+	// First cycle: the other session's install fails and says so.
+	waitForResult(t, coordinator, 20*time.Second, "the first renewal cycle reported its failure", func(result core.CredentialSyncResult) bool {
+		return result.Partial && slices.ContainsFunc(result.Failures(), func(failure core.CredentialSyncFailure) bool {
+			return failure.SessionID == "ok-session"
+		})
+	})
+	waitFor(t, "the stuck session's cycle reached its worker", func() bool { return exists(filepath.Join(stuckRoot, "waiting")) })
+
+	// Second cycle, with the stuck session still stuck: renewed.
+	if err := os.Remove(filepath.Join(okRoot, "install-fails")); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the stalled session kept the other one from being renewed", func() bool { return exists(filepath.Join(okRoot, "aws")) })
+	if exists(filepath.Join(stuckRoot, "aws")) {
+		t.Fatal("the stuck session was given credentials")
+	}
+	mustWrite(t, release, "")
+}
+
+// A triggered session's renewal can stall in STS or behind its actor. The
+// trigger's answer waits for it, but the profile's slot does not: the profile's
+// other syncs (login, GitHub token, skills) run meanwhile.
+func TestAStalledTriggeredRenewalDoesNotHoldTheProfilesOtherSyncs(t *testing.T) {
+	requireGithubApp(t)
+	home := t.TempDir()
+	scratch := t.TempDir()
+	token := filepath.Join(scratch, "token-source")
+	mustWrite(t, token, "pat-1")
+	// An `aws` that does not answer until `release` exists.
+	cli := GrantingAwsCli(scratch)
+	started, release := filepath.Join(scratch, "sts-started"), filepath.Join(scratch, "sts-release")
+	stallingAwsCli(t, cli, scratch, started, release)
+	releaseOnCleanup(t, release)
+	root := filepath.Join(scratch, "session")
+	if err := os.Mkdir(root, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	target := AwsSyncSessionNamed(home, root, token, cli, "stalled", nil)
+	coordinator := SpawnCredentialSyncCoordinator(context.Background())
+	defer coordinator.Close()
+	handle := coordinator.Handle
+	handle.SetTargets([]core.CredentialSyncTarget{target})
+	github := filepath.Join(root, "github")
+	githubIs := func(text string) func() bool {
+		return func() bool {
+			held, err := os.ReadFile(github)
+			return err == nil && string(held) == text
+		}
+	}
+	// The profile's first pass ran, and the renewal is stuck in STS.
+	waitFor(t, "the first pass", func() bool { return exists(github) })
+	waitFor(t, "the STS call", func() bool { return exists(started) })
+
+	// An authentication failure in the session wakes its renewal. The pass for
+	// the trigger pushes the new token and ends; the renewal has not.
+	mustWrite(t, token, "pat-2")
+	handle.SyncProfileNow(target.ProfileID, authFailureCause("stalled"))
+	waitFor(t, "the trigger's pass", githubIs("pat-2"))
+
+	// A second sync of the same profile runs while the renewal still waits.
+	mustWrite(t, token, "pat-3")
+	handle.SyncProfileNow(target.ProfileID, nil)
+	waitFor(t, "the second sync", githubIs("pat-3"))
+	if exists(filepath.Join(root, "aws")) {
+		t.Fatal("the stalled renewal finished")
+	}
+	for {
+		result, ok := coordinator.TryResult()
+		if !ok {
+			break
+		}
+		if result.Trigger != nil {
+			t.Fatalf("the trigger was answered before its renewal ended: %#v", result)
+		}
+	}
+
+	// The renewal ends; the trigger's answer arrives, with the renewal in it.
+	mustWrite(t, release, "")
+	answered := waitForResult(t, coordinator, 20*time.Second, "the trigger's answer arrived once the renewal ended", func(result core.CredentialSyncResult) bool {
+		return result.Trigger != nil
+	})
+	// The stalled cycle installed the credentials and reported that itself;
+	// the woken cycle after it found them current. Both ended without failure.
+	if !exists(filepath.Join(root, "aws")) {
+		t.Fatal("the credentials were not installed")
+	}
+	if failures := answered.Failures(); len(failures) != 0 {
+		t.Fatalf("%#v", answered)
+	}
+	if !slices.ContainsFunc(answered.Outcomes, func(outcome core.CredentialSyncOutcome) bool { return outcome.SessionID == "stalled" }) {
+		t.Fatalf("%#v", answered)
+	}
+}
+
+// A renewal task stopped while its job waits on the session's actor takes the
+// job's hold with it (the actor drops the job unrun); stopped while the actor
+// is already running the job, the hold stays with the job until it ends, so a
+// replacement task's job never overlaps it.
+func TestAStoppedRenewalsJobIsDroppedIfQueuedAndFinishesIfRunning(t *testing.T) {
+	requireGithubApp(t)
+	ctx := context.Background()
+	home := t.TempDir()
+	scratch := t.TempDir()
+	token := filepath.Join(scratch, "token-source")
+	mustWrite(t, token, "pat")
+	cli := GrantingAwsCli(scratch)
+	root := filepath.Join(scratch, "session")
+	if err := os.Mkdir(root, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	release := filepath.Join(scratch, "release-the-worker")
+	// The worker holds its first AWS answer until `release` exists.
+	target := AwsSyncSessionNamed(home, root, token, cli, SessionID, &release)
+	session := target.SessionID
+	// The job, if it ran, would withdraw these.
+	mustWrite(t, filepath.Join(root, "aws"), "host credentials")
+	var steps SessionSteps
+	queue := func() (*CredentialSyncJob, *OneshotReceiver[Result[SessionSync]], *QueuedJob) {
+		t.Helper()
+		work := SyncWorkAws{Aws: AwsSyncUnavailable{Error: "no credentials", ScopedRequired: true}}
+		turn, err := steps.Enter(ctx, session)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return QueueCredentialSyncJob(target, work, NewJobHold(turn, nil))
+	}
+
+	// Queued: the awaiting task stops, the hold is released at once, and the
+	// actor, when it gets to the job, drops it.
+	job, response, queued := queue()
+	response.Drop()
+	queued.Close()
+	within, cancel := context.WithTimeout(ctx, 5*time.Second)
+	turn, err := steps.Enter(within, session)
+	cancel()
+	if err != nil {
+		t.Fatalf("the install lock was not released with the abandoned job: %v", err)
+	}
+	turn.Release()
+	client, err := ConnectRelayClient(ctx, &target.Spec, session)
+	if err != nil {
+		t.Fatal(err)
+	}
+	job.Run(ctx, client)
+	if !exists(filepath.Join(root, "aws")) {
+		t.Fatal("an abandoned job ran")
+	}
+	client.Close()
+
+	// Running: the awaiting task stops while the actor talks to the worker. The
+	// job keeps the session until it ends.
+	job, response, queued = queue()
+	client, err = ConnectRelayClient(ctx, &target.Spec, session)
+	if err != nil {
+		t.Fatal(err)
+	}
+	running := make(chan struct{})
+	go func() {
+		defer close(running)
+		job.Run(ctx, client)
+	}()
+	waitFor(t, "the job reached the worker", func() bool { return exists(filepath.Join(root, "waiting")) })
+	response.Drop()
+	queued.Close()
+	within, cancel = context.WithTimeout(ctx, 100*time.Millisecond)
+	turn, err = steps.Enter(within, session)
+	cancel()
+	if err == nil {
+		turn.Release()
+		t.Fatal("a running job lost its install lock")
+	}
+	mustWrite(t, release, "")
+	<-running
+	if exists(filepath.Join(root, "aws")) {
+		t.Fatal("the running job did not finish its work")
+	}
+	client.Close()
+}
+
+// A renewal stopped (its target changed) before it answered a trigger leaves
+// the renewal's outcome unknown, and the trigger's answer says so.
+func TestATriggerWhoseRenewalIsStoppedReportsTheOutcomeAsUnknown(t *testing.T) {
+	requireGithubApp(t)
+	home := t.TempDir()
+	scratch := t.TempDir()
+	token := filepath.Join(scratch, "token-source")
+	mustWrite(t, token, "pat")
+	cli := GrantingAwsCli(scratch)
+	started, release := filepath.Join(scratch, "sts-started"), filepath.Join(scratch, "sts-release")
+	stallingAwsCli(t, cli, scratch, started, release)
+	releaseOnCleanup(t, release)
+	root := filepath.Join(scratch, "session")
+	if err := os.Mkdir(root, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	target := AwsSyncSessionNamed(home, root, token, cli, "replaced", nil)
+	coordinator := SpawnCredentialSyncCoordinator(context.Background())
+	defer coordinator.Close()
+	handle := coordinator.Handle
+	handle.SetTargets([]core.CredentialSyncTarget{target})
+	github := filepath.Join(root, "github")
+	waitFor(t, "the first pass", func() bool { return exists(github) })
+	waitFor(t, "the STS call", func() bool { return exists(started) })
+	// The trigger's pass runs (so its wake has been sent to the renewal, which
+	// is stuck in STS).
+	mustWrite(t, token, "pat-2")
+	handle.SyncProfileNow(target.ProfileID, authFailureCause("replaced"))
+	waitFor(t, "the trigger's pass", func() bool {
+		held, err := os.ReadFile(github)
+		return err == nil && string(held) == "pat-2"
+	})
+
+	// The role is edited: the stalled renewal's task is replaced, and the wake
+	// it never answered is dropped with it.
+	changed := target
+	source := *target.AwsCredentials
+	source.Environment = maps.Clone(source.Environment)
+	source.Environment["AWS_REGION"] = "us-east-2"
+	changed.AwsCredentials = &source
+	handle.SetTargets([]core.CredentialSyncTarget{changed})
+	answered := waitForResult(t, coordinator, 20*time.Second, "the trigger was answered", func(result core.CredentialSyncResult) bool {
+		return result.Trigger != nil
+	})
+	var details []string
+	for _, failure := range answered.Failures() {
+		details = append(details, failure.Detail)
+	}
+	if failure := strings.Join(details, "; "); !strings.Contains(failure, "is unknown") {
+		t.Fatalf("%#v", answered)
+	}
+}
+
+// A mint that has to call AWS can take as long as it takes, so credentials that
+// do not match a newly configured role are withdrawn before it starts, not
+// after it returns, and the step says the replacement is pending.
+func TestObsoleteCredentialsAreWithdrawnBeforeAStuckMintAndTheStepSaysSo(t *testing.T) {
+	requireGithubApp(t)
+	home := t.TempDir()
+	scratch := t.TempDir()
+	token := filepath.Join(scratch, "token-source")
+	mustWrite(t, token, "pat")
+	cli := GrantingAwsCli(scratch)
+	started, release := filepath.Join(scratch, "sts-started"), filepath.Join(scratch, "sts-release")
+	stallingAwsCli(t, cli, scratch, started, release)
+	releaseOnCleanup(t, release)
+	root := filepath.Join(scratch, "session")
+	if err := os.Mkdir(root, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// A running session holding the host's own credentials, from before the
+	// role was configured.
+	mustWrite(t, filepath.Join(root, "aws"), `{"Version":1,"AccessKeyId":"AKIA"}`)
+	target := AwsSyncSessionNamed(home, root, token, cli, "obsolete", nil)
+	results := core.NewUnbounded[core.CredentialSyncResult]()
+	env := RenewalEnv{
+		Relays:   SessionRelaysDirect{},
+		Installs: &SessionSteps{},
+		Results:  results,
+		Retry:    100 * time.Millisecond,
+	}
+	wakes := core.NewUnbounded[RenewalWake]()
+	renewalCtx, stopRenewal := context.WithCancel(context.Background())
+	renewalDone := make(chan struct{})
+	go func() {
+		defer close(renewalDone)
+		RenewSessionAws(renewalCtx, env, target, wakes)
+	}()
+	defer func() {
+		stopRenewal()
+		<-renewalDone
+	}()
+	next := func(description string) core.CredentialSyncResult {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		result, ok := results.Recv(ctx)
+		if !ok {
+			t.Fatal(description)
+		}
+		return result
+	}
+
+	// The credentials are withdrawn and the step says why, while STS has not
+	// answered (the mint is still waiting on it).
+	interim := next("the withdrawal was reported before the mint returned")
+	if exists(filepath.Join(root, "aws")) {
+		t.Fatal("obsolete credentials were kept")
+	}
+	if exists(release) {
+		t.Fatal("the mint had been released")
+	}
+	if !interim.Partial {
+		t.Fatalf("%#v", interim)
+	}
+	outcome := interim.Outcomes[0]
+	requireEqual(t, []core.CredentialSyncAction{core.CredentialSyncActionAwsCredentialsRemoved}, outcome.Actions, "actions")
+	if outcome.Failure != nil {
+		t.Fatalf("%s", *outcome.Failure)
+	}
+	failure, _ := outcome.FailureText()
+	if !strings.Contains(failure, "withdrawn") || !strings.Contains(failure, "until new role-scoped") {
+		t.Fatalf("%s", failure)
+	}
+
+	// The mint returns: the new credentials are installed and the failure ends.
+	mustWrite(t, release, "")
+	seen := []core.CredentialSyncResult{interim}
+	var done core.CredentialSyncResult
+	for {
+		result := next("the cycle ended")
+		seen = append(seen, result)
+		if len(result.Failures()) == 0 {
+			done = result
+			break
+		}
+	}
+	if !awsPushed(&done, "obsolete") {
+		t.Fatalf("%#v", done)
+	}
+	// The withdrawal is reported once, by the interim result, not again in the
+	// cycle's own.
+	removals := 0
+	for _, result := range seen {
+		for _, outcome := range result.Outcomes {
+			if outcome.Failure == nil && slices.Contains(outcome.Actions, core.CredentialSyncActionAwsCredentialsRemoved) {
+				removals++
+			}
+		}
+	}
+	if removals != 1 {
+		t.Fatalf("%#v", seen)
+	}
+	if !exists(filepath.Join(root, "aws")) {
+		t.Fatal("the new credentials were not installed")
+	}
+}
+
+// A mint belongs to the renewal task that awaits it. When the task is
+// superseded (its target changed, though not the role or the environment the
+// cache is keyed by), the AWS CLI it started is terminated, so the cache
+// entry's lock is released and the replacement is not left waiting on a helper
+// nobody wants.
+//
+// Hard-won: 42c9f2103: the renewal teardown test assumed /proc on macOS.
+func TestUnscopedAwsHelperCancelsWithoutHoldingUpProfileSync(t *testing.T) {
+	requireGithubApp(t)
+	home := t.TempDir()
+	scratch := t.TempDir()
+	token := filepath.Join(scratch, "token-source")
+	mustWrite(t, token, "pat")
+	cli := GrantingAwsCli(scratch)
+	exported := filepath.Join(scratch, "exported.json")
+	mustWrite(t, exported, `{"Version":1,"AccessKeyId":"key","SecretAccessKey":"secret"}`)
+	pids, release := filepath.Join(scratch, "helper-pids"), filepath.Join(scratch, "helper-release")
+	executableScript(t, filepath.Join(cli, "aws"), fmt.Sprintf(
+		"#!/bin/sh\n/bin/echo $$ >> %s\nwhile [ ! -e %s ] && [ -d %s ]; do /bin/sleep 0.05; done\nexec /bin/cat %s\n",
+		pids, release, scratch, exported))
+	releaseOnCleanup(t, release)
+	root := filepath.Join(scratch, "session")
+	if err := os.Mkdir(root, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	target := AwsSyncSessionNamed(home, root, token, cli, "superseded", nil)
+	source := *target.AwsCredentials
+	source.Role = nil
+	target.AwsCredentials = &source
+	target.Harness = core.HarnessKindCodex
+	target.SkipsLoginFileSync = false
+	login := codexLogin(t, "2026-09-25T20:00:00Z")
+	if err := os.WriteFile(filepath.Join(home, "auth.json"), login, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	mustWrite(t, filepath.Join(root, "slopcop"), "old login")
+	coordinator := SpawnCredentialSyncCoordinator(context.Background())
+	defer coordinator.Close()
+	handle := coordinator.Handle
+	handle.SetTargets([]core.CredentialSyncTarget{target})
+	helperPids := func() []uint32 {
+		text, _ := os.ReadFile(pids)
+		var found []uint32
+		for _, line := range strings.Split(string(text), "\n") {
+			if pid, err := strconv.ParseUint(strings.TrimSpace(line), 10, 32); err == nil {
+				found = append(found, uint32(pid))
+			}
+		}
+		return found
+	}
+	waitFor(t, "the first helper", func() bool { return len(helperPids()) == 1 })
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	pass := reconcileProfileGuarded(ctx, directAccess(), []core.CredentialSyncTarget{target}, nil,
+		func() (*core.SlopcopLogin, error) { return nil, nil })
+	if ctx.Err() != nil {
+		t.Fatal("profile pass completed while AWS was blocked")
+	}
+	for _, outcome := range pass {
+		if len(outcome.StepFailures) != 0 {
+			t.Fatalf("%#v", pass)
+		}
+	}
+	received, err := os.ReadFile(filepath.Join(root, "login"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	requireEqual(t, login, received, "the login")
+	if !exists(filepath.Join(root, "skills")) {
+		t.Fatal("skills were not pushed")
+	}
+	github, err := os.ReadFile(filepath.Join(root, "github"))
+	if err != nil || string(github) != "pat" {
+		t.Fatalf("GitHub token: %q, %v", github, err)
+	}
+	if exists(filepath.Join(root, "slopcop")) {
+		t.Fatal("the slopcop login was kept")
+	}
+	stuck := helperPids()[0]
+	birth, err := core.ProcessBirthIdentity(stuck)
+	if err != nil {
+		t.Fatalf("the first helper is still running: %v", err)
+	}
+
+	// The target changes without changing what the cache is keyed by: the task
+	// is replaced, and its helper is terminated with it.
+	changed := target
+	changed.SkipsLoginFileSync = !changed.SkipsLoginFileSync
+	handle.SetTargets([]core.CredentialSyncTarget{changed})
+	waitFor(t, "the replacement's helper", func() bool { return len(helperPids()) == 2 })
+	waitFor(t, "the superseded helper to end", func() bool {
+		current, err := core.ProcessBirthIdentity(stuck)
+		return err != nil || current != birth
+	})
+	if exists(filepath.Join(root, "aws")) {
+		t.Fatal("credentials were installed")
+	}
+
+	// The replacement mints once the helper answers.
+	mustWrite(t, release, "")
+	waitFor(t, "the replacement's credentials", func() bool { return exists(filepath.Join(root, "aws")) })
+}
+
+// A worker-side edit cannot change the installed profile or the mint identity.
+func TestASessionThatEditsItsAwsConfigurationStillGetsOnlyRoleScopedCredentials(t *testing.T) {
+	requireGithubApp(t)
+	home := t.TempDir()
+	scratch := t.TempDir()
+	token := filepath.Join(scratch, "token-source")
+	mustWrite(t, token, "pat")
+	cli := GrantingAwsCli(scratch)
+	args := filepath.Join(scratch, "assume-role-args")
+	executableScript(t, filepath.Join(cli, "aws"), fmt.Sprintf("#!/bin/sh\n/bin/echo \"$@\" >> %s\nexec /bin/cat %s\n",
+		args, filepath.Join(scratch, "granted.json")))
+	root := filepath.Join(scratch, "session")
+	if err := os.Mkdir(root, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	target := AwsSyncSessionNamed(home, root, token, cli, "edited", nil)
+	source := *target.AwsCredentials
+	source.Environment = maps.Clone(source.Environment)
+	source.Environment["AWS_PROFILE"] = "team"
+	target.AwsCredentials = &source
+	// The session renamed the profile section in its own AWS configuration,
+	// hoping the sync would act for a host profile it picked.
+	mustWrite(t, filepath.Join(root, "aws-config"), "[profile victim]\ncredential_process = cat /nonexistent\n")
+
+	outcomes := reconcileProfile(context.Background(), []core.CredentialSyncTarget{target}, nil)
+
+	for _, outcome := range outcomes {
+		if len(outcome.StepFailures) != 0 {
+			t.Fatalf("%#v", outcomes)
+		}
+	}
+	// The mint ran as the host's selection, never as a name from the session.
+	mintedAs, err := os.ReadFile(args)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(mintedAs), "--profile team") {
+		t.Fatalf("%s", mintedAs)
+	}
+	if strings.Contains(string(mintedAs), "victim") {
+		t.Fatalf("%s", mintedAs)
+	}
+	// Renewal installs under the originally staged name.
+	installedBytes, err := os.ReadFile(filepath.Join(root, "aws"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var installed map[string]any
+	if err := json.Unmarshal(installedBytes, &installed); err != nil {
+		t.Fatal(err)
+	}
+	if installed["Profile"] != "team" {
+		t.Fatalf("profile: %v", installed["Profile"])
+	}
+	scope, err := os.ReadFile(filepath.Join(root, "aws-scope.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(scope), "arn:aws:iam::123456789012:role/mj-bedrock") {
+		t.Fatalf("%s", scope)
+	}
+}
+
+// A session can delete or damage its own AWS configuration, so withdrawing the
+// credentials that do not match the role must not wait on reading the profile
+// name from it. The withdrawal comes first and a mint failure is reported.
+func TestASessionThatBreaksItsAwsConfigurationStillHasHostCredentialsWithdrawn(t *testing.T) {
+	requireGithubApp(t)
+	home := t.TempDir()
+	scratch := t.TempDir()
+	token := filepath.Join(scratch, "token-source")
+	mustWrite(t, token, "pat")
+	cli := GrantingAwsCli(scratch)
+	started := filepath.Join(scratch, "sts-started")
+	executableScript(t, filepath.Join(cli, "aws"), fmt.Sprintf("#!/bin/sh\n/usr/bin/touch %s\nexit 1\n", started))
+	root := filepath.Join(scratch, "session")
+	if err := os.Mkdir(root, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	target := AwsSyncSessionNamed(home, root, token, cli, "broken", nil)
+	hostCredentials := `{"Version":1,"AccessKeyId":"AKIA"}`
+
+	invalidHeader := "[profile ]\n"
+	for _, test := range []struct {
+		name   string
+		config *string
+	}{{"deleted", nil}, {"invalid header", &invalidHeader}} {
+		mustWrite(t, filepath.Join(root, "aws"), hostCredentials)
+		if test.config != nil {
+			mustWrite(t, filepath.Join(root, "aws-config"), *test.config)
+		} else if err := os.Remove(filepath.Join(root, "aws-config")); err != nil {
+			t.Fatal(err)
+		}
+
+		outcomes := reconcileProfile(context.Background(), []core.CredentialSyncTarget{target}, nil)
+
+		if exists(filepath.Join(root, "aws")) {
+			t.Fatalf("%s: host credentials stayed", test.name)
+		}
+		failure, _ := outcomes[0].FailureText()
+		if !strings.Contains(failure, "AWS credentials") {
+			t.Fatalf("%s: %s", test.name, failure)
+		}
+		if outcomes[0].Failure != nil || !slices.Contains(outcomes[0].Actions, core.CredentialSyncActionAwsCredentialsRemoved) {
+			t.Fatalf("%s: %#v", test.name, outcomes)
+		}
+		if !exists(started) {
+			t.Fatalf("%s: AWS CLI was not invoked", test.name)
+		}
+	}
+}
+
+// A role configured for a profile means no session of that profile keeps
+// credentials that do not match the role, whether or not the profile still
+// authenticates with the AWS credential chain: that decides only whether
+// anything is minted.
+func TestARoleOnAProfileThatIsNotBedrockStillWithdrawsHostCredentials(t *testing.T) {
+	requireGithubApp(t)
+	home := t.TempDir()
+	root := t.TempDir()
+	token := filepath.Join(root, "token-source")
+	mustWrite(t, token, "pat")
+	// Minting would be refused with AccessDenied; it must not be tried.
+	cli := refusingAwsCli(t, root)
+	if err := os.WriteFile(filepath.Join(root, "aws"), []byte(`{"Version":1,"AccessKeyId":"AKIA"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	target := AwsSyncSession(home, root, token, cli)
+	source := *target.AwsCredentials
+	source.Mints = false
+	target.AwsCredentials = &source
+
+	outcomes := reconcileProfile(context.Background(), []core.CredentialSyncTarget{target}, nil)
+
+	if exists(filepath.Join(root, "aws")) {
+		t.Fatalf("%#v", outcomes)
+	}
+	if outcomes[0].Failure != nil || !slices.Contains(outcomes[0].Actions, core.CredentialSyncActionAwsCredentialsRemoved) {
+		t.Fatalf("%#v", outcomes)
+	}
+	if len(outcomes[0].StepFailures) != 0 {
+		t.Fatalf("%#v", outcomes)
+	}
+}
+
+// A renewal task that ends on its own (it panics) is noticed at the next sync,
+// reported as the session's failure, and replaced; a trigger that wakes it
+// meanwhile is told the renewal's outcome is unknown, not left without an
+// answer.
+func TestARenewalTaskThatPanicsIsReportedAndReplacedAtTheNextSync(t *testing.T) {
+	requireGithubApp(t)
+	home := t.TempDir()
+	scratch := t.TempDir()
+	token := filepath.Join(scratch, "token-source")
+	mustWrite(t, token, "pat")
+	cli := GrantingAwsCli(scratch)
+	root := filepath.Join(scratch, "session")
+	if err := os.Mkdir(root, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	target := AwsSyncSessionNamed(home, root, token, cli, "panicking", nil)
+	results := core.NewUnbounded[core.CredentialSyncResult]()
+	env := RenewalEnv{
+		Relays:   SessionRelaysDirect{},
+		Installs: &SessionSteps{},
+		Results:  results,
+		Retry:    100 * time.Millisecond,
+	}
+	// The session's task, which dies as soon as it runs and drops what it
+	// listened on.
+	wakes := core.NewUnbounded[RenewalWake]()
+	dying := core.Spawn(func() struct{} {
+		defer wakes.Close()
+		panic("renewal task panicked on purpose")
+	})
+	tasks := renewalTasksWithTask(&target, dying, func() {}, wakes)
+	defer tasks.Close()
+	for tasks.isRunning("panicking") {
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	// A trigger arrives before the next sync: it has no live task to answer it.
+	answer := tasks.Wake("panicking")
+	if answer == nil {
+		t.Fatal("the session has a task")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if _, err := answer.Recv(ctx); err == nil {
+		t.Fatal("a dead task answered")
+	}
+
+	tasks.Sync(context.Background(), []core.CredentialSyncTarget{target}, &env)
+
+	reported, ok := results.Recv(ctx)
+	if !ok {
+		t.Fatal("the stopped task was reported")
+	}
+	if !reported.Partial {
+		t.Fatalf("%#v", reported)
+	}
+	failure, _ := reported.Outcomes[0].FailureText()
+	if !strings.Contains(failure, "renewal task stopped") || !strings.Contains(failure, "panicked") {
+		t.Fatalf("%s", failure)
+	}
+	if reported.Outcomes[0].StepFailures[0].Step != core.SyncStepAws {
+		t.Fatalf("step: %v", reported.Outcomes[0].StepFailures[0].Step)
+	}
+	// Replaced: the new task runs its cycle and installs the credentials.
+	if !tasks.isRunning("panicking") {
+		t.Fatal("the task was not replaced")
+	}
+	waitFor(t, "the replacement task renewed the credentials", func() bool { return exists(filepath.Join(root, "aws")) })
+}
+
+// Failed renewals back off, doubling from the retry interval up to the
+// credentials' half-life, so a permanent failure does not call STS and the
+// worker once a minute for the life of the session.
+func TestRenewalRetriesDoubleUpToTheCredentialHalfLife(t *testing.T) {
+	minute := time.Minute
+	role := RoleConfig()
+	limit := targets.CredentialHalfLife(&role)
+	if limit != 1800*time.Second {
+		t.Fatalf("AWS's one-hour default: %v", limit)
+	}
+	var delays []int
+	for failures := range uint32(8) {
+		delays = append(delays, int(RetryDelay(minute, failures, limit, nil)/time.Second))
+	}
+	requireEqual(t, []int{60, 120, 240, 480, 960, 1800, 1800, 1800}, delays, "delays")
+	// A configured lifetime sets the limit; a limit under the base is the base.
+	short := role
+	seconds := uint32(900)
+	short.DurationSeconds = &seconds
+	if got := targets.CredentialHalfLife(&short); got != 450*time.Second {
+		t.Fatalf("half-life: %v", got)
+	}
+	if got := RetryDelay(minute, 5, 0, nil); got != minute {
+		t.Fatalf("delay: %v", got)
+	}
+	// While the credentials are valid, the delay never reaches past half of
+	// what they have left. One-hour credentials whose renewals fail from the
+	// half-life on (minutes 30, 31, 33, 37 and 45) would otherwise next be
+	// tried at minute 61, after they expired at 60.
+	expiry := 3600 * time.Second
+	attempts := []time.Duration{30 * 60 * time.Second}
+	for failures := uint32(0); ; failures++ {
+		now := attempts[len(attempts)-1]
+		var remaining *time.Duration
+		if left := expiry - now; left > 0 {
+			remaining = &left
+		}
+		next := now + RetryDelay(minute, failures, limit, remaining)
+		if next >= expiry {
+			break
+		}
+		attempts = append(attempts, next)
+	}
+	var minutes []float64
+	for _, attempt := range attempts[:min(6, len(attempts))] {
+		minutes = append(minutes, attempt.Seconds()/60.0)
+	}
+	if len(minutes) < 5 || !slices.Equal(minutes[:5], []float64{30.0, 31.0, 33.0, 37.0, 45.0}) {
+		t.Fatalf("%v", minutes)
+	}
+	// The attempt after minute 45 lands before the credentials expire, and the
+	// attempts keep closing in, a minute apart at the end, until they do.
+	if len(attempts) < 6 || !(attempts[5] > attempts[4] && attempts[5] < expiry) {
+		t.Fatalf("%v", attempts)
+	}
+	if attempts[len(attempts)-1]+minute < expiry {
+		t.Fatalf("attempts stopped well before the expiry: %v", attempts)
+	}
+	// Once they have expired, the backoff stands.
+	if got := RetryDelay(minute, 5, limit, nil); got != 1800*time.Second {
+		t.Fatalf("delay: %v", got)
+	}
+
+	// Any number of failures stays within the limit.
+	if got := RetryDelay(minute, ^uint32(0), limit, nil); got != limit {
+		t.Fatalf("delay: %v", got)
+	}
+}
+
+// An authentication failure may mean the session's credentials are no longer
+// good: the session's renewal task renews at once instead of at half the
+// credentials' lifetime, and the trigger's result says what it did.
+func TestAnAuthTriggerReinstallsDeletedScopedCredentialsAtOnce(t *testing.T) {
+	requireGithubApp(t)
+	home := t.TempDir()
+	scratch := t.TempDir()
+	token := filepath.Join(scratch, "token-source")
+	mustWrite(t, token, "pat")
+	// Granted for decades: only the trigger can make the renewal early.
+	cli := GrantingAwsCli(scratch)
+	root := filepath.Join(scratch, "session")
+	if err := os.Mkdir(root, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	target := AwsSyncSessionNamed(home, root, token, cli, "auth-session", nil)
+	coordinator := SpawnCredentialSyncCoordinator(context.Background())
+	defer coordinator.Close()
+	handle := coordinator.Handle
+	handle.SetTargets([]core.CredentialSyncTarget{target})
+	waitForResult(t, coordinator, 20*time.Second, "the first install was reported", func(result core.CredentialSyncResult) bool {
+		return result.Partial && awsPushed(&result, "auth-session")
+	})
+
+	// The worker lost them (a replaced worker, a cleared home).
+	for _, name := range []string{"aws", "aws-scope.json"} {
+		if err := os.Remove(filepath.Join(root, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	handle.SyncProfileNow(target.ProfileID, authFailureCause("auth-session"))
+	triggered := waitForResult(t, coordinator, 20*time.Second, "the trigger's result arrived", func(result core.CredentialSyncResult) bool {
+		return result.Trigger != nil
+	})
+	if !exists(filepath.Join(root, "aws")) {
+		t.Fatal("the credentials were not reinstalled")
+	}
+	if !exists(filepath.Join(root, "aws-scope.json")) {
+		t.Fatal("the scope record was not rewritten")
+	}
+	if !awsPushed(&triggered, "auth-session") {
+		t.Fatalf("%#v", triggered)
+	}
+	if triggered.Partial {
+		t.Fatalf("%#v", triggered)
+	}
+}
+
+// The lock map has an entry per session only while the session's lock is held
+// or awaited, and removing a finished entry never lets a waiter and a newcomer
+// hold the session at once.
+func TestSessionTurnsAreExclusiveAndLeaveNoEntryBehind(t *testing.T) {
+	ctx := context.Background()
+	var steps SessionSteps
+	var turns []*SessionTurn
+	for session := range 2000 {
+		turn, err := steps.Enter(ctx, fmt.Sprintf("session-%d", session))
+		if err != nil {
+			t.Fatal(err)
+		}
+		turns = append(turns, turn)
+	}
+	if steps.tracked() != 2000 {
+		t.Fatalf("tracked: %d", steps.tracked())
+	}
+	for _, turn := range turns {
+		turn.Release()
+	}
+	if steps.tracked() != 0 {
+		t.Fatalf("tracked: %d", steps.tracked())
+	}
+
+	// A holds; B waits; A releases. The entry must survive for B, so that C
+	// still finds the lock B holds.
+	first, err := steps.Enter(ctx, "shared")
+	if err != nil {
+		t.Fatal(err)
+	}
+	waiting := make(chan *SessionTurn, 1)
+	go func() {
+		turn, err := steps.Enter(ctx, "shared")
+		if err != nil {
+			t.Error(err)
+		}
+		waiting <- turn
+	}()
+	// B has taken its place in the line once the lock counts two.
+	waitFor(t, "the waiter to queue", func() bool {
+		steps.mu.Lock()
+		defer steps.mu.Unlock()
+		lock, ok := steps.locks["shared"]
+		return ok && lock.refs == 2
+	})
+	first.Release()
+	second := <-waiting
+	within, cancel := context.WithTimeout(ctx, 100*time.Millisecond)
+	newcomer, err := steps.Enter(within, "shared")
+	cancel()
+	if err == nil {
+		newcomer.Release()
+		t.Fatal("a newcomer entered while the waiter held the session")
+	}
+	second.Release()
+	if steps.tracked() != 0 {
+		t.Fatalf("tracked: %d", steps.tracked())
+	}
+
+	// A waiter that gives up leaves nothing behind either.
+	held, err := steps.Enter(ctx, "abandoned")
+	if err != nil {
+		t.Fatal(err)
+	}
+	within, cancel = context.WithTimeout(ctx, 50*time.Millisecond)
+	if turn, err := steps.Enter(within, "abandoned"); err == nil {
+		turn.Release()
+		t.Fatal("a second holder entered")
+	}
+	cancel()
+	held.Release()
+	if steps.tracked() != 0 {
+		t.Fatalf("tracked: %d", steps.tracked())
+	}
+}
+
+func TestAFailedLoginStepKeepsTheAwsStepsActionsInTheOutcome(t *testing.T) {
+	disconnected := "worker proxy disconnected"
+	outcomes := map[string]*core.CredentialSyncOutcome{
+		"session": {SessionID: "session", Failure: &disconnected, StepFailures: []core.StepFailure{}},
+	}
+
+	MergeStepOutcome(outcomes, "session", []core.CredentialSyncAction{core.CredentialSyncActionPushed}, nil)
+
+	merged := outcomes["session"]
+	if merged.Failure != nil {
+		t.Fatalf("the failure stayed whole: %s", *merged.Failure)
+	}
+	requireEqual(t, []core.CredentialSyncAction{core.CredentialSyncActionPushed}, merged.Actions, "actions")
+	if text, ok := merged.FailureText(); !ok || text != "worker proxy disconnected" {
+		t.Fatalf("%q", text)
+	}
+	// A connection error is the session's, not the harness login's: it is
+	// reported without a step.
+	result := core.CredentialSyncResult{ProfileID: "work", Outcomes: []core.CredentialSyncOutcome{*merged}}
+	requireEqual(t, []core.CredentialSyncFailure{{SessionID: "session", Step: nil, Detail: "worker proxy disconnected"}}, result.Failures(), "failures")
+}
+
+func TestAWorkerBeforeProtocol55IsLeftToTheAutomaticUpgradeAndThenWithdrawn(t *testing.T) {
+	requireGithubApp(t)
+	home := t.TempDir()
+	root := t.TempDir()
+	token := filepath.Join(root, "token-source")
+	mustWrite(t, token, "pat")
+	if err := os.WriteFile(filepath.Join(root, "aws"), []byte(`{"Version":1,"AccessKeyId":"AKIA"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cli := refusingAwsCli(t, root)
+	old := AwsSyncSession(home, root, token, cli)
+	// The relay fixture's protocol is its fourth argument.
+	old.Spec.Args[3] = "54"
+
+	outcomes := reconcileProfile(context.Background(), []core.CredentialSyncTarget{old}, nil)
+
+	// Nothing is asked of the person. The worker upgrade coordinator replaces a
+	// worker whose build differs from the controller's when its session is
+	// idle (`worker_upgrade::tests`: a quiet session with an old build is due,
+	// a busy one waits), keeping the home.
+	failure, _ := outcomes[0].FailureText()
+	if !strings.Contains(failure, "replacing that worker automatically") {
+		t.Fatalf("%s", failure)
+	}
+	if strings.Contains(failure, "restart") {
+		t.Fatalf("no manual step: %s", failure)
+	}
+	// A role-scoped renewal needs the worker's staged profile, which a worker
+	// before protocol 55 cannot report, so nothing is minted and the one
+	// failure says so; the old worker cannot withdraw either.
+	if len(outcomes[0].StepFailures) != 1 {
+		t.Fatalf("%s", failure)
+	}
+	if !strings.Contains(failure, "predates withdrawing AWS credentials") {
+		t.Fatalf("%s", failure)
+	}
+	if !exists(filepath.Join(root, "aws")) {
+		t.Fatal("an old worker cannot withdraw")
+	}
+
+	// On the replacement, the same session's next pass withdraws.
+	current := AwsSyncSession(home, root, token, cli)
+	reconcileProfile(context.Background(), []core.CredentialSyncTarget{current}, nil)
+	if exists(filepath.Join(root, "aws")) {
+		t.Fatal("the replacement kept the credentials")
+	}
+}
+
+func TestTheCoordinatorRunsATriggerForAHeldSessionOnceItIsFree(t *testing.T) {
+	requireGithubApp(t)
+	home := t.TempDir()
+	scratch := t.TempDir()
+	token := filepath.Join(scratch, "token-source")
+	mustWrite(t, token, "pat")
+	cli := GrantingAwsCli(scratch)
+	root := filepath.Join(scratch, "session")
+	if err := os.Mkdir(root, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// The first pass holds the session until this file exists.
+	release := filepath.Join(scratch, "release")
+	releaseOnCleanup(t, release)
+	target := AwsSyncSessionNamed(home, root, token, cli, "held-session", &release)
+	coordinator := SpawnCredentialSyncCoordinator(context.Background())
+	defer coordinator.Close()
+	handle := coordinator.Handle
+	handle.SetTargets([]core.CredentialSyncTarget{target})
+	// The worker announces that it is handling the first pass's request.
+	deadline := time.Now().Add(10 * time.Second)
+	for !exists(filepath.Join(root, "waiting")) {
+		if time.Now().After(deadline) {
+			t.Fatal("the first pass reached the session")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	handle.SyncProfileNow("work", authFailureCause("held-session"))
+	mustWrite(t, release, "")
+
+	result := waitForResult(t, coordinator, 30*time.Second, "the trigger was dropped", func(result core.CredentialSyncResult) bool {
+		return result.Trigger != nil
+	})
+	if !slices.ContainsFunc(result.Outcomes, func(outcome core.CredentialSyncOutcome) bool { return outcome.SessionID == "held-session" }) {
+		t.Fatalf("%#v", result)
+	}
+}
+
+// #1160: a sync that a session's auth failure asked for says whether it
+// reached that session, even when the session's login already matched the
+// profile's. That match is what shows the profile's own login is the one the
+// provider refused, so a spawn on the profile can be refused at once. A
+// periodic sync still leaves sessions that agreed out of its outcomes.
+//
+// Hard-won: 1b077959: refused profile logins left sub-agent failures unrecognized and retriggered.
+func TestATriggeredSyncReportsTheSessionItReachedWithNothingToChange(t *testing.T) {
+	home := t.TempDir()
+	scratch := t.TempDir()
+	received := filepath.Join(scratch, "received")
+	mustWrite(t, filepath.Join(home, "auth.json"), string(codexLogin(t, "2026-09-25T20:00:00.000Z")))
+	target := codexSyncTarget(t, home, SessionID, "2026-09-25T20:00:00.000Z", received)
+
+	session := SessionID
+	triggered := reconcileProfile(context.Background(), []core.CredentialSyncTarget{target}, &session)
+	unchanged := core.CredentialSnapshotOf(core.HarnessKindCodex, codexLogin(t, "2026-09-25T20:00:00.000Z"))
+	requireEqual(t, []core.CredentialSyncOutcome{{
+		UnchangedLogin:     &unchanged,
+		CurrentAccessToken: nil,
+		SessionID:          SessionID,
+		Actions:            []core.CredentialSyncAction{},
+		StepFailures:       []core.StepFailure{},
+	}}, triggered, "the triggered sync's outcomes")
+	if exists(received) {
+		t.Fatal("nothing was pushed")
+	}
+
+	periodic := reconcileProfile(context.Background(), []core.CredentialSyncTarget{target}, nil)
+	if len(periodic) != 0 {
+		t.Fatalf("%#v", periodic)
+	}
+}
+
+// #1160: after `mj login` rewrote codex4's login, it was not clear that live
+// sessions got it. The next periodic sync pushes the new file to every live
+// session of the profile that still holds the old one, a sub-agent child as
+// much as any other, without waiting for another failure.
+func TestANewLoginIsPushedToEveryLiveSessionOfItsProfile(t *testing.T) {
+	home := t.TempDir()
+	scratch := t.TempDir()
+	before := "2026-09-25T20:00:00.000Z"
+	sessions := []string{"child-in-parent-container", "sibling"}
+	var syncTargets []core.CredentialSyncTarget
+	for _, session := range sessions {
+		syncTargets = append(syncTargets, codexSyncTarget(t, home, session, before, filepath.Join(scratch, session)))
+	}
+	// `mj login` at 22:49:05Z.
+	login := codexLogin(t, "2026-09-25T22:49:05.000Z")
+	if err := os.WriteFile(filepath.Join(home, "auth.json"), login, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	outcomes := reconcileProfile(context.Background(), syncTargets, nil)
+
+	var expected []core.CredentialSyncOutcome
+	for _, session := range sessions {
+		expected = append(expected, core.CredentialSyncOutcome{
+			SessionID:    session,
+			Actions:      []core.CredentialSyncAction{core.CredentialSyncActionPushed},
+			StepFailures: []core.StepFailure{},
+		})
+	}
+	requireEqual(t, expected, outcomes, "outcomes")
+	for _, session := range sessions {
+		held, err := os.ReadFile(filepath.Join(scratch, session))
+		if err != nil {
+			t.Fatal(err)
+		}
+		requireEqual(t, login, held, session)
+	}
+}
+
+// oldProtocolFixture is a relay that answers `hello` at the given protocol and
+// then reads whatever the controller sends (a request written to it would be a
+// defect).
+func oldProtocolFixture(protocol uint32, relayVersion string) string {
+	return fmt.Sprintf(`python3 -c '
+import json, sys
+req = json.loads(sys.stdin.readline())
+print(json.dumps({"request_id":req["request_id"], "protocol_version":%[1]d, "result":"ok", "payload":{"type":"hello", "data":{"negotiated":%[1]d, "relay_version":"%[2]s", "session_id":%[3]q}}}), flush=True)
+sys.stdin.read()
+'`, protocol, relayVersion, SessionID)
+}
+
+func TestCpuUsageSkipsProtocol28WithoutWritingARequest(t *testing.T) {
+	ctx := context.Background()
+	spec := core.NewCommandSpec("sh", []string{"-c", oldProtocolFixture(28, "cpu-old")}).WithPurpose("old CPU relay fixture")
+	client, err := connectWithTimeout(ctx, &spec, SessionID, 5*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	before := client.nextRequest
+	usage, err := client.CPUUsage(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if usage != nil {
+		t.Fatalf("usage: %v", usage)
+	}
+	if client.nextRequest != before {
+		t.Fatal("a request was written")
+	}
+}
+
+func TestCommandRetentionSkipsProtocol72WithoutWritingARequest(t *testing.T) {
+	ctx := context.Background()
+	spec := core.NewCommandSpec("sh", []string{"-c", oldProtocolFixture(72, "retention-old")}).WithPurpose("old retention relay fixture")
+	client, err := connectWithTimeout(ctx, &spec, SessionID, 5*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	before := client.nextRequest
+	status, err := client.CommandRetentionStatus(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status != nil {
+		t.Fatalf("status: %v", status)
+	}
+	operation := "move-operation"
+	if err := client.UpdateCommandRetention(ctx, &operation, map[string]struct{}{"queued-config": {}}, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := client.UpdateCommandRetention(ctx, nil, map[string]struct{}{}, true); err != nil {
+		t.Fatal(err)
+	}
+	_, err = client.LiveSessionBaseline(ctx)
+	var unsupported LiveBaselineUnsupported
+	if !errors.As(err, &unsupported) {
+		t.Fatalf("%v", err)
+	}
+	if client.nextRequest != before {
+		t.Fatal("a request was written")
+	}
+}
+
+// Hard-won: adc0d368: a worker whose harness preparation failed rejected
+// sub-agent polling, so its session could not sync, suspend or close.
+func TestSubAgentPollingPreservesLegacyPreparationHandlingAndReportsFeedErrors(t *testing.T) {
+	ctx := context.Background()
+	for _, test := range []struct {
+		protocol uint32
+		code     core.RelayErrorCode
+		accepted bool
+	}{
+		{37, core.RelayErrorCodeInvalidState, true},
+		{37, core.RelayErrorCodeInternal, false},
+		{core.RelayProtocolVersion, core.RelayErrorCodeInvalidState, false},
+		{core.RelayProtocolVersion, core.RelayErrorCodeInternal, false},
+	} {
+		rejection, err := core.SerdeJSON(core.RelayResponseEnvelope{
+			RequestID:       "REQUEST_ID",
+			ProtocolVersion: test.protocol,
+			Body: core.RelayResponseBodyError{Error: core.RelayProtocolError{
+				Code:      test.code,
+				Message:   "harness preparation failed at harness-profile: missing staged Claude delegation server",
+				Retryable: false,
+			}},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		script := strings.NewReplacer(
+			"@@REJECTION@@", strconv.Quote(string(rejection)),
+			"@@PROTOCOL@@", strconv.FormatUint(uint64(test.protocol), 10),
+			"@@SESSION@@", SessionID,
+		).Replace(`
+import json, sys
+rejection = @@REJECTION@@
+for line in sys.stdin:
+    req = json.loads(line)
+    method = req["request"]["method"]
+    if method == "hello":
+        payload = {"type": "hello", "data": {"negotiated": @@PROTOCOL@@, "relay_version": "preparation-fixture", "session_id": "@@SESSION@@"}}
+        print(json.dumps({"request_id": req["request_id"], "protocol_version": @@PROTOCOL@@, "result": "ok", "payload": payload}), flush=True)
+    elif method in ("subagent_requests", "poll_subagent_queue"):
+        print(rejection.replace("REQUEST_ID", req["request_id"]), flush=True)
+    else:
+        raise AssertionError(method)
+`)
+		spec := core.NewCommandSpec("python3", []string{"-c", script}).WithPurpose("failed preparation fixture")
+		client, err := connectWithTimeout(ctx, &spec, SessionID, 5*time.Second)
+		if err != nil {
+			t.Fatal(err)
+		}
+		snapshot, err := client.SubagentRequests(ctx)
+		if test.accepted {
+			if err != nil {
+				t.Fatalf("protocol %d %s: %v", test.protocol, test.code, err)
+			}
+			if len(*snapshot.Requests.Get()) != 0 || len(*snapshot.Completions.Get()) != 0 {
+				t.Fatalf("protocol %d %s: %#v", test.protocol, test.code, snapshot)
+			}
+		} else if err == nil {
+			t.Fatalf("%s must still fail the sync", test.code)
+		}
+		client.Close()
+	}
+}
+
+// Claims travel as one request and report exactly the IDs the worker still
+// holds. A request withdrawn between the queue page and the claim is absent,
+// which tells the dispatcher to retire it without executing anything.
+func TestClaimSubagentRequestsReportsTheWorkersDurableClaim(t *testing.T) {
+	ctx := context.Background()
+	script := `
+import json, sys
+for line in sys.stdin:
+    req = json.loads(line)
+    method = req["request"]["method"]
+    if method == "hello":
+        payload = {"type": "hello", "data": {"negotiated": 101, "relay_version": "claim-fixture", "session_id": "claim-session"}}
+    elif method == "claim_subagent_requests":
+        ids = req["request"]["params"]["request_ids"]
+        assert ids == ["claimed", "withdrawn"], ids
+        payload = {"type": "subagent_requests_claimed", "data": {"claimed": ["claimed"], "peer_accepted_request_ids": ["claimed"]}}
+    else:
+        raise AssertionError(method)
+    print(json.dumps({"request_id": req["request_id"], "protocol_version": 101, "result": "ok", "payload": payload}), flush=True)
+`
+	spec := core.NewCommandSpec("python3", []string{"-c", script}).WithPurpose("claim fixture")
+	client, err := connectWithTimeout(ctx, &spec, "claim-session", 5*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	claimed, peerAccepted, err := client.ClaimSubagentRequests(ctx, []string{"claimed", "withdrawn"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	requireEqual(t, []string{"claimed"}, claimed, "claimed")
+	requireEqual(t, []string{"claimed"}, peerAccepted, "peer accepted")
+}
+
+func TestProjectMemoryWireFormatTracksWorkerProtocolAndDecodesBothForms(t *testing.T) {
+	ctx := context.Background()
+	tree := core.ProjectMemorySnapshot{Files: map[string]string{"/MEMORY.md": strings.Repeat("memory notes\n", 250_000)}}
+	// An independent Python peer checks both request variants and supplies each
+	// response encoding, even when it differs from the negotiated one.
+	script := `
+import base64, gzip, json, sys
+protocol, session, response_compressed = int(sys.argv[1]), sys.argv[2], int(sys.argv[3])
+tree = {"files": {"/MEMORY.md": "memory notes\n" * 250000}}
+def decode(wire):
+    if protocol < 44:
+        assert wire == tree
+        assert list(wire) == ["files"]
+        return wire
+    assert list(wire) == ["gzip"]
+    return {"files": json.loads(gzip.decompress(base64.b64decode(wire["gzip"])))}
+for line in sys.stdin:
+    req = json.loads(line)
+    method = req["request"]["method"]
+    if method == "hello":
+        payload = {"type": "hello", "data": {"negotiated": protocol, "relay_version": "memory-fixture", "session_id": session}}
+    elif method == "install_project_memory_snapshot":
+        assert decode(req["request"]["params"]["snapshot"]) == tree
+        payload = {"type": "project_memory_snapshot_installed"}
+    elif method == "replace_project_memory_tree":
+        assert decode(req["request"]["params"]["tree"]) == tree
+        payload = {"type": "project_memory_tree_replaced", "data": {"outcome": "replaced"}}
+    elif method == "project_memory_snapshot":
+        wire = {"gzip": base64.b64encode(gzip.compress(json.dumps(tree["files"]).encode())).decode()} if response_compressed else tree
+        payload = {"type": "project_memory_snapshot", "data": {"baseline": wire, "replica": wire}}
+    else:
+        raise AssertionError(method)
+    print(json.dumps({"request_id": req["request_id"], "protocol_version": protocol, "result": "ok", "payload": payload}), flush=True)
+`
+	for _, protocol := range []int{43, 44, 58} {
+		for _, responseCompressed := range []int{0, 1} {
+			spec := core.NewCommandSpec("python3", []string{"-c", script, strconv.Itoa(protocol), SessionID, strconv.Itoa(responseCompressed)}).
+				WithPurpose("project memory protocol compatibility fixture")
+			client, err := connectWithTimeout(ctx, &spec, SessionID, 10*time.Second)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := client.InstallProjectMemorySnapshot(ctx, tree); err != nil {
+				t.Fatalf("protocol %d: %v", protocol, err)
+			}
+			outcome, err := client.ReplaceProjectMemoryTree(ctx, core.TreeVersion("expected"), tree)
+			if err != nil {
+				t.Fatalf("protocol %d: %v", protocol, err)
+			}
+			if outcome != core.ReplicaReplaceOutcomeReplaced {
+				t.Fatalf("protocol %d: %v", protocol, outcome)
+			}
+			baseline, replica, err := client.ProjectMemorySnapshot(ctx)
+			if err != nil {
+				t.Fatalf("protocol %d: %v", protocol, err)
+			}
+			requireEqual(t, tree, baseline, "baseline")
+			requireEqual(t, tree, replica, "replica")
+			client.Close()
+		}
+	}
+}
+
+// Hard-won: ac9d7ce9f: empty delegation deltas rebuilt and copied full queue payloads.
+func TestDelegationPublicationsShareEmptyPollsAndRecoverPartialPages(t *testing.T) {
+	ctx := context.Background()
+	completion := func(id string) core.SubagentCompletion {
+		input, err := core.SerdeJSON(map[string]any{"error": strings.Repeat("failure detail\n", 10_000)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return core.SubagentCompletion{RequestID: id, CompletedAtMs: 100, IsError: true, InputDelivery: input}
+	}
+	first := completion("first")
+	second := completion("second")
+	request := core.SubagentToolRequest{
+		RequestID:   "second",
+		CreatedAtMs: 100,
+		Action: core.SubagentToolActionSendMessage{
+			ChildSessionID: "child",
+			Message:        strings.Repeat("message detail\n", 10_000),
+		},
+	}
+	page := func(sequence uint64, changes []core.SubagentQueueChange, hasMore bool) core.RelayResponseBody {
+		return core.RelayResponseBodyOk{Payload: core.RelayResponsePayloadSubagentQueue{Page: core.SubagentQueuePage{
+			Sequence: sequence, Changes: changes, HasMore: hasMore, PeerAcceptedRequestIDs: []string{},
+		}}}
+	}
+	replies := []core.RelayResponseBody{
+		page(1, []core.SubagentQueueChange{core.SubagentQueueChangeCompleted{Completion: first}}, false),
+		page(2, []core.SubagentQueueChange{}, false),
+		page(3, []core.SubagentQueueChange{
+			core.SubagentQueueChangeRetired{RequestIDValue: "first"},
+			core.SubagentQueueChangeRequest{Request: request},
+		}, true),
+		core.RelayResponseBodyError{Error: core.RelayProtocolError{
+			Code: core.RelayErrorCodeInternal, Message: "failure between queue pages", Retryable: true,
+		}},
+		page(4, []core.SubagentQueueChange{}, false),
+		page(5, []core.SubagentQueueChange{}, false),
+		page(6, []core.SubagentQueueChange{core.SubagentQueueChangeCompleted{Completion: second}}, false),
+		page(7, []core.SubagentQueueChange{core.SubagentQueueChangeRetired{RequestIDValue: "second"}}, false),
+		page(8, []core.SubagentQueueChange{}, false),
+	}
+	// Each reply is a response body; the peer gives it the request's id.
+	var bodies []json.RawMessage
+	for _, reply := range replies {
+		encoded, err := core.SerdeJSON(core.RelayResponseEnvelope{RequestID: "-", ProtocolVersion: core.RelayProtocolVersion, Body: reply})
+		if err != nil {
+			t.Fatal(err)
+		}
+		bodies = append(bodies, encoded)
+	}
+	encoded, err := core.SerdeJSON(bodies)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(encoded) <= 64*1024 {
+		t.Fatalf("the fixture is only %d bytes", len(encoded))
+	}
+	fixture := filepath.Join(t.TempDir(), "queue-pages.json")
+	if err := os.WriteFile(fixture, encoded, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	script := strings.NewReplacer(
+		"@@PROTOCOL@@", strconv.FormatUint(uint64(core.RelayProtocolVersion), 10),
+		"@@SESSION@@", SessionID,
+	).Replace(`
+import json, sys
+pages = iter(json.load(open(sys.argv[1])))
+for line in sys.stdin:
+    request = json.loads(line)
+    method = request["request"]["method"]
+    if method == "hello":
+        body = {"result": "ok", "payload": {"type": "hello", "data": {"negotiated": @@PROTOCOL@@, "relay_version": "queue-publication-fixture", "session_id": "@@SESSION@@"}}}
+    else:
+        assert method == "poll_subagent_queue", method
+        body = next(pages)
+    body.update(request_id=request["request_id"], protocol_version=@@PROTOCOL@@)
+    print(json.dumps(body), flush=True)
+`)
+	spec := core.NewCommandSpec("python3", []string{"-c", script, fixture}).WithPurpose("delegation queue publication fixture")
+	client, err := connectWithTimeout(ctx, &spec, SessionID, 10*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	held, err := client.SubagentRequests(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	requireCompletions(t, []core.SubagentCompletion{first}, *held.Completions.Get(), "held completions")
+	unchanged, err := client.SubagentRequests(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !held.Requests.PtrEq(unchanged.Requests) || !held.Completions.PtrEq(unchanged.Completions) {
+		t.Fatal("an empty poll copied the queue")
+	}
+	_, err = client.SubagentRequests(ctx)
+	if err == nil || !strings.Contains(err.Error(), "failure between queue pages") {
+		t.Fatalf("%v", err)
+	}
+	if client.subagentPublication != nil {
+		t.Fatal("a failed page left a valid publication")
+	}
+	recovered, err := client.SubagentRequests(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	requireRequests(t, []core.SubagentToolRequest{request}, *recovered.Requests.Get(), "recovered requests")
+	if len(*recovered.Completions.Get()) != 0 {
+		t.Fatalf("%v", *recovered.Completions.Get())
+	}
+	requireCompletions(t, []core.SubagentCompletion{first}, *held.Completions.Get(), "held completion stays immutable after retirement")
+	unchanged, err = client.SubagentRequests(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !recovered.Requests.PtrEq(unchanged.Requests) || !recovered.Completions.PtrEq(unchanged.Completions) {
+		t.Fatal("an empty poll copied the queue")
+	}
+	completed, err := client.SubagentRequests(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(*completed.Requests.Get()) != 0 {
+		t.Fatalf("%v", *completed.Requests.Get())
+	}
+	requireCompletions(t, []core.SubagentCompletion{second}, *completed.Completions.Get(), "completed")
+	retired, err := client.SubagentRequests(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(*retired.Requests.Get()) != 0 || len(*retired.Completions.Get()) != 0 {
+		t.Fatalf("%#v", retired)
+	}
+	unchanged, err = client.SubagentRequests(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !retired.Requests.PtrEq(unchanged.Requests) || !retired.Completions.PtrEq(unchanged.Completions) {
+		t.Fatal("an empty poll copied the queue")
+	}
+}
+
+// Hard-won: #1500: a single project-memory file could exceed the relay frame on download or upload.
+func TestProjectMemoryTransferPagesLargeFilesAndPreservesCasAndCleanup(t *testing.T) {
+	ctx := context.Background()
+	script := `
+import base64, gzip, json, pathlib, sys, time
+mode, size, marker = sys.argv[1], int(sys.argv[2]), pathlib.Path(sys.argv[3])
+alphabet = b'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/'
+state, content = 7, bytearray(size)
+for i in range(size):
+    state = (state * 1664525 + 1013904223) & 0xffffffff
+    content[i] = alphabet[state >> 26]
+tree = {'files': {'/one-huge.md': content.decode()}}
+current = {'files': dict(tree['files'], **{'/delete.md': 'remove this'})}
+active, ident, injected = None, 0, False
+limit = 8 * 1024 * 1024
+for line in sys.stdin:
+    assert len(line.encode()) <= limit
+    req = json.loads(line)
+    method = req['request']['method']
+    if method == 'hello':
+        payload = {'type':'hello','data':{'negotiated':59,'relay_version':'memory-pages-peer','session_id':sys.argv[4]}}
+    else:
+        assert method == 'project_memory_transfer', 'new protocol must never use legacy requests'
+        action = req['request']['params']['action']
+        name, params = action['action'], action.get('params', {})
+        error = None
+        if name == 'begin_snapshot':
+            assert active is None
+            ident += 1
+            wire = {'gzip': base64.b64encode(gzip.compress(json.dumps(current['files']).encode())).decode()}
+            data = json.dumps({'baseline':wire,'replica':wire}).encode()
+            if mode == 'healthy': assert len(data) > limit
+            active = ('download', data)
+            result = {'action':'snapshot_started','data':{'transfer_id':ident,'total_bytes':len(data)}}
+        elif name == 'read_snapshot_page':
+            assert params['transfer_id'] == ident and active[0] == 'download'
+            offset = params['offset']
+            # Exact serialized response overhead plus newline determines the base64 capacity.
+            template = {'request_id':req['request_id'],'protocol_version':59,'result':'ok','payload':{'type':'project_memory_transfer','data':{'result':{'action':'snapshot_page','data':{'transfer_id':ident,'offset':offset,'next_offset':len(active[1]),'complete':False,'chunk':''}}}}}
+            capacity = 3 * ((limit - len(json.dumps(template).encode()) - 1) // 4)
+            chunk = active[1][offset:offset+capacity]
+            end = offset + len(chunk)
+            complete = end == len(active[1])
+            result = {'action':'snapshot_page','data':{'transfer_id':ident,'offset':offset,'next_offset':end,'complete':complete,'chunk':base64.b64encode(chunk).decode()}}
+            if complete: active = None
+        elif name == 'begin_upload':
+            assert active is None
+            ident += 1
+            if mode == 'healthy': assert params['total_bytes'] > limit
+            active = ('upload', bytearray(), params)
+            result = {'action':'upload_started','data':{'transfer_id':ident}}
+        elif name == 'append_upload':
+            assert params['transfer_id'] == ident and active[0] == 'upload'
+            assert params['offset'] == len(active[1])
+            if mode == 'cancel':
+                marker.write_text('append accepted')
+                sys.stdin.read()
+                sys.exit(0)
+            if mode in ('append_error', 'abort_error') and not injected:
+                injected = True
+                error = 'injected append refusal'
+            else:
+                active[1].extend(base64.b64decode(params['chunk']))
+                result = {'action':'upload_progress','data':{'transfer_id':ident,'next_offset':len(active[1])}}
+        elif name == 'commit_upload':
+            assert params['transfer_id'] == ident and active[0] == 'upload'
+            assert len(active[1]) == active[2]['total_bytes']
+            wire = json.loads(active[1])
+            incoming = {'files':json.loads(gzip.decompress(base64.b64decode(wire['gzip'])))}
+            assert incoming == tree
+            kind = active[2]['kind']
+            if kind['kind'] == 'install_snapshot':
+                current['files'].update(incoming['files'])
+                result = {'action':'installed'}
+            else:
+                assert kind['kind'] == 'replace_tree'
+                replaced = kind['params']['expected_replica'] == 'current'
+                if replaced: current = incoming
+                result = {'action':'replaced','data':{'outcome':'replaced' if replaced else 'replica_changed'}}
+            active = None
+        elif name == 'abort':
+            assert active is not None and params['transfer_id'] == ident
+            if mode == 'abort_error': error = 'injected abort refusal'
+            else:
+                active = None
+                result = {'action':'aborted','data':{'transfer_id':ident}}
+        else: raise AssertionError(name)
+        if error:
+            response = {'request_id':req['request_id'],'protocol_version':59,'result':'error','error':{'code':'invalid_state','message':error,'retryable':False}}
+            print(json.dumps(response), flush=True)
+            continue
+        payload = {'type':'project_memory_transfer','data':{'result':result}}
+    response = json.dumps({'request_id':req['request_id'],'protocol_version':59,'result':'ok','payload':payload})
+    assert len(response.encode()) + 1 <= limit
+    print(response, flush=True)
+`
+	for _, mode := range []string{"healthy", "append_error", "abort_error", "cancel"} {
+		directory := t.TempDir()
+		marker := filepath.Join(directory, "append")
+		size := 128 * 1024
+		if mode == "healthy" {
+			size = 12 * 1024 * 1024
+		}
+		alphabet := []byte("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/")
+		var state uint32 = 7
+		content := make([]byte, size)
+		for index := range content {
+			state = state*1664525 + 1013904223
+			content[index] = alphabet[state>>26]
+		}
+		tree := core.ProjectMemorySnapshot{Files: map[string]string{"/one-huge.md": string(content)}}
+		spec := core.NewCommandSpec("python3", []string{"-c", script, mode, strconv.Itoa(size), marker, SessionID}).
+			WithPurpose("paged project-memory protocol peer")
+		client, err := connectWithTimeout(ctx, &spec, SessionID, 30*time.Second)
+		if err != nil {
+			t.Fatal(err)
+		}
+		switch mode {
+		case "healthy":
+			before := core.ProjectMemorySnapshot{Files: map[string]string{"/one-huge.md": string(content), "/delete.md": "remove this"}}
+			expectSnapshots := func(want core.ProjectMemorySnapshot) {
+				t.Helper()
+				baseline, replica, err := client.ProjectMemorySnapshot(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				requireEqual(t, want, baseline, "baseline")
+				requireEqual(t, want, replica, "replica")
+			}
+			expectSnapshots(before)
+			if err := client.InstallProjectMemorySnapshot(ctx, tree); err != nil {
+				t.Fatal(err)
+			}
+			expectSnapshots(before)
+			outcome, err := client.ReplaceProjectMemoryTree(ctx, core.TreeVersion("stale"), tree)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if outcome != core.ReplicaReplaceOutcomeReplicaChanged {
+				t.Fatalf("outcome: %v", outcome)
+			}
+			outcome, err = client.ReplaceProjectMemoryTree(ctx, core.TreeVersion("current"), tree)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if outcome != core.ReplicaReplaceOutcomeReplaced {
+				t.Fatalf("outcome: %v", outcome)
+			}
+			expectSnapshots(tree)
+		case "cancel":
+			uploading, cancel := context.WithCancel(ctx)
+			done := make(chan error, 1)
+			go func() {
+				_, err := client.ReplaceProjectMemoryTree(uploading, core.TreeVersion("current"), tree)
+				done <- err
+			}()
+			deadline := time.Now().Add(30 * time.Second)
+			for !exists(marker) {
+				select {
+				case err := <-done:
+					t.Fatalf("upload completed before cancellation: %v", err)
+				default:
+				}
+				if time.Now().After(deadline) {
+					t.Fatal("the peer never accepted an append")
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+			cancel()
+			if err := <-done; err == nil {
+				t.Fatal("a cancelled upload succeeded")
+			}
+			if client.abandoned == nil {
+				t.Fatal("the cancelled upload left the connection usable")
+			}
+			if client.input != nil {
+				t.Fatal("the cancelled upload left the connection open")
+			}
+		default:
+			_, err := client.ReplaceProjectMemoryTree(ctx, core.TreeVersion("current"), tree)
+			if err == nil || !strings.Contains(err.Error(), "injected append refusal") {
+				t.Fatalf("%s: %v", mode, err)
+			}
+			if mode == "abort_error" {
+				if !strings.Contains(err.Error(), "injected abort refusal") {
+					t.Fatalf("%v", err)
+				}
+				if client.abandoned == nil {
+					t.Fatal("a failed abort left the connection usable")
+				}
+				if client.input != nil {
+					t.Fatal("a failed abort left the connection open")
+				}
+			} else {
+				if client.abandoned != nil {
+					t.Fatalf("the connection was abandoned: %s", *client.abandoned)
+				}
+				outcome, err := client.ReplaceProjectMemoryTree(ctx, core.TreeVersion("current"), tree)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if outcome != core.ReplicaReplaceOutcomeReplaced {
+					t.Fatalf("outcome: %v", outcome)
+				}
+			}
+		}
+		client.Close()
+	}
+}
+
+// requireCompletions compares completions as Rust does: the delivered input is
+// a JSON value, equal whatever its spelling.
+func requireCompletions(t *testing.T, want []core.SubagentCompletion, got []core.SubagentCompletion, description string) {
+	t.Helper()
+	if len(want) != len(got) {
+		t.Fatalf("%s: %d completions, want %d", description, len(got), len(want))
+	}
+	for index := range want {
+		var wantInput, gotInput any
+		if len(want[index].InputDelivery) > 0 {
+			if err := json.Unmarshal(want[index].InputDelivery, &wantInput); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if len(got[index].InputDelivery) > 0 {
+			if err := json.Unmarshal(got[index].InputDelivery, &gotInput); err != nil {
+				t.Fatal(err)
+			}
+		}
+		wantRest, gotRest := want[index], got[index]
+		wantRest.InputDelivery, gotRest.InputDelivery = nil, nil
+		if !core.ValueEqual(wantRest, gotRest) || !core.ValueEqual(wantInput, gotInput) {
+			t.Fatalf("%s: completion %d is %q (error %v), want %q (error %v)", description, index,
+				gotRest.RequestID, gotRest.IsError, wantRest.RequestID, wantRest.IsError)
+		}
+	}
+}
+
+func requireRequests(t *testing.T, want []core.SubagentToolRequest, got []core.SubagentToolRequest, description string) {
+	t.Helper()
+	if !core.ValueEqual(want, got) {
+		t.Fatalf("%s: %d requests, want %d, or their contents differ", description, len(got), len(want))
+	}
+}
+
+// memoryTransferResponse is a worker's answer to a project-memory transfer
+// action.
+func memoryTransferResponse(request core.RelayRequestEnvelope, result core.ProjectMemoryTransferResult) core.RelayResponseEnvelope {
+	return core.RelayResponseEnvelope{
+		RequestID:       request.RequestID,
+		ProtocolVersion: core.RelayProtocolVersion,
+		Body:            core.RelayResponseBodyOk{Payload: core.RelayResponsePayloadProjectMemoryTransfer{Result: result}},
+	}
+}
+
+// Hard-won: 0d930fcd3: a pull-only delivery had no canonical handout acknowledgment for fencing.
+func TestPullOnlyTurnSyncAbsorbsHandoutBeforeDelivery(t *testing.T) {
+	temp := t.TempDir()
+	root := filepath.Join(temp, "canonical/memory")
+	base := core.ProjectMemorySnapshot{Files: map[string]string{"/note.md": "old"}}
+	canonical := core.ProjectMemorySnapshot{Files: map[string]string{"/note.md": "foreign"}}
+	state, err := core.ReadCanonicalState(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	outcome, err := core.CommitCanonical(root, &state, "other", &canonical, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if outcome != core.SwapOutcomeSwapped {
+		t.Fatalf("outcome: %v", outcome)
+	}
+	baseWire, err := core.ProjectMemoryWireTreeEncode(base, core.RelayProtocolVersion)
+	if err != nil {
+		t.Fatal(err)
+	}
+	treeWire, err := core.ProjectMemoryWireTreeEncode(base, core.RelayProtocolVersion)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wire := core.ProjectMemoryTurnSnapshot{Base: baseWire, ID: "pull-handout", Tree: treeWire}
+	encoded, err := core.SerdeJSON(wire)
+	if err != nil {
+		t.Fatal(err)
+	}
+	controller, workerEnd := net.Pipe()
+	client := duplexRelayClient(controller, SessionID)
+	peer := make(chan error, 1)
+	go func() {
+		defer workerEnd.Close()
+		peer <- func() error {
+			reader := bufio.NewReader(workerEnd)
+			for expected := range 5 {
+				request, err := readRequestFrame(reader)
+				if err != nil {
+					return err
+				}
+				transfer, ok := request.Request.(core.RelayRequestProjectMemoryTransfer)
+				if !ok {
+					return errors.New("unexpected request")
+				}
+				var reply core.ProjectMemoryTransferResult
+				switch action := transfer.Action.(type) {
+				case core.ProjectMemoryTransferActionBeginTurnSnapshot:
+					if expected != 0 {
+						return fmt.Errorf("unexpected action %d: %#v", expected, action)
+					}
+					reply = core.ProjectMemoryTransferResultSnapshotStarted{TransferID: 1, TotalBytes: uint64(len(encoded))}
+				case core.ProjectMemoryTransferActionReadSnapshotPage:
+					if expected != 1 || action.TransferID != 1 || action.Offset != 0 {
+						return fmt.Errorf("unexpected action %d: %#v", expected, action)
+					}
+					reply = core.ProjectMemoryTransferResultSnapshotPage{
+						TransferID: 1, Offset: 0, NextOffset: uint64(len(encoded)), Complete: true,
+						Chunk: base64.StdEncoding.EncodeToString(encoded),
+					}
+				case core.ProjectMemoryTransferActionBeginUpload:
+					if expected != 2 {
+						return fmt.Errorf("unexpected action %d: %#v", expected, action)
+					}
+					state, err := core.ReadCanonicalState(root)
+					if err != nil {
+						return err
+					}
+					if absorbed, ok := state.Absorbed[SessionID]; !ok || absorbed != "pull-handout" {
+						return fmt.Errorf("the handout was not absorbed before the delivery: %v", state.Absorbed)
+					}
+					reply = core.ProjectMemoryTransferResultUploadStarted{TransferID: 2}
+				case core.ProjectMemoryTransferActionAppendUpload:
+					if expected != 3 || action.TransferID != 2 {
+						return fmt.Errorf("unexpected action %d: %#v", expected, action)
+					}
+					chunk, err := base64.StdEncoding.DecodeString(action.Chunk)
+					if err != nil {
+						return err
+					}
+					reply = core.ProjectMemoryTransferResultUploadProgress{TransferID: 2, NextOffset: action.Offset + uint64(len(chunk))}
+				case core.ProjectMemoryTransferActionCommitUpload:
+					if expected != 4 || action.TransferID != 2 {
+						return fmt.Errorf("unexpected action %d: %#v", expected, action)
+					}
+					reply = core.ProjectMemoryTransferResultDelivered{Outcome: core.ProjectMemoryDeliveryOutcomeDelivered}
+				default:
+					return fmt.Errorf("unexpected action: %#v", action)
+				}
+				if err := writeResponseFrame(workerEnd, memoryTransferResponse(request, reply)); err != nil {
+					return err
+				}
+			}
+			return nil
+		}()
+	}()
+	config := core.DefaultConfig()
+	target := sessiontypes.ProjectMemorySyncTarget{CanonicalRoot: root, Relay: core.NewCommandSpec("unused", []string{"unused"})}
+	if _, err := SyncTurnProjectMemory(context.Background(), client, &target, SessionID, &config); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-peer; err != nil {
+		t.Fatal(err)
+	}
+	client.Close()
+}
+
+// Hard-won: 0d930fcd3: a Busy reply does not retire the handout and cannot fence a delivery.
+func TestProjectMemoryFenceRefusesBusySnapshot(t *testing.T) {
+	controller, workerEnd := net.Pipe()
+	client := duplexRelayClient(controller, SessionID)
+	peer := make(chan error, 1)
+	go func() {
+		defer workerEnd.Close()
+		peer <- func() error {
+			request, err := readRequestFrame(bufio.NewReader(workerEnd))
+			if err != nil {
+				return err
+			}
+			transfer, ok := request.Request.(core.RelayRequestProjectMemoryTransfer)
+			if !ok {
+				return errors.New("unexpected request")
+			}
+			if _, ok := transfer.Action.(core.ProjectMemoryTransferActionBeginTurnSnapshot); !ok {
+				return fmt.Errorf("unexpected action: %#v", transfer.Action)
+			}
+			return writeResponseFrame(workerEnd, memoryTransferResponse(request, core.ProjectMemoryTransferResultBusy{}))
+		}()
+	}()
+	absorbed := "absorbed"
+	empty := core.ProjectMemorySnapshot{}
+	err := client.FenceProjectMemorySnapshot(context.Background(), &absorbed, empty.Version())
+	if err == nil || !strings.Contains(err.Error(), "busy") {
+		t.Fatalf("%v", err)
+	}
+	if err := <-peer; err != nil {
+		t.Fatal(err)
+	}
+	client.Close()
+}
+
+// Hard-won: 0d930fcd3: a Busy Snapshot did not retire an earlier turn's handout.
+func TestBusyTurnSnapshotIsNotACompletedSync(t *testing.T) {
+	temp := t.TempDir()
+	target := sessiontypes.ProjectMemorySyncTarget{
+		CanonicalRoot: filepath.Join(temp, "canonical/memory"),
+		Relay:         core.NewCommandSpec("unused", []string{"unused"}),
+	}
+	controller, workerEnd := net.Pipe()
+	client := duplexRelayClient(controller, SessionID)
+	peer := make(chan error, 1)
+	go func() {
+		defer workerEnd.Close()
+		peer <- func() error {
+			request, err := readRequestFrame(bufio.NewReader(workerEnd))
+			if err != nil {
+				return err
+			}
+			return writeResponseFrame(workerEnd, memoryTransferResponse(request, core.ProjectMemoryTransferResultBusy{}))
+		}()
+	}()
+	config := core.DefaultConfig()
+	completed, err := SyncTurnProjectMemory(context.Background(), client, &target, SessionID, &config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if completed {
+		t.Fatal("a busy snapshot completed the sync")
+	}
+	if err := <-peer; err != nil {
+		t.Fatal(err)
+	}
+	client.Close()
+}
+
+// Hard-won: #1542: a 15 s per-RPC deadline that counted worker queueing failed Suspend on a loaded host
+func TestProjectMemoryQueueingHasNoDeadlineAndRemainsCancellable(t *testing.T) {
+	for _, outcome := range []string{"complete", "drop", "disconnect", "legacy_drop"} {
+		synctest.Test(t, func(t *testing.T) {
+			legacy := outcome == "legacy_drop"
+			controller, workerEnd := net.Pipe()
+			client := duplexRelayClient(controller, SessionID)
+			if legacy {
+				client.protocolVersion = core.RelayProjectMemoryTransferProtocol - 1
+			}
+			// The worker's I/O semaphore: a reply waits for a permit.
+			queue := make(chan struct{}, 4)
+			queued := make(chan struct{}, 1)
+			aborted := make(chan struct{})
+			peer := make(chan error, 1)
+			go func() {
+				defer workerEnd.Close()
+				peer <- func() error {
+					empty := core.ProjectMemorySnapshot{}
+					encoded, err := core.ProjectMemoryWireSnapshotEncode(empty, empty, core.RelayProtocolVersion)
+					if err != nil {
+						return err
+					}
+					reader := bufio.NewReader(workerEnd)
+					for _, page := range []bool{false, true} {
+						request, err := readRequestFrame(reader)
+						if err != nil {
+							return err
+						}
+						var expected core.RelayRequest
+						if page {
+							expected = core.RelayRequestProjectMemoryTransfer{Action: core.ProjectMemoryTransferActionReadSnapshotPage{TransferID: 1, Offset: 0}}
+						} else {
+							expected = core.RelayRequestProjectMemoryTransfer{Action: core.ProjectMemoryTransferActionBeginSnapshot{}}
+						}
+						if legacy {
+							expected = core.RelayRequestProjectMemorySnapshot{}
+						}
+						if !core.ValueEqual(request.Request, expected) {
+							return fmt.Errorf("unexpected request: %#v", request.Request)
+						}
+						// Model the worker's I/O semaphore queue before it can reply.
+						queued <- struct{}{}
+						select {
+						case <-queue:
+						case <-aborted:
+							return nil
+						}
+						var result core.ProjectMemoryTransferResult
+						if page {
+							result = core.ProjectMemoryTransferResultSnapshotPage{
+								TransferID: 1, Offset: 0, NextOffset: uint64(len(encoded)), Complete: true,
+								Chunk: base64.StdEncoding.EncodeToString(encoded),
+							}
+						} else {
+							result = core.ProjectMemoryTransferResultSnapshotStarted{TransferID: 1, TotalBytes: uint64(len(encoded))}
+						}
+						if err := writeResponseFrame(workerEnd, memoryTransferResponse(request, result)); err != nil {
+							return err
+						}
+					}
+					extra, _ := reader.ReadString('\n')
+					if extra != "" {
+						return fmt.Errorf("unexpected abort after transfer: %s", extra)
+					}
+					return nil
+				}()
+			}()
+			dropped, drop := context.WithCancel(context.Background())
+			type transferResult struct {
+				baseline core.ProjectMemorySnapshot
+				replica  core.ProjectMemorySnapshot
+				err      error
+			}
+			transfer := make(chan transferResult, 1)
+			go func() {
+				baseline, replica, err := client.ProjectMemorySnapshot(dropped)
+				transfer <- transferResult{baseline, replica, err}
+			}()
+			finished := func() bool {
+				select {
+				case result := <-transfer:
+					transfer <- result
+					return true
+				default:
+					return false
+				}
+			}
+			<-queued
+			time.Sleep(16 * time.Second)
+			synctest.Wait()
+			if finished() {
+				t.Fatalf("%s: snapshot start expired in the worker queue", outcome)
+			}
+			if !legacy {
+				queue <- struct{}{}
+				<-queued
+				time.Sleep(16 * time.Second)
+				synctest.Wait()
+				if finished() {
+					t.Fatalf("%s: snapshot page expired in the worker queue", outcome)
+				}
+			}
+			switch outcome {
+			case "complete":
+				queue <- struct{}{}
+			case "drop", "legacy_drop":
+				drop()
+			case "disconnect":
+				close(aborted)
+				workerEnd.Close()
+			}
+			result := <-transfer
+			drop()
+			if outcome == "complete" {
+				if result.err != nil {
+					t.Fatal(result.err)
+				}
+				requireEqual(t, core.ProjectMemorySnapshot{}, result.baseline, "baseline")
+				requireEqual(t, core.ProjectMemorySnapshot{}, result.replica, "replica")
+				if client.abandoned != nil {
+					t.Fatalf("%s: abandoned: %s", outcome, *client.abandoned)
+				}
+			} else {
+				if result.err == nil {
+					t.Fatalf("%s: the transfer succeeded", outcome)
+				}
+				if outcome == "disconnect" {
+					if !RelayTransportDeadMarks(result.err) {
+						t.Fatalf("%s: %v", outcome, result.err)
+					}
+				} else if !errors.Is(result.err, context.Canceled) && !errors.Is(result.err, errMemoryCancelled) {
+					t.Fatalf("%s: %v", outcome, result.err)
+				}
+				if strings.Contains(result.err.Error(), "abort project-memory transfer failed") {
+					t.Fatalf("%s: %v", outcome, result.err)
+				}
+				if client.abandoned == nil {
+					t.Fatalf("%s: the connection was left usable", outcome)
+				}
+				if client.input != nil {
+					t.Fatalf("%s: the connection was left open", outcome)
+				}
+			}
+			client.Close()
+			if outcome != "complete" {
+				close(queue)
+			}
+			if outcome == "disconnect" {
+				<-peer
+				return
+			}
+			if outcome == "complete" {
+				if err := <-peer; err != nil {
+					t.Fatal(err)
+				}
+				return
+			}
+			// The peer is still waiting on its queue: let it go.
+			select {
+			case <-aborted:
+			default:
+				close(aborted)
+			}
+			<-peer
+		})
+	}
+}
+
+// Hard-won: 0187f165f: a stalled initial snapshot prevented checkpoint preemption.
+func TestCheckpointPreemptsTurnSnapshotStartAndClosesTransfer(t *testing.T) {
+	controller, workerEnd := net.Pipe()
+	client := duplexRelayClient(controller, SessionID)
+	var slot core.ProjectMemorySyncSlot
+	guard, cancel, ok := slot.StartTurn()
+	if !ok {
+		t.Fatal("the slot was not free")
+	}
+	queued := make(chan struct{})
+	peer := make(chan error, 1)
+	go func() {
+		defer workerEnd.Close()
+		peer <- func() error {
+			reader := bufio.NewReader(workerEnd)
+			request, err := readRequestFrame(reader)
+			if err != nil {
+				return err
+			}
+			transfer, ok := request.Request.(core.RelayRequestProjectMemoryTransfer)
+			if !ok {
+				return errors.New("unexpected request")
+			}
+			if _, ok := transfer.Action.(core.ProjectMemoryTransferActionBeginTurnSnapshot); !ok {
+				return fmt.Errorf("unexpected action: %#v", transfer.Action)
+			}
+			close(queued)
+			line, _ := reader.ReadString('\n')
+			if line != "" {
+				return errors.New("cancelled transfer must close its connection")
+			}
+			return nil
+		}()
+	}()
+	type turnResult struct {
+		result ProjectMemoryTurnSnapshotResult
+		err    error
+	}
+	turn := make(chan turnResult, 1)
+	go func() {
+		defer guard.Release()
+		empty := core.ProjectMemorySnapshot{}
+		result, err := client.ProjectMemoryTurnSnapshot(cancel, nil, empty.Version())
+		turn <- turnResult{result, err}
+	}()
+	<-queued
+	checkpointCtx, stop := context.WithTimeout(context.Background(), time.Second)
+	checkpoint, err := slot.Checkpoint(checkpointCtx)
+	stop()
+	if err != nil {
+		t.Fatalf("checkpoint must preempt the stalled snapshot: %v", err)
+	}
+	result := <-turn
+	if result.err == nil || !strings.Contains(result.err.Error(), "cancelled") {
+		t.Fatalf("%v", result.err)
+	}
+	if client.abandoned == nil {
+		t.Fatal("the connection was left usable")
+	}
+	if client.input != nil {
+		t.Fatal("the connection was left open")
+	}
+	client.Close()
+	if err := <-peer; err != nil {
+		t.Fatal(err)
+	}
+	checkpoint.Release()
+}
+
+// requireSessionActors skips the test while the session actor cannot run a
+// relay connection job (session_manager/actor.rs and handle.rs are not
+// ported); the skip ends by itself once they are. The probe's own panics
+// other than the stub's are no verdict: it has no real session.
+func requireSessionActors(t *testing.T) {
+	t.Helper()
+	unported := ""
+	func() {
+		defer func() {
+			if recovered := recover(); recovered != nil {
+				if text, ok := recovered.(string); ok && strings.HasPrefix(text, "unported:") {
+					unported = text
+				}
+			}
+		}()
+		var handle ManagedSessionHandle
+		handle.RunOnConnection(context.Background(), nil)
+	}()
+	if unported != "" {
+		t.Skipf("needs a module not yet ported: %s", unported)
+	}
+}
+
+// runIsolatedChild runs a test alone in a child process.
+func runIsolatedChild(t *testing.T, test string, environment map[string]string) {
+	t.Helper()
+	isolated := targets.NewIsolatedTest(targets.TestName("worker_client::tests", test)).IsolatedStore(t.TempDir())
+	for name, value := range environment {
+		isolated.Env(name, value)
+	}
+	output := isolated.Run()
+	if strings.Contains(string(output.Stdout), "--- SKIP") {
+		t.Skipf("the child skipped: %s", output.Stdout)
+	}
+}
+
+// A job the actor refuses while its connection is leased makes the actor wake
+// the coordinator when the lease returns, without retaining the job.
+func TestALoginDeferredByAnActorLeaseIsPushedWhenTheLeaseReturns(t *testing.T) {
+	requireSessionActors(t)
+	const child = "MJ_TEST_CREDENTIAL_ACTOR_CHILD"
+	if os.Getenv(child) == "" {
+		runIsolatedChild(t, "TestALoginDeferredByAnActorLeaseIsPushedWhenTheLeaseReturns", map[string]string{
+			child:         "1",
+			"MJ_INSTANCE": "credential-lease-wake",
+		})
+		return
+	}
+	defer skipWhenUnported(t)
+	ctx := context.Background()
+	// The coordinator's own disposition line is how this test sees its job
+	// refused, so the log is captured for every goroutine.
+	log := core.NewCapturedLog()
+	slog.SetDefault(slog.New(log))
+	writer := store.InstallIsolatedTestWriter()
+	defer writer.Shutdown()
+	session := store.CheckpointTestSession(SessionID)
+	if err := store.SaveSession(&session); err != nil {
+		t.Fatal(err)
+	}
+	home := t.TempDir()
+	scratch := t.TempDir()
+	received := filepath.Join(scratch, "received")
+	target := codexSyncTarget(t, home, SessionID, "2026-09-25T20:00:00.000Z", received)
+	// This fixture needs no newer feeds; its actor still owns the real relay connection.
+	target.Spec.Args[2] = "16"
+	snapshot := core.NewRelaySnapshot(SessionID)
+	state, err := core.SerdeJSON(snapshot.OperationalState())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if target.Spec.Env == nil {
+		target.Spec.Env = map[string]string{}
+	}
+	target.Spec.Env["MJ_TEST_CREDENTIAL_ACTOR_STATE"] = string(state)
+	login := codexLogin(t, "2026-09-25T22:49:05.000Z")
+	if err := os.WriteFile(filepath.Join(home, "auth.json"), login, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	channels, err := SpawnSessionManager(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	channels.Targets.SendReplace([]sessiontypes.RelaySessionTarget{{
+		SessionID:      SessionID,
+		Spec:           target.Spec,
+		WorkerRecovery: nil,
+		ProjectMemory:  nil,
+	}})
+	handle, err := channels.Control.WaitForSession(ctx, SessionID, 10*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gate := core.NewRecoveryGate()
+	copyAttempt, refusal := gate.TryStart(SessionID, core.BackgroundWorkDelegationDelivery)
+	if refusal != nil {
+		t.Fatalf("%v", refusal)
+	}
+	lease, err := handle.LeaseConnection(ctx, copyAttempt.Admission())
+	if err != nil {
+		t.Fatal(err)
+	}
+	registry := &DeliveryRegistry{}
+	sync := SpawnCredentialSyncCoordinatorWithRegistry(ctx, SessionRelaysActors{Control: channels.Control}, nil,
+		unknownSlopcopLogin, core.SyncInterval, registry)
+	syncHandle := sync.Handle
+	syncHandle.SetTargets([]core.CredentialSyncTarget{target})
+	// The coordinator's own job is refused while capture holds the actor's
+	// connection; the actor then owes the session a sync.
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		refused := slices.ContainsFunc(log.AtOrAbove(slog.LevelDebug), func(line string) bool {
+			return strings.Contains(line, "credential sync job refused by the session actor") &&
+				strings.Contains(line, "holds the relay connection")
+		})
+		if refused {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the credential sync job must be refused while capture holds the connection")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if exists(received) {
+		t.Fatal("the session was pushed to while capture held its connection")
+	}
+	if copyAttempt.Cancelled() {
+		t.Fatal("the copy was preempted")
+	}
+	released := time.Now()
+	lease.Release()
+	waitFor(t, "lease return must wake the profile pass immediately", func() bool { return exists(received) })
+	if time.Since(released) >= core.SyncInterval {
+		t.Fatal("the pass waited for the periodic tick")
+	}
+	held, err := os.ReadFile(received)
+	if err != nil {
+		t.Fatal(err)
+	}
+	requireEqual(t, login, held, "the session's login")
+	within, cancel := context.WithTimeout(ctx, 5*time.Second)
+	result, ok := sync.Result(within)
+	cancel()
+	if !ok {
+		t.Fatal("no result")
+	}
+	if !result.PushedTo(SessionID) {
+		t.Fatalf("%#v", result)
+	}
+	registry.Mu.Lock()
+	delivery := registry.Logins.DeliveryState("codex4", SessionID)
+	registry.Mu.Unlock()
+	if _, concluded := delivery.(core.LoginDeliveryStateConcluded); !concluded {
+		t.Fatalf("delivery state: %#v", delivery)
+	}
+	if copyAttempt.Cancelled() {
+		t.Fatal("credential wake must not preempt the copy")
+	}
+	syncHandle.SetTargets([]core.CredentialSyncTarget{})
+	sync.Close()
+	copyAttempt.Release()
+	if err := channels.Shutdown.Shutdown(ctx); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A renewal revokes the old token within seconds, so the new login must reach
+// a session whatever other background work holds it: a review of its work, a
+// worker upgrade, or a recovery copy that can run for minutes.
+//
+// Hard-won: #1600: a review or worker-upgrade hold kept a renewed login from reaching the session
+func TestARenewedLoginReachesASessionWhateverBackgroundWorkHoldsIt(t *testing.T) {
+	requireSessionActors(t)
+	const child = "MJ_TEST_RENEWED_LOGIN_CHILD"
+	if os.Getenv(child) == "" {
+		runIsolatedChild(t, "TestARenewedLoginReachesASessionWhateverBackgroundWorkHoldsIt", map[string]string{
+			child:         "1",
+			"MJ_INSTANCE": "renewed-login-holders",
+		})
+		return
+	}
+	defer skipWhenUnported(t)
+	ctx := context.Background()
+	writer := store.InstallIsolatedTestWriter()
+	defer writer.Shutdown()
+	session := store.CheckpointTestSession(SessionID)
+	if err := store.SaveSession(&session); err != nil {
+		t.Fatal(err)
+	}
+	home := t.TempDir()
+	scratch := t.TempDir()
+	received := filepath.Join(scratch, "received")
+	target := codexSyncTarget(t, home, SessionID, "2026-09-25T20:00:00.000Z", received)
+	// This fixture needs no newer feeds; its actor still owns the real relay connection.
+	target.Spec.Args[2] = "16"
+	snapshot := core.NewRelaySnapshot(SessionID)
+	state, err := core.SerdeJSON(snapshot.OperationalState())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if target.Spec.Env == nil {
+		target.Spec.Env = map[string]string{}
+	}
+	target.Spec.Env["MJ_TEST_CREDENTIAL_ACTOR_STATE"] = string(state)
+	auth := filepath.Join(home, "auth.json")
+	if err := os.WriteFile(auth, codexLogin(t, "2026-09-25T21:00:00.000Z"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	channels, err := SpawnSessionManager(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	channels.Targets.SendReplace([]sessiontypes.RelaySessionTarget{{
+		SessionID: SessionID,
+		Spec:      target.Spec,
+	}})
+	if _, err := channels.Control.WaitForSession(ctx, SessionID, 10*time.Second); err != nil {
+		t.Fatal(err)
+	}
+	// The gate the session's own actor uses, so a holder is a real one.
+	gate := channels.Control.SessionGate
+	sync := SpawnCredentialSyncCoordinatorWithRegistry(ctx, SessionRelaysActors{Control: channels.Control}, nil,
+		unknownSlopcopLogin, core.SyncInterval, &DeliveryRegistry{})
+	syncHandle := sync.Handle
+	syncHandle.SetTargets([]core.CredentialSyncTarget{target})
+	delivered := func(login []byte) bool {
+		deadline := time.Now().Add(5 * time.Second)
+		for {
+			held, err := os.ReadFile(received)
+			if err == nil && slices.Equal(held, login) {
+				return true
+			}
+			if time.Now().After(deadline) {
+				return false
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
+	if !delivered(codexLogin(t, "2026-09-25T21:00:00.000Z")) {
+		t.Fatal("the first login was not delivered")
+	}
+
+	// A review and a worker upgrade refuse each other, so they are separate
+	// cases.
+	for minute, holderCase := range []string{"review", "worker upgrade", "delegation delivery"} {
+		minute += 10
+		// The hold, kept until the end of the case, and the flag a lifecycle
+		// operation would set to preempt it.
+		var release func()
+		var preempted func() bool
+		switch holderCase {
+		case "review":
+			reservation, err := gate.ReserveWhenIdle(ctx, SessionID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			release, preempted = reservation.Release, func() bool { return false }
+		case "worker upgrade":
+			attempt, refusal := gate.TryStart(SessionID, core.BackgroundWorkWorkerReplacement)
+			if refusal != nil {
+				t.Fatalf("%v", refusal)
+			}
+			release, preempted = attempt.Release, attempt.Cancelled
+		default:
+			// Hard-won: #1564: back-to-back recovery copies held the session's only background slot, so a renewed login never reached it.
+			attempt, refusal := gate.TryStart(SessionID, core.BackgroundWorkDelegationDelivery)
+			if refusal != nil {
+				t.Fatalf("%v", refusal)
+			}
+			release, preempted = attempt.Release, attempt.Cancelled
+		}
+		// Another daemon renews: it writes the new login under the native lock,
+		// and this daemon is told.
+		renewed := codexLogin(t, fmt.Sprintf("2026-09-25T22:%d:00.000Z", minute))
+		renewer, err := core.CredentialWriteGuardAcquire(ctx, core.HarnessKindCodex, auth)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(auth, renewed, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		renewer.Release()
+		syncHandle.SyncProfileNow("codex4", nil)
+		if !delivered(renewed) {
+			t.Fatalf("the renewed login did not reach the session while a %s held it", holderCase)
+		}
+		if preempted() {
+			t.Fatalf("the sync cancelled the %s", holderCase)
+		}
+		release()
+	}
+	syncHandle.SetTargets([]core.CredentialSyncTarget{})
+	sync.Close()
+	if err := channels.Shutdown.Shutdown(ctx); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// judgedToken reconciles one Claude session against the profile's shared
+// login, the way the triggering session of an authentication-failure pass is:
+// pinned is the reading that pass took.
+func judgedToken(t *testing.T, profile *ProfileLogin, target *core.CredentialSyncTarget, pinned *CanonicalLogin) *string {
+	t.Helper()
+	skills := CollectCanonicalSkills(target)
+	sync, err := ReconcileSession(context.Background(), SessionRelaysDirect{}, target, skills, GithubSyncKnown{},
+		HostLogins{Slopcop: HostSlopcopLoginUnknown{}, Harness: PassLoginShared{Profile: profile}, Pinned: pinned},
+		NewJobHold(nil, nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sync == nil {
+		t.Fatal("the session was not reached")
+	}
+	return sync.CurrentAccessToken
+}
+
+// claudeProfileAndTarget is a Claude profile whose host login is on disk and
+// whose session holds an older copy.
+func claudeProfileAndTarget(t *testing.T, scratch string) (*ProfileLogin, core.CredentialSyncTarget, string) {
+	t.Helper()
+	host := claudeLogin(t, 5_000_000_000_000, "access-host", str("refresh-host"))
+	if err := os.WriteFile(filepath.Join(scratch, ".credentials.json"), host, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	session := claudeLogin(t, 1_000, "access-old", nil)
+	target := claudeSyncTarget(t, scratch, SessionID, session, filepath.Join(scratch, "received"))
+	fingerprint, ok := core.ClaudeAccessTokenFingerprint(host)
+	if !ok {
+		t.Fatal("the host login has no access token")
+	}
+	return NewProfileLogin(nil, &DeliveryRegistry{}), target, fingerprint
+}
+
+func requireToken(t *testing.T, want *string, got *string, description string) {
+	t.Helper()
+	if (want == nil) != (got == nil) || (want != nil && *want != *got) {
+		t.Fatalf("%s: want %v, got %v", description, want, got)
+	}
+}
+
+// Hard-won: #1600: lock evidence from an earlier failure was reused for a later one
+func TestAnEarlierFailuresLockEvidenceNeverJudgesALaterFailure(t *testing.T) {
+	if runtime.GOOS == "darwin" {
+		t.Skip("Rust: #[cfg(all(unix, not(target_os = \"macos\")))]")
+	}
+	ctx := context.Background()
+	profile, target, _ := claudeProfileAndTarget(t, t.TempDir())
+	// An earlier failure's pass read the login under the lock.
+	_, earlier := profile.Refresh(ctx, nil, &target, true)
+	if earlier == nil {
+		t.Fatal("the locked reading was not published")
+	}
+	// A later failure's locked read timed out, so its pass fell back to a plain
+	// reading of the same login: it is unknown, whatever the earlier pass
+	// found.
+	_, later := profile.Refresh(ctx, nil, &target, false)
+	requireToken(t, nil, judgedToken(t, profile, &target, later), "verdict")
+}
+
+func TestAFailuresVerdictUsesItsOwnLockedReadingNotALaterUnlockedOne(t *testing.T) {
+	if runtime.GOOS == "darwin" {
+		t.Skip("Rust: #[cfg(all(unix, not(target_os = \"macos\")))]")
+	}
+	ctx := context.Background()
+	profile, target, fingerprint := claudeProfileAndTarget(t, t.TempDir())
+	_, own := profile.Refresh(ctx, nil, &target, true)
+	// Another pass publishes an unlocked reading of the same login first.
+	profile.Refresh(ctx, nil, &target, false)
+	requireToken(t, &fingerprint, judgedToken(t, profile, &target, own), "another pass's reading erased the pass's own lock evidence")
+}
+
+func TestTheNewestLoginIsDeliveredAndJudgedWhenAnotherPassReplacedThePinnedOne(t *testing.T) {
+	if runtime.GOOS == "darwin" {
+		t.Skip("Rust: #[cfg(all(unix, not(target_os = \"macos\")))]")
+	}
+	ctx := context.Background()
+	scratch := t.TempDir()
+	profile, target, fingerprintA := claudeProfileAndTarget(t, scratch)
+	_, own := profile.Refresh(ctx, nil, &target, true)
+	// The login is replaced (B) and another pass publishes it. Delivery is the
+	// newest login, so the verdict compares the rejected A with B.
+	loginB := claudeLogin(t, 6_000_000_000_000, "access-b", str("refresh-b"))
+	if err := os.WriteFile(filepath.Join(scratch, ".credentials.json"), loginB, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	fingerprintB, ok := core.ClaudeAccessTokenFingerprint(loginB)
+	if !ok {
+		t.Fatal("login B has no access token")
+	}
+	if fingerprintA == fingerprintB {
+		t.Fatal("the logins have one fingerprint")
+	}
+	// B read without the lock is not evidence, and the pinned A does not
+	// describe it: unknown.
+	profile.Refresh(ctx, nil, &target, false)
+	requireToken(t, nil, judgedToken(t, profile, &target, own), "unlocked B")
+	// B read under the lock is: the verdict sees B, not the rejected A.
+	profile.Refresh(ctx, nil, &target, true)
+	requireToken(t, &fingerprintB, judgedToken(t, profile, &target, own), "locked B")
+}
+
+// Hard-won: #1581: a slow credential RPC delayed delivery to all later sessions.
+func TestCredentialFanoutPushesToAPeerBeforeTheBlockedWorkerReplies(t *testing.T) {
+	home := t.TempDir()
+	scratch := t.TempDir()
+	waiting := filepath.Join(scratch, "waiting")
+	release := filepath.Join(scratch, "release")
+	slowCopy := filepath.Join(scratch, "slow-copy")
+	fastCopy := filepath.Join(scratch, "fast-copy")
+	old := "2026-09-25T20:00:00Z"
+	login := codexLogin(t, "2026-09-25T21:00:00Z")
+	if err := os.WriteFile(filepath.Join(home, "auth.json"), login, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	slow := codexSyncTarget(t, home, "a-slow", old, slowCopy)
+	slow.Spec.Env = map[string]string{
+		"MJ_TEST_CREDENTIAL_WAITING": waiting,
+		"MJ_TEST_CREDENTIAL_RELEASE": release,
+	}
+	fast := codexSyncTarget(t, home, "b-fast", old, fastCopy)
+	coordinator := SpawnCredentialSyncCoordinator(context.Background())
+	defer coordinator.Close()
+	coordinator.Handle.SetTargets([]core.CredentialSyncTarget{slow, fast})
+
+	deadline := time.Now().Add(5 * time.Second)
+	for !exists(waiting) || !exists(fastCopy) {
+		if time.Now().After(deadline) {
+			t.Fatal("the peer received the current login while the first relay was blocked")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if exists(slowCopy) {
+		t.Fatal("the blocked worker's copy was written")
+	}
+	mustWrite(t, release, "")
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	result, ok := coordinator.Result(ctx)
+	if !ok {
+		t.Fatal("no result")
+	}
+	if !result.PushedTo("a-slow") || !result.PushedTo("b-fast") {
+		t.Fatalf("%#v", result)
+	}
+	for _, copy := range []string{fastCopy, slowCopy} {
+		held, err := os.ReadFile(copy)
+		if err != nil {
+			t.Fatal(err)
+		}
+		requireEqual(t, login, held, copy)
+	}
+}
+
+// Hard-won: #1581: a credential read-back mismatch could cause repeated installs.
+func TestCredentialInstallReadbackMismatchConcludesTheDelivery(t *testing.T) {
+	home := t.TempDir()
+	scratch := t.TempDir()
+	received := filepath.Join(scratch, "held")
+	attempts := filepath.Join(scratch, "attempts")
+	mismatch := filepath.Join(scratch, "mismatch")
+	old := "2026-09-25T20:00:00Z"
+	unexpected := codexLogin(t, "2026-09-25T20:30:00Z")
+	if err := os.WriteFile(mismatch, unexpected, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, "auth.json"), codexLogin(t, "2026-09-25T21:00:00Z"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	target := codexSyncTarget(t, home, "readback", old, received)
+	target.Spec.Args = append(target.Spec.Args, "", "", "", mismatch)
+	target.Spec.Env = map[string]string{"MJ_TEST_CREDENTIAL_INSTALLS": attempts}
+	registry := &DeliveryRegistry{}
+	coordinator := SpawnCredentialSyncCoordinatorWithRegistry(context.Background(), SessionRelaysDirect{}, nil,
+		unknownSlopcopLogin, core.SyncInterval, registry)
+	defer coordinator.Close()
+	handle := coordinator.Handle
+	handle.SetTargets([]core.CredentialSyncTarget{target})
+	next := func() core.CredentialSyncResult {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		result, ok := coordinator.Result(ctx)
+		if !ok {
+			t.Fatal("no result within the deadline")
+		}
+		return result
+	}
+	failed := next()
+	if !slices.ContainsFunc(failed.Failures(), func(failure core.CredentialSyncFailure) bool {
+		return strings.Contains(failure.Detail, "did not retain")
+	}) {
+		t.Fatalf("%#v", failed)
+	}
+	registry.Mu.Lock()
+	delivery := registry.Logins.DeliveryState(target.ProfileID, target.SessionID)
+	registry.Mu.Unlock()
+	if _, concluded := delivery.(core.LoginDeliveryStateConcluded); !concluded {
+		t.Fatalf("delivery state: %#v", delivery)
+	}
+	handle.SyncProfileNow(target.ProfileID, nil)
+	next()
+	held, err := os.ReadFile(received)
+	if err != nil {
+		t.Fatal(err)
+	}
+	requireEqual(t, unexpected, held, "the worker's login")
+	installs, err := os.ReadFile(attempts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if lines := strings.Count(string(installs), "\n"); lines != 1 {
+		t.Fatalf("install attempts: %d", lines)
+	}
+}
+
+func TestAdoptionWaitReportsBlockersWithoutADeadlineAndIsCancellable(t *testing.T) {
+	for _, cancel := range []bool{false, true} {
+		synctest.Test(t, func(t *testing.T) {
+			controller, workerEnd := net.Pipe()
+			client := duplexRelayClient(controller, SessionID)
+			cancelled, cancelWork := context.WithCancel(context.Background())
+			defer cancelWork()
+			progress, messages := NewWatch[*[]string](nil)
+			client.SetAdoptionWaitProgress(progress)
+			release := make(chan struct{})
+			peer := make(chan error, 1)
+			go func() {
+				defer workerEnd.Close()
+				peer <- func() error {
+					envelope, err := readRequestFrame(bufio.NewReader(workerEnd))
+					if err != nil {
+						return err
+					}
+					for _, payload := range []core.RelayResponsePayload{
+						core.RelayResponsePayloadLiveBaselineWaiting{Blockers: []string{"a running turn"}},
+						core.RelayResponsePayloadLiveBaselineStarted{TotalBytes: 0},
+					} {
+						if _, started := payload.(core.RelayResponsePayloadLiveBaselineStarted); started {
+							select {
+							case <-release:
+							case <-cancelled.Done():
+								return nil
+							}
+						}
+						if err := writeResponseFrame(workerEnd, core.RelayResponseEnvelope{
+							RequestID:       envelope.RequestID,
+							ProtocolVersion: envelope.ProtocolVersion,
+							Body:            core.RelayResponseBodyOk{Payload: payload},
+						}); err != nil {
+							return nil
+						}
+					}
+					return nil
+				}()
+			}()
+			type callResult struct {
+				payload core.RelayResponsePayload
+				err     error
+			}
+			work := make(chan callResult, 1)
+			go func() {
+				payload, err := client.Call(cancelled, core.RelayRequestBeginLiveBaseline{})
+				work <- callResult{payload, err}
+			}()
+			if err := messages.Changed(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			blockers := messages.BorrowAndUpdate()
+			if blockers == nil || !slices.Equal(*blockers, []string{"a running turn"}) {
+				t.Fatalf("blockers: %v", blockers)
+			}
+			time.Sleep(relayRPCTimeout * 4)
+			synctest.Wait()
+			select {
+			case result := <-work:
+				t.Fatalf("the wait ended: %v", result.err)
+			default:
+			}
+			if cancel {
+				cancelWork()
+				if result := <-work; result.err == nil {
+					t.Fatal("a cancelled adoption wait succeeded")
+				}
+			} else {
+				close(release)
+				result := <-work
+				if result.err != nil {
+					t.Fatal(result.err)
+				}
+				if _, started := result.payload.(core.RelayResponsePayloadLiveBaselineStarted); !started {
+					t.Fatalf("%#v", result.payload)
+				}
+			}
+			client.Close()
+			<-peer
+		})
+	}
+}
+
+// Hard-won: #1673: a remote harness reload answered after the 15 s relay deadline was abandoned although the worker went on to commit it.
+func TestInPlaceReloadWaitsForTheWorkerPastTheControlDeadline(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		controller, workerEnd := net.Pipe()
+		client := duplexRelayClient(controller, SessionID)
+		release := make(chan struct{})
+		requested := make(chan struct{})
+		peer := make(chan error, 1)
+		go func() {
+			defer workerEnd.Close()
+			peer <- func() error {
+				envelope, err := readRequestFrame(bufio.NewReader(workerEnd))
+				if err != nil {
+					return err
+				}
+				if _, ok := envelope.Request.(core.RelayRequestRestartHarnessInPlace); !ok {
+					return fmt.Errorf("unexpected request: %s", core.RelayRequestMethodName(envelope.Request))
+				}
+				close(requested)
+				<-release
+				return writeResponseFrame(workerEnd, core.RelayResponseEnvelope{
+					RequestID:       envelope.RequestID,
+					ProtocolVersion: envelope.ProtocolVersion,
+					Body:            core.RelayResponseBodyOk{Payload: core.RelayResponsePayloadHarnessRestartedInPlace{}},
+				})
+			}()
+		}()
+		var launch core.WorkerLaunchConfig
+		launchJSON := fmt.Sprintf(`{"session_id":%q,"harness":"claude","bridge_command":"/usr/bin/false","bridge_args":[],"environment":{},"cwd":"workspace","execution_policy":true}`, SessionID)
+		if err := json.Unmarshal([]byte(launchJSON), &launch); err != nil {
+			t.Fatal(err)
+		}
+		work := make(chan error, 1)
+		go func() {
+			candidate := "candidate-1"
+			work <- client.RestartHarnessInPlace(context.Background(), "move-1", "store-1", &launch, &candidate)
+		}()
+		<-requested
+		time.Sleep(relayRPCTimeout * 4)
+		synctest.Wait()
+		select {
+		case err := <-work:
+			t.Fatalf("the control deadline must not cover the reload: %v", err)
+		default:
+		}
+		close(release)
+		if err := <-work; err != nil {
+			t.Fatal(err)
+		}
+		if client.abandoned != nil {
+			t.Fatalf("abandoned: %s", *client.abandoned)
+		}
+		if err := <-peer; err != nil {
+			t.Fatal(err)
+		}
+		client.Close()
+	})
+}
+
+// Hard-won: #1625: cancelling RelayClient::connect waited for detach grace on a detached thread and leaked sleep proxies on process exit.
+func TestCancellingConnectBeforeHandshakeStopsProxyImmediately(t *testing.T) {
+	temp := t.TempDir()
+	fifo := filepath.Join(temp, "proxy-alive.fifo")
+	if err := syscall.Mkfifo(fifo, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	spec := core.NewCommandSpec("sh", []string{"-c", `exec 3>"$FIFO"; exec sleep 600`})
+	spec.Env = map[string]string{"FIFO": fifo}
+
+	type opened struct {
+		file *os.File
+		err  error
+	}
+	opening := make(chan opened, 1)
+	go func() {
+		file, err := os.Open(fifo)
+		opening <- opened{file, err}
+	}()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	connected := make(chan struct{})
+	go func() {
+		defer close(connected)
+		if client, err := connectWithTimeout(ctx, &spec, SessionID, 30*time.Second); err == nil {
+			client.Close()
+		}
+	}()
+	var reader *os.File
+	select {
+	case result := <-opening:
+		if result.err != nil {
+			t.Fatal(result.err)
+		}
+		reader = result.file
+	case <-time.After(5 * time.Second):
+		t.Fatal("proxy must open the sentinel FIFO")
+	}
+	defer reader.Close()
+
+	cancel()
+	<-connected
+
+	// The kernel closes the proxy's write end of the FIFO as soon as the proxy
+	// is killed, even if container PID 1 does not reap zombies. Confirm it
+	// closes well before relayProxyDetachGrace.
+	eof := make(chan int, 1)
+	go func() {
+		var buffer [1]byte
+		count, _ := reader.Read(buffer[:])
+		eof <- count
+	}()
+	select {
+	case count := <-eof:
+		if count != 0 {
+			t.Fatalf("killed proxy must close the sentinel FIFO: read %d bytes", count)
+		}
+	case <-time.After(500 * time.Millisecond):
+		t.Fatal("cancelled connect must kill its proxy immediately without waiting for detach grace")
+	}
+}
+
+func TestAwsRenewalUsesThePinnedProfileForScopedAndUnscopedSessions(t *testing.T) {
+	defer skipWhenUnported(t)
+	scratch := t.TempDir()
+	home := filepath.Join(scratch, "codex")
+	if err := os.Mkdir(home, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	token := filepath.Join(scratch, "token")
+	mustWrite(t, token, "pat")
+	cli := GrantingAwsCli(scratch)
+	export := filepath.Join(scratch, "export.json")
+	mustWrite(t, export, `{"Version":1,"AccessKeyId":"exported","SecretAccessKey":"secret"}`)
+	calls := filepath.Join(scratch, "calls")
+	executableScript(t, filepath.Join(cli, "aws"), fmt.Sprintf(
+		"#!/bin/sh\n/bin/echo \"$1 $AWS_PROFILE\" >> %s\ncase \"$1\" in\nconfigure) exec /bin/cat %s;;\nsts) exec /bin/cat %s;;\nesac\n",
+		calls, export, filepath.Join(scratch, "granted.json")))
+
+	config := core.DefaultConfig().WithLocalTargets()
+	profile := core.NewHarnessProfile(core.HarnessKindCodex, home)
+	profile.Environment.Insert("PATH", cli)
+	var state core.StateState
+	sourceConfig := filepath.Join(home, "config.toml")
+	bedrock := "model_provider = \"amazon-bedrock-runtime\"\n[model_providers.amazon-bedrock-runtime.aws]\n"
+	for _, test := range []struct {
+		scoped  bool
+		changed string
+	}{{false, "from-file"}, {true, "from-environment"}} {
+		profile.AWS = nil
+		if test.scoped {
+			role := RoleConfig()
+			profile.AWS = &role
+		}
+		profile.Environment.Insert("AWS_PROFILE", "from-environment")
+		contents := bedrock + "profile = \"from-file\"\n"
+		if test.scoped {
+			contents = bedrock
+		}
+		mustWrite(t, sourceConfig, contents)
+		config.Profiles["codex"] = profile
+
+		for _, generation := range []struct{ name, expected string }{{"existing", "original"}, {"fresh", test.changed}} {
+			id := generation.name + "-" + test.changed
+			session := store.CheckpointTestSession(id)
+			session.TargetTemplateID = "docker"
+			session.Target = core.TargetLocatorLocalDocker{ContainerID: strings.Repeat("c", 64)}
+			root := filepath.Join(scratch, id)
+			if err := os.Mkdir(root, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			state.Sessions.Insert(id, session)
+			staged := "original"
+			if generation.name != "existing" {
+				source, err := workerlaunch.AwsCredentialSource(&config, &state, id)
+				if err != nil || source == nil {
+					t.Fatalf("%v, %v", source, err)
+				}
+				staged = source.Environment["AWS_PROFILE"]
+			}
+			state.Sessions.GetMut(id).StagedAwsProfile = &staged
+			target := AwsSyncSessionNamed(home, root, token, cli, id, nil)
+			syncSource, err := workerlaunch.AwsCredentialSyncSource(&config, &state, id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			target.AwsCredentials = syncSource
+			outcomes := reconcileProfile(context.Background(), []core.CredentialSyncTarget{target}, nil)
+			for _, outcome := range outcomes {
+				if len(outcome.StepFailures) != 0 {
+					t.Fatalf("%#v", outcomes)
+				}
+			}
+			encoded, err := os.ReadFile(filepath.Join(root, "aws"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var installed map[string]any
+			if err := json.Unmarshal(encoded, &installed); err != nil {
+				t.Fatal(err)
+			}
+			if installed["Profile"] != generation.expected {
+				t.Fatalf("%s: profile %v, want %s", id, installed["Profile"], generation.expected)
+			}
+			if exists(filepath.Join(root, "aws-scope.json")) != test.scoped {
+				t.Fatalf("%s: scope record present: %v", id, !test.scoped)
+			}
+		}
+	}
+
+	recorded, err := os.ReadFile(calls)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(recorded) != "configure original\nconfigure from-file\nsts original\nsts from-environment\n" {
+		t.Fatalf("%q", recorded)
+	}
+}
+
+func TestFileAttachmentSubmissionRefusesProtocol89BeforeWritingARequest(t *testing.T) {
+	ctx := context.Background()
+	spec := core.NewCommandSpec("sh", []string{"-c", oldProtocolFixture(89, "old")}).WithPurpose("protocol 89 attachment test")
+	client, err := connectWithTimeout(ctx, &spec, SessionID, 5*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	reference, err := core.NewFileAttachmentRef([]byte("abc"), "input.txt", "text/plain")
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := client.nextRequest
+	mimeType, size := reference.MimeType, int64(reference.Size)
+	_, err = client.Submit(ctx, "file-prompt", core.RelayCommandPrompt{Prompt: []acpschema.ContentBlock{{
+		Kind: acpschema.ContentBlockKindResourceLink,
+		ResourceLink: &acpschema.ResourceLink{
+			Name: reference.Filename, URI: reference.URI(), MimeType: &mimeType, Size: &size,
+		},
+	}}})
+	if err == nil {
+		t.Fatal("the submission was accepted")
+	}
+	var refusal core.Refusal
+	if !errors.As(err, &refusal) || !refusal.Equal(core.RefusalPrecondition(
+		"this session's worker predates file attachments; restart the session to attach files")) {
+		t.Fatalf("%v", err)
+	}
+	if client.nextRequest != before {
+		t.Fatal("a request was written")
+	}
+}
+
+// Hard-won: #1675: Create readiness persisted relay events before Create committed
+func TestCreateReadinessUsesOneStatusOnlyRelayAtTheNegotiatedProtocol(t *testing.T) {
+	directory := t.TempDir()
+	relay, err := worker.DurableRelayOpen(directory, SessionID, "1.0.0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ready := relay.OperationalState()
+	native := "native"
+	acpReady := true
+	ready.NativeSessionID = &native
+	ready.ACPReady = &acpReady
+	preparing := ready
+	preparing.HarnessPreparation = core.HarnessPreparationPreparing{Step: "install", SinceMs: 3}
+	closed := preparing
+	closed.Execution = core.RelayExecutionStateClosed
+	failed := closed
+	failed.HarnessPreparation = core.HarnessPreparationFailed{Step: "install", Error: "unavailable", AtMs: 3}
+	statuses := filepath.Join(directory, "statuses.json")
+	encoded, err := core.SerdeJSON([]core.RelayOperationalState{preparing, ready, closed, failed})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(statuses, encoded, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	protocol := core.RelayWorkerStartupDeadlineProtocol - 1
+	fixture := `
+import json, sys
+protocol = int(sys.argv[1])
+
+def respond(method, payload):
+    request = json.loads(sys.stdin.readline())
+    assert request["request"]["method"] == method, request
+    print(json.dumps(dict(request_id=request["request_id"], protocol_version=protocol,
+                          result="ok", payload=dict(type=method, data=payload))), flush=True)
+
+respond("hello", dict(negotiated=protocol, relay_version="old", session_id=sys.argv[2]))
+with open(sys.argv[3]) as statuses:
+    for status in json.load(statuses):
+        respond("status", status)
+assert not sys.stdin.readline()
+`
+	ctx := context.Background()
+	spec := core.NewCommandSpec("python3", []string{"-c", fixture, strconv.FormatUint(uint64(protocol), 10), SessionID, statuses})
+	client, err := connectWithTimeout(ctx, &spec, SessionID, 5*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	if client.ProtocolVersion() != protocol {
+		t.Fatalf("protocol: %d", client.ProtocolVersion())
+	}
+	nextRequest := client.nextRequest
+	readiness := func() NativeSessionReadiness {
+		t.Helper()
+		result, err := client.NativeSessionReadiness(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return result
+	}
+	if got := readiness(); got.Kind != NativeSessionReadinessKindPreparing || got.Step != "install" || got.SinceMs != 3 {
+		t.Fatalf("%#v", got)
+	}
+	if got := readiness(); got.Kind != NativeSessionReadinessKindReady || got.SessionID != "native" {
+		t.Fatalf("%#v", got)
+	}
+	if got := readiness(); got.Kind != NativeSessionReadinessKindClosed {
+		t.Fatalf("%#v", got)
+	}
+	if got := readiness(); got.Kind != NativeSessionReadinessKindPreparationFailed || got.Step != "install" || got.Error != "unavailable" {
+		t.Fatalf("%#v", got)
+	}
+	if client.nextRequest != nextRequest+4 {
+		t.Fatalf("next request %d, want %d", client.nextRequest, nextRequest+4)
 	}
 }

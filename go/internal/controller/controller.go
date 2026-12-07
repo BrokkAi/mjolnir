@@ -1,15 +1,14 @@
-// Port of mj-controller/src/controller.rs (only the store ownership guard
-// so far).
+// Port of mj-controller/src/controller.rs.
 
-// Package controller is the daemon's session controller (mj-controller).
+// Controller-side lifecycle transitions and canonical-to-backend conversion.
 //
-// Only ControllerStoreGuard is here so far, declared from the Rust source at
-// 3dde0c11b because the `mj` CLI probes store ownership with it before it
-// starts or replaces a daemon. The rest of the crate arrives with the Go
-// daemon (milestone 3), in the same files. Items mj-controller re-exports
-// from other crates are used from their own Go packages
-// (store.CheckReadCompatibility, store.DatabasePath,
-// workerstaging.WarmWorkerBinarySources, ...).
+// The store ownership guard (ControllerStoreGuard) was written first, because
+// the `mj` CLI probes store ownership with it before it starts or replaces a
+// daemon; its bodies are real. Items this Rust module re-exports from other
+// crates (`pub use` of mj_build_cache, mj_client, mj_session_runtime,
+// mj_worker_staging and the crate's own submodules) are used from their own
+// Go packages.
+
 package controller
 
 import (
@@ -218,9 +217,9 @@ const (
 //
 // Rust: #[serde(deny_unknown_fields)]
 type configRenameJournal struct {
-	kind  configRenameKind `json:"kind"`
-	oldID string           `json:"old_id"`
-	newID string           `json:"new_id"`
+	Kind  configRenameKind `json:"kind"`
+	OldID string           `json:"old_id"`
+	NewID string           `json:"new_id"`
 }
 
 // The durable result of creating a quick bundle. The returned config is the

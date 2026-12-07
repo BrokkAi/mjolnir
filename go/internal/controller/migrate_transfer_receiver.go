@@ -65,8 +65,8 @@ const publicationFile = "publication.json"
 //
 // Rust derives: Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize
 type fileIdentity struct {
-	dev uint64 `json:"dev"`
-	ino uint64 `json:"ino"`
+	Dev uint64 `json:"dev"`
+	Ino uint64 `json:"ino"`
 }
 
 // Rust: `FileIdentity::of`.
@@ -76,8 +76,8 @@ func fileIdentityOf(metadata os.FileInfo) (fileIdentity, bool) {
 
 // Rust derives: Debug, Clone, PartialEq, Eq, Serialize, Deserialize
 type ownedEntry struct {
-	path     string        `json:"path"`
-	identity *fileIdentity `json:"identity"` // serde(default)
+	Path     string        `json:"path"`
+	Identity *fileIdentity `json:"identity"` // serde(default)
 }
 
 // What this publication has proven it created on the destination. A
@@ -88,23 +88,23 @@ type ownedEntry struct {
 //
 // Rust derives: Debug, Serialize, Deserialize
 type publicationRecord struct {
-	expectedFence store.StoreFenceRecord `json:"expected_fence"`
+	ExpectedFence store.StoreFenceRecord `json:"expected_fence"`
 	// Entries created under the home directory, relative to it.
-	ownedHomeTargets []ownedEntry `json:"owned_home_targets"` // serde(default)
+	OwnedHomeTargets []ownedEntry `json:"owned_home_targets"` // serde(default)
 	// Top-level entries created in the data directory.
-	ownedDataEntries []ownedEntry `json:"owned_data_entries"` // serde(default)
+	OwnedDataEntries []ownedEntry `json:"owned_data_entries"` // serde(default)
 	// Top-level entries created in the configuration directory.
-	ownedConfigEntries []ownedEntry `json:"owned_config_entries"` // serde(default)
+	OwnedConfigEntries []ownedEntry `json:"owned_config_entries"` // serde(default)
 	// The migrated SessionWiki index is installed beside the destination's
 	// index path and renamed into place only after the activation commit, so
 	// nothing can open it, and nothing of the destination's is touched, before.
-	sessionwikiPending         bool          `json:"sessionwiki_pending"`          // serde(default)
-	sessionwikiPendingIdentity *fileIdentity `json:"sessionwiki_pending_identity"` // serde(default)
+	SessionwikiPending         bool          `json:"sessionwiki_pending"`          // serde(default)
+	SessionwikiPendingIdentity *fileIdentity `json:"sessionwiki_pending_identity"` // serde(default)
 	// Set once the fenced store is in its final place.
-	finalDbPlaced bool `json:"final_db_placed"` // serde(default)
+	FinalDbPlaced bool `json:"final_db_placed"` // serde(default)
 	// The inode of the store this publication placed. An unfenced
 	// `mj.sqlite3` is "already activated" only if it is this one.
-	finalDbIdentity *fileIdentity `json:"final_db_identity"` // serde(default)
+	FinalDbIdentity *fileIdentity `json:"final_db_identity"` // serde(default)
 }
 
 type owned int
@@ -157,9 +157,9 @@ func singleNormalName(path string) error {
 //
 // Rust derives: Debug, Serialize, Deserialize
 type directoryMode struct {
-	scope   TransferScope `json:"scope"`
-	relPath string        `json:"rel_path"`
-	mode    uint32        `json:"mode"`
+	Scope   TransferScope `json:"scope"`
+	RelPath string        `json:"rel_path"`
+	Mode    uint32        `json:"mode"`
 }
 
 type stage struct {

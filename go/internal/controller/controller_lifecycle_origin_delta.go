@@ -101,8 +101,7 @@ func managedOriginOverride(worktree *core.ManagedWorktree) (string, bool) {
 	panic("unported: mj-controller/src/controller/lifecycle/origin_delta.rs managed_origin_override")
 }
 
-// unported value: &[ wire::ACCEPTED, wire::REQUEST, wire::RECEIPT, wire::PROGRESS, wire::RESTART, ]
-var allSuspendWireFiles []string
+var allSuspendWireFiles = []string{core.WorkerSuspendAccepted, core.WorkerSuspendRequest, core.WorkerSuspendReceipt, core.WorkerSuspendProgress, core.WorkerSuspendRestart}
 
 // Clear any OriginDelta suspend request, receipt, and progress wire files left
 // in `backend`'s worker root for `session_id` so a subsequent Resume and later
@@ -154,7 +153,7 @@ func readAcceptedAndOrigins(backend *core.TargetsTargetLocator, sessionID string
 }
 
 // Nested in `read_accepted_and_origins` in Rust.
-const readAcceptedAndOriginsPURPOSE = "read suspend acceptance and checkout origins"
+const readAcceptedAndOriginsPurpose = "read suspend acceptance and checkout origins"
 
 // Whether this suspend captures OriginDelta. An accepted suspend keeps
 // the capture it started with, even after its worker has exited. A new
@@ -250,7 +249,7 @@ func (o *originDeltaSuspend) pollWorker(worker core.WorkerIdentity, executor cor
 }
 
 // Nested in `poll_worker` in Rust.
-const implPollWorkerPURPOSE = "wait for suspend worker exit"
+const pollWorkerPurpose = "wait for suspend worker exit"
 
 // Wait for the original worker to finish the accepted stop. After a
 // person cancels, the wait still has to read and write the stop's
@@ -269,4 +268,4 @@ func (o *originDeltaSuspend) startWorker(ctx context.Context, controller *Contro
 }
 
 // Nested in `start_worker` in Rust.
-const implStartWorkerLABEL = "start managed clone suspend worker"
+const startWorkerLabel = "start managed clone suspend worker"
