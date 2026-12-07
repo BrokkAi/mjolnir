@@ -221,7 +221,7 @@ func primaryArg(name string, args any) string {
 		return "{}"
 	}
 
-	normalizedName := asciiLower(name)
+	normalizedName := toolNameAsciiLower(name)
 	if normalizedName == "grep" || normalizedName == "glob" {
 		var pattern, path *string
 		if value, ok := object.Get("pattern"); ok {
@@ -292,8 +292,8 @@ func primaryArg(name string, args any) string {
 	return primaryArgFallback(object, args)
 }
 
-// asciiLower is str::to_ascii_lowercase.
-func asciiLower(text string) string {
+// toolNameAsciiLower is str::to_ascii_lowercase.
+func toolNameAsciiLower(text string) string {
 	return strings.Map(func(r rune) rune {
 		if 'A' <= r && r <= 'Z' {
 			return r + ('a' - 'A')
