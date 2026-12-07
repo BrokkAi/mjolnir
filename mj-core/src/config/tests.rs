@@ -513,6 +513,45 @@ fn a_dsh_profile_takes_its_key_from_dsh_before_the_environment_and_secrets() {
     }
 }
 
+/// dsh-acp aborts on a malformed SDK profile patch and only its stderr says
+/// why; the profile is refused up front with the file, line and YAML error.
+// Hard-won: #1801: an unquoted `model: @preset/...` crashed DSH discovery with no actionable error
+#[test]
+fn a_dsh_profile_with_an_invalid_sdk_patch_is_refused_naming_the_file() {
+    let home = tempfile::tempdir().expect("temporary DSH home");
+    let patch = home
+        .path()
+        .join(crate::harness_runtime::DSH_SDK_PROFILE_PATCH_PATH);
+    fs::create_dir_all(patch.parent().unwrap()).expect("create the SDK profile directory");
+    let text = format!(
+        "version = {CONFIG_VERSION}\n\n[profiles.dsh]\nkind = \"dsh\"\nhome = {:?}\n\n\
+         [profiles.dsh.environment]\nDEEPSEEK_API_KEY = \"sk-test\"\n",
+        home.path().to_string_lossy()
+    );
+    let config: Config = with_secret_resolver(
+        SecretResolver::fixed(BTreeMap::new(), BTreeMap::new()),
+        || toml::from_str(&text),
+    )
+    .expect("read the configuration");
+    let profile = &config.profiles["dsh"];
+    profile.ensure_ready("dsh").expect("no patch is fine");
+
+    fs::write(&patch, "plugins: []\nmodel: @preset/example\n").expect("write the patch");
+    let error = profile.ensure_ready("dsh").expect_err("invalid YAML");
+    assert!(
+        crate::refusal::Refusal::of(&error)
+            .is_some_and(|refusal| refusal.kind() == crate::refusal::RefusalKind::Precondition),
+        "{error:#}"
+    );
+    let text = format!("{error:#}");
+    assert!(text.contains(&patch.display().to_string()), "{text}");
+    assert!(text.contains("not valid YAML at line 2, column"), "{text}");
+    assert!(text.contains("fix the profile configuration"), "{text}");
+
+    fs::write(&patch, "plugins: []\nmodel: \"@preset/example\"\n").expect("quote the model");
+    profile.ensure_ready("dsh").expect("quoted model is valid");
+}
+
 /// OpenCode signs in to a provider from a key in its environment, with no
 /// stored login. An OpenCode profile inherits exactly the variables OpenCode
 /// reads: its catalog's provider keys, the `env` lists of providers in its

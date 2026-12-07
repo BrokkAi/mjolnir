@@ -18,6 +18,7 @@ use mj_core::config::{Config, HarnessKind};
 use mj_core::profile_capabilities::{
     CapabilityState, ProfileCapabilities, ProfileCapabilitiesSnapshot,
 };
+use mj_core::refusal::Refusal;
 use mj_core::worker_launch::ProfileConfig;
 use sha2::{Digest, Sha256};
 
@@ -58,14 +59,6 @@ const HOME_EDIT_RETRY_WAIT: Duration = Duration::from_secs(5 * 60);
 /// size) pair, and the recency read catches it on the next pass.
 const RECENT_EDIT_WINDOW: Duration = Duration::from_secs(2 * 30);
 
-/// The files in a profile home that decide what a session advertises: the
-/// harness's own configuration, which names the model provider and the
-/// default model, and the model catalog Mjolnir merges over a provider's
-/// list. Staging copies `home/<name>` verbatim, so the owner watches exactly
-/// what a probe will stage. Reads never touch these from a read path; the
-/// home watch and the probes read them, from background tasks.
-const HOME_CATALOG_INPUTS: [&str; 3] = ["config.toml", "models.json", "settings.json"];
-
 /// One watched input's cheap identity. `None` is an absent file.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 struct FileStat {
@@ -87,7 +80,8 @@ struct WatchedInput {
 /// stat, so it never registers as an edit.
 #[derive(Clone)]
 struct HomeFiles {
-    inputs: [WatchedInput; 3],
+    /// One per [`HarnessKind::catalog_input_paths`] entry, in that order.
+    inputs: Vec<WatchedInput>,
     digest: [u8; 32],
 }
 
@@ -121,6 +115,9 @@ const RETRY_DELAYS: [Duration; 6] = [
 #[derive(Clone)]
 struct AttemptError {
     message: Arc<str>,
+    /// The refusal the failure carries, kept so a reader serving the cached
+    /// message still reports it as the person's to fix.
+    refusal: Option<Refusal>,
     retryable: bool,
     home_digest: Option<[u8; 32]>,
 }
@@ -128,6 +125,7 @@ impl AttemptError {
     fn new(error: &anyhow::Error, home_digest: Option<[u8; 32]>) -> Self {
         Self {
             message: format!("{error:#}").into(),
+            refusal: Refusal::of(error),
             retryable: !crate::profile_config::discovery_is_unsupported(error),
             home_digest,
         }
@@ -138,7 +136,17 @@ impl AttemptError {
 enum Entry {
     Pending(Attempt),
     Ready(ProfileConfig),
-    Failed { attempt: Attempt, error: Arc<str> },
+    Failed {
+        attempt: Attempt,
+        error: Arc<str>,
+        refusal: Option<Refusal>,
+        /// The catalog-input digest the failed attempt read before it ran.
+        /// A home whose digest differs has been edited since.
+        home_digest: Option<[u8; 32]>,
+        /// When the owner's backoff probes again; `None` when nothing will
+        /// retry on its own.
+        retry_at: Option<Instant>,
+    },
 }
 impl Entry {
     fn state(&self) -> CapabilityState<ProfileConfig> {
@@ -181,7 +189,7 @@ struct Inner {
     /// The catalog-input state of each watched home, a pure polling
     /// optimization: content hashes are reused while a file's stat holds,
     /// so a pass that no edit touched reads no file.
-    home_stats: BTreeMap<PathBuf, HomeFiles>,
+    home_stats: BTreeMap<(PathBuf, HarnessKind), HomeFiles>,
     /// The catalog-input digest each served entry was probed from, recorded
     /// when that entry's probe succeeds. The home watch compares every
     /// served entry of an identity against the current files, so one entry's
@@ -958,9 +966,10 @@ impl ProfileCatalog {
     /// one that read it earlier records the old digest, and one that fails
     /// records nothing.
     fn watch_homes(self: &Arc<Self>) {
-        let (identities_by_home, stats, settled, served) = {
+        let (identities_by_home, stats, settled, served, failed) = {
             let inner = self.lock();
-            let mut identities_by_home: BTreeMap<PathBuf, BTreeSet<String>> = BTreeMap::new();
+            let mut identities_by_home: BTreeMap<(PathBuf, HarnessKind), BTreeSet<String>> =
+                BTreeMap::new();
             for (identity, definition) in &inner.definitions {
                 if definition.cancellation.is_cancelled() {
                     continue;
@@ -972,7 +981,7 @@ impl ProfileCatalog {
                 let home = mj_core::path_input::expand_local(&profile.home)
                     .unwrap_or_else(|_| profile.home.clone());
                 identities_by_home
-                    .entry(home)
+                    .entry((home, profile.kind))
                     .or_default()
                     .insert(identity.clone());
             }
@@ -986,16 +995,32 @@ impl ProfileCatalog {
                     .filter(|(_, entry)| matches!(entry, Entry::Ready(_)))
                     .map(|(key, _)| key.clone())
                     .collect::<BTreeSet<_>>(),
+                // The digest each retryable failure read, as for `settled`.
+                inner
+                    .entries
+                    .iter()
+                    .filter_map(|(key, entry)| match entry {
+                        Entry::Failed {
+                            home_digest: Some(digest),
+                            retry_at: Some(_),
+                            ..
+                        } => Some((key.0.clone(), *digest)),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>(),
             )
         };
         let mut polled = BTreeMap::new();
         for home in identities_by_home.keys() {
-            polled.insert(home.clone(), poll_home_files(home, stats.get(home)));
+            polled.insert(
+                home.clone(),
+                poll_home_files(&home.0, home.1, stats.get(home)),
+            );
         }
         let mut stale = BTreeSet::new();
         let mut converged = BTreeSet::new();
         let mut digest_by_identity: BTreeMap<String, [u8; 32]> = BTreeMap::new();
-        let mut updates: Vec<(PathBuf, HomeFiles)> = Vec::new();
+        let mut updates: Vec<((PathBuf, HarnessKind), HomeFiles)> = Vec::new();
         for (home, current) in polled {
             let Some(mut current) = current else {
                 // A hard read error keeps the previous stats, so the next
@@ -1004,8 +1029,8 @@ impl ProfileCatalog {
             };
             // A probe reads the whole home; the poll may reuse a hash taken
             // before a timestamp-preserving rewrite (cp -p) hid an edit from
-            // the stat. When the poll saw no change yet a settled digest
-            // disagrees, the poll is behind: re-hash in full so the identity
+            // the stat. When the poll saw no change yet a settled digest, or
+            // the digest a retryable failure read, disagrees, the poll is behind: re-hash in full so the identity
             // converges instead of churning a re-probe every pass.
             let poll_blind = stats
                 .get(&home)
@@ -1016,11 +1041,13 @@ impl ProfileCatalog {
                             && settled
                                 .get(key)
                                 .is_some_and(|digest| *digest != current.digest)
-                    })
+                    }) || failed
+                        .iter()
+                        .any(|(key, digest)| key == identity && *digest != current.digest)
                 });
-            if poll_blind && let Some(fresh) = hash_home_inputs(&home) {
+            if poll_blind && let Some(fresh) = hash_home_inputs(&home.0, home.1) {
                 current = HomeFiles {
-                    digest: home_digest(&fresh),
+                    digest: home_digest(home.1, &fresh),
                     inputs: fresh,
                 };
             }
@@ -1086,6 +1113,11 @@ impl ProfileCatalog {
             // the window suppress a lagging sibling that never failed.
             self.refresh(|key, _| due.contains(key.0.as_str()));
         }
+        // A Failed entry serves no answer, so the pass above cannot see it
+        // go stale. One whose attempt read an older home than the edit just
+        // observed is replaced now; an unchanged home leaves it to its
+        // owner's backoff.
+        self.reprobe_edited_failures(&digest_by_identity);
         let mut inner = self.lock();
         for (home, files) in updates {
             inner.home_stats.insert(home, files);
@@ -1098,6 +1130,124 @@ impl ProfileCatalog {
         inner
             .home_settled
             .retain(|key, _| watched.contains(key.0.as_str()));
+    }
+
+    /// Replace every Failed entry whose attempt read a home other than the
+    /// one `current` records for its identity with a fresh probe, bypassing
+    /// the owner's backoff: the person fixed what failed. The home watch and
+    /// the readers of a cached failure both come here, so one decision, made
+    /// under the lock from the entries as they are, covers both. A re-probe
+    /// that fails again records the digest it read, so an unchanged home is
+    /// not re-probed until its backoff elapses. Returns whether any started.
+    fn reprobe_edited_failures(self: &Arc<Self>, current: &BTreeMap<String, [u8; 32]>) -> bool {
+        let mut started = Vec::new();
+        {
+            let mut inner = self.edit();
+            let keys = inner
+                .entries
+                .iter()
+                .filter(|(key, entry)| {
+                    // A failure with no retry due is one no retry can fix, so
+                    // an edit cannot either.
+                    matches!(entry, Entry::Failed { home_digest, retry_at: Some(_), .. }
+                        if current
+                            .get(&key.0)
+                            .is_some_and(|digest| *home_digest != Some(*digest)))
+                })
+                .map(|(key, _)| key.clone())
+                .collect::<Vec<_>>();
+            for key in keys {
+                let Some(definition) = inner
+                    .definitions
+                    .get(&key.0)
+                    .filter(|definition| {
+                        !definition.cancellation.is_cancelled()
+                            && inner.probes_automatically(definition)
+                    })
+                    .cloned()
+                else {
+                    continue;
+                };
+                let attempt = self.attempt_refresh(&definition, key.1.clone());
+                inner
+                    .entries
+                    .insert(key.clone(), Entry::Pending(attempt.clone()));
+                started.push((key, attempt));
+            }
+        }
+        if started.is_empty() {
+            return false;
+        }
+        self.publish();
+        for (key, attempt) in started {
+            self.spawn(key, attempt);
+        }
+        true
+    }
+
+    /// What a reader returns for the Failed entry it found at `key`, or
+    /// `None` to read the entry again because a probe replaced it.
+    ///
+    /// A failure is cached, so before serving it the reader checks whether
+    /// the profile's home was edited since the failed attempt read it, and
+    /// if so starts the probe now instead of waiting out the backoff. The
+    /// read of the home runs on the blocking pool. A reader that already
+    /// waited on a probe reports that probe's own fresh failure.
+    async fn serve_failure(
+        self: &Arc<Self>,
+        key: &CacheKey,
+        seen: &Attempt,
+        error: &str,
+        refusal: Option<&Refusal>,
+        retry_at: Option<Instant>,
+        waited_for_probe: &mut bool,
+    ) -> Option<anyhow::Error> {
+        let serve = |cached| failed_entry_error(error, refusal, retry_at, cached);
+        if *waited_for_probe {
+            return Some(serve(false));
+        }
+        let home = {
+            let inner = self.lock();
+            inner
+                .definitions
+                .get(&key.0)
+                .filter(|definition| {
+                    !definition.cancellation.is_cancelled()
+                        && inner.probes_automatically(definition)
+                })
+                .and_then(definition_home_and_kind)
+        };
+        let Some((home, kind)) = home else {
+            return Some(serve(true));
+        };
+        let current = match mj_core::runtime::spawn_blocking(move || {
+            hash_home_inputs(&home, kind).map(|inputs| home_digest(kind, &inputs))
+        })
+        .await
+        {
+            Ok(current) => current,
+            Err(error) => {
+                tracing::warn!(%error, profile = %key.0, "profile home check failed; serving the cached discovery failure");
+                None
+            }
+        };
+        // A home that cannot be read cannot be shown edited.
+        let Some(current) = current else {
+            return Some(serve(true));
+        };
+        // A sibling entry may be re-probed while this one stays as it was;
+        // only this entry's own replacement means there is a probe to wait on.
+        let _ = self.reprobe_edited_failures(&BTreeMap::from([(key.0.clone(), current)]));
+        let replaced = !self
+            .lock()
+            .entries
+            .get(key)
+            .is_some_and(|entry| entry.owns(seen));
+        if replaced {
+            *waited_for_probe = true;
+            return None;
+        }
+        Some(serve(true))
     }
 
     /// How long after a failed edit re-probe the home watch tries again.
@@ -1310,16 +1460,15 @@ impl ProfileCatalog {
                 .boxed()
             }
         };
-        let home = definition_home(definition);
+        let home = definition_home_and_kind(definition);
         async move {
             // Read the catalog inputs before the probe stages them. The home
             // watch later compares what a probe read, not when it finished,
             // so an edit that lands mid-probe is re-detected, and a failed
             // probe records nothing and stays pending.
-            let digest_at_start = home
-                .as_deref()
-                .and_then(hash_home_inputs)
-                .map(|inputs| home_digest(&inputs));
+            let digest_at_start = home.as_ref().and_then(|(home, kind)| {
+                hash_home_inputs(home, *kind).map(|inputs| home_digest(*kind, &inputs))
+            });
             let discovery = probe
                 .await
                 .map_err(|error| AttemptError::new(&error, digest_at_start))?;
@@ -1364,6 +1513,7 @@ impl ProfileCatalog {
                     result = attempt.clone() => result,
                 };
                 let mut started = Vec::new();
+                let delay = RETRY_DELAYS[(failures as usize).min(RETRY_DELAYS.len() - 1)];
                 {
                     let mut inner = self.edit();
                     if !inner
@@ -1398,13 +1548,24 @@ impl ProfileCatalog {
                             }
                         }
                         Err(AttemptError {
-                            message, retryable, ..
+                            message,
+                            refusal,
+                            retryable,
+                            home_digest,
                         }) => {
+                            // The same delay the owner sleeps below, so a
+                            // reader can say when the next attempt is due.
+                            let retry_at = (*retryable
+                                && inner.probes_automatically(&inner.definitions[&key.0]))
+                            .then(|| Instant::now() + delay);
                             inner.entries.insert(
                                 key.clone(),
                                 Entry::Failed {
                                     attempt: attempt.clone(),
                                     error: message.clone(),
+                                    refusal: refusal.clone(),
+                                    home_digest: *home_digest,
+                                    retry_at,
                                 },
                             );
                             let profile = &inner.definitions[&key.0].id;
@@ -1431,7 +1592,6 @@ impl ProfileCatalog {
                 ) {
                     return;
                 }
-                let delay = RETRY_DELAYS[(failures as usize).min(RETRY_DELAYS.len() - 1)];
                 failures = failures.saturating_add(1);
                 tokio::select! {
                     _ = cancellation.cancelled() => return,
@@ -1491,11 +1651,18 @@ impl ProfileCatalog {
                 Some(Entry::Pending(attempt)) => {
                     attempt
                         .await
-                        .map_err(|error| anyhow::anyhow!("{}", error.message))?
+                        .map_err(|error| {
+                            failed_entry_error(&error.message, error.refusal.as_ref(), None, false)
+                        })?
                         .choices
                         .model
                 }
-                Some(Entry::Failed { error, .. }) => bail!("{error}"),
+                Some(Entry::Failed {
+                    error,
+                    refusal,
+                    retry_at,
+                    ..
+                }) => return Err(failed_entry_error(&error, refusal.as_ref(), retry_at, true)),
                 None => self.fetch_unrestricted(config, id, None).await?.model,
             }
         } else {
@@ -1569,10 +1736,11 @@ impl ProfileCatalog {
         }
         let key = (identity, model);
         let mut revisions = self.revisions.subscribe();
+        let mut waited_for_probe = false;
         loop {
             // Subscribe before inspecting ownership, so completion cannot be
             // missed. Readers never drive or publish the supervisor's future.
-            let (entry, started, cancellation) = {
+            let (read_key, entry, started, cancellation) = {
                 let mut inner = self.lock();
                 if self.cancellation.is_cancelled() {
                     bail!("profile discovery cancelled by daemon shutdown");
@@ -1590,15 +1758,15 @@ impl ProfileCatalog {
                     .cloned()
                     .expect("default claimed by ensure");
                 if key.1.is_some() && !matches!(default, Entry::Ready(_)) {
-                    (default, None, cancellation)
+                    ((key.0.clone(), None), default, None, cancellation)
                 } else if let Some(entry) = inner.entries.get(&key) {
-                    (entry.clone(), None, cancellation)
+                    (key.clone(), entry.clone(), None, cancellation)
                 } else {
                     let attempt = self.attempt(&inner.definitions[&key.0], key.1.clone());
                     let entry = Entry::Pending(attempt.clone());
                     inner.publication = None;
                     inner.entries.insert(key.clone(), entry.clone());
-                    (entry, Some(attempt), cancellation)
+                    (key.clone(), entry, Some(attempt), cancellation)
                 }
             };
             if let Some(attempt) = started {
@@ -1607,8 +1775,29 @@ impl ProfileCatalog {
             }
             match entry {
                 Entry::Ready(choices) => return Ok(choices),
-                Entry::Failed { error, .. } => bail!("{error}"),
-                Entry::Pending(_) => {}
+                Entry::Failed {
+                    attempt,
+                    error,
+                    refusal,
+                    retry_at,
+                    ..
+                } => {
+                    match self
+                        .serve_failure(
+                            &read_key,
+                            &attempt,
+                            &error,
+                            refusal.as_ref(),
+                            retry_at,
+                            &mut waited_for_probe,
+                        )
+                        .await
+                    {
+                        Some(error) => return Err(error),
+                        None => continue,
+                    }
+                }
+                Entry::Pending(_) => waited_for_probe = true,
             }
             // Shutdown also cancels this definition; report the owning cause
             // consistently when both tokens are ready.
@@ -1637,16 +1826,38 @@ impl ProfileCatalog {
         cancellation: CancellationToken,
         revisions: &mut tokio::sync::watch::Receiver<u64>,
     ) -> Result<ProfileConfig> {
+        let mut waited_for_probe = false;
         if model.is_some() {
             // Efforts are discovered against the default catalogue; wait for
             // it the way a shared reader would.
+            let default_key = (key.0.clone(), None);
             loop {
-                match self.lock().entries.get(&(key.0.clone(), None)) {
+                let default = self.lock().entries.get(&default_key).cloned();
+                match default {
                     Some(Entry::Ready(_)) => break,
-                    Some(Entry::Failed { error, .. }) => {
-                        return Err(anyhow::anyhow!("{error}"));
+                    Some(Entry::Failed {
+                        attempt,
+                        error,
+                        refusal,
+                        retry_at,
+                        ..
+                    }) => {
+                        match self
+                            .serve_failure(
+                                &default_key,
+                                &attempt,
+                                &error,
+                                refusal.as_ref(),
+                                retry_at,
+                                &mut waited_for_probe,
+                            )
+                            .await
+                        {
+                            Some(error) => return Err(error),
+                            None => continue,
+                        }
                     }
-                    _ => {}
+                    _ => waited_for_probe = true,
                 }
                 tokio::select! {
                     biased;
@@ -1656,21 +1867,47 @@ impl ProfileCatalog {
                 }
             }
         }
-        let (attempt, started) = {
-            let mut inner = self.lock();
-            match inner.entries.get(key) {
-                Some(Entry::Pending(attempt)) => (attempt.clone(), false),
-                Some(Entry::Failed { error, .. }) => {
-                    return Err(anyhow::anyhow!("{error}"));
+        let (attempt, started) = loop {
+            let found = {
+                let mut inner = self.lock();
+                match inner.entries.get(key) {
+                    Some(Entry::Pending(attempt)) => Some((attempt.clone(), false)),
+                    Some(Entry::Failed { .. }) => None,
+                    _ => {
+                        let attempt = self.attempt(&inner.definitions[&key.0], key.1.clone());
+                        inner.publication = None;
+                        inner
+                            .entries
+                            .insert(key.clone(), Entry::Pending(attempt.clone()));
+                        Some((attempt, true))
+                    }
                 }
-                _ => {
-                    let attempt = self.attempt(&inner.definitions[&key.0], key.1.clone());
-                    inner.publication = None;
-                    inner
-                        .entries
-                        .insert(key.clone(), Entry::Pending(attempt.clone()));
-                    (attempt, true)
-                }
+            };
+            if let Some(found) = found {
+                break found;
+            }
+            let Some(Entry::Failed {
+                attempt,
+                error,
+                refusal,
+                retry_at,
+                ..
+            }) = self.lock().entries.get(key).cloned()
+            else {
+                continue;
+            };
+            if let Some(error) = self
+                .serve_failure(
+                    key,
+                    &attempt,
+                    &error,
+                    refusal.as_ref(),
+                    retry_at,
+                    &mut waited_for_probe,
+                )
+                .await
+            {
+                return Err(error);
             }
         };
         if started {
@@ -1679,7 +1916,9 @@ impl ProfileCatalog {
         }
         attempt
             .await
-            .map_err(|error| anyhow::anyhow!("{}", error.message))
+            .map_err(|error| {
+                failed_entry_error(&error.message, error.refusal.as_ref(), None, false)
+            })
             .map(|outcome| outcome.choices)
     }
 
@@ -1944,19 +2183,30 @@ fn upgrade_definitions(config: &Config) -> Vec<UpgradeDefinition> {
         .collect()
 }
 
-/// The expanded home directory a definition's probe stages from, when the
-/// profile is still enabled in the definition's configuration.
-fn definition_home(definition: &Definition) -> Option<PathBuf> {
+/// The expanded home directory a definition's probe stages from, and the
+/// harness whose configuration files live there, when the profile is still
+/// enabled in the definition's configuration.
+fn definition_home_and_kind(definition: &Definition) -> Option<(PathBuf, HarnessKind)> {
     let profile = definition.config.enabled_profile(&definition.id)?;
-    Some(mj_core::path_input::expand_local(&profile.home).unwrap_or_else(|_| profile.home.clone()))
+    Some((
+        mj_core::path_input::expand_local(&profile.home).unwrap_or_else(|_| profile.home.clone()),
+        profile.kind,
+    ))
 }
 
 /// The catalog-input state of `home`, read in full. `poll_home_files` calls
 /// this only for inputs whose stat changed or may have been rewritten inside
 /// one mtime tick; probes call it at launch to record what they staged from.
-fn hash_home_inputs(home: &Path) -> Option<[WatchedInput; 3]> {
-    let mut inputs = Vec::with_capacity(HOME_CATALOG_INPUTS.len());
-    for name in HOME_CATALOG_INPUTS {
+///
+/// The inputs are the files [`HarnessKind::catalog_input_paths`] names for
+/// `kind`: the harness's own configuration and the files that change what
+/// its discovery reports. Staging copies `home/<name>` verbatim, so the owner
+/// watches what a probe will stage. Read paths never touch these; the home
+/// watch and the probes read them, from background tasks.
+fn hash_home_inputs(home: &Path, kind: HarnessKind) -> Option<Vec<WatchedInput>> {
+    let names = kind.catalog_input_paths();
+    let mut inputs = Vec::with_capacity(names.len());
+    for name in names {
         let path = home.join(name);
         let stat = match std::fs::metadata(&path) {
             Ok(metadata) => Some(FileStat {
@@ -1971,7 +2221,7 @@ fn hash_home_inputs(home: &Path) -> Option<[WatchedInput; 3]> {
             stat,
         });
     }
-    inputs.try_into().ok()
+    Some(inputs)
 }
 
 /// The current catalog-input state of `home`. `previous` is the state the
@@ -1982,10 +2232,17 @@ fn hash_home_inputs(home: &Path) -> Option<[WatchedInput; 3]> {
 /// unchanged (mtime, size) pair. A hard I/O error (anything but a missing
 /// input) returns `None`; the home keeps its previous state and is retried
 /// on the next pass rather than being treated as edited.
-fn poll_home_files(home: &Path, previous: Option<&HomeFiles>) -> Option<HomeFiles> {
-    let mut inputs = Vec::with_capacity(HOME_CATALOG_INPUTS.len());
+fn poll_home_files(
+    home: &Path,
+    kind: HarnessKind,
+    previous: Option<&HomeFiles>,
+) -> Option<HomeFiles> {
+    let names = kind.catalog_input_paths();
+    // A previous state read for other inputs describes nothing here.
+    let previous = previous.filter(|files| files.inputs.len() == names.len());
+    let mut inputs = Vec::with_capacity(names.len());
     let mut content_changed = previous.is_none();
-    for (index, name) in HOME_CATALOG_INPUTS.iter().enumerate() {
+    for (index, name) in names.iter().enumerate() {
         let path = home.join(name);
         let stat = match std::fs::metadata(&path) {
             Ok(metadata) => Some(FileStat {
@@ -2017,9 +2274,8 @@ fn poll_home_files(home: &Path, previous: Option<&HomeFiles>) -> Option<HomeFile
         content_changed |= previous_input.map(|input| input.hash) != Some(input.hash);
         inputs.push(input);
     }
-    let inputs: [WatchedInput; 3] = inputs.try_into().ok()?;
     let digest = if content_changed {
-        home_digest(&inputs)
+        home_digest(kind, &inputs)
     } else {
         previous?.digest
     };
@@ -2042,9 +2298,9 @@ fn hash_home_input(path: &Path, present: bool) -> Option<[u8; 32]> {
 
 /// The identity of a home's catalog inputs: every input's name and either an
 /// absent marker or its content hash.
-fn home_digest(inputs: &[WatchedInput; 3]) -> [u8; 32] {
+fn home_digest(kind: HarnessKind, inputs: &[WatchedInput]) -> [u8; 32] {
     let mut hasher = Sha256::new();
-    for (name, input) in HOME_CATALOG_INPUTS.iter().zip(inputs.iter()) {
+    for (name, input) in kind.catalog_input_paths().iter().zip(inputs.iter()) {
         hasher.update(name.as_bytes());
         match input.hash {
             Some(hash) => {
@@ -2055,6 +2311,50 @@ fn home_digest(inputs: &[WatchedInput; 3]) -> [u8; 32] {
         }
     }
     hasher.finalize().into()
+}
+
+/// The error a reader returns for a failed entry. A failure served from the
+/// cache says so and how to get past it: the person fixes the profile, which
+/// the next read notices, or restarts the daemon, or waits for the owner's
+/// next attempt. The refusal, when the failure carries one, travels with it.
+fn failed_entry_error(
+    error: &str,
+    refusal: Option<&Refusal>,
+    retry_at: Option<Instant>,
+    served_from_cache: bool,
+) -> anyhow::Error {
+    let base = refusal.map_or(error, Refusal::message);
+    let message = match (served_from_cache, retry_at) {
+        (false, _) => base.to_owned(),
+        (true, Some(at)) => {
+            let remaining = at
+                .saturating_duration_since(Instant::now())
+                .as_secs()
+                .max(1);
+            format!(
+                "{base} (cached failure; fix the profile configuration, run `mj daemon restart`, or retry in {remaining}s)"
+            )
+        }
+        // No retry is due and none can help: say nothing about fixing it.
+        (true, None) => base.to_owned(),
+    };
+    match refusal {
+        Some(refusal) => {
+            let kept = match refusal.kind() {
+                mj_core::refusal::RefusalKind::Precondition => Refusal::precondition(message),
+                mj_core::refusal::RefusalKind::Unusable => Refusal::unusable(message),
+            };
+            kept_with_code(kept, refusal.code()).into()
+        }
+        None => anyhow::anyhow!("{message}"),
+    }
+}
+
+fn kept_with_code(refusal: Refusal, code: Option<&'static str>) -> Refusal {
+    match code {
+        Some(code) => refusal.with_code(code),
+        None => refusal,
+    }
 }
 
 /// A configuration with the named profiles enabled.
@@ -2709,12 +3009,12 @@ mod tests {
     fn home_watch_digest_tracks_content_not_metadata() {
         let directory = tempfile::tempdir().unwrap();
         let home = directory.path();
-        let absent = poll_home_files(home, None).unwrap();
-        let unchanged = poll_home_files(home, Some(&absent)).unwrap();
+        let absent = poll_home_files(home, HarnessKind::Codex, None).unwrap();
+        let unchanged = poll_home_files(home, HarnessKind::Codex, Some(&absent)).unwrap();
         assert_eq!(absent.digest, unchanged.digest, "no edit, no change");
 
         std::fs::write(home.join("config.toml"), "model = \"one\"\n").unwrap();
-        let written = poll_home_files(home, Some(&absent)).unwrap();
+        let written = poll_home_files(home, HarnessKind::Codex, Some(&absent)).unwrap();
         assert_ne!(
             absent.digest, written.digest,
             "a new catalog input is an edit"
@@ -2723,21 +3023,27 @@ mod tests {
         std::fs::write(home.join("config.toml"), "model = \"one\"\n").unwrap();
         assert_eq!(
             written.digest,
-            poll_home_files(home, Some(&written)).unwrap().digest,
+            poll_home_files(home, HarnessKind::Codex, Some(&written))
+                .unwrap()
+                .digest,
             "rewriting identical content is metadata, not an edit"
         );
 
         std::fs::write(home.join("config.toml"), "model = \"two\"\n").unwrap();
         assert_ne!(
             written.digest,
-            poll_home_files(home, Some(&written)).unwrap().digest,
+            poll_home_files(home, HarnessKind::Codex, Some(&written))
+                .unwrap()
+                .digest,
             "changed content is an edit"
         );
 
         std::fs::remove_file(home.join("config.toml")).unwrap();
         assert_ne!(
             written.digest,
-            poll_home_files(home, Some(&written)).unwrap().digest,
+            poll_home_files(home, HarnessKind::Codex, Some(&written))
+                .unwrap()
+                .digest,
             "a deleted input is an edit"
         );
     }
@@ -2748,7 +3054,7 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let home = directory.path();
         std::fs::write(home.join("config.toml"), "model = \"one\"\n").unwrap();
-        let first = poll_home_files(home, None).unwrap();
+        let first = poll_home_files(home, HarnessKind::Codex, None).unwrap();
         let stored_mtime = first.inputs[0].stat.unwrap().mtime.unwrap();
 
         // A rewrite that keeps the byte length and restores the mtime is
@@ -2761,7 +3067,7 @@ mod tests {
             .unwrap()
             .set_modified(stored_mtime)
             .unwrap();
-        let rewritten = poll_home_files(home, Some(&first)).unwrap();
+        let rewritten = poll_home_files(home, HarnessKind::Codex, Some(&first)).unwrap();
         assert_eq!(first.inputs[0].stat, rewritten.inputs[0].stat);
         assert_ne!(
             first.digest, rewritten.digest,
@@ -3564,6 +3870,122 @@ mod tests {
             tokio::task::yield_now().await;
         }
         catalog.capabilities(&["parent".into()]).await.unwrap();
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+    }
+
+    const DSH_BROKEN_PATCH: &str = "plugins: []\nmodel: @preset/example\n";
+    const DSH_FIXED_PATCH: &str = "plugins: []\nmodel: \"@preset/example\"\n";
+
+    fn write_dsh_patch(root: &Path, text: &str) {
+        let path = root
+            .join("dsh")
+            .join(mj_core::harness_runtime::DSH_SDK_PROFILE_PATCH_PATH);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+
+    /// A probe that refuses while the DSH profile's SDK patch holds an
+    /// unquoted `@preset`, as the profile readiness check does.
+    fn dsh_patch_probe(root: &Path, calls: Arc<AtomicUsize>) -> Arc<Probe> {
+        let patch = root
+            .join("dsh")
+            .join(mj_core::harness_runtime::DSH_SDK_PROFILE_PATCH_PATH);
+        Arc::new(move |profile: String| {
+            calls.fetch_add(1, Ordering::SeqCst);
+            let patch = patch.clone();
+            Box::pin(async move {
+                let text = std::fs::read_to_string(&patch)?;
+                if text.contains("model: @") {
+                    return Err(Refusal::precondition(format!(
+                        "profile {profile:?}: DSH profile patch is not valid YAML"
+                    ))
+                    .into());
+                }
+                Ok(test_choices(&profile))
+            })
+        })
+    }
+
+    // Hard-won: #1802: a cached discovery failure outlived the fix to the profile file the owner never watched.
+    #[tokio::test]
+    async fn a_cached_failure_is_served_with_guidance_until_the_dsh_patch_is_fixed() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        write_dsh_patch(root, DSH_BROKEN_PATCH);
+        let calls = calls();
+        let (config, _) = homes_config(root, &[("dsh", HarnessKind::Dsh)]);
+        let catalog = ProfileCatalog::with_probe(dsh_patch_probe(root, calls.clone()));
+        catalog.sync_now(&config).await;
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+        // An unchanged file serves the cached failure without probing, says
+        // it is cached and how to get past it, and stays a refusal.
+        for _ in 0..2 {
+            let error = catalog
+                .capabilities(&["dsh".into()])
+                .await
+                .expect_err("the patch is still broken");
+            let text = format!("{error:#}");
+            assert!(text.contains("is not valid YAML"), "{text}");
+            assert!(text.contains("cached failure"), "{text}");
+            assert!(text.contains("mj daemon restart"), "{text}");
+            assert!(text.contains("retry in"), "{text}");
+            assert_eq!(
+                Refusal::of(&error).map(|refusal| refusal.kind()),
+                Some(mj_core::refusal::RefusalKind::Precondition),
+                "{text}"
+            );
+        }
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            1,
+            "no re-probe without an edit"
+        );
+
+        // The fix is noticed by the next read, with no backoff wait and no
+        // reload.
+        write_dsh_patch(root, DSH_FIXED_PATCH);
+        let choices = catalog.capabilities(&["dsh".into()]).await.unwrap();
+        assert_eq!(choices[0].model.as_deref(), Some("dsh-model"));
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+    }
+
+    // Hard-won: #1802: the home watch never read a DSH profile's SDK patch or revisited a failed entry.
+    #[tokio::test]
+    async fn the_home_watch_reprobes_a_failed_dsh_profile_when_its_patch_is_fixed() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        write_dsh_patch(root, DSH_BROKEN_PATCH);
+        let calls = calls();
+        let (config, _) = homes_config(root, &[("dsh", HarnessKind::Dsh)]);
+        let catalog = ProfileCatalog::with_probe(dsh_patch_probe(root, calls.clone()));
+        catalog.sync_now(&config).await;
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+        catalog.watch_homes();
+        catalog.watch_homes();
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            1,
+            "an unchanged home leaves the failure to the owner's backoff"
+        );
+
+        write_dsh_patch(root, DSH_FIXED_PATCH);
+        catalog.watch_homes();
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while !catalog
+                .lock()
+                .entries
+                .iter()
+                .any(|(key, entry)| key.1.is_none() && matches!(entry, Entry::Ready(_)))
+            {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("the fixed patch re-probes to a ready entry");
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+        catalog.watch_homes();
         assert_eq!(calls.load(Ordering::SeqCst), 2);
     }
 

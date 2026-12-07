@@ -226,6 +226,67 @@ async fn profile_config_with_disabled_discovers_profiles_the_snapshot_omits() {
     assert_eq!(value["model"], "kimi-code/k3");
 }
 
+// A discovery failure the person can fix keeps its refusal status and reason;
+// any other discovery failure is the harness being unavailable.
+// Hard-won: #1801: every discovery failure, refusals included, was answered 503.
+#[tokio::test]
+async fn profile_discovery_refusals_keep_their_status_and_other_failures_are_unavailable() {
+    let refusal: fn() -> anyhow::Error = || {
+        mj_core::refusal::Refusal::precondition(
+            "profile \"dsh\": DSH profile patch /home/a/cordis.patch.yml is not valid YAML at line 2, column 8",
+        )
+        .into()
+    };
+    let internal: fn() -> anyhow::Error = || anyhow::anyhow!("ACP bridge stderr:\nboom");
+    for (failure, status, expected) in [
+        (refusal, StatusCode::CONFLICT, "is not valid YAML at line 2"),
+        (
+            internal,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "profile discovery failed: ACP bridge stderr",
+        ),
+    ] {
+        let backend = Arc::new(FakeBackend {
+            profile_discovery_failure: Some(failure),
+            ..FakeBackend::default()
+        });
+        let (app, mut actions, _, _) = api_app(backend, |_| {});
+        let config = app
+            .clone()
+            .oneshot(
+                bearer(Request::get(
+                    "/api/v1/profiles/codex-1/config?with_disabled=true",
+                ))
+                .body(Body::empty())
+                .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(config.status(), status);
+        let body = json_body(config).await["error"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        assert!(body.contains(expected), "{body}");
+        assert_eq!(
+            body.matches("profile discovery failed").count(),
+            usize::from(status == StatusCode::SERVICE_UNAVAILABLE),
+            "{body}"
+        );
+
+        let start = app
+            .oneshot(start_request(start_body(
+                r#","model":"luna","effort":"high""#,
+            )))
+            .await
+            .unwrap();
+        assert_eq!(start.status(), status);
+        let body = json_body(start).await["error"].as_str().unwrap().to_owned();
+        assert!(body.contains(expected), "{body}");
+        assert!(actions.try_recv().is_err(), "nothing was launched");
+    }
+}
+
 #[tokio::test]
 async fn guardian_stats_http_contract() {
     let (app, _, _, _) = api_app(Arc::new(FakeBackend::default()), |_| {});
@@ -1523,6 +1584,8 @@ struct FakeBackend {
     wiki_restore_requests: Mutex<Vec<mj_client::daemon::WikiRestoreRequest>>,
     native_history_cursors: Mutex<Vec<Option<(u64, String)>>>,
     login_errors: std::collections::BTreeMap<String, String>,
+    /// When set, profile discovery fails with this error.
+    profile_discovery_failure: Option<fn() -> anyhow::Error>,
     /// When set, a history write announces itself on the first and waits
     /// for the second before it finishes.
     record_gate: Option<(Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>,
@@ -1895,7 +1958,11 @@ impl SubagentBackend for FakeBackend {
         _model: Option<String>,
         _refresh: bool,
     ) -> BoxFuture<'_, AnyResult<mj_core::worker_launch::ProfileConfig>> {
-        Box::pin(async {
+        let failure = self.profile_discovery_failure;
+        Box::pin(async move {
+            if let Some(failure) = failure {
+                return Err(failure());
+            }
             Ok(mj_core::worker_launch::ProfileConfig {
                 model: Some("kimi-code/k3".into()),
                 models: vec![mj_core::acp::SessionConfigChoice {
