@@ -5,11 +5,13 @@ use std::sync::{Barrier, Mutex};
 
 use anyhow::Result;
 
+#[cfg(unix)]
+use crate::controller::test_support::managed_clone_session;
 use crate::controller::test_support::{
     FIXTURE_FETCH_URL, IsolatedTest, RefusingExecutor, checkout_with_network_remote,
-    checkpoint_test_session, committed_repository, local_bundle, managed_clone_session,
-    managed_worktree_session, network_remote_for, raw_session_on, resume_compatibility_config,
-    test_name, write_checkpoint_archive_with_native_state, write_checkpoint_gate_archive,
+    checkpoint_test_session, committed_repository, local_bundle, managed_worktree_session,
+    network_remote_for, raw_session_on, resume_compatibility_config, test_name,
+    write_checkpoint_archive_with_native_state, write_checkpoint_gate_archive,
 };
 #[cfg(unix)]
 use crate::controller::test_support::{FixtureRemoteExecutor, test_git};
