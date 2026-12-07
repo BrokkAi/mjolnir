@@ -414,7 +414,11 @@ pub fn finish_disposition(
 }
 
 #[cfg(test)]
+mod fault_budget;
+#[cfg(test)]
 mod model;
+#[cfg(test)]
+mod stale_notice_model;
 
 #[cfg(test)]
 mod projection_model;
