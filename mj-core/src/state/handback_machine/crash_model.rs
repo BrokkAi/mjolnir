@@ -33,6 +33,11 @@ struct State {
     query_reply: bool,
     query_reply_lost: bool,
     worker_up: bool,
+    open_turn: bool,
+    retained_start: bool,
+    restarted_open_turn: bool,
+    evicted_open_turn: bool,
+    untracked_local_report: bool,
     pending_local_finish: bool,
     peer_inflight: bool,
     peer_reply: Option<u8>,
@@ -64,6 +69,7 @@ enum Action {
     RecordReceipt,
     WorkerCrash,
     RestartWorker,
+    FinishOpenTurn,
     Settle,
     Deliver,
     DeliveryReply,
@@ -76,6 +82,7 @@ struct CrashModel {
     receipt_from_outbox: bool,
     forget_recovery: bool,
     keep_volatile: bool,
+    ignore_tracker: bool,
 }
 fn identity() -> SubagentFinishIdentity {
     SubagentFinishIdentity::Turn {
@@ -88,49 +95,59 @@ impl Model for CrashModel {
     type State = State;
     type Action = Action;
     fn init_states(&self) -> Vec<State> {
-        [false, true]
-            .into_iter()
-            .map(|unanswered| State {
-                handback: true,
-                noticed: false,
-                marker: false,
-                notice_reply_pending: false,
-                settlement_reply_pending: false,
-                notice_reply_lost: false,
-                settlement_reply_lost: false,
-                row: false,
-                outbox_pending: false,
-                outbox_reply: None,
-                outbox_reply_lost: false,
-                peer_accepted: None,
-                outbox_accepted: None,
-                receipt: None,
-                receipt_without_peer_reply: false,
-                row_accepted_ordinal: None,
-                parent_finished_through: 0,
-                correction: false,
-                unanswered,
-                park_order_violation: false,
-                daemon_up: true,
-                daemon_observed: false,
-                query_reply: false,
-                query_reply_lost: false,
-                worker_up: true,
-                pending_local_finish: true,
-                peer_inflight: false,
-                peer_reply: None,
-                peer_reply_lost: false,
-                parked: false,
-                daemon_crashed: false,
-                worker_crashed: false,
-                daemon_notice_window: false,
-                worker_receipt_window: false,
-                worker_pending_window: false,
-            })
-            .collect()
+        [
+            (false, false, true),
+            (true, false, true),
+            (true, true, true),
+            (true, true, false),
+        ]
+        .into_iter()
+        .map(|(unanswered, open_turn, retained_start)| State {
+            handback: true,
+            noticed: false,
+            marker: false,
+            notice_reply_pending: false,
+            settlement_reply_pending: false,
+            notice_reply_lost: false,
+            settlement_reply_lost: false,
+            row: false,
+            outbox_pending: false,
+            outbox_reply: None,
+            outbox_reply_lost: false,
+            peer_accepted: None,
+            outbox_accepted: None,
+            receipt: None,
+            receipt_without_peer_reply: false,
+            row_accepted_ordinal: None,
+            parent_finished_through: 0,
+            correction: false,
+            unanswered,
+            park_order_violation: false,
+            daemon_up: true,
+            daemon_observed: false,
+            query_reply: false,
+            query_reply_lost: false,
+            worker_up: true,
+            open_turn,
+            retained_start,
+            restarted_open_turn: false,
+            evicted_open_turn: false,
+            untracked_local_report: false,
+            pending_local_finish: !open_turn,
+            peer_inflight: false,
+            peer_reply: None,
+            peer_reply_lost: false,
+            parked: false,
+            daemon_crashed: false,
+            worker_crashed: false,
+            daemon_notice_window: false,
+            worker_receipt_window: false,
+            worker_pending_window: false,
+        })
+        .collect()
     }
     fn actions(&self, s: &State, out: &mut Vec<Action>) {
-        if s.daemon_up && s.daemon_observed {
+        if s.daemon_up && s.daemon_observed && !s.open_turn {
             out.push(Action::Notice);
         }
         if s.daemon_up && s.notice_reply_pending {
@@ -184,7 +201,10 @@ impl Model for CrashModel {
         if !s.worker_up {
             out.push(Action::RestartWorker);
         }
-        if s.daemon_up && s.daemon_observed {
+        if s.worker_up && s.open_turn {
+            out.push(Action::FinishOpenTurn);
+        }
+        if s.daemon_up && s.daemon_observed && !s.open_turn {
             out.push(Action::Settle);
         }
         if s.daemon_up && s.outbox_pending && s.outbox_reply.is_none() {
@@ -317,6 +337,29 @@ impl Model for CrashModel {
             Action::RestartWorker => {
                 n.worker_up = true;
             }
+            Action::FinishOpenTurn => {
+                n.open_turn = false;
+                n.restarted_open_turn = s.worker_crashed;
+                n.evicted_open_turn = s.worker_crashed && !s.retained_start;
+                let retained = !s.worker_crashed || s.retained_start;
+                let supplied = retained || self.ignore_tracker;
+                let start = tracked_local_turn_start(supplied.then_some(1), Some(1), supplied);
+                let facts = LocalTurnFacts {
+                    busy: false,
+                    review_open: false,
+                    unfinished: false,
+                    handback_required: true,
+                    has_handback: s.handback,
+                    resumed_message: false,
+                    empty_mailbox_wake: false,
+                };
+                if start.is_some()
+                    && matches!(local_finish_decision(&facts), LocalFinish::Report { .. })
+                {
+                    n.pending_local_finish = true;
+                    n.untracked_local_report = !retained;
+                }
+            }
             Action::Settle => {
                 let progress = ChildFinishImage {
                     completed_ordinal: 1,
@@ -427,7 +470,11 @@ impl Model for CrashModel {
                     .row_accepted_ordinal
                     .is_none_or(|ordinal| s.parent_finished_through < ordinal);
                 let image = ChildFinishImage {
-                    report_fact: Some(if s.marker {
+                    report_fact: Some(if s.open_turn {
+                        ReportFact::NotFinished {
+                            newer_or_active: false,
+                        }
+                    } else if s.marker {
                         ReportFact::Told
                     } else {
                         ReportFact::Awaiting
@@ -447,6 +494,9 @@ impl Model for CrashModel {
     }
     fn properties(&self) -> Vec<Property<Self>> {
         vec![
+            Property::always("evicted_open_turn_defers", |_, s: &State| {
+                !s.untracked_local_report
+            }),
             Property::always("park_waits_for_authorizing_row", |_, s: &State| {
                 !s.park_order_violation
             }),
@@ -474,6 +524,12 @@ impl Model for CrashModel {
                 (s.daemon_up || !s.daemon_observed)
                     && (s.worker_up
                         || (!s.pending_local_finish && !s.peer_inflight && s.peer_reply.is_none()))
+            }),
+            Property::sometimes("retained_open_turn_restarts", |_, s: &State| {
+                s.restarted_open_turn && !s.evicted_open_turn
+            }),
+            Property::sometimes("evicted_open_turn_restarts", |_, s: &State| {
+                s.restarted_open_turn && s.evicted_open_turn
             }),
             Property::sometimes("query_reply_loss_reachable", |_, s: &State| {
                 s.query_reply_lost
@@ -517,6 +573,7 @@ fn daemon_and_worker_crashes_recover_from_durable_state() {
         receipt_from_outbox: false,
         forget_recovery: false,
         keep_volatile: false,
+        ignore_tracker: false,
     };
     crate::model_check::assert_acyclic(&model);
     let checker = model.checker().spawn_bfs().join();
@@ -536,6 +593,7 @@ fn park_ignores_authorizing_row_turn_mutant() {
         receipt_from_outbox: false,
         forget_recovery: false,
         keep_volatile: false,
+        ignore_tracker: false,
     }
     .checker()
     .spawn_bfs()
@@ -558,6 +616,7 @@ fn outbox_acceptance_is_used_as_peer_receipt_mutant() {
         receipt_from_outbox: true,
         forget_recovery: false,
         keep_volatile: false,
+        ignore_tracker: false,
     }
     .checker()
     .spawn_bfs()
@@ -580,6 +639,7 @@ fn recovery_discards_rediscovered_work_mutant() {
         receipt_from_outbox: false,
         forget_recovery: true,
         keep_volatile: false,
+        ignore_tracker: false,
     };
     assert!(
         crate::model_check::find_cycle(&model).is_some(),
@@ -594,6 +654,7 @@ fn worker_crash_keeps_volatile_state_mutant() {
         receipt_from_outbox: false,
         forget_recovery: false,
         keep_volatile: true,
+        ignore_tracker: false,
     }
     .checker()
     .spawn_bfs()
@@ -615,6 +676,7 @@ fn outbox_receipt_without_parent_peer_acceptance_mutant() {
         receipt_from_outbox: true,
         forget_recovery: false,
         keep_volatile: false,
+        ignore_tracker: false,
     }
     .checker()
     .spawn_bfs()
@@ -627,5 +689,28 @@ fn outbox_receipt_without_parent_peer_acceptance_mutant() {
     println!(
         "{:?}",
         checker.assert_any_discovery("receipt_requires_parent_acceptance")
+    );
+}
+
+#[test]
+fn evicted_start_is_fabricated_mutant() {
+    let checker = CrashModel {
+        ignore_row_gate: false,
+        receipt_from_outbox: false,
+        forget_recovery: false,
+        keep_volatile: false,
+        ignore_tracker: true,
+    }
+    .checker()
+    .spawn_bfs()
+    .join();
+    println!(
+        "model_metrics states={} unique={}",
+        checker.state_count(),
+        checker.unique_state_count()
+    );
+    println!(
+        "{:?}",
+        checker.assert_any_discovery("evicted_open_turn_defers")
     );
 }
