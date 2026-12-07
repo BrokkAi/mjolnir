@@ -334,6 +334,11 @@ fn pane_size_controls_are_styled_registered_and_clickable_without_moving_focus()
     terminal
         .draw(|frame| render(frame, &mut dashboard))
         .expect("draw controls");
+    // With no cards the pane hides itself; an explicit size choice is kept.
+    dashboard.set_pane_size(SupportPane::Notifications, PaneSize::Standard);
+    terminal
+        .draw(|frame| render(frame, &mut dashboard))
+        .expect("draw controls with Notifications chosen");
 
     let expected_control_count = [
         SupportPane::Sessions,

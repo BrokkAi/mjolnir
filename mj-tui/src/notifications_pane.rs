@@ -17,6 +17,12 @@ use crate::{AttentionLevel, DashboardAction, DashboardState, Focus, PaneSize, Su
 #[derive(Debug)]
 pub(crate) struct NotificationsPane {
     pub(crate) size: PaneSize,
+    /// The size to restore when a card arrives, set only while the pane is
+    /// minimized because the last card was resolved. Any explicit size choice
+    /// clears it, so the user's choice wins over the automatic one.
+    pub(crate) auto_hidden_from: Option<PaneSize>,
+    /// Whether the last frame had a card; `None` before the first frame.
+    cards_present: Option<bool>,
     pub(crate) maximize_enabled: bool,
     skipped: Vec<SkippedCard>,
     pub(crate) errors: std::collections::BTreeMap<String, String>,
@@ -41,6 +47,8 @@ impl Default for NotificationsPane {
     fn default() -> Self {
         Self {
             size: PaneSize::Standard,
+            auto_hidden_from: None,
+            cards_present: None,
             maximize_enabled: true,
             skipped: Vec::new(),
             errors: Default::default(),
@@ -650,6 +658,28 @@ impl DashboardState {
         (self.notifications.size != PaneSize::Minimized)
             .then(|| self.notification_form_content_session())
             .flatten()
+    }
+
+    /// Minimizes the pane when the last card is resolved and restores its size
+    /// when a card arrives. Acts only on that change, so a size the user picks
+    /// while the pane is empty stays. Called once per frame with the card count.
+    pub(crate) fn sync_notification_visibility(&mut self, cards: usize) {
+        let present = cards > 0;
+        if self.notifications.cards_present == Some(present) {
+            return;
+        }
+        self.notifications.cards_present = Some(present);
+        if !present {
+            let pane = &mut self.notifications;
+            if pane.size != PaneSize::Minimized {
+                pane.auto_hidden_from = Some(pane.size);
+                pane.size = PaneSize::Minimized;
+            }
+        } else if let Some(previous) = self.notifications.auto_hidden_from.take()
+            && self.notifications.size == PaneSize::Minimized
+        {
+            self.set_pane_size(SupportPane::Notifications, previous);
+        }
     }
 
     pub(crate) fn notification_presentation_changed(&self) -> bool {
@@ -1304,12 +1334,28 @@ pub(crate) fn render(
         entries.len(),
         if clearing > 0 { " clearing…" } else { "" }
     );
+    // Like the other minimized support panes, the single row opens with its
+    // own rule segment and closes the controls with one.
+    let (title, controls) = if minimized {
+        (
+            format!("{}{title}", theme::glyphs().rule),
+            crate::render::sessions::minimized_pane_size_controls(
+                focused,
+                dashboard.notifications.maximize_enabled,
+            ),
+        )
+    } else {
+        (
+            title,
+            crate::render::sessions::pane_size_controls(
+                dashboard.notifications.size,
+                dashboard.notifications.maximize_enabled,
+            ),
+        )
+    };
     let mut block = theme::panel(focused)
         .title(title)
-        .title(crate::render::sessions::pane_size_controls(
-            dashboard.notifications.size,
-            dashboard.notifications.maximize_enabled,
-        ))
+        .title(controls)
         .borders(if minimized {
             Borders::TOP
         } else {
@@ -2638,6 +2684,54 @@ pub(crate) mod tests {
         }
         dashboard.focus = Focus::Notifications;
         dashboard
+    }
+
+    #[test]
+    fn the_pane_hides_when_the_last_card_resolves_and_returns_when_one_arrives() {
+        let mut dashboard = published_dashboard();
+        let cards = dashboard.notification_cards.clone();
+        let frame = |dashboard: &mut DashboardState| {
+            let count = dashboard.notification_entries().len();
+            dashboard.sync_notification_visibility(count);
+        };
+        dashboard.set_pane_size(SupportPane::Notifications, PaneSize::Maximized);
+        frame(&mut dashboard);
+        assert_eq!(
+            dashboard.pane_size(SupportPane::Notifications),
+            PaneSize::Maximized
+        );
+
+        dashboard.set_notification_cards(Some(Default::default()));
+        frame(&mut dashboard);
+        assert_eq!(
+            dashboard.pane_size(SupportPane::Notifications),
+            PaneSize::Minimized
+        );
+
+        dashboard.set_notification_cards(cards.clone());
+        frame(&mut dashboard);
+        assert_eq!(
+            dashboard.pane_size(SupportPane::Notifications),
+            PaneSize::Maximized
+        );
+
+        // A size chosen while the pane is empty stays, and so does a pane the
+        // user minimized themselves when a card arrives.
+        dashboard.set_notification_cards(Some(Default::default()));
+        frame(&mut dashboard);
+        dashboard.set_pane_size(SupportPane::Notifications, PaneSize::Standard);
+        frame(&mut dashboard);
+        assert_eq!(
+            dashboard.pane_size(SupportPane::Notifications),
+            PaneSize::Standard
+        );
+        dashboard.set_pane_size(SupportPane::Notifications, PaneSize::Minimized);
+        dashboard.set_notification_cards(cards);
+        frame(&mut dashboard);
+        assert_eq!(
+            dashboard.pane_size(SupportPane::Notifications),
+            PaneSize::Minimized
+        );
     }
 
     pub(crate) fn published_dashboard() -> DashboardState {

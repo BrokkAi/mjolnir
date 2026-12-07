@@ -92,6 +92,9 @@ impl DashboardState {
     /// becomes Standard while every other explicit choice stays untouched.
     pub fn set_pane_size(&mut self, pane: SupportPane, size: PaneSize) {
         let previous = self.pane_sizes;
+        if pane == SupportPane::Notifications {
+            self.notifications.auto_hidden_from = None;
+        }
         *self.pane_size_mut(pane) = size;
         self.reconcile_pane_sizes(Some(pane));
         self.clamp_selections();
@@ -120,6 +123,7 @@ impl DashboardState {
     /// The pane preset's stable global arrangement: restore any custom layout to all
     /// Standard; from all Standard, minimize every support pane for the conversation.
     pub fn toggle_pane_preset(&mut self) {
+        self.notifications.auto_hidden_from = None;
         if self.pane_sizes.all_standard() && self.notifications.size == PaneSize::Standard {
             self.notifications.size = PaneSize::Minimized;
             self.pane_sizes = PaneSizes {
