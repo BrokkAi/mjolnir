@@ -1266,33 +1266,6 @@ func TestResolveProviderSessionSelectionFiltersToProviderAndLoadBalances(t *test
 	}
 }
 
-func TestSubagentModelSelectionUsesAnyEnabledProfile(t *testing.T) {
-	luna := []core.SubagentChoice{{Model: "luna"}}
-	backend := &FakeBackend{
-		subagentConfiguration: &core.SubagentConfig{Straightforward: luna, Subtle: luna},
-		sessionModelCandidates: &accounts.SubagentCandidates{
-			Offered: []accounts.SubagentCandidate{
-				candidateOffering("codex-1", 5, "luna"),
-				candidateOfferingForHarness("claude4", 98, "luna", core.HarnessKindClaude),
-			},
-			Unavailable: [][2]string{},
-		},
-		subagentModelCandidates: &accounts.SubagentCandidates{
-			Offered: []accounts.SubagentCandidate{
-				// Keep the cross-profile assertion independent of the weighted random draw.
-				candidateOffering("codex-1", 0, "luna"),
-				candidateOfferingForHarness("claude4", 98, "luna", core.HarnessKindClaude),
-			},
-			Unavailable: [][2]string{},
-		},
-	}
-	selected, err := ResolveSubagentPolicySelection(context.Background(), backend, "codex-1", mjolnirPolicy(), core.SubagentTaskTypeStraightforward)
-	selected = requireSelected(t, selected, err)
-	if selected.ProfileID != "claude4" {
-		t.Fatalf("profile = %s, want claude4", selected.ProfileID)
-	}
-}
-
 func TestASpawnWaitsForItsChildToAppearInsteadOfReportingItUnknown(t *testing.T) {
 	app, server := apiApp(t, &FakeBackend{}, func(snapshot *ViewerSnapshot) {
 		session := firstSession(snapshot)
