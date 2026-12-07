@@ -20463,6 +20463,64 @@ async fn resolve_suspend_blockers_refuses_non_idle_borrower() {
     assert_eq!(stored.sessions[borrower].state, SessionState::Provisioning);
 }
 
+/// Repairing a session that borrows its parent's checkout fences the checkout's
+/// owner and its siblings, the same set the registration gate is keyed by.
+#[cfg(unix)]
+#[tokio::test]
+async fn resolve_suspend_blockers_on_a_borrower_fences_its_siblings() {
+    const CHILD: &str = "MJ_TEST_RESOLVE_SUSPEND_BLOCKERS_ON_BORROWER";
+    if std::env::var_os(CHILD).is_none() {
+        let directory = tempfile::tempdir().unwrap();
+        mj_controller::controller::test_support::IsolatedTest::new(
+            mj_controller::controller::test_support::test_name(
+                module_path!(),
+                "resolve_suspend_blockers_on_a_borrower_fences_its_siblings",
+            ),
+        )
+        .env(CHILD, "1")
+        .isolated_store(directory.path())
+        .run();
+        return;
+    }
+    let _writer = mj_controller::database::install_isolated_test_writer();
+    let parent = "repair-owner";
+    let repaired = "repair-borrower";
+    let sibling = "repair-sibling";
+    mj_controller::database::save_session(&runtime_test_session(
+        parent,
+        "default",
+        SessionState::Parked,
+    ))
+    .unwrap();
+    for (id, status) in [
+        (repaired, SessionState::Parked),
+        (sibling, SessionState::Provisioning),
+    ] {
+        mj_controller::database::register_subagent_with_startup(
+            &runtime_test_session(id, "default", status),
+            &runtime_test_subagent(id, parent),
+            Vec::new(),
+            None,
+            None,
+            false,
+        )
+        .unwrap();
+    }
+
+    let (state, _recovery, _upgrades) = test_runtime_state_loading_the_store_with_live_recovery();
+    let error = state
+        .resolve_suspend_blockers(repaired.into())
+        .await
+        .expect_err("a provisioning sibling must refuse remediation");
+    let message = format!("{error:#}");
+    assert!(
+        message.contains(&format!(
+            "Cannot fix suspend blockers while sub-agent {sibling} ({sibling}) is Provisioning."
+        )),
+        "{message}"
+    );
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn parent_suspend_records_only_children_it_stops_and_resume_keeps_failed_children_eligible() {

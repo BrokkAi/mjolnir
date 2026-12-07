@@ -198,18 +198,29 @@ impl RuntimeState {
             let mut admissions = vec![admission];
             let mut leases = Vec::new();
             let parent_record = runtime.session_record(&session_id);
-            let borrower_ids = {
+            // One owner key decides both the gate above and the fence set:
+            // the workspace owner. Repairing a session that borrows its
+            // parent's checkout fences the owner and every sibling as well.
+            let (workspace_owner_id, borrower_ids) = {
                 let owner = runtime.owner();
+                let state = &owner.controller().state;
+                let workspace_owner_id = state
+                    .workspace_owner(&session_id)
+                    .map(|record| record.id.clone())
+                    .map_err(|_| mj_core::refusal::Refusal::precondition("unknown session"))?;
                 let durable = mj_core::state::borrow_machine::WorkspaceDurable::of_owner(
-                    &owner.controller().state,
-                    &session_id,
-                    &session_id,
+                    state,
+                    &workspace_owner_id,
+                    &workspace_owner_id,
                     usize::MAX,
                 );
                 drop(owner);
                 let mut ids = mj_core::state::borrow_machine::borrowers_to_fence(&durable);
+                if workspace_owner_id != session_id {
+                    ids.insert(0, workspace_owner_id.clone());
+                }
                 ids.retain(|id| id != &session_id);
-                ids
+                (workspace_owner_id, ids)
             };
             let mut batch = vec![(session_id.clone(), parent_record, admissions[0].clone(), true)];
             for borrower_id in borrower_ids {
@@ -236,7 +247,10 @@ impl RuntimeState {
                 // so concurrent lifecycle transitions cannot race with the check.
                 let record = runtime.session_record(&borrower_id);
                 admissions.push(borrower_admission.clone());
-                batch.push((borrower_id, record, borrower_admission, false));
+                // The workspace owner keeps the refusal text of the session
+                // being repaired; the others are sub-agents.
+                let is_owner = borrower_id == workspace_owner_id;
+                batch.push((borrower_id, record, borrower_admission, is_owner));
             }
             // Acquire the parent and all active borrower idle barriers
             // concurrently so slow control connections do not multiply wait time.
