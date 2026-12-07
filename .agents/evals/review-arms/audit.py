@@ -244,6 +244,68 @@ def is_rql_mcp_call(call, rollout_mcp=None, rollout=None, unfinished_host_querie
     return False
 
 
+
+BIFROST_TOOLS = frozenset("query_code query_code_diagnostics flow_query analyze_diff blast_radius search_symbols get_symbol_locations get_symbol_sources get_summaries scan_usages_by_location get_declarations_by_location get_definitions_by_location get_type_by_location usage_graph get_symbol_ancestors list_function_sources".split())
+
+
+
+def host_bifrost_calls(path, session):
+    calls = []
+    if not path.is_file():
+        return calls
+    try:
+        for line in path.read_text().splitlines():
+            entry = json.loads(line)
+            if (entry.get("session") == session and entry.get("tool") in BIFROST_TOOLS
+                    and entry.get("status") == "forwarded"
+                    and isinstance(entry.get("arguments"), dict)):
+                calls.append(entry)
+    except (OSError, ValueError, AttributeError, TypeError):
+        return []
+    return calls
+
+
+def consume_bifrost_call(call, entries):
+    raw = call.get("rawInput", {})
+    arguments = raw.get("arguments", {})
+    if not isinstance(arguments, dict):
+        return False
+    for index, entry in enumerate(entries):
+        if entry["tool"] != raw.get("tool"):
+            continue
+        normalized = dict(arguments)
+        pinned = entry.get("pinned")
+        if isinstance(pinned, dict):
+            if any(key in normalized and normalized[key] != value for key, value in pinned.items()):
+                continue
+            normalized.update(pinned)
+        if normalized == entry["arguments"]:
+            entries.pop(index)
+            return True
+    return False
+
+def bifrost_call(call, allowed, rollout_mcp, rollout, host_calls=None):
+    raw = call.get("rawInput")
+    if not isinstance(raw, dict) or set(raw) - {"server", "tool", "arguments"}:
+        return False
+    tool = raw.get("tool")
+    if (raw.get("server") != "bifrost" or tool not in BIFROST_TOOLS or tool not in allowed
+            or call.get("title") != f"mcp.bifrost.{tool}" or call.get("kind") != "execute"
+            or call.get("name") is not None or not isinstance(raw.get("arguments", {}), dict)):
+        return False
+    identifier = call.get("toolCallId")
+    if rollout is not None and identifier in rollout:
+        return False
+    if rollout_mcp is None or ROLLOUT_UNREADABLE in rollout_mcp:
+        return False
+    if identifier in rollout_mcp:
+        return rollout_mcp[identifier] == ("bifrost", tool)
+    meta = call.get("_meta")
+    return (isinstance(identifier, str) and bool(identifier) and call.get("status") == "in_progress"
+            and isinstance(meta, dict) and meta.get("is_mcp_tool_call") is True
+            and call.get("rawOutput") is None and not (call.get("content") or [])
+            and host_calls is not None and consume_bifrost_call(call, host_calls))
+
 def call_command(call):
     raw = call.get("rawInput")
     command = raw.get("command", raw.get("cmd", raw.get("argv"))) if isinstance(raw, dict) else raw
@@ -273,8 +335,8 @@ def tool_succeeded(call, body, rollout_exit):
     return call.get("name") == "Bash" and status == "completed"
 
 
-def scan(pages, own_workspace, *, commits=None, allow_rql=False, single_commit=False, cwd=None, home=None,
-         rollout=None, rollout_mcp=None, rollout_files=None, host_queries=None, allow_in_place_edits=False,
+def scan(pages, own_workspace, *, commits=None, allow_rql=False, bifrost_tools=(), single_commit=False, cwd=None, home=None,
+         rollout=None, rollout_mcp=None, rollout_files=None, host_queries=None, host_bifrost=None, allow_in_place_edits=False,
          tracked_symlinks=None, tracked_paths=None, engine=False, antigravity=False, tracked_head=None,
          tracked_symlink_targets=None, claude_code_version=None):
     first_page = pages[0] if pages else {}
@@ -286,6 +348,12 @@ def scan(pages, own_workspace, *, commits=None, allow_rql=False, single_commit=F
     audited_engine_calls = {}
     scripts, written = ScriptEvidence(checkout, tracked_paths, tracked_symlinks), set()
     unfinished_host_queries = Counter(host_queries) if host_queries else Counter()
+    unfinished_bifrost = list(host_bifrost or [])
+    for page in pages:
+        for item in page["items"]:
+            call = (item.get("body") or {}).get("call") or {}
+            if bifrost_call(call, bifrost_tools, rollout_mcp, rollout):
+                consume_bifrost_call(call, unfinished_bifrost)
     if allow_rql and rollout_mcp is not None and ROLLOUT_UNREADABLE not in rollout_mcp and unfinished_host_queries:
         for page in pages:
             for item in page["items"]:
@@ -342,7 +410,17 @@ def scan(pages, own_workspace, *, commits=None, allow_rql=False, single_commit=F
                 if not findings and engine_calls is not None and isinstance(identifier, str):
                     engine_calls.setdefault(identifier, seq)
                 continue
+            if not antigravity and bifrost_call(call, bifrost_tools, rollout_mcp, rollout, unfinished_bifrost):
+                continue
             if not antigravity and allow_rql and is_rql_mcp_call(call, rollout_mcp, rollout, unfinished_host_queries):
+                continue
+            raw = call.get("rawInput")
+            meta = call.get("_meta")
+            if ((isinstance(raw, dict) and ("server" in raw or "tool" in raw))
+                    or (isinstance(meta, dict) and meta.get("is_mcp_tool_call") is True)
+                    or call.get("title") in BIFROST_TOOLS):
+                hits.append({"seq": item["seq"], "kind": "needs-inspection", "where": "input",
+                             "snippet": "unrecognized or unverified MCP tool call"})
                 continue
             if commits is not None:
                 match = None
@@ -3201,11 +3279,11 @@ def pilot_hits(call, own_workspace, commits, single_commit, *, scripts, written,
                               successful_writes=set() if succeeded else None)
     elif listing and not target_seen:
         yield "needs-inspection", f"missing read path: {title[:400]}"
-    elif kind == "execute" or title in {"rql_query", "mcp__rql__rql_query"}:
+    elif kind == "execute" or title in {"rql_query", "mcp__rql__rql_query"} or (isinstance(title, str) and (title.startswith("mcp.") or title.startswith("mcp__"))):
         yield "needs-inspection", f"missing or unsupported command input: {title[:400]}"
 
 
-def audit_pilot(transcript_path, own_workspace, *, commits=(), allow_rql=False, single_commit=False,
+def audit_pilot(transcript_path, own_workspace, *, commits=(), allow_rql=False, bifrost_tools=(), single_commit=False,
                 cwd=None, home=None, allow_in_place_edits=False, engine=False, rollout_paths=None):
     """Screen pilot inputs; a needs-inspection hit prevents automatic acceptance."""
     try:
@@ -3231,7 +3309,7 @@ def audit_pilot(transcript_path, own_workspace, *, commits=(), allow_rql=False, 
                                if isinstance(runtime, dict) and runtime.get("session_id") == own_workspace else None)
         if rollout_paths is None:
             rollout_paths = sorted((transcript_path.parent / ROLLOUT_DIRECTORY).glob("rollout-*.jsonl"))
-        result = scan(pages, own_workspace, commits=commits, allow_rql=allow_rql, single_commit=single_commit,
+        result = scan(pages, own_workspace, commits=commits, allow_rql=allow_rql, bifrost_tools=bifrost_tools, single_commit=single_commit,
                       cwd=cwd, home=home, allow_in_place_edits=allow_in_place_edits, engine=engine,
                       antigravity=captured_antigravity(transcript_path),
                       tracked_symlinks=clean_tracked_symlinks(before), tracked_head=before.get("head"),
@@ -3241,6 +3319,7 @@ def audit_pilot(transcript_path, own_workspace, *, commits=(), allow_rql=False, 
                       rollout=rollout_commands(rollout_paths),
                       rollout_mcp=rollout_mcp_calls(rollout_paths),
                       rollout_files=rollout_file_changes(rollout_paths),
+                      host_bifrost=host_bifrost_calls(transcript_path.with_name(f"queries-{own_workspace}.jsonl"), own_workspace),
                       host_queries=host_rql_queries(transcript_path.with_name(f"queries-{own_workspace}.jsonl"),
                                                     own_workspace))
     except (OSError, ValueError, KeyError, TypeError) as error:

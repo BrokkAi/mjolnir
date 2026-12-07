@@ -275,13 +275,13 @@ def final_messages(pages, completion):
             and not item["body"]["streaming"] and item["text"].strip()]
 
 
-def live_rql_count(response):
+def live_rql_count(response, server="rql"):
     """Codex ACP's local MCP command reports a count per connected server."""
     connected = False
     for line in response.splitlines():
         if line.startswith("**"):
             connected = line == "**Connected**"
-        if connected and (match := re.fullmatch(r"- `rql`: (\d+) tools?", line)):
+        if connected and (match := re.fullmatch(rf"- `{re.escape(server)}`: (\d+) tools?", line)):
             return int(match[1])
     return None
 
@@ -304,7 +304,7 @@ def check_pilot_tool(pilot, sid):
         response = "\n".join(messages)
         endpoint = json.loads((d / "tool-endpoint.json").read_text())
         tools = pilot["inputs"]["rql_tools"]
-        count = live_rql_count(response)
+        count = live_rql_count(response, pilot["inputs"].get("mcp_server", "rql"))
         passed = (not error and "Reloaded the MCP configuration of all open sessions." in response
                   and count == len(tools) and endpoint == {"session_id": sid, "tools": tools})
         save(proof, {"session_id": sid, "expected_tools": tools, "endpoint": endpoint,
@@ -439,13 +439,13 @@ def run(bug_id, gate, *, pilot=None):
     return "done"
 
 
-def pilot_audit(d, sid, allow_rql):
+def pilot_audit(d, sid, tools):
     before = json.loads((d / "pre-inventory.json").read_text())
     commits = [*before["commits"], before["head_tree"], before["base_tree"]]
     import audit  # pilot-only; legacy brief_driver commands run without audit.py beside them
 
-    verdict = audit.audit_pilot(d / "transcript.json", sid, commits=commits, allow_rql=allow_rql,
-                                allow_in_place_edits=True)
+    verdict = audit.audit_pilot(d / "transcript.json", sid, commits=commits, allow_rql=tools == ["rql_query"],
+                                bifrost_tools=tools if tools != ["rql_query"] else (), allow_in_place_edits=True)
     save(d / "audit.json", verdict)
     return verdict
 
@@ -455,7 +455,7 @@ def retain_pilot_writer_failure(pilot, sid, error):
     save(d / "transcript.json", driver.transcript(sid))
     save(d / "usage.json", mj("usage", "--session", sid))
     driver.capture_pilot_rollouts(d, sid, reuse_existing=True)
-    verdict = pilot_audit(d, sid, bool(pilot["inputs"]["rql_tools"]))
+    verdict = pilot_audit(d, sid, pilot["inputs"]["rql_tools"])
     return driver.retain_pilot_session(d, sid, str(error),
                                        **({"void_reason": verdict["hits"]} if not verdict["passed"] else {}))
 
@@ -515,7 +515,7 @@ def finish_pilot_writer(pilot, sid, bug_id, profile):
     if not output.exists():
         output.write_bytes(text)
     state = driver.destroy_captured_pilot(pilot["run_root"], d, sid, profile, *pilot["model"], output.name,
-                                          allow_rql=bool(inputs["rql_tools"]), allow_in_place_edits=True)
+                                          allow_rql=bool(inputs["rql_tools"]), bifrost_tools=inputs["rql_tools"] if inputs["rql_tools"] != ["rql_query"] else (), allow_in_place_edits=True)
     if state != "done":
         return state
     if inputs["rql_tools"]:

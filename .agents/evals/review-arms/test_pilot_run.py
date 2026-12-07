@@ -3,12 +3,14 @@ from contextlib import redirect_stderr, redirect_stdout
 from decimal import Decimal
 from io import StringIO
 import hashlib
+import importlib.util
 from io import BytesIO
 import json
 import os
 from pathlib import Path
 import re
 import subprocess
+import sys
 import tarfile
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
@@ -1527,6 +1529,120 @@ if not (attempt / "recover").exists():
         pilot.driver.save(transcript, replay_pages)
         bg_replay = audit.audit_pilot(transcript, own, commits=("b" * 40,), allow_rql=True)
         self.assertFalse(bg_replay["passed"])
+
+    def test_bifrost_cards_require_catalog_rollout_or_distinct_proxy_delivery(self):
+        own = "a" * 32
+        transcript = self.root / "transcript.json"
+        rollout_dir = self.root / audit.ROLLOUT_DIRECTORY
+        rollout_dir.mkdir()
+        rollout = rollout_dir / "rollout-1.jsonl"
+        log = self.root / f"queries-{own}.jsonl"
+        arguments = {"match": {"kind": "function"}}
+        def card(identifier, tool="query_code", server="bifrost", status="in_progress"):
+            return {"seq": 1, "role": "tool", "body": {"call": {
+                "toolCallId": identifier, "title": f"mcp.{server}.{tool}", "kind": "execute",
+                "status": status, "rawInput": {"server": server, "tool": tool, "arguments": arguments},
+                "_meta": {"is_mcp_tool_call": True}}}}
+        def check(items):
+            pilot.driver.save(transcript, [{"cwd": f"/workspace/{own}/mjolnir", "items": items}])
+            return audit.audit_pilot(transcript, own, commits=("b" * 40,), bifrost_tools=pilot.expected_tools("R-real"))
+        rollout.write_text("")
+        log.write_text(json.dumps({"session": own, "tool": "query_code", "arguments": arguments,
+                                   "status": "forwarded", "delivered": False}) + "\n")
+        self.assertTrue(check([card("one")])["passed"])
+        self.assertFalse(check([card("one"), card("two")])["passed"])
+        self.assertFalse(check([card("one", tool="query_code_extra")])["passed"])
+        self.assertFalse(check([card("one", server="bifrost-spoof")])["passed"])
+        rollout.write_text(json.dumps({"type": "event_msg", "payload": {"type": "item_completed", "item": {
+            "type": "McpToolCall", "id": "done", "server": "bifrost", "tool": "query_code"}}}) + "\n")
+        self.assertTrue(check([card("done", status="completed")])["passed"])
+        self.assertFalse(check([card("done", status="completed"), card("one")])["passed"])
+
+    def test_real_manifest_selection_and_frozen_inputs(self):
+        manifest = json.loads(manifest_fixture())
+        manifest["diffs"][0]["fix"] = "c" * 40
+        template, selected, output = (self.root / name for name in ("template.json", "selected.json", "out.json"))
+        template.write_text(json.dumps(manifest))
+        selected.write_text(json.dumps([manifest["diffs"][0]["key"]]))
+        catalog = self.root / "catalog.json"
+        catalog.write_text(json.dumps({"result": {"tools": [{"name": name} for name in pilot.BIFROST_TOOLS]}}))
+        script = Path(pilot.__file__).parent / "rql_real/make_manifest.py"
+        subprocess.run([sys.executable, str(script), "--template", str(template), "--diff-list", str(selected),
+                        "--binary", "/bin/true", "--catalog", str(catalog), "--version", "test-version", "--output", str(output)], check=True)
+        result = pilot.load_manifest(output.read_bytes())
+        self.assertEqual([row["key"] for row in result["diffs"]], [manifest["diffs"][0]["key"]])
+        self.assertEqual(result["diffs"][0]["replicates"], {"G": 1, "R-real": 1})
+        self.assertEqual(result["inputs"]["bifrost_version"], "test-version")
+        self.assertEqual(result["inputs"]["bifrost_binary_sha256"], hashlib.sha256(Path("/bin/true").read_bytes()).hexdigest())
+        prompt = pilot.prompt_set("reference", None)["R-real"]
+        self.assertIn("except through the `bifrost` tools", prompt)
+        self.assertIn((pilot.PILOT / "writer-grep.md").read_text().strip(), prompt)
+        self.assertNotIn("Documented RQL reference", prompt)
+
+    def test_real_assignment_binds_key_to_host_owned_session_and_revokes(self):
+        script = Path(pilot.__file__).parent / "rql_real/install-assignment.py"
+        spec = importlib.util.spec_from_file_location("real_assignment_installer", script)
+        installer = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(installer)
+        transport, authorized = self.root / "transport.json", self.root / "authorized_keys"
+        sid = "a" * 32
+        record = {"session_id": sid, "arm": "R-real", "diff": "mjolnir/test", "intro": "b" * 40,
+                  "base": "c" * 40, "log": str(self.root / "log"), "root": str(self.root / "sealed"),
+                  "cache": str(self.root / "cache"), "binary": "/bin/true", "binary_sha256": "d" * 64,
+                  "binary_version": "test"}
+        with unittest.mock.patch.dict(os.environ, {"RQL_TRANSPORT_CONFIG": str(transport),
+                                                   "RQL_AUTHORIZED_KEYS": str(authorized)}):
+            key = installer.host_assignment(record, revoke=False)
+            self.assertIn("PRIVATE KEY", key)
+            self.assertEqual(json.loads(transport.read_text())["sessions"][sid]["root"], record["root"])
+            self.assertIn("serve-bifrost.sh", authorized.read_text())
+            self.assertIn(sid, authorized.read_text())
+            installer.host_assignment(record, revoke=True)
+            self.assertNotIn(sid, authorized.read_text())
+            self.assertNotIn(sid, json.loads(transport.read_text())["sessions"])
+
+    @unittest.skipUnless(os.environ.get("BIFROST_BINARY"), "set BIFROST_BINARY for real Bifrost admission")
+    def test_real_assignment_seals_and_checks_live_catalog(self):
+        binary = Path(os.environ["BIFROST_BINARY"])
+        repo = self.root / "repo"
+        repo.mkdir()
+        def git(*args):
+            return subprocess.run(["git", "-C", str(repo), *args], text=True, capture_output=True, check=True).stdout.strip()
+        git("init", "-q")
+        git("config", "user.name", "Test")
+        git("config", "user.email", "test@example.com")
+        (repo / "Cargo.toml").write_text('[package]\nname="fixture"\nversion="0.1.0"\nedition="2021"\n')
+        (repo / "src").mkdir()
+        source = repo / "src/lib.rs"
+        source.write_text("pub fn first() {}\n")
+        git("add", ".")
+        git("commit", "-qm", "base")
+        source.write_text("pub fn intro() {}\n")
+        git("commit", "-qam", "intro")
+        intro = git("rev-parse", "HEAD")
+        source.write_text("pub fn later() {}\n")
+        git("commit", "-qam", "fix")
+        fix = git("rev-parse", "HEAD")
+        requests = [
+            {"jsonrpc":"2.0", "id":1, "method":"initialize", "params":{"protocolVersion":"2025-06-18", "capabilities":{}, "clientInfo":{"name":"test", "version":"1"}}},
+            {"jsonrpc":"2.0", "method":"notifications/initialized"},
+            {"jsonrpc":"2.0", "id":2, "method":"tools/list"},
+        ]
+        env = dict(os.environ, BIFROST_OPEN_PACKS_OFFLINE="1", BIFROST_SEMANTIC_PACK_DOWNLOAD="off",
+                   BIFROST_CACHE_DIR=str(self.root / "catalog-cache"))
+        output = subprocess.run([str(binary), "--root", str(repo), "--mcp", "extended|symbol|diff"],
+                                input="".join(json.dumps(item) + "\n" for item in requests),
+                                text=True, capture_output=True, check=True, env=env)
+        catalog = self.root / "catalog.json"
+        catalog.write_text(next(line for line in output.stdout.splitlines() if json.loads(line).get("id") == 2))
+        args = SimpleNamespace(mjolnir_clone=repo, bifrost_clone=repo, run_root=self.root / "run",
+                               bifrost_binary=binary, bifrost_catalog=catalog, bifrost_version="test")
+        diff = {"repo":"mjolnir", "id":"test", "intro":intro, "fix":fix}
+        identity = pilot.real_assignment(args, diff)
+        self.assertEqual(identity["sealed_tree_sha"], git("rev-parse", intro + "^{tree}"))
+        self.assertNotEqual(subprocess.run(["git", "-C", identity["root"], "cat-file", "-e", fix],
+                                           capture_output=True).returncode, 0)
+        self.assertEqual(pilot.real_assignment(args, diff), identity)
 
 
 if __name__ == "__main__":

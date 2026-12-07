@@ -22,8 +22,11 @@ PILOT = Path(__file__).resolve().parent / "brief/rql-census/pilot"
 DEFAULT_ROOT = Path("/mnt/optane/review-arms-pilot")
 BUNDLES = {"mjolnir": "mjolnir", "bifrost-dev": "bifrost-history"}
 WRITER_ARMS = ("G", "R", "R-loc")
-ARMS = ("N", *WRITER_ARMS)
+ARMS = ("N", *WRITER_ARMS, "R-real")
 TOOL_ARMS = ("R", "R-loc")
+REAL_ARM = "R-real"
+ALL_WRITER_ARMS = (*WRITER_ARMS, REAL_ARM)
+BIFROST_TOOLS = frozenset("query_code query_code_diagnostics flow_query analyze_diff blast_radius search_symbols get_symbol_locations get_symbol_sources get_summaries scan_usages_by_location get_declarations_by_location get_definitions_by_location get_type_by_location usage_graph get_symbol_ancestors list_function_sources".split())
 # The one sentence of brief/WRITER.md that tells a writer how to read the change. A writer's
 # diff-reading configuration replaces it; the default keeps the prompt byte-identical.
 WRITER_DIFF_SENTENCE = "Read the change with\n`git diff {base} HEAD` and read the rest of the repository as you need."
@@ -33,6 +36,19 @@ COST = {"writer": 43, "reviewer": driver.PILOT_TERRA_QUOTA_COST}
 
 def digest(data):
     return hashlib.sha256(data).hexdigest()
+
+
+
+def bifrost_catalog_digest(data):
+    tools = data.get("result", {}).get("tools", [])
+    selected = [tool for tool in tools if tool.get("name") in BIFROST_TOOLS]
+    if len(selected) != len(BIFROST_TOOLS) or {tool["name"] for tool in selected} != BIFROST_TOOLS:
+        raise ValueError("Bifrost catalog does not contain the exact admitted tools")
+    return digest(json.dumps(sorted(selected, key=lambda tool: tool["name"]),
+                             sort_keys=True, separators=(",", ":")).encode())
+
+def bifrost_catalog_hash(path):
+    return bifrost_catalog_digest(json.loads(path.read_text()))
 
 
 def read_json(path):
@@ -58,10 +74,12 @@ def load_manifest(raw):
             raise ValueError(f"invalid or repeated pilot diff {key!r}")
         diffs.add(key)
         reps = diff["replicates"]
-        if set(reps) != set(WRITER_ARMS) or any(type(n) is not int or n not in (1, 2) for n in reps.values()):
+        if set(reps) not in (set(WRITER_ARMS), {REAL_ARM}, {"G", REAL_ARM}) or any(type(n) is not int or n not in (1, 2) for n in reps.values()):
             raise ValueError(f"invalid replicates for {key}")
-        if reps["R-loc"] != 1:
+        if "R-loc" in reps and reps["R-loc"] != 1:
             raise ValueError(f"expected one R-loc replicate for {key}")
+        if REAL_ARM in reps and not re.fullmatch(r"[0-9a-f]{40}", diff.get("fix", "")):
+            raise ValueError(f"missing fix commit for {key}")
         for arm, count in {"N": 1, **reps}.items():
             for rep in range(1, count + 1):
                 members = [("reviewer", 1), ("reviewer", 2)]
@@ -239,12 +257,18 @@ def rql_servers(config):
             and ("rql" in name.lower() or "rql_query" in json.dumps(entry))]
 
 
-def preflight(config, profile):
+def preflight(config, profile, *, server="rql"):
     codex = {name: spec for name, spec in config["profiles"].items() if spec["kind"] == "codex"}
     if set(codex) != {profile} or not codex[profile].get("enabled", True):
         raise ValueError("the private instance needs exactly one Codex profile, the enabled allotted login")
-    if not codex[profile].get("codex_profile") or rql_servers(codex_config(codex[profile])) != ["rql"]:
-        raise ValueError(f"{profile}: configure the private instance profile with the rql MCP overlay")
+    configured = codex_config(codex[profile])
+    if server == "rql":
+        matching = rql_servers(configured)
+    else:
+        matching = [name for name, entry in configured.get("mcp_servers", {}).items()
+                    if entry.get("enabled", True) and ("rql" in name.lower() or "bifrost" in name.lower())]
+    if not codex[profile].get("codex_profile") or matching != [server]:
+        raise ValueError(f"{profile}: configure the private instance profile with the {server} MCP overlay")
     target = config["targets"]["podman"]
     image = target["image"]
     if not re.fullmatch(r"(?:sha256:)?[0-9a-f]{64}", image) or target.get("pull_policy") != "never":
@@ -262,7 +286,7 @@ def select_jobs(manifest, diff=None, arms=None, replicate=None):
 
 
 def require_fidelity(root, raw, manifest, groups):
-    uses_rql = any(tool_arm(job) != "none" for jobs in groups.values() for job in jobs)
+    uses_rql = any(tool_arm(job) in TOOL_ARMS for jobs in groups.values() for job in jobs)
     path = root / "fidelity/gate-report.json"
     if not uses_rql and not path.exists():
         return
@@ -331,6 +355,8 @@ def prompt_set(reference, steps, served_steps=()):
         with_tool = grep.replace("use the\n  network", "use the\n  network except through the `rql_query` tool")
         tool = (PILOT / "writer-rql.md").read_text()
         prompts.update(dict.fromkeys(TOOL_ARMS, with_tool + "\n" + tool.rstrip() + reference_block))
+    with_bifrost = grep.replace("use the\n  network", "use the\n  network except through the `bifrost` tools")
+    prompts[REAL_ARM] = with_bifrost + "\n" + (PILOT / "writer-bifrost.md").read_text().rstrip()
     return prompts
 
 
@@ -357,28 +383,64 @@ def archive(path):
 
 
 def tool_arm(job):
-    return job["arm"] if job["kind"] == "writer" and job["arm"] in TOOL_ARMS else "none"
+    return job["arm"] if job["kind"] == "writer" and job["arm"] in (*TOOL_ARMS, REAL_ARM) else "none"
 
 
 def expected_tools(arm):
-    return [] if arm == "none" else ["rql_query"]
+    return [] if arm == "none" else sorted(BIFROST_TOOLS) if arm == REAL_ARM else ["rql_query"]
 
+
+
+def real_assignment(args, diff):
+    from rql_real import seal
+    mirror = (args.mjolnir_clone if diff["repo"] == "mjolnir" else args.bifrost_clone).resolve()
+    root = args.run_root / "sealed" / diff["repo"] / diff["id"]
+    cache = args.run_root / "cache" / diff["repo"]
+    root.parent.mkdir(parents=True, exist_ok=True)
+    with root.with_name(root.name + ".lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if root.exists():
+            tree = seal.validate(mirror, root, diff["intro"], diff["fix"])
+        else:
+            tree = seal.seal(mirror, root, diff["intro"], diff["fix"], args.bifrost_binary, cache)
+        requests = [
+            {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+                "protocolVersion": "2025-06-18", "capabilities": {},
+                "clientInfo": {"name": "review-arms", "version": "1"}}},
+            {"jsonrpc": "2.0", "method": "notifications/initialized"},
+            {"jsonrpc": "2.0", "id": 2, "method": "tools/list"},
+        ]
+        env = dict(os.environ, BIFROST_CACHE_DIR=str(cache), BIFROST_CACHE_GC="0",
+                   BIFROST_OPEN_PACKS_OFFLINE="1", BIFROST_SEMANTIC_PACK_DOWNLOAD="off")
+        observed = subprocess.run([str(args.bifrost_binary), "--root", str(root), "--mcp", "extended|symbol|diff"],
+                                  input="".join(json.dumps(row) + "\n" for row in requests),
+                                  text=True, capture_output=True, check=True, env=env)
+        catalog = next(row for row in map(json.loads, observed.stdout.splitlines()) if row.get("id") == 2)
+        if bifrost_catalog_digest(catalog) != bifrost_catalog_hash(args.bifrost_catalog):
+            raise ValueError("Bifrost live catalog differs from frozen catalog")
+    return {"root": str(root), "cache": str(cache), "binary": str(args.bifrost_binary),
+            "binary_sha256": digest(args.bifrost_binary.read_bytes()), "binary_version": args.bifrost_version,
+            "sealed_tree_sha": tree}
 
 def publish_tool_assignment(path, args, job, diff, sid, *, engine_identity):
     marker = path / "tool-endpoint.json"
     arm = tool_arm(job)
-    if arm != "none" and not engine_identity:
+    if arm in TOOL_ARMS and not engine_identity:
         raise ValueError("an RQL writer assignment requires an admitted engine identity")
     if not marker.exists():
         assignment = path / "tool-assignment.json"
         record = {"session_id": sid, "arm": arm, "manifest": str(args.manifest)}
         if arm != "none":
             log = path / f"queries-{sid}.jsonl"
-            record.update(diff=job["diff"], intro=diff["intro"], log=str(log), **engine_identity)
+            if arm == REAL_ARM:
+                record.update(diff=job["diff"], intro=diff["intro"], base=diff["base"], log=str(log),
+                              **real_assignment(args, diff))
+            else:
+                record.update(diff=job["diff"], intro=diff["intro"], log=str(log), **engine_identity)
         driver.save(assignment, record)
         # The installer binds the credential to this session and publishes it
         # only after the host assignment is ready. It must be idempotent.
-        check = subprocess.run([str(args.rql_hook), str(assignment)], check=True, stdout=subprocess.PIPE)
+        check = subprocess.run([str(args.bifrost_hook if getattr(args, "real_mode", False) else args.rql_hook), str(assignment)], check=True, stdout=subprocess.PIPE)
         listed = json.loads(check.stdout)
         if arm != "none":
             log.touch(exist_ok=True)
@@ -393,6 +455,8 @@ class Pilot:
         if not set(self.diff_reading.values()) <= set(pilot_review.DIFF_READINGS):
             raise ValueError(f"unknown diff reading {self.diff_reading}")
         self.engine_identity = engine_identity
+        self.frozen_inputs = manifest["inputs"]
+        self.real_mode = any(REAL_ARM in row["replicates"] for row in manifest["diffs"])
         self.diffs = {row["key"]: row for row in manifest["diffs"]}
         self.writer_model = tuple(manifest["models"]["writer"].rsplit("/", 1))
         self.reviewer_model = tuple(manifest["models"]["reviewer"].rsplit("/", 1))
@@ -437,10 +501,21 @@ class Pilot:
             bug = {"id": row["id"], "intro_commit": row["intro"], "base_commit": row["base"]}
             params = {"path": job_path(self.args.run_root, job), "bug": bug, "profile": self.args.profile}
             inputs = dict(self.common, rql_tools=expected_tools(tool_arm(job)))
-            if tool_arm(job) != "none":
+            if self.real_mode:
+                inputs["mcp_server"] = "bifrost"
+            if tool_arm(job) in TOOL_ARMS:
                 if not self.engine_identity:
                     raise ValueError("an RQL writer requires an admitted engine identity")
                 inputs.update(self.engine_identity)
+            if tool_arm(job) == REAL_ARM:
+                identity = real_assignment(self.args, row)
+                frozen = {"bifrost_binary_sha256": identity["binary_sha256"],
+                          "bifrost_version": identity["binary_version"],
+                          "bifrost_catalog_sha256": bifrost_catalog_hash(self.args.bifrost_catalog),
+                          "bifrost_addendum_sha256": digest((PILOT / "writer-bifrost.md").read_bytes())}
+                if any(self.frozen_inputs.get(key) != value for key, value in frozen.items()):
+                    raise ValueError("R-real frozen inputs changed before writer admission")
+                inputs.update(identity, **frozen)
             if job["kind"] == "writer":
                 if row["key"] not in self.messages:
                     self.messages[row["key"]] = driver.commit_message(bug)
@@ -518,7 +593,7 @@ class Pilot:
         if record["session_id"] != sid:
             raise ValueError("the assignment does not belong to the recorded launch")
         if record["arm"] != "none":
-            subprocess.run([str(self.args.rql_hook), "--revoke", str(assignment)],
+            subprocess.run([str(self.args.bifrost_hook if getattr(self, "real_mode", False) else self.args.rql_hook), "--revoke", str(assignment)],
                            check=True, stdout=subprocess.PIPE)
 
     def retry_pending_revoke(self, marker):
@@ -632,8 +707,12 @@ def main():
     parser.add_argument("--manifest", type=Path, default=PILOT / "manifest.json")
     parser.add_argument("--instance", required=True, help="dedicated named Mjolnir instance")
     parser.add_argument("--profile", required=True, help="allotted Codex login for quota, writers, and reviewers")
-    parser.add_argument("--rql-hook", type=Path, required=True,
+    parser.add_argument("--rql-hook", type=Path,
                         help="executable that publishes each sealed session's RQL assignment")
+    parser.add_argument("--bifrost-hook", type=Path)
+    parser.add_argument("--bifrost-binary", type=Path)
+    parser.add_argument("--bifrost-version")
+    parser.add_argument("--bifrost-catalog", type=Path)
     parser.add_argument("--menu-steps", type=Path, help="frozen menu-step semantics, required for R or R-loc")
     parser.add_argument("--rql-reference", type=Path, default=driver.SCRIPTS / "brief/rql-census/rql-documented-steps.md")
     parser.add_argument("--run-root", type=Path, default=DEFAULT_ROOT)
@@ -667,9 +746,25 @@ def main():
         args.menu_steps = driver.SCRIPTS / "brief/rql-census/menu-steps.md"
     steps = args.menu_steps.read_bytes() if args.menu_steps else None
     uses_rql = any(job["arm"] in TOOL_ARMS for jobs in groups.values() for job in jobs)
-    args.rql_hook = args.rql_hook.resolve()
-    if not args.rql_hook.is_file() or not os.access(args.rql_hook, os.X_OK):
-        parser.error("--rql-hook must be executable")
+    uses_real = any(REAL_ARM in row["replicates"] for row in manifest["diffs"])
+    args.real_mode = uses_real
+    if uses_real:
+        if not args.bifrost_hook or not args.bifrost_binary or not args.bifrost_version or not args.bifrost_catalog:
+            parser.error("R-real requires --bifrost-hook, --bifrost-binary, --bifrost-version and --bifrost-catalog")
+        args.bifrost_hook = args.bifrost_hook.resolve()
+        args.bifrost_binary = args.bifrost_binary.resolve()
+        args.bifrost_catalog = args.bifrost_catalog.resolve()
+        identity = {"bifrost_version": args.bifrost_version,
+                    "bifrost_binary_sha256": digest(args.bifrost_binary.read_bytes()),
+                    "bifrost_catalog_sha256": bifrost_catalog_hash(args.bifrost_catalog),
+                    "bifrost_addendum_sha256": digest((PILOT / "writer-bifrost.md").read_bytes())}
+        if any(manifest["inputs"].get(key) != value for key, value in identity.items()):
+            parser.error("R-real frozen inputs differ from binary, catalog or addendum")
+    hook = args.bifrost_hook if uses_real else args.rql_hook
+    if not hook or not hook.is_file() or not os.access(hook, os.X_OK):
+        parser.error(f"--{'bifrost' if uses_real else 'rql'}-hook must be executable")
+    if args.rql_hook:
+        args.rql_hook = args.rql_hook.resolve()
     if uses_rql and not steps:
         parser.error("R and R-loc require frozen --menu-steps")
     for data, key in ((reference, "catalogue_sha256"), (steps, "steps_sha256")):
@@ -681,7 +776,7 @@ def main():
     engine_identity = require_fidelity(args.run_root, raw, manifest, groups)
     # mjx strips inherited MJ_* and XDG settings, then passes the explicit named instance.
     config = tomllib.loads((config_dir / "config.toml").read_text())
-    image = preflight(config, args.profile)
+    image = preflight(config, args.profile, server="bifrost" if uses_real else "rql")
     driver.workspace_id()  # discover a missing workspace before touching quota
     args.run_root.mkdir(parents=True, exist_ok=True)
     with (config_dir / "pilot.lock").open("a") as instance_lock:
