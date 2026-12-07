@@ -27,6 +27,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/accounts"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
+	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 	"github.com/BrokkAi/mjolnir/go/internal/worker"
 )
@@ -5259,4 +5260,520 @@ func TestCheckpointPreemptsTurnSnapshotStartAndClosesTransfer(t *testing.T) {
 		t.Fatal(err)
 	}
 	checkpoint.Release()
+}
+
+// requireSessionActors skips the test while the session actor cannot run a
+// relay connection job (session_manager/actor.rs and handle.rs are not
+// ported); the skip ends by itself once they are. The probe's own panics
+// other than the stub's are no verdict: it has no real session.
+func requireSessionActors(t *testing.T) {
+	t.Helper()
+	unported := ""
+	func() {
+		defer func() {
+			if recovered := recover(); recovered != nil {
+				if text, ok := recovered.(string); ok && strings.HasPrefix(text, "unported:") {
+					unported = text
+				}
+			}
+		}()
+		var handle ManagedSessionHandle
+		handle.RunOnConnection(context.Background(), nil)
+	}()
+	if unported != "" {
+		t.Skipf("needs a module not yet ported: %s", unported)
+	}
+}
+
+// runIsolatedChild runs a test alone in a child process.
+func runIsolatedChild(t *testing.T, test string, environment map[string]string) {
+	t.Helper()
+	isolated := targets.NewIsolatedTest(targets.TestName("worker_client::tests", test)).IsolatedStore(t.TempDir())
+	for name, value := range environment {
+		isolated.Env(name, value)
+	}
+	output := isolated.Run()
+	if strings.Contains(string(output.Stdout), "--- SKIP") {
+		t.Skipf("the child skipped: %s", output.Stdout)
+	}
+}
+
+// A job the actor refuses while its connection is leased makes the actor wake
+// the coordinator when the lease returns, without retaining the job.
+func TestALoginDeferredByAnActorLeaseIsPushedWhenTheLeaseReturns(t *testing.T) {
+	requireSessionActors(t)
+	const child = "MJ_TEST_CREDENTIAL_ACTOR_CHILD"
+	if os.Getenv(child) == "" {
+		runIsolatedChild(t, "TestALoginDeferredByAnActorLeaseIsPushedWhenTheLeaseReturns", map[string]string{
+			child:         "1",
+			"MJ_INSTANCE": "credential-lease-wake",
+		})
+		return
+	}
+	defer skipWhenUnported(t)
+	ctx := context.Background()
+	// The coordinator's own disposition line is how this test sees its job
+	// refused, so the log is captured for every goroutine.
+	log := core.NewCapturedLog()
+	slog.SetDefault(slog.New(log))
+	writer := store.InstallIsolatedTestWriter()
+	defer writer.Shutdown()
+	session := store.CheckpointTestSession(SessionID)
+	if err := store.SaveSession(&session); err != nil {
+		t.Fatal(err)
+	}
+	home := t.TempDir()
+	scratch := t.TempDir()
+	received := filepath.Join(scratch, "received")
+	target := codexSyncTarget(t, home, SessionID, "2026-09-25T20:00:00.000Z", received)
+	// This fixture needs no newer feeds; its actor still owns the real relay connection.
+	target.Spec.Args[2] = "16"
+	snapshot := core.NewRelaySnapshot(SessionID)
+	state, err := core.SerdeJSON(snapshot.OperationalState())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if target.Spec.Env == nil {
+		target.Spec.Env = map[string]string{}
+	}
+	target.Spec.Env["MJ_TEST_CREDENTIAL_ACTOR_STATE"] = string(state)
+	login := codexLogin(t, "2026-09-25T22:49:05.000Z")
+	if err := os.WriteFile(filepath.Join(home, "auth.json"), login, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	channels, err := SpawnSessionManager(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	channels.Targets.SendReplace([]sessiontypes.RelaySessionTarget{{
+		SessionID:      SessionID,
+		Spec:           target.Spec,
+		WorkerRecovery: nil,
+		ProjectMemory:  nil,
+	}})
+	handle, err := channels.Control.WaitForSession(ctx, SessionID, 10*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gate := core.NewRecoveryGate()
+	copyAttempt, refusal := gate.TryStart(SessionID, core.BackgroundWorkDelegationDelivery)
+	if refusal != nil {
+		t.Fatalf("%v", refusal)
+	}
+	lease, err := handle.LeaseConnection(ctx, copyAttempt.Admission())
+	if err != nil {
+		t.Fatal(err)
+	}
+	registry := &DeliveryRegistry{}
+	sync := SpawnCredentialSyncCoordinatorWithRegistry(ctx, SessionRelaysActors{Control: channels.Control}, nil,
+		unknownSlopcopLogin, core.SyncInterval, registry)
+	syncHandle := sync.Handle
+	syncHandle.SetTargets([]core.CredentialSyncTarget{target})
+	// The coordinator's own job is refused while capture holds the actor's
+	// connection; the actor then owes the session a sync.
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		refused := slices.ContainsFunc(log.AtOrAbove(slog.LevelDebug), func(line string) bool {
+			return strings.Contains(line, "credential sync job refused by the session actor") &&
+				strings.Contains(line, "holds the relay connection")
+		})
+		if refused {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the credential sync job must be refused while capture holds the connection")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if exists(received) {
+		t.Fatal("the session was pushed to while capture held its connection")
+	}
+	if copyAttempt.Cancelled() {
+		t.Fatal("the copy was preempted")
+	}
+	released := time.Now()
+	lease.Release()
+	waitFor(t, "lease return must wake the profile pass immediately", func() bool { return exists(received) })
+	if time.Since(released) >= core.SyncInterval {
+		t.Fatal("the pass waited for the periodic tick")
+	}
+	held, err := os.ReadFile(received)
+	if err != nil {
+		t.Fatal(err)
+	}
+	requireEqual(t, login, held, "the session's login")
+	within, cancel := context.WithTimeout(ctx, 5*time.Second)
+	result, ok := sync.Result(within)
+	cancel()
+	if !ok {
+		t.Fatal("no result")
+	}
+	if !result.PushedTo(SessionID) {
+		t.Fatalf("%#v", result)
+	}
+	registry.Mu.Lock()
+	delivery := registry.Logins.DeliveryState("codex4", SessionID)
+	registry.Mu.Unlock()
+	if _, concluded := delivery.(core.LoginDeliveryStateConcluded); !concluded {
+		t.Fatalf("delivery state: %#v", delivery)
+	}
+	if copyAttempt.Cancelled() {
+		t.Fatal("credential wake must not preempt the copy")
+	}
+	syncHandle.SetTargets([]core.CredentialSyncTarget{})
+	sync.Close()
+	copyAttempt.Release()
+	if err := channels.Shutdown.Shutdown(ctx); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A renewal revokes the old token within seconds, so the new login must reach
+// a session whatever other background work holds it: a review of its work, a
+// worker upgrade, or a recovery copy that can run for minutes.
+//
+// Hard-won: #1600: a review or worker-upgrade hold kept a renewed login from reaching the session
+func TestARenewedLoginReachesASessionWhateverBackgroundWorkHoldsIt(t *testing.T) {
+	requireSessionActors(t)
+	const child = "MJ_TEST_RENEWED_LOGIN_CHILD"
+	if os.Getenv(child) == "" {
+		runIsolatedChild(t, "TestARenewedLoginReachesASessionWhateverBackgroundWorkHoldsIt", map[string]string{
+			child:         "1",
+			"MJ_INSTANCE": "renewed-login-holders",
+		})
+		return
+	}
+	defer skipWhenUnported(t)
+	ctx := context.Background()
+	writer := store.InstallIsolatedTestWriter()
+	defer writer.Shutdown()
+	session := store.CheckpointTestSession(SessionID)
+	if err := store.SaveSession(&session); err != nil {
+		t.Fatal(err)
+	}
+	home := t.TempDir()
+	scratch := t.TempDir()
+	received := filepath.Join(scratch, "received")
+	target := codexSyncTarget(t, home, SessionID, "2026-09-25T20:00:00.000Z", received)
+	// This fixture needs no newer feeds; its actor still owns the real relay connection.
+	target.Spec.Args[2] = "16"
+	snapshot := core.NewRelaySnapshot(SessionID)
+	state, err := core.SerdeJSON(snapshot.OperationalState())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if target.Spec.Env == nil {
+		target.Spec.Env = map[string]string{}
+	}
+	target.Spec.Env["MJ_TEST_CREDENTIAL_ACTOR_STATE"] = string(state)
+	auth := filepath.Join(home, "auth.json")
+	if err := os.WriteFile(auth, codexLogin(t, "2026-09-25T21:00:00.000Z"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	channels, err := SpawnSessionManager(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	channels.Targets.SendReplace([]sessiontypes.RelaySessionTarget{{
+		SessionID: SessionID,
+		Spec:      target.Spec,
+	}})
+	if _, err := channels.Control.WaitForSession(ctx, SessionID, 10*time.Second); err != nil {
+		t.Fatal(err)
+	}
+	// The gate the session's own actor uses, so a holder is a real one.
+	gate := channels.Control.SessionGate
+	sync := SpawnCredentialSyncCoordinatorWithRegistry(ctx, SessionRelaysActors{Control: channels.Control}, nil,
+		unknownSlopcopLogin, core.SyncInterval, &DeliveryRegistry{})
+	syncHandle := sync.Handle
+	syncHandle.SetTargets([]core.CredentialSyncTarget{target})
+	delivered := func(login []byte) bool {
+		deadline := time.Now().Add(5 * time.Second)
+		for {
+			held, err := os.ReadFile(received)
+			if err == nil && slices.Equal(held, login) {
+				return true
+			}
+			if time.Now().After(deadline) {
+				return false
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
+	if !delivered(codexLogin(t, "2026-09-25T21:00:00.000Z")) {
+		t.Fatal("the first login was not delivered")
+	}
+
+	// A review and a worker upgrade refuse each other, so they are separate
+	// cases.
+	for minute, holderCase := range []string{"review", "worker upgrade", "delegation delivery"} {
+		minute += 10
+		// The hold, kept until the end of the case, and the flag a lifecycle
+		// operation would set to preempt it.
+		var release func()
+		var preempted func() bool
+		switch holderCase {
+		case "review":
+			reservation, err := gate.ReserveWhenIdle(ctx, SessionID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			release, preempted = reservation.Release, func() bool { return false }
+		case "worker upgrade":
+			attempt, refusal := gate.TryStart(SessionID, core.BackgroundWorkWorkerReplacement)
+			if refusal != nil {
+				t.Fatalf("%v", refusal)
+			}
+			release, preempted = attempt.Release, attempt.Cancelled
+		default:
+			// Hard-won: #1564: back-to-back recovery copies held the session's only background slot, so a renewed login never reached it.
+			attempt, refusal := gate.TryStart(SessionID, core.BackgroundWorkDelegationDelivery)
+			if refusal != nil {
+				t.Fatalf("%v", refusal)
+			}
+			release, preempted = attempt.Release, attempt.Cancelled
+		}
+		// Another daemon renews: it writes the new login under the native lock,
+		// and this daemon is told.
+		renewed := codexLogin(t, fmt.Sprintf("2026-09-25T22:%d:00.000Z", minute))
+		renewer, err := core.CredentialWriteGuardAcquire(ctx, core.HarnessKindCodex, auth)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(auth, renewed, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		renewer.Release()
+		syncHandle.SyncProfileNow("codex4", nil)
+		if !delivered(renewed) {
+			t.Fatalf("the renewed login did not reach the session while a %s held it", holderCase)
+		}
+		if preempted() {
+			t.Fatalf("the sync cancelled the %s", holderCase)
+		}
+		release()
+	}
+	syncHandle.SetTargets([]core.CredentialSyncTarget{})
+	sync.Close()
+	if err := channels.Shutdown.Shutdown(ctx); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// judgedToken reconciles one Claude session against the profile's shared
+// login, the way the triggering session of an authentication-failure pass is:
+// pinned is the reading that pass took.
+func judgedToken(t *testing.T, profile *ProfileLogin, target *core.CredentialSyncTarget, pinned *CanonicalLogin) *string {
+	t.Helper()
+	skills := CollectCanonicalSkills(target)
+	sync, err := ReconcileSession(context.Background(), SessionRelaysDirect{}, target, skills, GithubSyncKnown{},
+		HostLogins{Slopcop: HostSlopcopLoginUnknown{}, Harness: PassLoginShared{Profile: profile}, Pinned: pinned},
+		NewJobHold(nil, nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sync == nil {
+		t.Fatal("the session was not reached")
+	}
+	return sync.CurrentAccessToken
+}
+
+// claudeProfileAndTarget is a Claude profile whose host login is on disk and
+// whose session holds an older copy.
+func claudeProfileAndTarget(t *testing.T, scratch string) (*ProfileLogin, core.CredentialSyncTarget, string) {
+	t.Helper()
+	host := claudeLogin(t, 5_000_000_000_000, "access-host", str("refresh-host"))
+	if err := os.WriteFile(filepath.Join(scratch, ".credentials.json"), host, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	session := claudeLogin(t, 1_000, "access-old", nil)
+	target := claudeSyncTarget(t, scratch, SessionID, session, filepath.Join(scratch, "received"))
+	fingerprint, ok := core.ClaudeAccessTokenFingerprint(host)
+	if !ok {
+		t.Fatal("the host login has no access token")
+	}
+	return NewProfileLogin(nil, &DeliveryRegistry{}), target, fingerprint
+}
+
+func requireToken(t *testing.T, want *string, got *string, description string) {
+	t.Helper()
+	if (want == nil) != (got == nil) || (want != nil && *want != *got) {
+		t.Fatalf("%s: want %v, got %v", description, want, got)
+	}
+}
+
+// Hard-won: #1600: lock evidence from an earlier failure was reused for a later one
+func TestAnEarlierFailuresLockEvidenceNeverJudgesALaterFailure(t *testing.T) {
+	if runtime.GOOS == "darwin" {
+		t.Skip("Rust: #[cfg(all(unix, not(target_os = \"macos\")))]")
+	}
+	ctx := context.Background()
+	profile, target, _ := claudeProfileAndTarget(t, t.TempDir())
+	// An earlier failure's pass read the login under the lock.
+	_, earlier := profile.Refresh(ctx, nil, &target, true)
+	if earlier == nil {
+		t.Fatal("the locked reading was not published")
+	}
+	// A later failure's locked read timed out, so its pass fell back to a plain
+	// reading of the same login: it is unknown, whatever the earlier pass
+	// found.
+	_, later := profile.Refresh(ctx, nil, &target, false)
+	requireToken(t, nil, judgedToken(t, profile, &target, later), "verdict")
+}
+
+func TestAFailuresVerdictUsesItsOwnLockedReadingNotALaterUnlockedOne(t *testing.T) {
+	if runtime.GOOS == "darwin" {
+		t.Skip("Rust: #[cfg(all(unix, not(target_os = \"macos\")))]")
+	}
+	ctx := context.Background()
+	profile, target, fingerprint := claudeProfileAndTarget(t, t.TempDir())
+	_, own := profile.Refresh(ctx, nil, &target, true)
+	// Another pass publishes an unlocked reading of the same login first.
+	profile.Refresh(ctx, nil, &target, false)
+	requireToken(t, &fingerprint, judgedToken(t, profile, &target, own), "another pass's reading erased the pass's own lock evidence")
+}
+
+func TestTheNewestLoginIsDeliveredAndJudgedWhenAnotherPassReplacedThePinnedOne(t *testing.T) {
+	if runtime.GOOS == "darwin" {
+		t.Skip("Rust: #[cfg(all(unix, not(target_os = \"macos\")))]")
+	}
+	ctx := context.Background()
+	scratch := t.TempDir()
+	profile, target, fingerprintA := claudeProfileAndTarget(t, scratch)
+	_, own := profile.Refresh(ctx, nil, &target, true)
+	// The login is replaced (B) and another pass publishes it. Delivery is the
+	// newest login, so the verdict compares the rejected A with B.
+	loginB := claudeLogin(t, 6_000_000_000_000, "access-b", str("refresh-b"))
+	if err := os.WriteFile(filepath.Join(scratch, ".credentials.json"), loginB, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	fingerprintB, ok := core.ClaudeAccessTokenFingerprint(loginB)
+	if !ok {
+		t.Fatal("login B has no access token")
+	}
+	if fingerprintA == fingerprintB {
+		t.Fatal("the logins have one fingerprint")
+	}
+	// B read without the lock is not evidence, and the pinned A does not
+	// describe it: unknown.
+	profile.Refresh(ctx, nil, &target, false)
+	requireToken(t, nil, judgedToken(t, profile, &target, own), "unlocked B")
+	// B read under the lock is: the verdict sees B, not the rejected A.
+	profile.Refresh(ctx, nil, &target, true)
+	requireToken(t, &fingerprintB, judgedToken(t, profile, &target, own), "locked B")
+}
+
+// Hard-won: #1581: a slow credential RPC delayed delivery to all later sessions.
+func TestCredentialFanoutPushesToAPeerBeforeTheBlockedWorkerReplies(t *testing.T) {
+	home := t.TempDir()
+	scratch := t.TempDir()
+	waiting := filepath.Join(scratch, "waiting")
+	release := filepath.Join(scratch, "release")
+	slowCopy := filepath.Join(scratch, "slow-copy")
+	fastCopy := filepath.Join(scratch, "fast-copy")
+	old := "2026-09-25T20:00:00Z"
+	login := codexLogin(t, "2026-09-25T21:00:00Z")
+	if err := os.WriteFile(filepath.Join(home, "auth.json"), login, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	slow := codexSyncTarget(t, home, "a-slow", old, slowCopy)
+	slow.Spec.Env = map[string]string{
+		"MJ_TEST_CREDENTIAL_WAITING": waiting,
+		"MJ_TEST_CREDENTIAL_RELEASE": release,
+	}
+	fast := codexSyncTarget(t, home, "b-fast", old, fastCopy)
+	coordinator := SpawnCredentialSyncCoordinator(context.Background())
+	defer coordinator.Close()
+	coordinator.Handle.SetTargets([]core.CredentialSyncTarget{slow, fast})
+
+	deadline := time.Now().Add(5 * time.Second)
+	for !exists(waiting) || !exists(fastCopy) {
+		if time.Now().After(deadline) {
+			t.Fatal("the peer received the current login while the first relay was blocked")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if exists(slowCopy) {
+		t.Fatal("the blocked worker's copy was written")
+	}
+	mustWrite(t, release, "")
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	result, ok := coordinator.Result(ctx)
+	if !ok {
+		t.Fatal("no result")
+	}
+	if !result.PushedTo("a-slow") || !result.PushedTo("b-fast") {
+		t.Fatalf("%#v", result)
+	}
+	for _, copy := range []string{fastCopy, slowCopy} {
+		held, err := os.ReadFile(copy)
+		if err != nil {
+			t.Fatal(err)
+		}
+		requireEqual(t, login, held, copy)
+	}
+}
+
+// Hard-won: #1581: a credential read-back mismatch could cause repeated installs.
+func TestCredentialInstallReadbackMismatchConcludesTheDelivery(t *testing.T) {
+	home := t.TempDir()
+	scratch := t.TempDir()
+	received := filepath.Join(scratch, "held")
+	attempts := filepath.Join(scratch, "attempts")
+	mismatch := filepath.Join(scratch, "mismatch")
+	old := "2026-09-25T20:00:00Z"
+	unexpected := codexLogin(t, "2026-09-25T20:30:00Z")
+	if err := os.WriteFile(mismatch, unexpected, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, "auth.json"), codexLogin(t, "2026-09-25T21:00:00Z"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	target := codexSyncTarget(t, home, "readback", old, received)
+	target.Spec.Args = append(target.Spec.Args, "", "", "", mismatch)
+	target.Spec.Env = map[string]string{"MJ_TEST_CREDENTIAL_INSTALLS": attempts}
+	registry := &DeliveryRegistry{}
+	coordinator := SpawnCredentialSyncCoordinatorWithRegistry(context.Background(), SessionRelaysDirect{}, nil,
+		unknownSlopcopLogin, core.SyncInterval, registry)
+	defer coordinator.Close()
+	handle := coordinator.Handle
+	handle.SetTargets([]core.CredentialSyncTarget{target})
+	next := func() core.CredentialSyncResult {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		result, ok := coordinator.Result(ctx)
+		if !ok {
+			t.Fatal("no result within the deadline")
+		}
+		return result
+	}
+	failed := next()
+	if !slices.ContainsFunc(failed.Failures(), func(failure core.CredentialSyncFailure) bool {
+		return strings.Contains(failure.Detail, "did not retain")
+	}) {
+		t.Fatalf("%#v", failed)
+	}
+	registry.Mu.Lock()
+	delivery := registry.Logins.DeliveryState(target.ProfileID, target.SessionID)
+	registry.Mu.Unlock()
+	if _, concluded := delivery.(core.LoginDeliveryStateConcluded); !concluded {
+		t.Fatalf("delivery state: %#v", delivery)
+	}
+	handle.SyncProfileNow(target.ProfileID, nil)
+	next()
+	held, err := os.ReadFile(received)
+	if err != nil {
+		t.Fatal(err)
+	}
+	requireEqual(t, unexpected, held, "the worker's login")
+	installs, err := os.ReadFile(attempts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if lines := strings.Count(string(installs), "\n"); lines != 1 {
+		t.Fatalf("install attempts: %d", lines)
+	}
 }
