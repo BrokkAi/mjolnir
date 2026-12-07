@@ -30,8 +30,13 @@ type SessionMirrorRecord struct {
 type PublishOutcome interface{ isPublishOutcome() }
 
 // PublishOutcomePublished is a publication that took effect; ReplacedBuildDir
-// is the build directory of the generation it replaced.
-type PublishOutcomePublished struct{ ReplacedBuildDir *string }
+// is the build directory of the generation it replaced, and Generation and
+// PublishedAtMs identify the publication that was stored.
+type PublishOutcomePublished struct {
+	ReplacedBuildDir *string
+	Generation       int64
+	PublishedAtMs    int64
+}
 
 // PublishOutcomeStale is a publication refused because the stored generation
 // is the same or newer.
@@ -65,14 +70,20 @@ func publishWith(connection *Connection, sessionID string, generation int64, cap
 	if found && oldGeneration >= generation {
 		return PublishOutcomeStale{}, nil
 	}
+	publishedAtMs := time.Now().UnixMilli()
+	publishedAtTime := time.UnixMilli(publishedAtMs)
+	if seconds := publishedAtTime.Unix(); seconds < core.ChronoMinUnix || seconds > core.ChronoMaxUnix {
+		return nil, errors.New("mirror publication timestamp out of range")
+	}
+	publishedAt := core.FormatChronoRFC3339(publishedAtTime)
 	if _, err := tx.Exec("INSERT INTO session_mirrors (session_id, generation, capture_ordinal, published_at, build_dir, manifest_json) VALUES (?1, ?2, ?3, ?4, ?5, ?6) ON CONFLICT(session_id) DO UPDATE SET generation=excluded.generation, capture_ordinal=excluded.capture_ordinal, published_at=excluded.published_at, build_dir=excluded.build_dir, manifest_json=excluded.manifest_json WHERE excluded.generation > session_mirrors.generation",
-		sessionID, generation, captureOrdinal, core.FormatChronoRFC3339(time.Now()), buildDir, manifestJSON); err != nil {
+		sessionID, generation, captureOrdinal, publishedAt, buildDir, manifestJSON); err != nil {
 		return nil, err
 	}
 	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
-	published := PublishOutcomePublished{}
+	published := PublishOutcomePublished{Generation: generation, PublishedAtMs: publishedAtMs}
 	if found {
 		published.ReplacedBuildDir = &oldBuildDir
 	}

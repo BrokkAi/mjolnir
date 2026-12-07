@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"testing"
+	"time"
 )
 
 func TestSessionMirrorPublicationAndCascade(t *testing.T) {
@@ -19,23 +20,45 @@ func TestSessionMirrorPublicationAndCascade(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer connection.Close()
-	first := "first"
-	for _, step := range []struct {
-		generation, ordinal int64
-		build               string
-		want                PublishOutcome
-	}{
-		{1, 2, "first", PublishOutcomePublished{ReplacedBuildDir: nil}},
-		{1, 3, "stale", PublishOutcomeStale{}},
-		{2, 4, "second", PublishOutcomePublished{ReplacedBuildDir: &first}},
-	} {
-		got, err := publishWith(connection, "mirror", step.generation, step.ordinal, step.build, "{}")
-		if err != nil {
-			t.Fatal(err)
-		}
-		if !reflect.DeepEqual(got, step.want) {
-			t.Fatalf("publish generation %d: %#v, want %#v", step.generation, got, step.want)
-		}
+	first, err := publishWith(connection, "mirror", 1, 2, "first", "{}")
+	if err != nil {
+		t.Fatal(err)
+	}
+	published, ok := first.(PublishOutcomePublished)
+	if !ok {
+		t.Fatal("first publication was stale")
+	}
+	if published.ReplacedBuildDir != nil {
+		t.Fatalf("replaced build dir = %v", *published.ReplacedBuildDir)
+	}
+	if published.Generation != 1 {
+		t.Fatalf("generation = %d", published.Generation)
+	}
+	var stored string
+	if err := connection.QueryRow("SELECT published_at FROM session_mirrors WHERE session_id='mirror'").Scan(&stored); err != nil {
+		t.Fatal(err)
+	}
+	storedAt, err := time.Parse(time.RFC3339, stored)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if storedAt.UnixMilli() != published.PublishedAtMs {
+		t.Fatalf("stored %d ms, published %d ms", storedAt.UnixMilli(), published.PublishedAtMs)
+	}
+	stale, err := publishWith(connection, "mirror", 1, 3, "stale", "{}")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(stale, PublishOutcomeStale{}) {
+		t.Fatalf("publish generation 1 again: %#v, want stale", stale)
+	}
+	second, err := publishWith(connection, "mirror", 2, 4, "second", "{}")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if published, ok := second.(PublishOutcomePublished); !ok || published.ReplacedBuildDir == nil ||
+		*published.ReplacedBuildDir != "first" || published.Generation != 2 {
+		t.Fatalf("second publication = %#v", second)
 	}
 	has, err := hasCheckpointWith(connection, "mirror")
 	if err != nil || !has {
