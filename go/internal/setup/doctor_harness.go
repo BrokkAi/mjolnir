@@ -996,30 +996,25 @@ func dockerImageCheck(id string, image string, executor core.CommandExecutor, sm
 	}
 }
 
-// configGapError carries a [configGap] through the `Err` of a [configStatus]
-// (Rust's `Result<&Config, ConfigGap>`; Go's configStatus holds an error).
-type configGapError struct{ gap configGap }
-
-func (e configGapError) Error() string { return "the configuration is unavailable" }
-
 // harnessStatusConfig splits a configStatus into the configuration, or the
-// gap that explains why there is none. Exactly one is non-nil.
+// gap that explains why there is none (a configStatus's Err is always a
+// [configGap]). Exactly one is non-nil.
 func harnessStatusConfig(status configStatus) (*core.Config, configGap) {
 	if status.Err != nil {
-		var carried configGapError
-		if errors.As(status.Err, &carried) {
-			return nil, carried.gap
+		gap, ok := status.Err.(configGap)
+		if !ok {
+			panic(fmt.Sprintf("a configStatus error must be a configGap: %T", status.Err))
 		}
-		panic(fmt.Sprintf("a configStatus error must be a configGapError: %v", status.Err))
+		return nil, gap
 	}
 	return status.Value, nil
 }
 
-// harnessStatusOf is the configStatus holding config, or gap when config is
-// nil.
+// harnessStatusOf is the configStatus holding config, or gap when gap is
+// not nil.
 func harnessStatusOf(config *core.Config, gap configGap) configStatus {
 	if gap != nil {
-		return configStatus{Err: configGapError{gap: gap}}
+		return configStatus{Err: gap}
 	}
 	return configStatus{Value: config}
 }

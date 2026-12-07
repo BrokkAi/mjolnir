@@ -1,0 +1,294 @@
+// Port of mj-setup/src/doctor/tests.rs: the harness profile, secret and AWS
+// scope check tests.
+
+package setup
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/targets"
+)
+
+// Hard-won: 871a4d9b: one unresolved profile credential stopped the whole config and daemon upgrade instead of a per-profile readiness refusal.
+func TestDoctorReportsAProfileOrTargetThatCannotStartWithTheFix(t *testing.T) {
+	directory := t.TempDir()
+	home := filepath.Join(directory, "deepseek")
+	if err := os.Mkdir(home, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, "config.toml"), []byte(
+		"model_provider = \"deepseek\"\n\n[model_providers.deepseek]\n"+
+			"base_url = \"https://api.deepseek.com\"\nwire_api = \"responses\"\nenv_key = \"MJ_TEST_UNSET_PROVIDER_KEY\"\n",
+	), 0o666); err != nil {
+		t.Fatal(err)
+	}
+	dsh := filepath.Join(directory, "dsh")
+	if err := os.Mkdir(dsh, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	limit := core.DshACPInstructionsLimit
+	if err := os.WriteFile(filepath.Join(dsh, "AGENTS.md"), []byte(strings.Repeat("x", limit+1)), 0o666); err != nil {
+		t.Fatal(err)
+	}
+	configPath := filepath.Join(directory, "config.toml")
+	if err := os.WriteFile(configPath, []byte(fmt.Sprintf(
+		"version = %d\n\n[profiles.deepseek]\nkind = \"codex\"\nhome = %s\n\n"+
+			"[profiles.dsh]\nkind = \"dsh\"\nhome = %s\n\n"+
+			"[profiles.dsh.environment]\nDEEPSEEK_API_KEY = \"sk-dummy\"\n\n"+
+			"[targets.boxed]\nkind = \"podman\"\nimage = \"example\"\n\n"+
+			"[targets.boxed.environment]\nTOKEN = { from_secret = \"TOKEN\" }\n",
+		core.ConfigVersion, core.RustDebugString(home), core.RustDebugString(dsh),
+	)), 0o666); err != nil {
+		t.Fatal(err)
+	}
+	// The configuration loads even though neither can start.
+	config, err := core.ConfigLoadFrom(configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	profiles := harnessChecks(f2StatusOf(config), alwaysFailingExecutor())
+	profileIndex := slices.IndexFunc(profiles, func(check DoctorCheck) bool { return check.ID == "harness.deepseek" })
+	if profileIndex < 0 {
+		t.Fatal("the profile is reported")
+	}
+	profile := profiles[profileIndex]
+	if profile.Status != CheckStatusFixable {
+		t.Fatalf("status %v", profile.Status)
+	}
+	if !strings.Contains(profile.Detail, "export MJ_TEST_UNSET_PROVIDER_KEY and run `mj daemon restart`") {
+		t.Fatal(profile.Detail)
+	}
+	// Hard-won: DSH campaign 2026-10-23: doctor reported a DSH profile ready while its AGENTS.md could not be loaded
+	dshIndex := slices.IndexFunc(profiles, func(check DoctorCheck) bool { return check.ID == "harness.dsh" })
+	if dshIndex < 0 {
+		t.Fatal("the DSH profile is reported")
+	}
+	dshCheck := profiles[dshIndex]
+	if dshCheck.Status != CheckStatusFixable {
+		t.Fatalf("status %v", dshCheck.Status)
+	}
+	wantDetail := fmt.Sprintf(
+		"%s is %d bytes, but dsh-acp loads at most %d bytes",
+		filepath.Join(dsh, "AGENTS.md"), limit+1, limit,
+	)
+	if !strings.Contains(dshCheck.Detail, wantDetail) {
+		t.Fatal(dshCheck.Detail)
+	}
+
+	secrets := secretChecks(f2StatusOf(config), configPath)
+	targetIndex := slices.IndexFunc(secrets, func(check DoctorCheck) bool { return check.ID == "targets.boxed.environment" })
+	if targetIndex < 0 {
+		t.Fatal("the target is reported")
+	}
+	target := secrets[targetIndex]
+	if target.Status != CheckStatusFixable {
+		t.Fatalf("status %v", target.Status)
+	}
+	if !strings.Contains(target.Detail, "TOKEN = { from_secret") {
+		t.Fatal(target.Detail)
+	}
+}
+
+func TestDoctorReportsAnInlineTokenProviderAsUsagePriced(t *testing.T) {
+	home := t.TempDir()
+	if err := os.WriteFile(filepath.Join(home, "config.toml"), []byte(
+		"model_provider = \"deepseek\"\n[model_providers.deepseek]\n"+
+			"base_url = \"https://api.deepseek.com/v1\"\nwire_api = \"responses\"\n"+
+			"experimental_bearer_token = \"inline-key\"\n",
+	), 0o666); err != nil {
+		t.Fatal(err)
+	}
+	profile := core.NewHarnessProfile(core.HarnessKindCodex, home)
+	got := profileQuotaSource(&profile)
+	want := "pay-per-use through api.deepseek.com, counted as 100% left when choosing a sub-agent's profile"
+	if got != want {
+		t.Fatalf("%q, want %q", got, want)
+	}
+}
+
+func TestDoctorPointsPlainTextCredentialsAtTheSecretsFileAndChecksItsMode(t *testing.T) {
+	directory := t.TempDir()
+	configPath := filepath.Join(directory, "config.toml")
+	secrets := filepath.Join(directory, core.SecretsFile)
+	config := core.DefaultConfig()
+	config.Profiles = map[string]core.HarnessProfile{}
+	config.Targets = map[string]core.TargetTemplate{}
+	var literal core.Environment
+	literal.Insert("ZAI_API_KEY", "plain")
+	literal.Insert("PATH", "/usr/bin")
+	plain := core.NewHarnessProfile(core.HarnessKindCodex, "/profiles/plain")
+	plain.Environment = literal
+	config.Profiles["plain"] = plain
+	referenced := core.WithSecretResolver(
+		core.SecretResolverFixed(nil, map[string]string{"ZAI_API_KEY": "stored"}),
+		func() core.Environment {
+			return core.EnvironmentFromSources(map[string]core.EnvironmentValue{
+				"ZAI_API_KEY": core.EnvironmentValueFromSecret{Value: "ZAI_API_KEY"},
+			})
+		},
+	)
+	referencing := core.NewHarnessProfile(core.HarnessKindCodex, "/profiles/referenced")
+	referencing.Environment = referenced
+	config.Profiles["referenced"] = referencing
+	target := container("ghcr.io/example/agent:latest")
+	target.Environment.Insert("GH_TOKEN", "plain")
+	config.Targets["podman"] = core.TargetTemplateLocalPodman{ContainerTemplate: target}
+
+	checks := secretChecks(f2StatusOf(config), configPath)
+	ids := make([]string, 0, len(checks))
+	for _, check := range checks {
+		ids = append(ids, check.ID)
+	}
+	if want := []string{"profiles.plain.secrets", "targets.podman.secrets"}; !slices.Equal(ids, want) {
+		t.Fatalf("%q, want %q: %+v", ids, want, checks)
+	}
+	for _, check := range checks {
+		if check.Status != CheckStatusWarning {
+			t.Fatalf("%+v", check)
+		}
+	}
+	remediation := *checks[0].Remediation
+	if !strings.Contains(remediation, "from_secret") || !strings.Contains(remediation, secrets) {
+		t.Fatal(remediation)
+	}
+	if !strings.Contains(checks[0].Detail, "ZAI_API_KEY") || strings.Contains(checks[0].Detail, "PATH") {
+		t.Fatal(checks[0].Detail)
+	}
+
+	if runtime.GOOS != "windows" {
+		if err := os.WriteFile(secrets, []byte("ZAI_API_KEY = \"stored\"\n"), 0o666); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(secrets, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		fileCheck := secretChecks(f2StatusOf(config), configPath)[0]
+		if fileCheck.ID != "secrets.file" {
+			t.Fatal(fileCheck.ID)
+		}
+		if fileCheck.Status != CheckStatusWarning {
+			t.Fatalf("status %v", fileCheck.Status)
+		}
+		if !strings.Contains(*fileCheck.Remediation, "chmod 600") {
+			t.Fatal(*fileCheck.Remediation)
+		}
+		if err := os.Chmod(secrets, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		fileCheck = secretChecks(f2StatusOf(config), configPath)[0]
+		if fileCheck.Status != CheckStatusReady {
+			t.Fatalf("%+v", fileCheck)
+		}
+	}
+}
+
+func TestGoldenDoctorReportsWhatAwsCredentialsBedrockSessionsReceive(t *testing.T) {
+	home := t.TempDir()
+	profile := func(role *core.AwsRoleConfig) *core.HarnessProfile {
+		value := core.NewHarnessProfile(core.HarnessKindClaude, home)
+		value.Environment = core.EnvironmentFromMap(map[string]string{
+			"CLAUDE_CODE_USE_BEDROCK": "1",
+			"AWS_PROFILE":             "work",
+		})
+		value.AWS = role
+		return &value
+	}
+	newRole := func() *core.AwsRoleConfig {
+		return &core.AwsRoleConfig{RoleARN: "arn:aws:iam::123456789012:role/mj-bedrock"}
+	}
+	containers := map[string]core.TargetTemplate{
+		"podman": core.TargetTemplateLocalPodman{ContainerTemplate: container("ghcr.io/example/dev:1")},
+	}
+	localOnly := map[string]core.TargetTemplate{"localhost": core.TargetTemplateLocalBare{}}
+	granted := func() string {
+		decoder := json.NewDecoder(strings.NewReader(targets.TestFixturesAssumeRole))
+		decoder.UseNumber()
+		var document map[string]any
+		if err := decoder.Decode(&document); err != nil {
+			t.Fatal(err)
+		}
+		document["Credentials"].(map[string]any)["Expiration"] = "2099-01-01T00:00:00+00:00"
+		var encoded bytes.Buffer
+		encoder := json.NewEncoder(&encoded)
+		encoder.SetEscapeHTML(false)
+		if err := encoder.Encode(document); err != nil {
+			t.Fatal(err)
+		}
+		return strings.TrimSuffix(encoded.String(), "\n")
+	}()
+	denied := targets.TestFixturesAccessDenied
+
+	var checks []DoctorCheck
+	// No role: sessions on the container target get the host's credentials.
+	checks = append(checks, awsScopeCheck("bedrock", profile(nil), containers, alwaysFailingExecutor())...)
+	// No role, but only raw local sessions, which read the host's files anyway.
+	if got := awsScopeCheck("bedrock", profile(nil), localOnly, alwaysFailingExecutor()); len(got) != 0 {
+		t.Fatalf("%+v", got)
+	}
+	// A role the host's login can assume.
+	ok := newFakeExecutor(respond(output(granted)))
+	checks = append(checks, awsScopeCheck("bedrock", profile(newRole()), containers, ok)...)
+	probe := ok.seen()
+	var name string
+	for index := 0; index+1 < len(probe[0].Args); index++ {
+		if probe[0].Args[index] == "--role-session-name" {
+			name = probe[0].Args[index+1]
+			break
+		}
+	}
+	if name == "" {
+		t.Fatalf("no --role-session-name in %q", probe[0].Args)
+	}
+	id, hasPrefix := strings.CutPrefix(name, "mj-")
+	if !hasPrefix || len(id) != 32 || strings.Trim(id, "0123456789abcdef") != "" {
+		t.Fatal(name)
+	}
+	// A role the host's login cannot assume.
+	refused := newFakeExecutor(respond(failed(denied)))
+	checks = append(checks, awsScopeCheck("bedrock", profile(newRole()), containers, refused)...)
+	// A role on a profile that only runs raw local sessions has no effect.
+	checks = append(checks, awsScopeCheck("bedrock", profile(newRole()), localOnly, alwaysFailingExecutor())...)
+
+	ownIdentity := container("ghcr.io/example/dev:1")
+	ownIdentity.Environment = core.EnvironmentFromMap(map[string]string{"AWS_PROFILE": "team"})
+	mixed := map[string]core.TargetTemplate{
+		"podman":       core.TargetTemplateLocalPodman{ContainerTemplate: container("ghcr.io/example/dev:1")},
+		"localhost":    core.TargetTemplateLocalBare{},
+		"own-identity": core.TargetTemplateLocalDocker{ContainerTemplate: ownIdentity},
+	}
+	grantedAgain := newFakeExecutor(respond(output(granted)))
+	checks = append(checks, awsScopeCheck("bedrock", profile(newRole()), mixed, grantedAgain)...)
+
+	// A table on a profile that does not use the AWS chain has no effect;
+	// sessions run, and doctor says so.
+	notBedrock := core.NewHarnessProfile(core.HarnessKindClaude, home)
+	notBedrock.AWS = newRole()
+	checks = append(checks, awsScopeCheck("claude", &notBedrock, containers, alwaysFailingExecutor())...)
+
+	// A role on a Codex profile whose provider configuration cannot be read:
+	// unknown is not "not Bedrock", so doctor asks the same question launch and
+	// the sync do, and reports the read error instead of dismissing the role.
+	unreadable := t.TempDir()
+	if err := os.WriteFile(filepath.Join(unreadable, "config.toml"), []byte("model_provider = [unterminated"), 0o666); err != nil {
+		t.Fatal(err)
+	}
+	unreadableProfile := core.NewHarnessProfile(core.HarnessKindCodex, unreadable)
+	unreadableProfile.AWS = newRole()
+	checks = append(checks, awsScopeCheck("codex-bedrock", &unreadableProfile, containers, alwaysFailingExecutor())...)
+
+	var rendered strings.Builder
+	if err := RenderHuman(checks, &rendered); err != nil {
+		t.Fatalf("render doctor checks: %v", err)
+	}
+	core.AssertGolden(t, "testdata", "doctor-aws-scope-checks", rendered.String())
+}
