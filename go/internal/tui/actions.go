@@ -329,7 +329,7 @@ func (h KeyHint) acceptsFocus(focus Focus) bool {
 	switch focus {
 	case FocusPrompt:
 		return false
-	case FocusNotifications:
+	case FocusNotifications, FocusTranscript:
 		return h.modifiers != 0
 	default:
 		return true
@@ -462,7 +462,7 @@ func activeWorkspaceReady(dashboard *DashboardState) Availability {
 // conversation is what the keyboard is near: the composer itself, or the
 // Sessions list beside it.
 func conversationPaneReady(dashboard *DashboardState) Availability {
-	if dashboard.focus == FocusPrompt || dashboard.focus == FocusSessions {
+	if dashboard.focus == FocusPrompt || dashboard.focus == FocusTranscript || dashboard.focus == FocusSessions {
 		return AvailabilityReady{}
 	}
 	return AvailabilityHidden{}
@@ -1597,7 +1597,7 @@ func commandTable() []CommandSpec {
 		{
 			id:          CommandIdCycleFocus,
 			label:       "Next pane",
-			description: "Move the keyboard down the layout; Shift-Tab reverses it.",
+			description: "Move the keyboard to the next pane; Shift-Tab reverses it.",
 			scope:       ScopePane,
 			paneKeys:    []KeyHint{keyHintPlain(tea.KeyTab, "Tab")},
 			action:      keyAction(core.KeyActionNextPane),
@@ -1609,7 +1609,7 @@ func commandTable() []CommandSpec {
 		{
 			id:          CommandIdCycleFocusReverse,
 			label:       "Previous pane",
-			description: "Move the keyboard up the layout.",
+			description: "Move the keyboard to the previous pane.",
 			scope:       ScopePane,
 			paneKeys:    nil,
 			action:      keyAction(core.KeyActionPreviousPane),
@@ -2082,7 +2082,7 @@ func (d *DashboardState) DispatchCommand(id CommandId) DashboardAction {
 	// writes to. With the pane still empty (a launch whose attach has not
 	// finished) there is no such conversation, so the command acts on the
 	// session selected in Sessions, as it would from there.
-	if spec(id).scope == ScopeSession && saved == nil && d.focus == FocusPrompt {
+	if spec(id).scope == ScopeSession && saved == nil && (d.focus == FocusPrompt || d.focus == FocusTranscript) {
 		if session, ok := d.CurrentSessionID(); ok {
 			d.commandSessionOverride = &session
 		}

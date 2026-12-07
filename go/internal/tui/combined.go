@@ -977,6 +977,8 @@ func renderCombinedThemed(frame *chat.Frame, dashboard *DashboardState, chats ma
 	dashboard.frameSurfaces.Push(chat.SurfaceFrameFixed(chat.SurfaceIdDashboardPane(2), quotaContent))
 
 	promptFocused := dashboard.PromptHasFocus()
+	transcriptFocused := dashboard.TranscriptHasFocus()
+	chatFocused := promptFocused || transcriptFocused
 	// A focused border only says anything when there is another pane to
 	// tell it apart from, so the single-pane surface draws as it always has.
 	focusBorders := len(paneBands) > 1
@@ -1070,7 +1072,7 @@ func renderCombinedThemed(frame *chat.Frame, dashboard *DashboardState, chats ma
 					),
 					TitleLead:   paneChromeWidth(dashboard, paneID, transcriptArea.Dx()),
 					PaneFocused: false,
-				}, false, false)
+				}, false, false, false)
 			default:
 				reason := EmptyConversationNoConversationOpen
 				if opening != nil {
@@ -1104,10 +1106,10 @@ func renderCombinedThemed(frame *chat.Frame, dashboard *DashboardState, chats ma
 				transition:      selectedTransition.transition,
 				failed:          selectedTransition.failed,
 				paneID:          paneID,
-				highlightBorder: focusBorders,
+				highlightBorder: focusBorders || transcriptFocused,
 				titleLead:       paneChromeWidth(dashboard, paneID, transcriptArea.Dx()),
 			})
-			chatDrewFooter = false
+			chatDrewFooter = transcriptFocused
 		} else if active := chats[focusedChatSession]; hasFocusedChat && active != nil {
 			drawnSessions = append(drawnSessions, active.SessionID())
 			chords := footerCommands(dashboard, FooterGroupChord)
@@ -1131,7 +1133,7 @@ func renderCombinedThemed(frame *chat.Frame, dashboard *DashboardState, chats ma
 				banner = &line
 			}
 			var footer *chat.ChatFooter
-			if promptFocused {
+			if chatFocused {
 				footer = &chat.ChatFooter{
 					Area:        footerArea,
 					Chords:      chordTexts,
@@ -1152,8 +1154,8 @@ func renderCombinedThemed(frame *chat.Frame, dashboard *DashboardState, chats ma
 				),
 				TitleLead:   paneChromeWidth(dashboard, paneID, transcriptArea.Dx()),
 				PaneFocused: focusBorders,
-			}, promptFocused, transcriptSelected)
-			if promptFocused {
+			}, promptFocused, transcriptFocused, transcriptSelected)
+			if chatFocused {
 				// Draw the text the chat fitted into each area, not the
 				// host's hint: the first chord carries the prefix.
 				for _, command := range active.FooterCommandAreas() {
@@ -1166,7 +1168,7 @@ func renderCombinedThemed(frame *chat.Frame, dashboard *DashboardState, chats ma
 			// join the frame's rather than replacing them: the navigator and
 			// the other panes stay selectable.
 			dashboard.frameSurfaces.Append(active.FrameSurfaces())
-			chatDrewFooter = promptFocused
+			chatDrewFooter = promptFocused || transcriptFocused
 		} else {
 			_, opening := dashboard.OpeningSession()
 			// A selected session whose target failed has no worker to attach
@@ -1203,7 +1205,7 @@ func renderCombinedThemed(frame *chat.Frame, dashboard *DashboardState, chats ma
 					transcriptArea.Dx(),
 					titleControls(closeChip)+zoomTitleControls(zoomChip),
 				),
-				focusBorders,
+				focusBorders || transcriptFocused,
 				dashboard.paneShowsPinHint(paneID),
 			)
 			pushFailureSurface(dashboard, paneID, failureBody)
