@@ -8,8 +8,12 @@ package sessionruntime
 import (
 	"bufio"
 	"context"
+	"io"
+	"log/slog"
+	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
@@ -101,7 +105,35 @@ type proxyStderrTail struct {
 // Raw stderr stays at debug. Connect errors carry a one-line cause to the
 // lifecycle or actor owner that reports the failure.
 func drainProxyStderr(ctx context.Context, errors targets.ProxyReader, purpose string, sessionID string, tail *proxyStderrTail) {
-	panic("unported: mj-session-runtime/src/worker_client.rs drain_proxy_stderr")
+	reader := bufio.NewReader(errors)
+	for {
+		// tokio's `lines()`: a final line without its newline is still a line.
+		text, err := reader.ReadString('\n')
+		if len(text) > 0 {
+			line := strings.TrimSuffix(text, "\n")
+			line = strings.TrimSuffix(line, "\r")
+			if !utf8.ValidString(line) {
+				slog.WarnContext(ctx, "read relay proxy stderr", "session_id", sessionID, "purpose", purpose, "error", "stream did not contain valid UTF-8")
+				return
+			}
+			if strings.TrimSpace(line) != "" {
+				slog.DebugContext(ctx, "relay proxy stderr", "session_id", sessionID, "purpose", purpose, "line", line)
+				tail.mu.Lock()
+				if len(tail.lines) == relayProxyStderrTail {
+					tail.lines = tail.lines[1:]
+				}
+				tail.lines = append(tail.lines, line)
+				tail.mu.Unlock()
+			}
+		}
+		if err == io.EOF {
+			return
+		}
+		if err != nil {
+			slog.WarnContext(ctx, "read relay proxy stderr", "session_id", sessionID, "purpose", purpose, "error", err)
+			return
+		}
+	}
 }
 
 // RelayClient is the controller-side connection to the durable ACP relay
@@ -115,10 +147,19 @@ func drainProxyStderr(ctx context.Context, errors targets.ProxyReader, purpose s
 // actor, the lease holder it was handed to, or the task that opened it. Its
 // calls are strictly sequential, so it holds no lock.
 type RelayClient struct {
-	bulkSpec             *core.CommandSpec
-	child                *targets.ProxyChild
-	input                targets.ProxyWriter
-	output               *bufio.Reader
+	bulkSpec *core.CommandSpec
+	child    *targets.ProxyChild
+	input    targets.ProxyWriter
+	output   *bufio.Reader
+	// outputCloser closes the reader output wraps: dropping the proxy's
+	// stdout, which Rust does by dropping the client. Go adds it because a
+	// bufio.Reader cannot close what it reads.
+	outputCloser io.Closer
+	// inflight counts the goroutines that read or write the proxy's pipes
+	// for an exchange. A call that gives up (timeout, cancellation) leaves
+	// its exchange running, as Rust leaves the abandoned reply in flight;
+	// Close closes the pipes, which ends them, and waits for them.
+	inflight             sync.WaitGroup
 	requestTimeout       time.Duration
 	adoptionWaitProgress *WatchSender[*[]string]
 	// abandoned is why this connection can no longer be used, once a call

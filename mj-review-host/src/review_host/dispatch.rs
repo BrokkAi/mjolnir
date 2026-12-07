@@ -215,8 +215,9 @@ impl HostState {
             HostEvent::StartPush {
                 session_id,
                 scope,
+                default_base,
                 reply,
-            } => self.begin_push(session_id, scope, reply),
+            } => self.begin_push(session_id, scope, default_base, reply),
             HostEvent::OverridePush {
                 session_id,
                 path,

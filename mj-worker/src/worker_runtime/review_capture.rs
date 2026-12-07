@@ -41,15 +41,17 @@ impl ReviewCapture {
                 baselines: _,
                 scope: _,
                 repositories,
-            } => self.capture_delta(repositories).await,
-            mj_core::relay::ReviewerRequest::RecordReviewed { trees } => {
+                default_base,
+            } => self.capture_delta(repositories, default_base).await,
+            mj_core::relay::ReviewerRequest::RecordReviewed { trees, stacked } => {
                 mj_core::runtime::spawn_blocking(move || -> Result<()> {
                     for (root, (tree, commit)) in trees {
-                        mj_worker_review::capture::record_review_base(
+                        mj_worker_review::capture::record_review_base_with_scope(
                             &mj_checkpoint::archive::SystemGit,
                             &root,
                             &tree,
                             &commit,
+                            stacked.get(&root).map(String::as_str),
                         )?;
                     }
                     Ok(())
@@ -60,15 +62,25 @@ impl ReviewCapture {
                     payload: RelayResponsePayload::ReviewBaselineAdvanced,
                 })
             }
-            mj_core::relay::ReviewerRequest::RecordOverridden { trees } => {
+            mj_core::relay::ReviewerRequest::RecordOverridden { trees, stacked } => {
                 mj_core::runtime::spawn_blocking(move || -> Result<()> {
                     for (root, (tree, commit)) in trees {
-                        mj_checkpoint::archive::record_overridden_tree(
-                            &mj_checkpoint::archive::SystemGit,
-                            &root,
-                            &tree,
-                            &commit,
-                        )?;
+                        if let Some(id) = stacked.get(&root) {
+                            mj_checkpoint::archive::record_stacked_overridden_tree(
+                                &mj_checkpoint::archive::SystemGit,
+                                &root,
+                                &tree,
+                                &commit,
+                                id,
+                            )?;
+                        } else {
+                            mj_checkpoint::archive::record_overridden_tree(
+                                &mj_checkpoint::archive::SystemGit,
+                                &root,
+                                &tree,
+                                &commit,
+                            )?;
+                        }
                     }
                     Ok(())
                 })
@@ -97,7 +109,11 @@ impl ReviewCapture {
     /// Git work is blocking and can take a moment on a large tree, so it runs
     /// on the blocking pool rather than on the runtime that also serves the
     /// primary session's relay.
-    async fn capture_delta(&self, requested: Option<Vec<PathBuf>>) -> Result<RelayResponseBody> {
+    async fn capture_delta(
+        &self,
+        requested: Option<Vec<PathBuf>>,
+        default_base: bool,
+    ) -> Result<RelayResponseBody> {
         let roots = self.roots();
         let cwd = self.cwd.clone();
         let session_id = self.session_id.clone();
@@ -126,9 +142,18 @@ impl ReviewCapture {
                         }
                     }
                     .ok_or_else(|| anyhow::anyhow!("the repository has no HEAD commit"))?;
-                    let capture =
-                        mj_worker_review::capture::capture_pushable_commits(git, root, &start)?;
+                    let capture = mj_worker_review::capture::capture_pushable_commits_with_mode(
+                        git,
+                        root,
+                        &start,
+                        if default_base {
+                            mj_worker_review::capture::ReviewBaseMode::Default
+                        } else {
+                            mj_worker_review::capture::ReviewBaseMode::Auto
+                        },
+                    )?;
                     let mut delta = capture.delta;
+                    delta.stacked = capture.stacked.clone();
                     delta.base_commit = capture.base.commit().map(str::to_owned);
                     delta.head_commit = Some(capture.head_commit);
                     Ok(delta)
@@ -386,6 +411,7 @@ mod tests {
         for path in [worktree.clone(), PathBuf::from("../linked")] {
             let result = capture
                 .handle(ReviewerRequest::CaptureDelta {
+                    default_base: false,
                     repositories: Some(vec![path]),
                     baselines: Default::default(),
                     scope: CaptureScope::PushableCommits,
@@ -410,6 +436,7 @@ mod tests {
         let head = git(&worktree, &["rev-parse", "HEAD"]);
         capture
             .handle(ReviewerRequest::RecordReviewed {
+                stacked: Default::default(),
                 trees: std::collections::BTreeMap::from([(
                     worktree.clone(),
                     (reviewed_tree, head.trim().to_owned()),
@@ -455,6 +482,7 @@ mod tests {
         assert!(
             capture
                 .handle(ReviewerRequest::CaptureDelta {
+                    default_base: false,
                     repositories: Some(vec![unrelated]),
                     baselines: Default::default(),
                     scope: CaptureScope::PushableCommits,
@@ -513,6 +541,7 @@ mod tests {
         });
         let result = capture
             .handle(ReviewerRequest::CaptureDelta {
+                default_base: false,
                 repositories: Some(vec![PathBuf::from("../lane")]),
                 baselines: Default::default(),
                 scope: CaptureScope::PushableCommits,
@@ -594,6 +623,7 @@ mod tests {
         });
         let result = capture
             .handle(ReviewerRequest::CaptureDelta {
+                default_base: false,
                 repositories: Some(vec![worktree.clone()]),
                 baselines: Default::default(),
                 scope: CaptureScope::PushableCommits,
@@ -675,6 +705,7 @@ mod tests {
         ] {
             capture
                 .handle(ReviewerRequest::RecordReviewed {
+                    stacked: Default::default(),
                     trees: std::collections::BTreeMap::from([(repository.clone(), (tree, commit))]),
                 })
                 .await
@@ -694,6 +725,7 @@ mod tests {
         } if commit == baseline));
 
         let request = || ReviewerRequest::CaptureDelta {
+            default_base: false,
             repositories: None,
             baselines: Default::default(),
             scope: CaptureScope::PushableCommits,
@@ -739,6 +771,7 @@ mod tests {
             .await
             .unwrap();
         let scoped = |root| ReviewerRequest::CaptureDelta {
+            default_base: false,
             repositories: Some(vec![root]),
             baselines: Default::default(),
             scope: CaptureScope::PushableCommits,
@@ -762,6 +795,7 @@ mod tests {
         let tree = git(&repository, &["rev-parse", "HEAD^{tree}"]);
         capture
             .handle(ReviewerRequest::RecordReviewed {
+                stacked: Default::default(),
                 trees: std::collections::BTreeMap::from([(
                     repository.clone(),
                     (tree, head.clone()),
@@ -789,6 +823,7 @@ mod tests {
         let tree = git(&linked, &["rev-parse", "HEAD^{tree}"]);
         capture
             .handle(ReviewerRequest::RecordReviewed {
+                stacked: Default::default(),
                 trees: std::collections::BTreeMap::from([(linked, (tree, next))]),
             })
             .await
@@ -852,6 +887,7 @@ mod tests {
         assert!(refused.to_string().contains("call request_review first"));
         capture
             .handle(ReviewerRequest::RecordOverridden {
+                stacked: Default::default(),
                 trees: std::collections::BTreeMap::from([(
                     repository.clone(),
                     (tree.clone(), head.trim().to_owned()),
@@ -904,6 +940,7 @@ mod tests {
         let later_tree = git(&repository, &["rev-parse", "HEAD^{tree}"]);
         capture
             .handle(ReviewerRequest::RecordReviewed {
+                stacked: Default::default(),
                 trees: std::collections::BTreeMap::from([(
                     repository.clone(),
                     (later_tree, later.clone()),
@@ -971,6 +1008,7 @@ mod tests {
         });
         let result = capture
             .handle(ReviewerRequest::CaptureDelta {
+                default_base: false,
                 repositories: None,
                 baselines: Default::default(),
                 scope: CaptureScope::PushableCommits,
@@ -1005,7 +1043,10 @@ mod tests {
             (delta.current_tree.clone(), head.trim().to_owned()),
         )]);
         capture
-            .handle(ReviewerRequest::RecordReviewed { trees })
+            .handle(ReviewerRequest::RecordReviewed {
+                trees,
+                stacked: Default::default(),
+            })
             .await
             .unwrap();
         assert_eq!(
@@ -1022,6 +1063,7 @@ mod tests {
         std::fs::write(repository.join("tracked.rs"), "dirty\n").unwrap();
         let error = capture
             .handle(ReviewerRequest::CaptureDelta {
+                default_base: false,
                 repositories: None,
                 baselines: Default::default(),
                 scope: CaptureScope::PushableCommits,
@@ -1033,11 +1075,239 @@ mod tests {
         assert!(error.contains("tracked.rs"));
     }
 
+    #[tokio::test]
+    async fn stacked_capture_and_receipts_keep_their_scope() {
+        use crate::test_support::git;
+        use mj_core::relay::CaptureScope;
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("repo");
+        std::fs::create_dir(&root).unwrap();
+        git(&root, &["init", "-q", "-b", "main"]);
+        git(&root, &["config", "user.name", "Test"]);
+        git(&root, &["config", "user.email", "test@example.invalid"]);
+        std::fs::write(root.join("a"), "base").unwrap();
+        git(&root, &["add", "a"]);
+        git(&root, &["commit", "-qm", "base"]);
+        let base = git(&root, &["rev-parse", "HEAD"]);
+        git(
+            &root,
+            &["remote", "add", "origin", "https://example.invalid/repo"],
+        );
+        git(&root, &["update-ref", "refs/remotes/origin/main", &base]);
+        git(
+            &root,
+            &[
+                "symbolic-ref",
+                "refs/remotes/origin/HEAD",
+                "refs/remotes/origin/main",
+            ],
+        );
+        git(&root, &["checkout", "-qb", "prerequisite"]);
+        std::fs::write(root.join("a"), "prerequisite").unwrap();
+        git(&root, &["commit", "-qam", "prerequisite"]);
+        let prerequisite = git(&root, &["rev-parse", "HEAD"]);
+        git(
+            &root,
+            &[
+                "update-ref",
+                "refs/remotes/origin/prerequisite",
+                &prerequisite,
+            ],
+        );
+        git(&root, &["checkout", "-qb", "feature"]);
+        mj_worker_review::capture::ensure_session_start_head(
+            &mj_checkpoint::archive::SystemGit,
+            &root,
+            "stacked-test",
+        )
+        .unwrap();
+        std::fs::write(root.join("a"), "feature").unwrap();
+        git(&root, &["commit", "-qam", "feature"]);
+        let head = git(&root, &["rev-parse", "HEAD"]);
+        let worker = temp.path().join("worker");
+        std::fs::create_dir(&worker).unwrap();
+        let capture = Arc::new(ReviewCapture {
+            session_id: "stacked-test".into(),
+            cwd: root.clone(),
+            additional_directories: vec![],
+            primary_relay: Arc::new(RelayCell::new(
+                DurableRelay::open(&worker, "stacked-test", "1.0.0").unwrap(),
+            )),
+            operation: tokio::sync::Mutex::new(()),
+        });
+        let mut tree = String::new();
+        let mut remote_id = String::new();
+        for (default_base, expected, stacked) in [
+            (false, prerequisite.trim(), true),
+            (true, base.trim(), false),
+        ] {
+            let result = capture
+                .handle(ReviewerRequest::CaptureDelta {
+                    repositories: None,
+                    baselines: Default::default(),
+                    scope: CaptureScope::PushableCommits,
+                    default_base,
+                })
+                .await
+                .unwrap();
+            let RelayResponseBody::Ok {
+                payload: RelayResponsePayload::ReviewDelta { repositories },
+            } = result
+            else {
+                panic!("missing capture")
+            };
+            assert_eq!(repositories[0].base_commit.as_deref(), Some(expected));
+            assert_eq!(repositories[0].stacked.is_some(), stacked);
+            if let Some(id) = &repositories[0].stacked {
+                remote_id = id.clone();
+            }
+            tree = repositories[0].current_tree.clone();
+        }
+        let trees = std::collections::BTreeMap::from([(
+            root.clone(),
+            (tree.clone(), head.trim().to_owned()),
+        )]);
+        let stacked = std::collections::BTreeMap::from([(root.clone(), remote_id.clone())]);
+        capture
+            .handle(ReviewerRequest::RecordReviewed {
+                trees: trees.clone(),
+                stacked: stacked.clone(),
+            })
+            .await
+            .unwrap();
+        capture
+            .handle(ReviewerRequest::RecordOverridden { trees, stacked })
+            .await
+            .unwrap();
+        for tier in ["reviewed-stacked", "overridden-stacked"] {
+            assert_eq!(
+                git(
+                    &root,
+                    &["rev-parse", &format!("refs/mj/{tier}/{remote_id}/{tree}")]
+                )
+                .trim(),
+                head.trim()
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn legacy_relay_capture_of_stacked_branch_uses_default_base() {
+        use crate::test_support::git;
+        use mj_core::relay::CaptureScope;
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("repo");
+        std::fs::create_dir(&root).unwrap();
+        git(&root, &["init", "-q", "-b", "main"]);
+        git(&root, &["config", "user.name", "Test"]);
+        git(&root, &["config", "user.email", "test@example.invalid"]);
+        std::fs::write(root.join("base"), "base").unwrap();
+        git(&root, &["add", "base"]);
+        git(&root, &["commit", "-qm", "base"]);
+        let base = git(&root, &["rev-parse", "HEAD"]);
+        git(
+            &root,
+            &["remote", "add", "origin", "https://example.invalid/repo"],
+        );
+        git(&root, &["update-ref", "refs/remotes/origin/main", &base]);
+        git(
+            &root,
+            &[
+                "symbolic-ref",
+                "refs/remotes/origin/HEAD",
+                "refs/remotes/origin/main",
+            ],
+        );
+        git(&root, &["checkout", "-qb", "prerequisite"]);
+        std::fs::write(root.join("prerequisite"), "upstream feature").unwrap();
+        git(&root, &["add", "prerequisite"]);
+        git(&root, &["commit", "-qm", "prerequisite"]);
+        let prerequisite = git(&root, &["rev-parse", "HEAD"]);
+        git(
+            &root,
+            &[
+                "update-ref",
+                "refs/remotes/origin/prerequisite",
+                &prerequisite,
+            ],
+        );
+        git(&root, &["checkout", "-qb", "feature"]);
+        mj_worker_review::capture::ensure_session_start_head(
+            &mj_checkpoint::archive::SystemGit,
+            &root,
+            "legacy-capture",
+        )
+        .unwrap();
+        std::fs::write(root.join("child"), "feature").unwrap();
+        git(&root, &["add", "child"]);
+        git(&root, &["commit", "-qm", "feature"]);
+        let worker = temp.path().join("worker");
+        std::fs::create_dir(&worker).unwrap();
+        let capture = Arc::new(ReviewCapture {
+            session_id: "legacy-capture".into(),
+            cwd: root,
+            additional_directories: vec![],
+            primary_relay: Arc::new(RelayCell::new(
+                DurableRelay::open(&worker, "legacy-capture", "1.0.0").unwrap(),
+            )),
+            operation: tokio::sync::Mutex::new(()),
+        });
+        for (version, expected, stacked) in [
+            (
+                mj_core::relay::RELAY_STACKED_REVIEW_PROTOCOL - 1,
+                base.trim(),
+                false,
+            ),
+            (
+                mj_core::relay::RELAY_STACKED_REVIEW_PROTOCOL,
+                prerequisite.trim(),
+                true,
+            ),
+        ] {
+            let envelope = RelayRequestEnvelope {
+                request_id: "capture".into(),
+                protocol_version: version,
+                request: RelayRequest::Reviewer {
+                    role: None,
+                    request: ReviewerRequest::CaptureDelta {
+                        repositories: None,
+                        baselines: Default::default(),
+                        scope: CaptureScope::PushableCommits,
+                        default_base: false,
+                    },
+                },
+            };
+            let response = super::super::unix::requests::review_capture_response(
+                envelope,
+                Some(capture.clone()),
+            )
+            .await;
+            let RelayResponseBody::Ok {
+                payload: RelayResponsePayload::ReviewDelta { repositories },
+            } = response.body
+            else {
+                panic!("capture failed: {:?}", response.body);
+            };
+            let delta = &repositories[0];
+            assert_eq!(delta.base_commit.as_deref(), Some(expected));
+            assert_eq!(delta.stacked.is_some(), stacked);
+            assert_eq!(
+                serde_json::to_value(delta)
+                    .unwrap()
+                    .get("stacked")
+                    .is_some(),
+                stacked
+            );
+            assert_eq!(delta.patch.contains("upstream feature"), !stacked);
+        }
+    }
+
     #[test]
     fn a_review_capture_needs_the_protocol_that_introduced_it() {
         let request = RelayRequest::Reviewer {
             role: None,
             request: ReviewerRequest::CaptureDelta {
+                default_base: false,
                 repositories: None,
                 scope: Default::default(),
                 baselines: Default::default(),
@@ -1059,6 +1329,7 @@ mod tests {
             request: RelayRequest::Reviewer {
                 role: None,
                 request: ReviewerRequest::CaptureDelta {
+                    default_base: false,
                     repositories: None,
                     scope: Default::default(),
                     baselines: Default::default(),

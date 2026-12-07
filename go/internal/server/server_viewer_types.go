@@ -1,7 +1,16 @@
-// Port of mj-server/src/server/viewer_types.rs (only the types the API
-// session and review views carry so far).
+// Port of mj-server/src/server/viewer_types.rs.
 
 package server
+
+import (
+	"iter"
+	"sync/atomic"
+
+	"github.com/BrokkAi/mjolnir/go/internal/client"
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
+	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
+)
 
 // LaunchingState is the state a session shows while it launches.
 const LaunchingState = "launching"
@@ -118,4 +127,737 @@ type ViewerReviewVerdict struct {
 	Kind string `json:"kind"`
 	// Text is the findings, or the failure's reason.
 	Text string `json:"text"`
+}
+
+// Rust keeps two thread-local counters that tests read through
+// take_viewer_row_visits and take_viewer_session_scan_visits. Go counts on
+// process-wide atomics, which the tests that use them reset first.
+var (
+	viewerRowVisits         atomic.Int64
+	viewerSessionScanVisits atomic.Int64
+)
+
+// TakeViewerRowVisits reads and resets the number of session rows the
+// projection visited (test hook, `#[doc(hidden)]`).
+func TakeViewerRowVisits() int {
+	return int(viewerRowVisits.Swap(0))
+}
+
+// takeViewerSessionScanVisits is Rust's `#[cfg(test)]` counter of full
+// session scans.
+func takeViewerSessionScanVisits() int {
+	return int(viewerSessionScanVisits.Swap(0))
+}
+
+// ViewerSnapshot is the public projection of controller state, redacted for
+// a browser. Rust: deny_unknown_fields.
+type ViewerSnapshot struct {
+	OperatorAway        bool                                                  `json:"operator_away" serde:"default"`
+	AutoAfkMinutes      uint32                                                `json:"auto_afk_minutes" serde:"default"`
+	ProfileCapabilities core.SharedSnapshot[core.ProfileCapabilitiesSnapshot] `json:"profile_capabilities" serde:"default"`
+	// LastSubagentPolicies is read through `core.DeserializePolicyMap` and
+	// also accepts the older member name `last_subagent_policy`.
+	LastSubagentPolicies    map[string]core.SubagentPolicy `json:"last_subagent_policies" serde:"default"`
+	LastOracleChoices       map[string]bool                `json:"last_oracle_choices,omitempty" serde:"default"`
+	OracleConfigured        bool                           `json:"oracle_configured" serde:"default"`
+	OrchestratorsConfigured bool                           `json:"orchestrators_configured" serde:"default"`
+	PrimaryConfigured       bool                           `json:"primary_configured" serde:"default"`
+	SubagentsConfigured     bool                           `json:"subagents_configured" serde:"default"`
+	Revision                uint64                         `json:"revision"`
+	GeneratedAt             string                         `json:"generated_at"`
+	// ServerTimeMs is Unix time in milliseconds, refreshed when serving the
+	// projection. Clients use this as the clock for live activity cards.
+	ServerTimeMs int64 `json:"server_time_ms" serde:"default"`
+	// ServerVersion is the controller build serving this viewer, so a browser
+	// or the desktop window can name the Mjolnir it is talking to. Absent
+	// from a snapshot written by an older controller.
+	ServerVersion string            `json:"server_version,omitempty" serde:"default"`
+	Workspaces    []ViewerWorkspace `json:"workspaces,omitempty" serde:"default"`
+	Sessions      ViewerSessions    `json:"sessions"`
+	// RetiredSessionIDs are controller-private IDs that can still be
+	// destroyed through the API (`#[serde(skip)]`).
+	RetiredSessionIDs core.SharedSnapshot[map[string]struct{}] `json:"-"`
+	Profiles          []ViewerProfile                          `json:"profiles"`
+	// DisabledProfileIDs are configured profiles left out of Profiles
+	// because they are disabled. Pickers never offer them, but a request that
+	// names one explicitly may use it. Controller-private: never sent to
+	// clients (`#[serde(skip)]`).
+	DisabledProfileIDs      map[string]struct{}       `json:"-"`
+	Targets                 []ViewerTarget            `json:"targets"`
+	TargetAvailabilityNotes []client.AvailabilityNote `json:"target_availability_notes,omitempty" serde:"default"`
+	Bundles                 []ViewerBundle            `json:"bundles"`
+	// ReviewConfig is the bounded part of `[review]` needed to report whether
+	// review is armed. Reviewer model and effort remain controller-private.
+	ReviewConfig ViewerReviewConfig `json:"review_config" serde:"default"`
+	// Capacity has one entry per host or fleet that can be probed. Empty until
+	// the phone server's capacity poller has published a reading.
+	Capacity []ViewerTargetCapacity `json:"capacity,omitempty" serde:"default"`
+	// LaunchFailures are recent failed launches, independent of provisional
+	// session rollback.
+	LaunchFailures []ViewerLaunchFailure `json:"launch_failures,omitempty" serde:"default"`
+	// Notices are safe background notices, retained even after a session is
+	// destroyed.
+	Notices []client.RuntimeNotice `json:"notices,omitempty" serde:"default"`
+}
+
+// ViewerSessions is the public wire shape of the session rows: an array in
+// the JSON (serde `from = "Vec<ViewerSession>", into = "Vec<ViewerSession>"`),
+// shared rows in process. The rows are keyed by id.
+type ViewerSessions struct {
+	Rows core.SnapshotMap[string, ViewerSession]
+}
+
+// Get is the session with this id.
+func (s ViewerSessions) Get(id string) (*ViewerSession, bool) {
+	panic("unported: mj-server/src/server/viewer_types.rs ViewerSessions::get")
+}
+
+// getShared is the shared row for this id.
+func (s ViewerSessions) getShared(id string) *ViewerSession {
+	panic("unported: mj-server/src/server/viewer_types.rs ViewerSessions::get_shared")
+}
+
+// Iter walks the rows in id order.
+func (s ViewerSessions) Iter() iter.Seq[*ViewerSession] {
+	panic("unported: mj-server/src/server/viewer_types.rs ViewerSessions::iter")
+}
+
+func (s ViewerSessions) Len() int {
+	panic("unported: mj-server/src/server/viewer_types.rs ViewerSessions::len")
+}
+
+func (s ViewerSessions) IsEmpty() bool {
+	panic("unported: mj-server/src/server/viewer_types.rs ViewerSessions::is_empty")
+}
+
+// Push adds or replaces the row with this session's id.
+func (s *ViewerSessions) Push(session ViewerSession) {
+	panic("unported: mj-server/src/server/viewer_types.rs ViewerSessions::push")
+}
+
+// ViewerSessionsFromRows is `From<Vec<ViewerSession>>` and FromIterator.
+func ViewerSessionsFromRows(rows []ViewerSession) ViewerSessions {
+	panic("unported: mj-server/src/server/viewer_types.rs ViewerSessions::from")
+}
+
+// IntoRows is `From<ViewerSessions> for Vec<ViewerSession>`: the rows in id
+// order.
+func (s ViewerSessions) IntoRows() []ViewerSession {
+	panic("unported: mj-server/src/server/viewer_types.rs ViewerSessions::into_vec")
+}
+
+// MarshalJSON writes the array form.
+func (s ViewerSessions) MarshalJSON() ([]byte, error) {
+	panic("unported: mj-server/src/server/viewer_types.rs ViewerSessions::serialize")
+}
+
+// UnmarshalJSON reads the array form.
+func (s *ViewerSessions) UnmarshalJSON(data []byte) error {
+	panic("unported: mj-server/src/server/viewer_types.rs ViewerSessions::deserialize")
+}
+
+// ViewerChildren is each parent's direct children with their durable kind, so
+// the projection can tell reviewers from workers without loading the child
+// records.
+type ViewerChildren = core.SnapshotMap[string, core.SnapshotMap[string, core.SubagentKind]]
+
+// ViewerLaunchFailure carries the launch failure's reason so a client can
+// show why a session never came up. The reason is the provisioning error
+// chain, the same text the session's `last_error` already publishes through
+// `mj events`; it is not the full local diagnostic file, which can hold
+// credentials.
+type ViewerLaunchFailure struct {
+	// ID identifies the notice itself, so the browser can dismiss one. It is
+	// not a session id.
+	ID          string `json:"id"`
+	WorkspaceID string `json:"workspace_id"`
+	// SessionID is the session the failed launch was for, when one had been
+	// published. Absent when the launch failed before any session record
+	// existed.
+	SessionID *string `json:"session_id,omitempty" serde:"default"`
+	// Error is why the launch failed, when the action recorded a reason.
+	Error *string `json:"error,omitempty" serde:"default"`
+}
+
+// ViewerSnapshotFromConfigState builds the public projection. In particular,
+// this never copies profile homes/environment, SSH hosts/keys, container
+// environment, AWS details, concrete resource locators, native session IDs,
+// or raw error strings.
+func ViewerSnapshotFromConfigState(config *core.Config, state *core.StateState, revision uint64) ViewerSnapshot {
+	panic("unported: mj-server/src/server/viewer_types.rs ViewerSnapshot::from_config_state")
+}
+
+// ViewerSnapshotFromConfigRecords is ViewerSnapshotFromConfigState over an
+// explicit record iterator; failedLaunchRetries is nil when unknown.
+func ViewerSnapshotFromConfigRecords(
+	config *core.Config,
+	state *core.StateState,
+	revision uint64,
+	records iter.Seq[*core.SessionRecord],
+	children ViewerChildren,
+	failedLaunchRetries map[string]struct{},
+) ViewerSnapshot {
+	panic("unported: mj-server/src/server/viewer_types.rs ViewerSnapshot::from_config_records")
+}
+
+// projectKey is a stable, opaque grouping key for a project.
+//
+// The controller's own project identity is a bundle, filesystem path, or Git
+// remote, and this projection publishes neither. A digest groups exactly as
+// well and says nothing: two sessions in the same project share a key, and a
+// key on its own reveals no source.
+func projectKey(identity string) string {
+	panic("unported: mj-server/src/server/viewer_types.rs project_key")
+}
+
+func resumeSourceAvailable(state string, hasCheckpoint, retainedTarget, failedLaunchRetry bool) bool {
+	panic("unported: mj-server/src/server/viewer_types.rs resume_source_available")
+}
+
+// HasResumeSource: recorded repair/restore candidates; the environment owner
+// proves existence.
+func (s *ViewerSession) HasResumeSource() bool {
+	panic("unported: mj-server/src/server/viewer_types.rs ViewerSession::has_resume_source")
+}
+
+// ApiActivity is one interpretation for both current-state persistence and
+// live API delivery.
+func (s *ViewerSession) ApiActivity() core.ApiActivityState {
+	panic("unported: mj-server/src/server/viewer_types.rs ViewerSession::api_activity")
+}
+
+// ViewerSession is one session in the public projection. Rust:
+// deny_unknown_fields. Members that are private to the daemon are
+// `#[serde(skip)]` (`json:"-"`).
+type ViewerSession struct {
+	Attention             core.SessionAttention      `json:"attention" serde:"default"`
+	UnreadFrontier        *uint64                    `json:"unread_frontier,omitempty" serde:"default"`
+	NotificationDismissal core.NotificationDismissal `json:"notification_dismissal" serde:"default"`
+	NotificationCard      *client.NotificationCard   `json:"notification_card" serde:"default"`
+	FormHolder            *string                    `json:"form_holder,omitempty" serde:"default"`
+	// NotificationsIgnored: the session raises no notifications; its
+	// attention still renders.
+	NotificationsIgnored bool `json:"notifications_ignored,omitempty" serde:"default"`
+	// Oracle defaults to true when absent (`oracle_default_enabled`).
+	Oracle        bool                 `json:"oracle" serde:"default"`
+	OracleChoice  *core.SubagentChoice `json:"oracle_choice,omitempty" serde:"default"`
+	ReviewTrigger core.ReviewTrigger   `json:"review_trigger" serde:"default"`
+	ReviewCount   int                  `json:"review_count" serde:"default"`
+	// ReviewUnavailable is why review cannot run for this session, when it
+	// cannot.
+	ReviewUnavailable *string `json:"review_unavailable,omitempty" serde:"default"`
+	// ContainerUpgradeSupported is the daemon's creation-settings comparison,
+	// also used by Restart itself.
+	ContainerUpgradeSupported bool `json:"container_upgrade_supported,omitempty" serde:"default"`
+	// isSubagentSession is the in-process identity used by `mj sessions`;
+	// deliberately not part of the viewer or API JSON contract.
+	isSubagentSession       bool `json:"-"`
+	owningChildrenToSuspend int  `json:"-"`
+	// SupportsOpenRequest is whether the session's worker keeps a persistent
+	// open request (relay protocol 64 and later). In-process only, like
+	// isSubagentSession: the notification message rule needs it, the JSON
+	// contract does not.
+	SupportsOpenRequest bool `json:"-"`
+	// RelayState is session-detail diagnostics from the same observation as
+	// IsIdle.
+	RelayState *RelayState         `json:"-"`
+	Subagents  core.SubagentPolicy `json:"subagents" serde:"default"`
+	// At is the commit the workspace started checked out at, when one was
+	// named.
+	At *string `json:"at,omitempty" serde:"default"`
+	// Branch is the branch created at At, or the existing branch checked out
+	// without it.
+	Branch *string `json:"branch,omitempty" serde:"default"`
+	// Base is the diff base the session was started with; At unless another
+	// was named.
+	Base *string `json:"base,omitempty" serde:"default"`
+	// NoLaterHistory is whether the workspace started with At, Base and their
+	// ancestors only, as StartSessionRequest.NoLaterHistory asked.
+	NoLaterHistory               bool                             `json:"no_later_history,omitempty" serde:"default"`
+	TargetedTurnControlSupported bool                             `json:"targeted_turn_control_supported" serde:"default"`
+	TurnControls                 *core.TurnControls               `json:"turn_controls,omitempty" serde:"default"`
+	NativeSubagents              []core.NativeAgent               `json:"native_subagents,omitempty" serde:"default"`
+	NativeSubagentAttention      map[string]core.SessionAttention `json:"native_subagent_attention,omitempty" serde:"default"`
+	Steering                     *core.SteeringOperation          `json:"steering,omitempty" serde:"default"`
+	ActivePromptID               *string                          `json:"active_prompt_id,omitempty" serde:"default"`
+	CancellingPromptID           *string                          `json:"cancelling_prompt_id,omitempty" serde:"default"`
+	CapacityRetry                *core.CapacityRetry              `json:"capacity_retry,omitempty" serde:"default"`
+	RetryAssessmentPending       bool                             `json:"retry_assessment_pending" serde:"default"`
+	QuotaRecovery                *core.QuotaRecovery              `json:"quota_recovery,omitempty" serde:"default"`
+	ID                           string                           `json:"id"`
+	PublicationState             *core.PublicationState           `json:"publication_state,omitempty" serde:"default"`
+	ManagedCheckoutKind          *core.ManagedCheckoutKind        `json:"managed_checkout_kind,omitempty" serde:"default"`
+	WorkspaceID                  string                           `json:"workspace_id,omitempty" serde:"default"`
+	Title                        string                           `json:"title"`
+	// GivenTitle is the name a person or the harness gave the session, which
+	// a rename prompt starts from. Absent while the listed Title is only the
+	// title the session was created with.
+	GivenTitle *string `json:"given_title,omitempty" serde:"default"`
+	// SubagentParentID is the parent ownership for a borrowed-target child
+	// session.
+	SubagentParentID *string `json:"subagent_parent_id,omitempty" serde:"default"`
+	// SubagentTaskName is the stable task label chosen by the parent when it
+	// spawned this child.
+	SubagentTaskName *string `json:"subagent_task_name,omitempty" serde:"default"`
+	// SubagentOrchestrator is whether this child is a depth-1 orchestrator
+	// that may delegate to its own workers.
+	SubagentOrchestrator bool `json:"subagent_orchestrator,omitempty" serde:"default"`
+	// SubagentSessionIDs are the direct children of this parent, workers and
+	// reviewers alike. Children are deliberately never nested.
+	SubagentSessionIDs []string `json:"subagent_session_ids,omitempty" serde:"default"`
+	// ReviewerSessionIDs are the children in SubagentSessionIDs that are
+	// reviewers. The rest are workers, so a client lists each kind from this
+	// one field.
+	ReviewerSessionIDs []string `json:"reviewer_session_ids,omitempty" serde:"default"`
+	HarnessKind        string   `json:"harness_kind"`
+	ProfileID          string   `json:"profile_id"`
+	BundleID           string   `json:"bundle_id"`
+	TargetID           string   `json:"target_id"`
+	State              string   `json:"state"`
+	// Active is `SessionState::is_active`: the one definition of an open
+	// session, which the terminal also uses for its reviewer count.
+	Active    bool   `json:"active" serde:"default"`
+	CreatedAt string `json:"created_at"`
+	UpdatedAt string `json:"updated_at"`
+	HasError  bool   `json:"has_error"`
+	// HasCheckpoint is whether an archive is available when the environment
+	// is absent.
+	HasCheckpoint     bool `json:"has_checkpoint" serde:"default"`
+	FailedLaunchRetry bool `json:"failed_launch_retry,omitempty" serde:"default"`
+	// RetainedTarget is internal placement evidence for API admission;
+	// existence is probed by Resume (`#[serde(skip)]`).
+	RetainedTarget bool `json:"-"`
+	// ConfigurationIssue is public identifiers and repair guidance only; never
+	// raw runtime errors.
+	ConfigurationIssue *string `json:"configuration_issue,omitempty" serde:"default"`
+	// LaunchError is why a launch failed, for a session that ended in the
+	// error state. This is the same provisioning error text `last_error`
+	// already publishes through `mj events`, surfaced here so `mj
+	// sessions`/`mj wait` can show the reason instead of a bare "failed to
+	// launch".
+	LaunchError *string `json:"launch_error,omitempty" serde:"default"`
+	// StorageProblem is "disk full: precision-3260 has 0 B free on / ..."
+	// while the disk this session's target writes to is full. The daemon's
+	// storage owner decides; automatic recovery waits on the same fact.
+	StorageProblem   *string                `json:"storage_problem,omitempty" serde:"default"`
+	Preview          []string               `json:"preview,omitempty" serde:"default"`
+	QueuedPrompts    []ViewerQueuedPrompt   `json:"queued_prompts,omitempty" serde:"default"`
+	ActiveUserShells []ViewerUserShell      `json:"active_user_shells,omitempty" serde:"default"`
+	BackgroundTasks  []ViewerBackgroundTask `json:"background_tasks,omitempty" serde:"default"`
+	// PendingElicitations are the form questions the session is blocked on,
+	// published so a phone can answer them. These are the agent's own
+	// questions, already visible in the transcript, so they travel whole
+	// rather than redacted.
+	PendingElicitations   []core.ElicitationRequest `json:"pending_elicitations,omitempty" serde:"default"`
+	ConversationAvailable bool                      `json:"conversation_available"`
+	// PromptImagesSupported is whether this session's agent advertised support
+	// for image content in prompts. The viewer offers the image controls only
+	// when it did, and the server refuses images for a session that did not.
+	PromptImagesSupported bool `json:"prompt_images_supported" serde:"default"`
+	// IncompatibleResumeTargets are the target ids this session cannot resume
+	// on. Only the ids travel: the controller's reasons name project paths
+	// and SSH hosts, which this projection deliberately keeps on the
+	// controller.
+	//
+	// Retained beside CompatibleResumeTargets so a viewer cached from before
+	// that field existed keeps working through a deployment.
+	IncompatibleResumeTargets []string `json:"incompatible_resume_targets,omitempty" serde:"default"`
+	// ResumeRefusals is the controller's reason for each id in
+	// IncompatibleResumeTargets. It names project paths and SSH hosts, so it
+	// is never serialized: only in-process validation reads it, to tell the
+	// caller why a resume or move was refused.
+	ResumeRefusals map[string]string `json:"-"`
+	// CompatibleResumeTargets are the target ids this session can resume on, so
+	// the browser never has to subtract one set from another to find out.
+	CompatibleResumeTargets []string `json:"compatible_resume_targets,omitempty" serde:"default"`
+	// ProjectLabel is the canonical short source label for this session: a
+	// bundle name, path leaf, or repository name, never a source path itself.
+	ProjectLabel string `json:"project_label,omitempty" serde:"default"`
+	// ProjectKey is a stable key for grouping sessions by project. The
+	// controller's own source identity stays private, so what travels is a
+	// digest of it: enough to group by, and nothing to read.
+	ProjectKey string `json:"project_key,omitempty" serde:"default"`
+	// DisplayLocation is the configured target's human-facing project
+	// location. This is the same target projection the terminal uses while a
+	// session is running.
+	DisplayLocation string `json:"display_location" serde:"default"`
+	// AdditionalMounts are the extra directories attached to this session's
+	// container, in the same persisted shape the terminal's container dialog
+	// edits.
+	AdditionalMounts   []core.AdditionalMount                 `json:"additional_mounts,omitempty" serde:"default"`
+	ResourceAllocation *core.SessionResourceAllocation        `json:"resource_allocation,omitempty" serde:"default"`
+	Lifecycle          sessionruntime.ViewerLifecycleCategory `json:"lifecycle"`
+	// Transitioning: a lifecycle transition temporarily owns this session's
+	// conversation. This remains separate from the coarse lifecycle category
+	// so Move can hide the old transcript while its durable record is still
+	// `Running`.
+	Transitioning bool                  `json:"transitioning" serde:"default"`
+	Verdict       client.SessionVerdict `json:"verdict" serde:"default"`
+	// LatestEventOrdinal is how far the controller's projection of this
+	// session has advanced. A phone compares it against its own read frontier
+	// to know what is unread, without fetching a transcript to find out.
+	LatestEventOrdinal uint64 `json:"latest_event_ordinal" serde:"default"`
+	// LastActivityAtMs is the durable relay receipt watermark from the
+	// materialized projection. It remains absent when the background snapshot
+	// pipeline has not yet delivered a projection for this session.
+	LastActivityAtMs *int64 `json:"last_activity_at_ms,omitempty" serde:"default"`
+	// LastMessageAtMs is when the newest top-level user or agent message in
+	// the browser transcript was recorded, in epoch milliseconds. Tool calls
+	// and status lines do not move it. Absent when the transcript holds no
+	// such message with a recording time.
+	LastMessageAtMs *int64 `json:"last_message_at_ms,omitempty" serde:"default"`
+	// ActivityDetails is the structured live activity, absent when no
+	// operational relay snapshot is available for this session.
+	ActivityDetails *ViewerActivityDetails `json:"activity_details,omitempty" serde:"default"`
+	Operation       *ViewerOperation       `json:"operation,omitempty" serde:"default"`
+	// MoveRecovery is the safe recovery choices for a failed or cancelled
+	// Move. Diagnostics and checkpoint paths remain on the controller; this
+	// contains only the settings a person may choose again.
+	MoveRecovery *sessiontypes.ViewerMoveRecovery `json:"move_recovery,omitempty" serde:"default"`
+	ChatPhase    ViewerChatPhase                  `json:"chat_phase" serde:"default"`
+	// IsIdle is: known live activity is idle: no foreground turn, tool, or
+	// background work. Missing operational state must not be presented as
+	// confirmed idle.
+	IsIdle bool `json:"is_idle" serde:"default"`
+	// ActivityState is what this session is doing, in the shared vocabulary
+	// every part of Mjolnir now uses. Richer than ChatPhase, which has only
+	// four values and must keep them: this can also say that the daemon cannot
+	// see the worker and report what was last known about it.
+	ActivityState *core.ActivityState `json:"activity_state,omitempty" serde:"default"`
+	// QuestionMessage is the transcript entry containing the current
+	// unanswered question.
+	QuestionMessage *string `json:"question_message,omitempty" serde:"default"`
+	// Activity is what this session is doing, in the words the dashboard row
+	// uses: `Turn 43m36s  Step 12s`, `BG 43m36s`, or `[idle]`.
+	Activity string `json:"activity,omitempty" serde:"default"`
+	// ConfigOptions are the settings the harness advertised, with the values
+	// it accepts.
+	ConfigOptions        []ViewerConfigOption       `json:"config_options,omitempty" serde:"default"`
+	ExecutionEnforcement *core.ExecutionEnforcement `json:"-"`
+	PolicyConfigKeys     []string                   `json:"policy_config_keys,omitempty" serde:"default"`
+	// PlanModeActive is whether plan mode is on, or nil when this harness has
+	// no plan mode.
+	PlanModeActive *bool `json:"plan_mode_active,omitempty" serde:"default"`
+	// TurnReview is the review the daemon is running for this session, if
+	// any. A phone shows its status as the daemon delivers the verdict
+	// automatically.
+	TurnReview *ViewerTurnReview `json:"turn_review,omitempty" serde:"default"`
+	// AvailableCommands are the Mjolnir commands this session accepts,
+	// published rather than hardcoded in the browser: a command list kept in
+	// two places is a command list that drifts, which is how `/review` went
+	// missing from the phone.
+	AvailableCommands []ViewerMjCommand         `json:"available_commands,omitempty" serde:"default"`
+	Capabilities      ViewerSessionCapabilities `json:"capabilities"`
+}
+
+func oracleDefaultEnabled() bool { return true }
+
+// SetProjectSource applies a resolved controller source while keeping paths
+// and remotes out of the public projection.
+func (s *ViewerSession) SetProjectSource(source *core.ProjectSourceIdentity) {
+	panic("unported: mj-server/src/server/viewer_types.rs ViewerSession::set_project_source")
+}
+
+// One wire representation for the UI and native API activity facts.
+type (
+	ViewerActivityDetails = core.ApiActivityDetails
+	ViewerActivityKind    = core.ApiActivityKind
+)
+
+// ViewerMjCommand is one Mjolnir command a phone may offer for this session.
+// Rust: deny_unknown_fields.
+type ViewerMjCommand struct {
+	Name        string `json:"name"`
+	Description string `json:"description"`
+	// Source is whether Mjolnir handles this command locally or forwards it
+	// to the active agent.
+	Source ViewerCommandSource `json:"source"`
+	// Argument is what the argument is called, when the command takes one.
+	Argument *string `json:"argument,omitempty" serde:"default"`
+}
+
+// ViewerCommandSource is where a command runs (snake_case).
+type ViewerCommandSource string
+
+const (
+	ViewerCommandSourceMj    ViewerCommandSource = "mj"
+	ViewerCommandSourceAgent ViewerCommandSource = "agent"
+)
+
+// ViewerReviewConfig is the public review configuration: exactly what
+// `/review status` needs. Rust: deny_unknown_fields.
+type ViewerReviewConfig struct {
+	Trigger   core.ReviewTrigger    `json:"trigger"`
+	Reviewers []core.SubagentChoice `json:"reviewers" serde:"default"`
+}
+
+// ViewerTurnReviewFromRuntime is the phone's view of one review the daemon is
+// running.
+func ViewerTurnReviewFromRuntime(review *client.RuntimeReviewView) ViewerTurnReview {
+	panic("unported: mj-server/src/server/viewer_types.rs ViewerTurnReview::from_runtime")
+}
+
+// ViewerWorkspace is one workspace in the projection. Rust:
+// deny_unknown_fields.
+type ViewerWorkspace struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+	// LastOpenedAt: workspaces arrive in name order; the viewer opens the most
+	// recently opened one when the route names none.
+	LastOpenedAt string `json:"last_opened_at"`
+}
+
+// ViewerQueuedPrompt is one queued prompt. Rust: deny_unknown_fields.
+type ViewerQueuedPrompt struct {
+	ID string `json:"id"`
+	// Kind is omitted when it is the prompt kind (`QueuedCommandKind::is_prompt`).
+	Kind      core.QueuedCommandKind `json:"kind,omitempty" serde:"default"`
+	Text      string                 `json:"text"`
+	CreatedAt string                 `json:"created_at"`
+}
+
+// ViewerUserShell is one running user shell. Rust: deny_unknown_fields.
+type ViewerUserShell struct {
+	ID          string `json:"id"`
+	Command     string `json:"command"`
+	StartedAtMs *int64 `json:"started_at_ms"`
+}
+
+// ViewerProfile is one profile. Rust: deny_unknown_fields.
+type ViewerProfile struct {
+	ID              string                     `json:"id"`
+	Availability    client.AvailabilityVerdict `json:"availability" serde:"default"`
+	CapabilitiesKey string                     `json:"capabilities_key" serde:"default"`
+	HarnessKind     string                     `json:"harness_kind"`
+	// QuotaPools: rows exist before the first reading and survive a failed
+	// quota probe.
+	QuotaPools []string     `json:"quota_pools,omitempty" serde:"default"`
+	Quota      *ViewerQuota `json:"quota,omitempty" serde:"default"`
+}
+
+// ViewerQuotaWindow is one usage window a harness reports, such as a weekly or
+// five-hour limit.
+//
+// PercentUsed is the figure a person acts on, so it travels as a number rather
+// than inside a sentence. The controller computes headroom; this is its
+// complement, because a bar fills as a limit is consumed. Rust:
+// deny_unknown_fields.
+type ViewerQuotaWindow struct {
+	Label string `json:"label"`
+	// Pool is the independent model pool, displayed as a separate row for the
+	// profile.
+	Pool                 *string                    `json:"pool,omitempty" serde:"default"`
+	ResetsAtEpochSeconds *int64                     `json:"resets_at_epoch_seconds,omitempty" serde:"default"`
+	ResetCountdownStyle  client.ResetCountdownStyle `json:"reset_countdown_style" serde:"default"`
+	BankedResets         *uint64                    `json:"banked_resets,omitempty" serde:"default"`
+	PercentUsed          *uint8                     `json:"percent_used,omitempty" serde:"default"`
+	// FableRemainingPercent is Claude's remaining Fable allowance, attached
+	// only to the master weekly window so surfaces can show both readings
+	// without another meter.
+	FableRemainingPercent *uint8  `json:"fable_remaining_percent,omitempty" serde:"default"`
+	ResetsAt              *string `json:"resets_at,omitempty" serde:"default"`
+	// ProjectsExhaustionBeforeReset is whether this window is on course to run
+	// out before it resets. The controller already computes this; a phone
+	// should not have to.
+	ProjectsExhaustionBeforeReset bool `json:"projects_exhaustion_before_reset"`
+}
+
+// ViewerQuota is a profile's quota reading. Rust: deny_unknown_fields.
+type ViewerQuota struct {
+	// Summary is the one-line rendering, kept so a viewer cached from before
+	// the structured windows existed keeps working. The Quota page renders
+	// Windows.
+	Summary  string              `json:"summary"`
+	Windows  []ViewerQuotaWindow `json:"windows,omitempty" serde:"default"`
+	ResetsAt *string             `json:"resets_at,omitempty" serde:"default"`
+	Stale    bool                `json:"stale"`
+	// RefreshedAtEpochSeconds is when the reading was taken. A pulled view
+	// delivered by push cannot be told from a current one without its age, so
+	// this is not optional.
+	RefreshedAtEpochSeconds uint64 `json:"refreshed_at_epoch_seconds" serde:"default"`
+	// RateLimitedUntilEpochSeconds: the provider said to wait: no probe before
+	// this time. The windows are the last good reading, taken at
+	// RefreshedAtEpochSeconds.
+	RateLimitedUntilEpochSeconds *uint64 `json:"rate_limited_until_epoch_seconds,omitempty" serde:"default"`
+	// NextCheckAtEpochSeconds is when the next check runs after a refused one,
+	// from `ProfileQuota::next_check_at`; the viewer only formats it.
+	NextCheckAtEpochSeconds *uint64 `json:"next_check_at_epoch_seconds,omitempty" serde:"default"`
+	// HasError is the error state only. Raw vendor errors may contain paths or
+	// account data and remain on the controller.
+	HasError bool `json:"has_error"`
+}
+
+// ViewerTargetCapacity is what one host or fleet has, and how fresh the
+// reading is.
+//
+// Every field that carries a reading is optional, and SampledAtEpochSeconds is
+// present whenever any of them is: a reading without its age cannot be told
+// from a stale one, which is exactly the case where it matters. Rust:
+// deny_unknown_fields.
+type ViewerTargetCapacity struct {
+	ID string `json:"id"`
+	// Label is the host or fleet as a person names it. Never a locator, an
+	// address or a full path.
+	Label            string   `json:"label"`
+	TargetIDs        []string `json:"target_ids"`
+	CPUPercent       *uint8   `json:"cpu_percent,omitempty" serde:"default"`
+	MemoryUsedBytes  *uint64  `json:"memory_used_bytes,omitempty" serde:"default"`
+	MemoryTotalBytes *uint64  `json:"memory_total_bytes,omitempty" serde:"default"`
+	LogicalCores     *uint64  `json:"logical_cores,omitempty" serde:"default"`
+	// ContainerCapacity is the hard CPU and RAM commitments for the container
+	// targets on this host. AWS fleets do not have one shared container budget
+	// and leave this absent.
+	ContainerCapacity *core.HostContainerCapacity `json:"container_capacity,omitempty" serde:"default"`
+	DiskTotalBytes    *uint64                     `json:"disk_total_bytes,omitempty" serde:"default"`
+	// VirtualMachines is how many machines a fleet is running. Absent for a
+	// plain host.
+	VirtualMachines       *uint64 `json:"virtual_machines,omitempty" serde:"default"`
+	SampledAtEpochSeconds *uint64 `json:"sampled_at_epoch_seconds,omitempty" serde:"default"`
+	Refreshing            bool    `json:"refreshing"`
+	Stale                 bool    `json:"stale"`
+	// HasError is whether the last probe failed. The probe's own message names
+	// hosts and commands, so it stays on the controller.
+	HasError bool `json:"has_error"`
+	// Storage is the storage owner's verdict on each filesystem Mjolnir writes
+	// to here; for a fleet, on each instance.
+	Storage []ViewerTargetStorage `json:"storage,omitempty" serde:"default"`
+}
+
+// ViewerTargetStorage is the verdict on one filesystem. Rust:
+// deny_unknown_fields.
+type ViewerTargetStorage struct {
+	// Machine is the machine, for a fleet; absent for a plain host.
+	Machine        *string `json:"machine,omitempty" serde:"default"`
+	Mount          string  `json:"mount"`
+	AvailableBytes uint64  `json:"available_bytes"`
+	// ReservedBytes is the free bytes the filesystem keeps for root, which
+	// Mjolnir cannot use.
+	ReservedBytes uint64                `json:"reserved_bytes"`
+	Condition     core.StorageCondition `json:"condition"`
+	// Detail is the sentence a full or low filesystem owes the person.
+	Detail *string `json:"detail,omitempty" serde:"default"`
+}
+
+// ViewerTargetStorageList is `ViewerTargetStorage::list`.
+func ViewerTargetStorageList(views []*core.TargetStorageView, fleet bool) []ViewerTargetStorage {
+	panic("unported: mj-server/src/server/viewer_types.rs ViewerTargetStorage::list")
+}
+
+// ViewerTarget is one target. Rust: deny_unknown_fields.
+type ViewerTarget struct {
+	ID   string `json:"id"`
+	Kind string `json:"kind"`
+	// PermissionMode is the approval mode of a bare target; nil for an
+	// isolated runtime.
+	PermissionMode *core.PermissionMode `json:"permission_mode,omitempty" serde:"default"`
+	// Yolo is whether the harness runs without approvals here, which selects
+	// the YOLO sub-agent and oracle choices.
+	Yolo bool `json:"yolo" serde:"default"`
+	// SubagentsConfigured is whether the Mjolnir sub-agent choices this target
+	// would use are configured. A YOLO target reads its own set.
+	SubagentsConfigured bool `json:"subagents_configured" serde:"default"`
+	// OracleConfigured is whether the oracle this target would use is
+	// configured.
+	OracleConfigured bool `json:"oracle_configured" serde:"default"`
+	// ResourceAllocationKind is the target sizing class, used for create
+	// validation and the size picker.
+	ResourceAllocationKind   core.ResourceAllocationKind `json:"resource_allocation_kind" serde:"default"`
+	RequiresProjectDirectory bool                        `json:"requires_project_directory"`
+	// RememberedContainerSize is the size last selected for this target's
+	// physical container host.
+	RememberedContainerSize *core.HostContainerSize `json:"remembered_container_size,omitempty" serde:"default"`
+	// ContainerHostLimits is the latest reported host CPU and memory totals,
+	// when available.
+	ContainerHostLimits *core.HostContainerSize `json:"container_host_limits,omitempty" serde:"default"`
+	// ContainerCapacity is the hard-budget projection to prefer for
+	// new-session admission and for showing the RAM left. ContainerHostLimits
+	// remains for older clients.
+	ContainerCapacity *core.HostContainerCapacity `json:"container_capacity,omitempty" serde:"default"`
+	// ContainerMemoryHardLimitReason is why the target refuses to overcommit
+	// RAM, if it does.
+	ContainerMemoryHardLimitReason *string `json:"container_memory_hard_limit_reason,omitempty" serde:"default"`
+	// DefaultResourceAllocation is the shared default selected for this
+	// container target.
+	DefaultResourceAllocation *core.SessionResourceAllocation `json:"default_resource_allocation,omitempty" serde:"default"`
+	// RuntimeMissing is whether the engine command is absent on the daemon
+	// host. HTTP admission checks this installation fact independently of the
+	// last probe.
+	RuntimeMissing   bool                       `json:"runtime_missing,omitempty" serde:"default"`
+	DefaultCandidate bool                       `json:"default_candidate,omitempty" serde:"default"`
+	Availability     client.AvailabilityVerdict `json:"availability" serde:"default"`
+	// RecentProjectDirectories are the recent raw project directories for this
+	// target's physical host. Managed targets intentionally publish an empty
+	// list because they select a configured bundle rather than a host
+	// checkout.
+	RecentProjectDirectories []string `json:"recent_project_directories" serde:"default"`
+}
+
+// ViewerBundle is one bundle. Rust: deny_unknown_fields.
+type ViewerBundle struct {
+	ID                string             `json:"id"`
+	PrimaryRepository string             `json:"primary_repository"`
+	Repositories      []ViewerRepository `json:"repositories"`
+}
+
+// ViewerRepository is one repository of a bundle. Rust: deny_unknown_fields.
+type ViewerRepository struct {
+	ID          string  `json:"id"`
+	Github      *string `json:"github"`
+	Destination string  `json:"destination"`
+}
+
+// ViewerSessionCapabilities is what a phone may do with one session, as the
+// controller sees it.
+//
+// The viewer renders a control because a flag here is true, and for no other
+// reason. Deciding legality in the browser means copying controller policy
+// into JavaScript, where it drifts silently: the browser cannot know that a
+// session is unmanaged, that a lifecycle operation holds it, or that the
+// harness never advertised the option a control would change. Rust:
+// deny_unknown_fields.
+type ViewerSessionCapabilities struct {
+	ClearContext bool `json:"clear_context" serde:"default"`
+	Open         bool `json:"open"`
+	// ReadHistory is a stopped sub-agent whose stored conversation can be read
+	// but not opened live. Open still gates the live conversation and
+	// composer.
+	ReadHistory bool `json:"read_history" serde:"default"`
+	Prompt      bool `json:"prompt"`
+	RunShell    bool `json:"run_shell"`
+	// InterruptTurn cancels the turn the agent is working on now, leaving the
+	// session alive.
+	InterruptTurn bool `json:"interrupt_turn"`
+	// CancelOperation cancels the provision, resume or stop currently running.
+	CancelOperation     bool `json:"cancel_operation"`
+	Suspend             bool `json:"suspend"`
+	Destroy             bool `json:"destroy"`
+	Rename              bool `json:"rename"`
+	DismissNotification bool `json:"dismiss_notification" serde:"default"`
+	Resume              bool `json:"resume"`
+	// MoveSession is prepare and confirm a daemon-owned move to a compatible
+	// profile or target. The browser must never compose Stop and Resume
+	// itself.
+	MoveSession bool `json:"move_session" serde:"default"`
+	SetConfig   bool `json:"set_config"`
+	SetPlanMode bool `json:"set_plan_mode"`
+	// ChangeWorkspace moves the session, and the sub-agents under it, to
+	// another workspace.
+	ChangeWorkspace bool `json:"change_workspace" serde:"default"`
+	// ContainerSettings records the session's container size overrides and
+	// attached directories. Only a session whose target runs in a container
+	// has these, and they apply the next time its container is created.
+	ContainerSettings bool `json:"container_settings" serde:"default"`
+	// Restart suspends the session if it is live and immediately resumes it
+	// with the profile, target and mounts it last ran with. A suspended
+	// session needs a recovery copy to come back from.
+	Restart bool `json:"restart" serde:"default"`
+	// InterruptAll stops the turn of this session and of every sub-agent under
+	// it, leaving the sessions alive.
+	InterruptAll bool `json:"interrupt_all" serde:"default"`
+}
+
+// TransitionKind is the session transition this operation kind is, when it is
+// one.
+func (k ViewerOperationKind) TransitionKind() *core.SessionTransitionKind {
+	panic("unported: mj-server/src/server/viewer_types.rs ViewerOperationKind::transition_kind")
 }

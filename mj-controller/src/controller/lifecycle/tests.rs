@@ -18,6 +18,59 @@ use crate::targets::{self, CommandExecutor, CommandOutput, CommandSpec, ProcessE
 use super::*;
 
 #[test]
+fn owning_settlement_records_kind_after_closing() {
+    const NAME: &str = "owning_settlement_records_kind_after_closing";
+    if !in_isolated_store(NAME) {
+        return;
+    }
+    let _writer = crate::database::install_isolated_test_writer();
+    use mj_core::state::move_machine::CloseKind;
+    for (id, settlement, kind) in [
+        (
+            "11111111111111111111111111111111",
+            SuspendSettlement::Suspend,
+            CloseKind::Suspend,
+        ),
+        (
+            "22222222222222222222222222222222",
+            SuspendSettlement::PermanentClose,
+            CloseKind::Close,
+        ),
+    ] {
+        let mut session = checkpoint_test_session(id);
+        session.state = SessionState::Error;
+        session.target = Some(Box::new(TargetLocator::LocalBare {
+            worker_root: std::path::PathBuf::from(format!("/worker/{id}")),
+        }));
+        crate::database::save_session(&session).unwrap();
+        session.state = SessionState::Closing;
+        crate::database::save_lifecycle_session(&session).unwrap();
+        assert_eq!(
+            crate::database::actor_submission_check(id, None)
+                .unwrap()
+                .close_kind,
+            None
+        );
+        session.state = SessionState::Destroying;
+        settlement.with_checkpoint(&session).unwrap();
+        assert_eq!(
+            crate::database::actor_submission_check(id, None)
+                .unwrap()
+                .close_kind,
+            Some(kind)
+        );
+        session.state = SessionState::Stopped;
+        settlement.with_checkpoint(&session).unwrap();
+        assert_eq!(
+            crate::database::actor_submission_check(id, None)
+                .unwrap()
+                .close_kind,
+            Some(kind)
+        );
+    }
+}
+
+#[test]
 fn unresolved_suspend_error_survives_an_exited_worker() {
     let probed = std::cell::Cell::new(false);
     let error = classify_post_stop_error(

@@ -17,7 +17,6 @@ use mj_core::relay::{
 use mj_core::subagent::SubagentKind;
 use mj_core::worker_launch::{WORKER_PEER_FILE, WorkerOwnership, WorkerPeerInfo};
 use serde::de::DeserializeOwned;
-use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -27,9 +26,12 @@ use super::subagents::SOCKET_IO_DEADLINE;
 const CONTROL_SOCKET: &str = "control.sock";
 const OWNERSHIP_FILE: &str = "ownership.json";
 
-async fn connect_peer_socket(socket: &Path) -> Result<tokio::net::UnixStream> {
-    if socket.as_os_str().as_bytes().len() <= mj_core::local_sockets::unix_socket_path_limit() {
-        return Ok(tokio::net::UnixStream::connect(socket).await?);
+#[cfg(unix)]
+async fn connect_peer_socket(socket: &Path) -> Result<mj_core::local_sockets::LocalStream> {
+    if socket.as_os_str().as_encoded_bytes().len()
+        <= mj_core::local_sockets::unix_socket_path_limit()
+    {
+        return Ok(tokio::net::UnixStream::connect(socket).await?.into());
     }
 
     let socket = socket.to_owned();
@@ -60,7 +62,12 @@ async fn connect_peer_socket(socket: &Path) -> Result<tokio::net::UnixStream> {
     .context("join peer socket alias setup")??;
     let stream = tokio::net::UnixStream::connect(&short_socket).await?;
     drop(temp_dir);
-    Ok(stream)
+    Ok(stream.into())
+}
+
+#[cfg(windows)]
+async fn connect_peer_socket(socket: &Path) -> Result<mj_core::local_sockets::LocalStream> {
+    mj_core::local_sockets::connect_local_stream(socket).await
 }
 
 /// How long a sender waits for the target relay's answer after writing the
@@ -492,7 +499,7 @@ async fn read_reply(
     Ok(envelope)
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(crate) mod test_support {
     use super::*;
     use crate::relay::{DurableRelay, RelayCell};
@@ -824,7 +831,7 @@ pub(crate) mod test_support {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::test_support::*;
     use super::*;
@@ -972,19 +979,25 @@ mod tests {
     async fn connect_peer_socket_handles_long_paths_without_changing_current_directory() {
         let peer_root = tempfile::tempdir_in("/tmp").expect("short peer socket test root");
         let mut long_root = peer_root.path().to_path_buf();
-        while long_root.join(CONTROL_SOCKET).as_os_str().as_bytes().len() <= 150 {
+        while long_root
+            .join(CONTROL_SOCKET)
+            .as_os_str()
+            .as_encoded_bytes()
+            .len()
+            <= 150
+        {
             long_root.push("deep-peer-socket-component");
             std::fs::create_dir(&long_root).unwrap();
         }
         let socket = long_root.join(CONTROL_SOCKET);
-        assert!(socket.as_os_str().as_bytes().len() > 150);
+        assert!(socket.as_os_str().as_encoded_bytes().len() > 150);
 
         let short_root = tempfile::tempdir_in("/tmp").expect("short socket alias directory");
         let aliased_root = short_root.path().join("peer");
         std::os::unix::fs::symlink(&long_root, &aliased_root).unwrap();
         let listener_path = aliased_root.join(CONTROL_SOCKET);
         assert!(
-            listener_path.as_os_str().as_bytes().len()
+            listener_path.as_os_str().as_encoded_bytes().len()
                 <= mj_core::local_sockets::unix_socket_path_limit()
         );
         let listener = tokio::net::UnixListener::bind(&listener_path).unwrap();

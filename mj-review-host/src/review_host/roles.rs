@@ -6,7 +6,10 @@ impl HostState {
             ReviewRequest::CaptureDelta => {
                 self.review_step(
                     key,
-                    ReviewerAction::CaptureDelta { repositories: None },
+                    ReviewerAction::CaptureDelta {
+                        repositories: None,
+                        default_base: false,
+                    },
                     |outcome| {
                         ReviewStep::Delta(match outcome {
                             Ok(ReviewerOutcome::Delta { repositories }) => Ok(repositories),

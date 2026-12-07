@@ -2830,3 +2830,264 @@ successor_mutants! {
     cancellation_used_as_close_authority_mutant : CancelAsClose => ["cancel_is_not_close_authority"];
     hold_repair_without_lifecycle_gate_mutant : IgnoreRepairGate => ["hold_repair_respects_lifecycle_owner"];
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FenceMutant {
+    None,
+    ClearByKind,
+    IgnoreUncertain,
+    DestroyingOverwritesSuspend,
+    ReviveClosedRecipient,
+}
+#[derive(Clone, Debug, Hash, PartialEq, Eq)]
+struct FenceState {
+    recipient_case: u8,
+    first_kind: CloseKind,
+    first: Option<CloseKind>,
+    second: Option<CloseKind>,
+    events: u8,
+    uncertain: bool,
+    sent: bool,
+    violation: bool,
+    suspend_misclassified_closed: bool,
+}
+#[derive(Clone, Debug, PartialEq)]
+enum FenceAction {
+    First,
+    Second,
+    ReleaseFirst,
+    Attempt,
+    ReleaseSecond,
+}
+struct FenceModel {
+    mutant: FenceMutant,
+}
+impl Model for FenceModel {
+    type State = FenceState;
+    type Action = FenceAction;
+    fn init_states(&self) -> Vec<Self::State> {
+        (0..8)
+            .flat_map(|recipient_case| {
+                [CloseKind::Close, CloseKind::Suspend, CloseKind::Restart]
+                    .into_iter()
+                    .flat_map(move |first_kind| {
+                        [false, true].into_iter().map(move |uncertain| FenceState {
+                            recipient_case,
+                            first_kind,
+                            first: None,
+                            second: None,
+                            events: 0,
+                            uncertain,
+                            sent: false,
+                            violation: false,
+                            suspend_misclassified_closed: false,
+                        })
+                    })
+            })
+            .collect()
+    }
+    fn actions(&self, s: &Self::State, out: &mut Vec<Self::Action>) {
+        if s.events & 1 == 0 {
+            out.push(FenceAction::First);
+        }
+        if s.events & 2 == 0 {
+            out.push(FenceAction::Second);
+        }
+        if s.events & 1 != 0 && s.events & 4 == 0 {
+            out.push(FenceAction::ReleaseFirst);
+        }
+        if s.events & 8 == 0 {
+            out.push(FenceAction::Attempt);
+        }
+        if s.events & 2 != 0 && s.events & 16 == 0 {
+            out.push(FenceAction::ReleaseSecond);
+        }
+    }
+    fn next_state(&self, s: &Self::State, action: Self::Action) -> Option<Self::State> {
+        let mut n = s.clone();
+        match action {
+            FenceAction::First => {
+                n.events |= 1;
+                n.first = Some(n.first_kind);
+            }
+            FenceAction::Second => {
+                n.events |= 2;
+                n.second = Some(CloseKind::Close);
+            }
+            FenceAction::ReleaseFirst => {
+                n.events |= 4;
+                n.first = None;
+                if self.mutant == FenceMutant::ClearByKind && s.first == s.second {
+                    n.second = None;
+                }
+            }
+            FenceAction::Attempt => {
+                n.events |= 8;
+                let close = active_close_kind([n.first, n.second].into_iter().flatten());
+                let (state, mut durable, archived, child, resume) = match n.recipient_case {
+                    0 => (Some(SessionState::Running), None, false, false, false),
+                    1 => (
+                        Some(SessionState::Stopped),
+                        Some(CloseKind::Suspend),
+                        false,
+                        false,
+                        false,
+                    ),
+                    2 => (
+                        Some(SessionState::Stopped),
+                        Some(CloseKind::Close),
+                        false,
+                        true,
+                        false,
+                    ),
+                    3 => (Some(SessionState::Stopped), None, false, true, false),
+                    4 => (Some(SessionState::Error), None, true, false, false),
+                    5 => (
+                        Some(SessionState::Destroying),
+                        Some(CloseKind::Suspend),
+                        false,
+                        true,
+                        true,
+                    ),
+                    6 => (
+                        Some(SessionState::Destroying),
+                        Some(CloseKind::Close),
+                        false,
+                        true,
+                        false,
+                    ),
+                    _ => (None, None, false, false, false),
+                };
+                if self.mutant == FenceMutant::DestroyingOverwritesSuspend
+                    && state == Some(SessionState::Destroying)
+                {
+                    durable = Some(CloseKind::Close);
+                }
+                let mut disposition =
+                    recipient_disposition(state, durable, close, archived, child, resume);
+                if n.recipient_case == 5
+                    && close != Some(CloseKind::Close)
+                    && disposition != RecipientDisposition::Resumable
+                {
+                    n.suspend_misclassified_closed = true;
+                }
+                if self.mutant == FenceMutant::ReviveClosedRecipient && n.recipient_case != 0 {
+                    disposition = RecipientDisposition::Live;
+                }
+                let decision = submission_fence(
+                    disposition,
+                    close,
+                    &crate::relay::RelayCommand::ClearContext,
+                );
+                if decision == SubmissionFenceDecision::Allow
+                    && (!n.uncertain || self.mutant == FenceMutant::IgnoreUncertain)
+                {
+                    n.sent = true;
+                    n.violation = n.uncertain
+                        || n.recipient_case != 0
+                        || (s.events & 2 != 0 && s.events & 16 == 0)
+                        || s.first.is_some()
+                        || s.second.is_some();
+                }
+            }
+            FenceAction::ReleaseSecond => {
+                n.events |= 16;
+                n.second = None;
+            }
+        }
+        Some(n)
+    }
+    fn properties(&self) -> Vec<Property<Self>> {
+        vec![
+            Property::always("submission_fenced", |_, s: &FenceState| !s.violation),
+            Property::always("destroying_suspend_stays_resumable", |_, s: &FenceState| {
+                !s.suspend_misclassified_closed
+            }),
+        ]
+    }
+}
+#[test]
+fn durable_close_dominates_suspend_and_live_state() {
+    for state in [SessionState::Destroying, SessionState::Running] {
+        assert_eq!(
+            recipient_disposition(
+                Some(state),
+                Some(CloseKind::Close),
+                Some(CloseKind::Suspend),
+                false,
+                true,
+                false
+            ),
+            RecipientDisposition::ClosedForGood
+        );
+    }
+}
+#[test]
+fn permanent_close_join_requires_compatible_owner() {
+    use super::{JoinDecision, admit_join};
+    assert_eq!(
+        admit_join(true, true, true, true, false),
+        JoinDecision::DifferentRequest
+    );
+    assert_eq!(
+        admit_join(true, true, false, true, false),
+        JoinDecision::DifferentOperation
+    );
+    assert_eq!(admit_join(true, true, true, true, true), JoinDecision::Join);
+}
+
+#[test]
+fn close_holds_and_submission_fence_model() {
+    let model = FenceModel {
+        mutant: FenceMutant::None,
+    };
+    crate::model_check::assert_acyclic(&model);
+    let checker = model.checker().spawn_bfs().join();
+    println!(
+        "{} states ({} unique)",
+        checker.state_count(),
+        checker.unique_state_count()
+    );
+    checker.assert_properties();
+}
+#[test]
+fn same_kind_close_clear_mutant() {
+    FenceModel {
+        mutant: FenceMutant::ClearByKind,
+    }
+    .checker()
+    .spawn_bfs()
+    .join()
+    .assert_any_discovery("submission_fenced");
+}
+#[test]
+fn uncertain_mailbox_resend_mutant() {
+    FenceModel {
+        mutant: FenceMutant::IgnoreUncertain,
+    }
+    .checker()
+    .spawn_bfs()
+    .join()
+    .assert_any_discovery("submission_fenced");
+}
+#[test]
+fn destroying_suspend_overwritten_mutant() {
+    FenceModel {
+        mutant: FenceMutant::DestroyingOverwritesSuspend,
+    }
+    .checker()
+    .spawn_bfs()
+    .join()
+    .assert_any_discovery("destroying_suspend_stays_resumable");
+}
+
+#[test]
+fn closed_recipient_revived_mutant() {
+    FenceModel {
+        mutant: FenceMutant::ReviveClosedRecipient,
+    }
+    .checker()
+    .spawn_bfs()
+    .join()
+    .assert_any_discovery("submission_fenced");
+}

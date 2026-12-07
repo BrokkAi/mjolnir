@@ -14,14 +14,12 @@
 //! Callers must hold no other relative-path assumptions for the duration of
 //! the call.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 #[cfg(unix)]
 use std::os::unix::ffi::OsStrExt;
 #[cfg(unix)]
 use std::os::unix::net::{UnixListener, UnixStream};
-#[cfg(unix)]
-use std::path::PathBuf;
 #[cfg(unix)]
 use std::sync::Mutex;
 
@@ -76,11 +74,17 @@ pub fn log_socket_operation(
         pid = std::process::id(), "unix socket operation");
 }
 
+#[cfg(not(unix))]
+pub fn log_socket_operation(path: &Path, operation: &str, error: Option<&anyhow::Error>) {
+    let errno = error
+        .and_then(|e| e.downcast_ref::<std::io::Error>())
+        .and_then(std::io::Error::raw_os_error);
+    tracing::info!(socket = %path.display(), operation, success = error.is_none(), ?errno, ?error, pid = std::process::id(), "local socket operation");
+}
+
 /// Owns the filesystem entry for a bound listener.
-#[cfg(unix)]
 pub struct SocketGuard(PathBuf);
 
-#[cfg(unix)]
 impl Drop for SocketGuard {
     fn drop(&mut self) {
         log_socket_operation(&self.0, "shutdown: before unlink", None);
@@ -186,6 +190,143 @@ pub fn connect_unix_stream(_path: &Path) -> Result<std::convert::Infallible> {
     anyhow::bail!("Unix domain sockets require Unix")
 }
 
+#[cfg(unix)]
+type Stream = tokio::net::UnixStream;
+#[cfg(unix)]
+type Listener = tokio::net::UnixListener;
+
+#[cfg(unix)]
+type ReadHalf = tokio::net::unix::OwnedReadHalf;
+#[cfg(unix)]
+type WriteHalf = tokio::net::unix::OwnedWriteHalf;
+
+#[cfg(unix)]
+pub struct LocalListener {
+    inner: Listener,
+}
+#[cfg(unix)]
+pub struct LocalPendingConn {
+    stream: Stream,
+}
+#[cfg(unix)]
+pub struct LocalStream {
+    inner: Stream,
+}
+#[cfg(unix)]
+pub struct LocalReadHalf {
+    inner: ReadHalf,
+}
+#[cfg(unix)]
+pub struct LocalWriteHalf {
+    inner: WriteHalf,
+}
+
+#[cfg(unix)]
+impl LocalStream {
+    pub fn into_split(self) -> (LocalReadHalf, LocalWriteHalf) {
+        let (read, write) = self.inner.into_split();
+        (
+            LocalReadHalf { inner: read },
+            LocalWriteHalf { inner: write },
+        )
+    }
+}
+#[cfg(unix)]
+impl From<tokio::net::UnixStream> for LocalStream {
+    fn from(inner: tokio::net::UnixStream) -> Self {
+        Self { inner }
+    }
+}
+#[cfg(unix)]
+impl LocalWriteHalf {
+    pub fn try_write(&self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.inner.try_write(bytes)
+    }
+    pub async fn writable(&self) -> std::io::Result<()> {
+        self.inner.writable().await
+    }
+}
+#[cfg(unix)]
+macro_rules! impl_read {
+    ($ty:ty) => {
+        impl tokio::io::AsyncRead for $ty {
+            fn poll_read(
+                mut self: std::pin::Pin<&mut Self>,
+                cx: &mut std::task::Context<'_>,
+                buf: &mut tokio::io::ReadBuf<'_>,
+            ) -> std::task::Poll<std::io::Result<()>> {
+                std::pin::Pin::new(&mut self.inner).poll_read(cx, buf)
+            }
+        }
+    };
+}
+#[cfg(unix)]
+macro_rules! impl_write {
+    ($ty:ty) => {
+        impl tokio::io::AsyncWrite for $ty {
+            fn poll_write(
+                mut self: std::pin::Pin<&mut Self>,
+                cx: &mut std::task::Context<'_>,
+                buf: &[u8],
+            ) -> std::task::Poll<std::io::Result<usize>> {
+                std::pin::Pin::new(&mut self.inner).poll_write(cx, buf)
+            }
+            fn poll_flush(
+                mut self: std::pin::Pin<&mut Self>,
+                cx: &mut std::task::Context<'_>,
+            ) -> std::task::Poll<std::io::Result<()>> {
+                std::pin::Pin::new(&mut self.inner).poll_flush(cx)
+            }
+            fn poll_shutdown(
+                mut self: std::pin::Pin<&mut Self>,
+                cx: &mut std::task::Context<'_>,
+            ) -> std::task::Poll<std::io::Result<()>> {
+                std::pin::Pin::new(&mut self.inner).poll_shutdown(cx)
+            }
+        }
+    };
+}
+#[cfg(unix)]
+impl_read!(LocalStream);
+#[cfg(unix)]
+impl_read!(LocalReadHalf);
+#[cfg(unix)]
+impl_write!(LocalStream);
+#[cfg(unix)]
+impl_write!(LocalWriteHalf);
+
+#[cfg(unix)]
+pub fn bind_owned_local_listener(path: &Path) -> Result<(LocalListener, SocketGuard)> {
+    let (listener, guard) = bind_owned_unix_listener(path)?;
+    listener.set_nonblocking(true)?;
+    Ok((
+        LocalListener {
+            inner: Listener::from_std(listener)?,
+        },
+        guard,
+    ))
+}
+#[cfg(unix)]
+impl LocalListener {
+    pub async fn accept_pending(&self) -> std::io::Result<LocalPendingConn> {
+        let (stream, _) = self.inner.accept().await?;
+        Ok(LocalPendingConn { stream })
+    }
+}
+#[cfg(unix)]
+impl LocalPendingConn {
+    pub async fn finish(self) -> Result<LocalStream> {
+        Ok(LocalStream { inner: self.stream })
+    }
+}
+#[cfg(unix)]
+pub async fn connect_local_stream(path: &Path) -> Result<LocalStream> {
+    let stream = connect_unix_stream(path)?;
+    stream.set_nonblocking(true)?;
+    Ok(LocalStream {
+        inner: Stream::from_std(stream)?,
+    })
+}
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;

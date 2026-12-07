@@ -2706,15 +2706,20 @@ pub async fn drive_reviewer(
 ) -> Result<ReviewerOutcome> {
     let role = role.as_deref();
     Ok(match action {
-        ReviewerAction::CaptureDelta { repositories } => ReviewerOutcome::Delta {
-            repositories: client.capture_review_delta(role, repositories).await?,
+        ReviewerAction::CaptureDelta {
+            repositories,
+            default_base,
+        } => ReviewerOutcome::Delta {
+            repositories: client
+                .capture_review_delta(role, repositories, default_base)
+                .await?,
         },
-        ReviewerAction::RecordReviewed { trees } => {
-            client.record_reviewed(role, trees).await?;
+        ReviewerAction::RecordReviewed { trees, stacked } => {
+            client.record_reviewed(role, trees, stacked).await?;
             ReviewerOutcome::BaselineAdvanced
         }
-        ReviewerAction::RecordOverridden { trees } => {
-            client.record_overridden(role, trees).await?;
+        ReviewerAction::RecordOverridden { trees, stacked } => {
+            client.record_overridden(role, trees, stacked).await?;
             ReviewerOutcome::BaselineAdvanced
         }
         ReviewerAction::SetReviewBase { path, commit } => {

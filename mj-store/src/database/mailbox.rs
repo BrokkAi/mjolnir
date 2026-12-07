@@ -2,6 +2,82 @@
 
 use super::*;
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MailboxSubmissionState {
+    Pending,
+    Accepted(u64),
+    Discarded,
+    Failed(String),
+    Uncertain(String),
+}
+
+#[derive(Debug, Clone)]
+pub struct ActorSubmissionSnapshot {
+    pub state: Option<SessionState>,
+    pub close_kind: Option<mj_core::state::move_machine::CloseKind>,
+    pub archived: bool,
+    pub is_subagent: bool,
+    pub resume_with_parent: bool,
+    pub mailbox: Option<MailboxSubmissionState>,
+}
+
+pub fn actor_submission_check(
+    session_id: &str,
+    mailbox_event_key: Option<&str>,
+) -> Result<ActorSubmissionSnapshot> {
+    use mj_core::state::move_machine::CloseKind;
+    let mut connection = open_reader(&database_path())?;
+    let tx = connection.transaction()?;
+    let session: Option<(String, Option<String>, bool)> = tx
+        .query_row(
+            "SELECT state, close_kind, archived FROM sessions WHERE session_id=?1",
+            [session_id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .optional()?;
+    let (state, close_kind, archived) = match session {
+        Some((state, kind, archived)) => (
+            Some(SessionState::from_stored(&state).context("invalid session state")?),
+            kind.map(|s| CloseKind::from_stored(&s).context("invalid close kind"))
+                .transpose()?,
+            archived,
+        ),
+        None => (None, None, false),
+    };
+    let resume: Option<bool> = tx
+        .query_row(
+            "SELECT COALESCE(json_extract(record_json, '$.resume_with_parent'), 0) FROM subagent_sessions WHERE child_session_id=?1",
+            [session_id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    let mailbox = mailbox_event_key
+        .map(|key| -> Result<_> {
+            let (accepted, ordinal, failure, uncertainty) =
+                mailbox_delivery_row_with(&tx, session_id, key)?;
+            Ok(match (failure, uncertainty, accepted) {
+                (Some(reason), _, _) if reason == MAILBOX_CLEARED_REASON => {
+                    MailboxSubmissionState::Discarded
+                }
+                (Some(reason), _, _) => MailboxSubmissionState::Failed(reason),
+                (None, Some(reason), _) => MailboxSubmissionState::Uncertain(reason),
+                (None, None, true) => MailboxSubmissionState::Accepted(
+                    ordinal.context("accepted mailbox event has no relay ordinal")?,
+                ),
+                (None, None, false) => MailboxSubmissionState::Pending,
+            })
+        })
+        .transpose()?;
+    Ok(ActorSubmissionSnapshot {
+        state,
+        close_kind,
+        archived,
+        is_subagent: resume.is_some(),
+        resume_with_parent: resume.unwrap_or(false),
+        mailbox,
+    })
+}
+
 /// Whether an event still needs delivery or its acceptance is uncertain.
 pub fn session_has_undelivered_mailbox_events(session_id: &str) -> Result<bool> {
     let connection = open_reader(&database_path())?;
@@ -50,29 +126,29 @@ pub fn mailbox_delivery_state_and_uncertainty(
     mailbox_delivery_state_and_uncertainty_with(&connection, session_id, event_key)
 }
 
+type MailboxDeliveryRow = (bool, Option<u64>, Option<String>, Option<String>);
+
+fn mailbox_delivery_row_with(
+    connection: &Connection,
+    session_id: &str,
+    event_key: &str,
+) -> Result<MailboxDeliveryRow> {
+    connection.query_row(
+        "SELECT o.accepted_at IS NOT NULL, o.accepted_ordinal, COALESCE(o.failure, s.discarded_reason), a.uncertain_reason
+         FROM mailbox_outbox o LEFT JOIN mailbox_delivery_state s ON s.session_id=o.target_session_id AND s.event_key=o.event_key
+         LEFT JOIN mailbox_delivery_attempts a ON a.event_key=o.event_key
+         WHERE o.event_key=?1 AND o.target_session_id=?2",
+        params![event_key, session_id], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+    ).with_context(|| format!("read mailbox delivery {event_key} for session {session_id}"))
+}
+
 fn mailbox_delivery_state_and_uncertainty_with(
     connection: &Connection,
     session_id: &str,
     event_key: &str,
 ) -> Result<(MailboxDeliveryState, Option<String>)> {
-    let (accepted, ordinal, failure, uncertainty): (
-        bool,
-        Option<u64>,
-        Option<String>,
-        Option<String>,
-    ) = connection
-        .query_row(
-            "SELECT o.accepted_at IS NOT NULL, o.accepted_ordinal,
-                    COALESCE(o.failure, s.discarded_reason), a.uncertain_reason
-             FROM mailbox_outbox AS o
-             LEFT JOIN mailbox_delivery_state AS s
-               ON s.session_id=o.target_session_id AND s.event_key=o.event_key
-             LEFT JOIN mailbox_delivery_attempts AS a ON a.event_key=o.event_key
-             WHERE o.event_key=?1 AND o.target_session_id=?2",
-            params![event_key, session_id],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
-        )
-        .with_context(|| format!("read mailbox delivery {event_key} for session {session_id}"))?;
+    let (accepted, ordinal, failure, uncertainty) =
+        mailbox_delivery_row_with(connection, session_id, event_key)?;
     let uncertainty =
         mj_core::mailbox::delivery_machine::settled_uncertainty(accepted, uncertainty.as_deref())
             .map(str::to_owned);
@@ -949,6 +1025,57 @@ mod tests {
         assert!(!session_has_undelivered_mailbox_events_with(&connection, "other").unwrap());
     }
 
+    #[test]
+    fn permanent_child_close_survives_parent_suspend_intent() {
+        use crate::test_isolation::{IsolatedTest, test_name};
+        use mj_core::state::move_machine::CloseKind;
+        const CHILD: &str = "MJ_TEST_PERMANENT_CHILD_SUSPEND";
+        if std::env::var_os(CHILD).is_none() {
+            let root = tempfile::tempdir().unwrap();
+            IsolatedTest::new(test_name(
+                module_path!(),
+                "permanent_child_close_survives_parent_suspend_intent",
+            ))
+            .env(CHILD, "1")
+            .isolated_store(root.path())
+            .run();
+            return;
+        }
+        let _writer = install_isolated_test_writer();
+        save_session(&super::super::tests::session("parent", "project")).unwrap();
+        let mut child = super::super::tests::session("child", "project");
+        child.state = SessionState::Closing;
+        save_session(&child).unwrap();
+        let connection = open(&database_path()).unwrap();
+        let mut relation = super::super::tests::test_subagent("parent", "child");
+        relation.resume_with_parent = true;
+        connection.execute("INSERT INTO subagent_sessions(child_session_id,parent_session_id,request_key,record_json) VALUES ('child','parent','key',?1)", [serde_json::to_string(&relation).unwrap()]).unwrap();
+        for state in [SessionState::Destroying] {
+            child.state = state;
+            save_lifecycle_session_with_close_kind(&child, CloseKind::Close).unwrap();
+            assert!(
+                !actor_submission_check("child", None)
+                    .unwrap()
+                    .resume_with_parent
+            );
+            for resume in [Some(true), None] {
+                save_suspension_intent_with_origins(
+                    &child,
+                    None,
+                    None,
+                    Default::default(),
+                    false,
+                    resume,
+                    CloseKind::Suspend,
+                )
+                .unwrap();
+                let snapshot = actor_submission_check("child", None).unwrap();
+                assert_eq!(snapshot.close_kind, Some(CloseKind::Close));
+                assert!(!snapshot.resume_with_parent);
+            }
+        }
+    }
+
     // Hard-won: #1765: suspend intent and queued work must serialize in SQLite.
     #[test]
     fn suspend_intent_atomically_checks_mailbox_and_startup() {
@@ -970,6 +1097,7 @@ mod tests {
         let mut session = super::super::tests::session("target", "project");
         session.state = SessionState::Running;
         save_session(&session).unwrap();
+        assert!(promote_durable_close_kind("target").is_err());
         let parent = super::super::tests::session("parent", "project");
         save_session(&parent).unwrap();
         let connection = open(&database_path()).unwrap();
@@ -989,6 +1117,7 @@ mod tests {
                 Default::default(),
                 required,
                 Some(false),
+                mj_core::state::move_machine::CloseKind::Close,
             )
         };
         connection.execute("INSERT INTO mailbox_outbox(event_key,target_session_id,event_json,wake,unpark,created_at) VALUES ('event','target','{}',1,0,'now')", []).unwrap();
@@ -1015,6 +1144,151 @@ mod tests {
             load_session_state("target").unwrap().unwrap(),
             SessionState::Closing
         );
+        set_subagent_resume_with_parent("target", true).unwrap();
+        // Durable intent begins with the post-commit Destroying transition.
+        let mut destroying = session.clone();
+        destroying.state = SessionState::Destroying;
+        save_lifecycle_session_with_close_kind(
+            &destroying,
+            mj_core::state::move_machine::CloseKind::Suspend,
+        )
+        .unwrap();
+        let kind: Option<String> = connection
+            .query_row(
+                "SELECT close_kind FROM sessions WHERE session_id='target'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(kind.as_deref(), Some("suspend"));
+        // Even if SuspendPending cleared resume_with_parent before recovery settled
+        // the child, save_closed_session preserves the persisted durable Suspend.
+        set_subagent_resume_with_parent("target", false).unwrap();
+        let mut suspended = session.clone();
+        suspended.state = SessionState::Stopped;
+        save_closed_session(&suspended).unwrap();
+        let kind: Option<String> = connection
+            .query_row(
+                "SELECT close_kind FROM sessions WHERE session_id='target'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(kind.as_deref(), Some("suspend"));
+        set_subagent_resume_with_parent("target", true).unwrap();
+        promote_durable_close_kind("target").unwrap();
+        assert!(!resume());
+        let mut stopped = session.clone();
+        stopped.state = SessionState::Stopped;
+        save_suspended_session(&stopped).unwrap();
+        let kind: Option<String> = connection
+            .query_row(
+                "SELECT close_kind FROM sessions WHERE session_id='target'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(kind.as_deref(), Some("close"));
+        save_checkpoint_rollback(&session).unwrap();
+        let kind: Option<String> = connection
+            .query_row(
+                "SELECT close_kind FROM sessions WHERE session_id='target'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(kind, None);
+    }
+
+    #[test]
+    fn owning_close_kind_is_persisted_only_after_commit() {
+        use crate::test_isolation::{IsolatedTest, test_name};
+        use mj_core::state::move_machine::CloseKind;
+        const CHILD: &str = "MJ_TEST_OWNING_CLOSE_KIND_SETTLEMENT";
+        if std::env::var_os(CHILD).is_none() {
+            let root = tempfile::tempdir().unwrap();
+            IsolatedTest::new(test_name(
+                module_path!(),
+                "owning_close_kind_is_persisted_only_after_commit",
+            ))
+            .env(CHILD, "1")
+            .isolated_store(root.path())
+            .run();
+            return;
+        }
+        let _writer = install_isolated_test_writer();
+        for (id, kind) in [("suspend", CloseKind::Suspend), ("close", CloseKind::Close)] {
+            let mut session = super::super::tests::session(id, "project");
+            session.state = SessionState::Error;
+            session.target = Some(Box::new(mj_core::state::TargetLocator::LocalBare {
+                worker_root: std::path::PathBuf::from(format!("/worker/{id}")),
+            }));
+            save_session(&session).unwrap();
+            session.state = SessionState::Closing;
+            save_lifecycle_session(&session).unwrap();
+            assert_eq!(actor_submission_check(id, None).unwrap().close_kind, None);
+            session.state = SessionState::Destroying;
+            save_closed_session_with_close_kind(&session, kind).unwrap();
+            assert_eq!(
+                actor_submission_check(id, None).unwrap().close_kind,
+                Some(kind)
+            );
+            session.state = SessionState::Stopped;
+            save_closed_session_with_close_kind(&session, kind).unwrap();
+            assert_eq!(
+                actor_submission_check(id, None).unwrap().close_kind,
+                Some(kind)
+            );
+        }
+    }
+
+    #[test]
+    fn parked_borrower_mailbox_refusal_precedes_close_commit() {
+        use crate::test_isolation::{IsolatedTest, test_name};
+        use std::sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+        };
+        const CHILD: &str = "MJ_TEST_PARKED_MAIL_BEFORE_COMMIT";
+        if std::env::var_os(CHILD).is_none() {
+            let root = tempfile::tempdir().unwrap();
+            IsolatedTest::new(test_name(
+                module_path!(),
+                "parked_borrower_mailbox_refusal_precedes_close_commit",
+            ))
+            .env(CHILD, "1")
+            .isolated_store(root.path())
+            .run();
+            return;
+        }
+        let _writer = install_isolated_test_writer();
+        save_session(&super::super::tests::session("parent", "project")).unwrap();
+        let mut child = super::super::tests::session("child", "project");
+        child.state = SessionState::Parked;
+        save_session(&child).unwrap();
+        let connection = open(&database_path()).unwrap();
+        connection.execute("UPDATE environment_bindings SET environment_id=(SELECT environment_id FROM environment_bindings WHERE session_id='parent') WHERE session_id='child'", []).unwrap();
+        connection.execute("INSERT INTO mailbox_outbox(event_key,target_session_id,event_json,wake,unpark,created_at) VALUES ('pending','child','{}',1,0,'now')", []).unwrap();
+        let committed = Arc::new(AtomicBool::new(false));
+        let flag = committed.clone();
+        let result = save_suspension_intent_with_origins_with_commit(
+            &child,
+            None,
+            None,
+            Default::default(),
+            true,
+            None,
+            mj_core::state::move_machine::CloseKind::Close,
+            move || {
+                flag.store(true, Ordering::SeqCst);
+                Ok(())
+            },
+        );
+        assert!(result.is_err());
+        assert!(!committed.load(Ordering::SeqCst));
+        let snapshot = actor_submission_check("child", None).unwrap();
+        assert_eq!(snapshot.state, Some(SessionState::Parked));
+        assert_eq!(snapshot.close_kind, None);
     }
 
     // Hard-won: #1765: closing and mailbox admission must share the writer transaction.

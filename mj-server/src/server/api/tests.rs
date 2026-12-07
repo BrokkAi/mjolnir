@@ -9256,6 +9256,7 @@ async fn finished_review_api_returns_reviewer_output_after_the_child_is_gone() {
         std::num::NonZeroUsize::new(1).unwrap(),
     );
     driver.delta_captured(vec![mj_core::relay::RepoDelta {
+        stacked: None,
         root: "/workspace/app".into(),
         base_commit: Some("basecommit".into()),
         head_commit: Some("headcommit".into()),

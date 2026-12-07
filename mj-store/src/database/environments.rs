@@ -821,7 +821,7 @@ pub fn begin_session_destroy(session_id: &str) -> Result<Vec<String>> {
     submit_database_write("begin session destroy", move |connection| {
         let transaction = connection.transaction()?;
         transaction.execute(
-            "UPDATE sessions SET state='destroying' WHERE session_id=?1",
+            "UPDATE sessions SET state='destroying', close_kind='close' WHERE session_id=?1",
             [&id],
         )?;
         transaction.execute(
