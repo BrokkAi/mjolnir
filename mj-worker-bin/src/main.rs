@@ -13,10 +13,9 @@ use anyhow::{Context, Result};
 use clap::{Args, Parser, Subcommand};
 use mj_checkpoint::archive::{EXPORT_REFUSED_EXIT_CODE, PushBranchError, SessionExportError};
 use mj_core::worker_launch::WorkerLaunchConfig;
-use mj_worker::worker_runtime::record_startup_step;
 use mj_worker::worker_runtime::{
-    AcpSupervisorSpec, WorkerRootOwner, lead_process_group, prepare_managed_harness, proxy,
-    run_acp_supervisor, run_daemon_owned,
+    AcpSupervisorSpec, ExitRecordGate, WorkerRootOwner, lead_process_group,
+    prepare_managed_harness, proxy, record_startup_step, run_acp_supervisor, run_daemon_owned,
 };
 use tracing_subscriber::EnvFilter;
 
@@ -403,44 +402,28 @@ enum WorkerCommand {
 }
 
 fn write_worker_exit_record(root: &Path, reason: &str) {
-    write_worker_exit_record_details(root, reason, None, None);
-}
-
-/// The exit record, plus the sentence a refusal wants the person who asked to
-/// read.
-///
-/// A worker refuses before it has a control socket, so this file is its only
-/// way to say anything. The controller lifts `refusal` back onto the error
-/// chain, which turns the failure into a 409 carrying this text instead of a
-/// generic 500.
-fn write_worker_exit_record_details(
-    root: &Path,
-    reason: &str,
-    refusal: Option<&str>,
-    startup_failure: Option<&mj_core::relay::WorkerHarnessStartupFailure>,
-) {
     if !root.is_dir() {
         return;
     }
     if let Err(error) = mj_worker::exit_record::write_with_recent_log(
         root,
         reason,
-        refusal,
-        startup_failure,
+        None,
+        None,
         &mj_core::logging::stderr_writer().recent_log(),
     ) {
         mj_core::diagnostic_stderr!("Mjolnir: could not write worker exit record: {error:#}");
     }
 }
 
-fn install_worker_last_words(root: &Path) {
+fn install_worker_last_words(root: &Path, gate: ExitRecordGate) {
     let root = root.to_path_buf();
     // Do not chain the default hook: stderr is a disk-backed worker log.
     let _ = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         let reason = format!("panic: {}", mj_core::logging::panic_message(info));
         mj_core::diagnostic_stderr!("{reason}");
-        write_worker_exit_record(&root, &reason);
+        gate.record_once_nonblocking(|| write_worker_exit_record(&root, &reason));
     }));
 }
 
@@ -724,12 +707,8 @@ fn main() -> Result<()> {
     // record has to cover the whole of startup: a panic or an error in the
     // login-environment bootstrap or in the runtime build happens before
     // `run_command` and would otherwise leave nothing behind at all.
-    let exit_root = match &args.command {
-        WorkerCommand::Run { .. } => root_owner.as_ref().map(|owner| owner.root().to_owned()),
-        _ => None,
-    };
-    if let Some(root) = &exit_root {
-        install_worker_last_words(root);
+    if let Some(owner) = &root_owner {
+        install_worker_last_words(owner.root(), owner.exit_gate());
     }
     #[cfg(windows)]
     let mut worker_job = None;
@@ -748,12 +727,34 @@ fn main() -> Result<()> {
     };
     #[cfg(not(windows))]
     let setup: Result<()> = Ok(());
-    let result = setup.and_then(|()| {
-        if let Some(root) = &exit_root {
-            record_startup_step(root, "start");
+    // The exit record is written before the runtime drops: dropping it closes
+    // every control.sock client, and a controller that sees that close then
+    // reads this file, so it has to be on disk already. Errors from the worker
+    // run itself are recorded by `run_daemon_owned` before it disconnects its
+    // clients; this covers the rest, serialized through the same exit gate.
+    let (result, runtime) = match setup {
+        Ok(()) => {
+            if let Some(owner) = &root_owner {
+                record_startup_step(owner.root(), "start");
+            }
+            match build_worker_runtime(
+                &cli,
+                root_owner.as_ref().map(WorkerRootOwner::root),
+                root_owner.as_ref(),
+            ) {
+                Ok(runtime) => (
+                    runtime.block_on(run_command(cli.command, root_owner.as_ref())),
+                    Some(runtime),
+                ),
+                Err(error) => (Err(error), None),
+            }
         }
-        run_worker(cli, exit_root.as_deref(), root_owner.as_ref())
-    });
+        Err(error) => (Err(error), None),
+    };
+    if let Some(owner) = &root_owner {
+        record_worker_exit(owner, &result);
+    }
+    drop(runtime);
     if let Err(error) = &result
         && let Some(refusal) = error.downcast_ref::<ExportRefused>()
     {
@@ -772,28 +773,6 @@ fn main() -> Result<()> {
         std::mem::forget(worker_job);
         std::process::exit(EXPORT_REFUSED_EXIT_CODE);
     }
-    if let Err(error) = &result {
-        tracing::error!(
-            error = format!("{error:#}"),
-            "Mjolnir worker exited with an error"
-        );
-        if let Some(root) = &exit_root {
-            let refusal = mj_core::refusal::Refusal::of(error);
-            let startup_failure =
-                error.downcast_ref::<mj_core::relay::WorkerHarnessStartupFailure>();
-            write_worker_exit_record_details(
-                root,
-                &mj_worker::acp::worker_exit_reason(error),
-                refusal.as_ref().map(mj_core::refusal::Refusal::message),
-                startup_failure,
-            );
-        }
-    }
-    if result.is_ok()
-        && let Some(root) = &exit_root
-    {
-        write_worker_exit_record(root, "worker stopped");
-    }
     #[cfg(windows)]
     {
         let _ = std::io::Write::flush(&mut std::io::stdout());
@@ -804,6 +783,23 @@ fn main() -> Result<()> {
     result
 }
 
+/// Write the worker's exit record for `result`, unless one was already
+/// written. An `ExportRefused` is a precondition the caller can fix and has
+/// its own exit path, so it leaves no record.
+fn record_worker_exit(owner: &WorkerRootOwner, result: &Result<()>) {
+    match result {
+        Ok(()) => {
+            owner
+                .exit_gate()
+                .record_once(|| write_worker_exit_record(owner.root(), "worker stopped"));
+        }
+        Err(error) if error.downcast_ref::<ExportRefused>().is_some() => {}
+        Err(error) => {
+            owner.record_exit_error(error);
+        }
+    }
+}
+
 /// Tokio worker threads for every `hel worker` process. Tokio's default is one
 /// per visible CPU, so on a 96-CPU host with no `--cpus` limit each of a
 /// session's five worker processes held about 96 threads. With sub-agents
@@ -812,7 +808,11 @@ fn main() -> Result<()> {
 /// are enough whatever the host size.
 const WORKER_RUNTIME_THREADS: usize = 4;
 
-fn run_worker(cli: Cli, exit_root: Option<&Path>, owner: Option<&WorkerRootOwner>) -> Result<()> {
+fn build_worker_runtime(
+    cli: &Cli,
+    exit_root: Option<&Path>,
+    owner: Option<&WorkerRootOwner>,
+) -> Result<tokio::runtime::Runtime> {
     #[cfg(windows)]
     let _ = exit_root;
     #[cfg(unix)]
@@ -831,11 +831,11 @@ fn run_worker(cli: Cli, exit_root: Option<&Path>, owner: Option<&WorkerRootOwner
                 })
             })?;
     }
-    bootstrap_login_environment(&cli, owner).context("initialize worker environment")?;
+    bootstrap_login_environment(cli, owner).context("initialize worker environment")?;
     if let Some(root) = exit_root {
         record_startup_step(root, "runtime");
     }
-    let runtime = tokio::runtime::Builder::new_multi_thread()
+    tokio::runtime::Builder::new_multi_thread()
         .worker_threads(WORKER_RUNTIME_THREADS)
         // Tokio's 2 MiB default overflows in debug reload preparation through
         // harness installation and run_bounded_observed; 8 MiB matches the
@@ -843,8 +843,7 @@ fn run_worker(cli: Cli, exit_root: Option<&Path>, owner: Option<&WorkerRootOwner
         .thread_stack_size(8 * 1024 * 1024)
         .enable_all()
         .build()
-        .context("build Tokio runtime")?;
-    runtime.block_on(run_command(cli.command, owner))
+        .context("build Tokio runtime")
 }
 
 async fn run_command(command: Command, owner: Option<&WorkerRootOwner>) -> Result<()> {
@@ -903,9 +902,19 @@ async fn run_command(command: Command, owner: Option<&WorkerRootOwner>) -> Resul
         WorkerCommand::Proxy { root } => proxy(root).await,
         WorkerCommand::DiscoverConfig { spec } => {
             let spec = serde_json::from_slice(&std::fs::read(spec)?)?;
-            let config = mj_worker::worker_runtime::discover_profile_config(spec).await?;
-            println!("{}", serde_json::to_string(&config)?);
-            Ok(())
+            match mj_worker::worker_runtime::discover_profile_config(spec).await {
+                Ok(config) => {
+                    println!("{}", serde_json::to_string(&config)?);
+                    Ok(())
+                }
+                // The caller reads stdout for the reason it may show; the
+                // log on stderr stays diagnostics.
+                Err(error) => {
+                    mj_core::diagnostic_stdout!("{error:#}");
+                    let _ = std::io::Write::flush(&mut std::io::stdout());
+                    Err(error)
+                }
+            }
         }
         WorkerCommand::AcpSupervisor { spec } => {
             let result = run_acp_supervisor(AcpSupervisorSpec::read(&spec)?).await;
@@ -1378,7 +1387,7 @@ mod tests {
                     .raw_os_error(),
                 Some(libc::ENOSPC)
             );
-            install_worker_last_words(&root);
+            install_worker_last_words(&root, ExitRecordGate::default());
             install_stderr_logging().unwrap();
             mj_worker::exit_record::reserve(&root).unwrap();
             for index in 0..1000 {

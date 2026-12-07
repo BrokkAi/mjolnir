@@ -135,6 +135,32 @@ pub fn write_with_recent_log(
         .with_context(|| format!("write the reserved worker exit record {}", path.display()))
 }
 
+/// Record why the worker is exiting with `error`. The worker's own clients
+/// watch for their connection to close and then read this record, so it has
+/// to be on disk before the first of them is disconnected.
+///
+/// The failure is logged first so the record's recent log carries it.
+pub fn record_worker_error(root: &Path, error: &anyhow::Error) {
+    tracing::error!(
+        error = format!("{error:#}"),
+        "Mjolnir worker exited with an error"
+    );
+    if !root.is_dir() {
+        return;
+    }
+    let refusal = mj_core::refusal::Refusal::of(error);
+    let startup_failure = error.downcast_ref::<mj_core::relay::WorkerHarnessStartupFailure>();
+    if let Err(write_error) = write_with_recent_log(
+        root,
+        &crate::acp::worker_exit_reason(error),
+        refusal.as_ref().map(mj_core::refusal::Refusal::message),
+        startup_failure,
+        &mj_core::logging::stderr_writer().recent_log(),
+    ) {
+        mj_core::diagnostic_stderr!("Mjolnir: could not write worker exit record: {write_error:#}");
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
