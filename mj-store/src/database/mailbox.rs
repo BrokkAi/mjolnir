@@ -602,6 +602,12 @@ fn reoffer_mirror_mailbox_events_with(
     fields_ordinal: i64,
 ) -> Result<()> {
     let tx = connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    // Fence the old projection writer before re-offering its mailbox receipts.
+    tx.execute(
+        "INSERT INTO materialized_sessions(session_id, projection_generation) VALUES (?1, 1)
+         ON CONFLICT(session_id) DO UPDATE SET projection_generation = projection_generation + 1",
+        [session_id],
+    )?;
     let keys = {
         let mut statement = tx.prepare(
             "SELECT o.event_key, o.accepted_at IS NOT NULL, o.failure, o.accepted_command_id, o.accepted_ordinal, a.attempt_id, a.command_id, a.uncertain_reason, d.discarded_reason
@@ -2808,6 +2814,102 @@ mod tests {
             false,
         )
         .unwrap();
+    }
+
+    #[test]
+    fn mirror_restore_fences_old_projection_before_reoffering_peer_mail() {
+        use crate::test_isolation::{IsolatedTest, test_name};
+        use mj_core::storage::{MaterializedMailboxDeliveryEvent, MaterializedSessionMutation};
+        const CHILD: &str = "MJ_TEST_MIRROR_MAIL_PROJECTION_FENCE";
+        if std::env::var_os(CHILD).is_none() {
+            let root = tempfile::tempdir().unwrap();
+            IsolatedTest::new(test_name(
+                module_path!(),
+                "mirror_restore_fences_old_projection_before_reoffering_peer_mail",
+            ))
+            .env(CHILD, "1")
+            .isolated_store(root.path())
+            .run();
+            return;
+        }
+        let _writer = install_isolated_test_writer();
+        for existing in [false, true] {
+            let id = if existing {
+                "existing-generation"
+            } else {
+                "absent-generation"
+            };
+            let mut session = super::super::tests::session(id, "project");
+            session.state = SessionState::Running;
+            save_session(&session).unwrap();
+            let mut connection = open(&database_path()).unwrap();
+            connection
+                .execute(
+                    "DELETE FROM materialized_sessions WHERE session_id=?1",
+                    [id],
+                )
+                .unwrap();
+            if existing {
+                connection.execute("INSERT INTO materialized_sessions(session_id,projection_generation) VALUES (?1,4)", [id]).unwrap();
+            }
+            let stale = read_projection_generation_if_present(id)
+                .unwrap()
+                .unwrap_or(0);
+            assert_eq!(stale, if existing { 4 } else { 0 });
+            let event = mj_core::mailbox::MailboxEvent {
+                key: format!("subagent-message-{id}"),
+                source: "parent".into(),
+                wake: true,
+                created_at_ms: 1,
+                body: mj_core::mailbox::MailboxEventBody::ParentMessage {
+                    text: "hello".into(),
+                },
+            };
+            enqueue_peer_mailbox_event(
+                &event.key,
+                id,
+                &serde_json::to_string(&event).unwrap(),
+                true,
+                true,
+                "peer-attempt",
+            )
+            .unwrap();
+            let command = mj_core::mailbox::mailbox_command_id(&event.key);
+            mark_mailbox_event_accepted_for_attempt(&event.key, &command, 26, "peer-attempt")
+                .unwrap();
+            reoffer_mirror_mailbox_events_with(&mut connection, id, &Default::default(), 20)
+                .unwrap();
+            assert_eq!(read_projection_generation(id).unwrap(), stale + 1);
+            assert_eq!(
+                mailbox_delivery_state_and_uncertainty(id, &event.key).unwrap(),
+                (MailboxDeliveryState::Pending, None)
+            );
+            let mutation = MaterializedSessionMutation {
+                mailbox_deliveries: vec![MaterializedMailboxDeliveryEvent::Accepted {
+                    event_key: event.key.clone(),
+                    sender_session_id: None,
+                    from_parent: true,
+                    ordinal: 26,
+                }],
+                ..Default::default()
+            };
+            let error = apply_projection_event(
+                id,
+                stale,
+                1,
+                mj_core::relay::RELAY_EVENT_GENESIS_DIGEST,
+                &super::super::test_fixtures::event_digest(1),
+                &mutation,
+            )
+            .unwrap_err();
+            assert!(error.is::<ProjectionSupersededError>(), "{error:#}");
+            assert_eq!(
+                mailbox_delivery_state_and_uncertainty(id, &event.key).unwrap(),
+                (MailboxDeliveryState::Pending, None)
+            );
+            let stale_receipt: bool = connection.query_row("SELECT EXISTS(SELECT 1 FROM mailbox_delivery_state WHERE session_id=?1 AND event_key=?2)", params![id,event.key], |row| row.get(0)).unwrap();
+            assert!(!stale_receipt);
+        }
     }
 
     #[test]
