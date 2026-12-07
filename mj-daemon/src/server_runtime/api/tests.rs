@@ -5137,6 +5137,56 @@ async fn subagent_message_result_reports_destroyed_peer_in_every_order() {
     assert_eq!(result["status"], "uncertain");
 }
 
+#[tokio::test]
+async fn deleted_child_peer_catchup_keeps_original_event_key() {
+    if !isolated_parked_test("deleted_child_peer_catchup_keeps_original_event_key") {
+        return;
+    }
+    let _writer = mj_controller::database::install_isolated_test_writer();
+    store_parent_and_child("aabbccddeeff00112233445566778899");
+    mj_controller::database::delete_session("aabbccddeeff00112233445566778899").unwrap();
+    assert!(
+        mj_controller::database::load_subagent("aabbccddeeff00112233445566778899")
+            .unwrap()
+            .is_none()
+    );
+    let (backend, _) = parking_backend(
+        ParkingExports::with_modern_worker(SessionState::Running, None, true),
+        &[],
+        Arc::new(|| {}),
+    );
+    let request = mj_core::subagent::SubagentToolRequest {
+        originating_command_id: None,
+        request_id: "deleted-child-request".into(),
+        created_at_ms: 1,
+        action: mj_core::subagent::SubagentToolAction::SendMessage {
+            child_session_id: "aabbccddeeff00112233445566778899".into(),
+            message: "hello".into(),
+        },
+    };
+    let key = mj_core::mailbox::parent_message_event_key(&request.request_id);
+    let response = backend
+        .execute_subagent_tool_durable_with_peer(
+            "parent-1".into(),
+            request,
+            mj_core::mailbox::delivery_machine::PeerEvidence {
+                mailbox: true,
+                may_have_delivered: true,
+            },
+            Some(key.clone()),
+        )
+        .await
+        .unwrap();
+    assert!(!response.result.is_error, "{}", response.result.message);
+    let result: serde_json::Value = serde_json::from_str(&response.result.message).unwrap();
+    assert_eq!(result["status"], "uncertain");
+    assert_eq!(result["event_key"], key);
+    assert_eq!(
+        result["child_session_id"],
+        "aabbccddeeff00112233445566778899"
+    );
+}
+
 /// A peer-accepted send must keep the mailbox route even when the target's
 /// relay protocol is not published yet. Falling back to a turn here would
 /// deliver the same message twice under a different command ID.
@@ -5364,6 +5414,7 @@ async fn send_to_registered_child_before_attachment_queues_mailbox_without_a_tur
         mailbox_delivery: None,
         turn_id: None,
         managed_child: true,
+        event_key: None,
         uncertain_reason: None,
     };
     let queued = subagent_message_result(response.clone(), &request.request_id)
@@ -10677,6 +10728,7 @@ async fn the_first_question_starts_one_oracle_like_a_spawn_and_a_later_one_asks_
             Some(&prepared),
             None,
             false,
+            None,
         )
         .await;
     assert!(!replay.is_error, "{}", replay.message);

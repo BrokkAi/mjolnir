@@ -116,6 +116,29 @@ impl ApiBackend {
         created_at_ms: i64,
         peer_accepted: impl Into<mj_core::mailbox::delivery_machine::PeerEvidence>,
     ) -> Result<crate::server::api::SessionMessageResponse> {
+        self.deliver_session_message_with_peer_event_key(
+            sender_session_id,
+            requested_target_id,
+            text,
+            request_id,
+            created_at_ms,
+            peer_accepted,
+            None,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) async fn deliver_session_message_with_peer_event_key(
+        &self,
+        sender_session_id: String,
+        requested_target_id: String,
+        text: String,
+        request_id: String,
+        created_at_ms: i64,
+        peer_accepted: impl Into<mj_core::mailbox::delivery_machine::PeerEvidence>,
+        peer_event_key: Option<String>,
+    ) -> Result<crate::server::api::SessionMessageResponse> {
         let peer_accepted = peer_accepted.into();
         let peer_bypass =
             mj_core::mailbox::delivery_machine::peer_bypasses_admission(peer_accepted);
@@ -226,7 +249,10 @@ impl ApiBackend {
                     mj_core::mailbox::DESTROYED_DELIVERY_UNCERTAINTY
                 )),
                 turn_id: None,
-                managed_child: missing_child,
+                managed_child: missing_child
+                    || peer_event_key.as_deref()
+                        == Some(mj_core::mailbox::parent_message_event_key(&request_id).as_str()),
+                event_key: peer_event_key,
                 uncertain_reason: Some(mj_core::mailbox::DESTROYED_DELIVERY_UNCERTAINTY.into()),
             });
         };
@@ -306,6 +332,7 @@ impl ApiBackend {
                 mailbox_delivery,
                 turn_id: None,
                 managed_child: false,
+                event_key: None,
                 uncertain_reason: target_gone
                     .then(|| mj_core::mailbox::DESTROYED_DELIVERY_UNCERTAINTY.to_owned()),
             });
@@ -330,6 +357,7 @@ impl ApiBackend {
                 note: None,
                 turn_id: Some(ordinal),
                 managed_child: false,
+                event_key: None,
                 uncertain_reason: None,
             });
         }
@@ -369,6 +397,7 @@ impl ApiBackend {
                 mailbox_delivery,
                 turn_id: None,
                 managed_child: false,
+                event_key: None,
                 uncertain_reason: None,
             });
         }
@@ -436,6 +465,7 @@ impl ApiBackend {
                 mailbox_delivery,
                 turn_id: None,
                 managed_child: false,
+                event_key: None,
                 uncertain_reason: None,
             });
         }
@@ -451,6 +481,7 @@ impl ApiBackend {
             note: None,
             turn_id: Some(turn_id),
             managed_child: false,
+            event_key: None,
             uncertain_reason: None,
         })
     }
@@ -500,6 +531,7 @@ impl ApiBackend {
             mailbox_delivery,
             turn_id,
             managed_child: true,
+            event_key: None,
             uncertain_reason: uncertain
                 .then(|| mj_core::mailbox::DESTROYED_DELIVERY_UNCERTAINTY.to_owned()),
         })
@@ -1236,6 +1268,7 @@ fn queued_session_message_response(
         mailbox_delivery: None,
         turn_id: None,
         managed_child: false,
+        event_key: None,
         uncertain_reason: None,
     }
 }

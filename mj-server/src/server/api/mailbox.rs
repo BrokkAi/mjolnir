@@ -86,6 +86,7 @@ pub(super) async fn send_message(
                 note: None,
                 turn_id: Some(turn_id),
                 managed_child: false,
+                event_key: None,
                 uncertain_reason: None,
             }),
         ));

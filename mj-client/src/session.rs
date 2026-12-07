@@ -256,6 +256,7 @@ pub enum SubagentRequestClaim {
         /// protocol is published.
         peer_accepted_request_ids: Vec<String>,
         peer_may_have_delivered_request_ids: Option<Vec<String>>,
+        peer_event_keys: std::collections::BTreeMap<String, String>,
     },
 }
 

@@ -1353,6 +1353,8 @@ pub enum RelayResponsePayload {
         peer_accepted_request_ids: Vec<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         peer_may_have_delivered_request_ids: Option<Vec<String>>,
+        #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+        peer_event_keys: std::collections::BTreeMap<String, String>,
     },
     AntigravityStopObserved,
     CommandRetentionUpdated,

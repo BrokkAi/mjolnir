@@ -1462,7 +1462,7 @@ impl ApiBackend {
         parent: String,
         request: mj_core::subagent::SubagentToolRequest,
     ) -> Result<crate::daemon::delegation::DelegationResult> {
-        self.execute_subagent_tool_durable_with_peer(parent, request, false)
+        self.execute_subagent_tool_durable_with_peer(parent, request, false, None)
             .await
     }
 
@@ -1478,6 +1478,7 @@ impl ApiBackend {
         parent: String,
         request: mj_core::subagent::SubagentToolRequest,
         peer_accepted: impl Into<mj_core::mailbox::delivery_machine::PeerEvidence>,
+        peer_event_key: Option<String>,
     ) -> Result<crate::daemon::delegation::DelegationResult> {
         let peer_accepted = peer_accepted.into();
         let stored = blocking("load delegation effect", {
@@ -1493,7 +1494,14 @@ impl ApiBackend {
             )
         {
             let result = self
-                .execute_subagent_tool_prepared(parent, request, None, None, peer_accepted)
+                .execute_subagent_tool_prepared(
+                    parent,
+                    request,
+                    None,
+                    None,
+                    peer_accepted,
+                    peer_event_key,
+                )
                 .await;
             return Ok(crate::daemon::delegation::DelegationResult {
                 result,
@@ -1571,6 +1579,7 @@ impl ApiBackend {
                 Some(&prepared),
                 handback_review,
                 peer_accepted,
+                peer_event_key,
             )
             .await;
         let stored_result = mj_controller::database::StoredDelegationResult {
@@ -1666,6 +1675,7 @@ impl ApiBackend {
             None,
             handback_review,
             false,
+            None,
         )
         .await
     }
@@ -1719,6 +1729,7 @@ impl ApiBackend {
         prepared: Option<&mj_controller::database::PreparedDelegation>,
         handback_review: Option<crate::daemon::ChildReview>,
         peer_accepted: impl Into<mj_core::mailbox::delivery_machine::PeerEvidence>,
+        peer_event_key: Option<String>,
     ) -> mj_core::subagent::SubagentToolResult {
         let peer_accepted = peer_accepted.into();
         let outcome = self
@@ -1728,6 +1739,7 @@ impl ApiBackend {
                 prepared,
                 handback_review,
                 peer_accepted,
+                peer_event_key,
             )
             .await;
         let child_id = match &request.action {
@@ -1799,6 +1811,7 @@ impl ApiBackend {
         prepared: Option<&mj_controller::database::PreparedDelegation>,
         handback_review: Option<crate::daemon::ChildReview>,
         peer_accepted: mj_core::mailbox::delivery_machine::PeerEvidence,
+        peer_event_key: Option<String>,
     ) -> Result<serde_json::Value> {
         use mj_core::subagent::SubagentToolAction;
         let request_created_at_ms = request.created_at_ms;
@@ -2270,13 +2283,14 @@ impl ApiBackend {
                 message,
             } => {
                 let delivery = self
-                    .deliver_session_message(
+                    .deliver_session_message_with_peer_event_key(
                         parent_session_id.to_owned(),
                         child_session_id.clone(),
                         message.clone(),
                         request.request_id.clone(),
                         request_created_at_ms,
                         peer_accepted,
+                        peer_event_key,
                     )
                     .await?;
                 subagent_message_result(delivery, &request.request_id).await
@@ -7237,14 +7251,16 @@ async fn subagent_message_result(
     request_id: &str,
 ) -> Result<serde_json::Value> {
     let event_key = (delivery.via == "mailbox").then(|| {
-        format!(
-            "{}-{request_id}",
-            if delivery.managed_child {
-                "subagent-message"
-            } else {
-                "session-message"
-            }
-        )
+        delivery.event_key.clone().unwrap_or_else(|| {
+            format!(
+                "{}-{request_id}",
+                if delivery.managed_child {
+                    "subagent-message"
+                } else {
+                    "session-message"
+                }
+            )
+        })
     });
     let (accepted, uncertainty) = if let Some(reason) = &delivery.uncertain_reason {
         (

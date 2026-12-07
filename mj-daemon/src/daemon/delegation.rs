@@ -513,6 +513,7 @@ async fn run(
                             // non-durable ListAgents). A withdrawn request is
                             // retired without executing; a claim that failed
                             // in transport stays retryable.
+                            let mut peer_event_key = None;
                             let mut peer_evidence = mj_core::mailbox::delivery_machine::peer_evidence(peer_accepted, None);
                             match backend
                                 .claim_subagent_requests(
@@ -536,12 +537,14 @@ async fn run(
                                 Ok(mj_client::session::SubagentRequestClaim::Claimed {
                                     peer_accepted_request_ids,
                                     peer_may_have_delivered_request_ids,
+                                    mut peer_event_keys,
                                     ..
                                 }) => {
                                     // The claim reply is authoritative and
                                     // atomic with the queue lock, closing the
                                     // gap between a possibly stale queue page
                                     // and this execution.
+                                    peer_event_key = peer_event_keys.remove(&request.request_id);
                                     peer_evidence = mj_core::mailbox::delivery_machine::peer_evidence(peer_accepted, Some((peer_accepted_request_ids.contains(&request.request_id), peer_may_have_delivered_request_ids.as_ref().map(|ids| ids.contains(&request.request_id)))));
                                 }
                                 Err(error) => {
@@ -586,6 +589,7 @@ async fn run(
                                     parent.clone(),
                                     request,
                                     peer_evidence,
+                                    peer_event_key,
                                 )
                                 .await?;
                             // The requester is the session whose ended turn may

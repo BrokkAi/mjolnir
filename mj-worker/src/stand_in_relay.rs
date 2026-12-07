@@ -1575,6 +1575,7 @@ fn subagent_connection_response(
                     .filter(|id| held.contains(*id))
                     .cloned()
                     .collect(),
+                peer_event_keys: Default::default(),
                 peer_accepted_request_ids: Vec::new(),
                 peer_may_have_delivered_request_ids: (request.protocol_version
                     >= mj_core::relay::RELAY_PEER_DELIVERY_EVIDENCE_PROTOCOL)
@@ -1902,6 +1903,7 @@ pub fn serve_leased_relay() {
                             .filter(|id| held.as_deref() == Some(id.as_str()))
                             .cloned()
                             .collect(),
+                        peer_event_keys: Default::default(),
                         peer_accepted_request_ids: Vec::new(),
                         peer_may_have_delivered_request_ids: (request.protocol_version
                             >= mj_core::relay::RELAY_PEER_DELIVERY_EVIDENCE_PROTOCOL)

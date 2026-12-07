@@ -4750,6 +4750,7 @@ pub(crate) fn claim_subagent_requests_body(
         return RelayResponseBody::Ok {
             payload: RelayResponsePayload::SubagentRequestsClaimed {
                 claimed: Vec::new(),
+                peer_event_keys: Default::default(),
                 peer_accepted_request_ids: Vec::new(),
                 peer_may_have_delivered_request_ids: (protocol
                     >= mj_core::relay::RELAY_PEER_DELIVERY_EVIDENCE_PROTOCOL)
@@ -4760,6 +4761,13 @@ pub(crate) fn claim_subagent_requests_body(
     match endpoint.claim_requests(request_ids) {
         Ok(claimed) => RelayResponseBody::Ok {
             payload: RelayResponsePayload::SubagentRequestsClaimed {
+                peer_event_keys: if protocol
+                    >= mj_core::relay::RELAY_PEER_DELIVERY_EVIDENCE_PROTOCOL
+                {
+                    claimed.peer_event_keys
+                } else {
+                    Default::default()
+                },
                 claimed: claimed.claimed,
                 peer_accepted_request_ids: claimed.peer_accepted_request_ids,
                 peer_may_have_delivered_request_ids: (protocol

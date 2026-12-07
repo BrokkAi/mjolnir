@@ -4563,7 +4563,12 @@ for line in sys.stdin:
             .claim_subagent_requests(vec!["claimed".into(), "withdrawn".into()])
             .await
             .unwrap(),
-        (vec!["claimed".to_owned()], vec!["claimed".to_owned()], None)
+        (
+            vec!["claimed".to_owned()],
+            vec!["claimed".to_owned()],
+            None,
+            Default::default()
+        )
     );
 }
 
