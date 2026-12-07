@@ -843,6 +843,7 @@ dependencies = [
  "libc",
  "memchr",
  "regex",
+ "ring",
  "serde",
  "serde_ignored",
  "serde_json",
@@ -1359,6 +1360,7 @@ dependencies = [
  "tokio",
  "tracing",
  "tracing-subscriber",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -1440,6 +1442,7 @@ dependencies = [
  "tracing-subscriber",
  "tree-sitter",
  "tree-sitter-bash",
+ "windows-sys 0.61.2",
  "yaml-rust2",
 ]
 
