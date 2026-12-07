@@ -4349,10 +4349,10 @@ PRAGMA user_version=171;"#)?;
         let transaction =
             Transaction::new_unchecked(connection, rusqlite::TransactionBehavior::Immediate)?;
         transaction.execute_batch(&format!("ALTER TABLE sessions ADD COLUMN close_kind TEXT;
-            UPDATE sessions SET close_kind = 'close' WHERE state IN ('closing', 'stopped', 'destroying') AND session_id IN (SELECT child_session_id FROM subagent_sessions WHERE COALESCE(json_extract(record_json, '$.resume_with_parent'), 0) = 0);
-            UPDATE sessions SET close_kind = 'suspend' WHERE state = 'stopped' AND close_kind IS NULL;
-            UPDATE sessions SET close_kind = 'suspend' WHERE state = 'destroying' AND close_kind IS NULL AND (EXISTS(SELECT 1 FROM session_suspend_generations WHERE session_id = sessions.session_id) OR (EXISTS(SELECT 1 FROM session_checkpoints WHERE session_id = sessions.session_id) AND NOT EXISTS(SELECT 1 FROM environments WHERE owner_session_id = sessions.session_id AND phase = 'retiring')));
+            UPDATE sessions SET close_kind = 'suspend' WHERE state = 'destroying' AND (EXISTS(SELECT 1 FROM session_suspend_generations WHERE session_id = sessions.session_id) OR (EXISTS(SELECT 1 FROM session_checkpoints WHERE session_id = sessions.session_id) AND NOT EXISTS(SELECT 1 FROM environments WHERE owner_session_id = sessions.session_id AND phase = 'retiring')) OR session_id IN (SELECT child_session_id FROM subagent_sessions WHERE COALESCE(json_extract(record_json, '$.resume_with_parent'), 0) = 1));
             UPDATE sessions SET close_kind = 'close' WHERE state = 'destroying' AND close_kind IS NULL;
+            UPDATE sessions SET close_kind = 'close' WHERE state = 'stopped' AND session_id IN (SELECT child_session_id FROM subagent_sessions WHERE COALESCE(json_extract(record_json, '$.resume_with_parent'), 0) = 0);
+            UPDATE sessions SET close_kind = 'suspend' WHERE state = 'stopped' AND close_kind IS NULL;
             UPDATE schema_compatibility SET minimum_compatible_version = {CLOSE_KIND_REVISION} WHERE singleton = 1;
             INSERT INTO schema_migrations(version, applied_at) VALUES ({CLOSE_KIND_REVISION}, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
             PRAGMA user_version={CLOSE_KIND_REVISION};"))?;
@@ -6720,6 +6720,8 @@ mod reader_tests {
             "destroying-suspend",
             "destroying-closed-child",
             "destroying-archive",
+            "destroying-resumable-child",
+            "destroying-nonresumable-child",
             "destroying-with-checkpoint-retiring",
             "closing-closed",
             "closing-resumable",
@@ -6729,7 +6731,7 @@ mod reader_tests {
         }
         stamp_schema_version(&path, COMMAND_RESULTS_REVISION);
         let connection = Connection::open(&path).unwrap();
-        connection.execute_batch("DELETE FROM session_checkpoints; UPDATE sessions SET state='stopped' WHERE session_id IN ('parent','resumable','closed'); UPDATE sessions SET state='destroying' WHERE session_id IN ('destroying','destroying-suspend','destroying-closed-child','destroying-archive','destroying-with-checkpoint-retiring'); UPDATE sessions SET state='closing' WHERE session_id IN ('closing-closed','closing-resumable'); UPDATE sessions SET state='running' WHERE session_id='running'; INSERT INTO subagent_sessions(child_session_id,parent_session_id,request_key,record_json) VALUES ('resumable','parent','r','{\"resume_with_parent\":true}'), ('closed','parent','c','{}'), ('destroying-closed-child','parent','dc','{}'), ('closing-closed','parent','cc','{}'), ('closing-resumable','parent','cr','{\"resume_with_parent\":true}'); INSERT INTO session_suspend_generations(session_id, generation) VALUES ('destroying-suspend', 1), ('destroying-closed-child', 1); INSERT INTO session_checkpoints(session_id, archive_path, sha256, created_at, event_frontier) VALUES ('destroying-archive', CAST('archive' AS BLOB), 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', 'now', 1), ('destroying-with-checkpoint-retiring', CAST('archive' AS BLOB), 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', 'now', 1); INSERT INTO environments(environment_id, owner_session_id, phase, placement_json) VALUES ('retiring-env','destroying-with-checkpoint-retiring','retiring','{}');").unwrap();
+        connection.execute_batch("DELETE FROM session_checkpoints; UPDATE sessions SET state='stopped' WHERE session_id IN ('parent','resumable','closed'); UPDATE sessions SET state='destroying' WHERE session_id IN ('destroying','destroying-suspend','destroying-closed-child','destroying-archive','destroying-with-checkpoint-retiring','destroying-resumable-child','destroying-nonresumable-child'); UPDATE sessions SET state='closing' WHERE session_id IN ('closing-closed','closing-resumable'); UPDATE sessions SET state='running' WHERE session_id='running'; INSERT INTO subagent_sessions(child_session_id,parent_session_id,request_key,record_json) VALUES ('resumable','parent','r','{\"resume_with_parent\":true}'), ('closed','parent','c','{}'), ('destroying-closed-child','parent','dc','{}'), ('destroying-resumable-child','parent','dr','{\"resume_with_parent\":true}'), ('destroying-nonresumable-child','parent','dn','{}'), ('closing-closed','parent','cc','{}'), ('closing-resumable','parent','cr','{\"resume_with_parent\":true}'); INSERT INTO session_suspend_generations(session_id, generation) VALUES ('destroying-suspend', 1), ('destroying-closed-child', 1); INSERT INTO session_checkpoints(session_id, archive_path, sha256, created_at, event_frontier) VALUES ('destroying-archive', CAST('archive' AS BLOB), 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', 'now', 1), ('destroying-with-checkpoint-retiring', CAST('archive' AS BLOB), 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', 'now', 1); INSERT INTO environments(environment_id, owner_session_id, phase, placement_json) VALUES ('retiring-env','destroying-with-checkpoint-retiring','retiring','{}');").unwrap();
         migrate_schema(&connection, None).unwrap();
         for (id, expected) in [
             ("parent", Some("suspend")),
@@ -6737,10 +6739,12 @@ mod reader_tests {
             ("closed", Some("close")),
             ("destroying", Some("close")),
             ("destroying-suspend", Some("suspend")),
-            ("destroying-closed-child", Some("close")),
+            ("destroying-closed-child", Some("suspend")),
             ("destroying-archive", Some("suspend")),
+            ("destroying-resumable-child", Some("suspend")),
+            ("destroying-nonresumable-child", Some("close")),
             ("destroying-with-checkpoint-retiring", Some("close")),
-            ("closing-closed", Some("close")),
+            ("closing-closed", None),
             ("closing-resumable", None),
             ("running", None),
         ] {
