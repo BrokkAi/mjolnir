@@ -2432,7 +2432,8 @@ impl HarnessProfile {
         let Some(env_key) = self.kind.api_key_variable() else {
             return;
         };
-        let home = self.home.clone();
+        let home =
+            crate::path_input::expand_local(&self.home).unwrap_or_else(|_| self.home.clone());
         // A DSH file Mjolnir cannot use keeps a lower source usable: the
         // session sends only the key, so DSH's own refusal of the file does
         // not stop it. It is the reason when no source has a key.
@@ -2488,6 +2489,21 @@ impl HarnessProfile {
                     .is_some_and(|value| !value.is_empty())
             })
             .collect()
+    }
+
+    /// Settle a DSH profile's API key again from the files DSH keeps it in.
+    /// The key was read when the configuration was loaded; a profile kept
+    /// since then, such as a catalog definition, uses the key a person has
+    /// saved, rotated or removed in DSH's home meanwhile. Another harness is
+    /// unchanged.
+    pub fn refresh_dsh_credentials(&mut self) {
+        if self.kind != HarnessKind::Dsh {
+            return;
+        }
+        if let Some(env_key) = self.kind.api_key_variable() {
+            self.environment.reset_key(env_key);
+            self.resolve_dsh_key();
+        }
     }
 
     /// Whether this profile's environment gives the API key variable `env_key`

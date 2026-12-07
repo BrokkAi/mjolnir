@@ -237,13 +237,14 @@ async fn profile_discovery_refusals_keep_their_status_and_other_failures_are_una
         )
         .into()
     };
-    let internal: fn() -> anyhow::Error = || anyhow::anyhow!("ACP bridge stderr:\nboom");
+    let internal: fn() -> anyhow::Error =
+        || anyhow::anyhow!("ACP bridge exited with exit status: 3");
     for (failure, status, expected) in [
         (refusal, StatusCode::CONFLICT, "is not valid YAML at line 2"),
         (
             internal,
             StatusCode::SERVICE_UNAVAILABLE,
-            "profile discovery failed: ACP bridge stderr",
+            "profile discovery failed: ACP bridge exited",
         ),
     ] {
         let backend = Arc::new(FakeBackend {

@@ -340,7 +340,10 @@ fn preserve_discovery(
         }
         DiscoveryOutcome::HarnessStopped { warning, fault } => match cleanup {
             CleanupResult::Runtime(Err(cause)) => {
-                let mut reason = acp::worker_exit_reason(&cause);
+                // The bridge's raw stderr is for the log; the caller gets
+                // the cause alone.
+                tracing::warn!(error = %acp::worker_exit_reason(&cause), "profile discovery harness failed");
+                let mut reason = acp::worker_exit_cause(&cause);
                 if !warning.is_empty() && !reason.contains(&warning) {
                     reason = format!("{warning}: {reason}");
                 }
@@ -493,31 +496,31 @@ mod tests {
         }
     }
 
-    // Hard-won: #1801: discovery replaced the bridge's startup error and
-    // stderr with "discovery harness stopped before reporting choices".
+    // Hard-won: #1801: discovery replaced the bridge's startup error with
+    // "discovery harness stopped before reporting choices".
     #[cfg(unix)]
     #[tokio::test]
-    async fn discovery_reports_bridge_startup_failure_and_stderr() {
+    async fn discovery_reports_bridge_startup_cause_without_raw_stderr() {
         let root = tempfile::tempdir().unwrap();
         let script = root.path().join("harness.py");
         std::fs::write(
             &script,
-            "import sys\nsys.stderr.write('cordis.patch.yml: model: @preset/x is not valid YAML\\n')\nsys.stderr.flush()\nsys.exit(3)\n",
+            "import sys\nsys.stderr.write('token sk-secret-diagnostic\\n')\nsys.stderr.flush()\nsys.exit(3)\n",
         )
         .unwrap();
         let error = probe(test_launch(root.path(), &script), None)
             .await
             .unwrap_err();
         let text = format!("{error:#}");
+        assert!(!text.contains("stopped before reporting choices"), "{text}");
+        assert!(!text.contains("ACP runtime failed:"), "{text}");
+        // Raw bridge stderr is for the log, never the returned error.
+        assert!(!text.contains("ACP bridge stderr"), "{text}");
+        assert!(!text.contains("sk-secret-diagnostic"), "{text}");
         assert!(
-            text.contains("ACP bridge stderr") && text.contains("is not valid YAML"),
+            text.contains("ACP bridge exited with exit status: 3"),
             "{text}"
         );
-        assert!(!text.contains("stopped before reporting choices"), "{text}");
-        // The cause and its stderr are reported once, not again as the
-        // runtime's own fault event.
-        assert_eq!(text.matches("ACP bridge stderr").count(), 1, "{text}");
-        assert!(!text.contains("ACP runtime failed:"), "{text}");
     }
 
     #[tokio::test]

@@ -5,7 +5,7 @@ use std::sync::{Arc, LazyLock, Mutex, OnceLock, Weak};
 use std::time::Duration;
 
 use crate::targets::{CancellableProcessExecutor, CommandExecutor, CommandSpec, TargetLocator};
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use mj_core::config::{Config, HarnessProfile};
 use mj_core::worker_launch::{ProfileConfig, ProfileProbeSpec};
 use tokio_util::sync::CancellationToken;
@@ -461,7 +461,11 @@ fn discover_with_provenance(
         !cancelled.load(std::sync::atomic::Ordering::Acquire),
         "profile discovery cancelled"
     );
-    let profile = config.named_profile(profile_id)?;
+    // The catalog keeps the profile as it was loaded; DSH's key lives in
+    // files that change under it.
+    let mut profile = config.named_profile(profile_id)?.clone();
+    profile.refresh_dsh_credentials();
+    let profile = &profile;
     let mut environment = profile.environment.resolved().clone();
     let _ = mj_worker_staging::worker_binary::apply_claude_setup_token(
         &mut environment,
@@ -674,14 +678,38 @@ fn probe_profile(
     if output.status == 0 && !output.stderr.is_empty() {
         tracing::info!(harness = ?profile.kind, diagnostics = %String::from_utf8_lossy(&output.stderr).trim(), "profile discovery worker diagnostics");
     }
-    ensure!(
-        output.status == 0,
-        "profile discovery failed: {}",
-        String::from_utf8_lossy(&output.stderr).trim()
-    );
+    if output.status != 0 {
+        // The worker's stderr is its log, which may hold raw harness output;
+        // it stays here. What reaches a client is the cause the worker
+        // printed on stdout.
+        let diagnostics = String::from_utf8_lossy(&output.stderr);
+        tracing::warn!(harness = ?profile.kind, diagnostics = %diagnostics.trim(), "profile discovery worker failed");
+        bail!(
+            "profile discovery failed: {}",
+            discovery_failure_summary(&output.stdout, &output.stderr)
+        );
+    }
     let choices: ProfileConfig =
         serde_json::from_slice(&output.stdout).context("decode discovered configuration")?;
     Ok(choices)
+}
+
+/// The reason a failed discovery worker gives a client: the cause it printed
+/// on stdout, else the head of its stderr. Either way the bridge's raw
+/// stderr tail is cut off, as the worker never lets it past its own log.
+fn discovery_failure_summary(stdout: &[u8], stderr: &[u8]) -> String {
+    let cut = |bytes: &[u8]| {
+        let text = String::from_utf8_lossy(bytes);
+        let text = text
+            .split(mj_core::acp::BRIDGE_STDERR_CONTEXT)
+            .next()
+            .unwrap_or_default();
+        text.trim().to_owned()
+    };
+    [cut(stdout), cut(stderr)]
+        .into_iter()
+        .find(|summary| !summary.is_empty())
+        .unwrap_or_else(|| "harness exited unexpectedly; check daemon logs".to_owned())
 }
 
 /// Discovered choices by profile, model (empty for the profile's default)
@@ -734,6 +762,25 @@ fn store(profile: &str, fingerprint: &str, model: &Option<String>, choices: &Pro
 
 #[cfg(test)]
 mod tests {
+    // Hard-won: #1801: a harness's raw stderr, which can carry credentials, reached API callers in the discovery error.
+    #[test]
+    fn discovery_failure_summaries_never_carry_raw_bridge_stderr() {
+        let raw = "ACP bridge stderr:\nAuthorization: Bearer sk-secret";
+        let from_stdout = discovery_failure_summary(
+            b"ACP bridge exited with exit status: 3\n",
+            format!("Error: boom\n{raw}").as_bytes(),
+        );
+        assert_eq!(from_stdout, "ACP bridge exited with exit status: 3");
+        let from_stderr = discovery_failure_summary(b"", format!("Error: boom\n{raw}").as_bytes());
+        assert_eq!(from_stderr, "Error: boom");
+        let defensive = discovery_failure_summary(format!("cause\n{raw}").as_bytes(), b"");
+        assert_eq!(defensive, "cause");
+        assert_eq!(
+            discovery_failure_summary(raw.as_bytes(), b""),
+            "harness exited unexpectedly; check daemon logs"
+        );
+    }
+
     use super::*;
     use mj_core::refusal::Refusal;
     use std::cell::{Cell, RefCell};

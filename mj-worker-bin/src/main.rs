@@ -829,9 +829,19 @@ async fn run_command(command: Command, owner: Option<&WorkerRootOwner>) -> Resul
         WorkerCommand::Proxy { root } => proxy(root).await,
         WorkerCommand::DiscoverConfig { spec } => {
             let spec = serde_json::from_slice(&std::fs::read(spec)?)?;
-            let config = mj_worker::worker_runtime::discover_profile_config(spec).await?;
-            println!("{}", serde_json::to_string(&config)?);
-            Ok(())
+            match mj_worker::worker_runtime::discover_profile_config(spec).await {
+                Ok(config) => {
+                    println!("{}", serde_json::to_string(&config)?);
+                    Ok(())
+                }
+                // The caller reads stdout for the reason it may show; the
+                // log on stderr stays diagnostics.
+                Err(error) => {
+                    mj_core::diagnostic_stdout!("{error:#}");
+                    let _ = std::io::Write::flush(&mut std::io::stdout());
+                    Err(error)
+                }
+            }
         }
         WorkerCommand::AcpSupervisor { spec } => {
             run_acp_supervisor(AcpSupervisorSpec::read(&spec)?).await
