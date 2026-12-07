@@ -20,8 +20,8 @@ use anyhow::{Context, Result, ensure};
 use mj_core::relay::WorkerHarnessStartupFailureKind;
 use mj_core::state::SessionState;
 use mj_core::state::child_park_machine::{
-    self, BarrierOutcome, Liveness, ParkDecision, ParkInput, UnparkDecision, park_decision,
-    unpark_decision,
+    self, BarrierOutcome, BriefReceipt, Liveness, ParkDecision, ParkInput, UnparkDecision,
+    park_decision, unpark_decision,
 };
 
 use super::worker_binary::{
@@ -262,19 +262,51 @@ impl Controller {
                     .map(|snapshot| (lease, snapshot)),
                 None => None,
             };
+            // Only a failed-start stop asks whether the brief was accepted. The
+            // barrier means the brief is neither active nor queued, so any
+            // record of it is an acceptance. The live snapshot answers when the
+            // brief is its last finished turn. A later turn (a mail wake, a
+            // handback reminder) displaces it, and then the projection's turn
+            // history answers, provided it has applied the events the snapshot
+            // has: both are read in one transaction against the snapshot's
+            // applied ordinal.
+            let brief = match (&leased, brief_command) {
+                (Some((_, snapshot)), Some(command)) => {
+                    let live = snapshot
+                        .materialized
+                        .last_turn_outcome
+                        .as_ref()
+                        .filter(|outcome| outcome.command_id == command)
+                        .and_then(|outcome| outcome.accepted_ordinal);
+                    match live {
+                        Some(ordinal) => BriefReceipt::Accepted(ordinal),
+                        None => {
+                            let (id, command) = (session_id.to_owned(), command.to_owned());
+                            let through = snapshot.materialized.applied_event_ordinal;
+                            // A blocking SQLite read, off the async workers.
+                            match mj_core::runtime::spawn_blocking(move || {
+                                crate::database::load_prompt_receipt_through(&id, &command, through)
+                            })
+                            .await
+                            .context("read the startup brief's receipt")??
+                            {
+                                crate::database::PromptReceipt::Behind => {
+                                    BriefReceipt::ProjectionBehind
+                                }
+                                crate::database::PromptReceipt::Absent => BriefReceipt::Absent,
+                                crate::database::PromptReceipt::Accepted(ordinal) => {
+                                    BriefReceipt::Accepted(ordinal)
+                                }
+                            }
+                        }
+                    }
+                }
+                _ => BriefReceipt::Absent,
+            };
             input.barrier = match &leased {
                 None => BarrierOutcome::Refused,
                 Some((_, snapshot)) => BarrierOutcome::Reached {
-                    // The idle barrier means the brief is neither active nor
-                    // queued, so a finished turn for its command is the receipt.
-                    brief_accepted: brief_command.and_then(|command| {
-                        snapshot
-                            .materialized
-                            .last_turn_outcome
-                            .as_ref()
-                            .filter(|outcome| outcome.command_id == command)
-                            .and_then(|outcome| outcome.accepted_ordinal)
-                    }),
+                    brief,
                     quota_declined: quota_ordinal.is_some_and(|ordinal| {
                         !snapshot.operational.assessment.as_ref().is_some_and(|a| {
                             use mj_core::assessment::{Action, Status};

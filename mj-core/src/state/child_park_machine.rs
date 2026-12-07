@@ -153,6 +153,10 @@ pub enum BusyReason {
     WorkerBusy,
     /// The parent's message for the child is in the outbox and undelivered.
     UndeliveredMail,
+    /// A failed-start stop could not tell whether the brief was accepted: the
+    /// daemon's projection has not caught up with the worker's snapshot. The
+    /// startup drain observes the brief through the projection instead.
+    ProjectionBehind,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -199,6 +203,20 @@ pub fn park_precheck(
     }
 }
 
+/// What the caller found about a failed start's brief once the barrier held.
+/// Under the barrier the brief is neither active nor queued, so any record of
+/// it means the worker accepted it, whatever its outcome.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BriefReceipt {
+    /// Not a failed-start stop, or no record of the brief.
+    Absent,
+    /// The worker accepted the brief at this ordinal.
+    Accepted(u64),
+    /// The live snapshot does not show the brief, and the projection is behind
+    /// the snapshot, so it cannot say either.
+    ProjectionBehind,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BarrierOutcome {
     /// Not taken yet.
@@ -207,11 +225,9 @@ pub enum BarrierOutcome {
     Refused,
     /// The worker holds its idle barrier. `quota_declined` is true when the
     /// caller required a deferred quota assessment and the worker has none.
-    /// `brief_accepted` is the acceptance ordinal of the startup brief when the
-    /// worker's own journal at the barrier shows that brief finished.
     Reached {
         quota_declined: bool,
-        brief_accepted: Option<u64>,
+        brief: BriefReceipt,
     },
 }
 
@@ -238,9 +254,13 @@ pub fn park_decision(input: &ParkInput) -> ParkDecision {
             // A rejection decided on a lagging projection must not stop a child
             // that did its work (#1744 item 3).
             BarrierOutcome::Reached {
-                brief_accepted: Some(ordinal),
+                brief: BriefReceipt::Accepted(ordinal),
                 ..
             } if input.failure => ParkDecision::BriefAccepted(ordinal),
+            BarrierOutcome::Reached {
+                brief: BriefReceipt::ProjectionBehind,
+                ..
+            } if input.failure => ParkDecision::Busy(BusyReason::ProjectionBehind),
             BarrierOutcome::Reached { .. } => ParkDecision::Stop,
         },
         Some(_) => ParkDecision::NotRunning,

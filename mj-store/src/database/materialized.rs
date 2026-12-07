@@ -670,7 +670,65 @@ pub(super) fn load_materialized_turn_with_queue_from(
 pub fn load_prompt_acceptance(session_id: &str, command_id: &str) -> Result<Option<u64>> {
     let mut reader = open_reader(&database_path())?;
     let connection = reader.transaction()?;
-    if let Some(fields) = read_materialized_session_fields(&connection, session_id)? {
+    prompt_acceptance_in(&connection, session_id, command_id)
+}
+
+/// What the projection says about a command, judged against a worker snapshot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PromptReceipt {
+    /// The projection has not applied events through the snapshot's ordinal, so
+    /// it cannot say whether the command was accepted.
+    Behind,
+    /// The projection is caught up and has no record of the command.
+    Absent,
+    Accepted(u64),
+}
+
+/// [`load_prompt_acceptance`] for a caller that holds a live worker snapshot at
+/// event ordinal `through`. The projection applies a page's turn rows and its
+/// `applied_event_ordinal` in one transaction (`apply_projection_page`), so a
+/// projection at or past `through` has every turn the snapshot has, and one
+/// behind it may not. Both reads share one reader transaction.
+pub fn load_prompt_receipt_through(
+    session_id: &str,
+    command_id: &str,
+    through: u64,
+) -> Result<PromptReceipt> {
+    load_prompt_receipt_through_from(&database_path(), session_id, command_id, through)
+}
+
+fn load_prompt_receipt_through_from(
+    path: &Path,
+    session_id: &str,
+    command_id: &str,
+    through: u64,
+) -> Result<PromptReceipt> {
+    let mut reader = open_reader(path)?;
+    let connection = reader.transaction()?;
+    let applied: Option<u64> = connection
+        .query_row(
+            "SELECT applied_event_ordinal FROM materialized_sessions WHERE session_id=?1",
+            [session_id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    if applied.is_none_or(|applied| applied < through) {
+        return Ok(PromptReceipt::Behind);
+    }
+    Ok(
+        match prompt_acceptance_in(&connection, session_id, command_id)? {
+            Some(ordinal) => PromptReceipt::Accepted(ordinal),
+            None => PromptReceipt::Absent,
+        },
+    )
+}
+
+fn prompt_acceptance_in(
+    connection: &Connection,
+    session_id: &str,
+    command_id: &str,
+) -> Result<Option<u64>> {
+    if let Some(fields) = read_materialized_session_fields(connection, session_id)? {
         if let Some(turn) = fields
             .active_turn
             .filter(|turn| turn.command_id == command_id)
@@ -3579,6 +3637,44 @@ pub(super) fn load_continuation_evidence_from(
 #[cfg(test)]
 mod query_plan_tests {
     use super::*;
+
+    #[test]
+    fn a_projection_behind_the_snapshot_cannot_vouch_for_a_brief() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("mj.sqlite3");
+        let id = "receipt";
+        save_session_to(&path, &test_session(id, "project")).unwrap();
+        save_materialized_session_to(&path, &MaterializedSession::empty(id)).unwrap();
+        let connection = open(&path).unwrap();
+        // The brief finished at ordinal 7; the projection applied through 5.
+        connection
+            .execute(
+                "INSERT INTO session_turn_usage(session_id, command_id, completed_ordinal, body)
+                 VALUES (?1, 'brief', 9, '{\"accepted_ordinal\":7}')",
+                [id],
+            )
+            .unwrap();
+        let apply_through = |ordinal: u64| {
+            connection
+                .execute(
+                    "UPDATE materialized_sessions SET applied_event_ordinal = ?2 WHERE session_id = ?1",
+                    params![id, ordinal],
+                )
+                .unwrap();
+        };
+        let receipt = |command: &str, through: u64| {
+            load_prompt_receipt_through_from(&path, id, command, through).unwrap()
+        };
+
+        apply_through(5);
+        assert_eq!(receipt("brief", 12), PromptReceipt::Behind);
+        assert_eq!(receipt("other", 12), PromptReceipt::Behind);
+
+        apply_through(12);
+        assert_eq!(receipt("brief", 12), PromptReceipt::Accepted(7));
+        assert_eq!(receipt("other", 12), PromptReceipt::Absent);
+        assert_eq!(receipt("brief", 3), PromptReceipt::Accepted(7));
+    }
 
     #[test]
     fn last_command_result_round_trips_and_rewind_clears_it() {

@@ -60,6 +60,11 @@ enum Mutant {
     NoActorRecovery,
     /// The park control accepts a cancel its work then ignores.
     ParkCancellable,
+    /// #1744 item 3, reading only the last finished turn: a later turn hides
+    /// the brief.
+    ReadsLastOutcomeOnly,
+    /// #1744 item 3, reading the projection without checking it caught up.
+    TrustsLaggingProjection,
     /// #1744 item 3 before its fix: the barrier ignores the brief's receipt.
     IgnoresBriefReceipt,
     /// 1319afce6: the coordinator re-parks a turn it already settled.
@@ -204,6 +209,7 @@ const WAKE_FAIL: u16 = 1 << 10;
 const PROBE_FAIL: u16 = 1 << 11;
 const REJECT_LEGIT: u16 = 1 << 12;
 const REPLY_LOST: u16 = 1 << 13;
+const PROJECTION_LAG: u16 = 1 << 14;
 
 // Ghost facts: set when an action does something a property forbids.
 const PREEMPTED_OWNER: u32 = 1 << 0;
@@ -239,6 +245,10 @@ struct State {
     turn: bool,
     queued: bool,
     brief: Brief,
+    /// A turn finished after the brief's: the brief is no longer the last outcome.
+    later_turn: bool,
+    /// The daemon's projection has not applied the worker's newest events.
+    lag: bool,
     /// A background task wrote project memory after the last sync.
     dirty: bool,
     // Volatile: dropped by a daemon crash or replacement.
@@ -280,6 +290,8 @@ enum Action {
     BriefRefuse,
     MemoryWrite,
     MemorySync,
+    ProjectionLags,
+    ProjectionCatchesUp,
     DrainStart,
     HandoffComplete,
     SendInput,
@@ -480,6 +492,28 @@ impl Child {
         matches!(lc, Lc::Park { .. }) && self.mutant != Mutant::ParkCancellable
     }
 
+    /// What the caller reads under the barrier about a failed start's brief:
+    /// the live snapshot's last finished turn, else the projection's history
+    /// if it has caught up.
+    fn brief_receipt(&self, s: &State, failure: bool) -> BriefReceipt {
+        if !failure
+            || self.mutant == Mutant::IgnoresBriefReceipt
+            || !matches!(s.brief, Brief::Accepted | Brief::Done)
+        {
+            BriefReceipt::Absent
+        } else if !s.later_turn {
+            BriefReceipt::Accepted(1)
+        } else if self.mutant == Mutant::ReadsLastOutcomeOnly
+            || (s.lag && self.mutant == Mutant::TrustsLaggingProjection)
+        {
+            BriefReceipt::Absent
+        } else if s.lag {
+            BriefReceipt::ProjectionBehind
+        } else {
+            BriefReceipt::Accepted(1)
+        }
+    }
+
     fn release_world(n: &mut State) {
         n.lc = Lc::None;
         n.bg = Bg::None;
@@ -534,6 +568,8 @@ impl Model for Child {
             turn: false,
             queued: false,
             brief: Brief::Done,
+            later_turn: false,
+            lag: false,
             dirty: false,
             up: true,
             lc: Lc::None,
@@ -604,6 +640,12 @@ impl Model for Child {
         }
         if self.fault(s, CRASH) {
             a.push(Action::DaemonCrash);
+        }
+        if self.fault(s, PROJECTION_LAG) && !s.lag {
+            a.push(Action::ProjectionLags);
+        }
+        if s.lag {
+            a.push(Action::ProjectionCatchesUp);
         }
         if s.dirty && s.worker == Worker::Alive && s.lc == Lc::None {
             a.push(Action::MemorySync);
@@ -847,6 +889,8 @@ impl Model for Child {
                 n.coord_settled = false;
                 if s.brief == Brief::Accepted {
                     n.brief = Brief::Done;
+                } else if s.brief == Brief::Done {
+                    n.later_turn = true;
                 }
             }
             Action::BriefAccept => {
@@ -859,6 +903,11 @@ impl Model for Child {
                 n.dirty = true;
             }
             Action::MemorySync => n.dirty = false,
+            Action::ProjectionLags => {
+                n.used |= PROJECTION_LAG;
+                n.lag = true;
+            }
+            Action::ProjectionCatchesUp => n.lag = false,
             Action::DrainStart => {
                 n.used |= DRAIN;
                 n.draining = true;
@@ -1075,10 +1124,7 @@ impl Model for Child {
                     input.barrier = if Self::idle(s) {
                         BarrierOutcome::Reached {
                             quota_declined: false,
-                            // The worker's journal at the barrier.
-                            brief_accepted: (self.mutant != Mutant::IgnoresBriefReceipt
-                                && matches!(s.brief, Brief::Accepted | Brief::Done))
-                            .then_some(1),
+                            brief: self.brief_receipt(s, failure),
                         }
                     } else {
                         BarrierOutcome::Refused
@@ -1757,7 +1803,7 @@ fn rejected_startup_stops_the_worker_and_fails_the_group() {
         "starting/rejection",
         Child::new(
             Scenario::Starting,
-            REJECT_LEGIT | REJECT_STALE | CRASH | WORKER_CRASH | CLOSE | DRAIN,
+            REJECT_LEGIT | REJECT_STALE | CRASH | WORKER_CRASH | CLOSE | MAIL | PROJECTION_LAG,
         ),
     );
 }
@@ -1878,6 +1924,13 @@ mutants! {
     // A park is short and never cancellable; its control must not accept a cancel.
     park_control_accepts_a_cancel_it_ignores_mutant
         : ParkCancellable, Finished, CLOSE => "accepted_cancel_is_honoured";
+    // #1744 item 3 with a second turn: the brief is no longer the last outcome.
+    barrier_reads_only_the_last_finished_turn_mutant
+        : ReadsLastOutcomeOnly, Starting, REJECT_STALE | MAIL => "started_child_never_fails_start";
+    // The projection can lag the snapshot, and then it cannot say.
+    barrier_trusts_a_lagging_projection_mutant
+        : TrustsLaggingProjection, Starting, REJECT_STALE | MAIL | PROJECTION_LAG
+        => "started_child_never_fails_start";
     // 64701b233
     teardown_leaves_the_boot_intent_mutant
         : TeardownKeepsIntent, Finished, REPLACE | CLOSE => "parked_or_stopped_has_no_intent";
