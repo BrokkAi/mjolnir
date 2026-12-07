@@ -35,6 +35,10 @@ pub(super) enum Fault {
     ForwardWrite,
     StopWrite,
     PruneWrite,
+    ReviewOpen,
+    ReconcileReview,
+    FirstHandback,
+    SecondHandback,
 }
 impl Fault {
     pub(super) fn bit(self) -> u64 {
