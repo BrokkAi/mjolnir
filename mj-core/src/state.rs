@@ -2823,6 +2823,8 @@ pub struct State {
     pub version: u32,
     #[serde(default, skip_serializing_if = "SnapshotMap::is_empty")]
     pub sessions: SnapshotMap<String, SessionRecord>,
+    #[serde(default, skip_serializing_if = "SnapshotMap::is_empty")]
+    pub close_kinds: SnapshotMap<String, move_machine::CloseKind>,
     /// Physical workspace owners, projected from the environment ledger.
     #[serde(default, skip_serializing_if = "SnapshotMap::is_empty")]
     pub environment_owners: SnapshotMap<String, String>,
@@ -2846,6 +2848,7 @@ impl Default for State {
             last_subagent_policies: Default::default(),
             last_oracle_choices: Default::default(),
             sessions: SnapshotMap::new(),
+            close_kinds: SnapshotMap::new(),
             environment_owners: SnapshotMap::new(),
             subagents: SnapshotMap::new(),
             mount_history: SnapshotMap::new(),

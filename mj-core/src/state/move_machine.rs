@@ -56,6 +56,22 @@ pub fn active_close_kind(kinds: impl IntoIterator<Item = CloseKind>) -> Option<C
         })
 }
 
+/// The active close intent, excluding settled durable close records.
+pub fn in_progress_close_kind(
+    state: Option<SessionState>,
+    durable_close_kind: Option<CloseKind>,
+    in_flight_close_kind: Option<CloseKind>,
+) -> Option<CloseKind> {
+    use SessionState::*;
+    let durable = match state {
+        None | Some(Stopped | DestroyedWithDataLoss | Lost) => None,
+        Some(Closing) => Some(durable_close_kind.unwrap_or(CloseKind::Suspend)),
+        Some(Destroying) => Some(durable_close_kind.unwrap_or(CloseKind::Close)),
+        _ => None,
+    };
+    active_close_kind(durable.into_iter().chain(in_flight_close_kind))
+}
+
 pub fn recipient_disposition(
     state: Option<SessionState>,
     durable_close_kind: Option<CloseKind>,
