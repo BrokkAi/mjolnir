@@ -388,14 +388,7 @@ impl RuntimeState {
                     .with_context(|| format!("unknown session {session_id}"))?;
                 let previous = record.clone();
                 let ready_move = mj_controller::controller::move_session::move_destination_before_close(record)?;
-                if record.state == SessionState::Parked
-                    && !owns_environment
-                    && close_kind == mj_core::state::move_machine::CloseKind::Close
-                {
-                    record.state = SessionState::Destroying;
-                    record.last_error = None;
-                    record.updated_at = chrono::Utc::now().to_rfc3339();
-                } else if matches!(
+                if matches!(
                     record.state,
                     SessionState::Running
                         | SessionState::Disconnected

@@ -12298,6 +12298,7 @@ fn record_permanent_child_close_intent_preserves_live_states_and_parks() {
         ),
         ("borrower", SessionState::Parked, SessionState::Destroying),
         ("owner", SessionState::Parked, SessionState::Closing),
+        ("error", SessionState::Error, SessionState::Error),
         ("closing", SessionState::Closing, SessionState::Closing),
         ("stopped", SessionState::Stopped, SessionState::Stopped),
     ] {
@@ -12317,7 +12318,7 @@ fn record_permanent_child_close_intent_preserves_live_states_and_parks() {
         record_permanent_child_close_intent(id).unwrap();
         let expected_kind = if matches!(
             initial,
-            SessionState::Disconnected | SessionState::Checkpointing
+            SessionState::Disconnected | SessionState::Checkpointing | SessionState::Error
         ) {
             None
         } else {
@@ -12333,4 +12334,11 @@ fn record_permanent_child_close_intent_preserves_live_states_and_parks() {
             }
         }
     }
+    let mut rolled_back = load_session_record("closing").unwrap().unwrap();
+    rolled_back.state = SessionState::Error;
+    save_lifecycle_session(&rolled_back).unwrap();
+    assert_eq!(
+        actor_submission_check("closing", None).unwrap().close_kind,
+        None
+    );
 }

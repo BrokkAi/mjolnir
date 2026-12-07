@@ -1286,8 +1286,8 @@ pub fn save_lifecycle_session_with_close_kind(
         "restart is not a durable close kind"
     );
     ensure!(
-        !is_live_close_state(session.state),
-        "cannot persist close kind on live session"
+        persists_close_kind(session.state),
+        "cannot persist close kind outside closing, destroying, or stopped state"
     );
     let session = session.clone();
     submit_database_write(
@@ -1304,14 +1304,10 @@ pub fn save_lifecycle_session_with_close_kind(
     )
 }
 
-fn is_live_close_state(state: SessionState) -> bool {
+fn persists_close_kind(state: SessionState) -> bool {
     matches!(
         state,
-        SessionState::Running
-            | SessionState::Provisioning
-            | SessionState::Disconnected
-            | SessionState::Checkpointing
-            | SessionState::Parked
+        SessionState::Closing | SessionState::Destroying | SessionState::Stopped
     )
 }
 
@@ -1774,7 +1770,7 @@ pub fn save_suspension_intent_with_origins(
         }
         validate_session_record(&session)?;
         update_lifecycle_fields(&tx, &session)?;
-        if !is_live_close_state(session.state) {
+        if persists_close_kind(session.state) {
             combine_close_kind(&tx, &session.id, close_kind)?;
         }
         if let Some(resume_with_parent) = resume_with_parent {
@@ -1819,7 +1815,7 @@ pub fn record_permanent_child_close_intent(session_id: &str) -> Result<()> {
                 update_lifecycle_fields(&tx, &record)?;
             }
         }
-        if !is_live_close_state(record.state) {
+        if persists_close_kind(record.state) {
             combine_close_kind(
                 &tx,
                 &session_id,
