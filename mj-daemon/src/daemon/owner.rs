@@ -250,6 +250,22 @@ enum StoreState {
     Unavailable(Arc<str>),
 }
 
+pub(super) fn projected_session_state(state: SessionState, closing: bool) -> SessionState {
+    if closing
+        && !matches!(
+            state,
+            SessionState::Stopped
+                | SessionState::Destroying
+                | SessionState::DestroyedWithDataLoss
+                | SessionState::Lost
+        )
+    {
+        SessionState::Closing
+    } else {
+        state
+    }
+}
+
 impl RuntimeStateOwner {
     pub(super) fn in_progress_close_kind(
         &self,
@@ -269,14 +285,21 @@ impl RuntimeStateOwner {
     pub(super) fn closing_sessions(&self) -> ClosingSnapshot {
         let gate = self.session_gate.close_snapshot();
         let effective = self
-            .controller
-            .state
-            .sessions
+            .indexes
+            .closing
             .keys()
             .chain(gate.keys())
             .filter_map(|id| {
-                self.in_progress_close_kind(id)
-                    .map(|kind| (id.clone(), kind))
+                let kind = mj_core::state::move_machine::in_progress_close_kind(
+                    self.controller
+                        .state
+                        .sessions
+                        .get(id)
+                        .map(|record| record.state),
+                    self.controller.state.close_kinds.get(id).copied(),
+                    gate.get(id).copied(),
+                )?;
+                Some((id.clone(), kind))
             })
             .collect();
         ClosingSnapshot { effective, gate }
@@ -333,10 +356,11 @@ impl RuntimeStateOwner {
     ) -> mj_core::snapshot_map::SnapshotMap<String, SessionRecord> {
         let mut records = self.controller.state.sessions.clone();
         for id in self.closing_sessions().effective.keys() {
-            if let Some(record) = records.get_mut(id)
-                && record.state != SessionState::Stopped
-            {
-                record.state = SessionState::Closing;
+            if let Some(record) = records.get(id) {
+                let projected = projected_session_state(record.state, true);
+                if projected != record.state {
+                    records.get_mut(id).expect("record exists").state = projected;
+                }
             }
         }
         records
@@ -1008,6 +1032,80 @@ pub(super) fn load_materialized_seed()
 mod tests {
     use super::super::tests::runtime_test_session;
     use super::*;
+
+    #[tokio::test]
+    async fn close_projection_and_index_follow_live_and_terminal_transitions() {
+        use mj_core::state::move_machine::CloseKind;
+        let state = super::super::tests::test_runtime_state();
+        state.owner().edit_sessions(|sessions| {
+            for (id, value) in [
+                ("running", SessionState::Running),
+                ("closing", SessionState::Closing),
+                ("destroying", SessionState::Destroying),
+                ("stopped", SessionState::Stopped),
+                ("lost", SessionState::Lost),
+                ("data-loss", SessionState::DestroyedWithDataLoss),
+            ] {
+                sessions.insert(id.into(), runtime_test_session(id, "workspace", value));
+            }
+        });
+        state
+            .owner()
+            .controller
+            .state
+            .close_kinds
+            .insert("destroying".into(), CloseKind::Suspend);
+        let holds: Vec<_> = ["running", "stopped", "lost", "data-loss", "missing"]
+            .into_iter()
+            .map(|id| state.session_gate.acquire_close_kind(id, CloseKind::Close))
+            .collect();
+        {
+            let owner = state.owner();
+            assert_eq!(
+                owner
+                    .indexes
+                    .closing
+                    .keys()
+                    .map(String::as_str)
+                    .collect::<Vec<_>>(),
+                vec!["closing", "destroying"]
+            );
+            assert_eq!(
+                owner.closing_sessions().effective,
+                BTreeMap::from([
+                    ("closing".into(), CloseKind::Suspend),
+                    ("data-loss".into(), CloseKind::Close),
+                    ("destroying".into(), CloseKind::Suspend),
+                    ("lost".into(), CloseKind::Close),
+                    ("missing".into(), CloseKind::Close),
+                    ("running".into(), CloseKind::Close),
+                    ("stopped".into(), CloseKind::Close),
+                ])
+            );
+            let records = owner.projected_records();
+            drop(owner);
+            for (id, expected) in [
+                ("running", SessionState::Closing),
+                ("closing", SessionState::Closing),
+                ("destroying", SessionState::Destroying),
+                ("stopped", SessionState::Stopped),
+                ("lost", SessionState::Lost),
+                ("data-loss", SessionState::DestroyedWithDataLoss),
+            ] {
+                assert_eq!(records[id].state, expected);
+                assert_eq!(state.session_state(id), Some(expected));
+            }
+            assert_eq!(state.session_state("missing"), None);
+        }
+        drop(holds);
+        state.owner().edit_sessions(|sessions| {
+            sessions.get_mut("closing").unwrap().state = SessionState::Running;
+            sessions.get_mut("destroying").unwrap().state = SessionState::Stopped;
+        });
+        let owner = state.owner();
+        assert!(owner.indexes.closing.is_empty());
+        assert!(owner.closing_sessions().effective.is_empty());
+    }
 
     fn state_with_reviewer_child(child: SessionState) -> mj_core::state::State {
         let mut state = mj_core::state::State::default();
