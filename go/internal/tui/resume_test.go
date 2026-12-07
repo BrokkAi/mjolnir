@@ -733,12 +733,12 @@ func TestTheActiveTabIsHighlightedWithoutFocus(t *testing.T) {
 	buffer := resumeRenderedBuffer(dashboard, 120, 34)
 	lines := bufferLines(buffer)
 	row := slices.IndexFunc(lines, func(line string) bool {
-		return strings.Contains(line, " Mjolnir ") && strings.Contains(line, " Import ")
+		return strings.Contains(line, " Suspended ") && strings.Contains(line, " Import ")
 	})
 	if row < 0 {
 		t.Fatalf("tab strip:\n%s", strings.Join(lines, "\n"))
 	}
-	active := cellColumn(lines[row], "Mjolnir")
+	active := cellColumn(lines[row], "Suspended")
 	inactive := cellColumn(lines[row], "Import")
 	if got := chat.CellStyle(buffer.CellAt(active, row)).Bg; got != chat.FocusControl().Bg {
 		t.Fatalf("active tab background = %#v, want %#v", got, chat.FocusControl().Bg)

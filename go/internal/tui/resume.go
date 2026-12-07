@@ -2927,7 +2927,7 @@ func renderResumeDialog(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboa
 				message = "No live sessions"
 			}
 		case dialog.tab == ResumeTabHel && searchEmpty:
-			message = "No stopped Mjolnir sessions"
+			message = "No suspended sessions"
 		case dialog.tab == ResumeTabImport && searchEmpty:
 			message = "No importable sessions"
 		case dialog.tab == ResumeTabArchive && searchEmpty:
@@ -3134,7 +3134,7 @@ func resumeTabLabels(dashboard *DashboardState, dialog *ResumeDialog) []string {
 		name string
 	}{
 		{ResumeTabLive, "Live"},
-		{ResumeTabHel, "Mjolnir"},
+		{ResumeTabHel, "Suspended"},
 		{ResumeTabImport, "Import"},
 		{ResumeTabArchive, "Archived"},
 	} {
@@ -3203,7 +3203,7 @@ func resumeListTitle(dashboard *DashboardState, dialog *ResumeDialog, rows int, 
 				spans = append(spans, chat.RawSpan("Live sessions · every workspace · newest first"))
 			}
 		case ResumeTabHel:
-			spans = append(spans, chat.RawSpan("Mjolnir sessions · newest first"))
+			spans = append(spans, chat.RawSpan("Suspended sessions · newest first"))
 		case ResumeTabImport:
 			spans = append(spans, chat.RawSpan("Importable sessions · newest first"))
 		case ResumeTabArchive:
@@ -3322,7 +3322,7 @@ func emptySearchMessage(dashboard *DashboardState, dialog *ResumeDialog) string 
 		tab  ResumeTab
 		name string
 	}{
-		{ResumeTabHel, "Mjolnir"},
+		{ResumeTabHel, "Suspended"},
 		{ResumeTabImport, "Import"},
 		{ResumeTabArchive, "Archived"},
 	} {
