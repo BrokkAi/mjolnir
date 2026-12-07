@@ -59,7 +59,11 @@ func handleAntigravityStop(ctx context.Context, relay *RelayCell, envelope core.
 				return sample{digest: digest, err: err}
 			}).Join(ctx)
 			switch {
-			case joinErr != nil && ctx.Err() != nil:
+			case ctx.Err() != nil:
+				// Join picks at random when the sample has finished and the
+				// connection was aborted at the same time. Rust's dropped
+				// future runs nothing after the await it was dropped at, so
+				// an abort wins whatever the sample returned.
 				return core.RelayResponseEnvelope{}, ctx.Err()
 			case joinErr != nil:
 				slog.Warn("could not read Antigravity Stop baseline",
